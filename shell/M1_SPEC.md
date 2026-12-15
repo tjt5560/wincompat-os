@@ -69,7 +69,13 @@ Mockup (UX iteration only, not product code): `shell/mockup/` (HTML/CSS/JS), scr
 | Depends on compositor protocols (Graphics M1 at M8) | build against an existing wlroots compositor (labwc/sway) until `wcos-compositor` lands |
 | Trade-dress claims if too close to Windows | legal review of every visual baseline before M9 |
 
-## 5b. Personalization and UI design priorities (owner research input, Dec 14, 2026)
+## 5. Staffing assumption (M1)
+
+6 engineers + 2 designers: 1 lead, 2 panel/Start, 2 Explorer/VFS, 1 integration (Wine menus,
+associations), 1 UX designer, 1 visual designer. Usability studies via contracted research (10
+participants per round, 2 rounds).
+
+## 6. Personalization and UI design priorities (owner research input, Dec 14, 2026)
 
 Source: the owner's summary of Feedback Hub items, surveys and common complaints from
 2025–2026. **Vote counts are owner-reported and not independently verified.** Windows is a
@@ -92,9 +98,9 @@ Shell M1 (M9) instead of waiting for Settings in Shell M2 (M15): a minimal
 - **Everything in one place:** one Settings › Personalization page (in the mockup, the Settings
   window opened from the taskbar) holds taskbar position, button combining, Start layout and
   search provider. No registry-style hunting, no hidden flags, no terminal.
-- **Defaults stay familiar** (bottom taskbar, combined buttons, Recommended shown only if the
-  user keeps it; see ADR-0005 for the *no ads* rule), and **every default is reversible** with a
-  "Reset to defaults" button.
+- **Defaults stay familiar** (bottom taskbar, combined buttons, Recommended present but removable;
+  whether Recommended should instead start **off** is a decision for the owner), and **every
+  default is reversible** with a "Reset to defaults" button.
 - **Settings are validated input:** an unreadable or hostile settings file falls back to defaults
   per key and never prevents the shell from starting (fuzz-tested).
 - **No suggestion surfaces:** no ads, promoted tiles, "tips", sponsored results or upsells in
@@ -125,9 +131,3 @@ renders them headlessly: 6 screenshots and 18 automated cases in `python3 shell/
 no-ads and zero-external-requests checks). P3 is covered for the mockup's 1366×768 viewport only;
 scaling and keyboard checks, performance numbers and the native toolkit (ADR-0003) remain to do.
 The mockup is UX evidence, not product code.
-
-## 5. Staffing assumption (M1)
-
-6 engineers + 2 designers: 1 lead, 2 panel/Start, 2 Explorer/VFS, 1 integration (Wine menus,
-associations), 1 UX designer, 1 visual designer. Usability studies via contracted research (10
-participants per round, 2 rounds).
