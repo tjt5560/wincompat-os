@@ -11,9 +11,25 @@ Roadmap for M2–M4: section 10 and [M2_M4_ROADMAP.md](M2_M4_ROADMAP.md).
 hash based) with **quarantine**, and an **nftables firewall** with per-app rules, integrated into
 the first bootable system, with measured detection, false-positive and performance results.
 
-M0 status (Dec 14, 2026): prototype on-demand scanner in
-[scanner-proto/](scanner-proto/) (YARA + SHA-256, detects the EICAR test file, quarantine with
-restore), in the smoke suite. Nothing else is built.
+Status (Dec 14, 2026): a prototype in [scanner-proto/](scanner-proto/), all in the smoke suite
+(`security.scanner-proto`):
+- on-demand scanner (YARA + SHA-256) with quarantine/restore and a frozen v1 JSON verdict format
+  ([VERDICT_FORMAT.md](scanner-proto/VERDICT_FORMAT.md)); exit 3 for "unscannable";
+- **S1 done** (d37f9de): bounded zip/7z/cab scanning (depth, members, expanded size, ratio, time,
+  dictionary limits), fail closed with reason codes, 60 tests, checked against independent writers;
+- **S2 skeleton done** (19d87dd): a sandboxed unprivileged engine worker plus a broker that owns files,
+  quarantine and the local socket ([ENGINE_BROKER_IPC.md](../docs/security/ENGINE_BROKER_IPC.md)),
+  31 tests; seccomp is a deny-list, no systemd units, no uid drop on this box;
+- inherited from the Forge/Security work and kept: fail-closed rule and hash loading and crash-safe
+  quarantine with fault injection (b892fef), privacy, supervision and fuzz/fault-injection
+  acceptance criteria and gates (f6134db, e291b97). The quarantine code was hardened after review
+  (restore symlink/TOCTOU, id collisions, directory fsync, untrusted metadata; bd20adf);
+- fuzz targets: rule/hash parsers, the archive unpacker and broker IPC messages (seeded loop,
+  atheris when installed). **No manifest parser exists yet** (S6, signed definitions), so there is
+  no manifest fuzz target.
+
+Not built: firewall, real-time scanning, Secure Boot and signing, definition updates, the status
+CLI (`wcos-secctl`), the clean corpus and the malware lab.
 
 ## 1. Scope
 
@@ -145,22 +161,34 @@ section 12; policy: [ADR-0005](../docs/adr/0005-privacy-defaults.md); fault isol
 19. **No cloud lookups, no data sent:** with default settings a scan, quarantine and update cycle
     in the QEMU guest makes no outbound connection except the (optional, disable-able) definition
     fetch, and that request contains no identifier or file-derived data (egress test).
+    *(**Blocked** on the systemd QEMU guest image with egress capture; no definition fetch exists
+    yet. Nothing implemented.)*
 20. **No nag or upsell UI:** the M1 CLI/status view and the M2 Security Center contain no ads,
     trials, upgrade prompts or scare banners; a UI test greps the shipped strings and screens.
 21. **Supervised services:** `wcos-secd`, `wcos-scan` workers and the firewall manager run under
     systemd with restart and watchdog; killing each one (SIGKILL) restores service in ≤ 2 s
     without losing quarantine or protection-history data (systemd QEMU guest test).
+    *(**Blocked** on the systemd QEMU guest image (KernelBot); nothing implemented. The broker/engine
+    skeleton restarts a crashed engine itself, tested without systemd, but that is not this criterion.)*
 22. **Fail safe on bad inputs:** a corrupt, truncated or hostile rule file, hash list, manifest or
     policy file makes the tool exit with code 2 and a one-line message, never a traceback, never
     exit code 1 (which means "detections found"), and never silently runs with weaker protection.
-    *(Prototype: done and tested, `security/scanner-proto/tests/fuzz_rules.py` and `test_scanner.py`.)*
+    *(**Partly done**, not "done". Covered and tested: corrupt rule files and hash lists, missing
+    default rules or hash list, an empty `--rules` directory, an unusable quarantine store, corrupt or
+    hostile quarantine records (`fuzz_rules.py`, `test_scanner.py`, `test_quarantine_hardening.py`);
+    all exit 2 without a traceback. Not covered: manifests and policy files (no parser exists yet).
+    Per-file `error` verdicts and a failed quarantine still do not change the exit code; that is an
+    **open decision**, see VERDICT_FORMAT.md.)*
 23. **Fuzzing of every parser boundary:** rule/hash parsers, PE probing, the archive unpacker,
     broker IPC messages and manifests each have a fuzz target; per change a short seeded run,
     nightly ≥ 1M executions per target with a persistent corpus; zero open findings to release.
-    *(Prototype: rule/hash parsers and the PE loader parser done; others planned.)*
+    *(Prototype: rule/hash parsers, the PE loader parser, the archive unpacker and broker IPC
+    messages have targets; per-change seeded runs are in the smoke suite, atheris-aware. Manifests:
+    no parser yet. The nightly >= 1M-execution runs with a persistent corpus are not set up.)*
 24. **Fault injection:** disk-full, I/O error, permission error and crash are injected at every
     step of quarantine, restore, definition activation and ruleset load; the user's file is
-    never lost and no partial state remains. *(Prototype: quarantine and restore done, 8 tests.)*
+    never lost and no partial state remains. *(Prototype: quarantine and restore: 8 injection tests
+    plus 23 hardening regression tests; definition activation and ruleset load: not built.)*
 25. **Sanitizers:** C components build and pass their tests under ASan and UBSan.
 26. **Failure never reports clean:** a scan that could not be completed (crash, timeout, read
     error) is reported as `error` or `unscannable`, never `clean`.
@@ -213,7 +241,7 @@ Implications:
 4. **Telemetry policy:** confirm opt-in only, default off; whether sample upload is offered.
 5. **Firewall defaults:** outbound allow by default (Windows-like) vs ask-on-first-connect.
 6. **Update-check default (privacy versus safety):** definition and OS update checks on by default (anonymous, stateless, see ADR-0005) with a clear off switch, or off until the user opts in at first boot. Recommendation: on by default, because unpatched machines are the larger risk, and the request carries no user data.
-7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy.
+7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy. **PENDING tjt5560's decision, not settled.** The M2 gates in e291b97 and the M2-M4 roadmap assume fail-open only as the working assumption. The M1 on-demand scanner is fail-closed (exit 2) meanwhile.
 
 ## 9. Staffing assumption (M1)
 

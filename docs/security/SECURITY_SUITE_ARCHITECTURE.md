@@ -309,7 +309,8 @@ the kernel except for the kernel features it configures (fanotify, BPF-LSM, nfta
 | definition update client | unprivileged + broker call to activate | timer-driven, `Restart=on-failure` | a crash during download or verification leaves the active slot untouched; a crash loop after activation triggers rollback to the previous slot |
 
 Fail-open versus fail-closed (decision for M2 real-time scanning, see
-[M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md)): when the engine is unavailable, permission
+[M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md); **PENDING tjt5560's decision**, M1_SPEC open
+question 7, the text below is the recommendation, not a settled design): when the engine is unavailable, permission
 events are **allowed** with a visible "protection degraded" status by default, so a suite fault
 can never make the machine unusable; fail-closed is an enterprise policy option (M4).
 
@@ -320,8 +321,9 @@ can never make the machine unusable; fail-closed is an enterprise policy option 
 | YARA rule files and hash list | `tests/fuzz_rules.py` (seeded, 4,500 inputs per run) | corrupt file ⇒ exit code 2, never a traceback or "detections found" (exit 1) | done; found and fixed a real bug (exit 1 on corrupt rules) |
 | PE headers (scanner and `compat/peloader`) | `make -C compat/peloader fuzz` (ASan/UBSan; 1M inputs run once with no findings) and a libFuzzer entry point | truncated and mutated images | done for the loader; the scanner's PE probe is covered through `scan_file` fuzzing |
 | Archive unpacker (M1) | bomb limits (depth, size, ratio, members, time) implemented in the Python prototype with seeded mutation fuzzing in `scanner-proto/tests/test_archive.py`; libFuzzer entry point for the production unpacker still to add | truncated, nested, overlapping, lying-size and bomb archives | prototype done (S3 in NEXT_ACTIONS); production port open |
-| Broker IPC messages, definition manifests, policy files | to add with the broker skeleton | malformed and oversized messages | planned |
-| Quarantine store | n/a | `tests/test_fault_injection.py`: ENOSPC/EIO/EACCES at every step; the user's file is never lost | done (8 tests) |
+| Broker IPC messages | `tests/fuzz_ipc.py` (seeded loop, atheris when installed): frame parser, verdict validator, service loop; checks no exception, no hang, no fd leak | malformed, oversized, wrong-id and self-contradictory messages (`tests/test_broker.py`) | done for the skeleton (30,000 inputs per run); nightly corpus run not set up |
+| Definition manifests, policy files | none: no manifest or policy parser exists yet (S6) | | planned with S6 |
+| Quarantine store | n/a | `tests/test_fault_injection.py`: ENOSPC/EIO/EACCES at every step; the user's file is never lost. `tests/test_quarantine_hardening.py`: symlink and TOCTOU, id collision, fsync ordering, hostile metadata | the 8 injection tests cover the step ordering but not directory fsync, id collisions or hostile records, which the review found and 23 new tests now cover; power-loss (real crash) testing is not done |
 | Service crash and restart | n/a | kill each service in a systemd QEMU guest, assert restart within 2 s and no lost state | planned; needs the systemd guest image (NEXT_ACTIONS) |
 
 C components (engine glue, unpackers) are built with ASan/UBSan in CI; parsers prefer a

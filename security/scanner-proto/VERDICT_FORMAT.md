@@ -39,6 +39,11 @@ Consumers must ignore unknown fields.
 
 ## Exit codes
 
+**Open decision (pending tjt5560 / the coordinator):** the exit code for per-file `error` verdicts
+(unreadable file, rule engine failure) and for a failed quarantine of a detected file is *not*
+decided. Today they leave the exit code unchanged (1 if anything was detected, else 0 or 3).
+Do not rely on this.
+
 0 all clean; 1 at least one detection; 2 usage or runtime error (bad rules, missing path); 3 no
 detections but at least one `unscannable` file.
 

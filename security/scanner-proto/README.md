@@ -17,6 +17,8 @@ SHA-256 engine still works.
 | `tests/archive_fixtures.py` | test-time archive writers (zip via stdlib; minimal 7z and cab writers); nothing is committed as a binary |
 | `VERDICT_FORMAT.md` | the frozen v1 JSON verdict format, archive limits and reason codes |
 | `tests/test_broker.py` | 31 tests: sandbox probes (EPERM for open/socket/exec/fork/write), scrubbed env, crash/hang/garbage replies fail closed, framing, service, CLI |
+| `tests/test_quarantine_hardening.py` | 23 regression tests for the review findings: restore symlinks and no-clobber, id collisions, fsync ordering, scan-to-quarantine TOCTOU, hostile metadata, fail-closed rule loading, store errors, robust listing |
+| `tests/fuzz_archive.py`, `tests/fuzz_ipc.py`, `tests/fuzz_common.py` | fuzz targets for the unpacker and the broker IPC (frame parser, verdict validator, service loop). Seeded loop by default (`--iterations`, `--seed`); `--atheris` or `WCOS_FUZZ_ENGINE=atheris` uses atheris when installed. No manifest target: no manifest parser exists yet |
 | `tests/test_scanner.py` | 17 unit/CLI tests (incl. corrupt rule/hash file regressions) |
 | `tests/test_fault_injection.py` | 8 fault-injection tests: ENOSPC/EIO/EACCES injected at every step of quarantine and restore; the user's file is never lost and the store never holds partial entries |
 | `tests/fuzz_rules.py` | seeded fuzz of the hash-list loader, the YARA rule parser, `scan_file` on mutated PE/EICAR/noise, and the CLI error contract (exit 2, no traceback) |
