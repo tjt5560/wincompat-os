@@ -1,0 +1,27 @@
+# Example: outbound allowed unless an app is denied. Inbound is always default-deny.
+version = 1
+
+[inbound]
+allow_icmpv6_nd = true
+allow_dhcp_client = true
+
+[outbound]
+default = "allow"
+
+[logging]
+log_drops = true
+rate_per_second = 5
+burst = 10
+
+[[app]]
+id = "telemetry-probe"
+action = "deny"
+
+[[app]]
+id = "browser"
+action = "allow"
+
+[[app]]
+id = "installer"
+action = "prompt"
+cgroup = "wcos.slice/app-installer"

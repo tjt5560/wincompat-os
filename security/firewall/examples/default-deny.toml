@@ -1,0 +1,17 @@
+# Example: outbound denied unless an app is explicitly allowed.
+version = 1
+
+[inbound]
+allow_dhcp_client = true
+
+[outbound]
+default = "deny"
+
+[[app]]
+id = "browser"
+action = "allow"
+
+[[app]]
+id = "resolver"
+action = "allow"
+cgroup = "system.slice/systemd-resolved.service"
