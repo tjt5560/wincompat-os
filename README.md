@@ -10,22 +10,28 @@ being its own clean-room product. The architecture is a **hybrid**:
    [WINE_INTEGRATION](docs/compat/WINE_INTEGRATION.md)).
 3. **First-party Windows-like shell**: desktop, taskbar, Start menu and file explorer on a
    Wayland compositor ([ADR-0003](docs/adr/0003-shell-on-wayland.md)).
+4. **Reliability and privacy by default**: fault isolation in three tiers on the Linux base
+   ([ADR-0004](docs/adr/0004-reliability-and-fault-isolation.md)), and no telemetry, ads, forced
+   online account or bundled apps by default ([ADR-0005](docs/adr/0005-privacy-defaults.md)).
 
 The charter, teams and milestones are in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 
 ## Status (Dec 14, 2026 — bootstrap, "M0")
 
 Everything below was built and run on a single Debian 13 box (8 vCPU, no KVM). Nothing here has
-run on real hardware.
+run on real hardware. Details: [Wine bring-up](docs/compat/WINE_BRINGUP.md),
+[testing M1 spec section 3](testing/M1_SPEC.md), [next actions](docs/NEXT_ACTIONS.md).
 
 | Area | What exists | Verified |
 |---|---|---|
-| Compat | Clean-room PE/COFF parser + x86-64 image loader (`compat/peloader`): headers, sections, imports, base relocations, mapping with page protections, 14 stub kernel32/user32 functions using the ms_abi calling convention | 29 unit checks (normal + ASan/UBSan build, incl. every truncated prefix and 20k mutations), 12 CLI checks |
-| Compat | mingw-w64 test fixtures: `hello_min.exe` (runs, exit 42, relocations exercised), `msgbox.exe` (runs), `hello_crt.exe` / `hello_crt32.exe` (parsed; CRT apps do **not** run yet — 2/47 imports implemented) | yes |
-| Kernel | Linux 7.3.9 built from kernel.org with `x86_64_defconfig` + [`kernel/config/wcos.config`](kernel/config/wcos.config) (4 min build); all fragment options present | yes |
-| Kernel | initramfs (static busybox + static loader) booted in QEMU (TCG): the WCOS kernel registers a binfmt_misc handler and runs **`hello_min.exe` directly as a program** inside the VM; `/dev/ntsync` present | yes (QEMU only) |
-| Shell | HTML/CSS/JS prototype of desktop, taskbar, Start menu, Explorer; rendered headlessly | screenshot in `shell/mockup/` |
-| Testing | Smoke runner (`testing/smoke/`) with a TOML suite, JUnit + JSON results; `make smoke-all` = 9/9 pass | yes |
+| Kernel | Linux 7.3.9 built from kernel.org with `x86_64_defconfig` + [`kernel/config/wcos.config`](kernel/config/wcos.config); boots in QEMU (TCG) from an initramfs (static busybox) with `-smp 4`, registers a binfmt_misc handler and runs **`hello_min.exe` directly**; `/dev/ntsync` present. A kernel rebuild (security-suite and ADR-0004 options) was in progress on Dec 14 evening | yes (QEMU only), on the pre-rebuild image |
+| Compat (Wine) | Debian's prebuilt **Wine 10.0** on the 7.3.9-wcos kernel in QEMU, Debian rootfs on a disk image: **7-Zip 26.06** `7zr.exe` (32-bit) compresses and extracts 3 files with matching SHA-256; the official 7-Zip x64 installer installs silently and the installed 64-bit `7z.exe` passes its archive test; Wine's `cmd` and `reg` work (`wine-boot-test: 6 passed, 0 failed`, 107 s). Wine is not a WCOS fork; ntsync use by Wine was not checked | yes (QEMU only), 21:08 |
+| Compat (Wine GUI) | Notepad and Minesweeper (`winemine`) open windows under Xvfb; screenshots in [`docs/compat/img/`](docs/compat/img/). No window manager in the guest, so no title bars; no input automation | screenshots exist |
+| Compat (PE loader) | Clean-room PE/COFF parser + x86-64 image loader (`compat/peloader`); mingw-w64 fixtures `hello_min.exe` (runs, exit 42) and `msgbox.exe` (runs); `hello_crt.exe` / `hello_crt32.exe` parsed but CRT apps do **not** run (prototype shim) | 29 unit checks (normal + ASan/UBSan), 25 CLI checks, seeded fuzz |
+| Compat (apps) | Pinned app corpus [`compat/apps/corpus.toml`](compat/apps/corpus.toml): 2 entries (7-Zip 26.06 `7zr.exe` and x64 installer), SHA-256 pinned | hashes checked by `fetch-apps.sh` |
+| Security | Built-in security suite: architecture, M1 spec, kernel config proposal; on-demand scanner prototype (YARA + SHA-256, EICAR detection, quarantine) with **bounded archive scanning for zip/7z/cab** (fails closed, frozen v1 JSON verdict) | scanner smoke: 17 unit + 8 fault-injection + 60 archive tests pass |
+| Shell | HTML/CSS/JS mockup of desktop, taskbar (4 edges), Start (removable Recommended), never-combine, search-provider choice, settings page; 150%/200% scaling, keyboard and performance checks not done | 6 screenshots, 18 behaviour cases in `shell/mockup/` |
+| Testing | Smoke runner (`testing/smoke/`) with TOML suite, JUnit + JSON results; local CI mirror `testing/ci_local.sh`. `make smoke` (fast) 8/8. Last full `make smoke-all`: **11/11** (21:12, before the slow `boot.qemu.wine-7zip` entry was added, which makes 12 entries; slow entries not re-run during the rebuild) | yes |
 | DevEx | Top-level `Makefile`, `.github/workflows/ci.yml` | Makefile yes; CI file never run (no remote) |
 
 ## Quick start
@@ -44,21 +50,22 @@ compat/peloader/build/wcos-peload --coverage compat/peloader/fixtures/bin/hello_
 
 | Path | Owner team | Contents |
 |---|---|---|
-| `kernel/` | Kernel & Core | M1 spec, kernel config fragment, boot/initramfs/QEMU scripts |
-| `compat/` | Win32/Win64 Compat | M1 spec, PE loader prototype, fixtures |
+| `kernel/` | Kernel & Core | M1 spec, kernel config fragment, boot/initramfs/rootfs/QEMU scripts, guest scripts (`kernel/boot/guest/`), Wine boot test |
+| `compat/` | Win32/Win64 Compat | M1 spec, PE loader prototype, fixtures, pinned app corpus (`compat/apps/`) |
 | `graphics/` | Graphics & Display | M1 stub spec |
-| `shell/` | Shell & UX | M1 spec, HTML mockup + screenshots |
+| `shell/` | Shell & UX | M1 spec (incl. personalization criteria P1–P12), HTML mockup + screenshots |
 | `drivers/` | Drivers & Hardware | M1 stub spec |
-| `testing/` | Testing & Compat | M1 spec, smoke harness |
-| `security/` | Security & Trust | M1 stub spec |
-| `installer/` | Installer/Updates | M1 stub spec |
+| `testing/` | Testing & Compat | M1 spec, smoke harness, local CI mirror (`testing/ci_local.sh`) |
+| `security/` | Security & Trust + built-in security suite | M1 spec, M2–M4 roadmap, scanner prototype (`security/scanner-proto/`) |
+| `installer/` | Installer/Updates | M1 spec (ease-of-use, local account, privacy and search-choice criteria) |
 | `legal/` | Legal/Clean-room | pointer to the clean-room process, contribution rules |
 | `devex/` | DevEx/Tooling | M1 stub spec |
-| `docs/` | all | plan, dependencies, ADRs, Wine integration, clean-room rules, next actions |
+| `docs/` | all | plan, dependencies, architecture, ADRs 0001–0005 (`docs/adr/`), Wine integration and bring-up (`docs/compat/`), security suite docs (`docs/security/`), clean-room rules, licensing, workboard, next actions |
+| `CONTRIBUTING.md`, `.github/` | all | contribution workflow, PR template, CI workflow draft |
 | `tools/`, `ci/` | DevEx | dependency installer, CI notes |
 
 Rebuildable output lives in `compat/peloader/build/`, `kernel/boot/work/` (kernel sources, images,
-initramfs) and `testing/results/`; all are git-ignored.
+initramfs, Wine rootfs and downloaded apps) and `testing/results/`; all are git-ignored.
 
 ## Ground rules
 
