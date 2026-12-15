@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 python3 tests/test_scanner.py && echo "scanner_unit OK"
 python3 tests/test_fault_injection.py && echo "fault_injection OK"
 python3 tests/test_archive.py && echo "archive_scan OK"
+python3 tests/test_broker.py && echo "broker_engine OK"
 python3 tests/fuzz_rules.py && echo "fuzz_rules OK"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/wcos-sec-smoke.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT

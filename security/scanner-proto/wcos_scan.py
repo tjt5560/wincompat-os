@@ -170,6 +170,12 @@ def scan_file(path: str, rules, hashes: dict, limits=None) -> dict:
         res["verdict"] = "error"
         res["reason"] = str(e)
         return res
+    return scan_data(res, data, t0, rules, hashes, limits)
+
+
+def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=None) -> dict:
+    """Scan bytes already read. Shared by the CLI (scan_file) and the sandboxed engine worker, which
+    receives a file descriptor and never opens paths itself."""
     digest = hashlib.sha256(data).hexdigest()
     res["sha256"] = digest
     res["size"] = len(data)

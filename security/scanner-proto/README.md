@@ -9,12 +9,14 @@ SHA-256 engine still works.
 |---|---|
 | `wcos_scan.py` | CLI: `scan PATH... [--quarantine] [--store DIR] [--json]`, `quarantine list\|restore\|delete` |
 | `archive_scan.py` | bounded in-memory unpacking of zip, 7z and cab (stdlib only) with depth, member-count, expanded-size, per-member, ratio, dictionary-size and time limits; fails closed with stable reason codes |
+| `wcos_broker.py`, `engine_worker.py`, `ipc.py`, `sandbox.py` | privilege-separated skeleton: broker owns files and quarantine, a sandboxed unprivileged worker scans an fd; Unix-socket service with SO_PEERCRED; see [ENGINE_BROKER_IPC.md](../../docs/security/ENGINE_BROKER_IPC.md) |
 | `quarantine.py` | move-to-quarantine (scrambled, mode 0600, store 0700), list, restore (exact content, mode, mtime; refuses overwrite), delete |
 | `rules/wcos-test.yar` | our own YARA rules: EICAR (as hex, so the file does not contain the literal string) and a harmless synthetic marker |
 | `rules/hashes.json` | SHA-256 block list containing only the EICAR test file hash |
 | `tests/test_archive.py` | 60 tests: every format x every limit, truncation, lying sizes, overlapping zip entries, encrypted, unsupported codecs, nesting, mutation fuzz, CLI exit codes |
 | `tests/archive_fixtures.py` | test-time archive writers (zip via stdlib; minimal 7z and cab writers); nothing is committed as a binary |
 | `VERDICT_FORMAT.md` | the frozen v1 JSON verdict format, archive limits and reason codes |
+| `tests/test_broker.py` | 31 tests: sandbox probes (EPERM for open/socket/exec/fork/write), scrubbed env, crash/hang/garbage replies fail closed, framing, service, CLI |
 | `tests/test_scanner.py` | 17 unit/CLI tests (incl. corrupt rule/hash file regressions) |
 | `tests/test_fault_injection.py` | 8 fault-injection tests: ENOSPC/EIO/EACCES injected at every step of quarantine and restore; the user's file is never lost and the store never holds partial entries |
 | `tests/fuzz_rules.py` | seeded fuzz of the hash-list loader, the YARA rule parser, `scan_file` on mutated PE/EICAR/noise, and the CLI error contract (exit 2, no traceback) |
@@ -51,6 +53,5 @@ compressed): all members were read and EICAR was found. Those libraries are not 
 Archives: zip (stored, deflate, bzip2, lzma), 7z (copy, LZMA, LZMA2, deflate, bzip2, BCJ/delta
 filters, encoded headers) and cab (stored, MSZIP). Not supported, so reported "unscannable" and
 never clean: encrypted members, 7z BCJ2/PPMd/AES, cab LZX/Quantum and multi-cabinet sets, tar/rar/iso,
-and installers or self-extractors that need to be run (NSIS, Inno, MSI). No real-time scanning, no
-broker, no privilege separation yet.
+and installers or self-extractors that need to be run (NSIS, Inno, MSI). No real-time scanning. Broker/engine split is a skeleton (deny-list seccomp, no systemd units, no uid drop here).
 XOR scrambling is obfuscation, not encryption. Rules are test rules only, not a malware database.

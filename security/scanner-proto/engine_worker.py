@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Unprivileged scan-engine worker. Started only by wcos_broker.py, never by users.
+
+Receives requests on an inherited socket (--fd), one file descriptor per scan request, and replies
+with a verdict. It loads rules and hashes, warms up every code path that would otherwise import or
+open something lazily, applies the sandbox (sandbox.py), and only then touches untrusted data.
+After that point it cannot open any path, create sockets, exec, fork or write to the file system.
+
+It has no ability to quarantine, delete or restore: those are broker actions. Its output is
+treated as untrusted by the broker and validated against a strict schema.
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import socket
+import stat
+import sys
+import time
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import ipc  # noqa: E402
+import sandbox  # noqa: E402
+import wcos_scan as ws  # noqa: E402
+
+
+def read_fd(fd: int, max_bytes: int):
+    """-> (data, None) or (None, reason). Never trusts st_size alone."""
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        return None, "not a regular file"
+    if st.st_size > max_bytes:
+        return None, "larger than size limit"
+    chunks, total = [], 0
+    while True:
+        b = os.read(fd, 1 << 20)
+        if not b:
+            break
+        total += len(b)
+        if total > max_bytes:
+            return None, "larger than size limit"
+        chunks.append(b)
+    return b"".join(chunks), None
+
+
+def warm_up(rules, hashes, limits):
+    """Exercise the scan path so no lazy import or file open happens after the sandbox is applied."""
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w") as z:
+        for i, m in enumerate((zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)):
+            z.writestr(zipfile.ZipInfo(f"w{i}"), b"warm-up " * 50, m)
+    for blob in (bio.getvalue(), b"MZ" + bytes(100), b"plain text"):
+        ws.scan_data({"path": "warmup", "verdict": "clean", "detections": [], "sha256": None}, blob,
+                     time.monotonic(), rules, hashes, limits)
+    (b"A\x00").decode("utf-16-le", "replace")
+    "n\u00e4me\x07".encode("utf-8", "replace").decode("utf-8", "replace").isprintable()
+    json.dumps({"warm": 1})
+    hashlib.sha256(b"x").hexdigest()
+
+
+def probe(name: str) -> dict:
+    """Sandbox self-tests, reachable only when the broker started this worker with --test-probes."""
+    def attempt(fn):
+        try:
+            fn()
+            return "allowed"
+        except OSError as e:
+            return os.strerror(e.errno).replace(" ", "_") if e.errno else "oserror"
+        except MemoryError:
+            return "MemoryError"
+    if name == "open_read":
+        return {"r": attempt(lambda: os.close(os.open("/etc/passwd", os.O_RDONLY)))}
+    if name == "open_write":
+        return {"r": attempt(lambda: os.open("/tmp/wcos-engine-probe", os.O_WRONLY | os.O_CREAT))}
+    if name == "socket":
+        return {"r": attempt(lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM))}
+    if name == "exec":
+        return {"r": attempt(lambda: os.execv("/bin/true", ["true"]))}
+    if name == "fork":
+        return {"r": attempt(lambda: os.fork())}
+    if name == "unlink":
+        return {"r": attempt(lambda: os.unlink("/tmp/wcos-engine-probe-none"))}
+    if name == "mkdir":
+        return {"r": attempt(lambda: os.mkdir("/tmp/wcos-engine-probe-dir"))}
+    if name == "env":
+        return {"env": sorted(os.environ)}
+    if name == "memory":
+        return {"r": attempt(lambda: bytearray(8 << 30))}
+    if name == "crash":
+        os.abort()
+    if name == "hang":
+        time.sleep(3600)
+    return {"r": "unknown probe"}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fd", type=int, required=True)
+    ap.add_argument("--rules", action="append")
+    ap.add_argument("--hashes")
+    ap.add_argument("--max-file-mb", type=int, default=256)
+    ap.add_argument("--as-mb", type=int, default=4096)
+    ap.add_argument("--test-probes", action="store_true")
+    ap.add_argument("--no-sandbox", action="store_true", help="tests only; the broker never passes this by default")
+    a = ap.parse_args(argv)
+    sock = socket.socket(fileno=a.fd)
+    try:
+        rules = ws.compile_rules(a.rules or [ws.DEFAULT_RULES])
+        hashes = ws.load_hashes(a.hashes or ws.DEFAULT_HASHES, required=bool(a.hashes))
+        if rules is None and not hashes:
+            raise ws.RuleError("no detection engine available")
+    except ws.RuleError as e:
+        ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False, "error": str(e)})
+        return 2
+    limits = ws.ascan.Limits()
+    warm_up(rules, hashes, limits)
+    status = {} if a.no_sandbox else sandbox.apply(address_space_mb=a.as_mb)
+    ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": True, "pid": os.getpid(), "sandbox": status,
+                        "engines": (["yara"] if rules is not None else []) + (["sha256"] if hashes else [])})
+    max_bytes = a.max_file_mb << 20
+    while True:
+        try:
+            req, fds = ipc.recv_msg(sock, expect_fds=(0, 1))
+        except ipc.IpcClosed:
+            return 0
+        except ipc.IpcError:
+            return 3                      # protocol violation: exit, the broker restarts a fresh worker
+        rid, op = req.get("id"), req.get("op")
+        reply = {"v": ipc.PROTO, "id": rid, "ok": True}
+        try:
+            if req.get("v") != ipc.PROTO or not isinstance(rid, int):
+                raise ValueError("bad request header")
+            if op == "scan" and len(fds) == 1:
+                name = str(req.get("name", "?"))[:1024]
+                t0 = time.monotonic()
+                res = {"path": name, "verdict": "clean", "detections": [], "sha256": None}
+                data, why = read_fd(fds[0], max_bytes)
+                if data is None:
+                    res.update(verdict="skipped", reason=why)
+                else:
+                    res = ws.scan_data(res, data, t0, rules, hashes, limits)
+                reply["result"] = res
+            elif op == "probe" and a.test_probes and not fds:
+                reply["result"] = probe(str(req.get("name")))
+            elif op == "quit" and not fds:
+                ipc.send_msg(sock, reply)
+                return 0
+            else:
+                raise ValueError(f"unsupported op or fd count: {op!r}/{len(fds)}")
+        except Exception as e:  # report, stay alive: the broker decides what a failure means
+            reply = {"v": ipc.PROTO, "id": rid if isinstance(rid, int) else 0, "ok": False,
+                     "error": {"code": "engine_error", "message": f"{type(e).__name__}: {e}"[:300]}}
+        finally:
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        ipc.send_msg(sock, reply)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

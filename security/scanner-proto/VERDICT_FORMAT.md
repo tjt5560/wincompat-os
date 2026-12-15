@@ -60,6 +60,8 @@ decompressor; sizes declared in headers are used only to reject early, never to 
 | codec dictionary (LZMA/LZMA2) | 64 MiB | `limit_memory` |
 | 7z header size | 16 MiB | `corrupt` |
 
+Broker-only codes (`wcos_broker.py`, see [ENGINE_BROKER_IPC.md](../../docs/security/ENGINE_BROKER_IPC.md)): `engine_crash`, `engine_timeout`, `engine_protocol`, `engine_error`. The engine could not give a trustworthy answer, so the verdict is `unscannable`.
+
 Other codes: `encrypted` (encrypted member or header; contents not inspected), `unsupported`
 (valid archive using a feature this prototype does not implement: see README), `corrupt`
 (malformed, truncated, overlapping zip entries, checksum mismatch, parser failure),

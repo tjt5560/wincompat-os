@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""wcos-broker prototype: owns every privileged action; the scan engine is a sandboxed child.
+
+  wcos_broker.py scan PATH... [--quarantine] [--store DIR] [--json]    one-shot, spawns a worker
+  wcos_broker.py serve --socket PATH [--allow-uid N]...                 local service for UI clients
+  wcos_broker.py status                                                  what the sandbox enforces
+
+The broker opens files, hands the engine an open read-only fd, validates the engine's reply against
+a strict schema, and performs quarantine itself. If the engine crashes, hangs, speaks out of
+protocol or cannot be sandboxed, the file gets an "unscannable" verdict (never "clean") and a
+fresh worker is started. The protocol is documented in docs/security/ENGINE_BROKER_IPC.md.
+
+Exit codes of scan: as wcos_scan.py (0 clean, 1 detections, 2 error, 3 unscannable).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import ipc  # noqa: E402
+import quarantine as qmod  # noqa: E402
+
+WORKER = os.path.join(HERE, "engine_worker.py")
+DEFAULT_STORE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+                             "wcos-sec", "quarantine")
+VERDICTS = {"clean", "malicious", "unscannable", "skipped", "error"}
+ENGINES = {"yara", "sha256"}
+HEX = re.compile(r"^[0-9a-f]{64}$")
+REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
+
+
+class BrokerError(Exception):
+    pass
+
+
+def _s(v, n):
+    return v[:n] if isinstance(v, str) else ""
+
+
+def validate_result(res, label: str) -> dict:
+    """The engine is untrusted: rebuild the verdict from known fields with bounded sizes."""
+    if not isinstance(res, dict):
+        raise ipc.IpcError("result is not an object")
+    verdict = res.get("verdict")
+    if verdict not in VERDICTS:
+        raise ipc.IpcError("unknown verdict")
+    out = {"path": label, "verdict": verdict, "detections": [], "sha256": None}
+    dets = res.get("detections", [])
+    if not isinstance(dets, list) or len(dets) > 1000:
+        raise ipc.IpcError("bad detections")
+    for d in dets:
+        if not isinstance(d, dict) or d.get("engine") not in ENGINES or not isinstance(d.get("name"), str):
+            raise ipc.IpcError("bad detection entry")
+        e = {"engine": d["engine"], "name": _s(d["name"], 256)}
+        if isinstance(d.get("member"), str):
+            e["member"] = _s(d["member"], 2048)
+        out["detections"].append(e)
+    if (verdict == "malicious") != bool(out["detections"]):
+        raise ipc.IpcError("verdict and detections disagree")
+    sha = res.get("sha256")
+    if sha is not None:
+        if not isinstance(sha, str) or not HEX.match(sha):
+            raise ipc.IpcError("bad sha256")
+        out["sha256"] = sha
+    for k in ("size", "ms"):
+        if isinstance(res.get(k), (int, float)) and not isinstance(res.get(k), bool):
+            out[k] = res[k]
+    for k in ("reason", "reason_code"):
+        if isinstance(res.get(k), str):
+            out[k] = _s(res[k], 512)
+    if verdict == "unscannable" and "reason_code" not in out:
+        raise ipc.IpcError("unscannable without reason_code")
+    arc = res.get("archive")
+    if isinstance(arc, dict):
+        a = {k: arc[k] for k in ("format", "members", "expanded_bytes", "max_depth")
+             if isinstance(arc.get(k), (str, int)) and not isinstance(arc.get(k), bool)}
+        probs = arc.get("problems", [])
+        if isinstance(probs, list):
+            a["problems"] = [{"code": _s(p.get("code"), 32), "reason": _s(p.get("reason"), 512),
+                              **({"member": _s(p["member"], 2048)} if isinstance(p.get("member"), str) else {})}
+                             for p in probs[:100] if isinstance(p, dict)]
+        out["archive"] = a
+    pe = res.get("pe")
+    if isinstance(pe, dict) and isinstance(pe.get("machine"), str) and isinstance(pe.get("sections"), int):
+        out["pe"] = {"machine": _s(pe["machine"], 16), "sections": pe["sections"]}
+    return out
+
+
+def failed(label: str, code: str, reason: str) -> dict:
+    """Fail-closed verdict when the engine could not produce a trustworthy answer."""
+    return {"path": label, "verdict": "unscannable", "detections": [], "sha256": None,
+            "reason_code": code, "reason": reason}
+
+
+class Engine:
+    """One sandboxed worker process, restarted on any failure."""
+
+    def __init__(self, rules=None, hashes=None, strict=True, test_probes=False, no_sandbox=False,
+                 timeout=90.0, startup_timeout=60.0, max_requests=500, max_file_mb=256, worker=None):
+        self.worker = worker or WORKER
+        self.rules, self.hashes, self.strict = rules or [], hashes, strict
+        self.test_probes, self.no_sandbox = test_probes, no_sandbox
+        self.timeout, self.startup_timeout = timeout, startup_timeout
+        self.max_requests, self.max_file_mb = max_requests, max_file_mb
+        self.proc = self.sock = None
+        self.status: dict = {}
+        self.served = 0
+        self.restarts = 0
+        self._id = 0
+
+    # -- lifecycle
+    def start(self):
+        parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        cmd = [sys.executable, "-I", self.worker, "--fd", str(child.fileno()), "--max-file-mb", str(self.max_file_mb)]
+        for r in self.rules:
+            cmd += ["--rules", r]
+        if self.hashes:
+            cmd += ["--hashes", self.hashes]
+        if self.test_probes:
+            cmd.append("--test-probes")
+        if self.no_sandbox:
+            cmd.append("--no-sandbox")
+        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}  # no inherited secrets
+        try:
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=None if os.environ.get("WCOS_BROKER_DEBUG") else subprocess.DEVNULL,
+                                         pass_fds=(child.fileno(),), env=env, cwd="/", start_new_session=True)
+        finally:
+            child.close()
+        self.sock = parent
+        self.sock.settimeout(self.startup_timeout)
+        try:
+            hello, _ = ipc.recv_msg(self.sock, expect_fds=0)
+        except (ipc.IpcError, OSError) as e:
+            self.kill()
+            raise BrokerError(f"engine failed to start: {e}") from None
+        if hello.get("op") != "hello" or hello.get("v") != ipc.PROTO or not hello.get("ok"):
+            self.kill()
+            raise BrokerError(f"engine refused to start: {str(hello.get('error', 'bad hello'))[:200]}")
+        sb = hello.get("sandbox")
+        self.status = {"sandbox": sb if isinstance(sb, dict) else {}, "engines": hello.get("engines", [])}
+        if self.strict and not self.no_sandbox:
+            missing = [k for k in REQUIRED_SANDBOX if self.status["sandbox"].get(k) is not True]
+            if missing:
+                self.kill()
+                raise BrokerError("engine sandbox incomplete, refusing to scan: missing " + ", ".join(missing))
+        self.served = 0
+
+    def kill(self):
+        if self.proc is not None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        if self.sock is not None:
+            self.sock.close()
+        self.proc = self.sock = None
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.settimeout(2)
+                ipc.send_msg(self.sock, {"v": ipc.PROTO, "id": 0, "op": "quit"})
+            except OSError:
+                pass
+        self.kill()
+
+    def _ensure(self):
+        if self.proc is None or self.proc.poll() is not None:
+            if self.proc is not None:
+                self.kill()
+                self.restarts += 1
+            self.start()
+        elif self.served >= self.max_requests:   # recycle: limits the impact of any engine memory leak
+            self.close()
+            self.restarts += 1
+            self.start()
+
+    # -- requests
+    def request(self, op: str, fd=None, **fields) -> dict:
+        """Send one request; returns the validated raw reply object. Raises on any failure."""
+        self._ensure()
+        self._id += 1
+        msg = {"v": ipc.PROTO, "id": self._id, "op": op, **fields}
+        self.sock.settimeout(self.timeout)
+        ipc.send_msg(self.sock, msg, [fd] if fd is not None else [])
+        rep, _ = ipc.recv_msg(self.sock, expect_fds=0)
+        if rep.get("v") != ipc.PROTO or rep.get("id") != self._id:
+            raise ipc.IpcError("reply does not match request")
+        self.served += 1
+        return rep
+
+    def scan_fd(self, fd: int, label: str) -> dict:
+        try:
+            rep = self.request("scan", fd=fd, name=label)
+            if rep.get("ok") is not True:
+                err = rep.get("error") if isinstance(rep.get("error"), dict) else {}
+                return failed(label, "engine_error", _s(err.get("message"), 300) or "engine reported an error")
+            return validate_result(rep.get("result"), label)
+        except TimeoutError:
+            self.kill()
+            return failed(label, "engine_timeout", f"engine did not answer within {self.timeout:g} s; worker killed")
+        except ipc.IpcClosed:
+            code = self._exit_note()
+            self.kill()
+            return failed(label, "engine_crash", f"engine died while scanning ({code}); worker restarted")
+        except (ipc.IpcError, OSError) as e:
+            self.kill()
+            return failed(label, "engine_protocol", f"invalid reply from engine: {str(e)[:200]}")
+
+    def _exit_note(self) -> str:
+        try:
+            rc = self.proc.wait(timeout=2)
+        except (subprocess.TimeoutExpired, AttributeError):
+            return "no exit status"
+        return f"signal {-rc}" if rc < 0 else f"exit {rc}"
+
+
+class Broker:
+    def __init__(self, engine: Engine, store: str = DEFAULT_STORE, max_file_size: int = 256 << 20):
+        self.engine, self.store, self.max_file_size = engine, store, max_file_size
+
+    def open_for_scan(self, path: str):
+        """Open read-only without following a final symlink or blocking on a FIFO. -> (fd, stat)."""
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise BrokerError("not a regular file")
+            return fd, st
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def scan_path(self, path: str, quarantine: bool = False) -> dict:
+        try:
+            fd, st = self.open_for_scan(path)
+        except BrokerError as e:
+            return {"path": path, "verdict": "skipped", "detections": [], "sha256": None, "reason": str(e)}
+        except OSError as e:
+            return {"path": path, "verdict": "error", "detections": [], "sha256": None,
+                    "reason": os.strerror(e.errno) if e.errno else str(e)}
+        try:
+            if st.st_size > self.max_file_size:
+                return {"path": path, "verdict": "skipped", "detections": [], "sha256": None,
+                        "reason": "larger than size limit"}
+            res = self.engine.scan_fd(fd, path)
+        finally:
+            os.close(fd)
+        if res["verdict"] == "malicious" and quarantine:
+            self._quarantine(path, st, res)
+        return res
+
+    def _quarantine(self, path: str, scanned: os.stat_result, res: dict) -> None:
+        """Quarantine is a broker action. Refuse if the path no longer names the file that was scanned."""
+        try:
+            now = os.lstat(path)
+            if (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != \
+                    (scanned.st_dev, scanned.st_ino, scanned.st_size, scanned.st_mtime_ns):
+                res["quarantine_error"] = "file changed after it was scanned; not quarantined"
+                return
+            meta = qmod.quarantine_file(path, self.store, res["detections"])
+            res["quarantined_as"] = meta["id"]
+        except (OSError, qmod.QuarantineError) as e:
+            res["quarantine_error"] = str(e)
+
+    def scan_client_fd(self, fd: int, label: str) -> dict:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return {"path": label, "verdict": "skipped", "detections": [], "sha256": None, "reason": "not a regular file"}
+        return self.engine.scan_fd(fd, label)
+
+
+# ----------------------------------------------------------------------------- local service
+
+def peer_uid(conn: socket.socket) -> int:
+    pid, uid, gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    return uid
+
+
+def handle_client(broker: Broker, conn: socket.socket, uid: int) -> None:
+    conn.settimeout(30)
+    for _ in range(1000):
+        try:
+            req, fds = ipc.recv_msg(conn, expect_fds=(0, 1))
+        except (ipc.IpcClosed, TimeoutError):
+            return
+        except (ipc.IpcError, OSError):
+            return                                 # malformed: drop the connection, say nothing
+        rid, op = req.get("id"), req.get("op")
+        try:
+            if req.get("v") != ipc.PROTO or not isinstance(rid, int):
+                raise ValueError("bad request header")
+            if op == "ping" and not fds:
+                rep = {"pong": True, "engine": broker.engine.status, "restarts": broker.engine.restarts}
+            elif op == "scan" and len(fds) == 1:   # the client proves it can read the file by passing it
+                rep = {"result": broker.scan_client_fd(fds[0], str(req.get("name", "fd"))[:1024])}
+            elif op == "scan_path" and not fds:    # path-based: only for the broker's own user
+                if uid != os.geteuid():
+                    raise PermissionError("scan_path is only allowed for the broker's own uid; pass an fd instead")
+                rep = {"result": broker.scan_path(str(req.get("path", "")), bool(req.get("quarantine")))}
+            elif op == "quarantine_list" and not fds:
+                if uid != os.geteuid():
+                    raise PermissionError("not allowed")
+                rep = {"items": qmod.list_quarantine(broker.store)}
+            else:
+                raise ValueError(f"unsupported op or fd count: {str(op)[:40]!r}/{len(fds)}")
+            out = {"v": ipc.PROTO, "id": rid, "ok": True, **rep}
+        except PermissionError as e:
+            out = {"v": ipc.PROTO, "id": rid if isinstance(rid, int) else 0, "ok": False,
+                   "error": {"code": "denied", "message": str(e)}}
+        except Exception as e:
+            out = {"v": ipc.PROTO, "id": rid if isinstance(rid, int) else 0, "ok": False,
+                   "error": {"code": "bad_request", "message": f"{type(e).__name__}: {e}"[:200]}}
+        finally:
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        try:
+            ipc.send_msg(conn, out)
+        except (OSError, ipc.IpcError):
+            return
+
+
+def serve(broker: Broker, sock_path: str, allowed_uids, stop=None, accept_timeout: float = 0.5) -> None:
+    d = os.path.dirname(os.path.abspath(sock_path))
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if os.path.exists(sock_path):
+        if not stat.S_ISSOCK(os.lstat(sock_path).st_mode):
+            raise BrokerError(f"{sock_path} exists and is not a socket")
+        os.unlink(sock_path)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        srv.bind(sock_path)
+    finally:
+        os.umask(old)
+    srv.listen(8)
+    srv.settimeout(accept_timeout)
+    allowed = set(allowed_uids)
+    try:
+        while not (stop is not None and stop.is_set()):
+            try:
+                conn, _ = srv.accept()
+            except TimeoutError:
+                continue
+            with conn:
+                try:
+                    uid = peer_uid(conn)
+                except OSError:
+                    continue
+                if uid not in allowed:
+                    continue                      # not on the allow-list: close without a word
+                handle_client(broker, conn, uid)
+    finally:
+        srv.close()
+        try:
+            os.unlink(sock_path)
+        except OSError:
+            pass
+
+
+def client_request(sock_path: str, op: str, fd=None, timeout=30, **fields) -> dict:
+    """Tiny client used by tests and by the future UI."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(sock_path)
+        ipc.send_msg(s, {"v": ipc.PROTO, "id": 1, "op": op, **fields}, [fd] if fd is not None else [])
+        rep, _ = ipc.recv_msg(s, expect_fds=0)
+        return rep
+    finally:
+        s.close()
+
+
+# ----------------------------------------------------------------------------- CLI
+
+def iter_paths(paths):
+    for p in paths:
+        if os.path.islink(p):
+            continue
+        if os.path.isdir(p):
+            for root, _dirs, files in os.walk(p):
+                for n in files:
+                    fp = os.path.join(root, n)
+                    if not os.path.islink(fp):
+                        yield fp
+        else:
+            yield p
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="wcos-broker", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("scan", "serve", "status"):
+        p = sub.add_parser(name)
+        p.add_argument("--store", default=DEFAULT_STORE)
+        p.add_argument("--rules", action="append")
+        p.add_argument("--hashes")
+        p.add_argument("--allow-unsandboxed", action="store_true",
+                       help="run the engine even if the sandbox is incomplete (development only)")
+        if name == "scan":
+            p.add_argument("paths", nargs="+")
+            p.add_argument("--quarantine", action="store_true")
+            p.add_argument("--json", action="store_true")
+        if name == "serve":
+            p.add_argument("--socket", required=True)
+            p.add_argument("--allow-uid", type=int, action="append", default=[])
+    a = ap.parse_args(argv)
+    eng = Engine(rules=a.rules, hashes=a.hashes, strict=not a.allow_unsandboxed)
+    broker = Broker(eng, a.store)
+    try:
+        if a.cmd == "status":
+            eng.start()
+            print(json.dumps(eng.status, indent=2))
+            return 0
+        if a.cmd == "serve":
+            eng.start()
+            serve(broker, a.socket, {os.geteuid(), *a.allow_uid})
+            return 0
+        eng.start()
+        results = []
+        try:
+            for fp in iter_paths(a.paths):
+                results.append(broker.scan_path(fp, a.quarantine))
+        except KeyboardInterrupt:
+            return 2
+        det = sum(r["verdict"] == "malicious" for r in results)
+        uns = sum(r["verdict"] == "unscannable" for r in results)
+        if a.json:
+            print(json.dumps({"schema_version": 1, "summary": {"files_scanned": len(results), "detected": det,
+                                                              "unscannable": uns, "engine": eng.status},
+                              "results": results}, indent=2))
+        else:
+            for r in results:
+                if r["verdict"] == "malicious":
+                    print("DETECTED ", r["path"] + ":", ", ".join(d["name"] for d in r["detections"]),
+                          f"-> quarantined as {r['quarantined_as']}" if "quarantined_as" in r else "")
+                elif r["verdict"] != "clean":
+                    print(f"{r['verdict'].upper():9}", r["path"] + ":", r.get("reason_code", ""), r.get("reason", ""))
+            print(f"scanned {len(results)} files, {det} detected, {uns} unscannable (sandboxed engine)")
+        return 1 if det else (3 if uns else 0)
+    except BrokerError as e:
+        print(f"wcos-broker: {e}", file=sys.stderr)
+        return 2
+    finally:
+        eng.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

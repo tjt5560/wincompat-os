@@ -1,0 +1,92 @@
+# Engine / broker split and IPC (skeleton, protocol v1)
+
+Status: working skeleton, Dec 14, 2026 (NEXT_ACTIONS S2 / S5). Code: `security/scanner-proto/`
+(`wcos_broker.py`, `engine_worker.py`, `ipc.py`, `sandbox.py`); tests: `tests/test_broker.py` (31 tests).
+It implements the privilege separation in [SECURITY_SUITE_ARCHITECTURE.md](SECURITY_SUITE_ARCHITECTURE.md)
+for the on-demand scanner. It is a skeleton: see "What is not done".
+
+## Roles
+
+| Process | Runs as | May | May not |
+|---|---|---|---|
+| **Broker** (`wcos_broker.py`) | the service account (root or a dedicated user in the real system) | open files, hand an open read-only fd to the engine, validate the engine's reply, quarantine, restore, delete, talk to UI clients, restart the engine | parse untrusted file formats |
+| **Engine worker** (`engine_worker.py`) | child of the broker, sandboxed | read the fd it is given, run YARA / SHA-256 / archive unpacking, answer on its socket | open any path, create sockets, exec, fork, write files, change identity, quarantine anything |
+| **UI / CLI client** | the user | ask the broker to scan (by passing an fd) | anything privileged directly |
+
+Everything that parses attacker-controlled bytes (PE headers, archives, YARA matching) is in the engine.
+Everything that changes the system (quarantine, restore, delete, policy) is in the broker. The
+broker never trusts the engine: its reply is rebuilt field by field (`validate_result`).
+
+## Transport and framing
+
+AF_UNIX `SOCK_STREAM`. Engine: a `socketpair` created by the broker and inherited by the worker as
+fd N (`--fd N`); the worker's environment is scrubbed to `PATH`, `LANG`, `PYTHONDONTWRITEBYTECODE`
+(no inherited secrets). UI clients: a named socket created mode 0600 in a 0700 directory; the broker
+checks `SO_PEERCRED` against an allow-list of uids and silently closes other peers.
+
+Each message: 4-byte big-endian length N (1 ≤ N ≤ 1 MiB), then N bytes of UTF-8 JSON (one object).
+File descriptors travel as `SCM_RIGHTS` with the message. The receiver declares the fd counts it
+accepts; any other count is a protocol error and every received fd is closed. Violations drop the
+connection (engine side: the worker exits and the broker starts a fresh one).
+
+Every request: `{"v":1,"id":<int>,"op":"..."}`. Every reply: `{"v":1,"id":<same>,"ok":true|false, ...}`;
+failures carry `"error":{"code","message"}`. A reply whose `id` does not match is a protocol error.
+
+## Operations
+
+Broker to engine:
+
+| op | fds | request fields | reply |
+|---|---|---|---|
+| (engine start) | 0 | engine to broker first: `{"op":"hello","ok":true,"pid","sandbox":{...},"engines":[...]}` | broker refuses an engine whose sandbox lacks `rlimits`, `no_new_privs` or `seccomp` |
+| `scan` | 1 (read-only regular file) | `name` (label only) | `result`: the verdict object of [VERDICT_FORMAT.md](../../security/scanner-proto/VERDICT_FORMAT.md) |
+| `quit` | 0 | | `ok` |
+| `probe` | 0 | `name` | sandbox self-tests; **refused unless the broker started the worker with `--test-probes`** (tests only) |
+
+Client to broker (`wcos_broker.py serve`):
+
+| op | fds | notes |
+|---|---|---|
+| `ping` | 0 | `pong`, engine sandbox status, restart count (feeds the Security Center protection status) |
+| `scan` | 1 | the client proves it can read the file by passing it; works for any allow-listed uid |
+| `scan_path` | 0 | broker opens the path (`O_NOFOLLOW`, regular files only, never blocks on FIFOs); only for the broker's own uid, to avoid a confused deputy; optional `quarantine` |
+| `quarantine_list` | 0 | broker's own uid only |
+
+## Sandbox layers (`sandbox.py`, reported in `hello.sandbox`)
+
+`rlimits` (address space 4 GiB, CPU, 32 fds, file size 0, no core), `net_ns` (empty network
+namespace via unshare, user namespace if unprivileged), `uid_dropped` (only when started as root),
+`no_new_privs`, `seccomp` (BPF with an architecture check; x86-64 only). The seccomp policy is a
+**deny-list**: opening any path, sockets, exec, fork/clone, ptrace, mounts, namespaces, bpf,
+io_uring, module and key syscalls, creating or changing files, identity changes, memfd. Rules and
+a warm-up scan are loaded before the filter goes on, so the worker never needs to open a file later.
+Verified by probes: the worker really gets EPERM for each of them.
+
+## Fail closed
+
+| Situation | Verdict | `reason_code` |
+|---|---|---|
+| engine crashes mid-scan | `unscannable` | `engine_crash` (worker restarted; the same file is not retried) |
+| engine does not answer within the timeout (90 s) | `unscannable`, worker killed | `engine_timeout` |
+| garbled, oversized, mismatched or self-contradictory reply | `unscannable` | `engine_protocol` |
+| engine reports an internal error | `unscannable` | `engine_error` |
+| sandbox incomplete, rules unreadable, worker will not start | no scan, exit 2 | (BrokerError) |
+| file replaced between scan and quarantine | verdict kept, not quarantined | `quarantine_error` |
+
+The worker is recycled after 500 requests. A file that kills the engine gets no second attempt.
+
+## What is not done (honest list)
+
+- seccomp is a deny-list, not the allow-list the architecture calls for; that needs a syscall trace
+  of the engine in the target image. x86-64 only.
+- Dropping to a dedicated uid needs the broker to run as root; this box has no root, so
+  `uid_dropped` is false here and untested. Landlock and a mount/PID namespace are not applied yet
+  (Landlock needs the kernel option in [KERNEL_CONFIG_PROPOSAL.md](KERNEL_CONFIG_PROPOSAL.md)).
+- No systemd units (supervision, restart policy, socket activation): blocked on the systemd guest image.
+- One engine, requests handled one at a time; no pool, no priorities, no per-user rate limit.
+- Quarantine still works by path with an inode/size/mtime check. Closing the remaining
+  window needs a quarantine API that works on the scanned fd (open item with the quarantine fixes).
+- The client wire format is JSON over a Unix socket (varlink-shaped). **Decision needed (S5):**
+  keep that for the Security Center UI API, or expose the same operations over D-Bus. Recommendation:
+  varlink-style JSON at M1 (fd passing, no extra daemon, trivial to test), add a D-Bus facade only if
+  the shell needs it.
