@@ -14,6 +14,8 @@ sudo install -d "$D/opt/wcos/apps" "$D/results"
 sudo install -m 0644 "$WORK"/apps/*.exe "$D/opt/wcos/apps/"
 sudo install -m 0755 "$HERE/guest/wcos-guest-init" "$D/sbin/wcos-guest-init"
 sudo install -m 0755 "$HERE/guest/wcos-wine-tests.sh" "$HERE/guest/wcos-diag.sh" "$D/opt/wcos/"
+# Security's scan broker (modules, rules, config, unit, bus activation and policy), copied unchanged
+"$HERE/install-security.sh" "$D"
 # Pinned app folders (portable apps unpacked by compat/apps/fetch-apps.sh into $WORK/app-cache/appdirs)
 if [ -d "$WORK/app-cache/appdirs" ]; then
   sudo install -d "$D/opt/wcos/appdirs"

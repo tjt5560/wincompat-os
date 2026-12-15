@@ -7,7 +7,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"; DIR="$WORK/rootfs-wine"; IMG="$WORK/rootfs-wine.ext4"
 "$ROOT/compat/apps/fetch-apps.sh"
-PKGS="mount,util-linux,wine,wine64,wine32:i386,xvfb,x11-apps,x11-utils,netpbm,procps,kmod,psmisc,coreutils,ca-certificates,fonts-dejavu-core"
+# python3-dbus-next + dbus-daemon/dbus-system-bus-common: Security's org.wcos.Security1 broker (scan hook)
+PKGS="mount,util-linux,wine,wine64,wine32:i386,xvfb,x11-apps,x11-utils,netpbm,procps,kmod,psmisc,coreutils,ca-certificates,fonts-dejavu-core,python3-dbus-next,dbus-daemon,dbus-system-bus-common"
 start=$(date +%s)
 if [ ! -f "$DIR/.complete" ]; then
   sudo rm -rf "$DIR"
@@ -17,6 +18,7 @@ if [ ! -f "$DIR/.complete" ]; then
     trixie "$DIR" http://deb.debian.org/debian
   sudo touch "$DIR/.complete"
 fi
+"$HERE/ensure-pkgs.sh" "$DIR" "$PKGS"   # packages added since the cached tree was made
 WORK="$WORK" "$HERE/install-guest.sh" "$DIR"   # guest init, tests, apps, wcos-app account (uid 1001)
 # sparse image: fixed headroom for the Wine prefix, installs and test data
 SIZE_MB=$(( $(sudo du -sm "$DIR" | cut -f1) + ${ROOTFS_HEADROOM_MB:-6144} ))
