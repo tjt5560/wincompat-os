@@ -69,7 +69,7 @@ bundles = c.get("bundle", [])
 for e in c.get("app", []) + bundles:
     if e["status"].startswith("passes-in-guest"):
         ok(bool(HEX64.match(e.get("guest_rootfs_sha256", ""))), f"{e['id']}: passes-in-guest names guest_rootfs_sha256")
-        ok(str(e.get("guest_log", "")).startswith("testing/results/"), f"{e['id']}: passes-in-guest names guest_log")
+        ok(str(e.get("guest_log", "")).startswith(("testing/evidence/", "testing/results/")), f"{e['id']}: passes-in-guest names guest_log")
 ok(len(bundles) >= 1, f"corpus has whole-folder bundles ({len(bundles)})")
 ok(len({b["install_dir"] for b in bundles}) == len(bundles), "bundle install_dir unique")
 for b in bundles:
