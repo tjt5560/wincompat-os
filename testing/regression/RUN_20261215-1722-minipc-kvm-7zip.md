@@ -60,3 +60,5 @@ Offline verdict: FAIL. The suite entry reports this failure correctly, so no sui
 - Host reason text: Compat reports that its host printed `LAUNCHSCAN: 7zip FAIL` with the reason "7zip mode did not go through sudo (via=sudo)". That line is not in any saved file, so Testing could not verify it directly. `launch-scan-test.sh` adds that reason whenever the guest RESULT line is not `RESULT launch-scan 7zip via=sudo PASS`, and the guest printed `via=sudo` and the runuser argv for every launch, so the reason is misleading. Fixing the wording is a Compat item.
 - `compat/apps/corpus.toml` is not changed by this run. Compat says it stays not-run for 7-Zip; the file as committed still records `7zip-7zr-26.06` as `passes-in-guest` from the 08:11 box `boot.qemu.wine-7zip` run, which is a different test path (not this launch-scan run).
 - Not a flake: this is a deterministic failure with a stated cause under investigation by Compat, so nothing is added to `FLAKES.md`.
+
+Follow-up: box TCG runs after `b08fff5` are still FAIL (rc=53); see `RUN_20261215-1750-box-tcg-7zip-after-b08fff5.md`.
