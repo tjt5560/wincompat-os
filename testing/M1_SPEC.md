@@ -120,3 +120,7 @@ test; QEMU is used heavily; boundaries are fuzzed; failures are injected; saniti
 
 5 engineers: 1 lead, 2 farm/infra (runners, lab hardware), 1 test framework, 1 app-corpus/AppDB
 seed. Hardware budget: 3 lab machines + remote-management kit; 4 KVM runners (16 vCPU, 64 GB).
+
+## 6. Phase 2 Testing items
+
+- **PC smoke-all as a normal user (non-root).** The Phase 1 smoke-all runs on the test mini PC ran as root. Running as root hides the uid-zero launcher cases (`compat.launcher-unit` skips as root since Compat `8ae14ac`) and the page-0 mapping cases (the PE loader fix in `8ae14ac` is only exercised under a root runner). Both modes, root and normal user, need covering later.
