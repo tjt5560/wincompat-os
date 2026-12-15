@@ -168,6 +168,14 @@ expect_stdout = ["test-boot-test-console: 7 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
+# SecurityBot 874d76b/b006865: guest firewall probe build checks (no QEMU).
+[[test]]
+name = "security.firewall-guest-build"
+cmd = "security/firewall/guest/tests/test_guest_build.sh"
+expect_stdout = ["test_guest_build: 52 passed, 0 failed"]
+tags = ["fast", "security"]
+timeout = 120
+
 # systemd UEFI guest image (kernel/systemd-image/, KernelBot 2752013). Unverified: added without a run.
 # The scripts build the image (sudo mmdebstrap) when it is missing, so the cmd first SKIPs (exit 77)
 # if the base image or the OVMF firmware is absent instead of building or failing.
