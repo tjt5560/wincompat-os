@@ -6,6 +6,8 @@
 #   requires       executables that must be on PATH, else the test is SKIPPED
 #   tags           "fast" runs on every change; "slow" (QEMU, kernel) on demand / nightly
 #   timeout        seconds (default 120)
+#   skip_exit_code exit code that means SKIP (default 77; false disables). The reason is the first
+#                  output line starting with "SKIP:". Ignored if expect_exit equals this code.
 
 [[test]]
 name = "peloader.unit+asan+cli"
@@ -43,7 +45,7 @@ tags = ["fast", "compat"]
 [[test]]
 name = "shell.mockup.render"
 cmd = "python3 shell/mockup/screenshot.py"
-expect_stdout = ["mockup render OK", "shell mockup tests: ", " 0 failed"]
+expect_stdout = ["mockup render OK", "shell mockup tests: ", " 0 failed", "screenshot baselines: 6 matched, 0 differ"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120

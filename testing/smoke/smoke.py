@@ -12,6 +12,11 @@ testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
   --tags all     select every test regardless of tags.
   --results-dir  where run directories go (default: <repo>/testing/results).
 
+Skip: besides a missing tool in `requires`, a test that exits with the skip exit code (default 77,
+the automake convention; per-entry `skip_exit_code = N`, or `skip_exit_code = false` to disable) is
+recorded as "skip", with the reason taken from the first output line starting with "SKIP:" (else
+"exit N (skip exit code)"). An entry whose expect_exit equals its skip exit code is not skipped.
+
 Statuses: pass | fail | skip | timeout.  A timeout is its own status (exit recorded as 124, the
 GNU timeout convention, never null) and counts as a failure for the process exit code; the whole
 process tree of the test is killed so no orphans (e.g. a QEMU) keep running.
@@ -30,6 +35,26 @@ import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TIMEOUT_EXIT = 124
+SKIP_EXIT = 77  # automake convention; override per entry with skip_exit_code
+
+
+def skip_exit_code(t):
+    """The exit code that means SKIP for this entry, or None if disabled."""
+    v = t.get("skip_exit_code", SKIP_EXIT)
+    if v is False or v is None:
+        return None
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 < v < 256:
+        raise ValueError(f"{t['name']}: skip_exit_code must be an exit code 1-255 or false, got {v!r}")
+    return v
+
+
+def skip_reason(out, code):
+    for line in out.splitlines():
+        if line.lstrip().startswith("SKIP:"):
+            return line.strip()
+    return f"exit {code} (skip exit code)"
+
+
 IMAGE_RE = re.compile(r"kernel/boot/work/[A-Za-z0-9_./+-]+")
 IMAGE_NAME = re.compile(r"(^bzImage|^vmlinuz|^Image|\.ext4$|\.img$|\.qcow2$|\.iso$|^initramfs.*\.cpio(\.gz)?$)")
 # Scripts that build/consume an image without naming it on the command line.
@@ -91,6 +116,9 @@ def run_test(t, outdir):
         code = TIMEOUT_EXIT
     secs = round(time.monotonic() - start, 2)
     (outdir / f"{name}.log").write_text(out)
+    sc = skip_exit_code(t)
+    if not timed_out and sc is not None and code == sc and t.get("expect_exit", 0) != sc:
+        return {**base, "status": "skip", "reason": skip_reason(out, code), "seconds": secs, "exit": code}
     problems = []
     if timed_out:
         problems.append(f"timeout after {limit}s")
@@ -207,6 +235,10 @@ def select(suite_path, tags, only):
         if t["name"] in seen:
             sys.exit(f"smoke: {suite_path}: duplicate test name {t['name']!r}")
         seen.add(t["name"])
+        try:
+            skip_exit_code(t)
+        except ValueError as e:
+            sys.exit(f"smoke: {suite_path}: {e}")
     want = None if "all" in tags else set(tags)
     return tests, [t for t in tests if (want is None or want & set(t.get("tags", []))) and only in t["name"]]
 
