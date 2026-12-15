@@ -22,6 +22,14 @@ flowchart LR
   LAB["6 Testing<br/>isolated malware-sample lab (M8)"]
   BETA(["Public beta M24-28"])
   BOOT(["First bootable system M6-9"])
+  GUEST["1 Kernel<br/>systemd UEFI guest image, -smp 4 (wave 0)"]
+  SUPT["6 Testing<br/>service supervision tests<br/>(kill/restart within 2 s)"]
+  UPDT["6 Testing / 8 Installer<br/>update, A/B rollback and<br/>installer power-loss tests"]
+  EGRT["6 Testing<br/>no-egress-by-default tests"]
+  GATES["6 Testing<br/>fuzz gates + -smp gates<br/>(M1 criteria 9, 11)"]
+  SCHEMA2["4 Shell / 8 Installer<br/>shared settings schema<br/>(wave 2)"]
+  BASM["systemd-boot automatic<br/>boot assessment (try counter)"]
+  AB2["8 Installer M2<br/>A/B updates with automatic rollback<br/>(proposed M14)"]
 
   LEGAL --> CMP1 & SHL1 & DRV1
   DEVEX --> TEST1
@@ -47,7 +55,26 @@ flowchart LR
   SHL1 -.-> SHL2
   SS2 --> ALPHA
   ALPHA --> BETA
+  GUEST -->|"supervision, update and egress tests need it"| SUPT & UPDT & EGRT
+  GUEST --> AB2
+  BASM -->|"boot counting for rollback"| AB2
+  SEC1 -->|"signed slot images (M10)"| AB2
+  SCHEMA2 --> SHL1 & INS1
+  GATES -->|"merge gates (wave 0/1)"| TEST1
+  SCHEMA2 -.->|"settings parser fuzz target"| GATES
 ```
+
+Reliability, privacy and update dependencies from the re-sequenced plan (added Dec 14, 2026;
+waves refer to [PROJECT_PLAN.md](PROJECT_PLAN.md) "Re-sequenced delivery order"):
+
+- **systemd guest image** (KernelBot, wave 0): prerequisite for the service supervision tests,
+  the update / A/B rollback tests, the installer power-loss test and the no-egress-by-default tests.
+  None of those tests is built yet.
+- **A/B rollback** (Installer M2, proposed M14): needs the systemd guest image, systemd-boot
+  automatic boot assessment, and signed slot images from Security M1.
+- **Settings schema** shared by shell and installer (wave 2): Shell M1 Personalization and the
+  Installer M1 first-boot hand-off both read and write it; its parser is a fuzz target.
+- **Fuzz and -smp gates** (Testing, wave 0/1) gate merges in the Testing M1 farm.
 
 ## Dependency table
 
@@ -72,6 +99,10 @@ flowchart LR
 | Security suite M2 | Settings app hosting the Security Center page; notifications/tray status | Shell M2 | M15 | Settings page API, notification API |
 | Security suite M2 | signed definition update channel (separate from OS images) | Installer/Updates M1 | M12 | signed manifest format, hosting/mirror |
 | Security suite M3 | sandboxing primitives | Security M2 (sandboxing) | M18 | seccomp/Landlock profiles |
+| Supervision, update/A/B, power-loss and egress tests | systemd-based UEFI QEMU guest image (`-smp 4`) | Kernel (wave 0) | before those tests can be built | guest boots to systemd `multi-user`; services are systemd units |
+| A/B rollback (Installer M2, proposed M14) | systemd guest image; systemd-boot automatic boot assessment; signed slot images | Kernel, Security M1 | M14 (proposed) | "corrupt slot B ⇒ boots slot A" in QEMU; signed manifest ([ARCHITECTURE.md](ARCHITECTURE.md) "Update model") |
+| Shell M1 Personalization, Installer M1 first-boot hand-off | shared settings schema | Shell (wave 2) | M9 / M12 | validated `settings.toml`: unknown keys ignored, invalid values fall back to defaults, file fuzzed |
+| All merges (Testing M1 farm) | fuzz gates (short seeded run per change, long nightly run) and `-smp` gates (boot tests with ≥ 2 vCPUs, default 4) | Testing | M4 | [testing/M1_SPEC.md](../testing/M1_SPEC.md) criteria 9 and 11 |
 
 ## Critical path to the first bootable system (M6–M9)
 
@@ -118,3 +149,13 @@ The suite (team 7, see [PROJECT_PLAN.md](PROJECT_PLAN.md) "Built-in security sui
   3 months; the tightest new dependency is the malware lab (M8) for measured detection rates.
   If Settings slips, Security Center v1 can ship as a temporary standalone window.
 - **Public beta (M24–M28):** suite M2 must be complete; suite M3 (M30) follows shortly after.
+
+### Reliability and update dependencies (added Dec 14, 2026)
+
+- **Foundations (wave 0):** the systemd UEFI guest image is on the path to the supervision, update,
+  power-loss and egress tests; until it exists, those tests stay unbuilt. The fuzz and `-smp`
+  gates sit on the Testing M1 merge gate (step 2 of the first-bootable-system path).
+- **Shell M1 / Installer M1:** both depend on the shared settings schema (wave 2).
+- **A/B updates (proposed M14):** longest new chain is systemd guest image → boot assessment +
+  Security M1 signing (M10) → A/B rollback test. If tjt5560 does not approve moving A/B from M20 to
+  M14, this chain moves back to M20 and stops gating the daily-driver alpha.
