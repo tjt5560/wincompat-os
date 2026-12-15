@@ -70,7 +70,7 @@ a charter date and need the owner's approval.
 | **1 Core that must not break** | M1 – M9 | Testing M1 farm incl. fuzz/QEMU (M4); Kernel M1 (M6); Compat M1 (M6); **Shell M1: taskbar edges, removable Recommended, never-combine, search choice and the Personalization page are built before Explorer polish** (M9); Security M1 privacy defaults designed in | Shell Personalization page moves from M15 to M9 |
 | **2 Daily-use trust** | M10 – M14 | Security M1 scanner, quarantine and firewall as supervised services (M10); Installer M1 with **local account default, privacy screen, search choice, no bundled apps** (M12); settings schema shared by shell and installer | none |
 | **3 Updates you can trust** | M12 – M14 | A/B updates with automatic rollback and boot-health check | **proposed: Installer M2 A/B moves from M20 to M14** so daily-driver alpha users get safe updates |
-| **4 Alpha hardening** | M14 – M18 | Compat M2 coverage; Security M2 real-time protection with fail-open degraded mode and signed anonymous definition updates; Settings and Security Center (M15–M18) | none |
+| **4 Alpha hardening** | M14 – M18 | Compat M2 coverage; Security M2 real-time protection with degraded-mode behaviour (fail-open vs fail-closed **pending tjt5560's decision**; M1 stays fail-closed) and signed anonymous definition updates; Settings and Security Center (M15–M18) | none |
 | **5 Flashy / later** | M24 – M36 | DirectX/HDR/VRR/low-latency games (Graphics M3, M28); high-fidelity visual polish (Shell M3, M24); ML heuristics and cloud reputation (Security M3–M4, opt-in); differentiated shell features (M36) | explicitly after reliability and privacy gates are met |
 
 Rule for conflicts: if a flashy item and a reliability or privacy gate compete for the same
