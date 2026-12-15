@@ -10,7 +10,8 @@
 
 ## 1. Policy
 
-- **Allowed:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0.
+- **Allowed:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, NCSA.
+  NCSA was added by the coordinator on Dec 15, 2026 for all uses, as a permissive BSD-like licence.
 - **Needs a Coordinator OK:** LGPL, CC0, and anything unusual.
 - **Denied:** GPL or AGPL in statically linked userspace code, SSPL, and anything with no licence or an unknown one.
 
@@ -43,7 +44,7 @@ Licences were read from crates.io metadata on Dec 15, 2026 and must be confirmed
 | serde | 1.0.230 | MIT OR Apache-2.0 | Allowed |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | Allowed |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | Allowed |
-| libfuzzer-sys (fuzz target only, not shipped) | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | NCSA is not on the allowed list, so it counts as "unusual": **needs a Coordinator OK** |
+| libfuzzer-sys (fuzz target only, not shipped) | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | Allowed: NCSA is on the Allowed list for all uses (coordinator ruling, Dec 15, 2026) |
 
 Transitive dependencies of these crates are not listed: there is no local crate cache or \`Cargo.lock\` to read
 them from offline. \`cargo-deny\` will enforce this policy on them at vendoring time, and each one then gets a row
@@ -54,7 +55,7 @@ in the table above.
 | Component | Licence | Approval | Scope |
 |---|---|---|---|
 | Wine | LGPL-2.1-or-later | Approved by tjt5560's project rules; Compat asked for it to be listed here | Dynamically loaded, shipped unmodified from upstream Debian packages (Wine 10.0). See [compat/WINE_INTEGRATION.md](compat/WINE_INTEGRATION.md) sections 1 and 2 (LGPL-2.1+, shipped as shared libraries and PE modules) and clean-room guidelines section 4.5 ("Wine is LGPL-2.1-or-later ... keep it replaceable (shared libraries / PE modules, dynamic linking)"). |
-| 7-Zip test corpus | LGPL-2.1-or-later (\`compat/apps/corpus.toml\`: "LGPL-2.1-or-later (7-Zip; see https://www.7-zip.org/license.txt)"; the 7z installer entry adds "with unRAR restriction") | Compat asked for it to be listed here as an existing Coordinator-OK LGPL entry | Test corpus only: binaries are not committed, downloaded from the official source by \`compat/apps/fetch-apps.sh\`, pinned by SHA-256, and not shipped in a release. Note: the Wine test image build does copy the pinned \`7zr.exe\` into \`/opt/wcos/apps/\` (\`kernel/systemd-image/build-image.sh\`), so "never shipped" holds only as long as that image stays a test image. |
+| 7-Zip test corpus | LGPL-2.1-or-later (\`compat/apps/corpus.toml\`: "LGPL-2.1-or-later (7-Zip; see https://www.7-zip.org/license.txt)"; the 7z installer entry adds "with unRAR restriction") | Compat asked for it to be listed here as an existing Coordinator-OK LGPL entry | Test corpus only: binaries are not committed, downloaded from the official source by \`compat/apps/fetch-apps.sh\`, pinned by SHA-256, and not shipped in a release. Note: the Wine test image build does copy the pinned \`7zr.exe\` into \`/opt/wcos/apps/\` (\`kernel/systemd-image/build-image.sh\`), so "never shipped" holds only as long as that image stays a test image. If the Wine image ever goes beyond test-only, this entry is reviewed again first. |
 
 ## 4. Security references (docs/research/security-references.md, commit be377fd)
 
@@ -72,6 +73,11 @@ Found by searching the repo for packages installed into images or used by tests 
 the Debian copyright files or Python package metadata on the box, as noted. "To review" means not yet placed
 against section 1; it is not a finding of non-compliance. Separate programs run as their own processes are not
 "statically linked userspace code", but the review should confirm how each one is used.
+
+Note (coordinator ruling, Dec 15, 2026): GPL programs shipped as separate binaries (the kernel, systemd,
+BusyBox, util-linux, nftables) are fine to bundle alongside our code if we include their source and licence
+texts. Completing this table, meaning confirming that and recording each component's source origin, is
+Phase 2 Security work.
 
 | Component | Where used | Licence | Source of licence | Status |
 |---|---|---|---|---|
@@ -112,8 +118,9 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
+    "NCSA",
 ]
-# Anything not listed fails the check, including GPL, AGPL, SSPL, LGPL, CC0, NCSA and unknown licences.
+# Anything not listed fails the check, including GPL, AGPL, SSPL, LGPL, CC0 and unknown licences.
 # Crates with an approved Coordinator OK are added one by one, for example:
 # exceptions = [
 #     { allow = ["LGPL-2.1-or-later"], crate = "<crate approved in section 3>" },
@@ -121,7 +128,5 @@ allow = [
 \`\`\`
 
 ## Next steps / decisions needed
-- Coordinator: decide on NCSA for \`libfuzzer-sys\` (fuzz target only, not shipped), or allow a test-only carve-out.
-- Coordinator: confirm where the link belongs. The coordinator named section 6 of the clean-room guidelines, but
-  section 6 is "Trademark and branding rules"; licensing sits in sections 4.6, 10 and 13.
-- Review the "Existing components, to review" table, especially LGPL components (systemd) and GPL separate programs.
+- Security (Phase 2): complete the "Existing components, to review" table, confirming the separate-binary GPL note and recording each component's source origin.
+- Testing: place the proposed deny.toml snippet (or an equivalent) in the Rust gates.
