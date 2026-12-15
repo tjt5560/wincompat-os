@@ -86,6 +86,8 @@ cmd.exe reports for its default Windows-version setting; no Microsoft code is in
 
 ## Problems found and fixed (in order)
 
+CompatBot independently diagnosed fixes 1 and 2: [WINE_NTDLL_DIAGNOSIS.md](WINE_NTDLL_DIAGNOSIS.md).
+
 | # | Symptom | Root cause | Fix |
 |---|---|---|---|
 | 1 | Every Wine command printed `wine: could not load ntdll.so: (null)`; wineboot rc=1 | The minimal rootfs had **no `mount` binary** (mmdebstrap `--variant=apt` omits util-linux `mount`), so the guest init could not mount `/proc`. Wine's loader needs `/proc/self/exe` etc. Also explains the empty memory figure in the first boots. | Added `mount,util-linux` to the package list. A `wcos.diag=1` boot then showed both the 32- and 64-bit loaders working. |
