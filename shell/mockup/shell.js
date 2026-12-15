@@ -18,7 +18,7 @@ const files = [
   ["hello_min.exe", "Dec 14, 2026 8:13 PM", "Application (PE32+)", "7 KB", "ico-app"],
   ["msgbox.exe", "Dec 14, 2026 8:13 PM", "Application (PE32+)", "7 KB", "ico-app"],
   ["M1_SPEC.md", "Dec 14, 2026 8:20 PM", "Markdown document", "14 KB", "ico-doc"],
-  ["notes.txt", "Nov 30, 2026 4:02 PM", "Spreadsheet", "38 KB", "ico-doc"],
+  ["notes.txt", "Nov 30, 2026 4:02 PM", "Text document", "38 KB", "ico-doc"],
 ];
 // Open windows shown on the taskbar: [app, window title, icon]. 4 apps, 6 windows.
 const windows = [

@@ -93,13 +93,13 @@ prototype with EICAR detection and quarantine ([../security/scanner-proto/](../s
 
 ## Near-term testing improvement: mini PC runner (added Dec 14, 2026)
 
-From Dec 15 a test bot on tjt5560's mini PC will run WCOS tests in hardware-accelerated VMs, much faster than TCG QEMU on the box, and optionally boot WCOS on real hardware from USB with tjt5560's OK. Plan, expected gains and the ordered test list: [MINI_PC_TESTING.md](MINI_PC_TESTING.md).
+From Dec 15 a test bot on the project owner's mini PC will run WCOS tests in hardware-accelerated VMs, much faster than TCG QEMU on the box, and optionally boot WCOS on real hardware from USB with tjt5560's OK. Plan, expected gains and the ordered test list: [MINI_PC_TESTING.md](MINI_PC_TESTING.md).
 
 ## Blockers and constraints (honest)
 | Blocker | Impact | Unblock by |
 |---|---|---|
-| **One shared box, no team.** The charter assumes ~60 engineers; today there is one AI assistant working on a shared Linux box that also runs tjt5560's other projects. | M1 dates (M4–M12) are not achievable at this staffing; work is limited to foundations, prototypes and specs | hiring/contracting plan, or re-baselining the milestones around a small team |
-| **No real hardware.** Everything ran in QEMU on a VM. | Drivers M1, Graphics on real GPUs, Secure Boot, installer tests impossible | 2 reference PCs + remote-management kit (tjt5560's mini PC could be a test machine only if he agrees; it's currently dedicated to AI work) |
+| **One shared box, no team.** The charter assumes ~60 engineers; today there is one AI assistant working on a shared Linux box that also runs the project owner's other projects. | M1 dates (M4–M12) are not achievable at this staffing; work is limited to foundations, prototypes and specs | hiring/contracting plan, or re-baselining the milestones around a small team |
+| **No real hardware.** Everything ran in QEMU on a VM. | Drivers M1, Graphics on real GPUs, Secure Boot, installer tests impossible | 2 reference PCs + remote-management kit (the project owner's mini PC could be a test machine only if he agrees; it's currently dedicated to AI work) |
 | **No KVM** on the box (`/dev/kvm` absent). | slow emulation for anything bigger than an initramfs | KVM-capable runner or cloud bare-metal |
 | **Compute limits:** 8 vCPU, 15 GB RAM, ~70 GB free disk shared with other work. | kernel build 4 min is fine; Wine + Mesa + full images will strain disk and time; parallel farm impossible | dedicated build machine |
 | **No git remote / CI host** (by instruction). | CI workflow is untested; no code review | tjt5560 picks a host (e.g. private GitHub repo) |
