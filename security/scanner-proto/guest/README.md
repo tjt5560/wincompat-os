@@ -29,8 +29,14 @@ the tree. It then checks, and counts pass/fail for each:
    persistent client (`poll.py`, as `wcos-app`) is armed before the kill. After the kill it waits until the bus name
    has a new owner (which proves that systemd restarted the unit; a Scan alone would bus-activate it and pre-empt the
    restart timer), then sends Scan until the first verdict. `NotReady` errors while the broker owns the name but the
-   engine is still loading are allowed and counted (`not_ready_seen`). The limit is 2000 ms (the unit has
-   `RestartSec=500ms`). The check is only counted when the image's unit has `RestartSec=500ms` (read with
+   engine is still loading are allowed and counted (`not_ready_seen`). The unit has `RestartSec=500ms`. The limit
+   depends on how the guest runs (coordinator-approved fallback, 2026-12-15): **2000 ms under KVM**, and **8000 ms
+   under software emulation (QEMU TCG)**. The guest is asked with `systemd-detect-virt --vm` (part of systemd, in the
+   image): it prints `kvm` for QEMU with KVM and `qemu` for QEMU TCG. The 2000 ms limit is used only when the answer
+   is exactly `kvm`; any other answer, or no answer, gets 8000 ms. Every `broker-restart` result line ends with the
+   mode that was used, `virt=kvm` or `virt=tcg`, after the fields that were already there. Measured under TCG:
+   4320 ms (10:20, image edd10da9, old broker) and 4014 ms (10:43, image 574684c1 from b4bec95).
+   The check is only counted when the image's unit has `RestartSec=500ms` (read with
    `systemctl show -p RestartUSec`) and its broker claims the bus name before it loads the engine (detected by the
    test hook name `WCOS_BROKER_TEST_ENGINE_DELAY_MS` in the installed `wcos_dbus.py`). Both are baked into the image; an
    older image prints one clearly labelled line and counts nothing:
@@ -94,13 +100,15 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
   - **11** on the image built from fd20ab9 (`RestartSec=500ms` and the app_id lookup, but the engine still loads before the
     name is claimed): `broker-app-id` counts, `broker-restart` and `broker-not-ready` are `NOT-RUN`;
   - **13** on an image that has the background engine load (the commit that adds this text) on top of that: all three count.
-    (With the 2000 ms limit on software emulation, `broker-restart` may FAIL as too slow; then the summary is
-    `12 passed, 1 failed` and the result says so. It is never turned into a pass.)
+    (On software emulation the limit is 8000 ms since the TCG/KVM fallback; a `broker-restart` slower than its
+    limit still FAILs, the summary is then `12 passed, 1 failed`, and it is never turned into a pass.)
 - after the rebuild, also `WCOS-SEC: broker-app-id PASS app_id=sec3probe unknown_ok=1 cgroup_readable=1` and
   `wcos-broker: SCAN app_id=sec3probe reason=scope` and `wcos-broker: SCAN app_id=unknown reason=not_app_scope`
   in the broker journal
-- after the rebuild, also `WCOS-SEC: broker-restart PASS restart_ms=` and ` limit_ms=2000`
-  (full line: `... PASS restart_ms=<n> limit_ms=2000 old_pid=<a> new_pid=<b> nrestarts=<k> not_ready_seen=<j> answer=clean`)
+- after the rebuild, also `WCOS-SEC: broker-restart PASS restart_ms=` and ` limit_ms=` (`limit_ms=8000` under TCG,
+  `limit_ms=2000` under KVM)
+  (full line: `... PASS restart_ms=<n> limit_ms=<L> old_pid=<a> new_pid=<b> nrestarts=<k> not_ready_seen=<j> answer=clean virt=<kvm|tcg>`;
+  on the box's software-emulated slot3 runs expect `limit_ms=8000` and `virt=tcg`)
 - after the rebuild, also `WCOS-SEC: broker-not-ready PASS first_scan=NotReady ` and in the broker journal
   `wcos-broker: BUS-NAME owned ms=`, `wcos-broker: ENGINE ready ms=`, `wcos-broker: TEST-HOOK engine_delay_ms=15000 ready_wait_ms=1500`
   and `outcome=not_ready`
@@ -112,7 +120,7 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 - `CAPS WARNING`
 - `drop=setuid EPERM`
 - `engine start failed`
-- any `WCOS-SEC:` line containing ` FAIL` (a failed restart check is `WCOS-SEC: broker-restart FAIL restart_ms=<n> limit_ms=2000 ...`)
+- any `WCOS-SEC:` line containing ` FAIL` (a failed restart check is `WCOS-SEC: broker-restart FAIL restart_ms=<n> limit_ms=<L> ... virt=<kvm|tcg>`)
 - after the rebuild only: `broker-restart NOT-RUN` (not the 500 ms unit, or the broker still loads the engine before it claims its name), `broker-app-id NOT-RUN` (no app_id lookup in the image) and `broker-not-ready NOT-RUN` (no background engine load)
 - `VERDICT-DURING-LOAD` (a Scan during the engine load got a verdict)
 - `broker-app-id FAIL` (a `BLOCKER-cgroup-unreadable` in it means `/proc/<pid>/cgroup` was not readable under `ProtectControlGroups=yes`)
@@ -124,6 +132,8 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 script parses (`sh -n`), and the tracked payload contains no contiguous EICAR string. It also runs the
 broker-restart block against stub `systemctl`, `kill`, `date` and `sleep` functions and checks every branch: NOT-RUN
 for `RestartSec=2s`, an empty value or any other value (nothing counted), PASS (counted once), too slow, not
-answering, never back or same PID, and broker down before the kill. The broker-restart block is run against stub `date` and `python3` scripts and `poll.py` itself is run against the real service on a private bus. The broker-not-ready block (section 4d) is run against stubs with a drop-in directory in a temp dir and the broker's real `_record_scan` lines. The broker-app-id block (section 4c) is run the same way against stubs, with journal lines produced by the broker's own `_record_scan` (so a format change breaks the test): NOT-RUN without the lookup, PASS (counted once), unreadable cgroup (BLOCKER), wrong app ids, scope not created, missing journal lines, peer pid mismatch, a client claim equal to the derived id, a scan that is not clean and an unhardened unit.
+answering, never back or same PID, and broker down before the kill, plus both limits with a stub
+`systemd-detect-virt`: KVM keeps 2000 ms, TCG (`qemu`) gets 8000 ms and passes the measured 4014 ms and 4320 ms,
+TCG still fails above 8000 ms, and `none`, another hypervisor, a failing detector or no detector at all get 8000 ms. The broker-restart block is run against stub `date` and `python3` scripts and `poll.py` itself is run against the real service on a private bus. The broker-not-ready block (section 4d) is run against stubs with a drop-in directory in a temp dir and the broker's real `_record_scan` lines. The broker-app-id block (section 4c) is run the same way against stubs, with journal lines produced by the broker's own `_record_scan` (so a format change breaks the test): NOT-RUN without the lookup, PASS (counted once), unreadable cgroup (BLOCKER), wrong app ids, scope not created, missing journal lines, peer pid mismatch, a client claim equal to the derived id, a scan that is not clean and an unhardened unit.
 `tests/test_broker_unit.py` checks the unit
 values (`Restart=on-failure`, `RestartSec=500ms`, start limit 5 in 30 s, no `User=`).

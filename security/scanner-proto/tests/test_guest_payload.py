@@ -63,6 +63,16 @@ HARNESS += script_helpers()
 STUB_DATE = """#!/bin/sh
 n=$(cat "$T/clock"); n=$((n + STEP)); echo $n > "$T/clock"; echo $((n * 1000000))
 """
+STUB_DETECT_VIRT = """#!/bin/sh
+# stands in for: systemd-detect-virt --vm   (kvm = QEMU with KVM, qemu = QEMU TCG)
+[ "$1" = --vm ] || { echo "unexpected systemd-detect-virt $*"; exit 9; }
+[ "$DV" = missing ] && exit 127
+echo "$DV"
+[ "$DV" = none ] && exit 1
+exit 0
+"""
+
+
 STUB_POLLER = """#!/bin/sh
 # stands in for: python3 -B poll.py <exe> <armed> <go>
 : > "$4"
@@ -74,18 +84,21 @@ echo "RESULT t_ms=$n not_ready=$NR other_errors=0 last=- verdict=$v reason_code=
 """
 
 
-def make_bin(t):
+def make_bin(t, detect_virt=True):
     os.mkdir(os.path.join(t, "bin"))
-    for name, text in (("date", STUB_DATE), ("python3", STUB_POLLER)):
+    stubs = [("date", STUB_DATE), ("python3", STUB_POLLER)]
+    if detect_virt:
+        stubs.append(("systemd-detect-virt", STUB_DETECT_VIRT))
+    for name, text in stubs:
         p = os.path.join(t, "bin", name)
         with open(p, "w") as f:
             f.write(text)
         os.chmod(p, 0o755)
 
 
-def run_restart_block(rsu="500ms", mode="ok", step=100, new_broker=True, nr=2):
+def run_restart_block(rsu="500ms", mode="ok", step=100, new_broker=True, nr=2, dv="kvm", detect_virt=True):
     with tempfile.TemporaryDirectory() as t:
-        make_bin(t)
+        make_bin(t, detect_virt)
         d = os.path.join(t, "d")
         os.mkdir(d)
         with open(os.path.join(t, "clock"), "w") as f:
@@ -95,7 +108,17 @@ def run_restart_block(rsu="500ms", mode="ok", step=100, new_broker=True, nr=2):
             f.write("X = 'WCOS_BROKER_TEST_ENGINE_DELAY_MS'\n" if new_broker else "def old():\n    pass\n")
         script = HARNESS + restart_block() + 'echo "COUNTS P=$P F=$F"\n'
         env = {"PATH": os.path.join(t, "bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"), "T": t, "D": d,
-               "DBUSPY": dbuspy, "RSU": rsu, "MODE": mode, "STEP": str(step), "NR": str(nr)}
+               "DBUSPY": dbuspy, "RSU": rsu, "MODE": mode, "STEP": str(step), "NR": str(nr), "DV": dv}
+        if not detect_virt:
+            # no systemd-detect-virt anywhere on PATH: a bin dir holding only the other tools the block needs
+            import shutil
+            bare = os.path.join(t, "bare")
+            os.mkdir(bare)
+            for tool in ("sh", "grep", "sed", "tr", "cat", "mkdir", "rm", "chmod", "sleep", "tail"):
+                src = shutil.which(tool)
+                if src:
+                    os.symlink(src, os.path.join(bare, tool))
+            env["PATH"] = os.path.join(t, "bin") + ":" + bare
         r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=60)
         return r.returncode, r.stdout, r.stderr
 
@@ -135,7 +158,7 @@ class RestartCheck(unittest.TestCase):
         self.assertEqual(out.splitlines()[-1], "COUNTS P=1 F=0", out)
         (line,) = restart_line(out)
         self.assertRegex(line, r"^WCOS-SEC: broker-restart PASS restart_ms=100 limit_ms=2000 old_pid=1111 new_pid=2222 "
-                               r"nrestarts=1 not_ready_seen=2 answer=clean$")
+                               r"nrestarts=1 not_ready_seen=2 answer=clean virt=kvm$")
         self.assertNotIn(" FAIL", out)
 
     def test_too_slow_fails(self):
@@ -159,7 +182,7 @@ class RestartCheck(unittest.TestCase):
     def test_answer_that_is_not_clean_fails(self):
         _, out, _ = run_restart_block(mode="notclean")
         self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
-        self.assertRegex(restart_line(out)[0], r"reason=answer-not-clean .*answer=malicious$")
+        self.assertRegex(restart_line(out)[0], r"reason=answer-not-clean .*answer=malicious virt=kvm$")
 
     def test_broker_down_before_kill_fails_without_killing(self):
         _, out, _ = run_restart_block(mode="down")
@@ -175,7 +198,55 @@ class RestartCheck(unittest.TestCase):
         self.assertIn('kill -KILL "$opid"', blk)
         self.assertIn("RestartUSec", blk)
         self.assertIn("GetNameOwner", blk)               # waits for a NEW owner: a Scan alone would bus-activate the unit
-        self.assertIn("LIM=2000", blk)                   # the limit is unchanged
+        self.assertIn('if [ "$DV" = kvm ]; then LIM=2000; VIRT=kvm; else LIM=8000; VIRT=tcg; fi', blk)
+        self.assertIn("systemd-detect-virt --vm", blk)   # 2000 ms only when KVM is positively detected
+
+
+    # Limit by virtualization (coordinator-approved fallback, 2026-12-15): 2000 ms under KVM, 8000 ms under software
+    # emulation (QEMU TCG) and whenever KVM is not positively detected. virt= is appended after the existing fields.
+    def test_kvm_keeps_the_2000_ms_limit(self):
+        _, out, _ = run_restart_block(step=2500, dv="kvm")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1", out)
+        (line,) = restart_line(out)
+        self.assertRegex(line, r"^WCOS-SEC: broker-restart FAIL restart_ms=2500 limit_ms=2000 reason=too-slow .* virt=kvm$")
+
+    def test_tcg_uses_the_8000_ms_limit_and_passes_the_measured_guest_times(self):
+        # 4014 ms (10:43, image 574684c1) and 4320 ms (10:20, image edd10da9) were measured under TCG
+        for step in (4014, 4320):
+            _, out, _ = run_restart_block(step=step, dv="qemu")
+            self.assertEqual(out.splitlines()[-1], "COUNTS P=1 F=0", out)
+            (line,) = restart_line(out)
+            self.assertRegex(line, r"^WCOS-SEC: broker-restart PASS restart_ms=%d limit_ms=8000 old_pid=1111 new_pid=2222 "
+                                   r"nrestarts=1 not_ready_seen=2 answer=clean virt=tcg$" % step)
+
+    def test_tcg_still_fails_above_8000_ms(self):
+        _, out, _ = run_restart_block(step=8500, dv="qemu")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1", out)
+        (line,) = restart_line(out)
+        self.assertRegex(line, r"^WCOS-SEC: broker-restart FAIL restart_ms=8500 limit_ms=8000 reason=too-slow "
+                               r"old_pid=1111 new_pid=2222 nrestarts=1 not_ready_seen=2 answer=clean virt=tcg$")
+
+    def test_kvm_fails_above_2000_ms_even_when_tcg_would_pass(self):
+        _, out, _ = run_restart_block(step=4014, dv="kvm")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1", out)
+        self.assertRegex(restart_line(out)[0], r"FAIL restart_ms=4014 limit_ms=2000 reason=too-slow .* virt=kvm$")
+
+    def test_without_positive_kvm_detection_the_tcg_limit_applies(self):
+        for kw in ({"dv": "none"}, {"dv": "microsoft"}, {"dv": "missing"}, {"detect_virt": False}):
+            _, out, err = run_restart_block(step=100, **kw)
+            self.assertEqual(out.splitlines()[-1], "COUNTS P=1 F=0", (kw, out, err))
+            (line,) = restart_line(out)
+            self.assertRegex(line, r"PASS restart_ms=100 limit_ms=8000 .* answer=clean virt=tcg$", (kw, line))
+
+    def test_other_failure_lines_keep_their_fields_and_end_with_virt(self):
+        for mode, dv, tail in (("never", "qemu", r"reason=no-verdict-before-timeout old_pid=1111 new_pid=2222 nrestarts=1 "
+                                                r"not_ready_seen=0 other_errors=3 virt=tcg$"),
+                               ("samepid", "qemu", r"reason=not-active-with-new-pid .* virt=tcg$"),
+                               ("down", "qemu", r"reason=broker-not-active-before-kill old_pid=1111 virt=tcg$"),
+                               ("notclean", "kvm", r"reason=answer-not-clean .* answer=malicious virt=kvm$")):
+            _, out, _ = run_restart_block(mode=mode, dv=dv)
+            self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1", (mode, out))
+            self.assertRegex(restart_line(out)[0], tail, mode)
 
 
 def poller_source():

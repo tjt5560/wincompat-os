@@ -182,6 +182,12 @@ section 12; policy: [ADR-0005](../docs/adr/0005-privacy-defaults.md); fault isol
     without losing quarantine or protection-history data (systemd QEMU guest test).
     *(**Blocked** on the systemd QEMU guest image (Kernel); nothing implemented. The broker/engine
     skeleton restarts a crashed engine itself, tested without systemd, but that is not this criterion.)*
+    *(**Broker restart limit, coordinator decision 2026-12-15.** The slot 3 `broker-restart` check times SIGKILL of
+    the broker until the first clean verdict. It must be ≤ 2000 ms under KVM and ≤ 8000 ms under software emulation
+    (QEMU TCG). Measured under TCG: 4320 ms (10:20, image edd10da9, broker loading the engine before it claimed its
+    bus name) and 4014 ms (10:43, image 574684c1 built from b4bec95, bus name claimed early and engine loaded in the
+    background). KVM confirmation is pending on the mini PC. The check picks the limit with `systemd-detect-virt --vm`
+    and prints `virt=kvm` or `virt=tcg`.)*
 22. **Fail safe on bad inputs:** a corrupt, truncated or hostile rule file, hash list, manifest or
     policy file makes the tool exit with code 2 and a one-line message, never a traceback, never
     exit code 1 (which means "detections found"), and never silently runs with weaker protection.

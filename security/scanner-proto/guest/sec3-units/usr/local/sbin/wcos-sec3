@@ -114,7 +114,7 @@ if [ "$s1" != active ] && [ "$s2" = active ] && [ $hrc = 0 ]; then res broker-re
 
 # --- 4b. supervision: SIGKILL the broker's main PID, then time how long until the broker can REALLY answer: until the
 #         first real verdict on the test file (not just "unit active"). The unit is baked into the image. Only a unit with
-#         RestartSec=500ms is checked and counted (limit 2000 ms). An image built with the older RestartSec=2s cannot meet
+#         RestartSec=500ms is checked and counted (limit 2000 ms under KVM, 8000 ms under TCG; see below). An image built with the older RestartSec=2s cannot meet
 #         the limit by design, so it prints a labelled NOT-RUN line (not counted, no PASS/FAIL) instead of failing. The
 #         same holds for an image whose broker still loads the engine BEFORE it claims its bus name (no background load,
 #         detected by the test hook name in the installed wcos_dbus.py): its answer needs the whole engine start after
@@ -130,7 +130,12 @@ if [ "$rsu" != 500ms ]; then
 elif ! grep -aq 'WCOS_BROKER_TEST_ENGINE_DELAY_MS' "$DBUSPY" 2>/dev/null; then
   say "broker-restart NOT-RUN (image broker loads the engine before it claims its bus name, needs rebuild with the background engine load)"
 else
-  LIM=2000
+  #         Limit (coordinator-approved fallback, 2026-12-15): 2000 ms under KVM, 8000 ms under software emulation
+  #         (QEMU TCG) and whenever KVM is not positively detected. systemd-detect-virt --vm is part of systemd and is
+  #         in the image: it prints "kvm" for QEMU with KVM and "qemu" for QEMU TCG (which reports the CPUID hypervisor
+  #         signature "TCGTCGTCGTCG"). The mode is printed at the end of the result line as virt=kvm or virt=tcg.
+  DV=$(systemd-detect-virt --vm 2>/dev/null)
+  if [ "$DV" = kvm ]; then LIM=2000; VIRT=kvm; else LIM=8000; VIRT=tcg; fi
   PD=$D/poll; mkdir -p -m 0777 $PD; rm -f $PD/armed $PD/go $PD/out
   cat > $D/poll.py <<'PY'
 import asyncio, os, sys, time
@@ -178,7 +183,7 @@ PY
   chmod 0644 $D/poll.py
   opid=$(systemctl show -p MainPID --value $U)
   if [ "$(systemctl is-active $U)" != active ] || [ -z "$opid" ] || [ "$opid" = 0 ]; then
-    res broker-restart FAIL "restart_ms=-1 limit_ms=$LIM reason=broker-not-active-before-kill old_pid=$opid"
+    res broker-restart FAIL "restart_ms=-1 limit_ms=$LIM reason=broker-not-active-before-kill old_pid=$opid virt=$VIRT"
   else
     $APP python3 -B $D/poll.py $D/clean.exe $PD/armed $PD/go > $PD/out 2>&1 &
     ppid=$!
@@ -192,15 +197,15 @@ PY
     rms=-1; [ -n "$tv" ] && rms=$(( tv - t0 ))
     say "(4b) poller: ${rl:-<no RESULT line> $(one < $PD/out | cut -c1-300)}"
     if [ -z "$tv" ]; then
-      res broker-restart FAIL "restart_ms=-1 limit_ms=$LIM reason=no-verdict-before-timeout old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} other_errors=${oe:-0}"
+      res broker-restart FAIL "restart_ms=-1 limit_ms=$LIM reason=no-verdict-before-timeout old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} other_errors=${oe:-0} virt=$VIRT"
     elif [ "$npid" = "$opid" ] || [ -z "$npid" ] || [ "$npid" = 0 ]; then
-      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=not-active-with-new-pid old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0}"
+      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=not-active-with-new-pid old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} virt=$VIRT"
     elif [ "$vd" != clean ]; then
-      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=answer-not-clean old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=$vd"
+      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=answer-not-clean old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=$vd virt=$VIRT"
     elif [ "$rms" -ge 0 ] && [ "$rms" -le $LIM ]; then
-      res broker-restart PASS "restart_ms=$rms limit_ms=$LIM old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=clean"
+      res broker-restart PASS "restart_ms=$rms limit_ms=$LIM old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=clean virt=$VIRT"
     else
-      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=too-slow old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=clean"
+      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=too-slow old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=clean virt=$VIRT"
     fi
   fi
 fi
