@@ -30,13 +30,17 @@ sign-off fail CI (DevEx M1 adds the check).
 | Rust (if adopted) | `rustfmt` defaults, `clippy -D warnings` | |
 | Python (tools/tests) | PEP 8, type hints for new modules | `ruff` |
 | Shell scripts | `set -euo pipefail`, `shellcheck` clean | |
+| Errors | convention in [ADR-0004](docs/adr/0004-reliability-and-fault-isolation.md) decision 5 | |
 | Commits | imperative subject ≤ 72 chars prefixed by area (`compat:`, `kernel:`, `shell:`…), body explains why | |
 
 ## 5. Pull request workflow
 1. Branch from `main`; keep PRs small (≤ 400 changed lines where possible).
 2. Run `make test` and `make smoke` locally (and `make smoke-all` for kernel/boot changes).
-3. Add or update tests: every bug fix gets a regression test; every new Win32 function gets a
-   fixture or conformance test; every new smoke test goes into `testing/smoke/suite.toml`.
+3. **Every change ships a test.** No exceptions without a written reason in the PR: a bug fix gets a
+   regression test (a fuzz or fault-injection finding gets its reproducing input); a new Win32
+   function gets a fixture or conformance test; a UI toggle gets a case in the shell test; a new
+   smoke test goes into `testing/smoke/suite.toml`. Features are added only when a userland use
+   case (an app from the corpus, a user task in a team spec) is named in the PR.
 4. Open the PR with the PR template: what/why, provenance (sources cited, third-party code/assets,
    AI assistance), DCO, originality certification, and test evidence (paste the smoke summary line).
 5. Review: one approval from the owning team (CODEOWNERS); two for kernel ABI, security, or
@@ -44,10 +48,28 @@ sign-off fail CI (DevEx M1 adds the check).
 6. CI must be green; red main blocks merges except reverts.
 7. Squash or rebase merge; no merge commits on main.
 
-## 6. Testing expectations
-- Unit tests next to the code (`<component>/tests/`), sanitizer builds for C parsers.
+## 6. Testing and reliability expectations
+Rationale and design: [ADR-0004](docs/adr/0004-reliability-and-fault-isolation.md),
+[testing/M1_SPEC.md](testing/M1_SPEC.md) section 3b.
+- Unit tests next to the code (`<component>/tests/`).
+- **Sanitizers:** C code builds and passes its tests under ASan + UBSan (`make test` does this for
+  the PE loader); threaded code also under TSan.
+- **Fuzzing:** anything that parses untrusted bytes (PE/archives, rule and hash files, IPC messages,
+  manifests, settings and answer files) has a fuzz target with the libFuzzer entry point
+  `LLVMFuzzerTestOneInput` and a seeded standalone driver; run `make -C compat/peloader fuzz` and
+  `python3 security/scanner-proto/tests/fuzz_rules.py` as examples. Corrupt input must produce a clear
+  error (CLI exit code 2), never a crash, hang or a result that looks like success.
+- **Fault injection** for stateful operations (files, updates, rulesets): inject ENOSPC/EIO/EACCES/crash
+  at each step; the user's data is never lost and no partial state remains.
+- **QEMU:** boot tests run with `-smp 4` (`QEMU_SMP` overrides); VM-level behaviour (restart, rollback)
+  is tested in QEMU, not assumed.
+- **Error handling:** follow the convention in ADR-0004 (negative errno in C, `Result`/`?` in Rust,
+  typed exceptions and exit codes 0/1/2 in Python); no silent catch-all.
 - Smoke tests: TOML entries with expected exit code and output; tag `fast` if < 30 s.
-- Never mark a feature done unless a test shows it working.
+- Small, bisectable commits: one logical change each, tests included, the tree green after every commit.
+- Never mark a feature done unless a test shows it working. Run `make check` (or at least `make test smoke`) before opening a PR.
+- Privacy and quiet by default: no telemetry, ads, suggestion surfaces or bundled third-party apps
+  ([ADR-0005](docs/adr/0005-privacy-defaults.md)); a change that adds a network call must say so in the PR and be opt-in.
 
 ## 7. Reporting bugs and security issues
 - Bugs: issue template with app name/version, AppDB entry, logs (`testing/results/` format).
