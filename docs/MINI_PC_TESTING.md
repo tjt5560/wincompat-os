@@ -56,4 +56,6 @@ Read-only probe by Jasper at 21:43:
 ### Runner results
 | Date | Who | Test | Virtualization | Result |
 |---|---|---|---|---|
-| (pending) | KernelBot | first boot via `run-wcos.sh` | WSL2 Debian + QEMU/KVM | ready to start: /dev/kvm present (22:00) |
+| 2026-12-14 22:02 | KernelBot | first boot via `run-wcos.sh` (bundle f2c6fb9) | WSL2 Debian + QEMU 10.0.13/KVM | PASS: boot-test 5/0, 1.28 s wall (box TCG 3.92 s) |
+| 2026-12-14 22:08 | TestBot | `boot.qemu.wcos-kernel`, `--runner minipc-kvm` (HEAD 43e583d) | WSL2 Debian + QEMU/KVM | PASS: 5/0, 1.00 s (box 4.14 s); results 20261214-220848-minipc-kvm-8f10 |
+| 2026-12-14 22:09 | TestBot | `boot.qemu.wine-7zip`, `--runner minipc-kvm` | WSL2 Debian + QEMU/KVM, smp 4, 3G | PASS: WCOS-WINE 15/0, wine-boot-test 6/0, 29 s (box TCG 157 s, ~5.4x); results 20261214-221017-minipc-kvm-ff64 |
