@@ -2,6 +2,20 @@
 
 Source: tjt5560's charter, Dec 14, 2026. "M" = month from project start (M0 = Dec 2026).
 
+## Project summary
+
+**WCOS** (working name) is a free, open-source operating system that runs many Windows applications while giving you a smoother, more private, and more transparent desktop experience.
+
+WCOS aims to close that gap with:
+- **Strong Windows application compatibility** so familiar programs just work
+- **A clean, modern desktop** that feels smooth and responsive (fast scrolling, instant theme switching, thoughtful animations)
+- **Privacy by default** — no forced accounts, telemetry only if you opt in
+- **Built-in security** that protects without constant nagging
+- **Easy to try** — excellent dual-boot and live experience so you can test it safely
+- **Fully open source** with a clear clean-room process, so the community can trust and improve it
+
+Full text: [README.md](../README.md#about-wcos).
+
 ## Architecture
 
 Hybrid: **modified Linux kernel** (Rust microkernel later, if ever justified) + **Wine-derived

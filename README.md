@@ -11,6 +11,23 @@ layer, a Windows-like desktop shell and a built-in security suite that stays qui
 Licence: [MPL-2.0](LICENSE) (see [Licence](#licence)). Contributions are welcome under the
 [DCO](CONTRIBUTING.md).
 
+## About WCOS
+
+**WCOS** (working name) is a free, open-source operating system that runs many Windows applications while giving you a smoother, more private, and more transparent desktop experience.
+
+### Why it’s being built
+Many people want to move away from Windows because of telemetry, forced accounts, update friction, or simply a desire for something lighter and more controllable — but they still need specific Windows software for work, school, or personal use. Existing options (dual-booting, virtual machines, or compatibility layers alone) often feel incomplete or cumbersome.
+
+WCOS aims to close that gap with:
+- **Strong Windows application compatibility** so familiar programs just work
+- **A clean, modern desktop** that feels smooth and responsive (fast scrolling, instant theme switching, thoughtful animations)
+- **Privacy by default** — no forced accounts, telemetry only if you opt in
+- **Built-in security** that protects without constant nagging
+- **Easy to try** — excellent dual-boot and live experience so you can test it safely
+- **Fully open source** with a clear clean-room process, so the community can trust and improve it
+
+In short: a familiar, capable desktop that respects your privacy and stays out of your way, while still running the Windows software you rely on.
+
 WCOS is a long-term project to build an operating system that runs Windows applications well while
 being its own clean-room product. The architecture is a **hybrid**:
 

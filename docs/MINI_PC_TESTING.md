@@ -1,6 +1,6 @@
 # Near-term testing improvement: an accelerated test PC (added Dec 14, 2026)
 
-**Plan:** from Dec 15, 2026 a test bot runs on a project-owner-supplied mini PC (AMD Ryzen,
+**Plan:** from Dec 15, 2026 a test bot runs on a test PC supplied by the project owner (AMD Ryzen,
 integrated graphics, 32 GB RAM, Windows host) with VM software
 available for WCOS testing. The machine belongs to the project owner. Results come back to
 the team through the coordinator.
