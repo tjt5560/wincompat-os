@@ -6,6 +6,8 @@ testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
 
   smoke.py [--tags fast,slow|all] [--only NAME_SUBSTRING] [--suite FILE]
            [--results-dir DIR] [--list] [--runner NAME]
+           --import-log PATH --entry NAME --exit-code N [--import-log PATH --entry NAME --exit-code N ...]
+           [--runner minipc-whpx|minipc-tcg] [--machine-host NAME]
 
   --list         print the selected tests (name, tags, timeout, requires, whether a missing
                  tool would make it SKIP) and exit 0 without running anything or writing results.
@@ -17,6 +19,23 @@ testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
                  summary.json/junit.xml and becomes part of the run directory name:
                  <YYYYmmdd-HHMMSS>-<runner>-<4 hex>. $WCOS_QEMU_ACCEL (e.g. whpx, tcg, kvm) is
                  recorded as machine.qemu_accel; default "tcg" on Linux, "unknown" elsewhere.
+
+Import mode (mini PC results): evaluates logs produced elsewhere (e.g. kernel/minipc/run-wcos.ps1 on
+tjt5560's mini PC, copied back to the box) against a suite entry's expect_exit, expect_stdout and
+skip_exit_code, exactly as if the entry's cmd had printed the log. Nothing is executed and
+'requires' is ignored. Each --import-log is paired, in order, with one --entry (exact suite entry
+name) and one --exit-code (the exit code the run reported on that machine). The log's last
+non-empty line must be the machine-readable trailer
+  WCOS-RUN: test=<boot|wine> accel=<whpx|tcg> exit=<N> secs=<NN>
+(key=value pairs, extra keys tolerated, CRLF tolerated). Its secs is the duration and its accel
+becomes machine.qemu_accel (qemu_accel_source "log"). The import FAILS if the trailer is missing,
+if its exit= differs from --exit-code, or if the trailer is malformed. If the runner label ends in
+an accelerator that differs from the log's accel (minipc-whpx vs accel=tcg), a warning is recorded
+but the result is not changed. The results folder is the normal <ts>-<runner>-<hex> with
+summary.json (schema 3, "mode": "import", per-result source_log, source_log_sha256, copied_log and
+warnings), junit.xml and a copy of each log. --machine-host NAME sets machine.hostname for imports
+(default: the runner label); machine.source is "import". --tags/--only/--list cannot be combined
+with import mode.
 
 Skip: besides a missing tool in `requires`, a test that exits with the skip exit code (default 77,
 the automake convention; per-entry `skip_exit_code = N`, or `skip_exit_code = false` to disable) is
@@ -155,6 +174,22 @@ def kill_tree(p):
             pass
 
 
+def evaluate(t, out, code, timed_out=False, limit=None):
+    """Judge a test's output and exit code: (status, reason). Shared by local runs and imports."""
+    sc = skip_exit_code(t)
+    if not timed_out and sc is not None and code == sc and t.get("expect_exit", 0) != sc:
+        return "skip", skip_reason(out, code)
+    problems = []
+    if timed_out:
+        problems.append(f"timeout after {limit}s")
+    elif code != t.get("expect_exit", 0):
+        problems.append(f"exit {code} != {t.get('expect_exit', 0)}")
+    for s in t.get("expect_stdout", []):
+        if s not in out:
+            problems.append(f"missing output {s!r}")
+    return ("timeout" if timed_out else ("fail" if problems else "pass")), "; ".join(problems)
+
+
 def run_test(t, outdir):
     name = t["name"]
     base = {"name": name, "cmd": t["cmd"], "tags": t.get("tags", [])}
@@ -182,19 +217,94 @@ def run_test(t, outdir):
         code = TIMEOUT_EXIT
     secs = round(time.monotonic() - start, 2)
     (outdir / f"{name}.log").write_text(out)
-    sc = skip_exit_code(t)
-    if not timed_out and sc is not None and code == sc and t.get("expect_exit", 0) != sc:
-        return {**base, "status": "skip", "reason": skip_reason(out, code), "seconds": secs, "exit": code}
-    problems = []
-    if timed_out:
-        problems.append(f"timeout after {limit}s")
-    elif code != t.get("expect_exit", 0):
-        problems.append(f"exit {code} != {t.get('expect_exit', 0)}")
-    for s in t.get("expect_stdout", []):
-        if s not in out:
-            problems.append(f"missing output {s!r}")
-    status = "timeout" if timed_out else ("fail" if problems else "pass")
-    return {**base, "status": status, "reason": "; ".join(problems), "seconds": secs, "exit": code}
+    status, reason = evaluate(t, out, code, timed_out, limit)
+    return {**base, "status": status, "reason": reason, "seconds": secs, "exit": code}
+
+
+# ------------------------------------------------------------------ import mode (logs from another machine)
+WCOS_RUN_PREFIX = "WCOS-RUN:"
+KV_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.-]*)=(\S*)")
+LABEL_ACCELS = ("whpx", "tcg", "kvm")
+
+
+def parse_wcos_run(text):
+    """Parse the WCOS-RUN trailer. Returns (fields, error). fields is None when there is no trailer."""
+    lines = [l.strip() for l in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    lines = [l for l in lines if l]
+    if not lines or not lines[-1].startswith(WCOS_RUN_PREFIX):
+        return None, "no WCOS-RUN line"
+    body = lines[-1][len(WCOS_RUN_PREFIX):]
+    fields = {}
+    for tok in body.split():
+        m = KV_RE.fullmatch(tok)
+        if not m:
+            return fields, f"malformed WCOS-RUN line: bad token {tok!r}"
+        fields[m.group(1)] = m.group(2)
+    missing = [k for k in ("test", "accel", "exit", "secs") if not fields.get(k)]
+    if missing:
+        return fields, "malformed WCOS-RUN line: missing " + ", ".join(missing)
+    try:
+        fields["exit"] = int(fields["exit"])
+    except ValueError:
+        return fields, f"malformed WCOS-RUN line: exit={fields['exit']!r} is not an integer"
+    try:
+        fields["secs"] = float(fields["secs"])
+    except ValueError:
+        return fields, f"malformed WCOS-RUN line: secs={fields['secs']!r} is not a number"
+    fields["accel"] = fields["accel"].lower()
+    return fields, None
+
+
+def label_accel(label):
+    """Accelerator named by the runner label's suffix (minipc-whpx -> whpx), or None."""
+    for a in LABEL_ACCELS:
+        if label == a or label.endswith("-" + a) or label.endswith("_" + a) or label.endswith("." + a):
+            return a
+    return None
+
+
+def import_one(t, log_path, exit_code, label, outdir, used_names):
+    name = t["name"]
+    base = {"name": name, "cmd": t["cmd"], "tags": t.get("tags", [])}
+    src = pathlib.Path(log_path)
+    res = {**base, "source_log": str(src), "warnings": []}
+    try:
+        data = src.read_bytes()
+    except OSError as e:
+        return {**res, "status": "fail", "reason": f"cannot read log {src}: {e.strerror}", "seconds": 0.0,
+                "exit": exit_code, "source_log_sha256": None, "copied_log": None, "wcos_run": None}
+    sha = hashlib.sha256(data).hexdigest()
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    copy_name, k = f"{stem}.log", 2
+    while copy_name in used_names:
+        copy_name, k = f"{stem}.{k}.log", k + 1
+    used_names.add(copy_name)
+    (outdir / copy_name).write_bytes(data)  # byte-for-byte copy, CRLF kept
+    text = data.decode("utf-8", "replace")
+    out = text.replace("\r\n", "\n")  # CRLF -> LF, as a text-mode capture would see it
+    res.update(source_log_sha256=sha, copied_log=copy_name)
+    fields, err = parse_wcos_run(text)
+    res["wcos_run"] = fields
+    problems, warnings = [], []
+    secs = 0.0
+    if err:
+        problems.append(err)
+    if fields and "secs" in fields and isinstance(fields["secs"], float):
+        secs = round(fields["secs"], 2)
+    if fields and isinstance(fields.get("exit"), int) and fields["exit"] != exit_code:
+        problems.append(f"exit code mismatch: --exit-code {exit_code} but WCOS-RUN exit={fields['exit']}")
+    if fields and fields.get("accel"):
+        la = label_accel(label)
+        if la and la != fields["accel"]:
+            warnings.append(f"runner label {label!r} says accel {la} but WCOS-RUN accel={fields['accel']}")
+        if fields.get("test") and fields["test"] not in ("boot", "wine"):
+            warnings.append(f"unexpected WCOS-RUN test={fields['test']}")
+    status, reason = evaluate(t, out, exit_code)
+    if problems:
+        status = "fail"
+        reason = "; ".join(problems + ([reason] if reason else []))
+    res.update(status=status, reason=reason, seconds=secs, exit=exit_code, warnings=warnings)
+    return res
 
 
 def write_junit(results, path, meta):
@@ -203,8 +313,9 @@ def write_junit(results, path, meta):
                        errors=n("timeout"), skipped=n("skip"), timestamp=meta["started"],
                        time=str(round(sum(r["seconds"] for r in results), 2)))
     props = ET.SubElement(suite, "properties")
-    for k in ("git_full", "dirty", "runner_id", "run_id", "runner_label"):
-        ET.SubElement(props, "property", name=k, value=str(meta[k]))
+    for k in ("git_full", "dirty", "runner_id", "run_id", "runner_label", "mode"):
+        if k in meta:
+            ET.SubElement(props, "property", name=k, value=str(meta[k]))
     m = meta["machine"]
     for k in ("hostname", "os", "platform", "cpu_model", "qemu_accel"):
         ET.SubElement(props, "property", name=f"machine.{k}", value="" if m[k] is None else str(m[k]))
@@ -216,6 +327,9 @@ def write_junit(results, path, meta):
             ET.SubElement(tc, "error", type="timeout", message=r["reason"])
         elif r["status"] == "skip":
             ET.SubElement(tc, "skipped", message=r["reason"])
+        if r.get("warnings"):
+            so = ET.SubElement(tc, "system-out")
+            so.text = "\n".join("WARNING: " + w for w in r["warnings"])
     ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)
 
 
@@ -374,7 +488,25 @@ def main():
     ap.add_argument("--list", action="store_true", help="list selected tests and exit")
     ap.add_argument("--runner", default=None, metavar="NAME",
                     help="runner/machine label (default: $WCOS_RUNNER, else 'box' on Linux)")
+    ap.add_argument("--import-log", action="append", default=[], metavar="PATH",
+                    help="import mode: log produced on another machine (repeatable)")
+    ap.add_argument("--entry", action="append", default=[], metavar="NAME",
+                    help="import mode: exact suite entry name the log is judged against (repeatable)")
+    ap.add_argument("--exit-code", action="append", default=[], type=int, metavar="N",
+                    help="import mode: exit code the run reported on that machine (repeatable)")
+    ap.add_argument("--machine-host", default=None, metavar="NAME",
+                    help="import mode: machine.hostname of the machine that produced the logs "
+                         "(default: the runner label)")
     a = ap.parse_args()
+    importing = bool(a.import_log or a.entry or a.exit_code)
+    if importing:
+        if not (len(a.import_log) == len(a.entry) == len(a.exit_code)) or not a.import_log:
+            ap.error("import mode needs the same number of --import-log, --entry and --exit-code "
+                     f"(got {len(a.import_log)}, {len(a.entry)}, {len(a.exit_code)})")
+        if a.list or a.only or a.tags != "fast" and "--tags" in " ".join(sys.argv[1:]):
+            ap.error("--tags/--only/--list cannot be combined with import mode")
+    elif a.machine_host is not None:
+        ap.error("--machine-host is only valid with --import-log")
     try:
         label = runner_label(a.runner)
     except ValueError as e:
@@ -387,25 +519,64 @@ def main():
     results_root = pathlib.Path(a.results_dir).resolve()
     run_id, outdir = new_run_dir(results_root, label)
     started = datetime.datetime.now().astimezone()
-    results = []
-    for t in tests:
-        r = run_test(t, outdir)
-        results.append(r)
-        print(f"{r['status'].upper():5} {r['name']:<36} {r['seconds']:7.2f}s  {r['reason']}", flush=True)
-    executed = [t for t, r in zip(tests, results) if r["status"] != "skip"]
+    results, warnings = [], []
+    if importing:
+        by_name = {t["name"]: t for t in all_tests}
+        for e in a.entry:
+            if e not in by_name:
+                shutil.rmtree(outdir)
+                sys.exit(f"smoke: --entry {e!r} is not a suite entry in {a.suite}")
+        tests = [by_name[e] for e in a.entry]
+        used = set()
+        for t, lp, ec in zip(tests, a.import_log, a.exit_code):
+            r = import_one(t, lp, ec, label, outdir, used)
+            results.append(r)
+            print(f"{r['status'].upper():5} {r['name']:<36} {r['seconds']:7.2f}s  {r['reason']}", flush=True)
+            for w in r["warnings"]:
+                print(f"WARN  {r['name']}: {w}", flush=True)
+                warnings.append(f"{r['name']}: {w}")
+        executed = []  # images live on the machine that ran the test; nothing hashed here
+    else:
+        for t in tests:
+            r = run_test(t, outdir)
+            results.append(r)
+            print(f"{r['status'].upper():5} {r['name']:<36} {r['seconds']:7.2f}s  {r['reason']}", flush=True)
+        executed = [t for t, r in zip(tests, results) if r["status"] != "skip"]
     counts = {s: sum(r["status"] == s for r in results) for s in ("pass", "fail", "skip", "timeout")}
     meta = {"run_id": run_id, "started": started.isoformat(timespec="seconds"), **git_state(), **runner_info(),
-            "runner_label": label, "machine": machine_info(label)}
+            "runner_label": label, "machine": machine_info(label), "mode": "import" if importing else "run"}
+    if importing:
+        m = meta["machine"]
+        accels = sorted({r["wcos_run"]["accel"] for r in results
+                         if r.get("wcos_run") and r["wcos_run"].get("accel")})
+        m.update(source="import", hostname=a.machine_host or label, platform=None, os=None, os_release=None,
+                 arch=None, cpu_model=None, cpus=None, imported_on=socket.gethostname(),
+                 qemu_accel=accels[0] if len(accels) == 1 else ("unknown" if not accels else "mixed"),
+                 qemu_accel_source="log" if accels else "none")
+    else:
+        meta["machine"]["source"] = "local"
     suite_bytes = pathlib.Path(a.suite).read_bytes()
     rel = lambda p: os.path.relpath(p, ROOT) if str(p).startswith(str(ROOT)) else str(p)
-    rerun = ["python3", "testing/smoke/smoke.py", "--tags", a.tags] + (["--only", a.only] if a.only else []) \
-        + ["--runner", label] \
+    if importing:
+        rerun = ["python3", "testing/smoke/smoke.py"]
+        for lp, e, ec in zip(a.import_log, a.entry, a.exit_code):
+            rerun += ["--import-log", lp, "--entry", e, "--exit-code", str(ec)]
+        rerun += ["--runner", label] + (["--machine-host", a.machine_host] if a.machine_host else [])
+    else:
+        rerun = ["python3", "testing/smoke/smoke.py", "--tags", a.tags] + (["--only", a.only] if a.only else []) \
+            + ["--runner", label] \
         + ([] if pathlib.Path(a.suite).resolve() == ROOT / "testing/smoke/suite.toml" else ["--suite", rel(a.suite)])
-    summary = {"schema": 3, "tags": sorted(tags), "only": a.only, **meta,
+    summary = {"schema": 3, "tags": sorted({tg for t in tests for tg in t.get("tags", [])}) if importing
+               else sorted(tags), "only": a.only, **meta,
                "finished": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                "suite": rel(pathlib.Path(a.suite).resolve()), "suite_sha256": hashlib.sha256(suite_bytes).hexdigest(),
                "images": image_hashes(executed, results_root), "rerun": " ".join(rerun),
                "counts": counts, "results": results}
+    if importing:
+        summary["warnings"] = warnings
+        summary["imports"] = [{"entry": r["name"], "source_log": r["source_log"],
+                               "source_log_sha256": r["source_log_sha256"], "copied_log": r["copied_log"],
+                               "exit_code_arg": r["exit"], "wcos_run": r["wcos_run"]} for r in results]
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
     write_junit(results, outdir / "junit.xml", meta)
     set_latest(results_root, run_id)

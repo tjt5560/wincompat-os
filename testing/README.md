@@ -71,6 +71,51 @@ python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set
   `testing/results/.image-hash-cache.json` by (path, size, mtime), so large images are not rehashed.
   A skipped test contributes no image.
 
+### Import mode: recording mini PC logs (`--import-log`)
+
+smoke.py cannot reach tjt5560's mini PC. A bot runs KernelBot's `kernel/minipc/run-wcos.ps1 -Test boot|wine`
+there, copies the log back to the box (e.g. under `kernel/minipc/work/results/`, KernelBot's git-ignored
+folder), and smoke.py records that log **without running anything**:
+
+```sh
+python3 testing/smoke/smoke.py --import-log kernel/minipc/work/results/boot-<stamp>.log \
+    --entry boot.qemu.wcos-kernel --exit-code 0 --runner minipc-whpx --machine-host test-pc
+# several logs in one results folder: repeat the triple, in order
+python3 testing/smoke/smoke.py \
+    --import-log boot.log --entry boot.qemu.wcos-kernel --exit-code 0 \
+    --import-log wine.log --entry boot.qemu.wine-7zip  --exit-code 0 --runner minipc-whpx
+```
+
+| Option | Meaning |
+|---|---|
+| `--import-log PATH` | log to judge (repeatable) |
+| `--entry NAME` | exact suite entry whose `expect_exit`, `expect_stdout` and `skip_exit_code` judge the log (repeatable, paired in order) |
+| `--exit-code N` | exit code the run reported on that machine (repeatable, paired in order) |
+| `--runner NAME` | runner label, `minipc-whpx` or `minipc-tcg` for the PC (same rules as normal runs) |
+| `--machine-host NAME` | `machine.hostname` of the machine that produced the log (default: the runner label) |
+
+- The log is judged exactly as if the entry's `cmd` had printed it (CRLF is treated as LF). The `cmd` is
+  not run and `requires` is ignored.
+- The last non-empty line must be the trailer `WCOS-RUN: test=<boot|wine> accel=<whpx|tcg> exit=<N> secs=<NN>`
+  (key=value pairs; extra keys and CRLF are tolerated). `secs` becomes the result's duration, `accel`
+  becomes `machine.qemu_accel` with `qemu_accel_source: "log"`.
+- **FAIL** when the trailer is missing (`no WCOS-RUN line`), malformed, or its `exit=` differs from
+  `--exit-code` (`exit code mismatch: ...`), in addition to the entry's normal expectations.
+- **Warning only** (console `WARN` line, `warnings` in summary.json, `<system-out>` in JUnit) when the
+  runner label's accelerator suffix disagrees with the log's `accel`, e.g. `minipc-whpx` but `accel=tcg`.
+- Output: the normal `testing/results/<ts>-<runner>-<hex>/` with `summary.json` (schema 3) and `junit.xml`,
+  plus a byte-for-byte copy of each log (`<entry>.log`). summary.json adds `"mode": "import"` (normal runs:
+  `"mode": "run"`), `warnings`, and `imports` (entry, source log path, its SHA-256, copied file name,
+  `--exit-code`, parsed trailer). Each result also carries `source_log`, `source_log_sha256`, `copied_log`.
+- `machine.source` is `"import"` (`"local"` for normal runs). For imports, `platform`, `os`, `cpu_model`
+  and `cpus` are null because the log does not carry them; `imported_on` is the host that ran the import.
+- `images` is empty: the images are on the other machine. `--tags`, `--only` and `--list` cannot be
+  combined with import mode. Usage errors exit 2; an unknown `--entry` exits 1 and writes no results.
+- The imported file must contain the lines the entry expects. For the boot/Wine entries those include the
+  host-side summary lines (`boot-test: 5 passed, 0 failed`, `wine-boot-test: 6 passed, 0 failed`), which
+  `run-wcos.ps1` prints to the console, not into the serial log. Import the captured console output.
+- Unit tests: `testing/ci/test_smoke_import.py` (run by `make test-ci`).
+
 ## Local CI mirror (`ci_local.sh`)
 
 ```sh
