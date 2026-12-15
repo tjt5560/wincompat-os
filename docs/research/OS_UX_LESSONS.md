@@ -191,6 +191,14 @@ Turning off update checks must never be bundled with, or confused with, a teleme
 5. Should this research be repeated with a structured user survey later, to replace the
    "commonly reported sentiment" items with real evidence?
 
+### Long-term structure and navigation (Phase 6+)
+[roadmap/FUTURE_STRUCTURE.md](../roadmap/FUTURE_STRUCTURE.md) turns these lessons into long-term
+research and design targets: findability through universal search, clear recovery paths (restore
+points, safe mode, one-action update rollback), one consistent settings app, simple defaults with
+advanced options close by, just-in-time help, and a modular design for community contributions.
+Early phases stay focused on reliability and core features; these qualities are applied during
+polishing and refinement.
+
 ## 9. Sources
 
 All sources were opened on 2026-12-14.

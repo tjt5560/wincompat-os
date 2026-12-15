@@ -300,6 +300,9 @@ groundwork).
   (ADR-0006 #5). Funding stays community-based with optional donations (ADR-0006 #11).
 - A regularly updated public roadmap with timestamps.
 - UX lessons to apply: [OS UX lessons](../research/OS_UX_LESSONS.md).
+- Structural polish: findability, recovery, consistency, progressive disclosure, contextual
+  help and maintainability, as research and design targets in
+  [FUTURE_STRUCTURE.md](FUTURE_STRUCTURE.md).
 
 **Exit criteria:**
 1. At least 10 common Windows apps green in the corpus, with results published in the
@@ -313,5 +316,26 @@ groundwork).
 
 ---
 
+## Phase 7+: Research horizon (not scheduled)
+
+**Goal:** keep refining the structure of the system after WCOS is ready for broader testing:
+seamless navigation, strong recovery, consistency and long-term maintainability.
+
+**Primary teams:** Coordinator (shell/, installer/); Kernel for recovery and boot slots;
+Security, Compat and Testing as supporting teams.
+
+**Key deliverables:** the six areas in [FUTURE_STRUCTURE.md](FUTURE_STRUCTURE.md), each turned
+into tests when it is scheduled. Early phases stay focused on reliability and core features;
+these structural qualities are applied during polishing and refinement.
+
+**Exit criteria:** none scheduled yet. The measurable signals in FUTURE_STRUCTURE.md are the
+starting point.
+
+**Dependencies:** Phase 6.
+
+---
+
 ## Changelog
 - **2026-12-15 00:02 ET:** phased plan created; current phase recorded as Phase 1.
+- **2026-12-15 00:05 ET:** linked FUTURE_STRUCTURE.md from Phase 6; added a brief Phase 7+
+  research horizon.
