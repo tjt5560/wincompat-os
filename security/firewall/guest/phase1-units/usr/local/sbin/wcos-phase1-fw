@@ -5,8 +5,10 @@
 # tries to connect to it from the host while this script runs.
 #   inbound : a TCP listener on LISTEN_PORT; connections from the host must be dropped by "inet wcos_fw input"
 #             (counter "in:default-drop" grows, no connection is accepted), while the same port answers on loopback.
-#   outbound: from the guest, ICMP echo to the slirp gateway 10.0.2.2 and a DNS query to 10.0.2.3. Both are answered
-#             by QEMU's user-net itself, so no real internet is needed.
+#   outbound: a TCP listener on the host (127.0.0.1) sends a known banner; the guest reaches it at 10.0.2.2:<port>.
+#             The port and banner are in /etc/wcos/phase1-fw-outbound.env, injected with this payload.
+#             PASS only if the guest connects and reads back exactly that banner. ICMP echo to 10.0.2.2 and a DNS
+#             query to 10.0.2.3 (both answered by QEMU's user-net itself, no internet) are extra evidence only.
 # Lines start with "PHASE1-FW-GUEST:"; the host script turns them into the PHASE1-FIREWALL verdicts.
 export PYTHONDONTWRITEBYTECODE=1
 PORT=18080
@@ -120,14 +122,42 @@ try:
     res["dns"] = "reply" if len(d) > 12 and d[:2] == q[:2] else "bad-reply"
 except Exception as e:
     res["dns"] = "error:%s" % type(e).__name__
-print("icmp=%s dns=%s" % (res["icmp"], res["dns"]))
+# TCP connect to the host listener at 10.0.2.2:<port>; the banner must match exactly
+port = sys.argv[1] if len(sys.argv) > 1 else ""
+want = sys.argv[2] if len(sys.argv) > 2 else ""
+if port.isdigit() and want:
+    try:
+        s = socket.create_connection(("10.0.2.2", int(port)), 10)
+        s.settimeout(10)
+        got = b""
+        while not got.endswith(b"\n") and len(got) < 128:
+            b = s.recv(128)
+            if not b:
+                break
+            got += b
+        s.close()
+        res["tcp"] = "banner=ok" if got == want.encode() + b"\n" else "banner=mismatch:%r" % got
+    except Exception as e:
+        res["tcp"] = "banner=error:%s" % type(e).__name__
+else:
+    res["tcp"] = "banner=error:no-port"
+print("tcp=%s icmp=%s dns=%s" % (res["tcp"], res["icmp"], res["dns"]))
 PY
-  OUT=$(timeout 30 python3 -B $D/out.py 2>&1 | tr '\n' ' ')
-  say "outbound result: $OUT"
-  case "$OUT" in
-    *icmp=reply*|*dns=reply*) say "outbound ok PASS $OUT" ;;
-    *) say "outbound ok FAIL $OUT" ;;
-  esac
+  ENV=/etc/wcos/phase1-fw-outbound.env
+  TPORT=$(sed -n 's/^TCP_PORT=//p' $ENV 2>/dev/null | head -n1)
+  TBANNER=$(sed -n 's/^TCP_BANNER=//p' $ENV 2>/dev/null | head -n1)
+  say "outbound tcp target: 10.0.2.2:${TPORT:-missing} banner=${TBANNER:-missing} (from $ENV)"
+  OUT=$(timeout 40 python3 -B $D/out.py "${TPORT:-}" "${TBANNER:-}" 2>&1 | tr '\n' ' ')
+  TCPR=$(echo "$OUT" | sed -n 's/.*tcp=\([^ ]*\).*/\1/p')
+  ICMPR=$(echo "$OUT" | sed -n 's/.*icmp=\([^ ]*\).*/\1/p')
+  DNSR=$(echo "$OUT" | sed -n 's/.*dns=\([^ ]*\).*/\1/p')
+  DETAIL="tcp 10.0.2.2:${TPORT:-missing} ${TCPR:-banner=error:no-result}; icmp=${ICMPR:-none}; dns=${DNSR:-none}"
+  say "outbound result: $DETAIL"
+  if [ "$TCPR" = "banner=ok" ]; then
+    say "outbound ok PASS $DETAIL"
+  else
+    say "outbound ok FAIL $DETAIL"
+  fi
 else
   say "outbound ok FAIL no network interface"
 fi

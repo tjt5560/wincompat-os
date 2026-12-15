@@ -15,8 +15,12 @@
 #     several times. PASS needs all of: the host never got the listener's banner, the guest accepted no
 #     connection from the host, and the guest's counter on the "in:default-drop" rule grew. The guest
 #     also connects to its own listener over loopback, which must work (proves the listener is up).
-#   * Outbound: the guest sends an ICMP echo to the slirp gateway 10.0.2.2 and a DNS query to the slirp
-#     resolver 10.0.2.3. Slirp answers both itself, so no real internet is needed. PASS if either answers.
+#   * Outbound: this script runs a TCP listener on the host, bound to 127.0.0.1 on a free port, which sends
+#     the banner "wcos-phase1-fw-tcp". QEMU user-net maps the guest's 10.0.2.2:<port> to host loopback. The
+#     port and banner go to the guest in etc/wcos/phase1-fw-outbound.env inside a copy of the payload
+#     (under the results dir), which --extra-units injects. The guest connects to 10.0.2.2:<port> and checks
+#     the banner. PASS needs that banner match. The guest also sends an ICMP echo to 10.0.2.2 and a DNS
+#     query to 10.0.2.3 (slirp answers both itself, no internet); those are logged as extra evidence only.
 #   * Also required: firewall state "policy", the live input chain check ok, WCOS-BOOTCHECK OK, the guest
 #     check DONE, and the boot test itself passing.
 # Prints "PHASE1-FIREWALL: inbound dropped PASS|FAIL ..." and "PHASE1-FIREWALL: outbound ok PASS|FAIL ..."
@@ -49,6 +53,41 @@ echo "PHASE1-FIREWALL: image $IMG sha256 $SHA_BEFORE"
 HPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 echo "PHASE1-FIREWALL: hostfwd 127.0.0.1:$HPORT -> guest $GUEST_PORT"
 PROBES="$OUTDIR/host-probes.txt"; : > "$PROBES"
+
+# Outbound TCP listener on the host: 127.0.0.1, free port, sends a known banner to every connection.
+TCP_BANNER=wcos-phase1-fw-tcp
+TCPLOG="$OUTDIR/host-tcp-listener.txt"; : > "$TCPLOG"
+TCPPORT_FILE="$OUTDIR/host-tcp-port"
+python3 - "$TCPPORT_FILE" "$TCP_BANNER" >> "$TCPLOG" 2>&1 <<'PY' &
+import socket, sys, threading
+portfile, banner = sys.argv[1], sys.argv[2].encode() + b"\n"
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0)); srv.listen(8)
+open(portfile, "w").write(str(srv.getsockname()[1]))
+def serve(c, a):
+    try:
+        c.sendall(banner)
+    except OSError:
+        pass
+    finally:
+        c.close()
+    print("served %s:%s" % a, flush=True)
+while True:
+    c, a = srv.accept()
+    threading.Thread(target=serve, args=(c, a), daemon=True).start()
+PY
+TCP_PID=$!
+for i in $(seq 1 50); do [ -s "$TCPPORT_FILE" ] && break; sleep 0.1; done
+TCPPORT=$(cat "$TCPPORT_FILE" 2>/dev/null)
+trap 'kill "$TCP_PID" 2>/dev/null' EXIT
+[ -n "$TCPPORT" ] || { echo "PHASE1-FIREWALL: FAIL host TCP listener did not start"; exit 1; }
+echo "PHASE1-FIREWALL: host TCP listener 127.0.0.1:$TCPPORT banner=$TCP_BANNER (guest reaches it as 10.0.2.2:$TCPPORT)"
+
+# copy of the payload with the outbound port and banner added (the committed payload is not modified)
+PAYLOAD="$OUTDIR/phase1-units"
+rm -rf "$PAYLOAD"; cp -a "$UNITS" "$PAYLOAD"
+mkdir -p "$PAYLOAD/etc/wcos"
+printf 'TCP_PORT=%s\nTCP_BANNER=%s\n' "$TCPPORT" "$TCP_BANNER" > "$PAYLOAD/etc/wcos/phase1-fw-outbound.env"
 
 # Host-side inbound probe: runs while the guest boots. Starts when the guest says it is ready for inbound
 # probes, then connects to the forwarded port every few seconds, 6 times. Each attempt records CONNECTED
@@ -87,15 +126,17 @@ PROBE_PID=$!
 
 START=$(date +%s)
 QEMU_EXTRA="${QEMU_EXTRA:-} -netdev user,id=p1fw,hostfwd=tcp:127.0.0.1:$HPORT-:$GUEST_PORT -device virtio-net-pci,netdev=p1fw" \
-  timeout "${WCOS_FW_BOOT_TIMEOUT:-600}" "$BOOT" --extra-units "$UNITS" > "$OUTDIR/boot-test.out" 2>&1
+  timeout "${WCOS_FW_BOOT_TIMEOUT:-600}" "$BOOT" --extra-units "$PAYLOAD" > "$OUTDIR/boot-test.out" 2>&1
 BOOT_RC=$?
 wait "$PROBE_PID" 2>/dev/null
+kill "$TCP_PID" 2>/dev/null
 echo "PHASE1-FIREWALL: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
 
 CLEAN="$OUTDIR/serial.clean.log"
 tr -d '\r' < "$LOG" > "$CLEAN" 2>/dev/null
 grep -a "PHASE1-FW-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -80
 echo "PHASE1-FIREWALL: host probes: $(tr '\n' ';' < "$PROBES")"
+echo "PHASE1-FIREWALL: host TCP listener: $(tr '\n' ';' < "$TCPLOG")"
 
 fails=0
 verdict() { echo "PHASE1-FIREWALL: $1"; }
@@ -114,10 +155,11 @@ fi
 
 # ---- outbound
 OUT_GUEST=$(grep -a "PHASE1-FW-GUEST: outbound ok " "$CLEAN" | tail -n1 | sed 's/.*PHASE1-FW-GUEST: //')
-if echo "$OUT_GUEST" | grep -q "^outbound ok PASS"; then
-  verdict "outbound ok PASS ($OUT_GUEST)"
+OUT_DETAIL=$(echo "$OUT_GUEST" | sed 's/^outbound ok [A-Z]* //')
+if echo "$OUT_GUEST" | grep -q "^outbound ok PASS tcp 10\.0\.2\.2:$TCPPORT banner=ok" && grep -aq '^served ' "$TCPLOG"; then
+  verdict "outbound ok PASS ($OUT_DETAIL)"
 else
-  verdict "outbound ok FAIL (guest: ${OUT_GUEST:-no guest verdict})"
+  verdict "outbound ok FAIL (guest: ${OUT_GUEST:-no guest verdict}; host listener served=$(grep -ac '^served ' "$TCPLOG"))"
   fails=$((fails+1))
 fi
 

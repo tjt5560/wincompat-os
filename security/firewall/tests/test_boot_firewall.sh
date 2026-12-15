@@ -19,13 +19,19 @@ check "guest script exists and is executable (0755)" "[ -x $GUEST ] && [ \"$(sta
 check "guest script parses (sh -n)" "sh -n $GUEST"
 check "guest unit exists (0644)" "[ -f $UNIT ] && [ \"$(stat -c %a $UNIT)\" = 644 ]"
 check "guest unit runs the guest script before the selftest" "grep -q '^ExecStart=/usr/local/sbin/wcos-phase1-fw$' $UNIT && grep -q '^Before=wcos-selftest.service$' $UNIT"
-check "host script boots through systemd-boot-test.sh with the payload" "grep -q 'systemd-image/systemd-boot-test.sh' $HOST && grep -q -- '--extra-units \"\$UNITS\"' $HOST && grep -q 'UNITS=security/firewall/guest/phase1-units' $HOST"
+check "host script boots through systemd-boot-test.sh with a copy of the payload" "grep -q 'systemd-image/systemd-boot-test.sh' $HOST && grep -q -- '--extra-units \"\$PAYLOAD\"' $HOST && grep -q 'UNITS=security/firewall/guest/phase1-units' $HOST && grep -q 'cp -a \"\$UNITS\" \"\$PAYLOAD\"' $HOST"
 check "host script adds a user-net NIC with a host forward" "grep -q 'netdev user,id=p1fw,hostfwd=tcp:127.0.0.1:' $HOST && grep -q 'virtio-net-pci,netdev=p1fw' $HOST"
 check "host script prints the inbound marker" "grep -q 'verdict \"inbound dropped PASS' "$HOST && grep -q 'verdict \"inbound dropped FAIL' "$HOST"
 check "host script prints the outbound marker" "grep -q 'verdict \"outbound ok PASS' "$HOST && grep -q 'verdict \"outbound ok FAIL' "$HOST"
 check "guest script prints both verdicts" "grep -q 'inbound dropped PASS' $GUEST && grep -q 'outbound ok PASS' $GUEST"
 check "inbound needs the default-drop counter to grow" "grep -q 'in:default-drop' $GUEST && grep -q 'DROP1\" -gt \"\$DROP0' $GUEST"
 check "outbound uses the slirp gateway and resolver (no internet)" "grep -q '10.0.2.2' $GUEST && grep -q '10.0.2.3' $GUEST"
+check "host script runs a TCP listener on 127.0.0.1 that sends the banner" "grep -q 'srv.bind((\"127.0.0.1\", 0))' $HOST && grep -q 'TCP_BANNER=wcos-phase1-fw-tcp' $HOST && grep -q 'c.sendall(banner)' $HOST"
+check "host script passes port and banner to the guest in the payload env file" "grep -q 'etc/wcos/phase1-fw-outbound.env' $HOST && grep -q 'TCP_PORT=%s' $HOST"
+check "guest reads the port and banner from the injected env file" "grep -q '/etc/wcos/phase1-fw-outbound.env' $GUEST && grep -q 'TCP_PORT=' $GUEST && grep -q 'TCP_BANNER=' $GUEST"
+check "guest outbound connects to 10.0.2.2:<port> and checks the banner" "grep -q 'socket.create_connection((\"10.0.2.2\", int(port)), 10)' $GUEST && grep -q 'banner=ok\" if got == want.encode()' $GUEST"
+check "guest outbound PASS requires the banner match" "grep -q '\"\$TCPR\" = \"banner=ok\"' $GUEST && ! grep -q 'icmp=reply\*|\*dns=reply' $GUEST"
+check "host outbound PASS requires the guest banner match and a served connection" "grep -q 'banner=ok\" && grep -aq ' $HOST && grep -q '\^served ' $HOST"
 check "pending.sh expects this hook path" "grep -q 'security/firewall/tests/boot-firewall-test.sh' $ROOT/testing/smoke/phase1/pending.sh"
 check "no raw EICAR string in the new files" "! grep -rqF 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE' $UNITS $HOST"
 
@@ -46,7 +52,28 @@ s = open(sys.argv[1]).read()
 b = re.findall(r"<<'PY'\n(.*?)\nPY\n", s, re.S)
 open(sys.argv[2] + "/listen.py", "w").write(b[0]); open(sys.argv[2] + "/out.py", "w").write(b[1])
 PY
-check "outbound probe reports icmp= and dns=" "timeout 30 python3 -B $T/out.py | grep -q 'icmp=.*dns='"
+check "outbound probe reports tcp=, icmp= and dns=" "timeout 30 python3 -B $T/out.py | grep -q 'tcp=banner=error:no-port icmp=.*dns='"
+# host listener logic, run locally: extract it from the host script, connect, compare the banner
+python3 - $HOST "$T" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+lines = s.splitlines()
+k = next(n for n, l in enumerate(lines) if l.startswith('python3 - "$TCPPORT_FILE" "$TCP_BANNER"'))
+e = next(n for n in range(k + 1, len(lines)) if lines[n] == 'PY')
+body = "\n".join(lines[k + 1:e])
+open(sys.argv[2] + "/tcplisten.py", "w").write(body)
+PY
+(timeout 15 python3 -B "$T/tcplisten.py" "$T/tcpport" wcos-phase1-fw-tcp > "$T/tcplog" 2>&1 &)
+i=0; while [ $i -lt 25 ] && [ ! -s "$T/tcpport" ]; do sleep 0.2; i=$((i+1)); done
+check "host TCP listener binds a free port on 127.0.0.1" "[ -s $T/tcpport ]"
+check "host TCP listener sends the banner" "python3 -c 'import socket,sys; s=socket.create_connection((\"127.0.0.1\",int(open(sys.argv[1]).read())),5); d=b\"\"
+while not d.endswith(b\"\\n\"): d+=s.recv(64)
+assert d==b\"wcos-phase1-fw-tcp\\n\", d' $T/tcpport"
+check "host TCP listener logs the served connection" "sleep 0.3; grep -q '^served 127.0.0.1:' $T/tcplog"
+# guest outbound probe against a local banner server on 127.0.0.1 is not possible (it targets 10.0.2.2),
+# but a wrong/closed port must be reported as a banner error, never as banner=ok
+check "guest outbound probe reports a banner error for a closed port" "timeout 30 python3 -B $T/out.py 9 wcos-phase1-fw-tcp | grep -q 'tcp=banner=error:' && ! timeout 30 python3 -B $T/out.py 9 x | grep -q 'banner=ok'"
+pkill -f "tcplisten.py $T/tcpport" 2>/dev/null
 # listener: answers on loopback and records the peer
 (timeout 8 python3 -B "$T/listen.py" 18099 "$T/acc.txt" >/dev/null 2>&1 &) 
 i=0; while [ $i -lt 20 ] && [ ! -e "$T/acc.txt.ready" ]; do sleep 0.2; i=$((i+1)); done
