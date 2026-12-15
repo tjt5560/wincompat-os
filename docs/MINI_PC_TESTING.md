@@ -1,7 +1,6 @@
 # Near-term testing improvement: an accelerated test PC (added Dec 14, 2026)
 
-**Plan:** from Dec 15, 2026 a test bot runs on a test PC supplied by the project owner (AMD Ryzen,
-integrated graphics, 32 GB RAM, Windows host) with VM software
+**Plan:** from Dec 15, 2026 a test bot runs on a test PC supplied by the project owner (Windows host) with VM software
 available for WCOS testing. The machine belongs to the project owner. Results come back to
 the team through the coordinator.
 
@@ -39,7 +38,7 @@ Limits, stated honestly:
 **Available now:** the mini PC is online and registered as `test-pc` (hostname generalised for publication). Local testing on it is open, and it is the preferred place for boot, smoke, Wine and reliability runs. The shared-box QEMU (TCG) path stays as the fallback and the reference.
 
 Read-only probe by the coordinator at 21:43:
-- Windows 11 Pro on an AMD Ryzen CPU (integrated graphics), with 25.8 GB RAM visible to Windows and 810 GB free on C:.
+- Windows 11 Pro, with free disk space on C:.
 - AMD-V is enabled in firmware, and a hypervisor is already running (`HypervisorPresent=True`).
 - **Blocker: no VM software is installed yet.** None of these were found: QEMU, VirtualBox, VMware Workstation or Player, the Hyper-V tools (`vmms.exe`) or WSL.
 
