@@ -91,7 +91,7 @@ Tracked as a next action in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md) (after the tea
 
 ---
 
-## Current Status (as of 2026-12-15 17:40 ET)
+## Current Status (as of 2026-12-15 17:30 ET)
 
 **WCOS is in Phase 1 (Reliable Guest Environment), and it is nearly done.** Exits 2 to 5 are met in
 emulated QEMU, exit 6 is met on the build machine, and exit 1 is partly recorded. Phase 1 is not
@@ -173,7 +173,7 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-15 17:40 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-15 17:30 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Current, nearly done:** exits 2 to 5 met (emulated); exit 6 met on the box, test PC not recorded; exit 1 partly recorded (KVM slot3 3/3; the 10/10 kernel boots and 3/3 wine-7zip at 24/0 under KVM are not recorded yet) | est. ~Dec 16 to 17, 2026 |
@@ -254,10 +254,10 @@ defaults in place.
 
 **Dependencies:** Phase 0 exit (met).
 
-**Status (2026-12-15 17:40 ET):** exits 2, 3, 4 and 5 met in emulated QEMU; exit 6 met on the box
+**Status (2026-12-15 17:30 ET):** exits 2, 3, 4 and 5 met in emulated QEMU; exit 6 met on the box
 (32/0/0 at 10ea028), test-PC smoke not recorded; exit 1 partly recorded (KVM slot3 security image
 3/3 PASS, a6fc4eb), with the 10/10 KVM kernel boots and 3/3 KVM wine-7zip runs at 24/0 still to be
-recorded. See [Current Status](#current-status-as-of-2026-12-15-1740-et). Est. close ~Dec 16 to 17,
+recorded. See [Current Status](#current-status-as-of-2026-12-15-1730-et). Est. close ~Dec 16 to 17,
 2026 (rough).
 
 **Tester preview path** *(rough estimates)*: a QEMU VM image preview becomes possible once Phase 1
@@ -481,7 +481,7 @@ starting point.
 - **2026-12-15 16:40 ET:** added the GPU support policy proposal (2026-12-15; pending
   validation by Kernel, Testing and Compat), cross-referenced with the proposed minimum
   hardware target.
-- **2026-12-15 17:40 ET:** overview table updated with current status and rough time ranges (the
+- **2026-12-15 17:30 ET:** overview table updated with current status and rough time ranges (the
   2026-12-14 status is kept in a note); new Current Status section with Phase 1 exit-by-exit
   evidence (exits 2 to 5 met, exit 6 met on the box only, exit 1 partly recorded); the earlier status
   section is kept as history; Phase 1 status line and tester preview path added.

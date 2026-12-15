@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-15 17:40 ET.**
+> **Last updated: 2026-12-15 17:30 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 
@@ -13,7 +13,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-15 17:40 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-15 17:30 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Nearly done**: exits 2 to 5 met; exit 6 met on the build machine; exit 1 partly recorded (see below) | finishing, est. ~Dec 16 to 17, 2026 |
@@ -38,7 +38,7 @@ America/Toronto (ET). Completion times come from the commit time, rounded to 10 
 
 ---
 
-## Phase 1 status in detail (2026-12-15 17:40 ET)
+## Phase 1 status in detail (2026-12-15 17:30 ET)
 
 Phase 1 goal: a guest that boots the same way every time, on the test PC under KVM and in
 emulation, runs apps as a normal user, keeps apps apart and starts with the firewall defaults in
@@ -383,7 +383,7 @@ The project owner settled these on 2026-12-14. Details are in
 - **Licence:** already decided earlier on 2026-12-14: MPL-2.0 with DCO sign-off.
 
 ## Changelog
-- **2026-12-15 17:40 ET:** detailed rewrite: Phase 1 exit-by-exit status (exits 2 to 5 met; exit 6
+- **2026-12-15 17:30 ET:** detailed rewrite: Phase 1 exit-by-exit status (exits 2 to 5 met; exit 6
   met on the build machine; exit 1 partly recorded, with the missing runs listed); a full Completed
   list by phase and area with verification, times and commit hashes; owners and rough estimates in
   Now and Next; a detailed Future section for Phases 2 to 6 and beyond; tester preview path,
