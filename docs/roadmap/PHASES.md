@@ -5,6 +5,30 @@
 > actions in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md). Owner decisions are in
 > [ADR-0006](../adr/0006-owner-decisions-2026-12-14.md). Created 2026-12-15 00:02 ET.
 
+## Proposed minimum hardware target *(Updated 2026-12-15 13:46 ET)*
+
+**Status: proposal from the owner (2026-12-15), still to be validated by the teams. Not a
+commitment.**
+
+| Component | Proposed target |
+|---|---|
+| CPU | 64-bit x86, about 2012 or newer |
+| Memory | 4 GB RAM minimum, 8 GB recommended |
+| Storage | 64 GB |
+| Firmware | UEFI or legacy BIOS boot |
+
+**Rationale:** this target is meant to cover most Windows 10-era PCs. It follows the existing
+principle in [OS UX lessons](../research/OS_UX_LESSONS.md): keep modest hardware requirements,
+stay light enough for older PCs (one of the target user groups), and publish tested hardware
+honestly. Secure Boot and TPM stay 1.0 hardening features (see M36 in
+[PROJECT_PLAN.md](../PROJECT_PLAN.md)), not entry requirements.
+
+**Validation:** Kernel, Testing and Compat should confirm the target by measuring boot time,
+idle RAM use and disk footprint on the test images, and report the results here before the
+target is treated as final.
+
+---
+
 ## Current Status (as of 2026-12-14, late evening ET)
 
 **WCOS is in Phase 1 (Reliable Guest Environment).** Phase 0 (Foundations) has met its exit
@@ -354,3 +378,5 @@ starting point.
 - **2026-12-15 12:02 ET:** added the graceful-alternative flow of the App Compatibility Center
   (docs/compat/COMPATIBILITY_CENTER.md) to Phase 2 (skeleton), Phase 3 (search and crash prompts,
   UI) and Phase 6 (reporting loop, polish).
+- **2026-12-15 13:46 ET:** added the proposed minimum hardware target (owner proposal,
+  2026-12-15; pending validation by Kernel, Testing and Compat).

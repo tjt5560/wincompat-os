@@ -10,6 +10,9 @@ scope still goes through the coordinator. Clean-room rules
 1. People leaving Windows who still need specific Windows apps.
 2. Privacy-conscious users.
 3. Owners of older hardware who want a fast, lightweight system.
+   - Proposed minimum hardware target (owner proposal, 2026-12-15; pending team
+     validation): see [PHASES.md](roadmap/PHASES.md#proposed-minimum-hardware-target).
+     *(Updated 2026-12-15 13:46 ET.)*
 4. Power users who want control without fighting the OS.
 
 ## Design principles
