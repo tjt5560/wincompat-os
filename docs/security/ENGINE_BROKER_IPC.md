@@ -277,6 +277,77 @@ never appears on any bus.
   admin methods; definition updates (`wcos_defs.py apply`) do not signal the broker yet (SIGHUP does);
   the systemd unit and bus activation file are in "Service unit and bus activation" (not yet run in the guest).
 
+## Broker-side app_id lookup (Dec 15, 2026)
+
+Design agreed in the build room. The broker does **not** trust an `app_id` sent by a client. For every
+`Scan` call it derives the app_id itself from the caller's cgroup. Code: the "broker-side app_id lookup"
+part of `security/scanner-proto/wcos_dbus.py` (`lookup_app_id(pid, proc_root)`, a pure function whose
+`proc_root` parameter lets tests use fake `/proc` trees). It is kept in `wcos_dbus.py` because
+`kernel/boot/install-security.sh` installs a fixed list of modules; a new module would be missing in the guest.
+
+1. **Peer pid:** from `ProcessID` in the bus daemon's `GetConnectionCredentials(sender)` reply. This is the
+   same call and the same `SO_PEERCRED` data the allow-list check already makes, so there is no second round
+   trip. (`GetConnectionUnixProcessID` would give the same pid.)
+2. **Cgroup:** read `/proc/<pid>/cgroup` and take the cgroup v2 line `0::<path>`. There must be exactly one.
+3. **Match:** `app_id = <id>` only if `<path>` is exactly `/wcos.slice/app-<id>.scope` and `<id>` matches
+   the launcher's app-id charset `[a-z0-9][a-z0-9_-]{0,47}`. That is what `compat/launcher/wcos-run-helper`
+   accepts and what `fw_policy` generates (`<name>-<16 hex>`, at most 48 characters). It is stricter than
+   the example `[A-Za-z0-9._-]{1,128}`: no uppercase, no dots, and the first character is a letter or digit.
+4. **Otherwise `unknown`:** no pid from the bus, the pid is gone, `/proc` is unreadable, the cgroup file is
+   malformed or has no v2 line, the caller is not in an app scope (for example the root helper, a shell or a
+   service), the path is nested or in another slice, or the id is outside the charset.
+
+**Client `app_id`:** still accepted in `context` (allow-listed as before), so existing clients do not break,
+but it is never used for any decision. If it differs from the derived app_id, the scan log line records it as
+`client_app_id=<value> client_app_id_ignored=mismatch`. Child-exec scans (`wcos-run` inside an app scope)
+send no `app_id`; the broker derives it the same way.
+
+**Scan record:** every `Scan` call, including ones that end in an error reply such as `BadFd` or `Busy`,
+writes one line to the broker's stderr (the journal under systemd):
+
+```
+wcos-broker: SCAN app_id=<id|unknown> reason=<scope|no_pid|pid_gone|unreadable|no_cgroup_v2|not_app_scope|pid_reused|error> peer_pid=<pid|-> uid=<uid> outcome=<verdict|error:Name> label=<exe_path or "fd"> [client_app_id=... client_app_id_ignored=mismatch|same]
+```
+
+Client-controlled text is passed through `printable()` (ASCII printable, bounded), so it cannot forge log
+lines. The verdict reply is unchanged: no `app_id` key is added. `ScanPath` (broker uid only) is not labelled.
+
+**Never allow, never block:** the lookup only labels a scan. It runs after the allow-list check and does not
+affect it. Any failure, including an unexpected exception, gives `unknown`. It never changes the verdict,
+never turns a failure into `clean`, and never makes a scan fail or wait.
+
+**PID reuse:** `SO_PEERCRED` records the peer pid when the caller connects. While that process lives, its
+pid cannot be reused. If the caller exits while its call is still being handled, or the connection was passed
+to another process, the pid can be reused, and `/proc/<pid>` then describes the new process, possibly in a
+different app scope. Mitigations: the lookup runs as soon as the `Scan` call arrives, before the scan is
+queued, and the start time (field 22 of `/proc/<pid>/stat`) is read before and after the cgroup read. If it
+changes, or `/proc/<pid>` disappears in between, the result is `unknown` (`pid_reused`). A reuse that
+finished before the lookup began cannot be detected, because `SO_PEERCRED` carries no start time to compare
+against. `pidfd_getfd`/`SO_PEERPIDFD` would close that gap, but the bus daemon does not expose a pidfd for
+a client. The impact is limited to a wrong label in the scan log, since the derived app_id is not used for
+verdicts or access decisions today. Anything that later makes decisions on it (per-app policy, quarantine
+attribution) must treat `unknown` as untrusted and consider this gap.
+
+**Known limitation (launcher order):** `wcos-run-helper` runs the pre-scan `Scan` *before* the app scope
+exists (the scope is created later, under the launch lock). The helper is root and not in an app scope, so
+launch-time scans from the helper are recorded as `app_id=unknown`, with a mismatch note when the helper sent
+its `app_id`. Only callers that are already inside `/wcos.slice/app-<id>.scope`, such as the child-exec path
+in `wcos-run`, get a derived id. Attributing launch-time scans would need a launcher change agreed with
+Compat, for example scanning from inside the scope. It is not solved by trusting the client's `app_id`.
+
+**Tests:** `tests/test_app_id.py` (16 tests), marker `app_id_lookup OK` in `tests/smoke.sh`. Lookup tests on
+fake `/proc` trees: valid scope (including the shortest and longest ids and a hybrid v1/v2 file), nested
+paths rejected, non-wcos slices, garbage, missing pid and invalid pid values, hostile id charset, PID-reuse
+detection (start time changed, process gone during the read), and no exception escapes. Broker tests on a
+private `dbus-daemon`: the id is derived from the real peer pid, a differing client `app_id` is ignored and
+logged, a child-exec style scan without `app_id`, a caller outside an app scope gives `unknown`, a failed or
+raising lookup still gives the normal verdict (`clean` stays `clean`, EICAR stays `malicious`), error
+replies are recorded, and a hostile client `app_id` cannot forge a log line.
+
+**Not verified:** in the guest, on the real system bus, with real `app-<id>.scope` scopes. The unit has
+`ProtectControlGroups=yes`, which makes `/sys/fs/cgroup` read-only and does not hide `/proc/<pid>/cgroup`,
+but this has not been checked under systemd.
+
 ## Fake broker for the launcher tests
 
 `security/scanner-proto/tests/fake_broker.py` is a fake `org.wcos.Security1` on a private bus for the

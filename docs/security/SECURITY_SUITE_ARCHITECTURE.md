@@ -145,6 +145,7 @@ woken for every syscall.
 - **Broker API (UI/CLI/Security Center and the Wine scan hook to broker):** D-Bus
   `org.wcos.Security1` (project-owner decision, 2026-12-14). The JSON-over-Unix-socket prototype stays until the
   D-Bus port lands; see the D-Bus migration plan in [ENGINE_BROKER_IPC.md](ENGINE_BROKER_IPC.md).
+  The broker never trusts a client-supplied `app_id`: for each `Scan` it derives the app_id from the D-Bus caller's peer pid and `/proc/<pid>/cgroup` (`/wcos.slice/app-<id>.scope`, else `unknown`) and records it in the scan log (ENGINE_BROKER_IPC.md, "Broker-side app_id lookup").
   Methods: `StartScan(kind, paths)`,
   `CancelScan(id)`, `GetStatus()`, `ListDetections()`, `QuarantineAction(id, restore|delete)`,
   `SetFirewallRule(app, direction, action)`, `CheckUpdates()`, `SetTelemetry(bool)`. Polkit

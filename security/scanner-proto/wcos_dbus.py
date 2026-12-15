@@ -29,6 +29,7 @@ import collections
 import concurrent.futures
 import fcntl
 import hashlib
+import re
 import json
 import os
 import signal
@@ -272,6 +273,151 @@ def copy_fd(fd: int, max_size: int):
         raise
 
 
+# --- broker-side app_id lookup (begin) ---
+"""Broker-side app_id lookup for org.wcos.Security1 Scan calls.
+
+The broker never trusts an app_id sent by a client. For every Scan it derives the app_id from the
+D-Bus caller's own cgroup:
+
+  1. the caller's pid comes from the bus daemon (ProcessID in GetConnectionCredentials, the same
+     SO_PEERCRED data the allow-list check already uses);
+  2. read <proc_root>/<pid>/cgroup, which on cgroup v2 has a line "0::<path>";
+  3. app_id = <id> only if <path> is exactly /wcos.slice/app-<id>.scope and <id> matches the
+     launcher's app-id charset [a-z0-9][a-z0-9_-]{0,47} (compat/launcher/wcos-run-helper,
+     security/firewall fw_policy: <name>-<16 hex>, at most 48 characters);
+  4. anything else is "unknown": no pid, pid gone, unreadable or malformed cgroup file, the caller
+     not in an app scope, a nested path, another slice, or an id outside the charset.
+
+The lookup only labels a scan. It never changes a verdict, never turns a failure into "allow", and
+never blocks or fails a scan: every error ends as "unknown".
+
+PID reuse: SO_PEERCRED records the peer pid when the caller connects to the bus. While that process
+is alive its pid cannot be reused. If the caller exits while its Scan call is still being handled
+(or the connection was handed to another process), the pid can be given to a new process, and
+/proc/<pid> then describes that new process, possibly in another app scope. Mitigation: the lookup
+runs as soon as the Scan call arrives, before the scan is queued, and the start time (field 22 of
+/proc/<pid>/stat) is read before and after the cgroup read. If the start time changes, or
+/proc/<pid> disappears, during the read, the result is "unknown" (reason "pid_reused" or
+"pid_gone"). A reuse that completed before the lookup began cannot be seen this way: the start time
+is not part of SO_PEERCRED, so there is nothing to compare it with. The remaining risk is a wrong
+label in the scan log; the derived app_id is not used for any verdict or access decision.
+
+This lives in wcos_dbus.py, not in a module of its own: kernel/boot/install-security.sh copies a fixed
+list of modules into the guest, so a new module would be missing there and the broker would not start.
+"""
+UNKNOWN = "unknown"
+PROC_ROOT = "/proc"
+APP_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")          # fullmatch; ASCII only
+SCOPE_RE = re.compile(r"/wcos\.slice/app-([a-z0-9][a-z0-9_-]{0,47})\.scope")
+MAX_PID = 2**31 - 1
+CGROUP_MAX = 65536
+STAT_MAX = 4096
+
+
+def _read(path: str, limit: int) -> bytes | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOCTTY)
+    except (OSError, ValueError):
+        return None
+    try:
+        data = b""
+        while len(data) <= limit:
+            b = os.read(fd, limit + 1 - len(data))
+            if not b:
+                break
+            data += b
+        return data if len(data) <= limit else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def parse_starttime(stat_bytes: bytes | None):
+    """Field 22 (starttime) of /proc/<pid>/stat, or None. The comm field may contain spaces and
+    parentheses, so fields are counted after the last ')'."""
+    if not stat_bytes:
+        return None
+    end = stat_bytes.rfind(b")")
+    if end < 0:
+        return None
+    fields = stat_bytes[end + 1:].split()
+    # after comm: field 3 (state) is fields[0], so field 22 is fields[19]
+    if len(fields) < 20 or not fields[19].isdigit():
+        return None
+    return int(fields[19])
+
+
+def parse_cgroup(cgroup_bytes: bytes | None):
+    """The cgroup v2 path from a /proc/<pid>/cgroup file, or None if there is no single '0::' line."""
+    if cgroup_bytes is None:
+        return None
+    try:
+        text = cgroup_bytes.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    paths = [line[3:] for line in text.split("\n") if line.startswith("0::")]
+    if len(paths) != 1:
+        return None
+    return paths[0]
+
+
+def app_id_from_cgroup_path(path) -> str:
+    """<id> if path is exactly /wcos.slice/app-<id>.scope with a valid id, else "unknown"."""
+    if not isinstance(path, str):
+        return UNKNOWN
+    m = SCOPE_RE.fullmatch(path)
+    return m.group(1) if m else UNKNOWN
+
+
+def valid_pid(pid) -> bool:
+    return isinstance(pid, int) and not isinstance(pid, bool) and 0 < pid <= MAX_PID
+
+
+def lookup_app_id(pid, proc_root: str = PROC_ROOT):
+    """Derive the app_id of process pid from <proc_root>/<pid>/. -> (app_id, reason).
+
+    Pure with respect to the broker: reads only proc_root, keeps no state, never raises.
+    reason is one of: scope, no_pid, pid_gone, unreadable, no_cgroup_v2, not_app_scope, pid_reused,
+    error.
+    """
+    try:
+        if not valid_pid(pid):
+            return UNKNOWN, "no_pid"
+        base = os.path.join(proc_root, str(pid))
+        try:
+            os.stat(base)
+        except FileNotFoundError:
+            return UNKNOWN, "pid_gone"
+        except OSError:
+            return UNKNOWN, "unreadable"
+        before = parse_starttime(_read(os.path.join(base, "stat"), STAT_MAX))
+        raw = _read(os.path.join(base, "cgroup"), CGROUP_MAX)
+        after = parse_starttime(_read(os.path.join(base, "stat"), STAT_MAX))
+        if before is not None and after is not None and before != after:
+            return UNKNOWN, "pid_reused"
+        if raw is None:
+            try:
+                os.stat(base)
+            except FileNotFoundError:
+                return UNKNOWN, "pid_gone"
+            except OSError:
+                pass
+            return UNKNOWN, "unreadable"
+        if (before is None) != (after is None):
+            # stat readable once and not the other time: the process changed under us
+            return UNKNOWN, "pid_reused"
+        path = parse_cgroup(raw)
+        if path is None:
+            return UNKNOWN, "no_cgroup_v2"
+        app = app_id_from_cgroup_path(path)
+        return (app, "scope") if app != UNKNOWN else (UNKNOWN, "not_app_scope")
+    except Exception:           # labelling must never break a scan
+        return UNKNOWN, "error"
+
+# --- broker-side app_id lookup (end) ---
+
+
 def sanitize_context(ctx) -> dict:
     """Keep only allow-listed string keys, bounded in length. Never opened, only used as labels."""
     out = {}
@@ -330,6 +476,8 @@ class SecurityService:
         self.pending = 0
         self.bus = self.loop = None
         self.last_context: dict | None = None      # for tests: the context after the allow-list
+        self.proc_root = PROC_ROOT                 # tests point this at a fake /proc tree
+        self.last_scan: dict | None = None         # for tests: the last Scan record (derived app_id, ...)
         self.stats: collections.Counter = collections.Counter()
 
     # -- lifecycle
@@ -475,13 +623,16 @@ class SecurityService:
         try:
             try:
                 if handler is not self._introspect:
-                    uid, gids = await self._peer(msg.sender)
+                    uid, gids, pid = await self._peer(msg.sender)
                     if not (uid == self.cfg.broker_uid or uid in self.cfg.allow_uids or gids & self.cfg.allow_gids):
                         self.stats["denied"] += 1
                         raise ScanError("AccessDenied", "caller is not on the allow-list")
                 else:
                     uid = None
-                reply = await handler(msg, uid)
+                if handler == self._scan:        # bound methods: compare with ==, not "is"
+                    reply = await handler(msg, uid, pid)
+                else:
+                    reply = await handler(msg, uid)
             except ScanError as e:
                 reply = Message.new_error(msg, e.name, e.text)
             except Exception as e:      # never leak a traceback to the caller
@@ -506,7 +657,9 @@ class SecurityService:
         if uid is None or uid.signature != "u":
             raise ScanError("AccessDenied", "caller credentials unavailable")
         gids = creds.get("UnixGroupIDs")
-        return uid.value, set(gids.value) if gids is not None and gids.signature == "au" else set()
+        pid = creds.get("ProcessID")          # same SO_PEERCRED data; used only to label the scan
+        pid = pid.value if pid is not None and pid.signature == "u" else None
+        return uid.value, set(gids.value) if gids is not None and gids.signature == "au" else set(), pid
 
     async def _introspect(self, msg, uid):
         return Message.new_method_return(msg, "s", [INTROSPECTION])
@@ -528,18 +681,54 @@ class SecurityService:
     async def _set(self, msg, uid):
         raise ScanError(DBUS_ERR + "PropertyReadOnly", "all properties are read-only")
 
-    async def _scan(self, msg, uid):
+    async def _scan(self, msg, uid, pid=None):
         if msg.signature != "ha{sv}":
             raise ScanError(DBUS_ERR + "InvalidArgs", "expected (h a{sv})")
         idx, ctx = msg.body
         fds = msg.unix_fds or []
         if not isinstance(idx, int) or not 0 <= idx < len(fds):
             raise ScanError("BadFd", "no file descriptor was passed")
+        # Derive the app_id now, before queueing, to keep the PID-reuse window small. Any failure
+        # gives "unknown"; it never changes the verdict and never fails the scan.
+        try:
+            app_id, app_reason = lookup_app_id(pid, self.proc_root)
+        except Exception:
+            app_id, app_reason = UNKNOWN, "error"
         ctx = sanitize_context(ctx)
         self.last_context = ctx
         label = ctx.get("exe_path") or "fd"
-        v = await self._queue(self._scan_fd_sync, fds[idx], label)
+        outcome = "error"
+        try:
+            v = await self._queue(self._scan_fd_sync, fds[idx], label)
+            outcome = v.get("verdict", "error")
+        except ScanError as e:
+            outcome = "error:" + e.name.rsplit(".", 1)[-1]
+            raise
+        finally:
+            self._record_scan(app_id, app_reason, pid, uid, ctx, label, outcome)
         return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
+
+    def _record_scan(self, app_id, app_reason, pid, uid, ctx, label, outcome) -> None:
+        """One SCAN line per Scan call in the broker log (the journal), with the derived app_id.
+        A client-supplied app_id is never used; if it differs from the derived one, the line says so."""
+        try:
+            rec = {"app_id": app_id, "app_id_reason": app_reason, "peer_pid": pid if valid_pid(pid) else None,
+                   "uid": uid, "purpose": ctx.get("purpose", ""), "outcome": outcome}
+            line = (f"SCAN app_id={app_id} reason={app_reason} peer_pid={rec['peer_pid'] if rec['peer_pid'] else '-'} "
+                    f"uid={uid} outcome={wb.printable(outcome, 40)} label={wb.printable(label, 200)}")
+            if "app_id" in ctx:
+                claimed = ctx["app_id"]
+                rec["client_app_id"] = claimed
+                if claimed != app_id:
+                    self.stats["app_id_mismatch"] += 1
+                    line += f" client_app_id={wb.printable(claimed, 64)} client_app_id_ignored=mismatch"
+                else:
+                    line += " client_app_id_ignored=same"
+            self.last_scan = rec
+            self.stats["scan_app_" + ("unknown" if app_id == UNKNOWN else "known")] += 1
+            wb.log(line)
+        except Exception:
+            pass                      # logging must never change the reply
 
     async def _scan_path(self, msg, uid):
         if uid != self.cfg.broker_uid:
