@@ -4,7 +4,10 @@
 # print "WCOS-WINE: CHECK <name> PASS|FAIL" and the run ends with
 # "WCOS-WINE: summary <n> passed, <m> failed" and "WCOS-WINE: done". Logs go to /results.
 # Kernel command line knobs: wcos.minfree=<MB> (free space needed on /, default 1024).
-export HOME=/root WINEPREFIX=/root/.wine WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+# Run as the unprivileged app account (wcos-guest-init starts this script as wcos-app, uid 1001,
+# HOME=/var/lib/wcos-app). The prefix lives in HOME and is owned by that account.
+export HOME="${HOME:-/var/lib/wcos-app}"; export WINEPREFIX="${WINEPREFIX:-$HOME/.wine}"
+export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
 export LANG=C.UTF-8 XDG_RUNTIME_DIR=/tmp/xdg
 mkdir -p /tmp/xdg && chmod 0700 /tmp/xdg
 APPS=/opt/wcos/apps; W=/tmp/7ztest; R=/results; mkdir -p $W/data $W/out
@@ -31,6 +34,10 @@ summary() {
 }
 verify() { ( cd "$1" && sha256sum -c $W/orig.sha256 ) > $R/$2 2>&1; }
 
+# Phase 1 non-root contract (Testing parses this line): uid of the account the checks run under.
+U=$(id -u)
+if [ "$U" -ne 0 ]; then echo "PHASE1-NONROOT: uid $U PASS"; else echo "PHASE1-NONROOT: uid 0 FAIL"; fi
+echo "WCOS-WINE: id -u = $U"
 echo "WCOS-WINE: $(wine --version)"
 df -h / /tmp /dev/shm | sed "s/^/  | df: /"; df -i / | sed "s/^/  | df -i: /"
 
@@ -89,6 +96,12 @@ fi
 # --- 4. binfmt_misc: run ./7zr.exe directly, Wine handler vs. the peloader-style handler -----
 BM=/proc/sys/fs/binfmt_misc
 [ -e $BM/register ] || mount -t binfmt_misc binfmt_misc $BM 2>/dev/null
+# binfmt_misc control files are root-only. As wcos-app, writes go through the FIFO that
+# wcos-guest-init (root) serves; it accepts only the registrations and toggles used below.
+bm_write() {
+  if [ "$(id -u)" -eq 0 ] || [ ! -p /run/wcos/bm.req ]; then echo "$2" > $BM/$1
+  else printf '%s %s\n' "$1" "$2" > /run/wcos/bm.req && read -r bmrc < /run/wcos/bm.ack && [ "$bmrc" = 0 ]; fi
+}
 mkdir -p /tmp/bin && cp $APPS/7zr.exe /tmp/bin/ && chmod 0755 /tmp/bin/7zr.exe
 # Stand-in for the initramfs handler ':wcos-pe:M::MZ::/bin/wcos-binfmt:' (wcos-peload is not in
 # this image); its interpreter only identifies itself so the test shows which handler ran.
@@ -96,20 +109,20 @@ printf '#!/bin/sh\necho "WCOS-PELOAD-STUB: would run $1"\nexit 42\n' > /tmp/bin/
 chmod 0755 /tmp/bin/wcos-binfmt-stub
 t0
 if [ -e $BM/register ]; then
-  echo ':wcos-pe:M::MZ::/tmp/bin/wcos-binfmt-stub:' > $BM/register 2>/dev/null
-  echo ':wine:M::MZ::/usr/bin/wine:' > $BM/register 2>/dev/null
+  bm_write register ':wcos-pe:M::MZ::/tmp/bin/wcos-binfmt-stub:' 2>/dev/null
+  bm_write register ':wine:M::MZ::/usr/bin/wine:' 2>/dev/null
   sed 's/^/  | binfmt wine: /' $BM/wine 2>/dev/null
   cd /tmp/bin || exit 1
   run binfmt-7zr.log ./7zr.exe l "$WZ\test.7z"; rc=$?
   has binfmt-7zr.log '7-Zip (r) 26.06' && has binfmt-7zr.log 'random.bin' && ! has binfmt-7zr.log WCOS-PELOAD-STUB; ok=$?
   check binfmt-wine-direct-exec $(( rc + ok )) "./7zr.exe l -> rc=$rc via $(sed -n 's/^interpreter //p' $BM/wine)"
   # Newest registration is matched first; disable 'wine' and the older 'wcos-pe' entry must win.
-  echo 0 > $BM/wine
+  bm_write wine 0
   run binfmt-fallback.log ./7zr.exe; rc=$?
-  echo 1 > $BM/wine
+  bm_write wine 1
   has binfmt-fallback.log WCOS-PELOAD-STUB; ok=$?
   check binfmt-order-newest-wins $(( ok + (rc != 42) )) "with wine disabled, wcos-pe handler ran (rc=$rc)"
-  echo -1 > $BM/wcos-pe
+  bm_write wcos-pe -1
   cd $W || exit 1
 else
   check binfmt-wine-direct-exec 1 "binfmt_misc not available in the guest"

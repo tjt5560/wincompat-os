@@ -1,7 +1,10 @@
 #!/bin/sh
-# PID 1 for the WCOS Wine guest (booted with init=/sbin/wcos-guest-init). Runs the Wine test
-# script, copies results to the second virtio disk as a tar stream, powers off.
+# PID 1 for the WCOS Wine guest (booted with init=/sbin/wcos-guest-init). Root does the mounts and
+# the device/results setup, then runs the Wine test script as the unprivileged app account
+# wcos-app (uid/gid 1001, home /var/lib/wcos-app, prefix /var/lib/wcos-app/.wine), copies results
+# to the second virtio disk as a tar stream and powers off.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+APP_USER=wcos-app; APP_HOME=/var/lib/wcos-app
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
@@ -15,7 +18,35 @@ hostname wcos
 echo "WCOS-GUEST: kernel $(uname -r), $(nproc) cpus, $(awk '/MemTotal/{print int($2/1024)" MB"}' /proc/meminfo)"
 [ -e /dev/ntsync ] && echo "WCOS-GUEST: /dev/ntsync present" || echo "WCOS-GUEST: /dev/ntsync absent"
 if grep -q wcos.diag=1 /proc/cmdline; then sh /opt/wcos/wcos-diag.sh 2>&1 | tee /results/diag.log; else
-  sh /opt/wcos/wcos-wine-tests.sh 2>&1 | tee /results/console.log
+  # Root-only setup for the unprivileged run: results dir, X socket dir, ntsync access, binfmt_misc.
+  chown "$APP_USER:$APP_USER" /results "$APP_HOME" 2>/dev/null
+  install -d -m 1777 /tmp/.X11-unix
+  [ -e /dev/ntsync ] && chgrp "$APP_USER" /dev/ntsync && chmod g+rw /dev/ntsync
+  BMDIR=/proc/sys/fs/binfmt_misc
+  [ -e $BMDIR/register ] || mount -t binfmt_misc binfmt_misc $BMDIR 2>/dev/null
+  # binfmt_misc control files are root-only. Serve the test's few registrations and toggles over a
+  # FIFO pair owned by the app account; anything not on this exact list is refused (rc 1).
+  mkdir -p /run/wcos && mkfifo -m 0600 /run/wcos/bm.req /run/wcos/bm.ack
+  chown "$APP_USER:$APP_USER" /run/wcos/bm.req /run/wcos/bm.ack
+  (
+    while :; do
+      read -r f v < /run/wcos/bm.req || continue
+      case "$f $v" in
+        "register :wcos-pe:M::MZ::/tmp/bin/wcos-binfmt-stub:"|"register :wine:M::MZ::/usr/bin/wine:"|\
+        "wine 0"|"wine 1"|"wcos-pe -1")
+          # shellcheck disable=SC2320 # the echo status is the write status
+          echo "$v" > "$BMDIR/$f" 2>/dev/null; rc=$? ;;
+        *) rc=1 ;;
+      esac
+      echo "$rc" > /run/wcos/bm.ack
+    done
+  ) &
+  BMPID=$!
+  echo "WCOS-GUEST: running the Wine checks as $APP_USER (uid $(id -u $APP_USER))"
+  env -i PATH="$PATH" HOME="$APP_HOME" USER="$APP_USER" LOGNAME="$APP_USER" LANG=C.UTF-8 \
+    setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups \
+    sh /opt/wcos/wcos-wine-tests.sh 2>&1 | tee /results/console.log
+  kill "$BMPID" 2>/dev/null
 fi
 if [ -b /dev/vdb ]; then
   tar -C /results -cf /dev/vdb . && echo "WCOS-GUEST: results written to /dev/vdb"
