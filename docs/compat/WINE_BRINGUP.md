@@ -160,3 +160,79 @@ see the KernelBot ask in the CompatBot report (wcos-guest-init or /etc/binfmt.d)
 `compat/apps/corpus.toml` pins 10 apps (URL + SHA-256, archive members pinned too). All 10 passed their check in the
 21:37 run. `fetch-apps.sh` verifies everything and builds `wcos-wintext.exe` with mingw-w64.
 `compat/apps/tests/test_corpus.py` checks the corpus offline (official hosts, pins, guest coverage, script syntax).
+
+## Round 3 (Dec 14, 2026, evening America/Toronto): Notepad++ prepared, not yet run in QEMU
+
+No QEMU was used for this round. Wine is not installed on the box, so nothing here has been run under Wine yet.
+
+### Pins (Notepad++ 8.9.9.1, released 2026-11-11 20:22 EST)
+
+Source: https://notepad-plus-plus.org/downloads/v8.9.9.1/, which links to the GitHub release
+`github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/`. Licence: GPL-3.0-or-later.
+
+| Item | SHA-256 |
+|---|---|
+| `npp.8.9.9.1.portable.x64.zip` (x64 portable) | `cbcefa34677e10fe6dd19802f7d6b3b9860cd6de62afeaae7680e09c51b47779` |
+| x64 `notepad++.exe` | `5518ad65f576b993c48da1878bda83a62f7a101d246aefab472379ca8800390c` |
+| `npp.8.9.9.1.portable.zip` (32-bit portable) | `7b48fceec762e80c2bc781a59739403f7af8b6136ed0ffc369a2680c535ab78a` |
+| 32-bit `notepad++.exe` | `2565e422748177dc53a47b780c5c66c4cb6d4a7bbf893f28c17b171f23874af1` |
+
+Both zip hashes match the official `npp.8.9.9.1.checksums.sha256`. That list and the x64 zip have detached
+GPG signatures that verify as "Good signature" from "Notepad++ <don.h@free.fr>", key
+`14BC E436 2749 B2B5 1F8C 7122 6C42 9F1D 8D84 F46E` (from https://notepad-plus-plus.org/gpg/nppGpgPub.asc).
+
+Each portable zip unpacks to 221 files (x64: 27.7 MB, 32-bit: 26.6 MB). The per-file SHA-256 lists are committed
+in `compat/apps/manifests/`. The four plugin DLLs are `plugins/Config/nppPluginList.dll`,
+`plugins/NppConverter/NppConverter.dll`, `plugins/NppExport/NppExport.dll` and `plugins/mimeTools/mimeTools.dll`.
+There is also `updater/GUP.exe`. **There is no SciLexer.dll, Scintilla.dll or Lexilla.dll**: in 8.9.9.1 the editor
+component is linked into `notepad++.exe`. So the "ships its own DLLs" part is the plugin DLLs.
+
+Layout: the whole folder goes to `/opt/wcos/appdirs/notepadpp-x64` (32-bit: `notepadpp-x86`), which Windows sees as
+`Z:\opt\wcos\appdirs\notepadpp-x64`. The portable zip ships `doLocalConf.xml`, so settings stay in the app folder,
+and the folder must be writable.
+
+`fetch-apps.sh` extracts each folder into `<cache>/appdirs/<install_dir>/` and checks every file against the
+manifest, the `notepad++.exe` hash and the plugin count. The cache and apps dirs can be overridden with
+`WCOS_APPS_CACHE` and `WCOS_APPS_DIR`.
+
+### Static PE report (`wcos-peload --coverage --json`, host, no execution)
+
+The "shim" column counts imports implemented by our 14-function M0 prototype. It does not measure Wine.
+
+| File | Format | Imports | DLLs imported | M0 shim |
+|---|---|---|---|---|
+| x64 `notepad++.exe` | PE32+ | 633 | COMCTL32, SHLWAPI, SHELL32, dbghelp, VERSION, CRYPT32, WINTRUST, SensApi, WININET, IMM32, MSIMG32, UxTheme, dwmapi, KERNEL32, USER32, GDI32, COMDLG32, ADVAPI32, ole32, OLEAUT32, bcrypt (21) | 12 |
+| x64 `plugins/Config/nppPluginList.dll` | PE32+ | 74 | KERNEL32 | 9 |
+| x64 `plugins/NppConverter/NppConverter.dll` | PE32+ | 117 | SHLWAPI, KERNEL32, USER32 | 10 |
+| x64 `plugins/NppExport/NppExport.dll` | PE32+ | 99 | KERNEL32, USER32, GDI32, COMDLG32, SHLWAPI | 9 |
+| x64 `plugins/mimeTools/mimeTools.dll` | PE32+ | 82 | KERNEL32, USER32 | 9 |
+| x64 `updater/GUP.exe` | PE32+ | 298 | IPHLPAPI, WS2_32, WLDAP32, CRYPT32, Secur32, COMCTL32, SHLWAPI, WINTRUST, SensApi, KERNEL32, USER32, GDI32, ADVAPI32, SHELL32, ole32, OLEAUT32, ncrypt (17) | 11 |
+| 32-bit `notepad++.exe` | PE32 | 627 | same 21 DLLs as x64 | 12 |
+| 32-bit plugins (4) | PE32 | 71 / 114 / 92 / 79 | same as the x64 plugins | 9 / 10 / 9 / 9 |
+| 32-bit `updater/GUP.exe` | PE32 | 293 | same 17 DLLs as x64 | 11 |
+
+The x64 `notepad++.exe` also has TLS, LoadConfig and Security (Authenticode) directories, and no delay-load imports.
+
+### Guest checks (written, not run in QEMU)
+
+`kernel/boot/guest/wcos-wine-tests.sh` section 8 runs only if `/opt/wcos/appdirs/notepadpp-x64/notepad++.exe` exists.
+
+| Check | Passes when |
+|---|---|
+| `notepadpp-window` | `notepad++.exe -multiInst -nosession Z:\tmp\npp\npp-hello.txt` opens a window of class `Notepad++` titled `npp-hello.txt - Notepad++` |
+| `notepadpp-scintilla-text` | `wcos-wintext` reads the Scintilla control with SCI_GETTEXTLENGTH/SCI_GETTEXT (2183/2182) and the text equals the file (CR removed, LF shown as `\n`) |
+| `notepadpp-save-as` | after typing the marker `WCOS-SAVEAS-MARKER `, Ctrl+Alt+S (Save As), the typed path `Z:\tmp\npp\npp-saveas.txt` and Enter write a file containing the marker. If that file is missing, the check falls back to Ctrl+S and looks for the marker in the original file. The detail text says which path was used |
+| `notepadpp-close` | after a Ctrl+S, WM_CLOSE closes the window and no `notepad++` process remains within 30 s |
+
+If the folder is absent, all four print `WCOS-WINE: CHECK <name> SKIP - ...` and are not counted. The summary then
+reads `WCOS-WINE: summary 15 passed, 0 failed, 4 skipped`, which still contains the substring that
+`boot.qemu.wine-7zip` expects. Once the folder is present and all four pass, it becomes
+`WCOS-WINE: summary 19 passed, 0 failed`.
+
+Verified without QEMU: a host dry run with stub `wine`/`Xvfb` commands under dash. With the folder absent, it printed
+the 4 SKIP lines and `, 4 skipped` after the summary. With the folder present, it ran all four checks, which failed
+as expected because the stub does not run anything. `wcos-wintext` builds with mingw-w64 without warnings.
+
+Not verified: everything under real Wine. That covers the window title format, whether SCI_GETTEXT works across
+processes (Notepad++ may use Scintilla's direct-pointer interface, which does not work across processes), the
+SendInput key sequences for Save As, and the close behaviour.

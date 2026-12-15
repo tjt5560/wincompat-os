@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
 OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us"}
-OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi"}
+OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 fails = 0
@@ -58,5 +58,70 @@ sh = shutil.which("dash") or "sh"
 for g in sorted((ROOT / "kernel/boot/guest").glob("*")):
     if g.is_file():
         ok(subprocess.run([sh, "-n", str(g)]).returncode == 0, f"{g.name}: {pathlib.Path(sh).name} -n")
+
+# Whole-folder apps ([[bundle]]): pins, committed per-file manifests, and an end-to-end run of
+# fetch-apps.sh into a scratch dir (WCOS_APPS_DIR / WCOS_APPS_CACHE) when the pinned archives are
+# already cached there or in kernel/boot/work/app-cache (read only). Never writes kernel/boot/work.
+import hashlib, os, tempfile
+bundles = c.get("bundle", [])
+ok(len(bundles) >= 1, f"corpus has whole-folder bundles ({len(bundles)})")
+ok(len({b["install_dir"] for b in bundles}) == len(bundles), "bundle install_dir unique")
+for b in bundles:
+    u = urlparse(b["url"])
+    good = u.scheme == "https" and u.hostname in OFFICIAL_HOSTS and (u.hostname != "github.com" or u.path.split("/")[1] in OFFICIAL_GITHUB_ORGS)
+    ok(good, f"{b['id']}: https on an official host ({u.hostname})")
+    ok(not BANNED.search(b["url"]), f"{b['id']}: not a Microsoft host")
+    ok(bool(HEX64.match(b["sha256"])) and bool(HEX64.match(b.get("exe_sha256", ""))), f"{b['id']}: archive + exe sha256 pinned")
+    for k in ("name", "version", "license", "install_dir", "install_layout", "exe", "files_manifest", "status"):
+        ok(bool(b.get(k)), f"{b['id']}: has {k}")
+    m = ROOT / b.get("files_manifest", "missing")
+    ok(m.is_file(), f"{b['id']}: files_manifest exists")
+    if m.is_file():
+        lines = m.read_text().splitlines()
+        ok(len(lines) == b.get("files"), f"{b['id']}: manifest lists {len(lines)} files (corpus says {b.get('files')})")
+        ok(all(HEX64.match(l[:64]) and l[64:66] == "  " and ".." not in l[66:] and not l[66:].startswith("/") for l in lines), f"{b['id']}: manifest lines well formed")
+        exe = [l for l in lines if l[66:] == b["exe"]]
+        ok(bool(exe) and exe[0][:64] == b["exe_sha256"], f"{b['id']}: manifest agrees with exe_sha256")
+        plugs = [l for l in lines if l[66:].startswith("plugins/") and l[66:].endswith(".dll")]
+        ok(len(plugs) == b.get("plugins"), f"{b['id']}: {len(plugs)} plugin DLLs (corpus says {b.get('plugins')})")
+    if not b["guest_check"].startswith("none"):
+        ok(b["install_dir"] in guest, f"{b['id']}: install_dir used by wcos-wine-tests.sh")
+
+scratch = pathlib.Path(os.environ.get("WCOS_CORPUS_TEST_SCRATCH", "/tmp/npp-scratch"))
+repo_cache = ROOT / "kernel/boot/work/app-cache"
+caches = [d for d in (scratch / "app-cache", repo_cache) if d.is_dir()]
+def cached(name):
+    return any((d / name).is_file() for d in caches)
+need = [a["url"].rsplit("/", 1)[1] for a in apps] + [b["url"].rsplit("/", 1)[1] for b in bundles]
+if caches and all(cached(n) for n in need) and not os.environ.get("WCOS_CORPUS_TEST_OFFLINE_SKIP"):
+    with tempfile.TemporaryDirectory(prefix="wcos-corpus-") as td:
+        cache = pathlib.Path(td) / "cache"
+        shutil.copytree(caches[0], cache, ignore=shutil.ignore_patterns("*.part"))
+        if len(caches) > 1:  # fill gaps from the other cache, read-only on the source
+            for f in caches[1].iterdir():
+                if f.is_file() and not (cache / f.name).exists():
+                    shutil.copy2(f, cache / f.name)
+        env = dict(os.environ, WCOS_APPS_DIR=str(pathlib.Path(td) / "apps"), WCOS_APPS_CACHE=str(cache))
+        r = subprocess.run(["bash", str(ROOT / "compat/apps/fetch-apps.sh")], env=env, capture_output=True, text=True)
+        ok(r.returncode == 0 and "BAD" not in r.stdout, "fetch-apps.sh verifies all pins from the cache (scratch dirs)")
+        for b in bundles:
+            d = cache / "appdirs" / b["install_dir"]
+            ok(d.is_dir() and (d / b["exe"]).is_file(), f"{b['id']}: whole folder extracted to appdirs/{b['install_dir']}")
+        if bundles:
+            b = bundles[0]
+            victim = cache / "appdirs" / (b["install_dir"] + ".tamper")
+            import zipfile
+            zipfile.ZipFile(cache / b["url"].rsplit("/", 1)[1]).extractall(victim)
+            (victim / b["exe"]).write_bytes((victim / b["exe"]).read_bytes() + b"\0")
+            man = (ROOT / b["files_manifest"]).read_text()
+            files = sorted((q for q in victim.rglob("*") if q.is_file()), key=lambda q: q.relative_to(victim).as_posix().encode())
+            got = "".join(f"{hashlib.sha256(q.read_bytes()).hexdigest()}  {q.relative_to(victim).as_posix()}\n" for q in files)
+            ok(got != man, f"{b['id']}: tampered {b['exe']} changes the folder manifest")
+else:
+    print("  skip fetch-apps.sh end-to-end check (pinned downloads not cached)")
+
+# Guest summary contract: the skip count, if any, comes after "N passed, M failed".
+ok("summary $P passed, $F failed${FAILED:+ (failed:$FAILED)}$SKS" in guest, "guest summary keeps '<n> passed, <m> failed' before the skip count")
+ok("SKIP" in guest and "notepadpp-x64" in guest, "guest script has Notepad++ checks with SKIP when the app folder is absent")
 print(f"test_corpus: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)
