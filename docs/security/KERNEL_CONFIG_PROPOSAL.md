@@ -62,12 +62,12 @@ Kernel-team step.
 
 1. **`CONFIG_IMA_APPRAISE` is deferred.** Enable IMA measurement first; add appraisal only after a
    policy has been tested (M3–M4). It is removed from the fragment.
-2. **`CONFIG_LSM="landlock,lockdown,yama,safesetid,integrity,bpf"` with `CONFIG_SECURITY_SAFESETID=y` added** (Kernel's decision, Dec 14, 2026 21:31;
+2. **`CONFIG_LSM="landlock,lockdown,yama,safesetid,integrity,bpf"` with `CONFIG_SECURITY_SAFESETID=y` added** (Kernel decision, Dec 14, 2026 21:31;
    it replaces the earlier list that contained `loadpin`). **LoadPin is dropped until the M1 verified rootfs.**
    Reason: the guest check of kernel build fd19ecf showed `/sys/kernel/security/lsm` =
    `capability,landlock,lockdown,yama,bpf,ima,evm`: `loadpin` and `safesetid` were named in `CONFIG_LSM` but their
    options were not enabled, so they were silently absent. Rule from this: every name in `CONFIG_LSM` must have its
-   option `=y`. Kernel applies this in his next rebuild and extends `verify-config.sh` to map each `CONFIG_LSM`
+   option `=y`. Kernel applies this in its next rebuild and extends `verify-config.sh` to map each `CONFIG_LSM`
    name to an enabled option. `kernel/config` is Kernel's file; this document does not change it.
 3. **BTF (`CONFIG_DEBUG_INFO_BTF`) is deferred until the M2 BPF-LSM process monitor.** BPF-LSM
    itself does not need BTF at build time, but CO-RE programs and bpftool do. BTF needs DWARF

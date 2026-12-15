@@ -8,7 +8,11 @@ Owner: Security. Status: prototype, unit-tested and exercised in a user+net name
 2. **Denied apps (security-team / coordinator default, not part of the owner decision):** `reject` (`outbound.deny_mode` defaults to `"reject"`; `"drop"` is still a valid explicit option).
 3. **Missing or invalid policy at boot (security-team / coordinator default, not part of the owner decision):** load the built-in inbound-deny-only baseline (see "Boot fallback").
 
-App cgroups (coordinator, confirmed Dec 14, 2026): Kernel adds `wcos.slice` to the systemd image; Compat's Wine launch path starts each app with `systemd-run --scope --slice=wcos.slice --unit=app-<id>` and calls `wcos_fw apply` first. Whether `wcos.slice` lives under the system manager or the user manager is **not decided**; the policy key `cgroup_base` selects it (default: system manager, `wcos.slice`).
+App cgroups (coordinator, confirmed Dec 14, 2026): Kernel adds `wcos.slice` to the systemd image; Compat's Wine launch path starts each app with `systemd-run --scope --slice=wcos.slice --unit=app-<id>` and calls `wcos_fw apply` first. **Settled (Dec 15, 2026): `wcos.slice` runs under the systemd SYSTEM manager.** Reasons: the `wcos-app` uid is a system account with no user manager; the system manager gives the fixed path `/sys/fs/cgroup/wcos.slice/<scope>` that `socket cgroupv2 level 2` needs; and the firewall boot unit starts before login. Requirements:
+- Each app scope is named exactly `app-<id>.scope`, directly under `wcos.slice`, with no nested slice.
+- The launcher's gate process (our code, no sockets, reads only its FIFO) may be the first process in the scope before `wcos_fw apply`; app code never runs before the apply.
+
+The policy key `cgroup_base` stays `wcos.slice` (system manager).
 
 Clean-room note (CLEAN_ROOM_AND_IP_GUIDELINES section 13): everything here is written from the nftables and kernel documentation and our own requirements. No vendor firewall code, rule sets, UI text or assets were consulted or copied. Names such as `WCOS-FW-...` log prefixes are ours.
 
@@ -192,5 +196,5 @@ All already `=y` in `kernel/config/wcos.config` since fd19ecf: `NF_TABLES`, `NF_
 1. **Outbound default: decided (project-owner decision, 2026-12-14).** Deny inbound, allow outbound, with per-app blocks. A per-app prompt or rule UI comes later and must stay quiet when healthy. The generator supports both outbound defaults.
 2. **drop versus reject** for denied apps: default = reject. This is a security-team / coordinator default, not part of the owner decision; still open if the owner wants to revisit it.
 3. **Boot behaviour** if the policy file is missing or invalid: default = inbound-deny-only fallback. This is a security-team / coordinator default, not part of the owner decision; still open if the owner wants to revisit it.
-4. **System manager vs user manager** for `wcos.slice` (sets `cgroup_base`), and confirmation of the `-` separator and basename sanitising in app ids.
+4. **App ids:** confirmation of the `-` separator and basename sanitising. (System vs user manager for `wcos.slice` is settled: system manager, see the top of this document.)
 5. **Prompt UX**: how a `WCOS-FW-OUT-PROMPT` event reaches the Security Center (kernel log today; the later monitor can read nflog instead).

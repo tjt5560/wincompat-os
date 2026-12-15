@@ -1,5 +1,5 @@
 # Example: outbound allowed unless an app is denied. Inbound is always default-deny.
-# INTERIM defaults (coordinator, 2026-12-14): outbound allow + per-app blocks, deny_mode "reject".
+# Defaults (2026-12-14): project-owner decision 2026-12-14: deny inbound, allow outbound (per-app blocks); deny_mode "reject" is the Security default.
 version = 1
 unlisted_apps = "allow"      # default: processes in the app slice with no per-app rule
 

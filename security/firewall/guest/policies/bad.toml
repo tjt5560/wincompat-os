@@ -2,7 +2,7 @@
 version = 1
 [outbound]
 default = "allow"
-# deny_mode omitted -> "reject" (interim default since 2026-12-14)
+# deny_mode omitted -> "reject" (Security default since 2026-12-14)
 [[app]]
 id = "ghost"
 action = "deny"

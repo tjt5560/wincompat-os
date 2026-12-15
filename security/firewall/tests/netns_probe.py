@@ -291,7 +291,7 @@ def main():
             c.close()
     pm = policy_text("allow", [("selfapp", "deny", mine)])
     pdrop = write_policy(pdir, "drop.toml", pm.replace('default = "allow"', 'default = "allow"\ndeny_mode = "drop"'))
-    prej = write_policy(pdir, "reject.toml", pm)   # deny_mode omitted -> INTERIM default "reject"
+    prej = write_policy(pdir, "reject.toml", pm)   # deny_mode omitted -> Security default "reject"
     r = fwcli(state, "apply", pdrop); assert r.returncode == 0, r.stderr
     res, dt = tcp_connect(0.7)
     assert res == "timeout", f"deny_mode=drop: connect should hang, got {res}"

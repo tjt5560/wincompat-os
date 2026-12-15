@@ -134,3 +134,41 @@ D-Bus port lands.
 - **Order:** broker D-Bus service beside the JSON socket, then CLI, then Security Center, then the
   Wine scan hook (designed with the compat layer owner); remove the JSON socket only after all
   clients use D-Bus and the smoke suite covers it.
+
+## Agreed scan-hook interface (2026-12-15)
+
+Interface agreed with Compat on Dec 15, 2026. Details and the launcher order are in
+[docs/compat/SCAN_HOOK.md](../compat/SCAN_HOOK.md). Nothing here is implemented yet; it waits for
+the D-Bus broker port. Where this section differs from the migration plan above, this section wins.
+
+- **Bus:** `org.wcos.Security1` on the **system bus**. A dedicated bus is only a fallback, under the same name
+  `org.wcos.Security1`. Interface `org.wcos.Security1`, object path `/org/wcos/Security1`.
+- **`Scan`:** `Scan(h fd, a{sv} context)` returns an `a{sv}` verdict.
+  - `context` keys are allow-listed to `app_id`, `exe_path` and `purpose`; unknown keys are
+    ignored. `exe_path` is a label only and is never opened by the broker.
+  - The fd is read-only, opened with `O_RDONLY|O_NOFOLLOW`. The hook re-stats dev, ino, size and
+    mtime_ns just before "go"; any change blocks. M2 adds fanotify `FAN_OPEN_EXEC_PERM`.
+- **Verdict dict:** required keys `verdict` (s), `sha256` (s), `detections` (as),
+  `defs_version` (s) and `reason_code` (s, may be empty). Clients ignore unknown keys. A missing
+  required key, a wrong type or an unknown `verdict` value is malformed and blocks. Only `clean`
+  allows the launch.
+- **`skipped`** blocks for exec targets.
+- **`ScanPath`** is limited to the broker's own uid.
+- **Degraded state:** signal `Degraded(s reason)` plus a read-only `State` property (`ok` or
+  `degraded`). `degraded` blocks; an unreadable `State` blocks.
+- **Blocked launch:** exit code 126 with `wcos-run: blocked: <file>: <reason>`.
+- **Cache:** the broker owns the verdict cache. The hook keeps no cache between launches and may
+  only dedupe within one launch.
+- **Bus policy:** the `wcos-app` uid and group may call `Scan` and read properties; `ScanPath` and
+  admin methods are denied to them; default deny otherwise. The broker checks peer credentials on
+  every call.
+- **Timeouts:** client timeout 30 s. On `Busy`, retry once after 500 ms. A timeout, `Busy` after the
+  retry, or `EngineUnavailable` blocks.
+- **Test-only launcher switch:** `use_gate=false` is honored only with an explicit test switch
+  (for example `WCOS_TEST_MODE=1` plus a test policy); anywhere else it is refused with exit 126.
+
+### Coordinator interim positions (pending the project owner)
+
+- **Expired definitions:** warn and keep scanning; they do not block (see
+  [DEFINITIONS_UPDATE.md](DEFINITIONS_UPDATE.md) section 6).
+- **Sample upload:** no sample upload at all.

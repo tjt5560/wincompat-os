@@ -19,7 +19,7 @@ Schema (version 1):
 
     [outbound]
     default = "allow"          # required: "allow" or "deny" for apps with no rule
-    deny_mode = "reject"       # optional: "reject" (fast failure; INTERIM default) or "drop" (silent; TCP connect times out)
+    deny_mode = "reject"       # optional: "reject" (fast failure; Security default) or "drop" (silent; TCP connect times out)
 
     [logging]                  # optional
     log_drops = true
@@ -50,7 +50,7 @@ MAX_CGROUP_LEN = 256
 DEFAULT_CGROUP_BASE = "wcos.slice"
 APP_UNIT_PREFIX = "app-"
 APP_SCOPE_SUFFIX = ".scope"   # systemd-run --scope --unit=app-<id> creates app-<id>.scope
-DEFAULT_DENY_MODE = "reject"  # INTERIM default set by the coordinator on 2026-12-14 (was "drop")
+DEFAULT_DENY_MODE = "reject"  # Security default since 2026-12-14 (was "drop")
 ACTIONS = ("allow", "deny", "prompt")
 DEFAULTS = ("allow", "deny")
 DENY_MODES = ("drop", "reject")

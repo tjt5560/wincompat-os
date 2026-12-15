@@ -238,7 +238,7 @@ FALLBACK_EXIT = 3
 
 
 def fallback_policy() -> fp.Policy:
-    """Built-in inbound-deny-only baseline (INTERIM default, coordinator 2026-12-14): inbound default deny
+    """Built-in inbound-deny-only baseline (Security default, 2026-12-14): inbound default deny
     with loopback and established/related allowed, outbound allow, no per-app rules, counters and
     rate-limited logging. Used when the policy file is missing or invalid at boot."""
     return fp.Policy(outbound_default="allow", apps=())

@@ -5,7 +5,7 @@ allow_dhcp_client = true
 allow_icmpv6_nd = true
 [outbound]
 default = "allow"
-# deny_mode omitted -> "reject" (interim default since 2026-12-14)
+# deny_mode omitted -> "reject" (Security default since 2026-12-14)
 [[app]]
 id = "probe"
 action = "deny"

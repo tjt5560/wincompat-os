@@ -98,7 +98,7 @@ class ParserTests(unittest.TestCase):
         rejects(self, BASE + "[logging]\nlog_drops = 1\n", "bad-type")
 
     def test_deny_mode(self):
-        self.assertEqual(pol().deny_mode, "reject")                           # INTERIM default (2026-12-14)
+        self.assertEqual(pol().deny_mode, "reject")                           # Security default (2026-12-14)
         self.assertEqual(fp.Policy("allow").deny_mode, "reject")
         self.assertEqual(fp.parse_policy(b'version = 1\n[outbound]\ndefault = "deny"\ndeny_mode = "drop"\n').deny_mode, "drop")
         for bad in ('"Reject"', '"block"', "true", "1", '""'):
