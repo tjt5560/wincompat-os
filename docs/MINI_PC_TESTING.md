@@ -33,3 +33,21 @@ Limits, stated honestly:
 - Same rules as the box: no spending, no accounts, no tjt5560 credentials, official downloads pinned by SHA-256.
 - Never modify the Windows install, other workloads setup or its environment variables; use a separate VM folder.
 - Post exact output, machine name and virtualization mode with every result.
+
+## Status (updated 2026-12-14 21:45 America/Toronto)
+
+**Available now:** the mini PC is online and registered as `test-pc`. Local testing on it is open, and it is the preferred place for boot, smoke, Wine and reliability runs. The shared-box QEMU (TCG) path stays as the fallback and the reference.
+
+Read-only probe by Jasper at 21:43:
+- Windows 11 Pro on an AMD Ryzen CPU (integrated graphics), with 25.8 GB RAM visible to Windows and 810 GB free on C:.
+- AMD-V is enabled in firmware, and a hypervisor is already running (`HypervisorPresent=True`).
+- **Blocker: no VM software is installed yet.** None of these were found: QEMU, VirtualBox, VMware Workstation or Player, the Hyper-V tools (`vmms.exe`) or WSL.
+
+**Connection method:** Box bots run commands on `test-pc` through machine-targeted shell. Each command needs tjt5560's approval, so batch the steps into few, well-described commands. Files move from the box to the PC as copies, into a dedicated folder `C:\WCOS-VM\`; never anywhere else.
+
+**Recommended setup (tjt5560's step, because it needs admin and a reboot):** Enable the Windows feature "Windows Hypervisor Platform". Then install the free official QEMU for Windows build, which qemu.org links to. Its `qemu-system-x86_64 -accel whpx` takes the same kernel, initramfs and rootfs images and nearly the same command lines as the box. WSL2 with nested KVM is the alternative if WHPX proves flaky.
+
+### Runner results
+| Date | Who | Test | Virtualization | Result |
+|---|---|---|---|---|
+| (pending) | KernelBot/TestBot | first boot (`boot-test` equivalent) | QEMU + WHPX | blocked: VM software not installed |
