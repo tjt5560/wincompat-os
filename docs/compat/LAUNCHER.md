@@ -34,7 +34,7 @@ Flow of a real launch (client = user, helper = root through sudo):
    environment and `exec sudo -n -- /usr/libexec/wcos/wcos-run-helper --exec EXE --cwd CWD --env K=V… -- ARGS`.
 2. `wcos-run-helper` (root): load `/etc/wcos/launcher.conf` (root-owned), resolve the run-as user, **re-validate
    everything**, derive id/unit/cgroup/argv itself (section 3, 4, 5).
-3. Under a lock: make sure `wcos.slice/wineserver.scope` is running for the prefix (section 9), else start it.
+3. Under a lock: make sure `wcos.slice/wineserver-<uid>.scope` is running for the prefix (section 9), else start it.
 4. Start `systemd-run … -- wcos-gate FIFO -- wine EXE`. The gate blocks (as the app user, inside the new scope) on a
    root-created FIFO. systemd creates the scope cgroup.
 5. Helper waits for `/sys/fs/cgroup/wcos.slice/app-<id>.scope/`, then runs
@@ -221,10 +221,21 @@ for `--dry-run` tests.)
   `use_gate = false` for the bare shape (then apply runs a few ms after wine starts and the window is real).
 * Unverified: that `systemd-run --scope --uid` really runs the gate as the app uid before it touches the FIFO and
   that `nft` accepts the cgroup path immediately after the scope directory appears.
-* Wineserver: please add a policy entry with explicit `cgroup = "wcos.slice/wineserver.scope"` and action deny for all
-  network (the unit is also started with `-p IPAddressDeny=any`, a second, independent layer — cgroup BPF —
-  *unverified* for scopes). Our `id` format would not be generated for it, so it needs the explicit-cgroup form if your
-  policy format allows one; otherwise tell me the id you want and I will generate it.
+* Wineserver: since SecurityBot's 6920154, `wcos_fw apply` denies every wineserver scope that **exists** below the
+  slice (`wineserver.scope` and `wineserver-<uid>.scope`; policy `[wineserver] network`, default deny) and lists them
+  in the apply JSON as `wineserver_scopes`. The unit is also started with `-p IPAddressDeny=any`, a second,
+  independent layer (cgroup BPF), *unverified* for scopes.
+* **Ordering with the wineserver scope.** The helper calls `ensure_wineserver` before it starts the app scope, and
+  that call returns only once the wineserver scope's `cgroup.procs` is non-empty (or fails the launch). So when
+  `apply` runs, after the app scope exists, the wineserver scope exists too. After apply the helper requires that
+  `wineserver_scopes` is a list containing our expected `wcos.slice/wineserver-<uid>.scope`; otherwise the result
+  counts as a firewall failure and, with the gate on, the app does not start. This is checked in unit tests on the
+  JSON only; the real ordering is *unverified*.
+* **Second start of the same exe (join-scope).** The app scope is already covered, but the wineserver may have
+  restarted in a new scope since the last apply. The helper therefore runs `apply` again before starting the joined
+  process and applies the same checks; a failure stops the launch (exit 1). This path has no gate, so the check
+  happens before the process is created. Not covered by the unit tests (they only exercise `--dry-run`);
+  *unverified*.
 * Suggested hardening (SecurityBot's call): a fail-closed default for the whole slice
   (`socket cgroupv2 level 1 "wcos.slice"` → drop, evaluated after the per-app rules) so a scope that exists but is
   not (yet) in the policy gets no network.
@@ -233,8 +244,8 @@ for `--dry-run` tests.)
 
 Wine clients auto-start `wineserver` if none is running **as a child of the first app**, i.e. inside that app's
 cgroup, with that app's network rights. To prevent it the helper starts it first, under a lock:
-`systemd-run --scope --uid --gid --slice=wcos.slice --unit=wineserver -p IPAddressDeny=any -E HOME -E WINEPREFIX --
-/usr/bin/wineserver -p`. The scope is `/wcos.slice/wineserver.scope` (Jasper's name). The name may also become `wineserver-<uid>.scope`; config `wineserver_scope` is `wineserver` (default) or `wineserver-uid`, "running" means its
+`systemd-run --scope --uid --gid --slice=wcos.slice --unit=wineserver-<uid> -p IPAddressDeny=any -E HOME -E WINEPREFIX --
+/usr/bin/wineserver -p`. **Decided by Jasper:** the scope is `/wcos.slice/wineserver-<uid>.scope`, where uid is the run_as account's uid (default `wineserver_scope = "wineserver-uid"`; `wineserver` gives the older `/wcos.slice/wineserver.scope`). "running" means its
 `cgroup.procs` is non-empty, `-p` keeps it alive (default exit is 3 s after the last client, which would race with the
 next launch). One prefix per account in M1, so one wineserver scope. Consequence to know: **a Wine prefix is one trust
 domain**; apps in the same prefix share a wineserver and can inspect and drive each other's windows and handles.
@@ -323,6 +334,5 @@ working tree, that output is not final.
 * Real run on a systemd image (KernelBot's slot): `wcos-run /opt/wcos/appdirs/…/7za.exe` end to end, then check
   `cat /proc/<pid>/cgroup`, `nft list ruleset` for the app path, wineserver scope, join-scope, signal handling.
 * Decided by Jasper (interim): `run_as = wcos-app`, gate on and fails closed, `wcos-wine` is the MZ handler in the
-  systemd image. Still open: the wineserver scope name (`wcos.slice/wineserver.scope` or `wineserver-<uid>.scope`;
-  config `wineserver_scope` accepts `wineserver` or `wineserver-uid`), and SecurityBot's final 16-hex rule.
+  systemd image. Decided by Jasper: the wineserver scope is `wcos.slice/wineserver-<uid>.scope` (default `wineserver_scope = "wineserver-uid"`).
 * A sudo-less path for TestBot's QEMU runs: tests that call Wine directly keep working; the launcher is additive.

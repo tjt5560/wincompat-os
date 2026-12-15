@@ -247,13 +247,14 @@ open(cgconf, "w").write('run_as = "invoker"\nallow_world_writable_dirs = true\nc
 pl = run_helper(exe, config=cgconf)[1]
 check(pl["mode"] == "new-scope" and not pl["wineserver_running"], "empty scope cgroup + no wineserver: new scope, start wineserver")
 open(os.path.join(root, "wcos.slice", "app-%s.scope" % ident, "cgroup.procs"), "w").write("4242\n")
-os.makedirs(os.path.join(root, "wcos.slice", "wineserver.scope"))
-open(os.path.join(root, "wcos.slice", "wineserver.scope", "cgroup.procs"), "w").write("77\n")
+WS = "wineserver-%d.scope" % os.getuid()      # default wineserver_scope = wineserver-uid, uid = run_as (invoker here)
+os.makedirs(os.path.join(root, "wcos.slice", WS))
+open(os.path.join(root, "wcos.slice", WS, "cgroup.procs"), "w").write("77\n")
 pl = run_helper(exe, config=cgconf)[1]
 check(pl["mode"] == "join-scope" and pl["wineserver_running"], "active scope: join it; wineserver already running")
-check(pl["steps"][0]["skipped"] and pl["steps"][1]["skipped"], "join skips wineserver start and firewall apply")
+check(pl["steps"][0]["skipped"] and not pl["steps"][1]["skipped"], "join skips the wineserver start but still applies the firewall")
 ws = run_helper(exe)[1]["steps"][0]["argv"]
-check("IPAddressDeny=any" in ws and "--unit=wineserver" in ws and "--slice=wcos.slice" in ws
+check("IPAddressDeny=any" in ws and "--unit=wineserver-%d" % os.getuid() in ws and "--slice=wcos.slice" in ws
       and ws[-2:] == ["/usr/bin/wineserver", "-p"], "wineserver scope: own unit, slice, no network, persistent")
 fw = run_helper(exe)[1]["steps"][1]["argv"]
 check(fw[-3:] == ["--json", "apply", "/etc/wcos/firewall.toml"] or fw[-4:-1] == ["--json", "apply", "/etc/wcos/firewall.toml"],
@@ -345,8 +346,15 @@ except H.Reject as e:
 fp_plan = {"id": "abc-1234", "cgroup": "wcos.slice/app-abc-1234.scope"}
 def fwok(rc, out):
     return H.firewall_ok(rc, out, fp_plan)[0]
-check(fwok(0, '{"applied": true, "skipped_apps": []}'), "apply ok, nothing skipped")
-check(fwok(0, '{"skipped_apps": [{"id": "other-1", "cgroup": "wcos.slice/app-other-1.scope"}]}'), "another app skipped is not ours")
+WSG = "wcos.slice/wineserver-1000.scope"
+fp_plan["wineserver_cgroup"] = WSG
+OKWS = ', "wineserver_scopes": ["wcos.slice/wineserver-1000.scope"]'
+check(fwok(0, '{"applied": true, "skipped_apps": []' + OKWS + '}'), "apply ok, nothing skipped, wineserver scope covered")
+check(not fwok(0, '{"applied": true, "skipped_apps": []}'), "missing wineserver_scopes -> fail")
+check(not fwok(0, '{"skipped_apps": [], "wineserver_scopes": []}'), "no wineserver scope covered -> fail")
+check(not fwok(0, '{"skipped_apps": [], "wineserver_scopes": ["wcos.slice/wineserver.scope"]}'), "only another wineserver scope covered -> fail")
+check(not fwok(0, '{"skipped_apps": [], "wineserver_scopes": "x"}'), "wineserver_scopes not a list -> fail")
+check(fwok(0, '{"skipped_apps": [{"id": "other-1", "cgroup": "wcos.slice/app-other-1.scope"}]' + OKWS + '}'), "another app skipped is not ours")
 check(not fwok(0, '{"skipped_apps": [{"id": "abc-1234", "cgroup": "wcos.slice/app-abc-1234.scope"}]}'), "our cgroup skipped -> fail")
 check(not fwok(0, '{"skipped_apps": [{"id": "abc-1234", "cgroup": "elsewhere"}]}'), "our id skipped -> fail")
 check(not fwok(0, '{"skipped_apps": ["wcos.slice/app-abc-1234.scope"]}'), "our cgroup skipped (string form) -> fail")
@@ -356,6 +364,39 @@ check(not fwok(0, 'not json'), "non-JSON output -> fail")
 check(not fwok(0, '{"applied": true}'), "missing skipped_apps -> fail")
 check(not fwok(0, '{"skipped_apps": "x"}'), "skipped_apps not a list -> fail")
 check(not fwok(0, '[]'), "JSON that is not an object -> fail")
+
+# --- 7b. wineserver scope default (Jasper: wineserver-<uid>) ---------------------
+check(H.DEFAULTS["wineserver_scope"] == "wineserver-uid", "default wineserver_scope is wineserver-uid")
+pld = run_helper(exe)[1]
+check(pld and pld.get("wineserver_cgroup") == "wcos.slice/wineserver-%d.scope" % pld["uid"],
+      "default plan uses wcos.slice/wineserver-<uid>.scope, got %s" % (pld or {}).get("wineserver_cgroup"))
+OLDWS = os.path.join(tmp, "oldws.toml")
+open(OLDWS, "w").write('run_as = "invoker"\nallow_world_writable_dirs = true\nwineserver_scope = "wineserver"\n')
+plo = run_helper(exe, config=OLDWS)[1]
+check(plo and plo.get("wineserver_cgroup") == "wcos.slice/wineserver.scope", "wineserver_scope=wineserver still selects wineserver.scope")
+
+# --- 7c. SecurityBot's published 16-hex vectors ----------------------------------
+VECTORS = [("/usr/bin/7z.exe", "7z-exe-fefadf29dc096953"),
+           ("/home/u/My Apps/Notepad++.exe", "notepad-exe-0336912da7cc037c"),
+           ("/opt/wcos/\u30e1\u30e2\u5e33.exe", "exe-36f01c157d25d2f3"),
+           ("/opt/wcos/" + "_" * 45 + ".exe", "app-" + "_" * 27 + "-e0b7095903fc7d7d")]
+check(len(VECTORS[3][1]) == 48, "the underscore vector is 48 characters")
+if not HAVE_FW:
+    skips.append("wcos_fw absent: published vectors not checked")
+else:
+    import importlib.machinery as _m, importlib.util as _u
+    _l = _m.SourceFileLoader("wcos_fw_policy_t", os.path.join(os.path.dirname(WCOS_FW), "fw_policy.py"))
+    FP = _u.module_from_spec(_u.spec_from_loader("wcos_fw_policy_t", _l))
+    sys.modules["wcos_fw_policy_t"] = FP
+    _l.exec_module(FP)
+    for path, want in VECTORS:
+        got_cli = fw_id(path)
+        got_fn = FP.app_id_for_path(path)
+        got_helper = H.app_id(path, dict(H.DEFAULTS, wcos_fw=WCOS_FW))
+        check(got_cli is not None and got_cli["id"] == want, "vector %r: wcos_fw app-id gives %s, expected %s" % (path, (got_cli or {}).get("id"), want))
+        check(got_fn == want, "vector %r: fw_policy.app_id_for_path gives %s, expected %s" % (path, got_fn, want))
+        check(got_helper == want, "vector %r: launcher app_id gives %s, expected %s" % (path, got_helper, want))
+        check(len(want) <= 48, "vector id length <= 48")
 
 # --- 8. the gate script --------------------------------------------------------
 def gate(feed):

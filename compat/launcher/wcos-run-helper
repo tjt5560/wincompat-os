@@ -29,7 +29,7 @@ DEFAULTS = {
     "systemd_run": "/usr/bin/systemd-run",
     "gate": "/usr/libexec/wcos/wcos-gate",
     "run_dir": "/run/wcos/launcher",
-    "wineserver_scope": "wineserver",   # unit name; "wineserver-uid" gives wineserver-<uid>.scope (both names are open)
+    "wineserver_scope": "wineserver-uid",   # decided (Jasper): wineserver-<uid>.scope, uid = run_as account; "wineserver" = wineserver.scope
     "allow_world_writable_dirs": False,
     "allow_winedebug": True,
     "use_gate": True,             # decided: gate on, fails closed. False = tests only (bare shape, firewall applies late)
@@ -308,7 +308,7 @@ def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
         "wineserver_running": ws_running, "wineserver_cgroup": ws_cg,
         "steps": [
             {"name": "wineserver", "skipped": ws_running, "argv": ws_argv},
-            {"name": "firewall_apply", "skipped": mode == "join-scope", "argv": fw_argv},
+            {"name": "firewall_apply", "skipped": False, "argv": fw_argv},
             {"name": "run", "argv": run_argv if run_argv else ["<join %s then exec as uid %d>" % (cg, pw.pw_uid)] + app_cmd},
         ],
         "_cg_dir": cg_dir, "_app_cmd": app_cmd, "_eflags": eflags, "_gate_fifo": gate_fifo,
@@ -421,6 +421,13 @@ def firewall_ok(rc, stdout, plan):
                 return False, "our app rule was skipped: %s" % json.dumps(item, sort_keys=True)
         elif plan["cgroup"] in str(item) or plan["id"] in str(item):
             return False, "our app rule was skipped: %s" % item
+    # nft writes wineserver deny rules only for wineserver scopes that exist at apply time.
+    ws = doc.get("wineserver_scopes")
+    if not isinstance(ws, list):
+        return False, "wcos_fw apply output has no wineserver_scopes list"
+    if plan["wineserver_cgroup"] not in ws:
+        return False, "wineserver scope %s not covered by the applied rules (wineserver_scopes=%s)" % (
+            plan["wineserver_cgroup"], json.dumps(ws))
     return True, ""
 
 
@@ -435,6 +442,13 @@ def run_real(plan, conf, pw):
     ensure_wineserver(plan, conf)
     env = clean_env(plan)
     if plan["mode"] == "join-scope":
+        # The scope is already covered, but the wineserver may have restarted in a new scope since the
+        # last apply, so apply again and require our wineserver scope in the result before starting.
+        fw = subprocess.run(plan["steps"][1]["argv"], capture_output=True, text=True)
+        fw_ok, why = firewall_ok(fw.returncode, fw.stdout, plan)
+        if not fw_ok:
+            lock.close()
+            fatal("firewall", "%s (rc=%d): %s" % (why, fw.returncode, fw.stderr.strip()[:300]), 1)
         child = subprocess.Popen(plan["_app_cmd"], env=env, cwd=plan["cwd"], preexec_fn=join_and_drop(plan, pw))
         lock.close()
         forward_signals(child)
