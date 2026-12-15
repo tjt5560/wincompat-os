@@ -55,12 +55,30 @@ Client to broker (`wcos_broker.py serve`):
 ## Sandbox layers (`sandbox.py`, reported in `hello.sandbox`)
 
 `rlimits` (address space 4 GiB, CPU, 32 fds, file size 0, no core), `net_ns` (empty network
-namespace via unshare, user namespace if unprivileged), `uid_dropped` (only when started as root),
+namespace: `unshare(CLONE_NEWNET)` first while still root, else the user-namespace fallback after the uid drop),
+`uid_dropped` (started as root, or with CAP_SETUID),
 `no_new_privs`, `seccomp` (BPF with an architecture check; x86-64 only). The seccomp policy is a
 **deny-list**: opening any path, sockets, exec, fork/clone, ptrace, mounts, namespaces, bpf,
 io_uring, module and key syscalls, creating or changing files, identity changes, memfd. Rules and
 a warm-up scan are loaded before the filter goes on, so the worker never needs to open a file later.
 Verified by probes: the worker really gets EPERM for each of them.
+
+### Order and diagnostics of the privilege drop (Dec 15, 2026)
+
+Order inside `sandbox.apply()`: (1) `unshare(CLONE_NEWNET)` while still root (it needs CAP_SYS_ADMIN, which the
+drop removes); (2) rlimits; (3) `setgroups([])`, `setgid`, `setuid` in the starting user namespace, then proof:
+real/effective/saved ids all equal the target, `setuid(0)` is refused, no capabilities left; (4) only if step 1
+failed: `unshare(CLONE_NEWUSER|CLONE_NEWNET)` after the drop (no capability needed), `setgroups=deny` and
+`gid_map`/`uid_map` written, capabilities cleared with `capset`; (5) `no_new_privs`, seccomp. Any failure of
+step 3 raises `SandboxError`: the worker sends `hello ok=false` with the reason and exits with status 4, and the
+broker logs `engine start failed`. The system-bus service passes `--require-uid-drop`, so a worker that is not
+root and has no CAP_SETUID also fails instead of running as whatever uid it got.
+
+The worker writes up to three `sandbox: ...` lines to stderr (logged as `wcos-broker: engine[pid] stderr:`) when
+anything fails, and the same data is in `hello.sandbox.diag`: ruid/euid/suid and rgid/egid/sgid before and
+after, CapEff/CapBnd, PPid, `/proc/self/cgroup` (which unit the worker is in), `/proc/self/uid_map`, inherited
+NoNewPrivs/Seccomp, the active LSM list and whether SafeSetID has a policy directory, which unshare path was taken
+and the errno of the first one that failed, and the errno of the failing id step.
 
 ## Fail closed
 
@@ -80,7 +98,9 @@ The worker is recycled after 500 requests. A file that kills the engine gets no 
 - seccomp is a deny-list, not the allow-list the architecture calls for; that needs a syscall trace
   of the engine in the target image. x86-64 only.
 - Dropping to a dedicated uid needs the broker to run as root; this box has no root, so
-  `uid_dropped` is false here and untested. Landlock and a mount/PID namespace are not applied yet
+  `uid_dropped` is false here; the drop order and failure paths are tested offline with a fake kernel
+  (`tests/test_sandbox_drop.py`). In the guest the drop failed with EPERM at `setuid` on Dec 15 (slot 3);
+  the cause is not yet confirmed, the new diagnostics are there to prove it on the next boot. Landlock and a mount/PID namespace are not applied yet
   (Landlock needs the kernel option in [KERNEL_CONFIG_PROPOSAL.md](KERNEL_CONFIG_PROPOSAL.md)).
 - Systemd unit and bus activation: written on Dec 15, 2026 (see "Service unit and bus activation"); not yet
   installed or run in the guest image.

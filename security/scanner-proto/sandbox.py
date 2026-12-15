@@ -5,8 +5,11 @@ untrusted input. Layers, each reported in the returned status dict so the broker
 Security Center) can show what is actually in force:
 
   rlimits        address space, CPU time, open files, file size 0, no core dumps
-  net_ns         empty network namespace (unshare, via user namespace if unprivileged)
-  uid_dropped    setgroups([]) + setgid + setuid to an unprivileged id (only possible when started as root)
+  net_ns         empty network namespace: unshare(CLONE_NEWNET) first while still root; if that fails, the
+                 CLONE_NEWUSER|CLONE_NEWNET fallback AFTER the uid drop (no capability needed)
+  uid_dropped    setgroups([]) + setgid + setuid to an unprivileged id, done in the starting user namespace
+                 before any user-namespace fallback; proven (ids, setuid(0) refused, no caps left) or the
+                 worker fails (exit 4). With require_uid_drop a non-root worker without CAP_SETUID fails too
   no_new_privs   prctl(PR_SET_NO_NEW_PRIVS)
   seccomp        classic-BPF filter: DENY-LIST skeleton. Blocks opening any path, creating or changing
                  files, sockets, exec, fork/clone, ptrace, mounts, namespaces, bpf, io_uring,
@@ -21,10 +24,12 @@ closed with EPERM and becomes an "error" verdict, never a clean one.
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import platform
 import resource
 import struct
+import sys
 
 AUDIT_ARCH_X86_64 = 0xC000003E
 SECCOMP_RET_KILL_PROCESS = 0x80000000
@@ -101,29 +106,245 @@ def install_seccomp() -> None:
         raise OSError(e, "seccomp filter install failed: " + os.strerror(e))
 
 
+# Capability numbers (linux/capability.h).
+CAP_SETGID = 6
+CAP_SETUID = 7
+
+_CAP_KEYS = ("Uid", "Gid", "PPid", "CapPrm", "CapEff", "CapBnd", "NoNewPrivs", "Seccomp")
+
+
+class SandboxError(Exception):
+    """The sandbox could not be completed. The worker exits with status 4 and the broker refuses to
+    scan: a failed privilege drop is never turned into an unsandboxed engine."""
+
+
+def _errname(e) -> str:
+    n = getattr(e, "errno", None)
+    return errno.errorcode.get(n, str(n)) if n else type(e).__name__
+
+
+def _read_file(path: str, limit: int = 4096) -> str:
+    try:
+        with open(path, "rb") as f:
+            return f.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _write_proc(path: str, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+
+
+def proc_status() -> dict:
+    """The fields of /proc/self/status that matter for the privilege drop."""
+    out = {}
+    for line in _read_file("/proc/self/status", 8192).splitlines():
+        k, _, v = line.partition(":")
+        if k in _CAP_KEYS:
+            out[k] = " ".join(v.split())
+    return out
+
+
+def has_cap(bit: int, status: dict) -> bool:
+    try:
+        return bool((int(status.get("CapEff", "0"), 16) >> bit) & 1)
+    except ValueError:
+        return False
+
+
+def _ids() -> str:
+    try:
+        ru, eu, su = os.getresuid()
+        rg, eg, sg = os.getresgid()
+        return f"ru/eu/su={ru}/{eu}/{su} rg/eg/sg={rg}/{eg}/{sg}"
+    except (OSError, AttributeError) as e:
+        return f"unknown ({_errname(e)})"
+
+
+class _CapHeader(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class _CapData(ctypes.Structure):
+    _fields_ = [("effective", ctypes.c_uint32), ("permitted", ctypes.c_uint32), ("inheritable", ctypes.c_uint32)]
+
+
+def clear_capabilities() -> None:
+    """Empty the effective, permitted and inheritable sets (capset, x86-64 syscall 126). Used after the
+    user-namespace fallback, where unshare(CLONE_NEWUSER) hands the process a full set inside the new
+    namespace. Runs before seccomp, which denies capset."""
+    hdr = _CapHeader(0x20080522, 0)                      # _LINUX_CAPABILITY_VERSION_3
+    data = (_CapData * 2)()
+    if _libc().syscall(126, ctypes.byref(hdr), data) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, "capset failed: " + os.strerror(e))
+
+
+def _drop_ids(uid: int, gid: int, d: dict, ps: dict) -> None:
+    """setgroups([]), setgid, setuid, in the namespace we started in (so no user-namespace id mapping is
+    involved), then prove the drop took and cannot be undone. Any failure raises SandboxError."""
+    step = "setgroups"
+    try:
+        os.setgroups([])
+        step = "setgid"
+        os.setgid(gid)
+        step = "setuid"
+        os.setuid(uid)
+    except OSError as e:
+        d["drop"] = f"{step} {_errname(e)}"
+        cap = "setuid" if step == "setuid" else "setgid"
+        want = CAP_SETUID if step == "setuid" else CAP_SETGID
+        raise SandboxError(
+            f"cannot drop privileges to {uid}: {step}() failed with {_errname(e)}; {_ids()} "
+            f"CapEff={ps.get('CapEff', '?')} CAP_{cap.upper()}={'yes' if has_cap(want, ps) else 'no'}") from e
+    ru, eu, su = os.getresuid()
+    rg, eg, sg = os.getresgid()
+    if (ru, eu, su) != (uid,) * 3 or (rg, eg, sg) != (gid,) * 3:
+        d["drop"] = "ids differ after drop"
+        raise SandboxError(f"uid drop did not take: {_ids()}")
+    try:
+        os.setuid(0)
+    except OSError:
+        pass
+    else:
+        d["drop"] = "reversible"
+        raise SandboxError("uid drop is reversible: setuid(0) succeeded after the drop")
+    after = proc_status()
+    if int(after.get("CapEff", "0"), 16) or int(after.get("CapPrm", "0"), 16):
+        d["drop"] = "caps kept"
+        raise SandboxError(f"capabilities survived the uid drop: CapEff={after.get('CapEff')} CapPrm={after.get('CapPrm')}")
+    d["drop"] = "ok (setgroups, setgid, setuid)"
+
+
+def _userns_net_fallback(uid: int, gid: int, d: dict) -> bool:
+    """Unprivileged route to an empty network namespace: CLONE_NEWUSER|CLONE_NEWNET. Run AFTER the uid
+    drop (it needs no capability), so the id change never happens inside a namespace without maps."""
+    try:
+        os.unshare(CLONE_NEWUSER | CLONE_NEWNET)
+    except (OSError, AttributeError) as e:
+        d["unshare_second"] = f"NEWUSER|NEWNET {_errname(e)}"
+        return False
+    d["unshare"] = "userns+netns"
+    try:
+        _write_proc("/proc/self/setgroups", "deny")
+        _write_proc("/proc/self/gid_map", f"{gid} {gid} 1")
+        _write_proc("/proc/self/uid_map", f"{uid} {uid} 1")
+        d["maps"] = "written"
+    except OSError as e:
+        d["maps"] = f"failed {_errname(e)}"
+    try:
+        clear_capabilities()
+        d["userns_caps"] = "cleared"
+    except OSError as e:
+        d["userns_caps"] = f"clear failed {_errname(e)}"
+    return True
+
+
+def diag_lines(d: dict) -> list:
+    """The diagnostics as three short lines (the broker logs each worker stderr line, cut at 300 chars)."""
+    groups = (("before", "caps", "ppid", "error"),
+              ("unshare", "unshare_first", "unshare_second", "drop", "after", "maps", "userns_caps"),
+              ("cgroup", "uid_map", "inherited", "lsm", "safesetid"))
+    out = []
+    for g in groups:
+        line = " ".join(f"{k}={d[k]}" for k in g if d.get(k) not in (None, ""))
+        if line:
+            out.append(line[:280])
+    return out
+
+
+def _emit(d: dict, prefix: str) -> None:
+    for line in diag_lines(d):
+        print(f"{prefix}{line}", file=sys.stderr, flush=True)
+
+
 def apply(address_space_mb: int = 4096, cpu_seconds: int = 300, drop_uid: int = 65534,
-          want_net_ns: bool = True) -> dict:
+          want_net_ns: bool = True, require_uid_drop: bool = False, drop_gid=None) -> dict:
+    """Apply the sandbox. Order (each step is needed by the next):
+      1. network namespace with unshare(CLONE_NEWNET), which needs CAP_SYS_ADMIN, so it comes first
+         while we are still root (dropping first would drop the capability it needs);
+      2. rlimits;
+      3. setgroups([]), setgid, setuid, in the original user namespace, and proof that it took;
+      4. only if step 1 failed: the unprivileged CLONE_NEWUSER|CLONE_NEWNET fallback, after the drop;
+      5. no_new_privs and seccomp.
+    A root worker that cannot drop raises SandboxError. With require_uid_drop (set by the broker when
+    it runs as the system service), a worker that is not root and has no CAP_SETUID raises too, instead
+    of quietly running as whatever uid it happened to get. The diagnostics go into the returned status
+    under "diag" and onto stderr (the broker logs them) when anything fails."""
+    gid = drop_uid if drop_gid is None else drop_gid
     st = {"rlimits": False, "net_ns": False, "uid_dropped": False, "no_new_privs": False,
           "seccomp": False, "arch": platform.machine()}
+    d = st["diag"] = {}
+    try:
+        _apply(st, d, address_space_mb, cpu_seconds, drop_uid, gid, want_net_ns, require_uid_drop)
+    except Exception as e:
+        d["error"] = f"{type(e).__name__}: {e}"[:150]
+        _emit(d, "sandbox: ")
+        raise
+    if not st["seccomp"]:
+        _emit(d, "sandbox: ")
+    else:
+        print("sandbox: ok " + " ".join(f"{k}={d[k]}" for k in ("unshare", "drop", "after") if d.get(k)),
+              file=sys.stderr, flush=True)
+    return st
+
+
+def _apply(st, d, address_space_mb, cpu_seconds, drop_uid, gid, want_net_ns, require_uid_drop) -> None:
+    me, mygid = os.geteuid(), os.getegid()
+    ps = proc_status()
+    d["before"] = _ids()
+    d["caps"] = f"CapEff={ps.get('CapEff', '?')} CapBnd={ps.get('CapBnd', '?')}"
+    d["ppid"] = ps.get("PPid", "?")
+    d["cgroup"] = " ".join(_read_file("/proc/self/cgroup", 300).split())[:120]
+    d["uid_map"] = " ".join(_read_file("/proc/self/uid_map", 200).split())
+    d["inherited"] = f"NoNewPrivs={ps.get('NoNewPrivs', '?')} Seccomp={ps.get('Seccomp', '?')}"
+    d["lsm"] = " ".join(_read_file("/sys/kernel/security/lsm", 200).split())
+    d["safesetid"] = "policy-dir-present" if os.path.isdir("/sys/kernel/security/safesetid") else "no-policy-dir"
+    # 1. Real network namespace first: it needs CAP_SYS_ADMIN, which the uid drop removes.
     if want_net_ns:
-        for flags in (CLONE_NEWNET, CLONE_NEWUSER | CLONE_NEWNET):
-            try:
-                os.unshare(flags)
-                st["net_ns"] = True
-                break
-            except (OSError, AttributeError):
-                continue
+        try:
+            os.unshare(CLONE_NEWNET)
+            st["net_ns"] = True
+            d["unshare"] = "netns"
+        except (OSError, AttributeError) as e:
+            d["unshare_first"] = f"NEWNET {_errname(e)}"
+    # 2. rlimits
     resource.setrlimit(resource.RLIMIT_AS, (address_space_mb << 20,) * 2)
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 5))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     st["rlimits"] = True
-    if os.geteuid() == 0:
-        os.setgroups([])
-        os.setgid(drop_uid)
-        os.setuid(drop_uid)
+    # 3. uid drop, before any user-namespace fallback.
+    already = False
+    try:
+        already = (os.getresuid() == (drop_uid,) * 3 and os.getresgid() == (gid,) * 3)
+    except (OSError, AttributeError):
+        pass
+    if already:
+        d["drop"] = "already running as the target ids"
         st["uid_dropped"] = True
+    elif me == 0 or has_cap(CAP_SETUID, ps):
+        _drop_ids(drop_uid, gid, d, ps)
+        st["uid_dropped"] = True
+    elif require_uid_drop:
+        d["drop"] = "impossible"
+        raise SandboxError(f"started as euid={me} without CAP_SETUID: cannot drop to {drop_uid}; "
+                           f"CapEff={ps.get('CapEff', '?')} (the broker must start the engine as root)")
+    else:
+        d["drop"] = f"skipped, not root and no CAP_SETUID (euid={me})"
+    d["after"] = _ids()
+    # 4. unprivileged namespace fallback, after the drop.
+    if want_net_ns and not st["net_ns"]:
+        mu, mg = (drop_uid, gid) if st["uid_dropped"] else (me, mygid)     # ids as seen from the parent namespace
+        st["net_ns"] = _userns_net_fallback(mu, mg, d)
+    if not st["net_ns"]:
+        d["unshare"] = d.get("unshare") or "none"
+    # 5. no_new_privs, seccomp
     if _libc().prctl(38, 1, 0, 0, 0) == 0:                       # PR_SET_NO_NEW_PRIVS
         st["no_new_privs"] = True
     if platform.machine() == "x86_64" and st["no_new_privs"]:
@@ -134,4 +355,3 @@ def apply(address_space_mb: int = 4096, cpu_seconds: int = 300, drop_uid: int = 
             st["seccomp_error"] = str(e)
     else:
         st["seccomp_error"] = f"unsupported architecture {platform.machine()}"
-    return st

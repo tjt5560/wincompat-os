@@ -124,10 +124,12 @@ class Engine:
     """One sandboxed worker process, restarted on any failure."""
 
     def __init__(self, rules=None, hashes=None, strict=True, test_probes=False, no_sandbox=False,
-                 timeout=90.0, startup_timeout=60.0, max_requests=500, max_file_mb=256, worker=None):
+                 timeout=90.0, startup_timeout=60.0, max_requests=500, max_file_mb=256, worker=None,
+                 require_uid_drop=False):
         self.worker = worker or WORKER
         self.rules, self.hashes, self.strict = rules or [], hashes, strict
         self.test_probes, self.no_sandbox = test_probes, no_sandbox
+        self.require_uid_drop = require_uid_drop      # production: a worker that cannot drop its uid must fail
         self.timeout, self.startup_timeout = timeout, startup_timeout
         self.max_requests, self.max_file_mb = max_requests, max_file_mb
         self.proc = self.sock = None
@@ -148,6 +150,8 @@ class Engine:
             cmd += ["--hashes", self.hashes]
         if self.test_probes:
             cmd.append("--test-probes")
+        if self.require_uid_drop and not self.no_sandbox:
+            cmd.append("--require-uid-drop")
         if self.no_sandbox:
             cmd.append("--no-sandbox")
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}  # no inherited secrets

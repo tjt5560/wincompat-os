@@ -613,7 +613,8 @@ class SecurityService:
 
 async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool) -> int:
     eng = wb.Engine(rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout, strict=not allow_unsandboxed,
-                    max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20))
+                    max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20),
+                    require_uid_drop=system and not allow_unsandboxed)   # system service: the engine must drop its uid
     svc = SecurityService(cfg, engine=eng)
     await svc.start(address=address, system=system)
     stop = asyncio.Event()

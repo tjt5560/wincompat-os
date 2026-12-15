@@ -104,6 +104,8 @@ def main(argv=None) -> int:
     ap.add_argument("--max-file-mb", type=int, default=256)
     ap.add_argument("--as-mb", type=int, default=4096)
     ap.add_argument("--test-probes", action="store_true")
+    ap.add_argument("--require-uid-drop", action="store_true",
+                    help="fail (exit 4) unless the worker can drop to an unprivileged uid; set by the broker when it runs as the system service")
     ap.add_argument("--no-sandbox", action="store_true", help="tests only; the broker never passes this by default")
     a = ap.parse_args(argv)
     sock = socket.socket(fileno=a.fd)
@@ -118,7 +120,7 @@ def main(argv=None) -> int:
     limits = ws.ascan.Limits()
     try:
         warm_up(rules, hashes, limits)
-        status = {} if a.no_sandbox else sandbox.apply(address_space_mb=a.as_mb)
+        status = {} if a.no_sandbox else sandbox.apply(address_space_mb=a.as_mb, require_uid_drop=a.require_uid_drop)
     except Exception as e:
         # Tell the broker why (hello ok=false) and leave the traceback on stderr, which the broker logs.
         # Without this a failure here is only a dead socket, with no reason in the journal.
