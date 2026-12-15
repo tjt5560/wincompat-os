@@ -1,0 +1,13 @@
+# privacy-lint patterns, one per line: <label>|<encoding>|<pattern>
+# Encodings: plain, b64 (base64), rot13. Patterns are POSIX extended regexes, matched case-insensitively.
+# Patterns that contain the owner's name, the old hostname, the vendor or a local AI service name are
+# stored encoded, because committing them literally would itself break the privacy rule. They are
+# decoded only at runtime and never printed. Non-sensitive patterns may stay plain.
+# The label is what gets printed in place of a match: [redacted:<label>]. Lines starting with # are ignored.
+owner-name|b64|XGJ0eWxlcg==
+owner-name|rot13|\ogurberg\o
+old-hostname|b64|dHlsZXJzLW1pbmktcGM=
+vendor-model|b64|XGJnbWt0ZWM=
+local-ai-service|b64|XGJvbGxhbWE=
+personal-windows-path|b64|YzpbXFwvXSt1c2Vyc1tcXC9dK3R5bGVy
+scratch-path|plain|/workspace/scratch/

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Unit tests for testing/privacy/privacy_lint.py.
+
+Uses throw-away git repos and injectable test patterns (made-up words, never real names).
+gitleaks is disabled with --no-gitleaks except in the missing-binary case.
+"""
+import base64
+import codecs
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+LINT = pathlib.Path(__file__).resolve().parents[1] / "privacy" / "privacy_lint.py"
+FAKE = "Zorblax"          # stands in for a private name
+FAKE2 = "Quuxville"       # stands in for a private host
+
+
+class LintCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = pathlib.Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.patterns = self.repo / "patterns.txt"
+        self.patterns.write_text(
+            "# test patterns\n"
+            f"owner-name|b64|{base64.b64encode(FAKE.lower().encode()).decode()}\n"
+            f"old-hostname|rot13|{codecs.encode(FAKE2.lower(), 'rot13')}\n"
+            "scratch-path|plain|/workspace/scratch/\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add(self, rel, text):
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        subprocess.run(["git", "-C", str(self.repo), "add", rel], check=True)
+
+    def run_lint(self, *extra):
+        return subprocess.run([sys.executable, str(LINT), "--repo", str(self.repo), "--patterns",
+                               str(self.patterns), "--no-gitleaks", *extra],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_clean_repo_ok(self):
+        self.add("docs/a.md", "hello world\n")
+        p = self.run_lint()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("privacy-lint: 0 hits", p.stdout)
+        self.assertIn("privacy-lint: OK", p.stdout)
+
+    def test_planted_hit_fails_and_is_masked(self):
+        self.add("docs/a.md", "clean line\nowned by " + FAKE.upper() + " today\n")
+        self.add("src/b.txt", "host " + FAKE2 + " and /scratch/x\n")
+        p = self.run_lint()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("docs/a.md:2: owned by [redacted:owner-name] today", p.stdout)
+        self.assertIn("src/b.txt:1: host [redacted:old-hostname] and [redacted:scratch-path]bot/x", p.stdout)
+        self.assertIn("privacy-lint: 2 hits", p.stdout)
+        self.assertNotIn("privacy-lint: OK", p.stdout)
+        self.assertNotIn(FAKE.lower(), p.stdout.lower())
+        self.assertNotIn(FAKE2.lower(), p.stdout.lower())
+
+    def test_untracked_files_ignored(self):
+        self.add("docs/a.md", "clean\n")
+        (self.repo / "loose.txt").write_text(FAKE + "\n")
+        p = self.run_lint()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_pattern_file_itself_not_flagged_when_tracked_plain(self):
+        self.add("docs/a.md", "clean\n")
+        plain = self.repo / "testing" / "privacy" / "patterns.txt"
+        plain.parent.mkdir(parents=True)
+        plain.write_text("scratch-path|plain|/workspace/scratch/\nowner|plain|" + FAKE + "\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "testing/privacy/patterns.txt"], check=True)
+        p = subprocess.run([sys.executable, str(LINT), "--repo", str(self.repo), "--patterns", str(plain),
+                            "--no-gitleaks"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_missing_gitleaks_is_skipped(self):
+        self.add("docs/a.md", "clean\n")
+        p = subprocess.run([sys.executable, str(LINT), "--repo", str(self.repo), "--patterns",
+                            str(self.patterns), "--gitleaks", str(self.repo / "no-such-gitleaks")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("gitleaks: skipped (binary not found)", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
