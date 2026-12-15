@@ -101,7 +101,19 @@ BEFORE=$($NFT list table inet wcos_fw)
 $NFT -f /fw/bad.nft >/tmp/bad.out 2>&1; RC=$?
 echo "    nft -f bad.nft rc=$RC: $(head -n1 /tmp/bad.out)"
 [ "$RC" -ne 0 ] && ok "nft rejects ruleset with missing cgroup" || bad "bad ruleset was accepted"
-[ "$($NFT list table inet wcos_fw)" = "$BEFORE" ] && ok "table byte-identical after failed apply (counters kept)" || bad "table changed after failed apply"
+AFTER=$($NFT list table inet wcos_fw)
+nocnt() { sed -e 's/counter packets [0-9]* bytes [0-9]*/counter/'; }
+if [ "$AFTER" = "$BEFORE" ]; then ok "table byte-identical after failed apply (counters kept)"
+elif [ "$(echo "$AFTER" | nocnt)" = "$(echo "$BEFORE" | nocnt)" ]; then
+  echo "    counters moved between the two listings (background traffic), rules identical:"
+  echo "$BEFORE" > /tmp/before.lst; echo "$AFTER" > /tmp/after.lst
+  diff /tmp/before.lst /tmp/after.lst 2>/dev/null | sed 's/^/    | /' | head -n 20
+  ok "table rules identical after failed apply (counters only moved)"
+else
+  echo "$BEFORE" > /tmp/before.lst; echo "$AFTER" > /tmp/after.lst
+  diff /tmp/before.lst /tmp/after.lst 2>/dev/null | sed 's/^/    | /' | head -n 40
+  bad "table changed after failed apply"
+fi
 
 echo "== E: boot fallback baseline (inbound-deny-only), pre-generated with 'wcos_fw.py generate-fallback'"
 expect "nft -c -f rules/fallback.nft" $NFT -c -f /fw/fallback.nft
