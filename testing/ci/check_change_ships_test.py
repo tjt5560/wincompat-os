@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Gate: "every change ships a test" (CONTRIBUTING.md section 5, rule 3).
+
+Inspects the diff from a base ref to a head ref and FAILS when a source path changed but no test
+path (and no testing/smoke/suite.toml entry file) changed with it.
+
+    check_change_ships_test.py [--base REF] [--head REF] [--per-commit] [--json] [--quiet]
+
+Modes
+  default       one verdict for the whole range BASE..HEAD (what a pull request or a push is).
+  --per-commit  one verdict per non-merge commit in the range (CONTRIBUTING: small, bisectable
+                commits with their tests); exit status is 1 if any commit fails.
+
+Path classes (first match wins; patterns are documented in classify()):
+  test    anything under tests/ test/ testing/ fixtures/ kernel/boot/guest/, test_*.py, *_test.*,
+          kernel/boot/{verify-config,boot-test}.sh, suite.toml.   Needs: added/modified/renamed.
+  exempt  docs and prose (docs/, legal/, *.md/.txt/.rst, LICENSE...), .gitignore-style dotfiles,
+          images and fonts, CI workflow files, docs-only commits are therefore exempt.
+  source  code and build logic: .c .h .cc .cpp .hpp .rs .py .sh .bash .js .ts .go .yar .mk,
+          Makefile, kernel/config/*, shell/ scripts.
+  other   everything else (data, mockup assets...): neither requires nor provides a test.
+Deleting a source file needs no test (removing code adds no behaviour); deleting a test does not
+count as shipping one.
+
+Escape hatch (written reason, as CONTRIBUTING requires): a line  "No-Test: <reason>"  in the
+message of a commit in the range (per-commit: that commit), or in the PR description passed in the
+environment variable PR_BODY. The reason must be at least 8 characters with 2+ words.
+
+Exit: 0 pass | 1 a change ships no test | 2 usage / git error.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+
+ZERO_SHA = re.compile(r"^0+$")
+TRAILER = re.compile(r"^\s*no-test:[ \t]*(\S.*?)\s*$", re.IGNORECASE | re.MULTILINE)
+
+SOURCE_EXT = {".c", ".h", ".cc", ".cpp", ".hpp", ".rs", ".py", ".sh", ".bash", ".js", ".ts", ".go",
+              ".yar", ".yara", ".mk"}
+EXEMPT_EXT = {".md", ".txt", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
+              ".ttf", ".otf", ".woff", ".woff2", ".pdf"}
+EXEMPT_PREFIX = ("docs/", "legal/", ".github/")          # .github: workflows, templates, CODEOWNERS
+EXEMPT_NAMES = {"LICENSE", "COPYING", "NOTICE", "AUTHORS", "CODEOWNERS", ".gitignore",
+                ".gitattributes", ".editorconfig"}
+TEST_DIRS = ("tests", "test", "testing", "fixtures")
+TEST_PREFIX = ("kernel/boot/guest/",)
+TEST_FILES = {"kernel/boot/verify-config.sh", "kernel/boot/boot-test.sh", "suite.toml"}
+SOURCE_PREFIX = ("kernel/config/",)
+
+
+def classify(path: str) -> str:
+    """Return 'test', 'exempt', 'source' or 'other' for a repo-relative POSIX path."""
+    p = path[2:] if path.startswith("./") else path
+    parts = p.split("/")
+    base = parts[-1]
+    ext = os.path.splitext(base)[1].lower()
+    if any(d in TEST_DIRS for d in parts[:-1]) or p.startswith(TEST_PREFIX) or p in TEST_FILES \
+            or base == "suite.toml" or fnmatch.fnmatch(base, "test_*") or fnmatch.fnmatch(base, "*_test.*") \
+            or fnmatch.fnmatch(base, "*.test.*"):
+        return "test"
+    if p.startswith(EXEMPT_PREFIX) or base in EXEMPT_NAMES or ext in EXEMPT_EXT:
+        return "exempt"
+    if p.startswith(SOURCE_PREFIX) or ext in SOURCE_EXT or base == "Makefile":
+        return "source"
+    return "other"
+
+
+def git(*args: str, root: str | None = None) -> bytes:
+    r = subprocess.run(["git", *args], cwd=root, capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+def changed(spec: list[str], root: str | None) -> list[tuple[str, str]]:
+    """[(status letter, path)] for 'git diff'/'git show' arguments; renames report the new path."""
+    out = git(*spec, "-z", "--name-status", "-M", root=root).split(b"\0")
+    res, i = [], 0
+    while i < len(out) and out[i]:
+        st = out[i].decode()
+        if st[0] in "RC":
+            res.append((st[0], out[i + 2].decode())); i += 3
+        else:
+            res.append((st[0], out[i + 1].decode())); i += 2
+    return res
+
+
+def escape_reason(text: str) -> str | None:
+    for m in TRAILER.finditer(text or ""):
+        reason = m.group(1)
+        if len(reason) >= 8 and len(reason.split()) >= 2:
+            return reason
+    return None
+
+
+def judge(files: list[tuple[str, str]], messages: str) -> dict:
+    src = sorted({p for s, p in files if s != "D" and classify(p) == "source"})
+    tests = sorted({p for s, p in files if s != "D" and classify(p) == "test"})
+    n_exempt = sum(1 for s, p in files if classify(p) == "exempt")
+    v = {"source": src, "tests": tests, "exempt_files": n_exempt, "files": len(files)}
+    if not src:
+        kind = ("tests only" if tests and not n_exempt and len(tests) == len([1 for s, p in files if s != "D"])
+                else "docs/exempt/other only" if not tests else "tests + docs only")
+        v.update(status="pass", why=f"no source change ({kind})")
+    elif tests:
+        v.update(status="pass", why=f"{len(tests)} test path(s) changed with {len(src)} source path(s)")
+    elif (r := escape_reason(messages)):
+        v.update(status="pass", why=f"escape hatch No-Test: {r}")
+    else:
+        v.update(status="fail", why=f"{len(src)} source path(s) changed with no test path and no "
+                                    "'No-Test: <reason>' trailer")
+    return v
+
+
+def resolve_base(base: str | None, head: str, root: str | None) -> str:
+    if base and not ZERO_SHA.match(base):
+        git("rev-parse", "--verify", base + "^{commit}", root=root)
+        return base
+    for cand in ("origin/main", "origin/master"):
+        try:
+            return git("merge-base", cand, head, root=root).decode().strip()
+        except RuntimeError:
+            pass
+    return git("rev-parse", head + "~1", root=root).decode().strip()   # root commit -> error (exit 2)
+
+
+def main(argv: list[str] | None = None, root: str | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1], formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--base", help="base ref/sha (default: merge-base with origin/main, else HEAD~1; "
+                                   "an all-zero sha, as GitHub gives for a new branch, means the same)")
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--per-commit", action="store_true", help="judge every non-merge commit separately")
+    ap.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    ap.add_argument("--quiet", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        head = git("rev-parse", "--verify", a.head + "^{commit}", root=root).decode().strip()
+        base = resolve_base(a.base, head, root)
+        results = []
+        if a.per_commit:
+            shas = git("rev-list", "--reverse", "--no-merges", f"{base}..{head}", root=root).decode().split()
+            for sha in shas:
+                msg = git("show", "-s", "--format=%B", sha, root=root).decode(errors="replace")
+                subj = msg.strip().split("\n", 1)[0][:72]
+                v = judge(changed(["show", "--format=", sha], root), msg)
+                v.update(commit=sha[:7], subject=subj)
+                results.append(v)
+        else:
+            msgs = git("log", "--no-merges", "--format=%B", f"{base}..{head}", root=root).decode(errors="replace")
+            msgs += "\n" + os.environ.get("PR_BODY", "")
+            v = judge(changed(["diff", base, head], root), msgs)
+            v.update(commit=f"{base[:7]}..{head[:7]}", subject="whole range")
+            results.append(v)
+    except RuntimeError as e:
+        print(f"check_change_ships_test: {e}", file=sys.stderr)
+        return 2
+    failed = [r for r in results if r["status"] == "fail"]
+    if a.json:
+        print(json.dumps({"base": base, "head": head, "results": results,
+                          "overall": "fail" if failed else "pass"}, indent=2))
+    elif not a.quiet or failed:
+        for r in results:
+            print(f"{r['status'].upper():<4} {r['commit']:<16} {r['subject']}  -- {r['why']}")
+            if r["status"] == "fail":
+                for p in r["source"][:10]:
+                    print(f"       source without test: {p}")
+        print(f"check_change_ships_test: {'FAIL' if failed else 'OK'} ({len(results)} verdict(s), {len(failed)} failing)")
+        if failed:
+            print("Add a test (see CONTRIBUTING.md section 5.3) or a 'No-Test: <reason>' line to a commit message "
+                  "(or PR_BODY).", file=sys.stderr)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
