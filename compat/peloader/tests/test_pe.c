@@ -184,7 +184,7 @@ int main(int argc, char **argv)
 
     int64_t delta = 0;
     CHECK(run_child(b, n, 0, 0, &delta) == 42);
-    printf("  run at preferred base: delta=%lld (non-zero means the base was taken and we relocated)\n", (long long)delta);
+    printf("  run at preferred base: delta=%lld (0 = mapped at preferred ImageBase; non-zero = base was taken, image relocated)\n", (long long)delta);
     CHECK(run_child(b, n, 1, 0, &delta) == 42);
     CHECK(delta != 0);
     printf("  forced relocation: delta=%lld\n", (long long)delta);
