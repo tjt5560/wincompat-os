@@ -14,7 +14,8 @@ Modes
 
 Path classes (first match wins; patterns are documented in classify()):
   test    anything under tests/ test/ testing/ fixtures/ kernel/boot/guest/ or any */baseline/
-          directory, test_*.py, *_test.*, kernel/boot/{verify-config,boot-test}.sh, suite.toml,
+          directory, test_*.py, *_test.*, kernel/boot/{verify-config,boot-test}.sh,
+          kernel/systemd-image/*-test.sh, suite.toml,
           and the mockup test runner shell/mockup/screenshot.py.   Needs: added/modified/renamed.
   exempt  docs and prose (docs/, legal/, *.md/.txt/.rst, LICENSE...), .gitignore-style dotfiles,
           images and fonts, CI workflow files, docs-only commits are therefore exempt.
@@ -57,6 +58,9 @@ TEST_DIRS_ANY = ("baseline",)
 # Test runners that live next to the thing they test (the mockup's renderer/baseline comparison).
 TEST_RUNNER_FILES = {"shell/mockup/screenshot.py"}
 TEST_FILES = {"kernel/boot/verify-config.sh", "kernel/boot/boot-test.sh", "suite.toml"}
+# Kernel test scripts outside kernel/boot/: kernel/systemd-image/systemd-boot-test.sh, pstore-test.sh, ...
+# (only directly in that directory; build-image.sh and run-uefi-qemu.sh stay source).
+TEST_GLOBS = ("kernel/systemd-image/*-test.sh",)
 SOURCE_PREFIX = ("kernel/config/",)
 
 
@@ -69,6 +73,7 @@ def classify(path: str) -> str:
     if any(d in TEST_DIRS for d in parts[:-1]) or p.startswith(TEST_PREFIX) or p in TEST_FILES \
             or base == "suite.toml" or fnmatch.fnmatch(base, "test_*") or fnmatch.fnmatch(base, "*_test.*") \
             or fnmatch.fnmatch(base, "*.test.*") \
+            or any("/" not in p[len(os.path.dirname(g)) + 1:] and fnmatch.fnmatchcase(p, g) for g in TEST_GLOBS) \
             or any(d in TEST_DIRS_ANY for d in parts[:-1]) or p in TEST_RUNNER_FILES:
         return "test"
     if p.startswith(EXEMPT_PREFIX) or base in EXEMPT_NAMES or ext in EXEMPT_EXT:

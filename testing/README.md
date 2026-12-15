@@ -26,7 +26,8 @@ python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set
 - **Tags:** `--tags a,b` selects tests having any of the tags; `--tags all` selects everything.
   `fast` runs on every change; `slow` (QEMU, kernel) on demand or nightly.
 - **Run id:** `YYYYmmdd-HHMMSS-<runner>-<4 hex>`, created with an exclusive `mkdir`; concurrent runs never
-  collide. `testing/results/latest` is switched atomically.
+  collide. `testing/results/latest` is switched atomically (local runs only; imports use
+  `testing/results/latest-import`).
 - **Output line format:** the counts are unchanged: `smoke: N passed, N failed, N skipped`; `, N timed out` is
   appended only when something timed out. Since schema 3 the line ends with `  [runner NAME, accel ACCEL]`
   after the results path.
@@ -107,6 +108,8 @@ python3 testing/smoke/smoke.py \
   plus a byte-for-byte copy of each log (`<entry>.log`). summary.json adds `"mode": "import"` (normal runs:
   `"mode": "run"`), `warnings`, and `imports` (entry, source log path, its SHA-256, copied file name,
   `--exit-code`, parsed trailer). Each result also carries `source_log`, `source_log_sha256`, `copied_log`.
+- An import points `testing/results/latest-import` at its results folder and never changes
+  `testing/results/latest`, which keeps pointing at the newest run made on this machine.
 - `machine.source` is `"import"` (`"local"` for normal runs). For imports, `platform`, `os`, `cpu_model`
   and `cpus` are null because the log does not carry them; `imported_on` is the host that ran the import.
 - `images` is empty: the images are on the other machine. `--tags`, `--only` and `--list` cannot be

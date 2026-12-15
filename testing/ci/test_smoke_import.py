@@ -267,5 +267,59 @@ class ImportMode(unittest.TestCase):
         self.assertNotIn("imports", s)
 
 
+class LatestLinks(unittest.TestCase):
+    """Imports must not replace results/latest; they update results/latest-import instead."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        self.suite = self.dir / "suite.toml"
+        self.suite.write_text('[[test]]\nname = "boot.qemu.wcos-kernel"\ncmd = "false"\n'
+                              'expect_stdout = ["boot-test: 5 passed, 0 failed"]\ntags = ["slow", "boot"]\n\n'
+                              '[[test]]\nname = "fast.ok"\ncmd = "true"\ntags = ["fast"]\n')
+        self.results = self.dir / "results"
+        self.log = self.dir / "boot.log"
+        self.log.write_bytes(make_log(["  | WCOS-INIT: /dev/ntsync present", "boot-test: 5 passed, 0 failed"]))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def smoke(self, *args):
+        env = {k: v for k, v in os.environ.items() if k not in ("WCOS_RUNNER", "WCOS_QEMU_ACCEL")}
+        p = subprocess.run([sys.executable, str(SMOKE), "--suite", str(self.suite), "--results-dir",
+                            str(self.results), *args], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p
+
+    def link(self, name):
+        p = self.results / name
+        return os.readlink(p) if p.is_symlink() else None
+
+    def newest(self, needle):
+        return sorted(d.name for d in self.results.iterdir() if d.is_dir() and not d.is_symlink() and needle in d.name)[-1]
+
+    def test_import_leaves_latest_alone_and_sets_latest_import(self):
+        self.smoke("--tags", "fast")
+        box = self.link("latest")
+        self.assertIn("-box-", box)
+        self.assertIsNone(self.link("latest-import"))
+        self.smoke("--import-log", str(self.log), "--entry", "boot.qemu.wcos-kernel", "--exit-code", "0",
+                   "--runner", "minipc-whpx")
+        imp = self.newest("-minipc-whpx-")
+        self.assertEqual(self.link("latest"), box)
+        self.assertEqual(self.link("latest-import"), imp)
+        # a later local run moves latest again, and leaves latest-import alone
+        self.smoke("--tags", "fast")
+        self.assertNotEqual(self.link("latest"), box)
+        self.assertIn("-box-", self.link("latest"))
+        self.assertEqual(self.link("latest-import"), imp)
+
+    def test_import_without_prior_local_run_creates_no_latest(self):
+        self.smoke("--import-log", str(self.log), "--entry", "boot.qemu.wcos-kernel", "--exit-code", "0",
+                   "--runner", "minipc-tcg")
+        self.assertIsNone(self.link("latest"))
+        self.assertEqual(self.link("latest-import"), self.newest("-minipc-tcg-"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,11 @@ CLASSES = {
     "shell/mockup/baseline/screenshot-desktop.png": "test", "x/y/baseline/ref.bin": "test",
     "baseline": "other",                                        # a file named baseline is not a baseline dir
     "shell/mockup/screenshot.py": "test", "other/mockup/screenshot.py": "source",
+    # kernel test scripts in kernel/systemd-image/ (only *-test.sh directly there)
+    "kernel/systemd-image/systemd-boot-test.sh": "test", "kernel/systemd-image/pstore-test.sh": "test",
+    "kernel/systemd-image/build-image.sh": "source", "kernel/systemd-image/run-uefi-qemu.sh": "source",
+    "kernel/systemd-image/guest/wcos-selftest": "other", "kernel/systemd-image/sub/x-test.sh": "source",
+    "kernel/other/boot-test.sh": "source", "kernel/systemd-image/test.sh": "source",
     # exempt
     "docs/WORKBOARD.md": "exempt", "README.md": "exempt", "docs/adr/0004.md": "exempt", "legal/NOTICE": "exempt",
     ".github/workflows/ci.yml": "exempt", ".gitignore": "exempt", "shell/mockup/panel.png": "exempt",
@@ -71,6 +76,30 @@ class BaselineAndRunner(unittest.TestCase):
         v = g.judge([("M", "shell/M1_SPEC.md"), ("A", "shell/mockup/baseline/screenshot-desktop.png"),
                      ("M", "shell/mockup/screenshot.py")], "")
         self.assertEqual(v["status"], "pass")
+
+
+class SystemdImageTests(unittest.TestCase):
+    def test_systemd_boot_test_counts_as_test(self):
+        v = g.judge([("A", "kernel/systemd-image/build-image.sh"),
+                     ("A", "kernel/systemd-image/systemd-boot-test.sh")], "")
+        self.assertEqual(v["status"], "pass")
+
+    def test_pstore_test_counts_as_test(self):
+        self.assertEqual(g.judge([("M", "kernel/systemd-image/run-uefi-qemu.sh"),
+                                  ("M", "kernel/systemd-image/pstore-test.sh")], "")["status"], "pass")
+
+    def test_build_script_alone_is_source(self):
+        self.assertEqual(g.judge([("M", "kernel/systemd-image/build-image.sh")], "")["status"], "fail")
+
+    def test_2752013_shape_passes_without_escape_hatch(self):
+        # 2752013 needed a No-Test line; with the new rule its own test scripts count
+        files = [("A", p) for p in ("kernel/systemd-image/build-image.sh", "kernel/systemd-image/run-uefi-qemu.sh",
+                                    "kernel/systemd-image/guest/wcos-selftest",
+                                    "kernel/systemd-image/systemd-boot-test.sh", "kernel/systemd-image/pstore-test.sh")]
+        files.append(("A", "kernel/systemd-image/README.md"))
+        v = g.judge(files, "")
+        self.assertEqual(v["status"], "pass")
+        self.assertNotIn("escape hatch", v["why"])
 
 
 class Judge(unittest.TestCase):

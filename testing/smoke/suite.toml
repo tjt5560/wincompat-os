@@ -100,7 +100,7 @@ timeout = 1800
 name = "testing.ci.unit"
 cmd = "make test-ci"
 requires = ["make", "python3", "git"]
-expect_stdout = ["Ran 54 tests", "OK"]
+expect_stdout = ["Ran 60 tests", "OK"]
 tags = ["fast", "testing"]
 timeout = 120
 
@@ -134,3 +134,22 @@ cmd = "python3 compat/apps/tests/test_corpus.py"
 expect_stdout = ["test_corpus: OK"]
 requires = ["python3"]
 tags = ["fast", "compat"]
+
+# systemd UEFI guest image (kernel/systemd-image/, KernelBot 2752013). Unverified: added without a run.
+# The scripts build the image (sudo mmdebstrap) when it is missing, so the cmd first SKIPs (exit 77)
+# if the base image or the OVMF firmware is absent instead of building or failing.
+[[test]]
+name = "boot.qemu.systemd-image"
+cmd = "test -e kernel/systemd-image/work/wcos-systemd.img || { echo 'SKIP: kernel/systemd-image/work/wcos-systemd.img missing (run kernel/systemd-image/build-image.sh)'; exit 77; }; test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing (/usr/share/OVMF/OVMF_{CODE,VARS}_4M.fd)'; exit 77; }; kernel/systemd-image/systemd-boot-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["systemd-boot-test: 12 passed, 0 failed"]
+tags = ["slow", "boot", "kernel"]
+timeout = 300
+
+[[test]]
+name = "boot.qemu.pstore"
+cmd = "test -e kernel/systemd-image/work/wcos-systemd.img || { echo 'SKIP: kernel/systemd-image/work/wcos-systemd.img missing (run kernel/systemd-image/build-image.sh)'; exit 77; }; test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing (/usr/share/OVMF/OVMF_{CODE,VARS}_4M.fd)'; exit 77; }; kernel/systemd-image/pstore-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout", "truncate"]
+expect_stdout = ["pstore-test: 4 passed, 0 failed"]
+tags = ["slow", "boot", "kernel"]
+timeout = 300

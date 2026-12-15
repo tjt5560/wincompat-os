@@ -34,7 +34,8 @@ an accelerator that differs from the log's accel (minipc-whpx vs accel=tcg), a w
 but the result is not changed. The results folder is the normal <ts>-<runner>-<hex> with
 summary.json (schema 3, "mode": "import", per-result source_log, source_log_sha256, copied_log and
 warnings), junit.xml and a copy of each log. --machine-host NAME sets machine.hostname for imports
-(default: the runner label); machine.source is "import". --tags/--only/--list cannot be combined
+(default: the runner label); machine.source is "import". An import updates the
+<results-dir>/latest-import symlink, never <results-dir>/latest (which tracks local runs). --tags/--only/--list cannot be combined
 with import mode.
 
 Skip: besides a missing tool in `requires`, a test that exits with the skip exit code (default 77,
@@ -471,12 +472,14 @@ def new_run_dir(root, label="box"):
             continue
 
 
-def set_latest(root, run_id):
-    tmp = root / f".latest-{os.getpid()}"
+def set_latest(root, run_id, link="latest"):
+    """Point <root>/<link> at run_id. "latest" tracks local runs; imports use "latest-import", so an
+    imported mini PC run never replaces the newest run made on this machine."""
+    tmp = root / f".{link}-{os.getpid()}"
     if tmp.is_symlink() or tmp.exists():
         tmp.unlink()
     tmp.symlink_to(run_id)
-    os.replace(tmp, root / "latest")  # atomic: readers never see a missing/half-updated link
+    os.replace(tmp, root / link)  # atomic: readers never see a missing/half-updated link
 
 
 def main():
@@ -579,7 +582,7 @@ def main():
                                "exit_code_arg": r["exit"], "wcos_run": r["wcos_run"]} for r in results]
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
     write_junit(results, outdir / "junit.xml", meta)
-    set_latest(results_root, run_id)
+    set_latest(results_root, run_id, "latest-import" if importing else "latest")
     c = counts
     extra = f", {c['timeout']} timed out" if c["timeout"] else ""
     print(f"smoke: {c['pass']} passed, {c['fail']} failed, {c['skip']} skipped{extra}  -> {rel(outdir)}"
