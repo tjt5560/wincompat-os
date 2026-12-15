@@ -87,6 +87,14 @@ The project owner made these decisions on Dec 14, 2026. They are recorded in ful
 11. **Funding: open source and community**, with optional future donations or sponsorships. No
     commercial plans at this stage.
 
+## UX lessons from other OSes
+[docs/research/OS_UX_LESSONS.md](research/OS_UX_LESSONS.md) (2026-12-14) reviews what users love and
+dislike in Windows 11, macOS and Linux desktops (Mint, Zorin OS, KDE Plasma), with sources.
+It maps the lessons to concrete WCOS features: a familiar layout with a movable taskbar, window
+snapping, file previews, fast search, one settings app, a local account by default, no ads, and
+user-controlled updates. It also lists anti-patterns WCOS commits to never ship, and notes that
+anti-cheat games are a likely compatibility limit. It follows ADR-0006 and does not change any decision.
+
 ## Settled items
 - Telemetry: settled as opt-in only (principle 1).
 - Licence: MPL-2.0 with DCO sign-off (Dec 14, 2026).
