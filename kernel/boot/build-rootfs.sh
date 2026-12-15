@@ -20,6 +20,15 @@ sudo install -d "$DIR/opt/wcos/apps" "$DIR/results"
 sudo install -m 0644 "$WORK"/apps/*.exe "$DIR/opt/wcos/apps/"
 sudo install -m 0755 "$HERE/guest/wcos-guest-init" "$DIR/sbin/wcos-guest-init"
 sudo install -m 0755 "$HERE/guest/wcos-wine-tests.sh" "$HERE/guest/wcos-diag.sh" "$DIR/opt/wcos/"
+# Pinned app folders (portable apps unpacked by compat/apps/fetch-apps.sh into $WORK/app-cache/appdirs)
+if [ -d "$WORK/app-cache/appdirs" ]; then
+  sudo install -d "$DIR/opt/wcos/appdirs"
+  for d in "$WORK"/app-cache/appdirs/*/; do
+    case "$d" in *.part/) continue;; esac
+    sudo cp -a "$d" "$DIR/opt/wcos/appdirs/"
+  done
+  sudo chmod -R a+rwX "$DIR/opt/wcos/appdirs"   # test image only: root runs Wine here; the systemd image keeps appdirs root-owned read-only
+fi
 # sparse image: fixed headroom for the Wine prefix, installs and test data
 SIZE_MB=$(( $(sudo du -sm "$DIR" | cut -f1) + ${ROOTFS_HEADROOM_MB:-6144} ))
 rm -f "$IMG"
