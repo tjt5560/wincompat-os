@@ -87,14 +87,16 @@ The worker is recycled after 500 requests. A file that kills the engine gets no 
 - Quarantine still works by path with an inode/size/mtime check. Closing the remaining
   window needs a quarantine API that works on the scanned fd (open item with the quarantine fixes).
 - The client wire format is JSON over a Unix socket. **Decided (project-owner decision, 2026-12-14):** security IPC
-  is D-Bus. The broker, the Security Center and the Wine scan hook move to D-Bus; this JSON
-  prototype stays until the port lands. See "D-Bus migration plan" below (plan only, not done).
+  is D-Bus. The broker side of the D-Bus port exists for `Scan` and `ScanPath` (see "D-Bus front"
+  below); the CLI, the Security Center and the launcher still have to move over, so this JSON
+  prototype stays until they have.
 
 ## D-Bus migration plan
 
-Plan only: nothing here is implemented yet. Status on Dec 14, 2026: the prototype in
-`security/scanner-proto/` still speaks JSON over a Unix socket, and it stays that way until the
-D-Bus port lands.
+Status on Dec 15, 2026: the broker's D-Bus front for the scan-hook interface is implemented
+(`wcos_dbus.py`, see "D-Bus front" below). The JSON-over-Unix-socket service stays beside it until
+every client has moved. Items below that the front does not cover yet (`Ping`, `QuarantineList`,
+polkit admin methods) are still plan only.
 
 - **Scope:** the client-to-broker API used by the CLI, the Security Center and the Wine scan hook
   (today `ping`, `scan`, `scan_path`, `quarantine_list`). The private broker-to-engine channel
@@ -138,8 +140,9 @@ D-Bus port lands.
 ## Agreed scan-hook interface (2026-12-15)
 
 Interface agreed with Compat on Dec 15, 2026. Details and the launcher order are in
-[docs/compat/SCAN_HOOK.md](../compat/SCAN_HOOK.md). Nothing here is implemented yet; it waits for
-the D-Bus broker port. Where this section differs from the migration plan above, this section wins.
+[docs/compat/SCAN_HOOK.md](../compat/SCAN_HOOK.md). The broker side is implemented in
+`security/scanner-proto/wcos_dbus.py` (see "D-Bus front" below); the launcher's client is Compat's
+and not written yet. Where this section differs from the migration plan above, this section wins.
 
 - **Bus:** `org.wcos.Security1` on the **system bus**. A dedicated bus is only a fallback, under the same name
   `org.wcos.Security1`. Interface `org.wcos.Security1`, object path `/org/wcos/Security1`.
@@ -172,3 +175,129 @@ the D-Bus broker port. Where this section differs from the migration plan above,
 - **Expired definitions:** warn and keep scanning; they do not block (see
   [DEFINITIONS_UPDATE.md](DEFINITIONS_UPDATE.md) section 6).
 - **Sample upload:** no sample upload at all.
+
+## D-Bus front (implemented, Dec 15, 2026)
+
+`security/scanner-proto/wcos_dbus.py` serves the agreed interface above. It is additive: the engine is the same
+sandboxed `engine_worker.py` child as in the JSON prototype, reached over the private socketpair, which
+never appears on any bus.
+
+- **Library:** `python3-dbus-next` (Debian package; 0.2.3 on the build box), asyncio API with
+  `negotiate_unix_fd`. `python3-gi` also works on the box but is not used. **Request for Kernel:** the guest
+  image needs `python3-dbus-next` and `dbus-daemon`, plus the policy file below. Nothing was installed
+  with pip.
+- **Run:** `wcos_dbus.py serve [--system | --address ADDR] [--config FILE]`. Prints
+  `READY state=<state> defs_version=<v>` once it owns the name. SIGHUP reloads the definitions (new
+  engine, cache dropped, `DefinitionsChanged` sent); SIGTERM stops it. No systemd unit yet.
+- **Config (JSON, strict: unknown keys and wrong types are errors):** `allow_uids`, `allow_gids` (callers
+  allowed to `Scan` and read properties), `broker_uid` (the uid allowed to call `ScanPath`; default the
+  broker's own euid; tests set another uid to check the denial), `max_file_size` (default 256 MiB),
+  `max_pending` (8), `queue_timeout` (5 s), `engine_timeout` (20 s, below the client's 30 s),
+  `cache_entries` (4096), `rules`, `hashes`, `defs_version`. Example: `dbus/broker.example.json`.
+- **Peer credentials:** on every call (including property reads) the broker asks the bus daemon for
+  `GetConnectionCredentials(sender)` (backed by `SO_PEERCRED`). Allowed: the broker uid, a uid in
+  `allow_uids`, or any group in `allow_gids`. Anything else, or missing credentials, gets
+  `AccessDenied`. `ScanPath` additionally requires the broker uid.
+- **Received fds:** `fstat`; must be a regular file opened for reading (not `O_WRONLY`, not `O_PATH`),
+  otherwise `BadFd`; over `max_file_size` gives `TooLarge`. The broker reads the fd with `pread`
+  (the caller's offset is untouched) into a sealed memfd while hashing it, and hands the engine the
+  memfd, so the engine scans exactly the bytes that were hashed. No path is ever opened for `Scan`.
+  Every received fd is closed after the call, including extra fds and fds attached to messages the
+  broker does not handle. A file that changes while it is read gives `unscannable`/`file_changed`.
+- **Verdict:** the required keys, mapped from VERDICT_FORMAT v1. `sha256` is the broker's own hash;
+  `detections` are `engine:name` strings (`engine:name in member` for archive members). Extra keys:
+  `reason` (s), `size` (t), `cached` (b). Clients ignore unknown keys.
+- **Errors:** `Busy` when `max_pending` scans are running or queued; `Timeout` when a scan waited longer
+  than `queue_timeout` for the engine; `EngineUnavailable` when the engine cannot be (re)started. Bad
+  arguments get `org.freedesktop.DBus.Error.InvalidArgs`; internal errors get a generic
+  `org.freedesktop.DBus.Error.Failed` with no traceback.
+- **Fail closed:** engine crash, hang and protocol errors give `unscannable` with the codes in "Fail closed"
+  above, never `clean`, and are not cached. An engine that cannot start sets `State` to `degraded`,
+  sends `Degraded(reason)` and `PropertiesChanged`, drops the cache and answers `EngineUnavailable`. The
+  next proper engine answer sets `State` back to `ok`.
+- **Cache:** in memory, LRU, keyed by (dev, ino, mtime_ns, size, sha256, defs_version); only `clean` and
+  `malicious`. Dropped on `DefinitionsChanged`, on `degraded` and on restart.
+- **Policy file:** `security/scanner-proto/dbus/org.wcos.Security1.conf`, to be installed as
+  `/usr/share/dbus-1/system.d/org.wcos.Security1.conf`. Default deny; root owns the name and may call
+  everything; the `wcos-app` user and group may call only `Scan` and `Properties.Get`/`GetAll`. The test
+  runs a real `dbus-daemon` with this file, with the test account standing in for `wcos-app`, and checks
+  that `ScanPath`, `Set` and `Introspect` are refused by the daemon and that the account cannot own the name.
+- **dbus-next quirk:** 0.2.3 shuts the socket down on `disconnect()` but never closes it; `close_bus()` in
+  `wcos_dbus.py` closes it, so long-lived processes do not leak one fd per connection.
+- **Tests:** `tests/test_dbus_broker.py` (26 tests, about 4 s, private `dbus-daemon`; skips without
+  `dbus-daemon` or `python3-dbus-next`). Marker `dbus_broker OK` in `tests/smoke.sh`.
+- **Not done:** not run on the real system bus or in the guest (no root on the build box);
+  `ScanPath` options are ignored (no quarantine over D-Bus yet); no `Ping`/`QuarantineList`, no polkit
+  admin methods; definition updates (`wcos_defs.py apply`) do not signal the broker yet (SIGHUP does);
+  no systemd unit or bus activation file.
+
+## Fake broker for the launcher tests
+
+`security/scanner-proto/tests/fake_broker.py` is a fake `org.wcos.Security1` on a private bus for the
+test plan in [SCAN_HOOK.md](../compat/SCAN_HOOK.md) section 11. It speaks the agreed interface but scans
+nothing unless asked. It needs only `dbus-daemon` and `python3-dbus-next`, no QEMU and no root.
+
+**Start it** (from the repo root; `PYTHONDONTWRITEBYTECODE=1` recommended):
+
+```sh
+python3 security/scanner-proto/tests/fake_broker.py --spawn-bus --mode busy,clean --log calls.jsonl
+# stdout: WCOS_SECURITY_BUS_ADDRESS=unix:path=/tmp/wcos-bus-XXXX/bus,guid=...
+#         READY
+```
+
+`--spawn-bus` starts a throwaway `dbus-daemon` and removes it on exit; `--address ADDR` joins an existing
+private bus instead. Wait for `READY`, then point the launcher's client at the printed address.
+
+**Bus address for the launcher:** the proposal is that the launcher's client uses the system bus
+unless `WCOS_SECURITY_BUS_ADDRESS` is set, and honours that variable **only in test mode**
+(`WCOS_TEST_MODE=1` plus a test policy, the same switch as `use_gate=false`). Anywhere else it must ignore
+it or refuse to start, because SCAN_HOOK.md section 6 allows no bypass variable and a redirected bus
+would let any fake answer "clean". Compat decides the exact switch.
+
+**Modes** (`--mode M[,M...]`: one per `Scan` call, the last one repeats) and the launcher result the
+reference client (`tests/hook_client.py`) gets:
+
+| Mode | Fake answers | Expected launcher result (SCAN_HOOK section 6) |
+|---|---|---|
+| `clean` | verdict `clean` | allowed |
+| `malicious` | `malicious`, detection `fake:WCOS_EICAR_Test_File` | `detected (fake:WCOS_EICAR_Test_File)` |
+| `content` | reads the fd: `malicious` if it holds the EICAR test string, else `clean` | as above; use EICAR generated at test time |
+| `unscannable`, `skipped` | that verdict | `not fully scanned` |
+| `error` | verdict `error` | `scan failed` |
+| `malformed` | `clean` without `defs_version` | `scan failed` |
+| `wrong-type` | `clean` with `detections` as `s` | `scan failed` |
+| `unknown-verdict` | verdict `probably-fine` | `scan failed` |
+| `busy` | error `Busy` | `scanner busy` after one retry; `busy,clean` is allowed |
+| `timeout` | error `Timeout` | `scan timed out` |
+| `engine-unavailable` | error `EngineUnavailable` | `scan engine unavailable` |
+| `access-denied`, `too-large`, `bad-fd` | that error | `scan failed` |
+| `no-reply` | never answers | `scan timed out` (after the client timeout) |
+| `disconnect` | the fake exits without answering (exit 3) | `scan failed` (the daemon answers `NoReply`) |
+
+`--state ok|degraded|unreadable` sets the `State` property: `degraded` gives `scanner degraded`,
+`unreadable` (property reads fail with `AccessDenied`) gives `scan unavailable`. A broker that is not on the
+bus (fake not started, or stopped) also gives `scan unavailable`. `ScanPath` always gets `AccessDenied`.
+
+**Control on stdin**, one command per line; the fake answers `OK <cmd>` or `ERR <why>`:
+`mode M[,M...]`, `state ok|degraded|unreadable`, `degraded REASON` (State becomes `degraded` and
+`Degraded(REASON)` plus `PropertiesChanged` are sent), `defs VERSION` (sends `DefinitionsChanged`),
+`quit`. SIGTERM also stops it.
+
+**Call log:** `--log FILE` appends one JSON line per call: `member`, `mode`, `signature`, `context` (string
+values), `fd_passed`, `fd_regular`, `fd_readable`. Tests can check that the launcher sent
+`purpose: "wine-preexec"` and a readable regular fd. The fake closes every fd it receives.
+
+**Mapping to SCAN_HOOK section 11:** items 1-3 (verdict modes), 4 (do not start the fake, or stop it),
+5 (`--state`), 6 (`no-reply`; tests need a lower client timeout than 30 s, behind the same test switch),
+7 (`busy,clean` and `busy`), 8 (`engine-unavailable`), 9 (`malformed`, `wrong-type`, `unknown-verdict`),
+14 (call log; the fake itself does not leak fds). Items 10-13, 15 and 16 are launcher-side checks.
+
+**In-process use** (Python tests): `fake_broker.FakeBroker(modes, state, log)` with `await start(address)`,
+`set_modes()`, `emit_degraded()`, `emit_definitions_changed()`, `await stop()`; `tests/private_bus.py`
+starts the private daemon. `tests/hook_client.py` implements SCAN_HOOK section 10.2 steps 2-4 and the section
+6 reasons as a reference for the launcher's client; it is not the launcher.
+
+**Tests:** `tests/test_fake_broker.py` (12 tests, about 1.5 s): every mode through the reference client,
+`busy,clean`, EICAR through `content`, both states, the signals, broker absent and bus unreachable, the
+call log, fd leaks, and the CLI with `--spawn-bus` and stdin control. Marker `dbus_fake_broker OK` in
+`tests/smoke.sh`.

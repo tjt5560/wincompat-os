@@ -11,6 +11,7 @@ python3 tests/test_archive.py && echo "archive_scan OK"
 python3 tests/test_broker.py && echo "broker_engine OK"
 # D-Bus front on a private dbus-daemon; skips (and still prints the marker) without dbus-daemon/python3-dbus-next.
 python3 tests/test_dbus_broker.py && echo "dbus_broker OK"
+python3 tests/test_fake_broker.py && echo "dbus_fake_broker OK"
 python3 tests/fuzz_rules.py && echo "fuzz_rules OK"
 python3 tests/fuzz_archive.py && echo "fuzz_archive OK"
 python3 tests/fuzz_ipc.py && echo "fuzz_ipc OK"
