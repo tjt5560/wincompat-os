@@ -14,6 +14,9 @@
 #                                     "auto" or absent = the default for the mode
 #   /etc/wcos-launch-scan.7zr         path of 7zr.exe in the image (7zip mode; default /opt/wcos/apps/7zr.exe)
 #   /etc/wcos-launch-scan.user        account in wcos-users that calls wcos-run through sudo (default wcos-user)
+#   /etc/wcos-launch-scan.wcos-run-sha256  7zip: sha256 of the checkout's wcos-run. The WINE=1 image holds
+#                                     /usr/bin/wcos-run open (binfmt F flag), so the payload does not replace it;
+#                                     the guest checks the image's copy against this sha instead.
 #
 # Stages:
 #   1 launch   standin: a clean stand-in exe. 7zip: the real 7zr.exe does an add and an extract round trip
@@ -52,6 +55,7 @@ BUNDLED_HASHES = "/usr/lib/wcos/security/rules/hashes.json"
 RUN_DIR = "/run/wcos-launchscan"
 BUDGET_FILE = "/etc/wcos-launch-scan.first-budget"   # first 7zr launch budget in seconds, staged by the host (default 600)
 CORPUS_PIN_FILE = "/etc/wcos-launch-scan.7zr-sha256"   # the 7zip-7zr-26.06 pin from compat/apps/corpus.toml, staged by the host
+RUN_SHA_FILE = "/etc/wcos-launch-scan.wcos-run-sha256"  # 7zip: sha256 of the checkout's wcos-run, staged by the host
 CALLER_UID = 1002          # wcos-user, the account that calls wcos-run through sudo in 7zip mode
 APP_UID = 1001
 LAUNCH_TIMEOUT = 1200
@@ -457,6 +461,20 @@ class HashDefs:
         return False
 
 
+def judge_wcos_run(expected, actual):
+    """7zip mode: the image's /usr/bin/wcos-run (held open by the binfmt F flag, so not replaced by the payload) must be
+    the checkout's wcos-run. expected: staged sha256 ("" if not staged); actual: sha256 of /usr/bin/wcos-run, None if
+    missing. -> (ok, text for the 'wcos-run check:' line)."""
+    expected = (expected or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        return False, "FAIL no expected sha256 staged in %s (%r)" % (RUN_SHA_FILE, expected[:80])
+    if not actual:
+        return False, "FAIL %s missing or unreadable, expected sha256=%s" % (RUN, expected[:16])
+    if actual != expected:
+        return False, "FAIL sha256=%s, expected sha256=%s (the image's wcos-run is not this checkout's)" % (actual[:16], expected[:16])
+    return True, "PASS sha256=%s" % actual[:16]
+
+
 def prep_roundtrip_files():
     os.makedirs(WORK_DIR, mode=0o755, exist_ok=True)
     os.chmod(WORK_DIR, 0o777)
@@ -502,6 +520,14 @@ def main():
         say("group check: %s" % ("wcos-app is not in wcos-users" if not gp else "FAIL " + gp))
         if gp:
             problems.append("setup: " + gp)
+        try:
+            run_sha = sha_full(RUN)
+        except OSError:
+            run_sha = None
+        ok, txt = judge_wcos_run(read_opt(RUN_SHA_FILE, ""), run_sha)
+        say("wcos-run check: " + txt)
+        if not ok:
+            problems.append("setup: wcos-run check: " + txt)
     os.makedirs(EXE_DIR, mode=0o755, exist_ok=True)
     os.chmod(EXE_DIR, 0o755)
     os.makedirs("/etc/wcos", exist_ok=True)

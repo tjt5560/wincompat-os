@@ -164,6 +164,7 @@ G7 = GOOD.replace("RESULT launch-scan standin via=helper-direct", "RESULT launch
     + "LAUNCHSCAN-GUEST: broker engines=yara+sha256 capabilities=engine:yara,engine:sha256\n" \
     + "LAUNCHSCAN-GUEST: group check: wcos-app is not in wcos-users\n" \
     + "LAUNCHSCAN-GUEST: 7zr pin: /opt/wcos/apps/7zr.exe sha256=" + "a" * 64 + " corpus pin=" + "a" * 64 + "\n" \
+    + "LAUNCHSCAN-GUEST: wcos-run check: PASS sha256=" + "b" * 16 + chr(10) \
     + "LAUNCHSCAN-GUEST: first-launch prefix_init_s=42.0" + chr(10) + "LAUNCHSCAN-GUEST: prefix dir: /var/lib/wcos-app/.wcos/prefix exists=yes owner=wcos-app:wcos-app mode=0700" + chr(10)
 rc, out = judge2(G7, ["--mode", "7zip"])
 check(rc == 0 and out == "LAUNCHSCAN: 7zip PASS", "host judge: 7zip good log passes (default block-defs yara): %d %r" % (rc, out))
@@ -247,6 +248,58 @@ check(rc == 1 and "uid=1001" in out, "host judge: 7zip without a SCAN line with 
 hsrc = open(HOST).read()
 check(re.search(r'grep -a "LAUNCHSCAN-GUEST[^"]*" "\$OUTDIR/serial\.clean\.log"', hsrc) is not None,
       "host script copies the LAUNCHSCAN-GUEST lines from the serial log to its stdout (suite expects them)")
+
+# ---- 7zip payload leaves out wcos-run (binfmt F flag holds the image's copy open: "Text file busy"), sha check ----
+RUN_SHA = __import__("hashlib").sha256(open(os.path.join(LAUNCHER, "wcos-run"), "rb").read()).hexdigest()
+_stage_root = tempfile.mkdtemp(prefix="wcos-launchscan-stage-")
+for _m in ("standin", "7zip"):
+    _out = os.path.join(_stage_root, _m)
+    r = subprocess.run(["bash", HOST, "--mode", _m, "--user", "wcos-user", "--stage-only"], capture_output=True, text=True,
+                       timeout=60, env=dict(os.environ, WCOS_LAUNCHSCAN_OUT=_out))
+    _pl = os.path.join(_out, "payload")
+    check(r.returncode == 0 and os.path.isdir(_pl), "--stage-only builds the %s payload without booting: %d %r" % (_m, r.returncode, r.stdout[-200:]))
+    if _m == "7zip":
+        check(not os.path.exists(os.path.join(_pl, "usr/bin/wcos-run")), "7zip payload does not contain usr/bin/wcos-run")
+        _sf = os.path.join(_pl, "etc/wcos-launch-scan.wcos-run-sha256")
+        check(os.path.exists(_sf) and open(_sf).read().strip() == RUN_SHA,
+              "7zip payload stages the checkout wcos-run sha256 in etc/wcos-launch-scan.wcos-run-sha256")
+    else:
+        _sr = os.path.join(_pl, "usr/bin/wcos-run")
+        check(os.path.exists(_sr) and open(_sr, "rb").read() == open(os.path.join(LAUNCHER, "wcos-run"), "rb").read()
+              and os.access(_sr, os.X_OK), "standin payload still stages the checkout's usr/bin/wcos-run (0755)")
+        check(not os.path.exists(os.path.join(_pl, "etc/wcos-launch-scan.wcos-run-sha256")),
+              "standin payload does not need the wcos-run sha file")
+    for _f in ("usr/libexec/wcos/wcos-run-helper", "usr/libexec/wcos/wcos-scan-step", "usr/libexec/wcos/wcos-gate",
+               "usr/libexec/wcos/wcos_scan.py", "usr/local/sbin/wcos-launch-scan"):
+        check(os.path.exists(os.path.join(_pl, _f)), "%s payload stages %s" % (_m, _f))
+
+_ok, _t = G.judge_wcos_run(RUN_SHA, RUN_SHA)
+check(_ok and _t == "PASS sha256=" + RUN_SHA[:16], "wcos-run check: matching sha passes with 16 hex: %r" % _t)
+_ok, _t = G.judge_wcos_run(RUN_SHA + "\n", RUN_SHA)
+check(_ok, "wcos-run check: a trailing newline in the staged sha is ignored")
+for _nm, _exp, _act, _want in [
+    ("different sha", RUN_SHA, "c" * 64, "FAIL sha256=" + "c" * 16),
+    ("missing file", RUN_SHA, None, "missing"),
+    ("nothing staged", "", RUN_SHA, "no expected sha256 staged"),
+    ("bad staged value", "not-a-sha", RUN_SHA, "no expected sha256 staged"),
+]:
+    _ok, _t = G.judge_wcos_run(_exp, _act)
+    check(not _ok and _want in _t, "wcos-run check fails: %s: %r" % (_nm, _t))
+_gsrc = open(GUEST).read()
+check('say("wcos-run check: " + txt)' in _gsrc and 'problems.append("setup: wcos-run check: " + txt)' in _gsrc,
+      "guest script prints the wcos-run check line and fails the run on a mismatch")
+check(_gsrc.index('if mode == "7zip":\n        gp = app_group_problem()') < _gsrc.index('say("wcos-run check: "'),
+      "the guest wcos-run check is inside the 7zip-mode setup")
+
+rc, out = judge2(G7, ["--mode", "7zip"])
+check(rc == 0 and out == "LAUNCHSCAN: 7zip PASS", "host judge: 7zip good log with the wcos-run check passes: %d %r" % (rc, out))
+rc, out = judge2(G7.replace("LAUNCHSCAN-GUEST: wcos-run check: PASS sha256=" + "b" * 16 + "\n", ""), ["--mode", "7zip"])
+check(rc == 1 and "wcos-run check" in out, "host judge: 7zip without the wcos-run check PASS line fails: %r" % out)
+rc, out = judge2(G7.replace("wcos-run check: PASS sha256=" + "b" * 16,
+                            "wcos-run check: FAIL sha256=" + "c" * 16 + ", expected sha256=" + "b" * 16), ["--mode", "7zip"])
+check(rc == 1 and "wcos-run check" in out, "host judge: 7zip with a failing wcos-run check fails: %r" % out)
+rc, out = judge2(GOOD, ["--mode", "standin"])
+check(rc == 0 and out == "LAUNCHSCAN: standin PASS", "host judge: standin does not need the wcos-run check line: %d %r" % (rc, out))
 
 print("test_launch_scan: OK" if not failures else "test_launch_scan: FAILED (%d)" % len(failures))
 sys.exit(1 if failures else 0)

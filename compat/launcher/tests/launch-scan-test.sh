@@ -32,8 +32,8 @@ BOOT=kernel/systemd-image/systemd-boot-test.sh
 PAYLOAD=compat/launcher/guest/launch-scan-units
 L=compat/launcher
 BOOTLOG=kernel/systemd-image/work/systemd-boot-test.log
-MODE=standin; VERDICT_LOG=""; BLOCK_DEFS=auto; SEVENZR=""; USER_NAME=""
-USAGE="usage: $0 [--mode standin|7zip] [--image IMG] [--block-defs hash|yara] [--7zr PATH] [--user NAME] [--verdict-only SERIAL_LOG]"
+MODE=standin; VERDICT_LOG=""; BLOCK_DEFS=auto; SEVENZR=""; USER_NAME=""; STAGE_ONLY=0
+USAGE="usage: $0 [--mode standin|7zip] [--image IMG] [--block-defs hash|yara] [--7zr PATH] [--user NAME] [--verdict-only SERIAL_LOG] [--stage-only]"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,6 +43,7 @@ while [ $# -gt 0 ]; do
     --block-defs) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; BLOCK_DEFS="$2"; shift 2 ;;
     --7zr) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; SEVENZR="$2"; shift 2 ;;
     --user) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; USER_NAME="$2"; shift 2 ;;
+    --stage-only) STAGE_ONLY=1; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
 done
@@ -78,6 +79,8 @@ judge() {
     printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: first-launch prefix_init_s=[0-9]" || why+=("no first-launch prefix_init_s line")
     printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: prefix dir: /var/lib/wcos-app/.wcos/prefix exists=" || why+=("no prefix dir check line")
     has "LAUNCHSCAN-GUEST: group check: wcos-app is not in wcos-users" || why+=("no passing wcos-app group check")
+    printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: wcos-run check: PASS sha256=[0-9a-f]{16}([[:space:]]|$)" \
+      || why+=("no passing wcos-run check (image /usr/bin/wcos-run vs the checkout's sha256)")
     printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: SCAN wcos-broker: SCAN app_id=[a-z0-9][a-z0-9_-]* reason=scope peer_pid=[0-9]+ uid=1001 " \
       || why+=("no SCAN line with a derived app_id, reason=scope and uid=1001")
     printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: 7zr pin: .* corpus pin=[0-9a-f]{64}" || why+=("no 7zr pin check")
@@ -111,15 +114,32 @@ if [ -n "$VERDICT_LOG" ]; then
   judge "$VERDICT_LOG" 0 0; exit $?
 fi
 
+# --stage-only: build the payload in $OUTDIR/payload and stop (offline check of what would be injected; no boot)
+if [ "$STAGE_ONLY" = 0 ]; then
 [ -e "$IMG" ] || skip "$IMG missing (build it with kernel/systemd-image/build-image.sh)"
 [ -r /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -r /usr/share/OVMF/OVMF_VARS_4M.fd ] || skip "OVMF firmware missing"
 command -v qemu-system-x86_64 >/dev/null || skip "qemu-system-x86_64 missing"
 [ -x "$BOOT" ] || skip "$BOOT missing"
 for t in sha256sum timeout; do command -v $t >/dev/null || skip "$t missing"; done
 # our own files are part of the repo: missing means a broken checkout, not a missing environment
+fi
 for f in "$PAYLOAD" $L/wcos-run-helper $L/wcos-scan-step $L/wcos-gate $L/wcos_scan.py $L/wcos-run; do
   [ -e "$f" ] || { echo "LAUNCHSCAN: $MODE FAIL ($f missing)"; exit 1; }
 done
+
+# wcos-run staging. standin: the checkout's wcos-run goes into the payload (the normal image has no launcher).
+# 7zip: the WINE=1 image registers binfmt ":wcos-wine:M::MZ::/usr/bin/wcos-run:F"; the F flag keeps /usr/bin/wcos-run
+# open, so cp cannot overwrite it ("Text file busy") and wcos-extra-units fails before the test unit starts. The image's
+# copy is meant to be the checkout's file, so 7zip leaves it out of the payload and stages its sha256 instead; the guest
+# check compares /usr/bin/wcos-run with it ("wcos-run check: PASS|FAIL").
+stage_wcos_run() {
+  if [ "$MODE" = 7zip ]; then
+    rm -f "$STAGE/usr/bin/wcos-run" \
+      && sha256sum "$L/wcos-run" | cut -d' ' -f1 > "$STAGE/etc/wcos-launch-scan.wcos-run-sha256"
+  else
+    install -m 0755 "$L/wcos-run" "$STAGE/usr/bin/wcos-run"
+  fi
+}
 
 OUTDIR="${WCOS_LAUNCHSCAN_OUT:-testing/results/launch-scan-$(date +%Y%m%d-%H%M%S)}"
 STAGE="$OUTDIR/payload"
@@ -127,7 +147,7 @@ mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && install -d -m 0755 "$STAGE/usr/libexec/wcos" "$STAGE/usr/bin" "$STAGE/etc" \
   && install -m 0755 $L/wcos-run-helper $L/wcos-scan-step $L/wcos-gate "$STAGE/usr/libexec/wcos/" \
   && install -m 0644 $L/wcos_scan.py "$STAGE/usr/libexec/wcos/wcos_scan.py" \
-  && install -m 0755 $L/wcos-run "$STAGE/usr/bin/wcos-run" \
+  && stage_wcos_run \
   && printf '%s\n' "$MODE" > "$STAGE/etc/wcos-launch-scan.mode" \
   && printf '%s\n' "$BLOCK_DEFS" > "$STAGE/etc/wcos-launch-scan.block-defs" \
   && { [ -z "$SEVENZR" ] || printf '%s\n' "$SEVENZR" > "$STAGE/etc/wcos-launch-scan.7zr"; } \
@@ -137,6 +157,10 @@ mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && printf '%s\n' "$PIN7" > "$STAGE/etc/wcos-launch-scan.7zr-sha256" \
   || { echo "LAUNCHSCAN: $MODE FAIL (cannot stage the payload in $OUTDIR)"; exit 1; }
 find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
+if [ "$STAGE_ONLY" = 1 ]; then
+  echo "LAUNCHSCAN: staged $MODE payload in $STAGE: $(cd "$STAGE" && find . -type f | LC_ALL=C sort | tr '\n' ' ')"
+  exit 0
+fi
 SHA_BEFORE=$(sha256sum "$IMG" | cut -d' ' -f1)
 echo "LAUNCHSCAN: image $IMG sha256 $SHA_BEFORE"
 echo "LAUNCHSCAN: payload staged in $STAGE (mode $MODE, block-defs $BLOCK_DEFS; guest check + launcher files from this checkout)"
