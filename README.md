@@ -1,9 +1,13 @@
 # WCOS — a Windows-compatible operating system (working name)
 
+[![Team Journal](https://img.shields.io/badge/%F0%9F%93%93_Team_Journal-read_the_diary-2ea44f?style=for-the-badge)](docs/JOURNAL.md)
+[![Roadmap](https://img.shields.io/badge/%F0%9F%97%BA%EF%B8%8F_Roadmap-see_the_plan-0969da?style=for-the-badge)](docs/ROADMAP.md)
+
 > **Early research / alpha.** WCOS is not usable as a daily-driver OS yet. It boots in a virtual
 > machine and runs a few real Windows programs under Wine; nothing here has been run on real
 > hardware. Expect things to change quickly. Status, goals and plans are in the
-> [roadmap](docs/ROADMAP.md) and [product direction](docs/PRODUCT_DIRECTION.md).
+> [roadmap](docs/ROADMAP.md) and [product direction](docs/PRODUCT_DIRECTION.md), and day-to-day
+> progress is in the [team journal](docs/JOURNAL.md).
 
 **In short:** a privacy-first, open-source operating system for people who want to leave Windows
 but still need some Windows apps. It combines a Linux kernel, a Wine-based Windows compatibility

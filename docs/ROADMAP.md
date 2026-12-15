@@ -4,6 +4,7 @@
 > **Last updated: 2026-12-15 17:30 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
+> For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
 
 WCOS (working name) is a new operating system that runs your Windows apps, respects your privacy,
 and stays fast and quiet. It is built on a Linux kernel with a Wine-based compatibility layer, its
