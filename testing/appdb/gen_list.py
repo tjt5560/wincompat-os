@@ -16,6 +16,12 @@ never merged. launch_scan_log may be a file or a directory (evidence folder). An
 launch_scan_status shows "not run", never pass. An unrecognised launch_scan_status shows "unknown".
 The corpus records the result, so the column does not depend on git-ignored local runs.
 
+Launcher path (KVM): a further separate column from the corpus launch_scan_kvm_status,
+launch_scan_kvm_log, launch_scan_kvm_first_launch_s and launch_scan_kvm_record fields, in the
+same format, kept apart from the TCG "Launcher path" column. No KVM data shows "not run".
+Path guard: a log or record value that looks like a Windows or drive path (^[A-Za-z]:\\, or
+contains a backslash) is printed as "(path withheld)" and reported on stderr, never printed.
+
   python3 testing/appdb/gen_list.py [--run RUN_ID] [--json] [--out FILE] [--check FILE]
 
 --check FILE regenerates from the run named in FILE's header and exits 1 if FILE differs (stale).
@@ -64,13 +70,27 @@ def app_status(checks, seen):
 
 LS_KEYS = ("launch_scan_status", "launch_scan_image_sha256", "launch_scan_log",
            "launch_scan_first_launch_s", "launch_scan_record")
+LS_KVM_KEYS = ("launch_scan_kvm_status", "launch_scan_kvm_log",
+               "launch_scan_kvm_first_launch_s", "launch_scan_kvm_record")
+DRIVE_RE = re.compile(r"^[A-Za-z]:\\")
+WITHHELD = "(path withheld)"
 
 
-def launch_scan(app, root=ROOT):
-    """Launcher-path result from the corpus launch_scan_* fields, or None if the app has none."""
-    if not any(k in app for k in LS_KEYS):
+def unsafe_path(value):
+    """True if a corpus path looks like a Windows or drive path, or contains a backslash."""
+    s = str(value)
+    return bool(DRIVE_RE.match(s)) or "\\" in s
+
+
+def launch_scan(app, root=ROOT, prefix="launch_scan_"):
+    """Launcher-path result from the corpus <prefix>* fields, or None if the app has none.
+
+    prefix "launch_scan_" is the TCG result; "launch_scan_kvm_" is the KVM result.
+    """
+    keys = LS_KVM_KEYS if prefix == "launch_scan_kvm_" else LS_KEYS
+    if not any(k in app for k in keys):
         return None
-    raw = str(app.get("launch_scan_status", "")).strip()
+    raw = str(app.get(prefix + "status", "")).strip()
     low = raw.lower()
     if low.startswith("passes-in-guest"):
         status = "pass"
@@ -86,16 +106,20 @@ def launch_scan(app, root=ROOT):
     def path_info(value):
         if not value:
             return None
+        if unsafe_path(value):
+            return {"path": WITHHELD, "kind": "withheld"}
         rel = str(value).split(" (")[0].strip()  # corpus notes after the path, e.g. "(git-ignored ...)"
+        if unsafe_path(rel):
+            return {"path": WITHHELD, "kind": "withheld"}
         q = root / rel
         kind = "dir" if q.is_dir() else "file" if q.is_file() else "missing"
         return {"path": rel, "kind": kind}
 
     return {"status": status, "raw": raw or None,
-            "image_sha256": app.get("launch_scan_image_sha256"),
-            "first_launch_s": app.get("launch_scan_first_launch_s"),
-            "log": path_info(app.get("launch_scan_log")),
-            "record": path_info(app.get("launch_scan_record"))}
+            "image_sha256": app.get(prefix + "image_sha256"),
+            "first_launch_s": app.get(prefix + "first_launch_s"),
+            "log": path_info(app.get(prefix + "log")),
+            "record": path_info(app.get(prefix + "record"))}
 
 
 def launch_scan_cell(ls):
@@ -124,7 +148,8 @@ def build(corpus, mapping, run_dir, summary):
         rows.append({"id": app["id"], "name": app.get("name", ""), "arch": app.get("arch", ""),
                      "kind": app.get("kind", ""), "status": app_status(checks, seen),
                      "checks": {c: seen.get(c, "not-run") for c in checks},
-                     "launch_scan": launch_scan(app)})
+                     "launch_scan": launch_scan(app),
+                     "launch_scan_kvm": launch_scan(app, prefix="launch_scan_kvm_")})
     src = None
     if run_dir:
         src = {"run": run_dir.name, "git": summary.get("git_full") or summary.get("git"),
@@ -138,11 +163,14 @@ def to_markdown(doc):
     lines.append(f"Source run: `{s['run']}`, git `{s['git']}`, rootfs sha256 `{s['rootfs_sha256']}`" if s
                  else "Source run: `none` (no local run of boot.qemu.wine-7zip found)")
     lines += ["", "Status and Checks are the plain-Wine result. Launcher path is the separate launch-scan result "
-              "(corpus launch_scan_* fields); not run means no launcher-path result is recorded.",
-              "", "| App | Arch | Kind | Status | Checks | Launcher path |", "|---|---|---|---|---|---|"]
+              "(corpus launch_scan_* fields); not run means no launcher-path result is recorded. "
+              "Launcher path (KVM) is the same launch-scan result under KVM (corpus launch_scan_kvm_* fields).",
+              "", "| App | Arch | Kind | Status | Checks | Launcher path | Launcher path (KVM) |",
+              "|---|---|---|---|---|---|---|"]
     for r in doc["apps"]:
         ch = ", ".join(f"{c} {v}" for c, v in r["checks"].items()) or "none mapped"
-        lines.append(f"| {r['id']} | {r['arch']} | {r['kind']} | {r['status']} | {ch} | {launch_scan_cell(r['launch_scan'])} |")
+        lines.append(f"| {r['id']} | {r['arch']} | {r['kind']} | {r['status']} | {ch} | {launch_scan_cell(r['launch_scan'])} | "
+                f"{launch_scan_cell(r['launch_scan_kvm'])} |")
     return "\n".join(lines) + "\n"
 
 
@@ -177,13 +205,21 @@ def main(argv=None):
         pathlib.Path(a.out).write_text(text)
     else:
         sys.stdout.write(text)
-    c, lc = {}, {}
+    c, lc, kc = {}, {}, {}
     for r in doc["apps"]:
         c[r["status"]] = c.get(r["status"], 0) + 1
         s = r["launch_scan"]["status"] if r["launch_scan"] else "not run"
         lc[s] = lc.get(s, 0) + 1
+        k = r["launch_scan_kvm"]["status"] if r["launch_scan_kvm"] else "not run"
+        kc[k] = kc.get(k, 0) + 1
+        for col, res in (("Launcher path", r["launch_scan"]), ("Launcher path (KVM)", r["launch_scan_kvm"])):
+            for key in ("log", "record"):
+                if res and res[key] and res[key]["kind"] == "withheld":
+                    print(f"appdb: warning: {r['id']}: {col} {key} looks like a Windows or drive path; "
+                          f"printed as {WITHHELD}", file=sys.stderr)
     print("appdb: " + ", ".join(f"{v} {k}" for k, v in sorted(c.items())), file=sys.stderr)
     print("appdb launcher path: " + ", ".join(f"{v} {k}" for k, v in sorted(lc.items())), file=sys.stderr)
+    print("appdb launcher path (KVM): " + ", ".join(f"{v} {k}" for k, v in sorted(kc.items())), file=sys.stderr)
     return 0
 
 

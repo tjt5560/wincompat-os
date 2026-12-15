@@ -154,5 +154,98 @@ class LaunchScan(unittest.TestCase):
             self.assertTrue(self.row(out.read_text(), "a").endswith("| not run |"))
 
 
+KVM_FIELDS = ('launch_scan_kvm_status = "passes-in-guest under KVM on the test PC (2099-01-01)"\n'
+              'launch_scan_kvm_log = "compat/launcher/work/minipc-7zip/results-v3/ (git-ignored box copy)"\n'
+              'launch_scan_kvm_first_launch_s = 6.1\n'
+              'launch_scan_kvm_record = "testing/regression/RUN_20261215-1851-minipc-kvm-7zip-launchscan-PASS-8e5d43ab.md"\n')
+KVM_STATUS_LINE = KVM_FIELDS.splitlines(True)[0]
+
+
+class LaunchScanKvm(unittest.TestCase):
+    run_md = LaunchScan.run_md
+    row = staticmethod(LaunchScan.row)
+
+    def cells(self, md, app):
+        return [c.strip() for c in self.row(md, app).strip().strip("|").split("|")]
+
+    def test_kvm_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            out, rows = self.run_md(d, CORPUS.replace('id = "a"\n', 'id = "a"\n' + KVM_FIELDS, 1))
+            md = out.read_text()
+            self.assertIn("| Launcher path | Launcher path (KVM) |", md)
+            c = self.cells(md, "a")
+            self.assertEqual(c[-2], "not run")  # TCG column: no TCG data
+            self.assertEqual(c[-1], "pass; first launch 6.1 s; log `compat/launcher/work/minipc-7zip/results-v3/`; "
+                                    "record `testing/regression/RUN_20261215-1851-minipc-kvm-7zip-launchscan-PASS-8e5d43ab.md`")
+            self.assertEqual(rows["a"]["launch_scan_kvm"]["status"], "pass")
+            self.assertIsNone(rows["a"]["launch_scan"])
+            self.assertEqual(gen_list.main(make_args(d) + ["--check", str(out)]), 0)
+            out.write_text(md.replace("first launch 6.1 s", "first launch 9.9 s"))
+            self.assertEqual(gen_list.main(make_args(d) + ["--check", str(out)]), 1)
+
+    def test_kvm_not_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            out, rows = self.run_md(d, CORPUS)
+            for app in ("a", "b", "c", "d"):
+                self.assertEqual(self.cells(out.read_text(), app)[-1], "not run")
+                self.assertIsNone(rows[app]["launch_scan_kvm"])
+            # a KVM log without a KVM status, or a status that is not a pass, never shows pass
+            base = CORPUS.replace('id = "a"\n', 'id = "a"\n' + KVM_FIELDS, 1)
+            out, rows = self.run_md(d, base.replace(KVM_STATUS_LINE, ""))
+            self.assertEqual(self.cells(out.read_text(), "a")[-1], "not run")
+            out, rows = self.run_md(d, base.replace(KVM_STATUS_LINE, 'launch_scan_kvm_status = "unclear"\n'))
+            self.assertTrue(self.cells(out.read_text(), "a")[-1].startswith("unknown"))
+
+    def test_tcg_and_kvm_independent(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            tcg_only = LS_CORPUS
+            both = LS_CORPUS.replace('id = "a"\n', 'id = "a"\n' + KVM_FIELDS, 1)
+            kvm_fail = both.replace(KVM_STATUS_LINE, 'launch_scan_kvm_status = "fails-in-guest (rc=53)"\n')
+            out, rows = self.run_md(d, tcg_only)
+            c = self.cells(out.read_text(), "a")
+            self.assertTrue(c[-2].startswith("pass; image 1234abcd; first launch 61.2 s"))
+            self.assertEqual(c[-1], "not run")
+            out, rows = self.run_md(d, both)
+            c = self.cells(out.read_text(), "a")
+            self.assertTrue(c[-2].startswith("pass; image 1234abcd; first launch 61.2 s"))
+            self.assertTrue(c[-1].startswith("pass; first launch 6.1 s"))
+            out, rows = self.run_md(d, kvm_fail)
+            c = self.cells(out.read_text(), "a")
+            self.assertTrue(c[-2].startswith("pass;"))  # TCG pass unaffected by a KVM fail
+            self.assertTrue(c[-1].startswith("fail;"))
+            self.assertEqual(rows["a"]["launch_scan"]["status"], "pass")
+            self.assertEqual(rows["a"]["launch_scan_kvm"]["status"], "fail")
+
+    def test_windows_path_guard(self):
+        import contextlib, io
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            bad = KVM_FIELDS.replace('"compat/launcher/work/minipc-7zip/results-v3/ (git-ignored box copy)"',
+                                     '"C:' + chr(92) * 2 + 'WCOS' + chr(92) * 2 + 'logs' + chr(92) * 2 + 'x.log"')
+            bad = bad.replace('"testing/regression/RUN_20261215-1851-minipc-kvm-7zip-launchscan-PASS-8e5d43ab.md"',
+                              '"logs' + chr(92) * 2 + 'RUN.md"')
+            corpus = CORPUS.replace('id = "a"\n', 'id = "a"\n' + bad, 1)
+            args = make(d)
+            (d / "corpus.toml").write_text(corpus)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                gen_list.main(args + ["--out", str(d / "LIST.md")])
+                gen_list.main(args + ["--json", "--out", str(d / "o.json")])
+            md = (d / "LIST.md").read_text()
+            js = (d / "o.json").read_text()
+            self.assertNotIn(chr(92), md)
+            self.assertNotIn(chr(92) * 2, js)
+            self.assertNotIn("WCOS", md)
+            self.assertEqual(self.cells(md, "a")[-1],
+                             "pass; first launch 6.1 s; log `(path withheld)`; record `(path withheld)`")
+            self.assertIn("warning: a: Launcher path (KVM) log looks like a Windows or drive path", err.getvalue())
+            self.assertIn("warning: a: Launcher path (KVM) record looks like a Windows or drive path", err.getvalue())
+            rows = {r["id"]: r for r in json.loads(js)["apps"]}
+            self.assertEqual(rows["a"]["launch_scan_kvm"]["log"], {"path": "(path withheld)", "kind": "withheld"})
+
+
 if __name__ == "__main__":
     unittest.main()
