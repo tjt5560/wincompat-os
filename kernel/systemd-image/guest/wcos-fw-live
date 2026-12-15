@@ -1,0 +1,32 @@
+#!/bin/sh
+# Shared live check of the WCOS firewall (used by wcos-boot-check, wcos-firewall-boot stop-post and
+# wcos-selftest). Prints one status word and exits 0 only when the firewall is loaded and usable:
+#   ok               wcos-firewall.service active, state in policy|fallback|kept|last-resort, and the
+#                    live chain "inet wcos_fw input" (nft -j) has hook input, priority 0, policy drop
+#   inactive         wcos-firewall.service is not active
+#   state-<s>        /run/wcos/firewall.state is <s> (missing, none or anything else not accepted)
+#   live-no-table    nft -j could not list inet wcos_fw input
+#   live-<h>-prio<n>-policy-<p>   the live chain has another hook, priority or policy
+# Test overrides: WCOS_RUN_DIR (default /run/wcos), WCOS_NFT (default nft).
+RUN=${WCOS_RUN_DIR:-/run/wcos}; NFT=${WCOS_NFT:-nft}
+# "chain": only the live chain check (used by stop-post, where the unit is not active)
+if [ "${1:-}" != chain ]; then
+systemctl is-active --quiet wcos-firewall.service || { echo inactive; exit 1; }
+fw=$(cat "$RUN/firewall.state" 2>/dev/null)
+case "$fw" in policy|fallback|kept|last-resort) ;; *) echo "state-${fw:-missing}"; exit 1 ;; esac
+fi
+j=$($NFT -j list chain inet wcos_fw input 2>/dev/null) || { echo live-no-table; exit 1; }
+printf '%s' "$j" | python3 -c '
+import json, sys
+try:
+    objs = json.load(sys.stdin)["nftables"]
+except Exception:
+    print("live-no-table"); sys.exit(1)
+for o in objs:
+    c = o.get("chain")
+    if c and c.get("family") == "inet" and c.get("table") == "wcos_fw" and c.get("name") == "input":
+        if c.get("type") == "filter" and c.get("hook") == "input" and c.get("prio") == 0 and c.get("policy") == "drop":
+            print("ok"); sys.exit(0)
+        print("live-%s-prio%s-policy-%s" % (c.get("hook"), c.get("prio"), c.get("policy"))); sys.exit(1)
+print("live-no-table"); sys.exit(1)
+'

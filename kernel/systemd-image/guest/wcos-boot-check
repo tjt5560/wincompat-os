@@ -2,11 +2,16 @@
 # WCOS boot health check (Phase 1 exit 5). Required by boot-complete.target: if this exits non-zero,
 # boot-complete.target fails, systemd-bless-boot does not mark the loader entry good, and
 # systemd-boot keeps counting the entry's tries down until it falls back to the other A/B slot.
+# Firewall: wcos-fw-live checks the unit, the recorded state (policy|fallback|kept|last-resort) and
+# the live ruleset (nft -j). A degraded but inbound-denying firewall (fallback, kept, last-resort)
+# still blesses the boot, with "WCOS-BOOTCHECK: WARN degraded firewall=<state>" (FIREWALL.md exit 3).
 # Test knob (rollback test image only): wcos.abtest=bootcheck fails the check;
 # wcos.abtest=watchdog freezes PID 1 (init.scope) so the hardware watchdog resets the machine;
 # wcos.abtest=observe (slot B of that image) changes nothing here.
 # Test overrides: WCOS_CMDLINE_FILE (default /proc/cmdline), WCOS_RUN_DIR (default /run/wcos).
 CMDLINE_FILE=${WCOS_CMDLINE_FILE:-/proc/cmdline}; RUN=${WCOS_RUN_DIR:-/run/wcos}
+LIBEXEC=${WCOS_LIBEXEC:-$(dirname "$0")}
+export WCOS_RUN_DIR="$RUN"
 say() { echo "WCOS-BOOTCHECK: $*"; }
 fail() { say "FAIL $*"; exit 1; }
 case " $(cat "$CMDLINE_FILE") " in
@@ -15,8 +20,9 @@ case " $(cat "$CMDLINE_FILE") " in
     say "freezing PID 1 (wcos.abtest=watchdog); expect a watchdog reset in about 30 s"
     sync; echo 1 > /sys/fs/cgroup/init.scope/cgroup.freeze; sleep 600; fail "PID 1 freeze did not lead to a reset" ;;
 esac
-systemctl is-active --quiet wcos-firewall.service || fail "wcos-firewall.service is not active"
+live=$("$LIBEXEC/wcos-fw-live"); lrc=$?
+[ "$lrc" = 0 ] || fail "firewall not loaded or not inbound-deny ($live)"
 fw=$(cat "$RUN/firewall.state" 2>/dev/null)
-[ -n "$fw" ] && [ "$fw" != none ] || fail "no firewall ruleset loaded (state=${fw:-missing})"
 systemctl is-active --quiet wcos.slice || fail "wcos.slice is not active"
-say "OK firewall=$fw"
+[ "$fw" = policy ] || say "WARN degraded firewall=$fw"
+say "OK firewall=$fw live=ok wcos.slice=active"

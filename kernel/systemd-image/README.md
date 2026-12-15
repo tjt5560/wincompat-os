@@ -12,7 +12,7 @@ ARCHITECTURE.md for supervision, the hardware watchdog, pstore and (later) A/B b
 | `run-uefi-qemu.sh` | q35, TCG, `-cpu max`, `-smp ${QEMU_SMP:-4}`, `-m 2G`, OVMF_CODE_4M (read-only) + per-run OVMF_VARS copy, `-device i6300esb`, serial to `$QEMU_LOG`, `-nographic`, timeout (`QEMU_TIMEOUT`, 900 s). Every run uses a fresh qcow2 overlay in `work/run-*/`, so the base image is never modified. |
 | `systemd-boot-test.sh` | Boots once and checks 12 markers; prints `systemd-boot-test: N passed, M failed`. Log: `work/systemd-boot-test.log`. |
 | `pstore-test.sh` | Stretch: pstore round trip (sysrq-c panic → warm reboot in the same QEMU → `dmesg-ramoops` record found). Log: `work/pstore-test.log`. |
-| `guest/` | `wcos-selftest` (+ `.service`), `wcos-heartbeat.service`, `10-wcos-watchdog.conf`; `wcos.slice`, `wcos-app.sysusers.conf` (uid/gid 1001), `wcos.tmpfiles.conf`; boot firewall `wcos-firewall.service` + `wcos-firewall-boot` + `firewall-last-resort.nft` + networkd drop-in `10-wcos-firewall-required.conf`; boot assessment `wcos-boot-check` (+ `.service`). |
+| `guest/` | `wcos-selftest` (+ `.service`), `wcos-heartbeat.service`, `10-wcos-watchdog.conf`; `wcos.slice`, `wcos-app.sysusers.conf` (uid/gid 1001), `wcos.tmpfiles.conf`; boot firewall `wcos-firewall.service` + `wcos-firewall-boot` + `firewall-last-resort.nft` + `network-pre.target` drop-in `10-wcos-firewall-required.network-pre.conf` + live check `wcos-fw-live`; boot assessment `wcos-boot-check` (+ `.service`). |
 | `ab-rollback-test.sh` | A/B rollback test (`MODE=bootcheck` or `watchdog`): builds `work/wcos-systemd-abtest.img` and boots it with reboots in one QEMU; expects 3 failed tries on slot A, then slot B booted and blessed. **Written, not run yet.** |
 | `tests/test_units.py`, `tests/test_bless.py` | static checks (no QEMU): slice, account uid parity, firewall ordering and fail-closed paths, loader entries, bless wiring. |
 
@@ -40,7 +40,7 @@ Everything it writes is under `work/` (git-ignored); `work/` totals about 430 MB
 - Apps: `wcos.slice` (system manager), one `app-<id>.scope` per app directly below it; account
   `wcos-app` (uid/gid 1001, sysusers.d). Firewall: `wcos-firewall.service` before
   `network-pre.target` (Security's `wcos_fw` + policy; fallback, then last-resort inbound deny, then
-  links down; networkd Requires it). Security's scan broker files are installed via
+  links down; `network-pre.target` Requires it, so any network manager waits for it; Debian's `nftables.service` is masked and the unit Conflicts= it). The live ruleset is checked with `nft -j list chain inet wcos_fw input` (hook input, priority 0, policy drop) by `wcos-fw-live`. Security's scan broker files are installed via
   `kernel/boot/install-security.sh` (broker unit bus-activated, not enabled).
 - Root partition: GPT type "Linux root (x86-64)", fixed PARTUUID `4f68bce3-0000-4000-8000-0000000000a1`,
   `root=PARTUUID=…`. ESP mounted at `/efi`.

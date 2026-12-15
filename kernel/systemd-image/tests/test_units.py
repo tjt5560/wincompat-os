@@ -54,9 +54,16 @@ ok("firewall: oneshot, RemainAfterExit", f.get("Service", "Type", fallback="") =
    and f.get("Service", "RemainAfterExit", fallback="") == "yes")
 ok("firewall: ExecStopPost covers a killed or timed-out start",
    f.get("Service", "ExecStopPost", fallback="").endswith("wcos-firewall-boot stop-post"))
+ok("firewall: Conflicts=nftables.service (its /etc/nftables.conf flushes the ruleset)",
+   "nftables.service" in words(f, "Unit", "Conflicts"))
+ok("firewall: hardened (bounding set, address families, NoNewPrivileges, ProtectSystem=strict)",
+   f.get("Service", "CapabilityBoundingSet", fallback="") == "CAP_NET_ADMIN CAP_NET_RAW"
+   and f.get("Service", "RestrictAddressFamilies", fallback="") == "AF_NETLINK AF_UNIX"
+   and f.get("Service", "NoNewPrivileges", fallback="") == "yes"
+   and f.get("Service", "ProtectSystem", fallback="") == "strict")
 ok("firewall: WantedBy=sysinit.target", "sysinit.target" in words(f, "Install", "WantedBy"))
-d = unit("10-wcos-firewall-required.conf")
-ok("networkd drop-in: Requires= and After= the firewall",
+d = unit("10-wcos-firewall-required.network-pre.conf")
+ok("network-pre.target drop-in: Requires= and After= the firewall",
    "wcos-firewall.service" in words(d, "Unit", "Requires") and "wcos-firewall.service" in words(d, "Unit", "After"))
 lr = read(os.path.join(G, "firewall-last-resort.nft"))
 ok("last-resort ruleset: input hook with policy drop, no output hook",
@@ -67,17 +74,21 @@ ok("last-resort ruleset uses Security's table name inet wcos_fw", "table inet wc
 BOOT = os.path.join(G, "wcos-firewall-boot")
 
 
-def run_boot(mode, py_rcs, nft_f_rc=0, nft_list_rc=1, env_extra=None):
+LIVE_OK = '{"nftables": [{"chain": {"family": "inet", "table": "wcos_fw", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}}]}'
+LIVE_ACCEPT = LIVE_OK.replace('"policy": "drop"', '"policy": "accept"')
+
+
+def run_boot(mode, py_rcs, nft_f_rc=0, nft_list_rc=1, env_extra=None, live_json=LIVE_OK):
     """py_rcs: exit codes of successive 'python3 wcos_fw.py ...' calls."""
     t = tempfile.mkdtemp()
     try:
-        b = os.path.join(t, "bin"); os.makedirs(b); run = os.path.join(t, "run"); net = os.path.join(t, "net")
+        b = os.path.join(t, "bin"); os.makedirs(b); shutil.copy(os.path.join(G, "wcos-fw-live"), t); run = os.path.join(t, "run"); net = os.path.join(t, "net")
         os.makedirs(os.path.join(net, "lo")); os.makedirs(os.path.join(net, "eth0"))
         log = os.path.join(t, "calls")
         rcs = " ".join(str(x) for x in py_rcs)
         fake = {
-            "python3": f'#!/bin/sh\necho "python3 $*" >> {log}\nn=$(grep -c "^python3" {log})\nset -- {rcs}\nshift $((n-1))\nexit ${{1:-1}}\n',
-            "nft": f'#!/bin/sh\necho "nft $*" >> {log}\ncase "$1" in -f) exit {nft_f_rc};; list) exit {nft_list_rc};; esac\nexit 0\n',
+            "python3": f'#!/bin/sh\nif [ "$1" = -c ]; then exec {sys.executable} "$@"; fi\necho "python3 $*" >> {log}\nn=$(grep -c "^python3" {log})\nset -- {rcs}\nshift $((n-1))\nexit ${{1:-1}}\n',
+            "nft": f'#!/bin/sh\necho "nft $*" >> {log}\ncase "$1" in -f) exit {nft_f_rc};; -j) [ {nft_list_rc} = 0 ] || exit {nft_list_rc}; echo \'{live_json}\'; exit 0;; list) exit {nft_list_rc};; esac\nexit 0\n',
             "ip": f'#!/bin/sh\necho "ip $*" >> {log}\nexit 0\n',
         }
         for n, body in fake.items():
@@ -114,6 +125,10 @@ rc, st, calls = run_boot("start", [2], nft_list_rc=0)
 ok("boot: invalid policy with a table already loaded -> kept", rc == 0 and st == "kept", f"rc={rc} st={st} {calls!r}")
 rc, st, calls = run_boot("stop-post", [], env_extra={"SERVICE_RESULT": "timeout"})
 ok("stop-post after timeout with no table -> last-resort", rc == 0 and st == "last-resort", f"rc={rc} st={st} {calls!r}")
+rc, st, calls = run_boot("stop-post", [], nft_list_rc=0, env_extra={"SERVICE_RESULT": "timeout"})
+ok("stop-post after timeout with a live input chain policy drop -> no change", rc == 0 and st == "" and "nft -f" not in calls, f"rc={rc} st={st} {calls!r}")
+rc, st, calls = run_boot("stop-post", [], nft_list_rc=0, live_json=LIVE_ACCEPT, env_extra={"SERVICE_RESULT": "timeout"})
+ok("stop-post after timeout with a live input chain policy accept -> last-resort", rc == 0 and st == "last-resort", f"rc={rc} st={st} {calls!r}")
 rc, st, calls = run_boot("stop-post", [], env_extra={"SERVICE_RESULT": "success"})
 ok("stop-post after success -> no change", rc == 0 and calls == "", f"rc={rc} {calls!r}")
 
@@ -133,10 +148,13 @@ bi = read(os.path.join(IMG, "build-image.sh"))
 pk = re.search(r'^PKGS="([^"]+)"', bi, re.M).group(1).split(",")
 for p in ("nftables", "python3", "python3-dbus-next", "dbus-daemon"):
     ok(f"image package {p}", p in pk)
-for fn in ("wcos.slice", "wcos-firewall.service", "10-wcos-firewall-required.conf", "wcos-app.sysusers.conf",
+for fn in ("wcos.slice", "wcos-firewall.service", "10-wcos-firewall-required.network-pre.conf", "wcos-app.sysusers.conf", "wcos-fw-live",
            "wcos.tmpfiles.conf", "firewall-last-resort.nft", "wcos-firewall-boot"):
     ok(f"build-image.sh installs {fn}", f'"$S/{fn}"' in bi)
 en = re.search(r"systemctl enable ([^\n]+)", bi).group(1)
+ok("build-image.sh puts the drop-in under network-pre.target.d", "network-pre.target.d/10-wcos-firewall-required.conf" in bi
+   and "systemd-networkd.service.d" not in bi)
+ok("build-image.sh masks nftables.service", re.search(r"systemctl mask [^\n]*nftables\.service", bi) is not None)
 ok("firewall unit enabled", "wcos-firewall.service" in en)
 ok("security broker unit NOT enabled (bus-activated)", "wcos-security-broker" not in en)
 ok("Security's wcos_fw + policy copied from security/firewall", "security/firewall/wcos_fw.py" in bi and "security/firewall/fw_policy.py" in bi)

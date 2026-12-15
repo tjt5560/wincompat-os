@@ -68,6 +68,14 @@ say "loader-entries=$(ls /efi/loader/entries 2>/dev/null | tr '\n' ' ')"
 # systemd-bless-boot reports for it (good | bad | indeterminate | clean)
 bc=$(systemctl is-active boot-complete.target)
 say "boot-assessment entry=$(efivar LoaderEntrySelected || echo none) count-path=$(efivar LoaderBootCountPath || echo none) boot-complete=$bc bless=$(/usr/lib/systemd/systemd-bless-boot status 2>&1 | tr '\n' ' ') firewall=$(cat /run/wcos/firewall.state 2>/dev/null || echo missing)"
+# Phase 1 slot 3 pass line: firewall unit active with the live ruleset checked (nft -j, through
+# wcos-fw-live), wcos.slice active, the boot marked good, and whether the boot check warned.
+fwlive=$(/usr/libexec/wcos/wcos-fw-live); fwunit=$(systemctl is-active wcos-firewall.service)
+slice=$(systemctl is-active wcos.slice)
+bless=$(/usr/lib/systemd/systemd-bless-boot status 2>/dev/null | tr -d ' \n')
+warn=no
+journalctl -b -o cat 2>/dev/null | grep -q '^WCOS-BOOTCHECK: WARN ' && warn=yes
+say "phase1-slot3 firewall=$fwunit rules-nft-j=$fwlive wcos.slice=$slice bless=${bless:-unknown} warn=$warn firewall-state=$(cat /run/wcos/firewall.state 2>/dev/null || echo missing)"
 # rollback test image only: a boot that did not complete reboots, so systemd-boot counts the next try
 case " $(cat /proc/cmdline) " in *" wcos.abtest="*)
   if [ "$bc" != active ]; then echo "WCOS-AB: boot not complete, rebooting"; sync; systemctl reboot --no-block; exit 0; fi

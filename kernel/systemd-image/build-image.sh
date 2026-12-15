@@ -65,9 +65,10 @@ sudo install -m 0644 "$S/wcos-heartbeat.service" "$S/wcos-selftest.service" "$DI
 sudo install -m 0755 "$S/wcos-selftest" "$DIR/usr/local/sbin/wcos-selftest"
 # app slice, app account, boot firewall (Phase 1 exits 2-4) and the boot health check (exit 5)
 sudo install -d "$DIR/usr/libexec/wcos" "$DIR/usr/lib/wcos" "$DIR/etc/wcos" \
-  "$DIR/etc/systemd/system/systemd-networkd.service.d"
+  "$DIR/etc/systemd/system/network-pre.target.d"
 sudo install -m 0644 "$S/wcos.slice" "$S/wcos-firewall.service" "$S/wcos-boot-check.service" "$DIR/etc/systemd/system/"
-sudo install -m 0644 "$S/10-wcos-firewall-required.conf" "$DIR/etc/systemd/system/systemd-networkd.service.d/"
+sudo install -m 0644 "$S/10-wcos-firewall-required.network-pre.conf" "$DIR/etc/systemd/system/network-pre.target.d/10-wcos-firewall-required.conf"
+sudo install -m 0755 "$S/wcos-fw-live" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$S/wcos-app.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-app.conf"
 sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
@@ -84,6 +85,8 @@ sudo install -o root -g root -m 0644 "$ROOT/compat/launcher/wcos_scan.py" "$DIR/
 sudo chroot "$DIR" systemd-sysusers
 sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+# Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf
+sudo chroot "$DIR" systemctl mask nftables.service
 sudo rm -f "$DIR/etc/machine-id"; sudo touch "$DIR/etc/machine-id"   # fresh id on each boot of the base image
 
 # 3) ESP (vfat) with systemd-boot as the removable-media loader and two A/B kernel slots, each

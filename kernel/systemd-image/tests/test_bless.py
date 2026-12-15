@@ -47,9 +47,13 @@ ok("selftest ordered after boot-complete.target and systemd-bless-boot.service",
 sf = read(os.path.join(G, "wcos-selftest"))
 ok("selftest reports boot-assessment (entry, boot-complete, bless status)",
    "boot-assessment entry=" in sf and "systemd-bless-boot status" in sf and "LoaderBootCountPath" in sf)
+ok("selftest prints the phase1-slot3 line (firewall, live nft -j rules, wcos.slice, bless, warn)",
+   'say "phase1-slot3 firewall=$fwunit rules-nft-j=$fwlive wcos.slice=$slice bless=' in sf
+   and "wcos-fw-live" in sf and "WCOS-BOOTCHECK: WARN " in sf)
 ok("selftest reboots an incomplete boot only on the rollback-test image", 'wcos.abtest=' in sf and "systemctl reboot" in sf)
 
 bi = read(os.path.join(IMG, "build-image.sh"))
+ok("build-image.sh installs wcos-fw-live", '"$S/wcos-fw-live"' in bi)
 pk = re.search(r'^PKGS="([^"]+)"', bi, re.M).group(1).split(",")
 ok("image package systemd-boot (systemd-bless-boot + generator)", "systemd-boot" in pk)
 en = re.search(r"systemctl enable ([^\n]+)", bi).group(1)
@@ -73,13 +77,23 @@ ok("rollback test expects slot A bad and slot B blessed",
 BOOT = os.path.join(G, "wcos-boot-check")
 
 
-def run_check(cmdline, state, active=True):
+LIVE_OK = '{"nftables": [{"chain": {"family": "inet", "table": "wcos_fw", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}}]}'
+
+
+def run_check(cmdline, state, active=True, live="ok", slice_active=True):
+    """live: "ok" (input, prio 0, drop), "none" (no table), "accept", "prio10"."""
     t = tempfile.mkdtemp()
     try:
         b = os.path.join(t, "bin"); os.makedirs(b); run = os.path.join(t, "run"); os.makedirs(run)
         with open(os.path.join(b, "systemctl"), "w") as fh:
-            fh.write("#!/bin/sh\nexit %d\n" % (0 if active else 3))
+            fh.write("#!/bin/sh\nfor a; do u=$a; done\ncase \"$u\" in wcos.slice) exit %d;; *) exit %d;; esac\n"
+                     % (0 if slice_active else 3, 0 if active else 3))
         os.chmod(os.path.join(b, "systemctl"), 0o755)
+        js = {"ok": LIVE_OK, "accept": LIVE_OK.replace('"policy": "drop"', '"policy": "accept"'),
+              "prio10": LIVE_OK.replace('"prio": 0', '"prio": 10')}.get(live, "")
+        with open(os.path.join(b, "nft"), "w") as fh:
+            fh.write("#!/bin/sh\n" + ("echo '%s'\n" % js if live != "none" else "exit 1\n"))
+        os.chmod(os.path.join(b, "nft"), 0o755)
         cl = os.path.join(t, "cmdline")
         with open(cl, "w") as fh:
             fh.write(cmdline + "\n")
@@ -94,9 +108,24 @@ def run_check(cmdline, state, active=True):
 
 
 rc, out = run_check("console=ttyS0 root=x", "policy")
-ok("check passes: firewall active with policy", rc == 0 and "WCOS-BOOTCHECK: OK firewall=policy" in out, out)
+ok("check passes: firewall active with policy and live input/prio 0/drop", rc == 0
+   and "WCOS-BOOTCHECK: OK firewall=policy live=ok wcos.slice=active" in out and "WARN" not in out, out)
+for st_ in ("fallback", "kept", "last-resort"):
+    rc, out = run_check("console=ttyS0", st_)
+    ok(f"degraded state {st_} still passes (blessed) with WARN degraded firewall={st_}",
+       rc == 0 and f"WCOS-BOOTCHECK: WARN degraded firewall={st_}" in out and "OK firewall=" + st_ in out, out)
 rc, out = run_check("console=ttyS0 wcos.abtest=observe", "fallback")
 ok("check passes on fallback firewall and with wcos.abtest=observe", rc == 0, out)
+rc, out = run_check("console=ttyS0", "policy", live="none")
+ok("state=policy but no live table -> FAIL", rc == 1 and "live-no-table" in out, out)
+rc, out = run_check("console=ttyS0", "policy", live="accept")
+ok("live input chain with policy accept -> FAIL", rc == 1 and "policy-accept" in out, out)
+rc, out = run_check("console=ttyS0", "policy", live="prio10")
+ok("live input chain with priority 10 -> FAIL", rc == 1 and "prio10" in out, out)
+rc, out = run_check("console=ttyS0", "weird")
+ok("state outside policy|fallback|kept|last-resort -> FAIL", rc == 1 and "state-weird" in out, out)
+rc, out = run_check("console=ttyS0", "policy", slice_active=False)
+ok("inactive wcos.slice -> FAIL", rc == 1 and "wcos.slice is not active" in out, out)
 rc, out = run_check("console=ttyS0 wcos.abtest=bootcheck", "policy")
 ok("wcos.abtest=bootcheck fails the check", rc == 1 and "forced by wcos.abtest=bootcheck" in out, out)
 rc, out = run_check("console=ttyS0", "none")

@@ -38,7 +38,8 @@ case "$1" in
   stop-post)
     [ "${SERVICE_RESULT:-success}" = success ] && exit 0
     say "start did not finish (${SERVICE_RESULT}); checking that inbound is denied"
-    nft list table inet wcos_fw >/dev/null 2>&1 && exit 0
+    # the table must exist AND its input chain must be hook input, priority 0, policy drop
+    "$(dirname "$0")/wcos-fw-live" chain >/dev/null && exit 0
     last_resort; exit $? ;;
   *) echo "usage: wcos-firewall-boot start|stop-post" >&2; exit 2 ;;
 esac

@@ -2,15 +2,17 @@
 # outbound, per-app rules; Security's wcos_fw and policy) before any network is configured.
 # Fail closed: wcos-firewall-boot falls back to Security's built-in inbound-deny baseline, then
 # to a static last-resort inbound-deny ruleset, and if nothing loads it takes every non-loopback
-# link down and fails; systemd-networkd Requires= this unit (drop-in), so it then stays down.
-# ExecStopPost covers a killed or timed-out start the same way.
+# link down and fails; network-pre.target Requires= this unit (drop-in), so any network
+# configuration then stays down. ExecStopPost covers a killed or timed-out start the same way.
+# Conflicts=nftables.service: Debian's nftables.service loads /etc/nftables.conf, which flushes the
+# ruleset and would remove inet wcos_fw (the unit is also masked at build time).
 [Unit]
 Description=WCOS firewall (deny inbound, allow outbound) before networking
 DefaultDependencies=no
 Wants=network-pre.target wcos.slice
 Before=network-pre.target shutdown.target
 After=local-fs.target systemd-tmpfiles-setup.service wcos.slice
-Conflicts=shutdown.target
+Conflicts=shutdown.target nftables.service
 
 [Service]
 Type=oneshot
@@ -18,6 +20,11 @@ RemainAfterExit=yes
 ExecStart=/usr/libexec/wcos/wcos-firewall-boot start
 ExecStopPost=/usr/libexec/wcos/wcos-firewall-boot stop-post
 TimeoutStartSec=90
+# Hardening: nft talks netlink, python3 and the shell need nothing else.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
 StandardOutput=journal+console
 StandardError=journal+console
 
