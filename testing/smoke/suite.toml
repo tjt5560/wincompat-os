@@ -135,6 +135,15 @@ expect_stdout = ["test_corpus: OK"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 
+# App launcher prototype unit tests (compat/launcher/, CompatBot 797e3ba).
+[[test]]
+name = "compat.launcher-unit"
+cmd = "python3 compat/launcher/tests/test_launcher.py"
+expect_stdout = ["test_launcher: OK"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
 # systemd UEFI guest image (kernel/systemd-image/, KernelBot 2752013). Unverified: added without a run.
 # The scripts build the image (sudo mmdebstrap) when it is missing, so the cmd first SKIPs (exit 77)
 # if the base image or the OVMF firmware is absent instead of building or failing.
