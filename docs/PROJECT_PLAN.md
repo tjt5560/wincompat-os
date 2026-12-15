@@ -29,6 +29,9 @@ was supplied. Windows is a behaviour reference only (clean-room rules unchanged)
 | 11 | Built-in full security suite, no third-party AV | not reported | Security M1 (M10) scanner, quarantine, firewall; M2 (M18) real-time | prototype with fuzz and fault-injection tests |
 | 12 | Reliable updates that don't break things | not reported | Installer M1 (A/B-ready layout, M12); A/B with automatic rollback **proposed move from M20 to M14**; definitions A/B in suite M2 | design in ARCHITECTURE.md "Update model" |
 
+## Product direction (added Dec 14, 2026)
+Official product goals, target users and design principles approved by tjt5560 live in `docs/PRODUCT_DIRECTION.md`. Desktop themes and feel: `docs/design/DESKTOP_THEMES.md`.
+
 ## Reliability principles
 
 Details in [ARCHITECTURE.md](ARCHITECTURE.md) "Reliability model" and ADR-0004. Honest framing:
