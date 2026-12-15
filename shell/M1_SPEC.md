@@ -20,7 +20,7 @@ without instructions.
 
 | Component | Function in M1 | Notes |
 |---|---|---|
-| `wcos-panel` (taskbar) | Start button, search box, pinned + running apps (combined per app by default, **never-combine mode with labels**, section 6), on **any of the four screen edges**, tray (StatusNotifierItem), clock/calendar flyout, network/volume/battery | wlr-layer-shell bottom surface; running windows via wlr-foreign-toplevel-management |
+| `wcos-panel` (taskbar) | Start button, search box, pinned + running apps (combined per app by default, **never-combine mode with labels**, section 6), on **any of the four screen edges**, tray (StatusNotifierItem), clock/calendar flyout, network/volume/battery | wlr-layer-shell surface anchored to the chosen edge with an exclusive zone; running windows via wlr-foreign-toplevel-management |
 | `wcos-start` (Start menu) | pinned grid, All apps list, **Recommended section that can be removed entirely** (section 6), search across apps/settings/files with a **user-chosen** web provider, power menu | apps from XDG desktop entries incl. Wine-generated ones |
 | `wcos-desktop` | wallpaper, icons (This Computer, Documents, Recycle Bin, shortcuts), drag-and-drop, context menu | background layer surface |
 | `wcos-explorer` | browse, copy/move/rename/delete with progress and undo, Recycle Bin, drive list, address bar accepting `C:\Users\...` and POSIX paths, open-with, properties | maps C: to the compat prefix; uses GIO/KIO-like VFS library |
