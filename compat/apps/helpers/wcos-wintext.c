@@ -158,10 +158,12 @@ static void read_sci(const char *label)
            (long long)SendMessageW(g_sci, 2183 /* SCI_GETTEXTLENGTH */, 0, 0));
     if (n < 0) n = 0;
     if (n > 1 << 20) n = 1 << 20;
-    /* Wide-sized buffer: for a Unicode window the system may copy back wide-char units. */
-    char *t = calloc(((size_t)n + 2) * sizeof(wchar_t), 1);
+    /* Byte buffer: WM_GETTEXT is sent with SendMessageA so a Unicode control's text is
+     * converted to ANSI/UTF-8 bytes (SendMessageW would return UTF-16LE, and put_bytes
+     * would stop at the first zero byte). */
+    char *t = calloc((size_t)n + 2, 1);
     if (t) {
-        SendMessageW(g_sci, WM_GETTEXT, (WPARAM)(n + 1), (LPARAM)t);
+        SendMessageA(g_sci, WM_GETTEXT, (WPARAM)(n + 1), (LPARAM)t);
         put_bytes(label, (unsigned char *)t);
         free(t);
     }
