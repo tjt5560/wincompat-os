@@ -146,6 +146,9 @@ for dest in ("/usr/lib/wcos/security", "/etc/wcos/security/broker.json", "/usr/l
              "/usr/share/dbus-1/system-services", "/usr/share/dbus-1/system.d"):
     ok(f"install-security.sh installs to {dest}", dest in isec)
 ok("install-security.sh checks sources before installing", "missing" in isec and isec.index("missing") < isec.index("sudo install"))
+ok("Compat's wcos_scan.py installed to /usr/libexec/wcos (systemd image and rootfs-wine), 0644",
+   all('compat/launcher/wcos_scan.py' in x and '-m 0644' in x and '/usr/libexec/wcos/wcos_scan.py' in x
+       for x in (bi, read(os.path.join(KROOT, "boot", "install-guest.sh")))))
 ok("D-Bus policy file exists in the repo", os.path.isfile(os.path.join(KROOT, "..", "security", "scanner-proto", "dbus", "org.wcos.Security1.conf")))
 
 # --- optional: systemd-analyze verify against the built rootfs ----------------------------

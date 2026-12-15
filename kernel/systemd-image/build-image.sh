@@ -78,6 +78,9 @@ sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wc
 sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allow.toml}" "$DIR/etc/wcos/firewall.toml"
 # Security's scan broker (bus-activated, so the unit is not enabled), copied unchanged
 "$ROOT/kernel/boot/install-security.sh" "$DIR"
+# Compat's launcher scan-hook client, next to where wcos-run-helper goes (copied unchanged)
+[ -f "$ROOT/compat/launcher/wcos_scan.py" ] || { echo "missing compat/launcher/wcos_scan.py"; exit 1; }
+sudo install -o root -g root -m 0644 "$ROOT/compat/launcher/wcos_scan.py" "$DIR/usr/libexec/wcos/wcos_scan.py"
 sudo chroot "$DIR" systemd-sysusers
 sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true

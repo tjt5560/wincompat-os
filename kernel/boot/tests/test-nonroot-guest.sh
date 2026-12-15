@@ -31,7 +31,8 @@ done
 TMP=$(mktemp -d); trap 'kill $SRV 2>/dev/null; rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bm" "$TMP/run"; mkfifo "$TMP/run/bm.req" "$TMP/run/bm.ack"
 : > "$TMP/bm/register"; : > "$TMP/bm/wine"; : > "$TMP/bm/wcos-pe"
-sed -n '/^  ($/,/^  ) &$/p' "$INIT" | sed "s#/run/wcos#$TMP/run#g" > "$TMP/server.sh"
+# loop body only (drop the "(" and ") &" lines), so $SRV is the loop itself and the trap stops it
+sed -n '/^  ($/,/^  ) &$/p' "$INIT" | sed '1d;$d' | sed "s#/run/wcos#$TMP/run#g" > "$TMP/server.sh"
 BMDIR="$TMP/bm" sh "$TMP/server.sh" & SRV=$!
 { echo "BM=$TMP/bm"; sed -n '/^bm_write() {/,/^}/p' "$TESTS" | sed "s#/run/wcos#$TMP/run#g; s#\[ \"\$(id -u)\" -eq 0 \] ||##"; } > "$TMP/client.sh"
 . "$TMP/client.sh"

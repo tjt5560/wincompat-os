@@ -16,6 +16,10 @@ sudo install -m 0755 "$HERE/guest/wcos-guest-init" "$D/sbin/wcos-guest-init"
 sudo install -m 0755 "$HERE/guest/wcos-wine-tests.sh" "$HERE/guest/wcos-diag.sh" "$D/opt/wcos/"
 # Security's scan broker (modules, rules, config, unit, bus activation and policy), copied unchanged
 "$HERE/install-security.sh" "$D"
+# Compat's launcher scan-hook client, next to where wcos-run-helper goes (copied unchanged)
+SCANC="$HERE/../../compat/launcher/wcos_scan.py"
+[ -f "$SCANC" ] || { echo "install-guest: missing compat/launcher/wcos_scan.py"; exit 1; }
+sudo install -D -o root -g root -m 0644 "$SCANC" "$D/usr/libexec/wcos/wcos_scan.py"
 # Pinned app folders (portable apps unpacked by compat/apps/fetch-apps.sh into $WORK/app-cache/appdirs)
 if [ -d "$WORK/app-cache/appdirs" ]; then
   sudo install -d "$D/opt/wcos/appdirs"
