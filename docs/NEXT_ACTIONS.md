@@ -91,6 +91,10 @@ prototype with EICAR detection and quarantine ([../security/scanner-proto/](../s
 | S9 | Security Center UI mockup in the shell mockup style, original icons and layout | Shell, Security | — |
 | S10 | Counsel review of signature licensing and of section 13 of the clean-room guidelines | Legal | counsel engagement |
 
+## Near-term testing improvement: mini PC runner (added Dec 14, 2026)
+
+From Dec 15 a test bot on tjt5560's mini PC will run WCOS tests in hardware-accelerated VMs, much faster than TCG QEMU on the box, and optionally boot WCOS on real hardware from USB with tjt5560's OK. Plan, expected gains and the ordered test list: [MINI_PC_TESTING.md](MINI_PC_TESTING.md).
+
 ## Blockers and constraints (honest)
 | Blocker | Impact | Unblock by |
 |---|---|---|
