@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""wcos-wintext.exe must build byte-identically (f692fe9): signed images and sha pins need stable bytes.
+
+Checks that fetch-apps.sh passes the reproducibility flags, then (if mingw-w64 is installed) builds the
+helper twice from two different source paths with those flags and compares the bytes.
+"""
+import hashlib, pathlib, re, shutil, subprocess, sys, tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+FETCH = (ROOT / "compat/apps/fetch-apps.sh").read_text()
+SRC = ROOT / "compat/apps/helpers/wcos-wintext.c"
+
+for flag in ("-Wl,--no-insert-timestamp", "-ffile-prefix-map="):
+    assert flag in FETCH, f"fetch-apps.sh lost {flag}"
+
+cc = shutil.which("x86_64-w64-mingw32-gcc")
+if not cc:
+    print("test_wintext_repro: OK (flags present; build SKIP, mingw-w64 not installed)"); sys.exit(0)
+
+shas = []
+for i in range(2):
+    with tempfile.TemporaryDirectory() as d:
+        d = pathlib.Path(d); (d / f"src{i}").mkdir()
+        src = d / f"src{i}" / SRC.name; shutil.copy(SRC, src)
+        out = d / "w.exe"
+        subprocess.run([cc, "-O2", "-s", "-Wall", "-municode", "-Wl,--no-insert-timestamp",
+                        f"-ffile-prefix-map={d}=.", "-o", str(out), str(src), "-luser32"], check=True, cwd=d)
+        shas.append(hashlib.sha256(out.read_bytes()).hexdigest())
+assert shas[0] == shas[1], f"non-reproducible: {shas}"
+print(f"test_wintext_repro: OK (2 builds identical, sha256 {shas[0][:12]})")
