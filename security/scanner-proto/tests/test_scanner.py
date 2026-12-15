@@ -37,6 +37,14 @@ def run_scan(*args):
     return p.returncode, p.stdout, p.stderr
 
 
+def ws_yara_missing() -> bool:
+    try:
+        import yara  # noqa: F401
+        return False
+    except ImportError:
+        return True
+
+
 class ScanTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="wcos-sec-test-")
@@ -198,6 +206,38 @@ class QuarantineUnitTests(unittest.TestCase):
         meta = qmod.quarantine_file(self.f, self.store)
         qmod.restore_file(self.store, meta["id"])
         self.assertEqual(os.stat(self.f).st_mtime_ns, 1_600_000_000_123_456_789)
+
+
+class CorruptRuleTests(unittest.TestCase):
+    """Regression (found by tests/fuzz_rules.py): a corrupt rule or hash file used to crash with a
+    traceback and exit code 1, which means "detections found". It must exit 2 with a clear message."""
+
+    def _scan_with(self, flag, content):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "bad")
+            with open(p, "wb") as f:
+                f.write(content)
+            v = os.path.join(d, "v.txt")
+            with open(v, "w") as f:
+                f.write("clean\n")
+            return run_scan("scan", v, flag, p, "--store", os.path.join(d, "q"))
+
+    def test_corrupt_hash_list_exits_2(self):
+        rc, out, err = self._scan_with("--hashes", b'{"sha256": [')
+        self.assertEqual(rc, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("hash list", err)
+
+    def test_bad_hash_entry_exits_2(self):
+        rc, _, err = self._scan_with("--hashes", b'{"sha256": {"abc": "x"}}')
+        self.assertEqual(rc, 2)
+        self.assertIn("bad entry", err)
+
+    @unittest.skipIf(ws_yara_missing(), "yara not installed")
+    def test_corrupt_rules_exit_2(self):
+        rc, _, err = self._scan_with("--rules", b"rule {")
+        self.assertEqual(rc, 2)
+        self.assertNotIn("Traceback", err)
 
 
 if __name__ == "__main__":

@@ -38,11 +38,39 @@ MAX_FILE_SIZE = 512 * 1024 * 1024
 PE_MACHINES = {0x014C: "i386", 0x8664: "x86-64", 0xAA64: "arm64"}
 
 
-def load_hashes(path: str) -> dict:
+class RuleError(Exception):
+    """A rule or hash file is missing, malformed or unusable. The scan must not proceed on a
+    silently weakened rule set, so callers report it and exit 2 (never 1, which means 'detections')."""
+
+
+HEX64 = set("0123456789abcdef")
+
+
+def load_hashes(path: str, required: bool = False) -> dict:
+    """Strict loader for the SHA-256 block list. Returns {sha256: name}; raises RuleError."""
     if not path or not os.path.isfile(path):
+        if required:
+            raise RuleError(f"hash list not found: {path}")
         return {}
-    with open(path) as f:
-        return {k.lower(): v for k, v in json.load(f).get("sha256", {}).items()}
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(16 * 1024 * 1024 + 1)
+        if len(raw) > 16 * 1024 * 1024:
+            raise RuleError(f"hash list too large: {path}")
+        doc = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as e:  # ValueError covers JSONDecodeError and UnicodeDecodeError
+        raise RuleError(f"cannot read hash list {path}: {e}") from None
+    except RecursionError:
+        raise RuleError(f"hash list {path} is nested too deeply") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("sha256", {}), dict):
+        raise RuleError(f"hash list {path}: expected an object with a 'sha256' object")
+    out = {}
+    for k, v in doc.get("sha256", {}).items():
+        key = k.lower()
+        if len(key) != 64 or not set(key) <= HEX64 or not isinstance(v, str) or not v:
+            raise RuleError(f"hash list {path}: bad entry {k[:70]!r}")
+        out[key] = v
+    return out
 
 
 def compile_rules(paths: list):
@@ -56,7 +84,12 @@ def compile_rules(paths: list):
                     files[n] = os.path.join(p, n)
         elif os.path.isfile(p):
             files[os.path.basename(p)] = p
-    return yara.compile(filepaths=files) if files else None
+        else:
+            raise RuleError(f"rule file or directory not found: {p}")
+    try:
+        return yara.compile(filepaths=files) if files else None
+    except (yara.Error, OSError, ValueError) as e:  # yara.SyntaxError is a subclass of yara.Error
+        raise RuleError(f"cannot compile rules: {e}") from None
 
 
 def pe_info(data: bytes) -> dict | None:
@@ -116,8 +149,13 @@ def scan_file(path: str, rules, hashes: dict) -> dict:
     if digest in hashes:
         res["detections"].append({"engine": "sha256", "name": hashes[digest]})
     if rules is not None:
-        for m in rules.match(data=data, timeout=30):
-            res["detections"].append({"engine": "yara", "name": m.rule})
+        try:
+            for m in rules.match(data=data, timeout=30):
+                res["detections"].append({"engine": "yara", "name": m.rule})
+        except yara.Error as e:  # e.g. scan timeout: report, never crash the whole scan
+            res["verdict"] = "error"
+            res["reason"] = f"rule engine: {e}"
+            return res
     if res["detections"]:
         res["verdict"] = "malicious"
     res["ms"] = round((time.monotonic() - t0) * 1000, 2)
@@ -125,8 +163,12 @@ def scan_file(path: str, rules, hashes: dict) -> dict:
 
 
 def cmd_scan(a) -> int:
-    rules = compile_rules(a.rules or [DEFAULT_RULES])
-    hashes = load_hashes(a.hashes or DEFAULT_HASHES)
+    try:
+        rules = compile_rules(a.rules or [DEFAULT_RULES])
+        hashes = load_hashes(a.hashes or DEFAULT_HASHES, required=bool(a.hashes))
+    except RuleError as e:
+        print(f"wcos-scan: {e}", file=sys.stderr)
+        return 2
     engines = (["yara"] if rules is not None else []) + (["sha256"] if hashes else [])
     if not engines:
         print("wcos-scan: no detection engine available (install python3-yara or provide --hashes)",

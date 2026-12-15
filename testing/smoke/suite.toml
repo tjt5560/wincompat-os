@@ -74,7 +74,7 @@ timeout = 600
 name = "security.scanner-proto"
 cmd = "security/scanner-proto/tests/smoke.sh"
 requires = ["python3"]
-expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File"]
+expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "fuzz_rules OK", "Ran 8 tests"]
 tags = ["fast", "security"]
 timeout = 120
 

@@ -11,7 +11,9 @@ SHA-256 engine still works.
 | `quarantine.py` | move-to-quarantine (scrambled, mode 0600, store 0700), list, restore (exact content, mode, mtime; refuses overwrite), delete |
 | `rules/wcos-test.yar` | our own YARA rules: EICAR (as hex, so the file does not contain the literal string) and a harmless synthetic marker |
 | `rules/hashes.json` | SHA-256 block list containing only the EICAR test file hash |
-| `tests/test_scanner.py` | 14 unit/CLI tests |
+| `tests/test_scanner.py` | 17 unit/CLI tests (incl. corrupt rule/hash file regressions) |
+| `tests/test_fault_injection.py` | 8 fault-injection tests: ENOSPC/EIO/EACCES injected at every step of quarantine and restore; the user's file is never lost and the store never holds partial entries |
+| `tests/fuzz_rules.py` | seeded fuzz of the hash-list loader, the YARA rule parser, `scan_file` on mutated PE/EICAR/noise, and the CLI error contract (exit 2, no traceback) |
 | `tests/smoke.sh` | smoke entry (suite test `security.scanner-proto`) |
 
 Exit codes of `scan`: 0 nothing detected, 1 detections found, 2 error.
