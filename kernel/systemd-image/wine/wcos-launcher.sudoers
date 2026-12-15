@@ -1,0 +1,8 @@
+# /etc/sudoers.d/wcos-launcher (0440 root:root) - WCOS_WINE=1 systemd image only.
+# Rule text from docs/compat/LAUNCHER.md section 6 (Compat), unchanged. Debian's /etc/sudoers keeps
+# its global "Defaults env_reset"; this drop-in adds env_reset again for the helper only.
+# !use_pty is required (sudo >= 1.9.14 defaults to a pty, which would break stdio passthrough).
+# The app account wcos-app (uid 1001) is NOT in wcos-users, so it can never call the helper.
+Cmnd_Alias WCOS_RUN = /usr/libexec/wcos/wcos-run-helper
+Defaults!WCOS_RUN  env_reset, !setenv, !use_pty, !requiretty, secure_path="/usr/bin:/bin"
+%wcos-users ALL = (root) NOPASSWD: WCOS_RUN

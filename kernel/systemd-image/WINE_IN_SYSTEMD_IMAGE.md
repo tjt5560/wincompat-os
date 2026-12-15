@@ -1,0 +1,108 @@
+# Wine + launcher + sudo in the systemd image (WCOS_WINE=1 variant)
+
+Status (2026-12-15, Kernel): built offline, **never booted**. Coordinator decision: the real 7-Zip
+end-to-end run uses the systemd image (broker, scopes, A/B), with Wine, 7zr.exe and Compat's launcher
+added. systemd is **not** added to rootfs-wine. The default build (`work/wcos-systemd.img`) is unchanged
+until the coordinator approves switching; the variant is opt-in:
+
+    WCOS_WINE=1 kernel/systemd-image/build-image.sh      # -> work/wcos-systemd-wine.img (+ one .prev)
+    IMG_OUT=<path> ...                                    # optional other output path
+
+The variant refuses `AB_TEST`, refuses to write a file named `wcos-systemd.img`/`wcos-systemd-abtest.img`,
+and refuses to start with < 30 GB free on the work disk. It uses its own rootfs dir (`work/rootfs-wine`,
+not to be confused with `kernel/boot/work/rootfs-wine`) and its own partition temp files, so it never
+touches the base image's rootfs or output. The .deb cache `work/apt-cache` is shared.
+
+## 1. Packages (official Debian archive, trixie, `--architectures=amd64,i386`, no recommends)
+
+Base PKGS unchanged, plus `WINE_PKGS="wine,wine64,wine32:i386,fonts-dejavu-core,sudo,python3-yara"`.
+
+| Package | Version in the built image | Why |
+|---|---|---|
+| wine, wine64, wine32:i386, libwine (amd64+i386) | 10.0~repack-6 | same as kernel/boot/build-rootfs.sh (rootfs-wine 07526b5a). 7zr.exe is x86, so wine32:i386 is needed |
+| fonts-dejavu-core | trixie | as in rootfs-wine |
+| sudo | 1.9.16p2-3+deb13u5 | launcher rule (section 3) |
+| python3-yara | 4.5.1-1+b3 | Security: real YARA engine (coordinator-approved) |
+| python3 | 3.13.5 (≥ 3.11 for tomllib) | already in base |
+
+Not added: Xvfb/x11 tools (console 7zr only; a GUI app needs a display decision), psmisc, binfmt-support.
+Debian's `/usr/share/binfmts/wine*` files are inert without binfmt-support.
+`/usr/bin/wine` -> `/etc/alternatives/wine` -> `/usr/bin/wine-stable` (script that execs `/usr/lib/wine/wine`).
+
+## 2. Launcher install (docs/compat/LAUNCHER.md section 6 + wcos-scan-step), copied unchanged
+
+| Path | Mode | Source |
+|---|---|---|
+| /usr/bin/wcos-run | root 0755 | compat/launcher/wcos-run |
+| /usr/libexec/wcos/wcos-run-helper, wcos-gate, wcos-scan-step | root 0755 | compat/launcher/ |
+| /usr/libexec/wcos/wcos_scan.py | root 0644 | compat/launcher/ (existing base-image install, imported module) |
+| /usr/libexec/wcos/wcos_fw.py 0755, fw_policy.py 0644 | root | security/firewall/ (existing base-image install) |
+| /etc/wcos/firewall.toml | root 0644 | existing |
+| /etc/wcos/launcher.conf | root 0644 | kernel/systemd-image/wine/launcher.conf: `run_as = "wcos-app"` only |
+| /usr/lib/tmpfiles.d/wcos-wine.conf | 0644 | `/run/wcos/launcher` 0755 root; `/var/lib/wcos-app/.wcos` 0700 wcos-app (parent of the helper's WINEPREFIX `<home>/.wcos/prefix`; Wine creates only the last component) |
+
+Note: the room asked for 0755 on wcos_scan.py and fw_policy.py; they stay 0644 as in the base image,
+because they are imported, never executed. Say so if Compat/Security want 0755 anyway.
+
+## 3. sudo
+
+`/etc/sudoers.d/wcos-launcher`, root:root **0440** (wine/wcos-launcher.sudoers), text verbatim from LAUNCHER.md section 6:
+
+    Cmnd_Alias WCOS_RUN = /usr/libexec/wcos/wcos-run-helper
+    Defaults!WCOS_RUN  env_reset, !setenv, !use_pty, !requiretty, secure_path="/usr/bin:/bin"
+    %wcos-users ALL = (root) NOPASSWD: WCOS_RUN
+
+- Validated with `visudo -cf` on the host (build-time check and test), and `visudo -c` inside the rootfs (whole config).
+- Debian's `/etc/sudoers` keeps `Defaults env_reset` (the build fails if it is missing) and `@includedir /etc/sudoers.d`.
+- Group `wcos-users` from `/usr/lib/sysusers.d/wcos-users.conf` (`g wcos-users -`, dynamic system gid; 991 in this build).
+- App account `wcos-app` uid/gid 1001 (existing wcos-app.sysusers.conf) is **not** in wcos-users and has no sudo,
+  so it cannot call the helper. No interactive user exists in the image yet; root (the test unit) uses Debian's
+  `root ALL=(ALL:ALL) ALL`, and `Defaults!WCOS_RUN` applies to it too.
+
+## 4. Scope contract (unchanged, guest/wcos.slice)
+
+`systemd-run --scope --slice=wcos.slice --unit=app-<id> --uid=1001 --gid=1001`, started by root (the helper);
+cgroup `/sys/fs/cgroup/wcos.slice/app-<id>.scope`, firewall match `socket cgroupv2 level 2`. No Delegate=.
+Wineserver scope `wineserver-1001.scope` in the same slice.
+
+## 5. binfmt_misc
+
+rootfs-wine registers `:wine:M::MZ::/usr/bin/wine:` from its test init only. The systemd image follows
+LAUNCHER.md section 7 (coordinator interim decision): `/usr/lib/binfmt.d/wcos-wine.conf` =
+`:wcos-wine:M::MZ::/usr/bin/wcos-run:F`, loaded by systemd-binfmt.service (binfmt_misc is built into the
+kernel). wcos-pe is not registered in this image.
+
+## 6. 7zr.exe
+
+`/opt/wcos/apps/7zr.exe` root 0644 (the path wcos-launch-scan's 7zip mode expects), copied from
+`kernel/boot/work/apps/7zr.exe` (written by compat/apps/fetch-apps.sh from the official pinned URL). The
+build reads the pin from compat/apps/corpus.toml (`7zip-7zr-26.06`, sha256 e80db2da…891bc) and fails if the
+source or the installed copy differ. Nothing is downloaded by build-image.sh except Debian packages.
+
+## 7. YARA (Security)
+
+python3-yara from the Debian archive; rules come from `kernel/boot/install-security.sh`, which already
+installs `security/scanner-proto/rules/*` to `/usr/lib/wcos/security/rules/` (the engine's default is
+`<module dir>/rules/wcos-test.yar`). The build **fails** if `python3 -c 'import yara'` fails in the chroot,
+so the engine cannot fall back to SHA-only silently. The base image still has no python3-yara.
+
+## 8. Size and time (trial build 2026-12-15 10:39 EST)
+
+- ROOT_MB default for the variant: 2816 (base 1536). Image 2946 MB apparent (3,089,104,896 bytes; base is
+  1,746,927,616), about 2.0 GB on disk (sparse). Stays under the script's 3 GB image limit.
+- Rootfs tree 1976 MB; root ext4 has about 735 MB free for the Wine prefix and test data.
+- Build time 60 s wall with the .debs already in work/apt-cache (a first, interrupted attempt had fetched
+  them); a cold build adds the download of about 380 MB of .debs.
+
+## 9. Open questions
+
+Compat:
+1. Is the tmpfiles line for `/var/lib/wcos-app/.wcos` right, or should the helper create it?
+2. First `wineboot` of the prefix under TCG may take minutes; pre-create the prefix at build time, or let
+   the first launch do it (and raise the launch timeout)?
+3. Interactive user for wcos-users: the image has none; is root via Debian's default rule enough for M1 tests?
+4. Wine is reached through the /usr/bin/wine symlink chain; fine for the helper's checks?
+5. Other corpus apps / appdirs (only 7zr.exe now) and a display (Xvfb) for the GUI step later.
+Security:
+6. Confirm the rules layout (`/usr/lib/wcos/security/rules/wcos-test.yar` + hashes.json) is what the
+   broker should load in this image.

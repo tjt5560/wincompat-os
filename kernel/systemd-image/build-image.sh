@@ -13,15 +13,33 @@
 #      FW_POLICY (default security/firewall/examples/default-allow.toml),
 #      AB_TEST=bootcheck|watchdog builds the rollback-test variant work/wcos-systemd-abtest.img
 #      (slot A gets wcos.abtest=<mode>, slot B wcos.abtest=observe; see ab-rollback-test.sh).
+#      WCOS_WINE=1 builds the Wine variant work/wcos-systemd-wine.img (own rootfs dir work/rootfs-wine,
+#      amd64+i386, Debian Wine + python3-yara, Compat's launcher, sudo rule, wcos-wine binfmt entry,
+#      7zr.exe; ROOT_MB default 2816; keeps one .prev; see WINE_IN_SYSTEMD_IMAGE.md). Default: 0.
+#      IMG_OUT=<path> writes the image somewhere else (the Wine variant refuses the base/abtest names).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"; DIR="$WORK/rootfs"; CACHE="$WORK/apt-cache"; IMG="$WORK/wcos-systemd.img"
 AB_TEST="${AB_TEST:-}"
 case "$AB_TEST" in ""|bootcheck|watchdog) ;; *) echo "AB_TEST must be bootcheck or watchdog"; exit 1;; esac
 [ -z "$AB_TEST" ] || IMG="$WORK/wcos-systemd-abtest.img"
+WCOS_WINE="${WCOS_WINE:-0}"
+case "$WCOS_WINE" in 0|1) ;; *) echo "WCOS_WINE must be 0 or 1"; exit 1;; esac
+ESP_PART="$WORK/esp.part"; ROOT_PART="$WORK/root.part"; ARCHS=""; DEF_ROOT_MB=1536
+if [ "$WCOS_WINE" = 1 ]; then
+  [ -z "$AB_TEST" ] || { echo "WCOS_WINE=1 cannot be combined with AB_TEST"; exit 1; }
+  DIR="$WORK/rootfs-wine"; IMG="$WORK/wcos-systemd-wine.img"; DEF_ROOT_MB=2816
+  ESP_PART="$WORK/esp-wine.part"; ROOT_PART="$WORK/root-wine.part"; ARCHS="amd64,i386"
+fi
+IMG="${IMG_OUT:-$IMG}"
+case "$IMG" in /*) ;; *) IMG="$PWD/$IMG";; esac
+if [ "$WCOS_WINE" = 1 ]; then
+  case "$(basename "$IMG")" in wcos-systemd.img|wcos-systemd-abtest.img)
+    echo "refusing: WCOS_WINE=1 must not write $IMG (base/abtest image)"; exit 1;; esac
+fi
 KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
 SUITE="${DEBIAN_SUITE:-trixie}"; MIRROR="${MIRROR:-http://deb.debian.org/debian}"
-ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-1536}"
+ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-$DEF_ROOT_MB}"
 # Fixed GPT partition UUIDs: the loader entry uses root=PARTUUID=, fstab uses both.
 ESP_UUID="c12a7328-0000-4000-8000-00000000e5b0"
 ROOT_UUID="4f68bce3-0000-4000-8000-0000000000a1"
@@ -33,6 +51,25 @@ TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + 1 ))
 [ "$TOTAL_MB" -le 3072 ] || { echo "image would be ${TOTAL_MB} MB (> 3 GB limit)"; exit 1; }
 [ -e "$KERNEL" ] || { echo "no kernel at $KERNEL (run kernel/boot/build-kernel.sh)"; exit 1; }
 PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,systemd-boot,dbus,util-linux,mount,procps,kmod,iproute2,e2fsprogs,fdisk,dosfstools,mtools,nftables,python3,python3-dbus-next,dbus-daemon"
+# Wine variant: Debian Wine 10 (same packages as kernel/boot/build-rootfs.sh, no X), sudo for the
+# launcher rule, python3-yara so Security's rules (already installed by install-security.sh) are used.
+WINE_PKGS="wine,wine64,wine32:i386,fonts-dejavu-core,sudo,python3-yara"
+[ "$WCOS_WINE" != 1 ] || PKGS="$PKGS,$WINE_PKGS"
+WD="$HERE/wine"; L="$ROOT/compat/launcher"; APP7="$ROOT/kernel/boot/work/apps/7zr.exe"
+if [ "$WCOS_WINE" = 1 ]; then
+  # host-side checks before any sudo: free disk, launcher files, sudoers syntax, pinned 7zr.exe
+  free_gb=$(( $(df -Pk "$HERE" | awk 'NR==2{print $4}') / 1048576 ))
+  [ "$free_gb" -ge 30 ] || { echo "only ${free_gb} GB free on the work disk (< 30 GB): not building"; exit 1; }
+  for f in "$L/wcos-run" "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$L/wcos_scan.py"            "$WD/wcos-launcher.sudoers" "$WD/launcher.conf" "$WD/wcos-users.sysusers.conf"            "$WD/wcos-wine.tmpfiles.conf" "$WD/wcos-wine.binfmt.conf"; do
+    [ -f "$f" ] || { echo "missing ${f#"$ROOT"/}"; exit 1; }
+  done
+  if [ -x /usr/sbin/visudo ]; then
+    /usr/sbin/visudo -cf "$WD/wcos-launcher.sudoers" >/dev/null || { echo "wine/wcos-launcher.sudoers fails visudo -cf"; exit 1; }
+  fi
+  SHA7=$(python3 -c 'import sys,tomllib; a=[x for x in tomllib.load(open(sys.argv[1],"rb"))["app"] if x["id"]=="7zip-7zr-26.06"]; print(a[0]["sha256"])' "$ROOT/compat/apps/corpus.toml")
+  [ -f "$APP7" ] || { echo "no $APP7 (run compat/apps/fetch-apps.sh, official pinned source)"; exit 1; }
+  [ "$(sha256sum "$APP7" | cut -d' ' -f1)" = "$SHA7" ] || { echo "7zr.exe sha256 does not match corpus.toml pin $SHA7"; exit 1; }
+fi
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
 
@@ -40,7 +77,7 @@ start=$(date +%s)
 # The package list is recorded in .complete; a changed list reruns mmdebstrap.
 if [ "${REBUILD_ROOTFS:-0}" = 1 ] || [ ! -f "$DIR/.complete" ] || [ "$(sudo cat "$DIR/.complete")" != "$PKGS" ]; then
   sudo rm -rf "$DIR"
-  sudo mmdebstrap --mode=root --variant=apt --include="$PKGS" \
+  sudo mmdebstrap --mode=root --variant=apt --include="$PKGS" ${ARCHS:+"--architectures=$ARCHS"} \
     --aptopt='APT::Install-Recommends "false"' \
     --skip=download/empty --skip=essential/unlink \
     --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
@@ -85,6 +122,26 @@ sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allo
 # Compat's launcher scan-hook client, next to where wcos-run-helper goes (copied unchanged)
 [ -f "$ROOT/compat/launcher/wcos_scan.py" ] || { echo "missing compat/launcher/wcos_scan.py"; exit 1; }
 sudo install -o root -g root -m 0644 "$ROOT/compat/launcher/wcos_scan.py" "$DIR/usr/libexec/wcos/wcos_scan.py"
+if [ "$WCOS_WINE" = 1 ]; then
+  # Compat's launcher (docs/compat/LAUNCHER.md section 6 + wcos-scan-step), copied unchanged, root 0755
+  sudo install -o root -g root -m 0755 "$L/wcos-run" "$DIR/usr/bin/wcos-run"
+  sudo install -o root -g root -m 0755 "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$DIR/usr/libexec/wcos/"
+  sudo install -o root -g root -m 0644 "$WD/launcher.conf" "$DIR/etc/wcos/launcher.conf"
+  sudo install -d -o root -g root -m 0750 "$DIR/etc/sudoers.d"
+  sudo install -o root -g root -m 0440 "$WD/wcos-launcher.sudoers" "$DIR/etc/sudoers.d/wcos-launcher"
+  sudo install -o root -g root -m 0644 "$WD/wcos-users.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-users.conf"
+  sudo install -o root -g root -m 0644 "$WD/wcos-wine.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos-wine.conf"
+  sudo install -D -o root -g root -m 0644 "$WD/wcos-wine.binfmt.conf" "$DIR/usr/lib/binfmt.d/wcos-wine.conf"
+  # 7zr.exe from the pinned corpus, root-owned read-only (the app account only reads it)
+  sudo install -d -o root -g root -m 0755 "$DIR/opt/wcos" "$DIR/opt/wcos/apps"
+  sudo install -o root -g root -m 0644 "$APP7" "$DIR/opt/wcos/apps/7zr.exe"
+  [ "$(sudo sha256sum "$DIR/opt/wcos/apps/7zr.exe" | cut -d' ' -f1)" = "$SHA7" ] || { echo "7zr.exe sha256 changed on install"; exit 1; }
+  # Debian's global Defaults env_reset must still be there; the whole config must parse in the guest
+  sudo grep -Eq '^Defaults[[:space:]]+env_reset' "$DIR/etc/sudoers" || { echo "guest /etc/sudoers lost Defaults env_reset"; exit 1; }
+  sudo chroot "$DIR" visudo -c >/dev/null || { echo "guest visudo -c failed"; exit 1; }
+  sudo chroot "$DIR" sh -c 'test -x "$(readlink -f /usr/bin/wine)" && test -x /usr/lib/wine/wine && test -x "$(readlink -f /usr/bin/wineserver)"'     || { echo "wine / wine32 loader / wineserver missing in the rootfs"; exit 1; }
+  sudo chroot "$DIR" python3 -c 'import yara' || { echo "python3-yara not importable in the rootfs"; exit 1; }
+fi
 sudo chroot "$DIR" systemd-sysusers
 sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
@@ -128,14 +185,15 @@ sudo chroot "$DIR" sh -euc '
   mcopy -i esp.img "wcos-a+3.conf" "::/loader/entries/wcos-a+3.conf"
   mcopy -i esp.img "wcos-b+3.conf" "::/loader/entries/wcos-b+3.conf"
   mdir -i esp.img -/ ::'
-sudo mv "$T/esp.img" "$WORK/esp.part"; sudo rm -rf "$T"
+sudo mv "$T/esp.img" "$ESP_PART"; sudo rm -rf "$T"
 
 # 4) root ext4 from the rootfs dir
-sudo rm -f "$WORK/root.part"; sudo truncate -s "${ROOT_MB}M" "$WORK/root.part"
-sudo mkfs.ext4 -q -F -L wcosroot -d "$DIR" "$WORK/root.part"
+sudo rm -f "$ROOT_PART"; sudo truncate -s "${ROOT_MB}M" "$ROOT_PART"
+sudo mkfs.ext4 -q -F -L wcosroot -d "$DIR" "$ROOT_PART"
 
 # 5) GPT disk: 1 MiB, ESP, root (x86-64 root type from the discoverable partitions spec), 1 MiB.
 #    sfdisk comes from the guest rootfs (the host has no partitioning tools).
+if [ "$WCOS_WINE" = 1 ] && [ -e "$IMG" ]; then mv -f "$IMG" "$IMG.prev"; fi   # keep at most one .prev
 rm -f "$IMG"; truncate -s "${TOTAL_MB}M" "$IMG"
 sudo mkdir -p "$DIR/tmp/wcos-gpt"; sudo mv "$IMG" "$DIR/tmp/wcos-gpt/disk.img"
 sudo chroot "$DIR" sfdisk -q /tmp/wcos-gpt/disk.img <<EOF
@@ -147,10 +205,11 @@ start=$((2048+ESP_MB*2048)), size=$((ROOT_MB*2048)), type=4F68BCE3-E8CD-4DB1-96E
 EOF
 sudo chroot "$DIR" sfdisk -l /tmp/wcos-gpt/disk.img | sed 's/^/  /'
 sudo mv "$DIR/tmp/wcos-gpt/disk.img" "$IMG"; sudo rmdir "$DIR/tmp/wcos-gpt"
-sudo dd if="$WORK/esp.part" of="$IMG" bs=1M seek=1 conv=notrunc,sparse status=none
-sudo dd if="$WORK/root.part" of="$IMG" bs=1M seek=$((1+ESP_MB)) conv=notrunc,sparse status=none
-sudo rm -f "$WORK/esp.part" "$WORK/root.part"
+sudo dd if="$ESP_PART" of="$IMG" bs=1M seek=1 conv=notrunc,sparse status=none
+sudo dd if="$ROOT_PART" of="$IMG" bs=1M seek=$((1+ESP_MB)) conv=notrunc,sparse status=none
+sudo rm -f "$ESP_PART" "$ROOT_PART"
 sudo chown "$(id -u):$(id -g)" "$IMG"
 if [ "${KEEP_ROOTFS:-1}" != 1 ]; then sudo rm -rf "$DIR"; fi
 echo "image: $IMG (${TOTAL_MB} MB apparent, $(du -sm "$IMG" | cut -f1) MB on disk), work/ total $(sudo du -sm "$WORK" | cut -f1) MB, built in $(( $(date +%s) - start ))s"
 echo "cmdline: $CMDLINE"
+[ "$WCOS_WINE" != 1 ] || echo "wine image sha256: $(sha256sum "$IMG" | cut -d' ' -f1)"
