@@ -1,0 +1,71 @@
+# WCOS smoke-test suite (Testing team, M1 seed).
+# Each [[test]] runs a command from the repo root. Fields:
+#   cmd            shell command (bash -c)
+#   expect_exit    expected exit code (default 0)
+#   expect_stdout  list of substrings that must appear in stdout+stderr
+#   requires       executables that must be on PATH, else the test is SKIPPED
+#   tags           "fast" runs on every change; "slow" (QEMU, kernel) on demand / nightly
+#   timeout        seconds (default 120)
+
+[[test]]
+name = "peloader.unit+asan+cli"
+cmd = "make -s -C compat/peloader test"
+requires = ["gcc", "make"]
+tags = ["fast", "compat"]
+timeout = 300
+
+[[test]]
+name = "peloader.run.hello_min"
+cmd = "compat/peloader/build/wcos-peload --run compat/peloader/fixtures/bin/hello_min.exe"
+expect_exit = 42
+expect_stdout = ["Hello from a Windows PE executable", "base relocations: OK"]
+tags = ["fast", "compat", "app-corpus"]
+
+[[test]]
+name = "peloader.run.hello_min.relocated"
+cmd = "compat/peloader/build/wcos-peload --run --force-relocate compat/peloader/fixtures/bin/hello_min.exe"
+expect_exit = 42
+expect_stdout = ["base relocations: OK"]
+tags = ["fast", "compat", "app-corpus"]
+
+[[test]]
+name = "peloader.run.msgbox"
+cmd = "compat/peloader/build/wcos-peload --run compat/peloader/fixtures/bin/msgbox.exe"
+expect_stdout = ["[MessageBoxA] WCOS:"]
+tags = ["fast", "compat", "app-corpus"]
+
+[[test]]
+name = "peloader.coverage.hello_crt"
+cmd = "compat/peloader/build/wcos-peload --coverage compat/peloader/fixtures/bin/hello_crt.exe"
+expect_stdout = ["Win32 coverage:", "msvcrt.dll"]
+tags = ["fast", "compat"]
+
+[[test]]
+name = "shell.mockup.render"
+cmd = "python3 shell/mockup/screenshot.py"
+expect_stdout = ["mockup render OK"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
+
+[[test]]
+name = "kernel.config.fragment"
+cmd = "test -f kernel/boot/work/VERSION && kernel/boot/verify-config.sh kernel/boot/work/linux-$(cat kernel/boot/work/VERSION)/.config"
+expect_stdout = ["verify-config: 0 missing"]
+tags = ["slow", "kernel"]
+
+[[test]]
+name = "boot.qemu.distro-kernel"
+cmd = "kernel/boot/boot-test.sh kernel/boot/work/vmlinuz-distro"
+requires = ["qemu-system-x86_64", "busybox", "cpio"]
+expect_stdout = ["boot-test: 4 passed, 0 failed"]
+tags = ["slow", "kernel", "boot"]
+timeout = 600
+
+[[test]]
+name = "boot.qemu.wcos-kernel"
+cmd = "test -e kernel/boot/work/bzImage-wcos && kernel/boot/boot-test.sh kernel/boot/work/bzImage-wcos"
+requires = ["qemu-system-x86_64", "busybox", "cpio"]
+expect_stdout = ["boot-test: 4 passed, 0 failed", "via binfmt_misc", "/dev/ntsync present"]
+tags = ["slow", "kernel", "boot"]
+timeout = 600

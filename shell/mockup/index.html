@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WCOS Shell — M1 mockup</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="shell.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<!-- Original WCOS shell concept. Familiar layout (desktop, taskbar, Start menu,
+     file explorer) but no Microsoft artwork, icons, fonts or trademarks.
+     See docs/LEGAL_CLEANROOM.md `Trade dress. -->
+<main id="desktop" aria-label="Desktop">
+  <ul class="desk-icons" role="list">
+    <li class="desk-icon" tabindex="0"><span class="ico ico-pc"></span><span>This Computer</span></li>
+    <li class="desk-icon" tabindex="0"><span class="ico ico-folder"></span><span>Documents</span></li>
+    <li class="desk-icon" tabindex="0"><span class="ico ico-trash"></span><span>Recycle Bin</span></li>
+    <li class="desk-icon" tabindex="0"><span class="ico ico-app"></span><span>hello_min.exe</span></li>
+  </ul>
+
+  <section class="window" id="explorer" role="dialog" aria-label="File Explorer">
+    <header class="titlebar">
+      <span class="ico ico-folder sm"></span><span class="title">Files — C:\Users\User\Documents</span>
+      <span class="wbtns"><button aria-label="Minimize">&#8211;</button><button aria-label="Maximize">&#9633;</button><button class="close" aria-label="Close">&#10005;</button></span>
+    </header>
+    <nav class="toolbar">
+      <button>&#8592;</button><button>&#8594;</button><button>&#8593;</button>
+      <div class="crumbs"><span>This Computer</span> › <span>C:</span> › <span>Users</span> › <span>User</span> › <b>Documents</b></div>
+      <input class="search" placeholder="Search Documents">
+    </nav>
+    <div class="explorer-body">
+      <aside class="sidebar">
+        <div class="side-h">Quick access</div>
+        <a class="side-i active"><span class="ico ico-folder sm"></span>Documents</a>
+        <a class="side-i"><span class="ico ico-folder sm"></span>Downloads</a>
+        <a class="side-i"><span class="ico ico-folder sm"></span>Pictures</a>
+        <div class="side-h">Devices</div>
+        <a class="side-i"><span class="ico ico-pc sm"></span>Local Disk (C:)</a>
+        <a class="side-i"><span class="ico ico-pc sm"></span>Data (D:)</a>
+      </aside>
+      <table class="files">
+        <thead><tr><th>Name</th><th>Date modified</th><th>Type</th><th>Size</th></tr></thead>
+        <tbody id="filerows"></tbody>
+      </table>
+    </div>
+    <footer class="status">6 items · WCOS Explorer M1 mockup</footer>
+  </section>
+</main>
+
+<section id="startmenu" class="start" aria-label="Start menu" hidden>
+  <input class="start-search" placeholder="Type to search apps, settings and files">
+  <div class="start-h"><span>Pinned</span><button class="pill">All apps ›</button></div>
+  <div class="pinned" id="pinned"></div>
+  <div class="start-h"><span>Recent</span></div>
+  <ul class="recent">
+    <li><span class="ico ico-doc sm"></span><div><b>M1_SPEC.md</b><small>Kernel team · 2 min ago</small></div></li>
+    <li><span class="ico ico-app sm"></span><div><b>hello_min.exe</b><small>opened with wcos-peload · 5 min ago</small></div></li>
+    <li><span class="ico ico-doc sm"></span><div><b>WINE_INTEGRATION.md</b><small>docs/compat · today</small></div></li>
+  </ul>
+  <footer class="start-foot"><span class="avatar">T</span><span>User</span><button class="power" aria-label="Power">&#9211;</button></footer>
+</section>
+
+<nav id="taskbar" aria-label="Taskbar">
+  <button id="startbtn" class="tb-start" aria-label="Start" aria-expanded="false"><span class="logo"><i></i><i></i><i></i></span></button>
+  <div class="tb-search"><span>&#9906;</span> Search</div>
+  <div class="tb-apps">
+    <button class="tb-app active" title="Files"><span class="ico ico-folder"></span></button>
+    <button class="tb-app" title="Terminal"><span class="ico ico-term"></span></button>
+    <button class="tb-app" title="Browser"><span class="ico ico-web"></span></button>
+    <button class="tb-app" title="Settings"><span class="ico ico-gear"></span></button>
+  </div>
+  <div class="tb-tray"><span title="Network">&#8776;</span><span title="Volume">&#9834;</span><span id="clock" class="clock"></span></div>
+</nav>
+<script src="shell.js"></script>
+</body>
+</html>
