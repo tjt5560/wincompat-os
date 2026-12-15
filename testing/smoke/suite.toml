@@ -190,6 +190,16 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 120
 
+# Compat 1b89e50: NotReady (Security db0cc29) is retried for at most 5 s, then the launch is blocked
+# with exit 126 and "scan engine starting"; never allowed. Host only (Compat test double on a private dbus-daemon).
+[[test]]
+name = "compat.launcher-notready"
+cmd = "python3 compat/launcher/tests/test_notready.py"
+expect_stdout = ["test_notready: OK"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 120
+
 # Kernel 016671d: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
 [[test]]
 name = "kernel.minipc.run-wcos-unit"
@@ -337,4 +347,39 @@ expect_stdout = ["ab-rollback-test: 9 passed, 0 failed"]
 forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
 skip_exit_code = false
 tags = ["ab-rollback", "boot", "kernel"]
+timeout = 2100
+
+# Compat 1b89e50: launch-scan standin, normal SHA-only image, test-time hash defs. Not in fast/slow: run with --tags launch-scan in a claimed QEMU slot. Not yet verified in a guest (blocked on Security's hash-override choice).
+# Security chose option (a): bind-mount over hashes.json, HUP, RELOAD signal=HUP defs_version=<new> state=ok, umount, HUP back.
+# Compat is updating the guest script for option (a); recheck these expects after that update. At HEAD the hash stage
+# prints "hash defs: defs_version before=<a> after=<b>" and fails if a == b, so "LAUNCHSCAN: standin PASS" implies the change.
+# "outcome=clean" is NOT forbidden: the clean launch stage legitimately prints it.
+[[test]]
+name = "boot.qemu.launch-scan.standin"
+cmd = "compat/launcher/tests/launch-scan-test.sh --mode standin --block-defs hash"
+requires = ["qemu-system-x86_64", "timeout", "sha256sum", "bash"]
+expect_stdout = ["LAUNCHSCAN: standin PASS", "LAUNCHSCAN-GUEST: RESULT launch-scan standin ", "outcome=malicious", "launch rc=126 ", "reason=scope", "LAUNCHSCAN-GUEST: hash defs: defs_version before=", "LAUNCHSCAN-GUEST: stage blocked: PASS", "LAUNCHSCAN-GUEST: DONE"]
+forbid_stdout = ["LAUNCHSCAN: standin FAIL", "LAUNCHSCAN: SKIP", "stage blocked: FAIL", "stage launch: FAIL", "RESULT launch-scan FAIL", "app_id=unknown", "WCOS-BOOTCHECK: FAIL"]
+skip_exit_code = false
+tags = ["launch-scan", "boot", "compat"]
+timeout = 2100
+
+# Compat 1b89e50: launch-scan 7zip mode on Kernel's WINE=1 variant (b515cfe), which must include account wcos-user.
+# Not in fast/slow: run with --tags launch-scan-7zip in a claimed QEMU slot. Not yet verified in a guest.
+# Default image for --mode 7zip is kernel/systemd-image/work/wcos-systemd-wine.img, so no --image is needed.
+# --user wcos-user stages /etc/wcos-launch-scan.user; the guest then launches with
+# "runuser -u wcos-user -- /usr/bin/wcos-run ..." when wcos-user is in wcos-users, and echoes that argv.
+# via=sudo alone also passes for the root fallback (wcos-run as root), so the runuser argv is required too.
+# The yara detection is printed as "detected (yara:..." on the echoed "wcos-run: blocked:" line.
+# Needs Compat script output: no "user=wcos-user"/"uid=1002" marker; no "id -nG wcos-app" / wcos-users membership line.
+# The SCAN journal lines are echoed as "... reason=scope peer_pid=<n> uid=1001 outcome=...", so uid=1001 and
+# reason=scope are required as separate substrings (the script never prints "uid=1001 reason=scope").
+[[test]]
+name = "boot.qemu.launch-scan.7zip"
+cmd = "compat/launcher/tests/launch-scan-test.sh --mode 7zip --user wcos-user"
+requires = ["qemu-system-x86_64", "timeout", "sha256sum", "bash"]
+expect_stdout = ["LAUNCHSCAN: 7zip PASS", "LAUNCHSCAN-GUEST: RESULT launch-scan 7zip via=sudo PASS", "via=sudo", "runuser -u wcos-user -- /usr/bin/wcos-run", "engines=yara+sha256", "detected (yara:", "LAUNCHSCAN-GUEST: stage roundtrip: PASS", "outcome=malicious", "launch rc=126 ", "reason=scope", "uid=1001", "LAUNCHSCAN-GUEST: DONE"]
+forbid_stdout = ["LAUNCHSCAN: 7zip FAIL", "helper-direct", "LAUNCHSCAN: SKIP", "stage blocked: FAIL", "stage launch: FAIL", "stage roundtrip: FAIL", "RESULT launch-scan FAIL", "engine has no yara", "app_id=unknown"]
+skip_exit_code = false
+tags = ["launch-scan-7zip", "boot", "compat"]
 timeout = 2100
