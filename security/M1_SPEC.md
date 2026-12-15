@@ -133,6 +133,37 @@ and synthetic corpora are used. The M0 prototype is tested only with EICAR and s
     code, signatures, assets or UI is present (review checklist,
     [CLEAN_ROOM_AND_IP_GUIDELINES.md](../docs/CLEAN_ROOM_AND_IP_GUIDELINES.md) section 13).
 
+### Privacy, reliability and testing additions (owner priorities, Dec 14, 2026)
+
+Source: the owner's research input (minimal telemetry and strong privacy by default, stability
+over flashy features, built-in protection with no third-party AV, no nag screens, fewer errors
+through tested, isolated components). Design: [SECURITY_SUITE_ARCHITECTURE.md](../docs/security/SECURITY_SUITE_ARCHITECTURE.md)
+section 12; policy: [ADR-0005](../docs/adr/0005-privacy-defaults.md); fault isolation:
+[ADR-0004](../docs/adr/0004-reliability-and-fault-isolation.md).
+
+19. **No cloud lookups, no data sent:** with default settings a scan, quarantine and update cycle
+    in the QEMU guest makes no outbound connection except the (optional, disable-able) definition
+    fetch, and that request contains no identifier or file-derived data (egress test).
+20. **No nag or upsell UI:** the M1 CLI/status view and the M2 Security Center contain no ads,
+    trials, upgrade prompts or scare banners; a UI test greps the shipped strings and screens.
+21. **Supervised services:** `wcos-secd`, `wcos-scan` workers and the firewall manager run under
+    systemd with restart and watchdog; killing each one (SIGKILL) restores service in ≤ 2 s
+    without losing quarantine or protection-history data (systemd QEMU guest test).
+22. **Fail safe on bad inputs:** a corrupt, truncated or hostile rule file, hash list, manifest or
+    policy file makes the tool exit with code 2 and a one-line message, never a traceback, never
+    exit code 1 (which means "detections found"), and never silently runs with weaker protection.
+    *(Prototype: done and tested, `security/scanner-proto/tests/fuzz_rules.py` and `test_scanner.py`.)*
+23. **Fuzzing of every parser boundary:** rule/hash parsers, PE probing, the archive unpacker,
+    broker IPC messages and manifests each have a fuzz target; per change a short seeded run,
+    nightly ≥ 1M executions per target with a persistent corpus; zero open findings to release.
+    *(Prototype: rule/hash parsers and the PE loader parser done; others planned.)*
+24. **Fault injection:** disk-full, I/O error, permission error and crash are injected at every
+    step of quarantine, restore, definition activation and ruleset load; the user's file is
+    never lost and no partial state remains. *(Prototype: quarantine and restore done, 8 tests.)*
+25. **Sanitizers:** C components build and pass their tests under ASan and UBSan.
+26. **Failure never reports clean:** a scan that could not be completed (crash, timeout, read
+    error) is reported as `error` or `unscannable`, never `clean`.
+
 ## 6. Signature and engine licensing
 
 Checked on Dec 14, 2026 on this box and on the web; "verified" means read directly.
@@ -180,6 +211,8 @@ Implications:
 3. **Definition hosting:** our own signed mirror vs upstream feeds directly on clients.
 4. **Telemetry policy:** confirm opt-in only, default off; whether sample upload is offered.
 5. **Firewall defaults:** outbound allow by default (Windows-like) vs ask-on-first-connect.
+6. **Update-check default (privacy versus safety):** definition and OS update checks on by default (anonymous, stateless, see ADR-0005) with a clear off switch, or off until the user opts in at first boot. Recommendation: on by default, because unpatched machines are the larger risk, and the request carries no user data.
+7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy.
 
 ## 9. Staffing assumption (M1)
 

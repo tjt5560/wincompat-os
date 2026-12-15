@@ -78,3 +78,15 @@ Acceptance:
 3. Cloud reputation, when enabled, adds measurable detection on unknown samples without sending
    file names, paths or contents; disabled by default.
 4. Independent security review / penetration test of the suite passed or findings fixed.
+
+## Privacy and reliability gates (owner priorities, Dec 14, 2026)
+
+These apply on top of each milestone's scope and acceptance criteria; a milestone is not done
+while a gate is open. Rationale: [ADR-0004](../docs/adr/0004-reliability-and-fault-isolation.md),
+[ADR-0005](../docs/adr/0005-privacy-defaults.md), [architecture section 12](../docs/security/SECURITY_SUITE_ARCHITECTURE.md).
+
+| Milestone | Privacy gate | Reliability gate |
+|---|---|---|
+| **M2** (M18) | Automatic definition updates are stateless anonymous GETs (no ID, no inventory); telemetry toggle ships **off**; Security Center has no ads, upsell, trial or scare content; behavioural rules run locally and never upload | Every service supervised (restart ≤ 2 s, watchdog); engine unavailable ⇒ fail-open with a visible degraded status; crash loop after a definition update ⇒ automatic rollback ≤ 5 min; fuzz targets for fanotify event parsing, broker IPC, manifests and the AMSI-compatible provider; fault injection for update activation |
+| **M3** (M30) | ML/heuristic models are signed files evaluated locally; no file data is uploaded for scoring; ransomware-protection snapshots stay local | Model or rule load failure ⇒ previous model kept, scan continues with signatures; protected-folder logic cannot block the whole desktop (bounded prompts, safe default allow-list for system components) |
+| **M4** (M36) | Cloud reputation is opt-in only, off by default, separate consent from telemetry, and sends no names, paths or contents; policy files can only tighten privacy, never enable collection without a visible user-facing notice | Tamper protection cannot lock the user out (documented recovery path from the installer media); fail-closed is an explicit enterprise option |
