@@ -122,7 +122,7 @@ class Engine:
     # -- lifecycle
     def start(self):
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        cmd = [sys.executable, "-I", self.worker, "--fd", str(child.fileno()), "--max-file-mb", str(self.max_file_mb)]
+        cmd = [sys.executable, "-I", "-B", self.worker, "--fd", str(child.fileno()), "--max-file-mb", str(self.max_file_mb)]
         for r in self.rules:
             cmd += ["--rules", r]
         if self.hashes:

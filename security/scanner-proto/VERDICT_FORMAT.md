@@ -72,6 +72,8 @@ decompressor; sizes declared in headers are used only to reject early, never to 
 
 Broker-only codes (`wcos_broker.py`, see [ENGINE_BROKER_IPC.md](../../docs/security/ENGINE_BROKER_IPC.md)): `engine_crash`, `engine_timeout`, `engine_protocol`, `engine_error`. The engine could not give a trustworthy answer, so the verdict is `unscannable`.
 
+D-Bus front only (`wcos_dbus.py`): `file_changed` (the caller's file changed size, mtime or inode while the broker read it, so the bytes cannot be trusted; verdict `unscannable`). On D-Bus the verdict is an `a{sv}` with the required keys `verdict`, `sha256`, `detections` (strings `engine:name`, plus ` in member` for archive members), `defs_version` and `reason_code`; see ENGINE_BROKER_IPC.md, "D-Bus front".
+
 Other codes: `encrypted` (encrypted member or header; contents not inspected), `unsupported`
 (valid archive using a feature this prototype does not implement: see README), `corrupt`
 (malformed, truncated, overlapping zip entries, checksum mismatch, parser failure),

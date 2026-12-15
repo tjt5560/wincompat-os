@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""wcos-broker D-Bus front: the org.wcos.Security1 service (agreed scan-hook interface, 2026-12-15).
+
+  wcos_dbus.py serve [--system | --address ADDR] [--config FILE] [--allow-unsandboxed]
+
+Interface (docs/security/ENGINE_BROKER_IPC.md, "Agreed scan-hook interface" and "D-Bus front"):
+
+  bus name, interface   org.wcos.Security1        object path  /org/wcos/Security1
+  Scan(h fd, a{sv} context) -> a{sv}              callers on the allow-list (uid or gid)
+  ScanPath(s path, a{sv} options) -> a{sv}        the broker's own uid only
+  properties  Version (u), Capabilities (as), State (s: "ok" | "degraded")
+  signals     Degraded(s reason), DefinitionsChanged(s defs_version)
+  errors      org.wcos.Security1.Error.{AccessDenied,BadFd,TooLarge,EngineUnavailable,Timeout,Busy}
+
+The D-Bus front is additive: the scan engine is the same sandboxed engine_worker.py child that
+wcos_broker.py uses, reached over a private socketpair that never appears on any bus. The front
+copies the caller's file into a sealed memfd while hashing it, so the engine sees exactly the bytes
+that were hashed and never touches the caller's fd or its file offset. Every failure is fail-closed:
+an engine crash, hang or protocol error gives "unscannable", never "clean".
+
+SIGHUP reloads the definitions (new engine, cache dropped, DefinitionsChanged emitted).
+Library: python3-dbus-next (Debian package), asyncio API.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import collections
+import concurrent.futures
+import fcntl
+import hashlib
+import json
+import os
+import signal
+import stat
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import wcos_broker as wb  # noqa: E402
+import wcos_scan as ws  # noqa: E402
+
+try:
+    from dbus_next import BusType, Message, MessageType, Variant
+    from dbus_next.constants import MessageFlag, NameFlag, RequestNameReply
+    from dbus_next.aio import MessageBus
+    HAVE_DBUS = True
+except ImportError:          # the JSON prototype keeps working without it
+    HAVE_DBUS = False
+
+NAME = IFACE = "org.wcos.Security1"
+PATH = "/org/wcos/Security1"
+ERR = IFACE + ".Error."
+ERRORS = ("AccessDenied", "BadFd", "TooLarge", "EngineUnavailable", "Timeout", "Busy")
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+INTROSPECT_IFACE = "org.freedesktop.DBus.Introspectable"
+DBUS_ERR = "org.freedesktop.DBus.Error."
+VERSION = 1
+BASE_CAPS = ["scan-fd", "scan-path", "verdict-cache"]
+CONTEXT_LIMITS = {"app_id": 256, "exe_path": 4096, "purpose": 64}   # allow-list; anything else is ignored
+REQUIRED_KEYS = {"verdict": "s", "sha256": "s", "detections": "as", "defs_version": "s", "reason_code": "s"}
+CHUNK = 1 << 20
+
+INTROSPECTION = """<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.wcos.Security1">
+    <method name="Scan"><arg name="fd" type="h" direction="in"/><arg name="context" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
+    <method name="ScanPath"><arg name="path" type="s" direction="in"/><arg name="options" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
+    <property name="Version" type="u" access="read"/>
+    <property name="Capabilities" type="as" access="read"/>
+    <property name="State" type="s" access="read"/>
+    <signal name="Degraded"><arg name="reason" type="s"/></signal>
+    <signal name="DefinitionsChanged"><arg name="defs_version" type="s"/></signal>
+  </interface>
+  <interface name="org.freedesktop.DBus.Properties">
+    <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
+    <method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method>
+    <signal name="PropertiesChanged"><arg type="s"/><arg type="a{sv}"/><arg type="as"/></signal>
+  </interface>
+  <interface name="org.freedesktop.DBus.Introspectable">
+    <method name="Introspect"><arg type="s" direction="out"/></method>
+  </interface>
+</node>
+"""
+
+
+class ScanError(Exception):
+    """Becomes a D-Bus error reply. name is a short name from ERRORS or a full error name."""
+
+    def __init__(self, name: str, text: str):
+        super().__init__(text)
+        self.name = name if "." in name else ERR + name
+        self.text = text
+
+
+async def close_bus(bus, timeout: float = 5.0) -> None:
+    """Disconnect and really close the socket. dbus-next 0.2.3 shuts the socket down on disconnect()
+    but never closes it, which leaks one fd per connection in a long-lived process."""
+    if bus is None:
+        return
+    try:
+        bus.disconnect()
+        await asyncio.wait_for(asyncio.shield(bus.wait_for_disconnect()), timeout)
+    except (Exception, asyncio.CancelledError):
+        pass
+    for attr in ("_stream", "_sock"):
+        obj = getattr(bus, attr, None)
+        try:
+            if obj is not None:
+                obj.close()
+        except OSError:
+            pass
+
+
+# ----------------------------------------------------------------------------- config
+
+class Config:
+    """Broker config (JSON). Unknown keys and wrong types are errors: a typo must not open access."""
+
+    FIELDS = {
+        "allow_uids": list,        # callers allowed to Scan and read properties, by uid
+        "allow_gids": list,        # ... or by any of their groups (wcos-app)
+        "broker_uid": int,         # the uid allowed to call ScanPath; default: the broker's own euid
+        "max_file_size": int,      # bytes; larger fds get TooLarge
+        "max_pending": int,        # scans running or queued; more get Busy
+        "queue_timeout": float,    # seconds a scan may wait for the engine before it gets Timeout
+        "engine_timeout": float,   # seconds per engine request before the worker is killed
+        "cache_entries": int,
+        "rules": list,             # YARA rule files; default: the bundled test rules
+        "hashes": str,             # SHA-256 list; default: the bundled list
+        "defs_version": str,       # override; default: derived from the rule and hash files
+    }
+
+    def __init__(self, **kw):
+        self.allow_uids: set = set()
+        self.allow_gids: set = set()
+        self.broker_uid = os.geteuid()
+        self.max_file_size = 256 << 20
+        self.max_pending = 8
+        self.queue_timeout = 5.0
+        self.engine_timeout = 20.0      # below the client's 30 s, so a hung engine still gets an answer out
+        self.cache_entries = 4096
+        self.rules: list = []
+        self.hashes = None
+        self.defs_version = None
+        for k, v in kw.items():
+            self._set(k, v)
+
+    def _set(self, k, v):
+        want = self.FIELDS.get(k)
+        if want is None:
+            raise ValueError(f"unknown config key {k!r}")
+        if isinstance(v, bool) or not (isinstance(v, want) or (want is float and isinstance(v, int))):
+            raise ValueError(f"config key {k!r} must be {want.__name__}")
+        if k in ("allow_uids", "allow_gids"):
+            if not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 2**32 for x in v):
+                raise ValueError(f"config key {k!r} must be a list of ids")
+            v = set(v)
+        elif k == "rules":
+            if not all(isinstance(x, str) for x in v):
+                raise ValueError("config key 'rules' must be a list of paths")
+        elif want in (int, float) and v < 0:
+            raise ValueError(f"config key {k!r} must not be negative")
+        setattr(self, k, float(v) if want is float else v)
+
+    @classmethod
+    def load(cls, path: str) -> "Config":
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict):
+            raise ValueError("config must be a JSON object")
+        return cls(**doc)
+
+
+def compute_defs_version(rules, hashes) -> str:
+    """Stable id of the loaded definitions: a digest over the rule and hash files."""
+    h = hashlib.sha256()
+    for p in list(rules or [ws.DEFAULT_RULES]) + [hashes or ws.DEFAULT_HASHES]:
+        try:
+            with open(p, "rb") as f:
+                h.update(os.path.basename(p).encode() + b"\0" + f.read() + b"\0")
+        except OSError:
+            h.update(b"missing\0")
+    return "local-" + h.hexdigest()[:16]
+
+
+# ----------------------------------------------------------------------------- cache
+
+class VerdictCache:
+    """LRU keyed by (dev, ino, mtime_ns, size, sha256, defs_version). Only definitive verdicts."""
+
+    def __init__(self, entries: int):
+        self.entries = entries
+        self._d: collections.OrderedDict = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            v = self._d.get(key)
+            if v is not None:
+                self._d.move_to_end(key)
+            return v
+
+    def put(self, key, verdict: dict) -> None:
+        if self.entries <= 0:
+            return
+        with self._lock:
+            self._d[key] = verdict
+            self._d.move_to_end(key)
+            while len(self._d) > self.entries:
+                self._d.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._d.clear()
+
+    def __len__(self):
+        with self._lock:
+            return len(self._d)
+
+
+# ----------------------------------------------------------------------------- fd handling
+
+def copy_fd(fd: int, max_size: int):
+    """Hash the caller's fd into a sealed memfd. -> (memfd, sha256, stat, changed). Never uses a path.
+
+    Raises ScanError BadFd (not a readable regular file) or TooLarge. pread keeps the caller's
+    file offset untouched.
+    """
+    try:
+        st = os.fstat(fd)
+        fl = fcntl.fcntl(fd, fcntl.F_GETFL)
+    except OSError:
+        raise ScanError("BadFd", "fd cannot be inspected") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise ScanError("BadFd", "fd is not a regular file")
+    if (fl & os.O_ACCMODE) == os.O_WRONLY or fl & getattr(os, "O_PATH", 0):
+        raise ScanError("BadFd", "fd is not open for reading")
+    if st.st_size > max_size:
+        raise ScanError("TooLarge", f"file is larger than the {max_size}-byte limit")
+    mfd = os.memfd_create("wcos-scan", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        h, off = hashlib.sha256(), 0
+        while True:
+            try:
+                b = os.pread(fd, CHUNK, off)
+            except OSError:
+                raise ScanError("BadFd", "fd cannot be read") from None
+            if not b:
+                break
+            off += len(b)
+            if off > max_size:
+                raise ScanError("TooLarge", f"file is larger than the {max_size}-byte limit")
+            h.update(b)
+            view = memoryview(b)
+            while view:
+                view = view[os.write(mfd, view):]
+        try:
+            st2 = os.fstat(fd)
+        except OSError:
+            raise ScanError("BadFd", "fd cannot be inspected") from None
+        changed = off != st.st_size or (st2.st_dev, st2.st_ino, st2.st_size, st2.st_mtime_ns) != \
+            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        fcntl.fcntl(mfd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SEAL)
+        os.lseek(mfd, 0, os.SEEK_SET)
+        return mfd, h.hexdigest(), st, changed
+    except BaseException:
+        os.close(mfd)
+        raise
+
+
+def sanitize_context(ctx) -> dict:
+    """Keep only allow-listed string keys, bounded in length. Never opened, only used as labels."""
+    out = {}
+    if not isinstance(ctx, dict):
+        return out
+    for k, limit in CONTEXT_LIMITS.items():
+        v = ctx.get(k)
+        v = getattr(v, "value", v)
+        if isinstance(v, str):
+            out[k] = v[:limit]
+    return out
+
+
+def make_verdict(verdict: str, sha256: str, defs_version: str, detections=(), reason_code: str = "",
+                 reason: str = "", size=None) -> dict:
+    v = {"verdict": verdict, "sha256": sha256 or "", "detections": list(detections),
+         "defs_version": defs_version, "reason_code": reason_code or ""}
+    if reason:
+        v["reason"] = reason[:512]
+    if size is not None:
+        v["size"] = int(size)
+    return v
+
+
+def from_engine(res: dict, sha256: str, defs_version: str, size: int) -> dict:
+    """Map a validated VERDICT_FORMAT v1 result onto the D-Bus verdict dict."""
+    dets = []
+    for d in res.get("detections", []):
+        s = f"{d['engine']}:{d['name']}"
+        if d.get("member"):
+            s += f" in {d['member']}"
+        dets.append(s[:2400])
+    return make_verdict(res["verdict"], sha256, defs_version, dets, res.get("reason_code", ""),
+                        res.get("reason", ""), size)
+
+
+def to_variants(v: dict) -> dict:
+    sig = {**REQUIRED_KEYS, "reason": "s", "size": "t", "cached": "b"}
+    return {k: Variant(sig[k], val) for k, val in v.items() if k in sig}
+
+
+# ----------------------------------------------------------------------------- service
+
+class SecurityService:
+    """org.wcos.Security1 on one bus connection. All scans run on one worker thread (one engine)."""
+
+    def __init__(self, cfg: Config, engine=None):
+        self.cfg = cfg
+        self.engine = engine if engine is not None else wb.Engine(
+            rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout,
+            max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20))
+        self.defs_version = cfg.defs_version or compute_defs_version(cfg.rules, cfg.hashes)
+        self.cache = VerdictCache(cfg.cache_entries)
+        self.state, self.state_reason = "ok", ""
+        self.pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="wcos-engine")
+        self.pending = 0
+        self.bus = self.loop = None
+        self.last_context: dict | None = None      # for tests: the context after the allow-list
+        self.stats: collections.Counter = collections.Counter()
+
+    # -- lifecycle
+    async def start(self, address: str | None = None, system: bool = False) -> None:
+        if not HAVE_DBUS:
+            raise RuntimeError("python3-dbus-next is not installed")
+        self.loop = asyncio.get_running_loop()
+        await self._in_pool(self._start_engine)
+        bus = MessageBus(bus_address=address, bus_type=BusType.SYSTEM if system else BusType.SESSION,
+                         negotiate_unix_fd=True)
+        await bus.connect()
+        self.bus = bus
+        bus.add_message_handler(self._on_message)
+        reply = await bus.request_name(NAME, NameFlag.DO_NOT_QUEUE)
+        if reply != RequestNameReply.PRIMARY_OWNER:
+            self.bus = None
+            await close_bus(bus)
+            raise RuntimeError(f"could not own {NAME}: {reply.name}")
+
+    async def stop(self) -> None:
+        bus, self.bus = self.bus, None
+        await close_bus(bus)
+        await self._in_pool(self.engine.close)
+        self.pool.shutdown(wait=True)
+
+    def _start_engine(self) -> None:
+        try:
+            self.engine.start()
+        except wb.BrokerError as e:
+            self._degrade(str(e))
+
+    async def _in_pool(self, fn, *args):
+        return await asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)
+
+    # -- state and signals (called from the worker thread or the loop)
+    def _degrade(self, reason: str) -> None:
+        self.cache.clear()
+        self._on_loop(self._set_state, "degraded", reason[:300])
+
+    def _recover(self) -> None:
+        if self.state != "ok":
+            self._on_loop(self._set_state, "ok", "")
+
+    def _on_loop(self, fn, *args):
+        """Run fn on the service loop. From the worker thread this is queued before the scan's own
+        result, so a client that reads State right after an EngineUnavailable reply sees "degraded"."""
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if self.loop is None or running is self.loop:
+            fn(*args)
+        else:
+            self.loop.call_soon_threadsafe(fn, *args)
+
+    def _set_state(self, state: str, reason: str) -> None:
+        if state == self.state and reason == self.state_reason:
+            return
+        changed = state != self.state
+        self.state, self.state_reason = state, reason
+        if state == "degraded":
+            self.cache.clear()
+            self._signal("Degraded", "s", [reason or "degraded"])
+        if changed:
+            self._emit(Message.new_signal(PATH, PROPS_IFACE, "PropertiesChanged", "sa{sv}as",
+                                          [IFACE, {"State": Variant("s", state)}, []]) if HAVE_DBUS else None)
+
+    def _signal(self, member: str, sig: str, body: list) -> None:
+        if HAVE_DBUS:
+            self._emit(Message.new_signal(PATH, IFACE, member, sig, body))
+
+    def _emit(self, msg) -> None:
+        if self.bus is not None and msg is not None:
+            self.bus.send(msg)
+
+    async def reload_definitions(self) -> str:
+        """New engine, new defs_version, cache dropped, DefinitionsChanged emitted."""
+        def work():
+            self.engine.close()
+            self.defs_version = self.cfg.defs_version or compute_defs_version(self.cfg.rules, self.cfg.hashes)
+            self.cache.clear()
+            try:
+                self.engine.start()
+                self._recover()
+            except wb.BrokerError as e:
+                self._degrade(str(e))
+            return self.defs_version
+        v = await self._in_pool(work)
+        self.cache.clear()
+        self._signal("DefinitionsChanged", "s", [v])
+        return v
+
+    # -- properties
+    def capabilities(self) -> list:
+        engines = self.engine.status.get("engines", []) if isinstance(getattr(self.engine, "status", None), dict) else []
+        return BASE_CAPS + [f"engine:{e}" for e in engines if isinstance(e, str)]
+
+    def properties(self) -> dict:
+        return {"Version": Variant("u", VERSION), "Capabilities": Variant("as", self.capabilities()),
+                "State": Variant("s", self.state)}
+
+    # -- dispatch
+    def _on_message(self, msg):
+        if msg.message_type != MessageType.METHOD_CALL or msg.path != PATH:
+            self._close_fds(msg)
+            return False
+        iface, member = msg.interface, msg.member
+        if iface is None and member in ("Scan", "ScanPath"):
+            iface = IFACE
+        handler = {(IFACE, "Scan"): self._scan, (IFACE, "ScanPath"): self._scan_path,
+                   (PROPS_IFACE, "Get"): self._get, (PROPS_IFACE, "GetAll"): self._get_all,
+                   (PROPS_IFACE, "Set"): self._set, (INTROSPECT_IFACE, "Introspect"): self._introspect}.get((iface, member))
+        if handler is None:
+            if iface == IFACE:
+                self._close_fds(msg)
+                return Message.new_error(msg, DBUS_ERR + "UnknownMethod", f"no method {str(member)[:64]}")
+            self._close_fds(msg)
+            return False
+        asyncio.ensure_future(self._dispatch(msg, handler))
+        return True
+
+    @staticmethod
+    def _close_fds(msg) -> None:
+        for fd in msg.unix_fds or []:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        msg.unix_fds = []
+
+    async def _dispatch(self, msg, handler) -> None:
+        try:
+            try:
+                if handler is not self._introspect:
+                    uid, gids = await self._peer(msg.sender)
+                    if not (uid == self.cfg.broker_uid or uid in self.cfg.allow_uids or gids & self.cfg.allow_gids):
+                        self.stats["denied"] += 1
+                        raise ScanError("AccessDenied", "caller is not on the allow-list")
+                else:
+                    uid = None
+                reply = await handler(msg, uid)
+            except ScanError as e:
+                reply = Message.new_error(msg, e.name, e.text)
+            except Exception as e:      # never leak a traceback to the caller
+                print(f"wcos-dbus: internal error: {type(e).__name__}: {e}"[:300], file=sys.stderr)
+                reply = Message.new_error(msg, DBUS_ERR + "Failed", "internal error")
+            if self.bus is not None and not (msg.flags & MessageFlag.NO_REPLY_EXPECTED):
+                self.bus.send(reply)
+        finally:
+            self._close_fds(msg)
+
+    async def _peer(self, sender: str):
+        """Per-call peer credentials from the bus daemon (SO_PEERCRED of the caller's connection)."""
+        if not sender:
+            raise ScanError("AccessDenied", "no sender")
+        rep = await self.bus.call(Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                                          interface="org.freedesktop.DBus", member="GetConnectionCredentials",
+                                          signature="s", body=[sender]))
+        if rep is None or rep.message_type != MessageType.METHOD_RETURN or rep.signature != "a{sv}":
+            raise ScanError("AccessDenied", "caller credentials unavailable")
+        creds = rep.body[0]
+        uid = creds.get("UnixUserID")
+        if uid is None or uid.signature != "u":
+            raise ScanError("AccessDenied", "caller credentials unavailable")
+        gids = creds.get("UnixGroupIDs")
+        return uid.value, set(gids.value) if gids is not None and gids.signature == "au" else set()
+
+    async def _introspect(self, msg, uid):
+        return Message.new_method_return(msg, "s", [INTROSPECTION])
+
+    async def _get(self, msg, uid):
+        if msg.signature != "ss":
+            raise ScanError(DBUS_ERR + "InvalidArgs", "expected (ss)")
+        iface, prop = msg.body
+        props = self.properties()
+        if iface != IFACE or prop not in props:
+            raise ScanError(DBUS_ERR + "InvalidArgs", "unknown property")
+        return Message.new_method_return(msg, "v", [props[prop]])
+
+    async def _get_all(self, msg, uid):
+        if msg.signature != "s":
+            raise ScanError(DBUS_ERR + "InvalidArgs", "expected (s)")
+        return Message.new_method_return(msg, "a{sv}", [self.properties() if msg.body[0] == IFACE else {}])
+
+    async def _set(self, msg, uid):
+        raise ScanError(DBUS_ERR + "PropertyReadOnly", "all properties are read-only")
+
+    async def _scan(self, msg, uid):
+        if msg.signature != "ha{sv}":
+            raise ScanError(DBUS_ERR + "InvalidArgs", "expected (h a{sv})")
+        idx, ctx = msg.body
+        fds = msg.unix_fds or []
+        if not isinstance(idx, int) or not 0 <= idx < len(fds):
+            raise ScanError("BadFd", "no file descriptor was passed")
+        ctx = sanitize_context(ctx)
+        self.last_context = ctx
+        label = ctx.get("exe_path") or "fd"
+        v = await self._queue(self._scan_fd_sync, fds[idx], label)
+        return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
+
+    async def _scan_path(self, msg, uid):
+        if uid != self.cfg.broker_uid:
+            self.stats["denied"] += 1
+            raise ScanError("AccessDenied", "ScanPath is limited to the broker's own uid; pass an fd to Scan")
+        if msg.signature != "sa{sv}":
+            raise ScanError(DBUS_ERR + "InvalidArgs", "expected (s a{sv})")
+        v = await self._queue(self._scan_path_sync, str(msg.body[0])[:4096])
+        return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
+
+    async def _queue(self, fn, *args):
+        if self.pending >= self.cfg.max_pending:
+            self.stats["busy"] += 1
+            raise ScanError("Busy", "too many scans in progress; retry later")
+        self.pending += 1
+        try:
+            return await self._in_pool(fn, time.monotonic(), *args)
+        finally:
+            self.pending -= 1
+
+    # -- worker thread
+    def _scan_path_sync(self, queued: float, path: str) -> dict:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+        except OSError as e:
+            return make_verdict("error", "", self.defs_version, reason=os.strerror(e.errno) if e.errno else str(e))
+        try:
+            return self._scan_fd_sync(queued, fd, path)
+        except ScanError as e:
+            if e.name == ERR + "BadFd":
+                return make_verdict("skipped", "", self.defs_version, reason=e.text)
+            raise
+        finally:
+            os.close(fd)
+
+    def _scan_fd_sync(self, queued: float, fd: int, label: str) -> dict:
+        if time.monotonic() - queued > self.cfg.queue_timeout:
+            self.stats["timeout"] += 1
+            raise ScanError("Timeout", "the scan waited too long for the engine")
+        mfd, sha, st, changed = copy_fd(fd, self.cfg.max_file_size)
+        try:
+            defs = self.defs_version
+            if changed:
+                return make_verdict("unscannable", sha, defs, reason_code="file_changed",
+                                    reason="file changed while it was read", size=st.st_size)
+            key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, sha, defs)
+            hit = self.cache.get(key)
+            if hit is not None:
+                self.stats["cache_hit"] += 1
+                return {**hit, "cached": True}
+            try:
+                res = self.engine.scan_fd(mfd, label)
+            except wb.BrokerError as e:
+                self.stats["engine_unavailable"] += 1
+                self._degrade(str(e))
+                raise ScanError("EngineUnavailable", "the scan engine could not be started") from None
+            self.stats["engine_scans"] += 1
+            if res.get("sha256") not in (None, sha):
+                res = wb.failed(label, "engine_protocol", "engine reported a different sha256")
+            v = from_engine(res, sha, defs, st.st_size)
+            if not res.get("reason_code", "").startswith("engine_"):
+                self._recover()             # the engine answered properly again
+            if v["verdict"] in ("clean", "malicious") and defs == self.defs_version:
+                self.cache.put(key, v)
+            return {**v, "cached": False}
+        finally:
+            os.close(mfd)
+
+
+# ----------------------------------------------------------------------------- CLI
+
+async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool) -> int:
+    eng = wb.Engine(rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout, strict=not allow_unsandboxed,
+                    max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20))
+    svc = SecurityService(cfg, engine=eng)
+    await svc.start(address=address, system=system)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, stop.set)
+    loop.add_signal_handler(signal.SIGINT, stop.set)
+    loop.add_signal_handler(signal.SIGHUP, lambda: asyncio.ensure_future(svc.reload_definitions()))
+    print(f"READY state={svc.state} defs_version={svc.defs_version}", flush=True)
+    disc = asyncio.ensure_future(svc.bus.wait_for_disconnect())
+    halt = asyncio.ensure_future(stop.wait())
+    await asyncio.wait([disc, halt], return_when=asyncio.FIRST_COMPLETED)
+    lost = disc.done() and not halt.done()
+    halt.cancel()                    # never cancel disc: that would cancel the bus's own future
+    await svc.stop()
+    return 1 if lost else 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="wcos-dbus", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("serve")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--system", action="store_true", help="system bus (default)")
+    g.add_argument("--address", help="bus address, e.g. a private test bus")
+    p.add_argument("--config", help="JSON config (see dbus/broker.example.json)")
+    p.add_argument("--allow-unsandboxed", action="store_true", help="development only")
+    a = ap.parse_args(argv)
+    if not HAVE_DBUS:
+        print("wcos-dbus: python3-dbus-next is not installed", file=sys.stderr)
+        return 2
+    try:
+        cfg = Config.load(a.config) if a.config else Config()
+    except (OSError, ValueError) as e:
+        print(f"wcos-dbus: bad config: {e}", file=sys.stderr)
+        return 2
+    try:
+        return asyncio.run(_serve(cfg, a.address, not a.address, a.allow_unsandboxed))
+    except (RuntimeError, OSError) as e:
+        print(f"wcos-dbus: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
