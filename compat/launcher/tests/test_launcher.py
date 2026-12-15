@@ -6,7 +6,7 @@ root, no QEMU, no Wine. Takes well under a second. Prints a stable last line:
 
     test_launcher: OK
 """
-import hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile
+import json, os, re, shlex, shutil, stat, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
@@ -15,7 +15,7 @@ RUN = os.path.join(LAUNCHER, "wcos-run")
 HELPER = os.path.join(LAUNCHER, "wcos-run-helper")
 GATE = os.path.join(LAUNCHER, "wcos-gate")
 WCOS_FW = os.path.join(REPO, "security", "firewall", "wcos_fw.py")
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,38}-[0-9a-f]{8}$")
+ID_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,47}\Z")
 
 failures, skips = [], []
 
@@ -30,10 +30,10 @@ tmp = tempfile.mkdtemp(prefix="wcos-launcher-test-")
 os.chmod(tmp, 0o700)
 CONF = os.path.join(tmp, "relaxed.toml")
 with open(CONF, "w") as f:
-    f.write("allow_world_writable_dirs = true\n")   # the temp dir lives under sticky /tmp
+    f.write('run_as = "invoker"\nallow_world_writable_dirs = true\n')   # temp dir is under sticky /tmp; invoker because wcos-app does not exist on the box
 GATELESS = os.path.join(tmp, "gateless.toml")
 with open(GATELESS, "w") as f:
-    f.write("allow_world_writable_dirs = true\nuse_gate = false\n")
+    f.write('run_as = "invoker"\nallow_world_writable_dirs = true\nuse_gate = false\n')
 
 
 def mkexe(name, content=None, mode=0o755, sub=""):
@@ -73,15 +73,17 @@ def run_helper(exe, args=(), env_pairs=(), cwd=None, config=CONF, js=True):
     return p, (json.loads(p.stdout) if p.stdout.strip().startswith("{") else None)
 
 
-def expected_id(real, name_override=None):
-    """Independent re-statement of the rule, written out in the test."""
-    n = (name_override if name_override is not None else os.path.basename(real)).lower()
-    n = re.sub(r"[^a-z0-9_-]+", "-", n)
-    n = re.sub(r"-{2,}", "-", n).strip("-")[:39].strip("-")
-    if not n or not n[0].isalnum():
-        n = "app-" + n if n else "app"
-        n = n.rstrip("-")
-    return n + "-" + hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:8]
+def fw_id(real):
+    """The expected id is whatever SecurityBot's wcos_fw.py app-id prints for the realpath.
+    Returns None if it cannot be run. No copy of the rule lives in this test."""
+    fw = subprocess.run([sys.executable, WCOS_FW, "app-id", real], capture_output=True, text=True)
+    kv = dict(l.split("=", 1) for l in fw.stdout.splitlines() if "=" in l)
+    if fw.returncode != 0 or "id" not in kv:
+        return None
+    return kv
+
+
+HAVE_FW = os.path.exists(WCOS_FW) and fw_id("/opt/wcos/probe.exe") is not None
 
 
 # --- 1. id derivation + exact systemd-run argv -------------------------------
@@ -90,9 +92,14 @@ real = os.path.realpath(exe)
 p, plan = run_client(exe, ["a", "b c", "--flag=1"])
 check(p.returncode == 0 and plan and plan["ok"], "dry-run succeeds: " + p.stderr)
 if plan:
-    ident = expected_id(real)
-    check(plan["id"] == ident, "id %s == expected %s" % (plan["id"], ident))
+    kv = fw_id(real) if HAVE_FW else None
+    ident = kv["id"] if kv else plan["id"]
+    if kv:
+        check(plan["id"] == ident, "id %s == wcos_fw app-id %s" % (plan["id"], ident))
+    else:
+        skips.append("wcos_fw app-id unavailable: id compared only for shape")
     check(ID_RE.match(plan["id"]) is not None, "id matches the firewall ID_RE")
+    check(len(plan["id"]) <= 48, "id is at most 48 characters (%d)" % len(plan["id"]))
     check(plan["unit"] == "app-%s.scope" % ident, "unit name")
     check(plan["cgroup"] == "wcos.slice/app-%s.scope" % ident and plan["level"] == 2, "cgroup path + level 2")
     check(plan["exe"] == real, "exe is the realpath")
@@ -126,8 +133,11 @@ for n in names:
     if not (pl and pl.get("ok")):
         check(False, "sanitize case %r failed: %s" % (n, pp.stderr))
         continue
-    check(pl["id"] == expected_id(os.path.realpath(q)), "sanitized id for %r: %s" % (n, pl["id"]))
+    kv = fw_id(os.path.realpath(q)) if HAVE_FW else None
+    if kv:
+        check(pl["id"] == kv["id"], "sanitized id for %r: %s == wcos_fw %s" % (n, pl["id"], kv["id"]))
     check(ID_RE.match(pl["id"]) is not None, "ID_RE for %r: %s" % (n, pl["id"]))
+    check(len(pl["id"]) <= 48, "id length <= 48 for %r" % n)
     check(re.fullmatch(r"[a-z0-9_-]+", pl["unit"][:-len(".scope")]) is not None, "unit chars for %r" % n)
     check(len(pl["unit"]) <= 60, "unit length for %r" % n)
 a = run_client(mkexe("same.exe", sub="d1"))[1]
@@ -184,7 +194,9 @@ rejects("too-small", mkexe("tiny.exe", b"MZ"))
 rejects("writable-exe", mkexe("ww.exe", mode=0o666))
 rejects("writable-exe", mkexe("gw.exe", mode=0o775))
 rejects("bad-path", "")
-rejects("writable-dir", exe, config=os.devnull)   # default config: /tmp is group/world writable
+STRICT = os.path.join(tmp, "strict.toml")
+open(STRICT, "w").write('run_as = "invoker"\n')
+rejects("writable-dir", exe, config=STRICT)   # default allow_world_writable_dirs=false: /tmp is group/world writable
 bad_cwd = run_helper(exe, cwd="/nonexistent-dir-xyz")[1]
 check(bad_cwd and bad_cwd.get("error") == "bad-cwd", "bad cwd rejected")
 too_many = run_helper(exe, args=["x"] * 2000)[1]
@@ -231,7 +243,7 @@ ident = run_client(exe)[1]["id"]
 os.makedirs(os.path.join(root, "wcos.slice", "app-%s.scope" % ident))
 open(os.path.join(root, "wcos.slice", "app-%s.scope" % ident, "cgroup.procs"), "w").write("")
 cgconf = os.path.join(tmp, "cg.toml")
-open(cgconf, "w").write('allow_world_writable_dirs = true\ncgroup_root = "%s"\n' % root)
+open(cgconf, "w").write('run_as = "invoker"\nallow_world_writable_dirs = true\ncgroup_root = "%s"\n' % root)
 pl = run_helper(exe, config=cgconf)[1]
 check(pl["mode"] == "new-scope" and not pl["wineserver_running"], "empty scope cgroup + no wineserver: new scope, start wineserver")
 open(os.path.join(root, "wcos.slice", "app-%s.scope" % ident, "cgroup.procs"), "w").write("4242\n")
@@ -248,21 +260,102 @@ check(fw[-3:] == ["--json", "apply", "/etc/wcos/firewall.toml"] or fw[-4:-1] == 
       "firewall step is 'wcos_fw --json apply POLICY'")
 
 # --- 7. cross-check against SecurityBot's id rule ------------------------------
-if not os.path.exists(WCOS_FW):
-    skips.append("wcos_fw.py absent")
+# The expected id is READ from wcos_fw.py app-id (never recomputed here), so a change of
+# the hash length on their side needs no change here. Each case must go red if the rule drifts.
+XC = [("underscore start", "_x.exe"),
+      ("underscore start, long", "_" + "a" * 60 + ".exe"),
+      ("underscore start, long with dashes", "_" + "bc-" * 25 + ".exe"),
+      ("very long name", "L" * 120 + ".exe"),
+      ("unicode", "\u00c4\u00d6\u65e5\u672c\u8a9e.exe"),
+      ("spaces", "My App (1).EXE"),
+      ("uppercase", "UPPER.EXE"),
+      ("leading dot", ".hidden.exe")]
+if not HAVE_FW:
+    skips.append("wcos_fw.py app-id absent or failing: cross-check skipped")
 else:
-    n_checked = 0
-    for n in ["Hello World (1).EXE", "ÄÖ.exe", "_x.exe", "a" * 80 + ".exe", "UPPER.EXE", "x--y__z.exe", ".hidden.exe"]:
+    for label, n in XC:
         q = mkexe(n, sub="xc")
+        rp = os.path.realpath(q)
         pl = run_client(q)[1]
-        fw = subprocess.run([sys.executable, WCOS_FW, "app-id", os.path.realpath(q)], capture_output=True, text=True)
-        kv = dict(l.split("=", 1) for l in fw.stdout.splitlines() if "=" in l)
-        if fw.returncode != 0 or "id" not in kv:
-            skips.append("wcos_fw app-id unavailable (rc=%d)" % fw.returncode)
-            break
-        n_checked += 1
-        check(pl["id"] == kv["id"], "launcher id %s == wcos_fw id %s for %r" % (pl["id"], kv.get("id"), n))
-        check(pl["cgroup"] == kv.get("cgroup") and str(pl["level"]) == kv.get("level"), "cgroup/level match wcos_fw for %r" % n)
+        kv = fw_id(rp)
+        if not (pl and pl.get("ok")) or kv is None:
+            check(False, "cross-check %s: launcher or wcos_fw failed" % label)
+            continue
+        check(pl["id"] == kv["id"], "cross-check %s: launcher id %s == wcos_fw id %s" % (label, pl["id"], kv["id"]))
+        check(pl["cgroup"] == kv.get("cgroup") and str(pl["level"]) == kv.get("level")
+              and pl["unit"] == kv.get("scope_unit"), "cross-check %s: cgroup/level/unit match wcos_fw" % label)
+        check(len(pl["id"]) <= 48, "cross-check %s: id length %d <= 48" % (label, len(pl["id"])))
+        check(ID_RE.match(pl["id"]) is not None, "cross-check %s: id is a valid app id" % label)
+        check(pl["exe"] == rp, "cross-check %s: the plan names the realpath" % label)
+    # the hash is over the resolved realpath: a symlink with another name gets the target's id
+    tgt = mkexe("Target Name.EXE", sub="rp")
+    lnk = os.path.join(tmp, "rp", "alias.exe")
+    os.symlink(tgt, lnk)
+    pl = run_client(lnk)[1]
+    kt, kl = fw_id(os.path.realpath(tgt)), fw_id(lnk)
+    check(pl and kt and pl["id"] == kt["id"], "symlink launch: id equals wcos_fw app-id of the realpath")
+    check(kt and kl and kt["id"] != kl["id"] and pl["id"] != kl["id"],
+          "symlink launch: id is not the id of the unresolved symlink path (basenames differ)")
+    pp, pd = run_helper(lnk)
+    check(pd and pd.get("error") == "symlink-in-path", "helper refuses an unresolved symlink path")
+
+# --- 9. run-as account: dry-run placeholder, real path fails closed ------------
+DEF = os.path.join(tmp, "defaults.toml")
+open(DEF, "w").write("allow_world_writable_dirs = true\n")      # no run_as: default is the dedicated account
+pp, pl = run_helper(exe, config=DEF)
+import pwd as _pwd
+try:
+    _pwd.getpwnam("wcos-app")
+    have_acct = True
+except KeyError:
+    have_acct = False
+if have_acct:
+    check(pl and pl.get("ok") and pl["user"] == "wcos-app", "default run_as is wcos-app")
+else:
+    check(pl and pl.get("ok") and pl["user"] == "wcos-app" and pl["uid"] == 65534,
+          "dry-run works without the wcos-app account (placeholder uid), got %s" % (pl,))
+    pp2, pl2 = run_client(exe, env=clean_env(WCOS_RUN_CONFIG=DEF))
+    check(pp2.returncode == 0 and pl2 and pl2.get("ok"), "client dry-run works without the wcos-app account: " + pp2.stderr)
+import importlib.machinery, importlib.util
+_ld = importlib.machinery.SourceFileLoader("wcos_run_helper", HELPER)
+_spec = importlib.util.spec_from_loader("wcos_run_helper", _ld)
+H = importlib.util.module_from_spec(_spec)
+sys.modules["wcos_run_helper"] = H
+_ld.exec_module(H)
+check(H.DEFAULTS["run_as"] == "wcos-app", "default run_as is the dedicated account wcos-app")
+check(H.DEFAULTS["use_gate"] is True and H.DEFAULTS["on_firewall_failure"] == "block", "gate on and fail closed by default")
+if not have_acct:
+    try:
+        H.resolve_user(dict(H.DEFAULTS), plan_mode=False)
+        check(False, "real path must fail when the run_as account is missing")
+    except H.Reject as e:
+        check(e.code == "no-user", "real path fails closed with no-user when the account is missing (got %s)" % e.code)
+try:
+    H.resolve_user(dict(H.DEFAULTS, run_as="wcos-no-such-account-xyz"), plan_mode=False)
+    check(False, "missing account rejected in real mode")
+except H.Reject as e:
+    check(e.code == "no-user", "missing account rejected in real mode with no-user")
+try:
+    H.resolve_user(dict(H.DEFAULTS, run_as="root"), plan_mode=False)
+    check(False, "root refused")
+except H.Reject as e:
+    check(e.code == "uid-zero", "run_as root refused")
+
+# --- 10. firewall result is judged fail closed --------------------------------
+fp_plan = {"id": "abc-1234", "cgroup": "wcos.slice/app-abc-1234.scope"}
+def fwok(rc, out):
+    return H.firewall_ok(rc, out, fp_plan)[0]
+check(fwok(0, '{"applied": true, "skipped_apps": []}'), "apply ok, nothing skipped")
+check(fwok(0, '{"skipped_apps": [{"id": "other-1", "cgroup": "wcos.slice/app-other-1.scope"}]}'), "another app skipped is not ours")
+check(not fwok(0, '{"skipped_apps": [{"id": "abc-1234", "cgroup": "wcos.slice/app-abc-1234.scope"}]}'), "our cgroup skipped -> fail")
+check(not fwok(0, '{"skipped_apps": [{"id": "abc-1234", "cgroup": "elsewhere"}]}'), "our id skipped -> fail")
+check(not fwok(0, '{"skipped_apps": ["wcos.slice/app-abc-1234.scope"]}'), "our cgroup skipped (string form) -> fail")
+check(not fwok(1, '{"skipped_apps": []}'), "apply rc 1 -> fail")
+check(not fwok(3, '{"skipped_apps": []}'), "apply rc 3 (fallback) -> fail")
+check(not fwok(0, 'not json'), "non-JSON output -> fail")
+check(not fwok(0, '{"applied": true}'), "missing skipped_apps -> fail")
+check(not fwok(0, '{"skipped_apps": "x"}'), "skipped_apps not a list -> fail")
+check(not fwok(0, '[]'), "JSON that is not an object -> fail")
 
 # --- 8. the gate script --------------------------------------------------------
 def gate(feed):

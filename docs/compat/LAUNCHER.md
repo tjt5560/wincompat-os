@@ -56,37 +56,39 @@ Flow of a real launch (client = user, helper = root through sudo):
 | `/etc/wcos/firewall.toml` | root-owned | SecurityBot's policy |
 
 Both Python programs use `#!/usr/bin/python3` (not `env`) and the standard library only (Python 3.11+ for
-`tomllib`; Debian trixie has 3.13). Config keys: `run_as` (`"invoker"` or an account name), `min_uid`, `slice`,
+`tomllib`; Debian trixie has 3.13). Config keys: `run_as` (`"wcos-app"`, the default, or `"invoker"` or another account name), `min_uid`, `slice`,
 `cgroup_root`, `firewall_policy`, `wcos_fw`, `wine`, `wineserver`, `systemd_run`, `gate`, `run_dir`,
 `allow_world_writable_dirs`, `allow_winedebug`, `use_gate`, `on_firewall_failure`. Unknown keys and wrong types are
 rejected. In real mode the config must be root-owned and not group/world writable; `--config` is only honoured with
 `--plan`.
 
-## 3. The app id (exact rule)
+## 3. The app id
 
-```
-real  = os.path.realpath(exe)                       # absolute Unix path, every symlink resolved
-base  = basename(real).lower()
-name  = re.sub(r"[^a-z0-9_-]+", "-", base)          # every run of other characters becomes one "-"
-name  = re.sub(r"-{2,}", "-", name).strip("-")[:39].strip("-")
-if name is empty or does not start with [a-z0-9]:   # e.g. "_x" or "" (all non-ASCII)
-    name = ("app-" + name).strip("-") if name else "app"
-id    = name + "-" + sha256(real as UTF-8 bytes (surrogateescape for non-UTF-8 names)).hexdigest()[:8]
-unit  = "app-" + id + ".scope"        cgroup = "wcos.slice/" + unit        level = 2
-```
+**There is one definition of the id: SecurityBot's `fw_policy.app_id_for_path`, the function behind
+`wcos_fw.py app-id`.** The launcher does not contain a copy of the rule. `wcos-run-helper` imports
+`fw_policy.py` from the directory that holds the configured `wcos_fw` (`/usr/libexec/wcos/`; in a development
+checkout, `security/firewall/` beside `compat/launcher/`) and uses its return value. `wcos-run` computes no id at
+all; it passes the path to the helper. A change to the rule, including the hash length, therefore needs no change
+here. If the module is missing or the result is not a valid app id, the launch is rejected (`no-fw-policy`,
+`bad-app-id`).
+
+The rule as SecurityBot describes it (their file is authoritative): lowercase basename, every run of characters
+outside `[a-z0-9_-]` becomes one `-`, leading/trailing `-` removed, name cut to a limit, and a name that is empty or
+does not start with `[a-z0-9]` gets the prefix `app` and is cut to the limit again; then `-` and the first hex
+characters of SHA-256 of the path. The total id is at most 48 characters. SecurityBot is moving the hash from 8 to
+16 hex characters (name limit 39 to 31); see section 14.
 
 * The hashed string is the **Unix realpath of the exe**, not the Windows path, not the path as typed, not the
-  symlink. The binfmt interpreter and `wcos-run` resolve it before anything else, and the helper insists that the path
-  it receives already equals its own realpath. Two different symlinks to one file therefore share an id.
-* Characters in the id are only `[a-z0-9_-]`, so `systemd-escape` is never needed and no sanitized name can contain
-  `.`, `/`, `:` or `\`. Id length ≤ 48, unit name ≤ 60.
-* This is the same function as `security/firewall/fw_policy.app_id_for_path` (SecurityBot). `test_launcher.py`
-  compares both for a set of nasty names (spaces, parentheses, upper case, non-ASCII, leading `_`/`.`, 80 chars) and
-  prints a SKIP line, not a failure, if `wcos_fw.py` cannot be run. If SecurityBot changes the rule, that test goes
-  red on purpose: the two sides must move together.
-* **Caveat (decision needed)**: 8 hex digits = 32 bits. An attacker who can create files under the run-as account
-  can grind path names until `basename + hash32` equals the id of an app the policy trusts (about 2^32 SHA-256s, hours
-  on one CPU), then inherit that app's firewall rules. See section 12.
+  symlink. `wcos-run` resolves it with `realpath` before handing it over, and the helper rejects any path that is not
+  equal to its own realpath (`symlink-in-path`). The same realpath string is what the id is computed from and what is
+  passed to wine, so anyone who wants the id of an installed app asks `wcos_fw app-id <realpath>`. `apply` itself takes
+  only the policy file; it does not receive a path. Two different symlinks to one file share an id.
+* Characters in the id are only `[a-z0-9_-]`, so `systemd-escape` is never needed.
+* `test_launcher.py` compares the launcher's id, unit, cgroup and level with `wcos_fw app-id <realpath>` for names
+  starting with `_` (short and long), very long names, unicode, spaces, uppercase and a leading dot, and checks the
+  length is 48 or less. The expected values are read from `wcos_fw`, not recomputed, so no length is hardcoded.
+  Earlier the launcher had its own copy of the rule, which differed for a long name starting with `_` (it produced a
+  52-character id that the firewall rejects as `bad-app-id`); that copy is gone.
 
 ## 4. Validation (helper, root side)
 
@@ -162,12 +164,15 @@ Needed from KernelBot (systemd image; I have not edited `kernel/`):
 * Packages: `python3` (≥3.11), `nftables`, `sudo`, `systemd`; cgroup v2 unified at `/sys/fs/cgroup` (systemd default).
 * Registration of the binfmt entry (section 7).
 
-**Decision A (needs tjt5560/Jasper): who do apps run as?** `run_as = "invoker"` (default, uses `SUDO_UID`) means the app
+**Decided by Jasper (interim): apps run as the dedicated account `wcos-app`** (`run_as = "wcos-app"`, the default).
+`run_as = "invoker"` (uses `SUDO_UID`) stays available as an option. With `invoker` the app
 is the user: it can read and write everything the user can, including `~/.ssh` and browser profiles, and could call
 sudo itself if the user is allowed to. `run_as = "<account>"` (recommended) gives apps their own uid and home; they
 then can only touch what that account can, cannot call the helper (not in `wcos-users`), and the user hands files over
 through a shared folder. The code supports both; the price of the account is that exes must be readable by it (put
-them in `/opt/wcos/appdirs`, not in a `0700` home).
+them in `/opt/wcos/appdirs`, not in a `0700` home). If the account does not exist, a real launch fails closed
+(`no-user`). `--dry-run`/`--plan` still prints a plan, using placeholder uid/gid 65534 and home `/nonexistent`, so a
+build box without the account can preview; the placeholder is never used to run anything.
 
 ## 7. binfmt_misc and the recursion guard
 
@@ -178,7 +183,9 @@ echo ':wcos-wine:M::MZ::/usr/bin/wcos-run:F' > /proc/sys/fs/binfmt_misc/register
 ```
 
 The kernel then runs `/usr/bin/wcos-run /path/as/exec'd/app.exe args…`; `F` opens the interpreter at registration, so
-it works from any chroot/mount namespace. 7.3.9 inserts new entries at the head of the list and the first match wins,
+it works from any chroot/mount namespace. **Decided by Jasper (interim):** in the systemd image, `wcos-wine` (through `wcos-run`) is the MZ binfmt handler.
+`wcos-pe` stays in the test initramfs only, and the two are never registered in the same image. For reference, 7.3.9
+inserts new entries at the head of the list and the first match wins,
 so if the clean-room `wcos-pe` handler is also registered for MZ, whichever was registered **last** gets the file
 (see `docs/compat/WINE_INTEGRATION.md`); disable one with `echo 0 > …/<name>`. Every exe launched from a shell is a
 separate scope, `app-<id>.scope` per exe path.
@@ -200,13 +207,17 @@ for `--dry-run` tests.)
   (the helper adds `--cgroup-root` only when its config differs from `/sys/fs/cgroup`). Not `--strict-cgroups` (stale
   policy entries for apps that are not running would make it fail every time). Not `--fallback-on-error` either: the
   helper wants an exact outcome. It requires rc 0 and our cgroup absent from `skipped_apps`; anything else blocks the
-  start (switch: `on_firewall_failure = "allow"` starts anyway, loudly).
+  start. The check fails closed: a non-zero exit, output that is not JSON, a missing or non-list `skipped_apps`, or an
+  entry whose `id` or `cgroup` is ours all count as failure, and the cgroup must still exist after apply. With the gate
+  on (the default) any such failure blocks the app, whatever `on_firewall_failure` says; that switch only matters
+  with `use_gate = false`.
 * **Window problem.** The cgroup does not exist until systemd creates the scope, and the scope starts its first
   process immediately. Without the gate, the app would run its first milliseconds (and may connect) with no
   app-specific rule, i.e. only the default policy. That is why the default argv contains `wcos-gate`: the first
   process in the new scope is the gate, which cannot reach the network by itself (it only reads a FIFO), and wine is
   `exec`ed only after `apply` returned. If the helper dies or refuses, the gate reads EOF/garbage and exits 126.
-  **Deviation from the agreed command shape**: `-- wine <exe>` becomes `-- wcos-gate <fifo> -- wine <exe>`. Set
+  **Deviation from the agreed command shape**: `-- wine <exe>` becomes `-- wcos-gate <fifo> -- wine <exe>`.
+  **Decided by Jasper (interim):** the gate is on and fails closed; `use_gate = false` is for tests only. Set
   `use_gate = false` for the bare shape (then apply runs a few ms after wine starts and the window is real).
 * Unverified: that `systemd-run --scope --uid` really runs the gate as the app uid before it touches the FIFO and
   that `nft` accepts the cgroup path immediately after the scope directory appears.
@@ -223,7 +234,7 @@ for `--dry-run` tests.)
 Wine clients auto-start `wineserver` if none is running **as a child of the first app**, i.e. inside that app's
 cgroup, with that app's network rights. To prevent it the helper starts it first, under a lock:
 `systemd-run --scope --uid --gid --slice=wcos.slice --unit=wineserver -p IPAddressDeny=any -E HOME -E WINEPREFIX --
-/usr/bin/wineserver -p`. The scope is `/wcos.slice/wineserver.scope` (Jasper's name), "running" means its
+/usr/bin/wineserver -p`. The scope is `/wcos.slice/wineserver.scope` (Jasper's name). The name may also become `wineserver-<uid>.scope`; config `wineserver_scope` is `wineserver` (default) or `wineserver-uid`, "running" means its
 `cgroup.procs` is non-empty, `-p` keeps it alive (default exit is 3 s after the last client, which would race with the
 next launch). One prefix per account in M1, so one wineserver scope. Consequence to know: **a Wine prefix is one trust
 domain**; apps in the same prefix share a wineserver and can inspect and drive each other's windows and handles.
@@ -271,7 +282,7 @@ Assume the Windows app is hostile and runs arbitrary code, as the run-as uid U, 
 * reach any UNIX socket U may open (X11/Wayland, D-Bus, etc.). **X11 has no isolation**: an app on the shared display
   can read other windows' contents and inject keystrokes. The firewall only governs IP sockets;
 * exploit kernel bugs (no seccomp/no user-namespace restrictions are set by this launcher);
-* grind an id collision (section 3 caveat) to inherit another app's firewall rule. Options for SecurityBot/Jasper:
+* grind an id collision to inherit another app's firewall rule. Options for SecurityBot/Jasper:
   longer hash (`[:16]` in both implementations, a one-line change each; the test will catch a mismatch) or pin the
   policy to the exe SHA-256 in addition to the id;
 * race the path check (TOCTOU), which does not matter for the boundary (section 4);
@@ -298,16 +309,20 @@ file) is *unverified*; the existing QEMU guest check does not depend on it.
 ## 14. Tests
 
 `python3 compat/launcher/tests/test_launcher.py` — about 4 s, no root, no systemd. Last line `test_launcher: OK`.
-Covers: id derivation (independent re-statement of the rule and the `wcos_fw app-id` cross-check), sanitizing of 12
-awkward names, exact `systemd-run` argv with and without the gate, same id through a symlink, env filtering (client and
-helper), ~25 rejects, recursion guard incl. non-matching cgroups, join-scope and wineserver detection with a fake
-cgroup root, config hygiene, wineserver and firewall argv, the gate script with a real FIFO. Mutation-checked: a
-shortened name cap, a longer hash and a disabled symlink check each turn it red.
+Covers: id derivation against §wcos_fw app-id§ (expected ids are read from it, nothing recomputed), sanitizing of
+awkward names, exact §systemd-run§ argv with and without the gate, realpath handling through a symlink, env filtering
+(client and helper), path rejects, recursion guard, join-scope and wineserver detection with a fake cgroup root,
+config hygiene, the dry-run placeholder when §wcos-app§ is missing and the real-mode §no-user§ rejection, the
+fail-closed firewall result check, and the gate script with a real FIFO. Mutation-checked: restoring the old local id
+rule, disabling the symlink check, removing the dry-run placeholder and making a non-object apply result pass each
+turn it red. The cross-check reads SecurityBot's current output; while their 16-hex change is in progress in their
+working tree, that output is not final.
 
 ## 15. Open items
 
 * Real run on a systemd image (KernelBot's slot): `wcos-run /opt/wcos/appdirs/…/7za.exe` end to end, then check
   `cat /proc/<pid>/cgroup`, `nft list ruleset` for the app path, wineserver scope, join-scope, signal handling.
-* Decision A (account), the id length (section 12), `use_gate` default, and what `wcos-pe` vs `wcos-wine` should win
-  for MZ files.
+* Decided by Jasper (interim): `run_as = wcos-app`, gate on and fails closed, `wcos-wine` is the MZ handler in the
+  systemd image. Still open: the wineserver scope name (`wcos.slice/wineserver.scope` or `wineserver-<uid>.scope`;
+  config `wineserver_scope` accepts `wineserver` or `wineserver-uid`), and SecurityBot's final 16-hex rule.
 * A sudo-less path for TestBot's QEMU runs: tests that call Wine directly keep working; the launcher is additive.
