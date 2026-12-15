@@ -1,4 +1,8 @@
-# Legal and clean-room process
+# Legal and clean-room process (summary)
+
+> **The canonical, authoritative document is
+> [CLEAN_ROOM_AND_IP_GUIDELINES.md](CLEAN_ROOM_AND_IP_GUIDELINES.md).** This page is a short
+> summary for quick reference. If the two differ, the canonical document wins.
 
 Applies to every contributor, employee, contractor and AI assistant, from day one. Questions go
 to the Legal/Clean-room team before work starts, not after. This is a process document, not legal
@@ -8,11 +12,12 @@ advice; counsel must review it before the first external contribution.
 
 1. **No Microsoft source code, ever.** This includes leaked source (e.g. historical Windows source
    leaks), source shared under NDA or "shared source"/academic programs, decompiled code, and code
-   copied from projects known to contain such material. Anyone who has seen leaked Windows source
-   may not contribute to Compat, Kernel or Drivers code (they may work on other areas after legal
-   review).
+   copied from projects known to contain such material. Anyone who has seen Microsoft source (leaked, Shared Source, WRK or other) **or has disassembled
+   or decompiled Microsoft binaries** is tainted for that area and may not implement or review code
+   there (canonical doc, section 3.3). They may work in other areas after Legal review.
 2. **No disassembly or decompilation by implementers.** Implementers must not disassemble,
    decompile, or step through Microsoft binaries (DLLs, drivers, kernel) to learn how they work.
+   A separate analysis team may do so only with per-case approval (canonical doc, section 3.2).
 3. **Documented sources only.** Implementation may be based on:
    - public Microsoft documentation (Microsoft Learn/MSDN, published specifications such as the
      PE/COFF format, [MS-*] open specifications under the Open Specifications Promise);
@@ -36,11 +41,13 @@ approval per case):
 
 | Role | May | May not |
 |---|---|---|
-| **Investigation team** (separate people, legal-approved) | observe the binary (including debugger/disassembly where lawful in their jurisdiction) and write a *functional specification* in plain language | write or review WCOS code in that area; include code, pseudo-code or symbol-level structure in the spec |
-| **Legal reviewer** | review every spec for copied expression before release | — |
-| **Implementation team** | implement from the reviewed spec + public docs | read investigation notes other than the released spec; talk to investigators about the topic |
+| **Analysis ("dirty") team** (separate people, approved per case by the project lead and Legal) | observe the binary (including debugger/disassembly where lawful in their jurisdiction) and write a *functional specification* in plain language | write or review WCOS code in that area; include code, pseudo-code or symbol-level structure in the spec |
+| **Gatekeeper** (Legal/Clean-room reviewer, not an analyst or implementer for the case) | review every spec for copied expression before release | — |
+| **Implementation ("clean") team** | implement from the reviewed spec + public docs | read investigation notes other than the released spec; talk to investigators about the topic |
 
-Specs live in a separate repository with access logs; implementers sign a statement per project.
+Analysis material lives in a separate repository with access logs; the audit trail is described in
+canonical doc section 3.5. Every contributor files a declaration of taint, and every PR carries a
+provenance field (canonical doc section 7).
 
 ## 3. Process
 
@@ -48,8 +55,8 @@ Specs live in a separate repository with access logs; implementers sign a statem
   agrees to rules above) and the DCO (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Review:** PRs touching compat/kernel/drivers need a reviewer check "sources cited"; Legal
   spot-audits 5% of such PRs monthly.
-- **Incident:** if tainted material is found, freeze the affected files, investigate history,
-  rewrite from scratch by a different engineer, and document the incident.
+- **Incident:** report privately, contain, investigate, quarantine, rewrite by a different
+  untainted engineer, record, fix the process gap (canonical doc, section 11.2).
 - **Upstreams:** Wine and Linux have their own clean-room and DCO/sign-off expectations; follow
   them when contributing upstream (Wine also refuses contributions from people who saw Windows
   source).

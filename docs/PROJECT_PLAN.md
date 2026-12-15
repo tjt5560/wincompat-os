@@ -20,7 +20,7 @@ Win32/Win64 layer** + **first-party Windows-like shell** on a Wayland compositor
 | 6 | Testing & Compatibility | **M4** Automated test farm for smoke tests | **M12** Continuous regression + AppDB | **M24** Full 500+ app corpus on every change | **M36** Predictive testing + telemetry |
 | 7 | Security & Trust | **M10** Secure Boot + code signing | **M18** Sandboxing, privilege separation, rapid patches | **M30** Stronger-than-Windows defaults | **M36** Mature vuln response + enterprise features |
 | 8 | Installer/Updates/Deployment | **M12** Graphical installer | **M20** A/B atomic updates with rollback | **M30** Enterprise tools | **M36** Polished first-boot/update experience |
-| 9 | Legal/Clean-room | Processes from day one, ongoing ([LEGAL_CLEANROOM.md](LEGAL_CLEANROOM.md)) | | | |
+| 9 | Legal/Clean-room | Processes from day one, ongoing ([CLEAN_ROOM_AND_IP_GUIDELINES.md](CLEAN_ROOM_AND_IP_GUIDELINES.md), canonical; summary in [LEGAL_CLEANROOM.md](LEGAL_CLEANROOM.md)) | | | |
 | 10 | DevEx/Tooling/Infra | CI/CD, builds, debugging from day one | | | |
 
 ## Integration points
@@ -36,6 +36,12 @@ Win32/Win64 layer** + **first-party Windows-like shell** on a Wayland compositor
 
 See README "Status". Key result: a WCOS-configured Linux 7.3.9 kernel boots in QEMU and executes a
 Windows PE (`hello_min.exe`) via binfmt_misc and the clean-room loader prototype.
+
+## Legal and IP
+
+Clean-room, code, UI/asset, trademark, contribution and incident rules are defined in
+[CLEAN_ROOM_AND_IP_GUIDELINES.md](CLEAN_ROOM_AND_IP_GUIDELINES.md). Licensing proposals are in
+[OPEN_SOURCE.md](OPEN_SOURCE.md).
 
 ## Planning assumptions
 

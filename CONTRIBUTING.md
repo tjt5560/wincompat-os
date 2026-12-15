@@ -1,8 +1,14 @@
 # Contributing to WCOS (outline)
 
+Clean-room, IP, asset, trademark and contribution-certification rules:
+[docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](docs/CLEAN_ROOM_AND_IP_GUIDELINES.md) (canonical). Open PRs
+with the [PR template](.github/pull_request_template.md), which includes the provenance checkboxes.
+
 ## 1. Before you start
-- Read and accept the clean-room rules: [docs/LEGAL_CLEANROOM.md](docs/LEGAL_CLEANROOM.md).
-  Contributors who have seen leaked Windows source must not touch compat/, kernel/ or drivers/.
+- Read and accept the clean-room rules: [docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](docs/CLEAN_ROOM_AND_IP_GUIDELINES.md).
+  Contributors who have seen Microsoft source (leaked, Shared Source, WRK or other) or disassembled
+  Microsoft binaries must not implement or review in the affected area (compat/, kernel/ or drivers/).
+- File the declaration of taint before your first contribution.
 - Read the team spec for the area (`<team>/M1_SPEC.md`) and [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 - Larger or cross-team changes: open an RFC first (`docs/rfcs/`, template TBD).
 
@@ -31,7 +37,8 @@ sign-off fail CI (DevEx M1 adds the check).
 2. Run `make test` and `make smoke` locally (and `make smoke-all` for kernel/boot changes).
 3. Add or update tests: every bug fix gets a regression test; every new Win32 function gets a
    fixture or conformance test; every new smoke test goes into `testing/smoke/suite.toml`.
-4. Open the PR with: what/why, sources cited, test evidence (paste the smoke summary line).
+4. Open the PR with the PR template: what/why, provenance (sources cited, third-party code/assets,
+   AI assistance), DCO, originality certification, and test evidence (paste the smoke summary line).
 5. Review: one approval from the owning team (CODEOWNERS); two for kernel ABI, security, or
    clean-room-sensitive areas; Legal spot-checks.
 6. CI must be green; red main blocks merges except reverts.

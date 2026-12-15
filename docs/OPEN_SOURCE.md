@@ -28,7 +28,8 @@ in this repo should be tagged LGPL-2.1-or-later (compat) and MIT (scripts) once 
 
 - **DCO** (Developer Certificate of Origin, `Signed-off-by` on every commit) instead of a CLA:
   lower friction, matches Linux and Wine practice, keeps no single party able to relicense.
-- Clean-room declaration for compat/kernel/drivers contributors ([LEGAL_CLEANROOM.md](LEGAL_CLEANROOM.md)).
+- Clean-room declaration and declaration of taint for all contributors, plus a provenance field in
+  every PR ([CLEAN_ROOM_AND_IP_GUIDELINES.md](CLEAN_ROOM_AND_IP_GUIDELINES.md), section 7).
 
 ## 4. Governance
 

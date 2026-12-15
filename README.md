@@ -62,6 +62,7 @@ initramfs) and `testing/results/`; all are git-ignored.
 
 ## Ground rules
 
-- Clean-room only: read [docs/LEGAL_CLEANROOM.md](docs/LEGAL_CLEANROOM.md) before contributing.
+- Clean-room only: read [docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](docs/CLEAN_ROOM_AND_IP_GUIDELINES.md), the canonical clean-room and IP guidelines (summary: [docs/LEGAL_CLEANROOM.md](docs/LEGAL_CLEANROOM.md)), before contributing.
+- Licensing and governance proposal: [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md). Contribution workflow: [CONTRIBUTING.md](CONTRIBUTING.md); PR template: [.github/pull_request_template.md](.github/pull_request_template.md).
 - Never claim something boots or runs unless a test in this repo shows it.
 - No git remote is configured; nothing has been pushed anywhere.

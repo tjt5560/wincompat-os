@@ -1,6 +1,8 @@
 # Legal / Clean-room
 
-- Process and hard rules: [docs/LEGAL_CLEANROOM.md](../docs/LEGAL_CLEANROOM.md)
+- **Canonical** clean-room and IP guidelines: [docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](../docs/CLEAN_ROOM_AND_IP_GUIDELINES.md)
+- Short summary: [docs/LEGAL_CLEANROOM.md](../docs/LEGAL_CLEANROOM.md)
+- PR template with provenance checkboxes: [.github/pull_request_template.md](../.github/pull_request_template.md)
 - Licensing and governance proposal: [docs/OPEN_SOURCE.md](../docs/OPEN_SOURCE.md)
 - Contributor workflow (DCO): [CONTRIBUTING.md](../CONTRIBUTING.md)
 
