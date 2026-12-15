@@ -1,7 +1,7 @@
 # Security & Trust + Built-in Security Suite — Milestone 1 spec (due M10)
 
 This team keeps its original scope, **Secure Boot and code signing (M10)**, and adds the
-**built-in security suite** requested by tjt5560 on Dec 14, 2026: real-time and on-demand malware
+**built-in security suite** requested by the project owner on Dec 14, 2026: real-time and on-demand malware
 scanning, firewall, exploit protection, quarantine, definition updates, a Security Center UI and
 opt-in telemetry. Architecture: [docs/security/SECURITY_SUITE_ARCHITECTURE.md](../docs/security/SECURITY_SUITE_ARCHITECTURE.md).
 Kernel options: [docs/security/KERNEL_CONFIG_PROPOSAL.md](../docs/security/KERNEL_CONFIG_PROPOSAL.md).
@@ -30,7 +30,7 @@ Status (Dec 14, 2026): a prototype in [scanner-proto/](scanner-proto/), all in t
 - signed definition updates (S6): strict manifest parser, Ed25519 verification (cryptography or
   openssl CLI), rollback protection, A/B slots with atomic apply and automatic rollback, scanner
   integration (`--definitions`). Test key only; real signing key and update hosting are open
-  (tjt5560).
+  (project owner).
 
 Not built: firewall, real-time scanning, Secure Boot and signing, the definition downloader and real keys, the status
 CLI (`wcos-secctl`), the clean corpus and the malware lab.
@@ -245,7 +245,7 @@ Implications:
 4. **Telemetry policy:** confirm opt-in only, default off; whether sample upload is offered.
 5. **Firewall defaults:** outbound allow by default (Windows-like) vs ask-on-first-connect.
 6. **Update-check default (privacy versus safety):** definition and OS update checks on by default (anonymous, stateless, see ADR-0005) with a clear off switch, or off until the user opts in at first boot. Recommendation: on by default, because unpatched machines are the larger risk, and the request carries no user data.
-7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy. **PENDING tjt5560's decision, not settled.** The M2 gates in e291b97 and the M2-M4 roadmap assume fail-open only as the working assumption. The M1 on-demand scanner is fail-closed (exit 2) meanwhile.
+7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy. **PENDING the project owner's decision, not settled.** The M2 gates in e291b97 and the M2-M4 roadmap assume fail-open only as the working assumption. The M1 on-demand scanner is fail-closed (exit 2) meanwhile.
 
 ## 9. Staffing assumption (M1)
 

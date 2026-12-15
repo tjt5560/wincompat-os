@@ -2,9 +2,9 @@
 
 Owner: SecurityBot. Status: prototype, unit-tested and exercised in a user+net namespace on the dev box. It ran in the WCOS QEMU guest from a scratch copy of the probe (48 passed, 0 failed on Dec 14); the repo copy in security/firewall/guest/ has not been booted yet (see "Guest verification"). Code: `security/firewall/`.
 
-## Interim defaults (coordinator, Dec 14, 2026; pending tjt5560's decision)
+## Interim defaults (coordinator, Dec 14, 2026; pending the project owner's decision)
 
-These are reversible defaults set by the coordinator on Dec 14, 2026 so the work can continue. tjt5560 (via the coordinator) may change any of them:
+These are reversible defaults set by the coordinator on Dec 14, 2026 so the work can continue. The project owner (via the coordinator) may change any of them:
 
 1. **Outbound:** allow, with per-app blocks (`outbound.default = "allow"`). Outbound deny-with-allows waits for a prompt UI.
 2. **Denied apps:** `reject` (`outbound.deny_mode` defaults to `"reject"`; `"drop"` is still a valid explicit option).
@@ -75,7 +75,7 @@ Parsing is **fail-closed**: unknown keys, wrong types (a boolean is not an integ
 
 ### Why `drop` versus `reject`
 
-With `drop`, a denied app's TCP `connect()` hangs until its own timeout (measured in the namespace test: the connect is still pending after 0.7 s), UDP sends fail immediately with EPERM. With `reject` (`reject with icmpx type admin-prohibited`) a TCP connect fails at once (measured: errno 113 in under 10 ms). Until Dec 14, 2026 the default was `drop` (silent, nothing leaks to the app about the policy). The **interim default is now `reject`** (coordinator, Dec 14, 2026, pending tjt5560's decision); `deny_mode = "drop"` still selects the silent behaviour. Note that a rejected UDP `sendto()` also fails with EPERM in the namespace test, like drop.
+With `drop`, a denied app's TCP `connect()` hangs until its own timeout (measured in the namespace test: the connect is still pending after 0.7 s), UDP sends fail immediately with EPERM. With `reject` (`reject with icmpx type admin-prohibited`) a TCP connect fails at once (measured: errno 113 in under 10 ms). Until Dec 14, 2026 the default was `drop` (silent, nothing leaks to the app about the policy). The **interim default is now `reject`** (coordinator, Dec 14, 2026, pending the project owner's decision); `deny_mode = "drop"` still selects the silent behaviour. Note that a rejected UDP `sendto()` also fails with EPERM in the namespace test, like drop.
 
 ## Generated ruleset (shape)
 
@@ -191,7 +191,7 @@ All already `=y` in `kernel/config/wcos.config` since 4dfc4a0: `NF_TABLES`, `NF_
 
 ## Open decisions
 
-Interim defaults are in place for 1-3 (see top); tjt5560 decides.
+Interim defaults are in place for 1-3 (see top); the project owner decides.
 
 1. **Outbound default** for the shipped baseline: interim = allow with per-app blocks. Deny with per-app allows needs a prompt UI first. The generator supports both.
 2. **drop versus reject** for denied apps: interim = reject.

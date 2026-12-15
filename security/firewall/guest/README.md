@@ -26,7 +26,7 @@ Do not run `boot.sh` while another QEMU job is active (see `docs/WORKBOARD.md`);
 | Variable | Default | Meaning |
 |---|---|---|
 | `WCOS_KERNEL` | `kernel/boot/work/bzImage-wcos` (repo-relative) | kernel image to boot; copied to `work/bzImage.copy`, never modified |
-| `WCOS_FW_STAGE` | unset (use host tools) | prepared tree with `bin/busybox`, `usr/sbin/nft` and `lib/`, `lib64/` holding nft's libraries (`lib/modules` is dropped), e.g. `/scratch/lsm-check/stage` |
+| `WCOS_FW_STAGE` | unset (use host tools) | prepared tree with `bin/busybox`, `usr/sbin/nft` and `lib/`, `lib64/` holding nft's libraries (`lib/modules` is dropped), e.g. `/path/to/fw-stage` |
 | `WCOS_FW_WORK` | `security/firewall/guest/work` | output folder (the self-test uses a temp dir) |
 
 Without `WCOS_FW_STAGE`, busybox and nft are taken from the host (`command -v`, then `/usr/bin/busybox`, `/usr/sbin/nft`) together with their `ldd` libraries. The static `fwprobe` needs `gcc -static`.

@@ -297,7 +297,7 @@ def cmd_scan(a) -> int:
 
 
 def exit_code(results) -> int:
-    """Interim decision (coordinator, pending tjt5560): a per-file error verdict or a failed quarantine means the scan
+    """Interim decision (coordinator, pending the project owner): a per-file error verdict or a failed quarantine means the scan
     did not do what was asked, so it exits 2 even if something was also detected."""
     if any(r["verdict"] == "error" or "quarantine_error" in r for r in results):
         return 2

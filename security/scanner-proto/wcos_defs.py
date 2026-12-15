@@ -7,7 +7,7 @@
   wcos_defs.py rollback --store DIR --keys DIR [--json]
 
 Exit codes: 0 success; 2 any failure (fail closed, one line on stderr: "wcos-defs: <code>: <message>").
-Interim decision (pending tjt5560): every error exits 2. See docs/security/DEFINITIONS_UPDATE.md.
+Interim decision (pending the project owner): every error exits 2. See docs/security/DEFINITIONS_UPDATE.md.
 """
 import argparse
 import json

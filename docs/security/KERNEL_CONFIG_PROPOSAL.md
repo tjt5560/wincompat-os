@@ -41,8 +41,8 @@ BPF-LSM.
 
 On a **scratch copy** of the kernel tree (nothing under `kernel/boot/work/` was written; that
 temporary directory has been deleted). KernelBot's reviewed, merged draft of the same change, with
-a per-option table, is at `/scratch/wcos-merged.config` (notes beside it:
-`/scratch/NOTES.md`; outside the repo, draft only, not applied). The commands
+a per-option table, is in a merged config draft kept outside the repo (with notes;
+draft only, not applied). The commands
 used for the dry run were:
 
 ```sh
@@ -92,7 +92,7 @@ From guest boots of build 4dfc4a0; the fanotify and nftables rows come from the 
 | fanotify events | **passed** in the rerun on 4dfc4a0 (Dec 14, 2026, 21:32:41-21:32:46 ET): a `FAN_OPEN_PERM` event arrived; responding `FAN_ALLOW` let the open succeed (fd 3), responding `FAN_DENY` made it fail with errno 1 (EPERM) |
 | nftables rule loading | **passed** in the same rerun: a ruleset using `ct state`, `socket cgroupv2`/`transparent`/`mark`, `tcp reset` and `udp reject`, and `limit` + `log` loaded (`nft -f` rc 0). The log rule fired in dmesg, and a connection to the rejected port 9 got "connection refused". **Not exercised:** matching of the `socket cgroupv2` rule and per-rule counters |
 
-Log of the rerun: `/scratch/lsm-check/qemu-lsm-v2.log` (outside the repo). Still open for the
+Log of the rerun: the LSM-check QEMU log (outside the repo). Still open for the
 per-app firewall: the `socket cgroupv2` match itself (traffic from a process in the cgroup must be dropped) and the
 counters, which this run did not test.
 

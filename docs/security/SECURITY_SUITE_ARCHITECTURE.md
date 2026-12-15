@@ -312,7 +312,7 @@ the kernel except for the kernel features it configures (fanotify, BPF-LSM, nfta
 | definition update client | unprivileged + broker call to activate | timer-driven, `Restart=on-failure` | a crash during download or verification leaves the active slot untouched; a crash loop after activation triggers rollback to the previous slot |
 
 Fail-open versus fail-closed (decision for M2 real-time scanning, see
-[M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md); **PENDING tjt5560's decision**, M1_SPEC open
+[M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md); **PENDING the project owner's decision**, M1_SPEC open
 question 7, the text below is the recommendation, not a settled design): when the engine is unavailable, permission
 events are **allowed** with a visible "protection degraded" status by default, so a suite fault
 can never make the machine unusable; fail-closed is an enterprise policy option (M4).

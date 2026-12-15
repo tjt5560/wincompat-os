@@ -25,7 +25,7 @@ check "allow.nft: default allow -> unlisted allow rule" grep -q 'comment "out:sl
 check "wstest.nft covers the per-uid wineserver scope" grep -q 'wcos.slice/wineserver-1000.scope' "$R/wstest.nft"
 check "fallback.nft keeps outbound allow (unlisted allow)" grep -q 'comment "out:slice:unlisted:allow"' "$R/fallback.nft"
 # no scratch paths anywhere in the probe sources
-check "no /workspace/scratch path in the probe sources" bash -c '! grep -rIl "/workspace/scratch" "$1" --exclude-dir=work --exclude-dir=tests --exclude=README.md' _ "$G"
+check "no scratch-dir path in the probe sources" bash -c '! grep -rIl "/workspace/[s]cratch" "$1" --exclude-dir=work --exclude-dir=tests --exclude=README.md' _ "$G"
 
 # ---- nft -c on the generated non-bad rulesets (only where an unprivileged check works)
 NFT=$(command -v nft || true); [ -n "$NFT" ] || for c in /usr/sbin/nft /sbin/nft; do [ -x "$c" ] && NFT=$c && break; done

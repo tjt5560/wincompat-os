@@ -407,7 +407,7 @@ def iter_paths(paths):
 
 
 def exit_code(results) -> int:
-    """Same rule as wcos_scan.exit_code (interim decision, pending tjt5560): per-file errors and failed quarantines exit 2."""
+    """Same rule as wcos_scan.exit_code (interim decision, pending the project owner): per-file errors and failed quarantines exit 2."""
     if any(r["verdict"] == "error" or "quarantine_error" in r for r in results):
         return 2
     if any(r["verdict"] == "malicious" for r in results):
