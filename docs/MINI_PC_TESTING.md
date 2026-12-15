@@ -51,7 +51,9 @@ Read-only probe by Jasper at 21:43:
 
 **Update 21:53:** tjt5560 installed QEMU for Windows 11.1.94 at `C:\Program Files\qemu\`. It does not run: every launch, `--version` included, exits with 0xC0E90002 and prints nothing. The cause is Windows **Smart App Control**, which is on (state 1). Its Code Integrity log shows events 3033/3077 blocking QEMU's unsigned DLLs (`libcapstone.dll`, `libsasl2-3.dll`) from loading. The QEMU-for-Windows + WHPX route is blocked unless Smart App Control is turned off. Turning it off is one-way: re-enabling it needs a Windows reset. Recommended route: **WSL2** (Microsoft-signed, so Smart App Control stays on), running Linux QEMU with KVM through nested virtualization. That reuses the box's bash scripts and smoke.py unchanged. Decision pending with tjt5560/Grok.
 
+**Update 22:00, route chosen: WSL2.** WSL 3.0.5 is installed (PC rebooted 21:56), and Jasper installed Debian into WSL2 with `wsl --install -d Debian --no-launch`. Inside it: kernel `6.18.58.1-microsoft-standard-WSL2`, **`/dev/kvm` present** (`crw-rw---- root kvm 10,232`), 12 vCPUs and 12 GB RAM (the WSL default). No user account was created, so run commands as `wsl.exe -d Debian -u root -- ...`. QEMU isn't installed inside Debian yet (`apt-get install qemu-system-x86 ovmf`). Files reach WSL through `C:\WCOS-VM\` = `/mnt/c/WCOS-VM/`; copy them into the WSL filesystem before running, for speed. The QEMU-for-Windows install at `C:\Program Files\qemu\` is unused (blocked by Smart App Control).
+
 ### Runner results
 | Date | Who | Test | Virtualization | Result |
 |---|---|---|---|---|
-| (pending) | KernelBot/TestBot | first boot (`boot-test` equivalent) | QEMU + WHPX | blocked: Smart App Control blocks unsigned QEMU DLLs (21:53) |
+| (pending) | KernelBot | first boot via `run-wcos.sh` | WSL2 Debian + QEMU/KVM | ready to start: /dev/kvm present (22:00) |
