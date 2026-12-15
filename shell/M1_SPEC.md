@@ -27,8 +27,11 @@ without instructions.
 | Notifications | toasts + action centre list | freedesktop notifications spec |
 | Session | login screen handoff, lock, logout, restart, shutdown | logind |
 
-Mockup (UX iteration only, not product code): `shell/mockup/` (HTML/CSS/JS), screenshots
-`shell/mockup/screenshot-start-open.png` and `screenshot-desktop.png`, rendered by a test.
+Mockup (UX iteration only, not product code): `shell/mockup/` (HTML/CSS/JS), screenshot baselines
+in `shell/mockup/baseline/` (e.g. `shell/mockup/baseline/screenshot-start-open.png` and
+`screenshot-desktop.png`). Each test run writes its screenshots to the git-ignored
+`testing/results/shell-mockup/<run-id>/` (or `--out DIR`) and compares them pixel by pixel with
+the baselines; `--update-baselines` refreshes them after an intentional mockup change.
 
 ### Interfaces
 
@@ -126,7 +129,7 @@ Shell M1 (M9) instead of waiting for Settings in Shell M2 (M15): a minimal
 ### Mockup status (Dec 14, 2026)
 
 `shell/mockup` implements P1–P2, P4–P7, P9–P12 (and the local-search part of P8) and
-renders them headlessly: 6 screenshots and 18 automated cases in `python3 shell/mockup/screenshot.py`
+renders them headlessly: 6 screenshots checked against the baselines in `shell/mockup/baseline/` and 18 automated cases in `python3 shell/mockup/screenshot.py`
 (each toggle has its own cases, plus persistence, reset, 600 fuzz-style corrupt-settings payloads,
 no-ads and zero-external-requests checks). P3 is covered for the mockup's 1366×768 viewport only;
 scaling and keyboard checks, performance numbers and the native toolkit (ADR-0003) remain to do.

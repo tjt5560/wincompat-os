@@ -5,11 +5,57 @@ Serves the folder over a throwaway localhost HTTP server (the box's Chrome does
 not execute scripts for file:// pages). Fails on any JavaScript error, any non-local
 network request, or any failed case, so it doubles as a smoke test.
 
-Every case runs in a fresh browser context so saved settings never leak between cases."""
-import functools, http.server, json, pathlib, random, shutil, sys, threading
-from playwright.sync_api import sync_playwright
+Every case runs in a fresh browser context so saved settings never leak between cases.
 
+Screenshots: each run writes its 6 PNGs to testing/results/shell-mockup/<run-id>/ (git-ignored),
+or to --out DIR. Each PNG is compared pixel by pixel with the committed baseline in
+shell/mockup/baseline/. A pixel counts as changed when any RGB channel differs by more than
+PIXEL_THRESHOLD; an image fails when more than MAX_CHANGED_FRACTION of its pixels changed or
+the size differs. Failures print one line per image, and a diff PNG (baseline faded, changed
+pixels in red) is written next to the run's screenshots. When the mockup changes on purpose,
+rerun with --update-baselines to replace the baselines with this run's screenshots.
+
+Exit codes: 0 = pass, 1 = failure, 77 = SKIP (Playwright, a browser, or Pillow missing)."""
+import argparse, datetime, functools, http.server, json, os, pathlib, random, shutil, sys, threading
+
+SKIP_EXIT = 77
 HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+BASELINE_DIR = HERE / "baseline"
+PIXEL_THRESHOLD = 8            # per-channel difference ignored as rendering noise (0-255)
+MAX_CHANGED_FRACTION = 0.001   # up to 0.1% of pixels may change before an image fails
+READY_TIMEOUT_MS = 15000
+
+def skip(reason):
+    print(f"SKIP: shell mockup render: {reason}")
+    sys.exit(SKIP_EXIT)
+
+ap = argparse.ArgumentParser(description="Render and test the WCOS shell mockup, comparing screenshots with baselines.")
+ap.add_argument("--out", type=pathlib.Path, help="directory for this run's screenshots (default: testing/results/shell-mockup/<run-id>/)")
+ap.add_argument("--update-baselines", action="store_true", help="replace shell/mockup/baseline/*.png with this run's screenshots")
+args = ap.parse_args()
+
+try:
+    from playwright.sync_api import sync_playwright, Error as PlaywrightError
+except ImportError:
+    skip("Playwright for Python is not installed")
+try:
+    from PIL import Image, ImageChops
+except ImportError:
+    skip("Pillow (PIL) is not installed, needed for the baseline comparison")
+
+def find_browser(p):
+    """Return the browser executable to launch, or None when no browser is available."""
+    for name in ("google-chrome", "chromium", "chromium-browser"):
+        exe = shutil.which(name)
+        if exe:
+            return exe
+    bundled = p.chromium.executable_path
+    return bundled if bundled and os.path.exists(bundled) else None
+
+run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
+OUT = (args.out if args.out else ROOT / "testing" / "results" / "shell-mockup" / run_id).resolve()
+
 T = "time=2026-12-14T20:30:00"
 SHOTS = {  # screenshot name -> query string
     "screenshot-start-open.png": f"?start=open&{T}",
@@ -234,48 +280,125 @@ def corrupt_settings_fall_back_to_defaults(page, go):
 def no_external_network_requests(page, go):
     go(f"?start=open&{T}")
     page.fill("#start-search", "hello")
-    page.wait_for_timeout(200)
+    page.locator("#results .res-local, #results .res-none, #results .res-web").first.wait_for(
+        state="attached", timeout=READY_TIMEOUT_MS)
+    settle(page)  # let any request the search might start be issued before checking
     assert not external, external  # telemetry/ads would show up here
 
-with sync_playwright() as p:
-    exe = shutil.which("google-chrome") or shutil.which("chromium")  # system browser if present
-    b = p.chromium.launch(args=["--no-sandbox"], executable_path=exe) if exe else p.chromium.launch(args=["--no-sandbox"])
+# Readiness: the page is ready once it has loaded, fonts are loaded, the mockup script has built
+# the Explorer rows, pinned grid and taskbar, the clock shows a time, and the requested panels
+# have the expected visibility. Then two animation frames pass so layout and paint are done.
+READY_JS = """(want) => document.readyState === 'complete' && document.fonts.status === 'loaded'
+    && document.querySelectorAll('#filerows tr').length === 6
+    && document.querySelectorAll('#pinned .pin').length === 12
+    && document.querySelectorAll('#taskbar .tb-app').length > 0
+    && (document.querySelector('#clock') || {}).textContent.trim().length > 0
+    && (!want.start || !document.querySelector('#startmenu').hidden)
+    && (!want.settings || !document.querySelector('#settings').hidden)"""
+SETTLE_JS = """() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))"""
 
-    def fresh():
-        ctx = b.new_context(viewport={"width": VW, "height": VH})
-        page = ctx.new_page()
-        page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
-        page.on("request", lambda r: not r.url.startswith(("http://127.0.0.1", "data:")) and external.append(r.url))
-        def go(q):
-            page.goto(base + q); page.wait_for_timeout(120)
-        return ctx, page, go
+def settle(page):
+    page.evaluate(SETTLE_JS)
 
-    for name, q in SHOTS.items():  # screenshots + render sanity, default storage each time
-        ctx, page, go = fresh()
-        go(q)
-        rows = page.locator("#filerows tr").count(); pins = page.locator("#pinned .pin").count()
-        start_open = page.locator("#startmenu").is_visible()
-        if rows != 6 or pins != 12 or start_open != ("start=open" in q):
-            problems.append(f"{name}: rows={rows} pins={pins} start_open={start_open}")
-        page.screenshot(path=str(HERE / name))
-        print(f"{name}: file rows={rows} pinned={pins} start_open={start_open}")
-        ctx.close()
+pw = sync_playwright().start()
+exe = find_browser(pw)
+if not exe:
+    pw.stop(); skip("no Chromium/Chrome browser found (system browser or Playwright's own)")
+try:
+    b = pw.chromium.launch(args=["--no-sandbox"], executable_path=exe)
+except PlaywrightError as e:
+    pw.stop()
+    msg = str(e)
+    if "Executable doesn't exist" in msg or "Failed to launch" in msg and "No such file" in msg:
+        skip(f"browser {exe} could not be launched: {msg.splitlines()[0]}")
+    raise
 
-    for fn in CASES:
-        ctx, page, go = fresh()
-        try:
-            fn(page, go); results.append((fn.__name__, True, ""))
-        except Exception as e:  # noqa: BLE001 - report every failing case
-            results.append((fn.__name__, False, f"{type(e).__name__}: {str(e)[:300]}"))
-        ctx.close()
-    b.close()
+OUT.mkdir(parents=True, exist_ok=True)  # only once a browser is actually available
+
+
+def fresh():
+    ctx = b.new_context(viewport={"width": VW, "height": VH})
+    page = ctx.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+    page.on("request", lambda r: not r.url.startswith(("http://127.0.0.1", "data:")) and external.append(r.url))
+    def go(q):
+        page.goto(base + q, wait_until="load", timeout=READY_TIMEOUT_MS)
+        want = {"start": "start=open" in q, "settings": "settings=open" in q}
+        page.wait_for_function(READY_JS, arg=want, timeout=READY_TIMEOUT_MS)
+        settle(page)
+    return ctx, page, go
+
+for name, q in SHOTS.items():  # screenshots + render sanity, default storage each time
+    ctx, page, go = fresh()
+    go(q)
+    rows = page.locator("#filerows tr").count(); pins = page.locator("#pinned .pin").count()
+    start_open = page.locator("#startmenu").is_visible()
+    if rows != 6 or pins != 12 or start_open != ("start=open" in q):
+        problems.append(f"{name}: rows={rows} pins={pins} start_open={start_open}")
+    page.screenshot(path=str(OUT / name))
+    print(f"{name}: file rows={rows} pinned={pins} start_open={start_open}")
+    ctx.close()
+
+for fn in CASES:
+    ctx, page, go = fresh()
+    try:
+        fn(page, go); results.append((fn.__name__, True, ""))
+    except Exception as e:  # noqa: BLE001 - report every failing case
+        results.append((fn.__name__, False, f"{type(e).__name__}: {str(e)[:300]}"))
+    ctx.close()
+b.close()
+pw.stop()
 srv.shutdown()
+
+# ---- baseline comparison ---------------------------------------------------------------
+def compare(name):
+    """Return (ok, message). Writes a diff image when the screenshot differs from its baseline."""
+    shot, base_png = OUT / name, BASELINE_DIR / name
+    if not shot.exists():
+        return False, f"{name}: screenshot was not written to {shot}"
+    if args.update_baselines and (problems or errors):
+        return False, f"{name}: baseline NOT updated because this run had render problems or JavaScript errors"
+    if args.update_baselines:
+        BASELINE_DIR.mkdir(exist_ok=True)
+        shutil.copyfile(shot, base_png)
+        return True, f"{name}: baseline updated from {shot}"
+    if not base_png.exists():
+        return False, f"{name}: no baseline at {base_png} (run with --update-baselines to create it)"
+    with Image.open(shot) as a, Image.open(base_png) as bimg:
+        new, old = a.convert("RGB"), bimg.convert("RGB")
+    if new.size != old.size:
+        return False, f"{name}: size {new.size[0]}x{new.size[1]} differs from baseline {old.size[0]}x{old.size[1]}"
+    diff = ImageChops.difference(new, old)
+    r_, g_, b_ = diff.split()
+    worst = ImageChops.lighter(ImageChops.lighter(r_, g_), b_)
+    mask = worst.point(lambda v: 255 if v > PIXEL_THRESHOLD else 0)
+    changed = mask.histogram()[255]
+    total = new.size[0] * new.size[1]
+    frac = changed / total
+    if frac > MAX_CHANGED_FRACTION:
+        bbox = mask.getbbox()
+        faded = Image.blend(old, Image.new("RGB", old.size, "white"), 0.7)
+        faded.paste((255, 0, 0), mask=mask)
+        diff_path = OUT / (name[:-4] + ".diff.png")
+        faded.save(diff_path)
+        return False, (f"{name}: DIFFERS from baseline: {changed} of {total} pixels changed "
+                       f"({frac:.3%} > {MAX_CHANGED_FRACTION:.3%}), max channel delta {worst.getextrema()[1]}, "
+                       f"changed area {bbox}; diff image {diff_path}")
+    return True, f"{name}: matches baseline ({changed} of {total} pixels changed, {frac:.3%})"
+
+comparisons = [compare(name) for name in SHOTS]
+for ok, msg in comparisons:
+    print(("  ok   " if ok else "  FAIL ") + msg)
+base_failed = sum(1 for ok, _ in comparisons if not ok)
+verb = "updated" if args.update_baselines else "matched"
+print(f"screenshot baselines: {len(comparisons) - base_failed} {verb}, {base_failed} differ  (run output: {OUT})")
 
 for n, ok, msg in results:
     print(("  ok   " if ok else "  FAIL ") + n + (f"  {msg}" if msg else ""))
 passed = sum(1 for _, ok, _ in results if ok); failed = len(results) - passed
 print(f"shell mockup tests: {passed} passed, {failed} failed")
-if errors or problems or failed or external:
-    print("FAILED:", *errors, *problems, *external, sep="\n  "); sys.exit(1)
+if errors or problems or failed or external or base_failed:
+    diffs = [msg for ok, msg in comparisons if not ok]
+    print("FAILED:", *errors, *problems, *diffs, *external, sep="\n  "); sys.exit(1)
 print("mockup render OK")
