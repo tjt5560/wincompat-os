@@ -47,6 +47,8 @@ Read-only probe by Jasper at 21:43:
 
 **Recommended setup (tjt5560's step, because it needs admin and a reboot):** Enable the Windows feature "Windows Hypervisor Platform". Then install the free official QEMU for Windows build, which qemu.org links to. Its `qemu-system-x86_64 -accel whpx` takes the same kernel, initramfs and rootfs images and nearly the same command lines as the box. WSL2 with nested KVM is the alternative if WHPX proves flaky.
 
+**Result labels:** smoke.py records the runner as `--runner` or `WCOS_RUNNER` and the accelerator as `WCOS_QEMU_ACCEL` (see testing/README.md, commit 1f1c40c). PC runs are labelled `minipc-whpx`, or `minipc-tcg` when they fall back to software emulation. Box runs stay labelled `box`.
+
 ### Runner results
 | Date | Who | Test | Virtualization | Result |
 |---|---|---|---|---|
