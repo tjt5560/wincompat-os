@@ -21,11 +21,13 @@ monitoring, sandboxing and the firewall need. Checked by reading
 | `CONFIG_BPF_LSM` (+ `bpf` in `CONFIG_LSM`) | absent / `bpf` not listed | y | process, exec, rename and socket hooks for the process monitor and behavioural rules | M2 |
 | `CONFIG_CGROUP_BPF` | absent | y | per-app firewall by cgroup | M2 |
 | `CONFIG_NF_TABLES`, `CONFIG_NF_TABLES_INET`, `CONFIG_NF_CONNTRACK` | not set | y | inbound/outbound firewall | M1 |
+| `CONFIG_NFT_CT`, `CONFIG_NFT_SOCKET`, `CONFIG_NFT_REJECT`, `CONFIG_NFT_REJECT_INET`, `CONFIG_NFT_LIMIT`, `CONFIG_NFT_LOG` | absent | **y (built in)** | stateful rules (ct state), per-app rules by cgroup (socket cgroupv2), reject verdict, rate limiting, drop logging. Added by KernelBot | M1 |
 | `CONFIG_SECURITY_LANDLOCK` | not set | y | engine sandbox; app sandboxing (Security M2) | M2 |
 | `CONFIG_SECURITY_YAMA` | not set | y | restrict `ptrace` between processes (anti-injection) | M2–M3 |
 | `CONFIG_AUDIT`, `CONFIG_AUDITSYSCALL` | y (build) | y | audit trail | M1 |
 | `CONFIG_X86_USER_SHADOW_STACK` | not set | y | CET / shadow-stack exploit mitigation (needs CET-capable CPU at runtime; harmless elsewhere) | M3 |
-| `CONFIG_IMA`, `CONFIG_IMA_APPRAISE`, `CONFIG_EVM`, `CONFIG_INTEGRITY_SIGNATURE` | not set | y | integrity appraisal, tamper protection | M3–M4 |
+| `CONFIG_IMA`, `CONFIG_EVM`, `CONFIG_INTEGRITY_SIGNATURE` | not set | y | integrity measurement, tamper protection | M3–M4 |
+| `CONFIG_IMA_APPRAISE` | not set | **deferred** (left out, see Decisions) | appraisal, once measurement has run for a while | M3–M4 |
 | `CONFIG_MODULE_SIG`, `CONFIG_SECURITY_LOCKDOWN_LSM` | not set | y | existing Security M1 signing/lockdown scope | M1 (M10) |
 | `CONFIG_FORTIFY_SOURCE`, `CONFIG_INIT_ON_ALLOC_DEFAULT_ON`, `CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT` | not set | y | kernel hardening baseline | M1 baseline |
 
@@ -37,11 +39,14 @@ BPF-LSM.
 
 ## Verification performed
 
-On a **copy** of the kernel tree in `/tmp/wcos-kcfg-proposal/` (nothing under `kernel/boot/work/`
-was written):
+On a **scratch copy** of the kernel tree (nothing under `kernel/boot/work/` was written; that
+temporary directory has been deleted). KernelBot's reviewed, merged draft of the same change, with
+a per-option table, is at `/scratch/wcos-merged.config` (notes beside it:
+`/scratch/NOTES.md`; outside the repo, draft only, not applied). The commands
+used for the dry run were:
 
 ```sh
-cp -a kernel/boot/work/linux-7.3.9 /tmp/wcos-kcfg-proposal/linux && cd /tmp/wcos-kcfg-proposal/linux
+cp -a kernel/boot/work/linux-7.3.9 "$SCRATCH/linux" && cd "$SCRATCH/linux"
 ./scripts/kconfig/merge_config.sh -m .config /workspace/wincompat-os/kernel/config/wcos.config \
     /workspace/wincompat-os/docs/security/security-suite.proposed.config
 make olddefconfig
@@ -53,14 +58,29 @@ kept. The merge reported only expected "redefined" notices where the proposal tu
 the defconfig had off. **The kernel was not rebuilt and not booted with these options**; that is a
 Kernel-team step.
 
+## Decisions (Dec 14, 2026, aligned with KernelBot's merged draft)
+
+1. **`CONFIG_IMA_APPRAISE` is deferred.** Enable IMA measurement first; add appraisal only after a
+   policy has been tested (M3–M4). It is removed from the fragment.
+2. **`CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,integrity,bpf"`** is the agreed list.
+3. **BTF (`CONFIG_DEBUG_INFO_BTF`) is deferred until the M2 BPF-LSM process monitor.** BPF-LSM
+   itself does not need BTF at build time, but CO-RE programs and bpftool do. BTF needs DWARF
+   debug info and `pahole` (package `dwarves`, not installed), so it needs a separate kernel
+   rebuild with a longer build and bigger objects. Until then the build stays
+   `CONFIG_DEBUG_INFO_NONE=y`.
+4. **`CONFIG_NFT_CT`, `CONFIG_NFT_SOCKET`, `CONFIG_NFT_REJECT`, `CONFIG_NFT_REJECT_INET`,
+   `CONFIG_NFT_LIMIT` and `CONFIG_NFT_LOG` must be `=y`, not `=m`.** `build-kernel.sh` builds only
+   `bzImage` and no modules, so a modular option would be missing at run time. Rule for this
+   kernel: every option the suite needs is built in.
+
 ## Risks and notes
 
 - BPF syscall availability: unprivileged BPF stays disabled (`BPF_UNPRIV_DEFAULT_OFF`); only the
   privileged broker loads programs.
 - Lockdown and module signing interact with out-of-tree drivers and with Wine's expectations
   only indirectly; Kernel and Drivers should review before merging.
-- IMA appraisal with a wrong policy can stop programs from running; enable measurement first,
-  appraisal later (M3–M4).
+- IMA appraisal with a wrong policy can stop programs from running; measurement first,
+  appraisal deferred (Decisions, item 1).
 - Shadow stack support for Wine processes depends on Wine and the toolchain marking binaries as
   compatible; to be evaluated by Compat in M3.
 
