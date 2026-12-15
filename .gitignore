@@ -3,6 +3,7 @@ compat/peloader/build/
 kernel/boot/work/
 kernel/boot/initramfs/
 testing/results/
+testing/evidence/
 *.o
 *.cpio
 *.cpio.gz
