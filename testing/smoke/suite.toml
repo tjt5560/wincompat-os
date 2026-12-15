@@ -234,12 +234,13 @@ timeout = 60
 
 # Kernel b515cfe/ce3deea: static host checks of the WCOS_WINE=1 systemd image variant (no QEMU, no root).
 # The image checks only run when WCOS_WINE_IMAGE=<img> is set (56 passed); without it the test prints
-# "skip image check" and 46 passed, whether or not work/wcos-systemd-wine.img exists. env -u keeps it
-# host-only (46) even if the caller's environment sets WCOS_WINE_IMAGE. Host: 46/0 in ~0.06 s.
+# "skip image check" and 50 passed, whether or not work/wcos-systemd-wine.img exists. env -u keeps it
+# host-only (50) even if the caller's environment sets WCOS_WINE_IMAGE. Host: 50/0 in ~0.06 s.
+# 50/0 since Kernel's .wcos/prefix tmpfiles host checks (in 390c0d9); 62/0 against image 3be4c3d0.
 [[test]]
 name = "kernel.systemd-image.wine-image-unit"
 cmd = "env -u WCOS_WINE_IMAGE python3 kernel/systemd-image/tests/test_wine_image.py"
-expect_stdout = ["test_wine_image: 46 passed, 0 failed", "skip image check"]
+expect_stdout = ["test_wine_image: 50 passed, 0 failed", "skip image check"]
 forbid_stdout = ["  FAIL "]
 requires = ["python3", "bash", "env"]
 tags = ["fast", "kernel"]
