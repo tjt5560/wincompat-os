@@ -52,6 +52,7 @@ Flow of a real launch (client = user, helper = root through sudo):
 | `/usr/bin/wcos-run` | the user | client, binfmt interpreter, `--dry-run` |
 | `/usr/libexec/wcos/wcos-run-helper` | root (sudo) | validate, derive, start |
 | `/usr/libexec/wcos/wcos-gate` | app uid, in the scope | wait for "firewall is in place" |
+| `/usr/libexec/wcos/wcos_scan.py` | imported by the helper and by `wcos-run` | scan-hook D-Bus client (needs python3-dbus-next) |
 | `/etc/wcos/launcher.conf` | root-owned TOML | slice, run-as account, tool paths, switches |
 | `/etc/wcos/firewall.toml` | root-owned | the security policy |
 
@@ -260,15 +261,24 @@ execs wine with the same clean environment. No firewall re-apply (the scope is a
 relies on systemd tolerating foreign pids in a scope it created (it does track the cgroup, not the pid list).
 The dry-run reports this as `mode=join-scope`.
 
-## 10a. Scan hook before the gate is released (design, agreed with Security)
+## 10a. Scan hook (implemented Dec 15, 2026, host-tested only)
 
-Design only; not implemented. The agreed D-Bus interface, fail-closed rules and the exact step order are in
-[SCAN_HOOK.md](SCAN_HOOK.md) section 10. In short: after the firewall apply succeeds and before `go` is written to the
-gate FIFO, the helper opens the exe (`O_RDONLY|O_NOFOLLOW`), reads the broker `State`, calls `Scan` (30 s timeout, one
-retry after 500 ms on `Busy`), validates the verdict dict, and re-stats the path right before `go`. Only a `clean`
-verdict continues. Any failure tears the gate down like a failed firewall apply, prints
-`wcos-run: blocked: <file>: <reason>` and exits 126. The join-scope path has no gate, so the scan runs before the
-process starts; the child-exec path inside a scope scans in `wcos-run` before `exec`ing wine.
+The contract and details are in [SCAN_HOOK.md](SCAN_HOOK.md) sections 10.6.1 and 10.8. The client is
+`compat/launcher/wcos_scan.py` (dbus-next). If dbus-next is missing, the launch is blocked.
+
+Helper order:
+- **Before the lock:** open the exe with `O_RDONLY|O_NOFOLLOW`, fstat, read State, call Scan (30 s timeout, one retry
+  after 500 ms on Busy) and validate the verdict.
+- **Under the lock:** State re-read, re-stat, `wcos_fw apply`, re-stat again, then `go` (new scope) or `Popen`
+  (join scope).
+
+The child-exec path in `wcos-run` scans before it execs wine. Any failure prints
+`wcos-run: blocked: <file>: <reason>` and exits 126; only `clean` proceeds.
+
+The system bus is always used. `WCOS_SECURITY_BUS_ADDRESS` and `WCOS_SCAN_TEST_TIMEOUT` are honoured only under the
+test switch (`WCOS_TEST_MODE=1`, `--plan` and a test `--config`). Anywhere else they are refused with exit 126.
+
+Not run yet on a real system bus, under systemd, or in the guest.
 
 ## 11. Exit code, stdio, signals
 
@@ -339,10 +349,16 @@ rule, disabling the symlink check, removing the dry-run placeholder and making a
 turn it red. The cross-check reads the security suite's current output; while their 16-hex change is in progress in their
 working tree, that output is not final.
 
+Scan hook: sections 9 and 10 of the same file run 33 `SCAN-CASE` checks against Security's fake broker on a private
+`dbus-daemon`. They add about 10 s to the run. Without `dbus-daemon` or dbus-next, the broker cases SKIP and print
+the reason (see [SCAN_HOOK.md](SCAN_HOOK.md) 11.1).
+
 ## 15. Open items
 
 * Real run on a systemd image (a kernel-side QEMU slot): `wcos-run /opt/wcos/appdirs/…/7za.exe` end to end, then check
   `cat /proc/<pid>/cgroup`, `nft list ruleset` for the app path, wineserver scope, join-scope, signal handling.
 * Decided by the coordinator (interim): `run_as = wcos-app`, gate on and fails closed, `wcos-wine` is the MZ handler in the
   systemd image. Decided by the coordinator: the wineserver scope is `wcos.slice/wineserver-<uid>.scope` (default `wineserver_scope = "wineserver-uid"`).
+* Scan hook in the image: install `wcos_scan.py` beside the helper, add python3-dbus-next and a system
+  `dbus-daemon`, and install Security's broker and policy. Then test a real launch on the system bus.
 * A sudo-less path for the test suite's QEMU runs: tests that call Wine directly keep working; the launcher is additive.

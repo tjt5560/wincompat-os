@@ -9,9 +9,13 @@ name, the slice, the uid/gid and the full systemd-run argv.
   wcos-run-helper --plan [--json] [--config F] --exec EXE [--cwd D] [--env K=V]... [-- ARGS]
       Compute and print the plan. No side effects, needs no privilege.
   wcos-run-helper --exec EXE ...            (root only)
-      Do it: wineserver scope, gate, firewall apply, start, wait, exit code.
+      Do it: scan (before the lock), then under the lock wineserver scope, gate,
+      State re-read + re-stat, firewall apply, re-stat, "go", wait, exit code.
 
-Python 3.11+ (tomllib), standard library only.
+The scan-hook client lives in wcos_scan.py beside this file (dbus-next, imported lazily;
+missing = launch blocked). See docs/compat/SCAN_HOOK.md section 10.
+
+Python 3.11+ (tomllib); standard library only, except dbus-next for the scan hook.
 """
 import argparse, errno, fcntl, importlib.util, json, os, pwd, re, shlex, signal, sys
 import stat, subprocess, sys, time, tomllib
@@ -120,6 +124,44 @@ def load_conf(path, plan_mode):
     return conf
 
 
+def test_switch(config_arg, plan_mode):
+    """The one explicit test switch: WCOS_TEST_MODE=1 in the helper's environment AND plan mode
+    AND an explicit --config that is not the installed /etc/wcos/launcher.conf. A real launch
+    (root, no --plan, sudo env_reset) can never satisfy it. It gates use_gate = false and the
+    scan-hook test variables (WCOS_SECURITY_BUS_ADDRESS, WCOS_SCAN_TEST_TIMEOUT)."""
+    if os.environ.get("WCOS_TEST_MODE") != "1":
+        return False
+    if not (plan_mode and config_arg):
+        return False
+    return os.path.realpath(config_arg) != os.path.realpath(CONF_PATH)
+
+
+_SCAN = []
+
+
+def scan_module():
+    """wcos_scan.py from this program's own directory (root-owned /usr/libexec/wcos when installed)."""
+    if not _SCAN:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos_scan.py")
+        spec = importlib.util.spec_from_file_location("wcos_scan", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SCAN.append(mod)
+    return _SCAN[0]
+
+
+def scan_context(plan, S):
+    return {"app_id": plan["id"], "exe_path": plan["exe"], "purpose": S.PURPOSE}
+
+
+def block(S, path, b, rc=126):
+    """Print the agreed blocked line (plus a diagnostic) and exit 126. Nothing was started."""
+    sys.stderr.write(S.blocked_line(path, b.reason))
+    if b.detail:
+        sys.stderr.write("wcos-run-helper: scan: %s\n" % S.printable(b.detail, 300))
+    sys.exit(rc)
+
+
 def use_gate_allowed(conf, config_arg, plan_mode):
     """use_gate = false is for unit tests only and fails closed. It is honoured only when
     WCOS_TEST_MODE=1 is in the helper's environment AND a test policy is in use. The test
@@ -128,11 +170,7 @@ def use_gate_allowed(conf, config_arg, plan_mode):
     with env_reset, never sees WCOS_TEST_MODE, so it always refuses use_gate = false."""
     if conf["use_gate"]:
         return True
-    if os.environ.get("WCOS_TEST_MODE") != "1":
-        return False
-    if not (plan_mode and config_arg):
-        return False
-    return os.path.realpath(config_arg) != os.path.realpath(CONF_PATH)
+    return test_switch(config_arg, plan_mode)
 
 
 class PlaceholderUser:
@@ -346,6 +384,8 @@ def print_plan(plan, as_json):
     print("dropped_env=" + ",".join(p["dropped_env"]))
     for s in p["steps"]:
         print("step %s%s: %s" % (s["name"], " (skipped)" if s.get("skipped") else "", shlex.join(s["argv"])))
+    if "verdict" in p:
+        print("scan=%s defs_version=%s calls=%d" % (p["verdict"], p["defs_version"], p["scan_calls"]))
     print("argv: " + shlex.join(p["steps"][2]["argv"]))
 
 
@@ -451,24 +491,56 @@ def scope_present(plan):
     return os.path.exists(os.path.join(plan["_cg_dir"], "cgroup.procs"))
 
 
-def run_real(plan, conf, pw):
+def run_real(plan, conf, pw, S, bus):
+    # Scan hook, part 1 (SCAN_HOOK 10.6.1): open+fstat, State, Scan with retry and verdict
+    # validation run BEFORE the launch lock, so a slow scan does not stall other launches.
+    # Nothing has been started yet, so a block here just exits 126.
+    address, timeout = bus
+    hook = S.ScanHook(plan["exe"], scan_context(plan, S), address, timeout)
+    try:
+        hook.prescan()
+    except S.Blocked as b:
+        hook.close()
+        block(S, plan["exe"], b)
+    except Exception as e:
+        hook.close()
+        block(S, plan["exe"], S.Blocked("scan failed", "internal error: %r" % (e,)))
     os.makedirs(conf["run_dir"], 0o755, exist_ok=True)
     lock = open(os.path.join(conf["run_dir"], "lock"), "a")
     fcntl.flock(lock, fcntl.LOCK_EX)
-    ensure_wineserver(plan, conf)
     env = clean_env(plan)
     if plan["mode"] == "join-scope":
         # The scope is already covered, but the wineserver may have restarted in a new scope since the
         # last apply, so apply again and require our wineserver scope in the result before starting.
-        fw = subprocess.run(plan["steps"][1]["argv"], capture_output=True, text=True)
-        fw_ok, why = firewall_ok(fw.returncode, fw.stdout, plan)
-        if not fw_ok:
+        # Scan hook, part 2 (under the lock): State re-read and re-stat before the apply, re-stat again
+        # right before the process starts. There is no gate here, so all of it precedes Popen.
+        try:
+            ensure_wineserver(plan, conf)
+            hook.confirm()
+            fw = subprocess.run(plan["steps"][1]["argv"], capture_output=True, text=True)
+            fw_ok, why = firewall_ok(fw.returncode, fw.stdout, plan)
+            if not fw_ok:
+                raise Reject("firewall", "%s (rc=%d): %s" % (why, fw.returncode, fw.stderr.strip()[:300]))
+            hook.recheck()
+        except BaseException as e:
+            hook.close()
             lock.close()
-            fatal("firewall", "%s (rc=%d): %s" % (why, fw.returncode, fw.stderr.strip()[:300]), 1)
+            if isinstance(e, S.Blocked):
+                block(S, plan["exe"], e)
+            if isinstance(e, Reject):
+                fatal(e.code, e.msg, 1)
+            raise
         child = subprocess.Popen(plan["_app_cmd"], env=env, cwd=plan["cwd"], preexec_fn=join_and_drop(plan, pw))
+        hook.close()
         lock.close()
         forward_signals(child)
         return exit_code(child)
+    try:
+        ensure_wineserver(plan, conf)
+    except BaseException:
+        hook.close()
+        lock.close()
+        raise
     fifo = plan["_gate_fifo"]
     use_gate = conf["use_gate"]
     if use_gate:
@@ -482,6 +554,9 @@ def run_real(plan, conf, pw):
         # so apply runs only after the cgroup is there.
         if not wait_for(lambda: scope_present(plan), child, 10):
             raise Reject("scope-missing", "scope cgroup %s never appeared" % plan["cgroup"])
+        # Scan hook, part 2 (under the lock, SCAN_HOOK 10.6.1): State re-read, then re-stat of the
+        # exe path and the kept fd. A degraded/unreadable State or a changed file blocks (126).
+        hook.confirm()
         fw = subprocess.run(plan["steps"][1]["argv"], capture_output=True, text=True)
         fw_ok, why = firewall_ok(fw.returncode, fw.stdout, plan)
         if fw_ok and not scope_present(plan):
@@ -491,10 +566,12 @@ def run_real(plan, conf, pw):
         if not fw_ok and (use_gate or conf["on_firewall_failure"] == "block"):
             raise Reject("firewall", "%s (rc=%d): %s" % (why, fw.returncode, fw.stderr.strip()[:300]))
         if not use_gate:
+            hook.close()
             lock.close()
             forward_signals(child)
             return exit_code(child)
-        # release the gate
+        # Re-stat once more right before "go" (the apply ran in between), then release the gate.
+        hook.recheck()
         deadline = time.time() + 10
         while True:
             try:
@@ -514,7 +591,10 @@ def run_real(plan, conf, pw):
             os.unlink(fifo)
         except OSError:
             pass
+        hook.close()
         lock.close()
+        if isinstance(e, S.Blocked):
+            block(S, plan["exe"], e)
         if isinstance(e, Reject):
             fatal(e.code, e.msg, 1)
         raise
@@ -522,9 +602,41 @@ def run_real(plan, conf, pw):
         os.unlink(fifo)
     except OSError:
         pass
+    hook.close()
     lock.close()
     forward_signals(child)
     return exit_code(child)
+
+
+def plan_scan(plan, S, bus, as_json):
+    """Test switch only (WCOS_TEST_MODE=1, --plan, test --config, WCOS_SECURITY_BUS_ADDRESS set):
+    run the real scan-hook sequence against the given private bus, in the real-launch order
+    without the side effects: prescan (open+fstat, State, Scan with retry, verdict), then what
+    runs under the lock (State re-read, re-stat), then the re-stat before "go". -> 0 or 126."""
+    address, timeout = bus
+    hook = S.ScanHook(plan["exe"], scan_context(plan, S), address, timeout)
+    try:
+        hook.prescan()
+        hook.confirm()
+        hook.recheck()
+    except S.Blocked as b:
+        if as_json:
+            print(json.dumps({"ok": False, "error": "blocked", "blocked": True, "block_reason": b.reason,
+                              "verdict": b.verdict, "defs_version": b.defs_version, "scan_calls": hook.calls},
+                             sort_keys=True))
+        sys.stderr.write(S.blocked_line(plan["exe"], b.reason))
+        if b.detail:
+            sys.stderr.write("wcos-run-helper: scan: %s\n" % S.printable(b.detail, 300))
+        return 126
+    except Exception as e:
+        sys.stderr.write(S.blocked_line(plan["exe"], "scan failed"))
+        sys.stderr.write("wcos-run-helper: scan: internal error: %r\n" % (e,))
+        return 126
+    finally:
+        hook.close()
+    plan.update({"blocked": False, "block_reason": "", "verdict": hook.result["verdict"],
+                 "defs_version": hook.result["defs_version"], "scan_calls": hook.calls})
+    return 0
 
 
 def main(argv):
@@ -550,6 +662,19 @@ def main(argv):
         if not use_gate_allowed(conf, ns.config, ns.plan):
             sys.stderr.write("wcos-run: blocked: use_gate=false not allowed\n")
             return 126
+        # Scan-hook test variables: honoured only under the same switch, refused (126) anywhere else.
+        try:
+            S = scan_module()
+        except Exception as e:
+            sys.stderr.write("wcos-run: blocked: %s: scan failed\n" % ns.exe)
+            sys.stderr.write("wcos-run-helper: scan: cannot load wcos_scan.py: %s\n" % e)
+            return 126
+        switch = test_switch(ns.config, ns.plan)
+        try:
+            bus = S.bus_settings(switch)
+        except S.NotAllowed as e:
+            sys.stderr.write(S.not_allowed_line(e.var))
+            return 126
         pw = resolve_user(conf, ns.plan)
         plan = make_plan(conf, pw, ns.exe, ns.cwd, ns.env, args, ns.plan)
     except Reject as e:
@@ -560,10 +685,14 @@ def main(argv):
             print("error=" + e.code)
         return 2
     if ns.plan:
+        if switch and S.ADDRESS_VAR in os.environ:
+            rc = plan_scan(plan, S, bus, ns.json)
+            if rc:
+                return rc
         print_plan(plan, ns.json)
         return 0
     try:
-        return run_real(plan, conf, pw)
+        return run_real(plan, conf, pw, S, bus)
     except Reject as e:
         fatal(e.code, e.msg, 1)
 

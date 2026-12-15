@@ -1,6 +1,8 @@
 # Wine scan hook: D-Bus interface (agreed with Security)
 
-Status: **interface agreed with Security**, Dec 15, 2026. Docs only: nothing here is implemented.
+Status: **interface agreed with Security**, Dec 15, 2026. **Launcher side implemented** on Dec 15, 2026
+(section 10.8) and tested host-side against Security's fake broker on a private bus (section 11.1). Not run on
+a real system bus, under systemd or in the guest yet.
 Implementation waits for Security's D-Bus broker port. It follows the project-owner decisions of
 Dec 14, 2026 (security IPC is D-Bus; block on scan failure) and Security's "D-Bus migration plan" in
 [ENGINE_BROKER_IPC.md](../security/ENGINE_BROKER_IPC.md). The first version of this document was a
@@ -165,7 +167,8 @@ hook-side cache and its cache-dropping rules are removed from this document.
 ## 10. Launcher design
 
 Based on the current code in `compat/launcher/`. Line numbers refer to that code as of commit
-ed746fe. Nothing of this is implemented.
+ed746fe (before the implementation; section 10.8 has the current references). Implemented as described in
+10.2-10.6.1 with the lock placement of 10.6.1.
 
 ### 10.1 Current flow (for reference)
 
@@ -256,7 +259,8 @@ section 10.6.
   waits are for the scope cgroup to appear (line 467) and for the FIFO to get a reader (lines 482-490).
   Both happen before the scan, so a 30 s scan (or 30 s + 500 ms + 30 s with the retry) does not run
   into them. The gate simply keeps waiting.
-- **Lock held during the scan.** The helper holds an exclusive `flock` on `run_dir/lock` from
+- **Lock held during the scan** (superseded by 10.6.1 and implemented that way: the scan now runs before
+  the lock). The helper holds an exclusive `flock` on `run_dir/lock` from
   line 441 until after `go` (line 509). A scan of up to about 60 s therefore stalls every other
   launch on the system. This is a throughput issue, not a correctness one; moving the scan before
   the lock, or narrowing the lock, is an implementation choice to settle.
@@ -326,12 +330,68 @@ Checked against the current code:
   real path has been executed yet (LAUNCHER.md status line). The scan hook's own D-Bus connection
   is a separate connection to the system bus for `org.wcos.Security1`.
 
-## 11. Test plan (plan only)
+### 10.8 Implementation status (Dec 15, 2026)
+
+Code: `compat/launcher/wcos_scan.py` (the client), `wcos-run-helper` (new-scope and join-scope paths, test switch,
+plan-mode scan), `wcos-run` (child-exec path). Line numbers are as of the implementing commit.
+
+- **Client** (`wcos_scan.py`, class `ScanHook`). D-Bus library: **dbus-next**, the library Security's broker and
+  reference client use, imported lazily. If it is missing, the launch is **blocked** (`scan failed`). There is no
+  other fallback.
+  - `open_exe` (line 98): `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`, then `fstat`; the file must be a regular
+    file. `O_NONBLOCK` is added so a FIFO swapped in cannot hang the helper. The fd stays open until the launch is
+    released.
+  - `check_state`: `Properties.Get(State)`. A reply that is not a string variant, an error reply or a timeout gives
+    `scan unavailable`. `"degraded"` gives `scanner degraded`. Any value other than `"ok"` gives `scan unavailable`.
+  - `scan`: `Scan(h, a{sv})` with only `app_id`, `exe_path` and `purpose` (`"wine-preexec"`), a 30 s timeout,
+    and one retry after 500 ms on `Busy`. Error names map to the section 6 reasons. The verdict must have all five
+    keys with the right types and a known verdict; only `clean` passes.
+  - `recheck` (line 115): `lstat` of the path and `fstat` of the kept fd. `dev`, `ino`, `size` and `mtime_ns` must
+    equal the values from open time, else `file changed before start`.
+  - Bus: always `unix:path=/run/dbus/system_bus_socket`, passed explicitly, so `DBUS_SYSTEM_BUS_ADDRESS` is never
+    consulted.
+- **Helper, order per 10.6.1** (`run_real`, line 494). `prescan` (open, fstat, State, Scan with retry, verdict) runs
+  **before** the `flock` on `run_dir/lock` (line 510). Under the lock:
+  - New scope: wineserver, gate start, wait for the cgroup, then `confirm` (State re-read and re-stat, line 559),
+    `wcos_fw apply`, one more re-stat (line 574), then `go` (line 584).
+  - Join scope: wineserver, `confirm` (line 519), apply, re-stat (line 524), then `Popen` (line 533).
+
+  The extra re-stat after the apply narrows the window before `go`, and it still runs under the lock. Any `Blocked`
+  tears the gate down as a failed apply does. It prints the blocked line plus a `wcos-run-helper: scan: <detail>`
+  diagnostic and exits **126**.
+- **Child-exec path** (`wcos-run` `scan_child`, line 46; called at line 114): `prescan` and `confirm` against the
+  system bus, then `exec wine`. This path has no lock and no helper. `app_id` is not sent here because the client
+  has no `fw_policy`; `exe_path` and `purpose` are sent.
+- **Test switch.** The helper's `test_switch()` (line 127) is the same switch that already guarded `use_gate = false`
+  (b231826): `WCOS_TEST_MODE=1`, plus `--plan`, plus an explicit `--config` that is not `/etc/wcos/launcher.conf`.
+  Under it, and only under it, the helper honours:
+  - `WCOS_SECURITY_BUS_ADDRESS`: the private bus address.
+  - `WCOS_SCAN_TEST_TIMEOUT`: the client timeout in seconds, in the range (0, 30]. It applies to connect, State and
+    Scan, and lets the no-reply case finish fast.
+
+  Outside the switch, either variable is **refused** if it is present, even when empty: exit 126 with
+  `wcos-run: blocked: <VAR> not allowed` (`main`, line 674). `wcos-run` refuses both the same way on any launch
+  that is not `--dry-run`, before it calls sudo (line 100).
+- **Switch extension (minimal).** Plan mode never scanned before. Now, under the switch and only when
+  `WCOS_SECURITY_BUS_ADDRESS` is set, `--plan` runs the real sequence against that bus with no side effects:
+  prescan, then confirm, then re-stat (`plan_scan`, line 611). It adds `blocked`, `block_reason`, `verdict`,
+  `defs_version` and `scan_calls` to the JSON plan, or a `scan=...` line to the text plan. A block exits 126.
+  Without the address, plan mode does not scan, as before.
+- **Still pending:**
+  - Not yet available: a real system bus, the broker's systemd unit and bus activation (Security's work in
+    progress), the bus policy for `wcos-app`, and runs in the guest.
+  - Not built: real JSON output for non-plan launches (10.5).
+  - The `Degraded` signal is not listened to. State is re-read under the lock instead.
+  - The gap after `go` remains until M2 (`FAN_OPEN_EXEC_PERM`).
+  - The SIGTERM-during-scan note in 10.6 now applies only to the part under the lock, because prescan runs before
+    anything is started.
+
+## 11. Test plan (implemented host-side, see 11.1)
 
 Use a fake broker on a private bus, for example `dbus-daemon --session` with a temporary config, or
 `dbus-run-session`. `dbus-daemon` and `busctl` are installed on the build box, and the Python
 package `dbus-next` is importable. The fake broker implements `Scan`, `State` and the error replies.
-The launcher's D-Bus client is not written yet, and these tests need no QEMU.
+The launcher's client is `compat/launcher/wcos_scan.py`. These tests need no QEMU.
 
 1. `clean`: launch proceeds.
 2. `malicious`: blocked, reason `detected (...)`, exit 126. Use EICAR generated at test time only,
@@ -358,3 +418,34 @@ The launcher's D-Bus client is not written yet, and these tests need no QEMU.
     image and runs as `wcos-app`, the launch is refused with exit 126 and
     `wcos-run: blocked: use_gate=false not allowed`. Test the refusal without the switch, and with the
     switch but a non-test policy. Implemented in `compat/launcher/tests/test_launcher.py`.
+
+### 11.1 Implemented tests (Dec 15, 2026)
+
+The tests are in `compat/launcher/tests/test_launcher.py`, sections 9 and 10. Each case prints one line,
+`SCAN-CASE <name>: PASS|FAIL|SKIP`, and the run ends with `test_launcher scan cases: N passed, M skipped, F failed`.
+They use Security's `security/scanner-proto/tests/fake_broker.py` with `--spawn-bus`, which starts a throwaway
+`dbus-daemon`. If `dbus-daemon`, dbus-next or the fake is missing, the broker cases SKIP with the reason; no case is
+faked as a pass.
+
+| Plan item | Cases |
+|---|---|
+| 1 | clean-go (also checks that the fd is passed, regular and readable, and that the context is exactly app_id, exe_path and purpose=wine-preexec) |
+| 2 | malicious-block, eicar-content-block (EICAR built at test time by Security's fixture) |
+| 3 | unscannable-block, error-block, skipped-block |
+| 4 | broker-absent-bus (no socket), broker-not-on-bus (a private bus without the name) |
+| 5 | degraded-state, unreadable-state, degraded-during-scan (State turns degraded during the scan, and the re-read under the lock blocks) |
+| 6 | no-reply-timeout (test timeout of 1 s), timeout-error |
+| 7 | busy-then-retry (2 calls, at least 0.5 s), busy-twice |
+| 8 | engine-unavailable |
+| 9 | missing-verdict-key, wrong-type, unknown-verdict, access-denied, broker-disconnect |
+| 10 | swap-replace, swap-modify (the file changes while the fake answers Busy), swap-after-scan-inprocess |
+| 12 | child-exec-no-system-bus (blocks with scan unavailable and never execs wine) |
+| 13 | env-refused-without-switch, plan-without-address-no-scan |
+| 14 | no-fd-leaks (in-process) |
+| 15, 16 | item15-gate-no-sockets, item16-use-gate-false-refused (the existing checks) |
+| extra | symlink-nofollow, dbus-next-missing, text-plan-scan-line |
+
+Not covered host-side:
+- Item 11, beyond the existing gate tests.
+- A real join-scope launch for item 12. Both need systemd and root.
+- Anything on a real system bus.

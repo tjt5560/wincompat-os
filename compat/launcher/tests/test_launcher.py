@@ -2,7 +2,8 @@
 """Tests for compat/launcher (wcos-run, wcos-run-helper, wcos-gate).
 
 Everything runs through --dry-run/--plan or the gate script: no systemd, no
-root, no QEMU, no Wine. Takes well under a second. Prints a stable last line:
+root, no QEMU, no Wine. The scan-hook cases (section 9) use Security's fake broker on a
+private dbus-daemon and SKIP with a reason when dbus-daemon or dbus-next is missing. Prints a stable last line:
 
     test_launcher: OK
 """
@@ -456,7 +457,9 @@ check(pc.returncode == 126 and BLOCKMSG in pc.stderr, "client dry-run: use_gate=
 if os.path.isdir("/proc/self/fd"):
     gfifo = os.path.join(tmp, "sockgate.fifo")
     os.mkfifo(gfifo, 0o600)
-    gp = subprocess.Popen(["/bin/sh", GATE, gfifo, "--", "/bin/true"])
+    # stdio from /dev/null: the check is about sockets the gate opens, not ones a caller's stdio hands it
+    gp = subprocess.Popen(["/bin/sh", GATE, gfifo, "--", "/bin/true"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     import time as _t
     _t.sleep(0.5)
     def socks(pid):
@@ -481,7 +484,422 @@ if os.path.isdir("/proc/self/fd"):
 else:
     skips.append("gate socket check: /proc not available")
 
+
+# --- 9. scan hook (SCAN_HOOK sections 6, 10, 11) against Security's fake broker ---------------
+# The fake (security/scanner-proto/tests/fake_broker.py, Security 03feba5) runs on a throwaway
+# private dbus-daemon. The helper only talks to it under the test switch: WCOS_TEST_MODE=1 +
+# --plan + a test --config + WCOS_SECURITY_BUS_ADDRESS. Each case prints one SCAN-CASE line.
+import queue as _queue, threading as _threading, time as _time
+FAKE_DIR = os.path.join(REPO, "security", "scanner-proto", "tests")
+FAKE = os.path.join(FAKE_DIR, "fake_broker.py")
+SCAN_VARS = ("WCOS_TEST_MODE", "WCOS_SECURITY_BUS_ADDRESS", "WCOS_SCAN_TEST_TIMEOUT")
+_lu = __import__("importlib.util").util
+_spec = _lu.spec_from_file_location("wcos_scan_t", os.path.join(LAUNCHER, "wcos_scan.py"))
+SC = _lu.module_from_spec(_spec); _spec.loader.exec_module(SC)
+scan_cases = []
+
+
+def case(name, ok, detail=""):
+    scan_cases.append((name, "PASS" if ok else "FAIL"))
+    print("SCAN-CASE %s: %s" % (name, "PASS" if ok else "FAIL (%s)" % detail))
+    if not ok:
+        failures.append("scan case " + name)
+
+
+def case_skip(name, why):
+    scan_cases.append((name, "SKIP"))
+    skips.append("scan case %s: %s" % (name, why))
+    print("SCAN-CASE %s: SKIP (%s)" % (name, why))
+
+
+case("item15-gate-no-sockets", not any("no socket fds" in f for f in failures), "see FAIL above")
+case("item16-use-gate-false-refused", not any("use_gate=false" in f or "refused" in f for f in failures), "see FAIL above")
+
+
+def fake_unavailable():
+    if not os.path.isfile(FAKE):
+        return "fake broker not found at security/scanner-proto/tests/fake_broker.py"
+    if not shutil.which("dbus-daemon"):
+        return "dbus-daemon not installed"
+    try:
+        import dbus_next  # noqa: F401
+    except ImportError:
+        return "python3 dbus-next not importable"
+    return None
+
+
+class Fake:
+    """One fake broker for many cases; modes and State are switched over its stdin."""
+    def __init__(self, mode="clean", state="ok"):
+        self.log = os.path.join(tmp, "fake-%d.jsonl" % len(os.listdir(tmp)))
+        self.p = subprocess.Popen([sys.executable, FAKE, "--spawn-bus", "--mode", mode, "--state", state,
+                                   "--log", self.log], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.q = _queue.Queue()
+        _threading.Thread(target=lambda: [self.q.put(l.rstrip("\n")) for l in self.p.stdout], daemon=True).start()
+        first, ready = self.line(15), self.line(15)
+        if not (first and first.startswith("WCOS_SECURITY_BUS_ADDRESS=") and ready == "READY"):
+            self.stop()
+            raise RuntimeError("fake broker did not start: %r %r" % (first, ready))
+        self.address = first.split("=", 1)[1]
+
+    def line(self, timeout=10):
+        try:
+            return self.q.get(timeout=timeout)
+        except _queue.Empty:
+            return None
+
+    def cmd(self, c):
+        self.p.stdin.write(c + "\n")
+        self.p.stdin.flush()
+        r = self.line()
+        if r != "OK " + c.split()[0]:
+            raise RuntimeError("fake: %r -> %r" % (c, r))
+
+    def set(self, mode, state="ok"):
+        self.cmd("mode " + mode)
+        self.cmd("state " + state)
+        return len(self.entries())
+
+    def entries(self, start=0):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(l) for l in f if l.strip()][start:]
+
+    def scans(self, start=0):
+        return [e for e in self.entries(start) if e.get("member") == "Scan"]
+
+    def stop(self):
+        if self.p.poll() is None:
+            self.p.terminate()
+            try:
+                self.p.wait(10)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+
+
+def scan_env(address, timeout="2", extra=None, switch=True):
+    e = {k: v for k, v in os.environ.items() if k not in SCAN_VARS}
+    if switch:
+        e["WCOS_TEST_MODE"] = "1"
+    if address is not None:
+        e["WCOS_SECURITY_BUS_ADDRESS"] = address
+    if timeout is not None:
+        e["WCOS_SCAN_TEST_TIMEOUT"] = timeout
+    e.update(extra or {})
+    return e
+
+
+def scan_cmd(exe, config=CONF, js=True):
+    return [sys.executable, HELPER, "--plan"] + (["--json"] if js else []) + \
+        (["--config", config] if config else []) + ["--exec", exe, "--cwd", tmp]
+
+
+def scan_run(exe, env, config=CONF, js=True):
+    p = subprocess.run(scan_cmd(exe, config, js), capture_output=True, text=True, timeout=60, env=env,
+                       stdin=subprocess.DEVNULL)
+    doc = json.loads(p.stdout) if p.stdout.strip().startswith("{") else None
+    return p, doc
+
+
+def is_block(p, doc, exe, reason):
+    line = "wcos-run: blocked: %s: %s" % (exe, reason)
+    ok = p.returncode == 126 and line in p.stderr.splitlines()
+    if doc is not None:
+        ok = ok and doc.get("blocked") is True and doc.get("block_reason") == reason and doc.get("ok") is False
+    return ok, "rc=%d stderr=%r" % (p.returncode, p.stderr.strip()[-300:])
+
+
+def wait_scans(fk, start, n, timeout=10):
+    end = _time.monotonic() + timeout
+    while _time.monotonic() < end:
+        if len(fk.scans(start)) >= n:
+            return True
+        _time.sleep(0.01)
+    return False
+
+
+SCAN_CASE_NAMES = ["clean-go", "malicious-block", "eicar-content-block", "unscannable-block", "error-block",
+                   "skipped-block", "missing-verdict-key", "wrong-type", "unknown-verdict", "degraded-state",
+                   "unreadable-state", "degraded-during-scan", "no-reply-timeout", "timeout-error", "busy-then-retry",
+                   "busy-twice", "engine-unavailable", "access-denied", "broker-disconnect", "broker-absent-bus",
+                   "broker-not-on-bus", "swap-replace", "swap-modify", "swap-after-scan-inprocess", "symlink-nofollow",
+                   "dbus-next-missing", "no-fd-leaks", "text-plan-scan-line"]
+why = fake_unavailable()
+fk = None
+if why is None:
+    try:
+        fk = Fake()
+    except Exception as e:
+        why = "fake broker could not start: %s" % e
+if fk is None:
+    for n in SCAN_CASE_NAMES:
+        case_skip(n, why)
+else:
+  try:
+    sexe = mkexe("scan target.exe", sub="scan")
+    A = fk.address
+
+    # clean go, and what the launcher sent
+    off = fk.set("clean")
+    p, doc = scan_run(sexe, scan_env(A))
+    sc = fk.scans(off)
+    ctx = sc[0].get("context", {}) if sc else {}
+    ok = p.returncode == 0 and doc and doc.get("ok") and doc.get("blocked") is False and doc.get("verdict") == "clean" \
+        and doc.get("defs_version") == "fake-1" and doc.get("scan_calls") == 1 and len(sc) == 1 \
+        and sc[0].get("signature") == "ha{sv}" and sc[0].get("fd_passed") and sc[0].get("fd_regular") \
+        and sc[0].get("fd_readable") and ctx == {"app_id": doc["id"], "exe_path": sexe, "purpose": "wine-preexec"}
+    case("clean-go", bool(ok), "rc=%d doc=%s log=%s err=%r" % (p.returncode, doc and {k: doc.get(k) for k in ("verdict", "scan_calls")}, sc, p.stderr[-200:]))
+
+    for name, mode, reason in [("malicious-block", "malicious", "detected (fake:WCOS_EICAR_Test_File)"),
+                               ("unscannable-block", "unscannable", "not fully scanned"),
+                               ("error-block", "error", "scan failed"),
+                               ("skipped-block", "skipped", "not fully scanned"),
+                               ("missing-verdict-key", "malformed", "scan failed"),
+                               ("wrong-type", "wrong-type", "scan failed"),
+                               ("unknown-verdict", "unknown-verdict", "scan failed"),
+                               ("timeout-error", "timeout", "scan timed out"),
+                               ("engine-unavailable", "engine-unavailable", "scan engine unavailable"),
+                               ("access-denied", "access-denied", "scan failed")]:
+        fk.set(mode)
+        p, doc = scan_run(sexe, scan_env(A))
+        ok, d = is_block(p, doc, sexe, reason)
+        case(name, ok, d)
+
+    # EICAR built at test time by Security's fixture (never stored raw), fake in "content" mode
+    try:
+        sys.path.insert(0, FAKE_DIR)
+        import fake_broker as _fb
+        ebytes = _fb.eicar()
+        eexe = mkexe("eicar.exe", b"MZ" + b"\0" * 62 + ebytes, sub="scan")
+        fk.set("content")
+        p, doc = scan_run(eexe, scan_env(A))
+        ok, d = is_block(p, doc, eexe, "detected (fake:WCOS_EICAR_Test_File)")
+        p2, doc2 = scan_run(sexe, scan_env(A))
+        case("eicar-content-block", ok and p2.returncode == 0, d + " / clean file rc=%d" % p2.returncode)
+        os.unlink(eexe)
+    except Exception as e:
+        case("eicar-content-block", False, repr(e))
+    finally:
+        if sys.path and sys.path[0] == FAKE_DIR:
+            sys.path.pop(0)
+
+    for name, state, reason in [("degraded-state", "degraded", "scanner degraded"),
+                                ("unreadable-state", "unreadable", "scan unavailable")]:
+        off = fk.set("clean", state)
+        p, doc = scan_run(sexe, scan_env(A))
+        ok, d = is_block(p, doc, sexe, reason)
+        case(name, ok and not fk.scans(off), d + " scans=%d" % len(fk.scans(off)))
+
+    # State turns degraded while the scan runs: the re-read (the step that runs under the lock) blocks
+    off = fk.set("busy,clean")
+    hp = subprocess.Popen(scan_cmd(sexe), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          env=scan_env(A), stdin=subprocess.DEVNULL)
+    got = wait_scans(fk, off, 1)
+    fk.cmd("state degraded")
+    out, err = hp.communicate(timeout=60)
+    ok, d = is_block(subprocess.CompletedProcess(hp.args, hp.returncode, out, err), json.loads(out) if out.startswith("{") else None, sexe, "scanner degraded")
+    case("degraded-during-scan", got and ok and len(fk.scans(off)) == 2, d)
+
+    # no reply: the test-only client timeout (1 s here, 30 s otherwise)
+    fk.set("no-reply")
+    t0 = _time.monotonic()
+    p, doc = scan_run(sexe, scan_env(A, timeout="1"))
+    el = _time.monotonic() - t0
+    ok, d = is_block(p, doc, sexe, "scan timed out")
+    case("no-reply-timeout", ok and el < 15, d + " elapsed=%.1fs" % el)
+
+    # Busy once, then clean: one retry after ~500 ms
+    off = fk.set("busy,clean")
+    t0 = _time.monotonic()
+    p, doc = scan_run(sexe, scan_env(A))
+    el = _time.monotonic() - t0
+    case("busy-then-retry", p.returncode == 0 and doc and doc.get("scan_calls") == 2 and len(fk.scans(off)) == 2
+         and el >= 0.5, "rc=%d calls=%s el=%.2f err=%r" % (p.returncode, doc and doc.get("scan_calls"), el, p.stderr[-200:]))
+    off = fk.set("busy")
+    p, doc = scan_run(sexe, scan_env(A))
+    ok, d = is_block(p, doc, sexe, "scanner busy")
+    case("busy-twice", ok and len(fk.scans(off)) == 2 and doc and doc.get("scan_calls") == 2, d)
+
+    # broker drops off the bus without replying (the fake exits; the daemon answers NoReply)
+    fk.set("disconnect")
+    p, doc = scan_run(sexe, scan_env(A))
+    ok, d = is_block(p, doc, sexe, "scan failed")
+    case("broker-disconnect", ok, d)
+    fk.stop()
+    fk = Fake()
+    A = fk.address
+
+    # broker absent: no bus at all, and a bus without the name
+    p, doc = scan_run(sexe, scan_env("unix:path=" + os.path.join(tmp, "no-such-bus")))
+    ok, d = is_block(p, doc, sexe, "scan unavailable")
+    case("broker-absent-bus", ok, d)
+    try:
+        sys.path.insert(0, FAKE_DIR)
+        import private_bus as _pb
+        with _pb.PrivateBus() as _bus:
+            _addr = _bus.start() if not getattr(_bus, "address", None) else _bus.address
+            p, doc = scan_run(sexe, scan_env(_addr))
+        ok, d = is_block(p, doc, sexe, "scan unavailable")
+        case("broker-not-on-bus", ok, d)
+    except Exception as e:
+        case("broker-not-on-bus", False, repr(e))
+    finally:
+        if sys.path and sys.path[0] == FAKE_DIR:
+            sys.path.pop(0)
+
+    # file swapped / modified between the scan's open+fstat and the re-stat. The swap happens
+    # while the fake answers Busy (the scan fd stays on the original file).
+    for name, how in [("swap-replace", "replace"), ("swap-modify", "modify")]:
+        texe = mkexe("swap-%s.exe" % how, sub="scan")
+        off = fk.set("busy,clean")
+        hp = subprocess.Popen(scan_cmd(texe), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              env=scan_env(A), stdin=subprocess.DEVNULL)
+        got = wait_scans(fk, off, 1)
+        if how == "replace":
+            new = texe + ".new"
+            with open(new, "wb") as f:
+                f.write(b"MZ" + b"\1" * 126)
+            os.chmod(new, 0o755)
+            os.replace(new, texe)
+        else:
+            with open(texe, "ab") as f:
+                f.write(b"\0" * 16)
+        out, err = hp.communicate(timeout=60)
+        ok, d = is_block(subprocess.CompletedProcess(hp.args, hp.returncode, out, err),
+                         json.loads(out) if out.startswith("{") else None, texe, "file changed before start")
+        case(name, got and ok and len(fk.scans(off)) == 2, d)
+
+    # swap after Scan returned clean, before the under-lock confirm (in-process, exact window)
+    texe = mkexe("swap-after.exe", sub="scan")
+    fk.set("clean")
+    hk = SC.ScanHook(texe, {"exe_path": texe, "purpose": SC.PURPOSE}, A, 5)
+    try:
+        hk.prescan()
+        os.unlink(texe)
+        mkexe("swap-after.exe", b"MZ" + b"\2" * 126, sub="scan")
+        try:
+            hk.confirm()
+            case("swap-after-scan-inprocess", False, "confirm passed after swap")
+        except SC.Blocked as b:
+            case("swap-after-scan-inprocess", b.reason == "file changed before start", b.reason)
+    except SC.Blocked as b:
+        case("swap-after-scan-inprocess", False, "prescan blocked: " + b.reason)
+    finally:
+        hk.close()
+
+    # symlink at the exe path: O_NOFOLLOW refuses it, nothing is sent to the broker
+    target = mkexe("real-target.exe", sub="scan")
+    slink = os.path.join(tmp, "scan", "link-to-target.exe")
+    os.symlink(target, slink)
+    off = fk.set("clean")
+    hk = SC.ScanHook(slink, {"exe_path": slink, "purpose": SC.PURPOSE}, A, 5)
+    try:
+        hk.prescan()
+        r1 = "allowed"
+    except SC.Blocked as b:
+        r1 = b.reason
+    finally:
+        hk.close()
+    try:
+        SC.open_exe(slink)
+        r2 = "opened"
+    except SC.Blocked as b:
+        r2 = b.reason + " " + b.detail
+    p, doc = scan_run(slink, scan_env(A))
+    case("symlink-nofollow", r1 == "scan failed" and r2.startswith("scan failed") and "symbolic link" in r2.lower()
+         and not fk.scans(off) and p.returncode == 2 and "symlink-in-path" in p.stdout + p.stderr,
+         "hook=%r open=%r helper rc=%d scans=%d" % (r1, r2, p.returncode, len(fk.scans(off))))
+
+    # D-Bus client library missing at runtime: blocked, nothing sent
+    nod = os.path.join(tmp, "no-dbus-next", "dbus_next")
+    os.makedirs(nod, exist_ok=True)
+    with open(os.path.join(nod, "__init__.py"), "w") as f:
+        f.write('raise ImportError("dbus-next hidden by the launcher test")\n')
+    off = fk.set("clean")
+    p, doc = scan_run(sexe, scan_env(A, extra={"PYTHONPATH": os.path.dirname(nod)}))
+    ok, d = is_block(p, doc, sexe, "scan failed")
+    case("dbus-next-missing", ok and "dbus-next" in p.stderr and not fk.scans(off), d)
+
+    # fd leaks (item 14): in-process hooks, allowed and blocked, leave no fd behind
+    def nfds():
+        return sorted(os.listdir("/proc/self/fd"))
+    before = nfds()
+    for mode in ("clean", "malicious", "busy,clean", "malformed"):
+        fk.set(mode)
+        with SC.ScanHook(sexe, {"exe_path": sexe, "purpose": SC.PURPOSE}, A, 5) as hk:
+            try:
+                hk.prescan()
+                hk.confirm()
+            except SC.Blocked:
+                pass
+    for addr in ("unix:path=" + os.path.join(tmp, "no-such-bus"),):
+        with SC.ScanHook(sexe, {}, addr, 2) as hk:
+            try:
+                hk.prescan()
+            except SC.Blocked:
+                pass
+    after = nfds()
+    case("no-fd-leaks", len(after) == len(before), "before=%d after=%d" % (len(before), len(after)))
+
+    fk.set("clean")
+    p, _ = scan_run(sexe, scan_env(A), js=False)
+    case("text-plan-scan-line", p.returncode == 0 and "scan=clean defs_version=fake-1 calls=1" in p.stdout, p.stdout[-200:])
+  finally:
+    if fk is not None:
+        fk.stop()
+
+# --- 10. scan-hook test variables are refused outside the test switch (no broker needed) ------
+rexe = mkexe("refuse.exe", sub="scan2")
+def refused(p, var):
+    return p.returncode == 126 and ("wcos-run: blocked: %s not allowed" % var) in p.stderr
+p, _ = scan_run(rexe, scan_env("unix:path=/nonexistent", timeout=None, switch=False))
+r_a = refused(p, "WCOS_SECURITY_BUS_ADDRESS")
+p, _ = scan_run(rexe, scan_env("unix:path=/nonexistent", timeout=None), config=None)      # switch set, installed policy
+r_b = refused(p, "WCOS_SECURITY_BUS_ADDRESS")
+p, _ = scan_run(rexe, scan_env(None, timeout="1", switch=False))
+r_c = refused(p, "WCOS_SCAN_TEST_TIMEOUT")
+p, _ = scan_run(rexe, scan_env("", timeout=None, switch=False))                            # present but empty
+r_d = refused(p, "WCOS_SECURITY_BUS_ADDRESS")
+p, _ = scan_run(rexe, scan_env("unix:path=/nonexistent", timeout="999"))                  # bad value under the switch
+r_e = refused(p, "WCOS_SCAN_TEST_TIMEOUT")
+# client: a real (non --dry-run) launch refuses before it would run sudo
+p = subprocess.run([sys.executable, RUN, rexe], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                   env=dict(clean_env(), WCOS_SECURITY_BUS_ADDRESS="unix:path=/nonexistent"))
+r_f = refused(p, "WCOS_SECURITY_BUS_ADDRESS")
+# bus_settings: outside the switch the system bus is used and DBUS_SYSTEM_BUS_ADDRESS is never consulted
+r_g = SC.bus_settings(False, {"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/tmp/evil"}) == (SC.SYSTEM_BUS, 30.0)
+try:
+    SC.bus_settings(False, {"WCOS_SECURITY_BUS_ADDRESS": "x"})
+    r_h = False
+except SC.NotAllowed as e:
+    r_h = e.var == "WCOS_SECURITY_BUS_ADDRESS"
+case("env-refused-without-switch", r_a and r_b and r_c and r_d and r_e and r_f and r_g and r_h,
+     "no-switch=%s installed-policy=%s timeout-var=%s empty=%s bad-timeout=%s client=%s sysbus=%s unit=%s" % (r_a, r_b, r_c, r_d, r_e, r_f, r_g, r_h))
+
+# child-exec path (wcos-run inside an app scope): always the system bus. The box has none, so it
+# must block with "scan unavailable" and never exec wine.
+if os.path.exists("/run/dbus/system_bus_socket"):
+    case_skip("child-exec-no-system-bus", "a system bus exists here; this case needs it absent")
+else:
+    _l2 = _m.SourceFileLoader("wcos_run_t", RUN)
+    WR = _u.module_from_spec(_u.spec_from_loader("wcos_run_t", _l2)); _l2.exec_module(WR)
+    import io as _io, contextlib as _cl
+    _err = _io.StringIO()
+    with _cl.redirect_stderr(_err):
+        rc = WR.scan_child(rexe)
+    case("child-exec-no-system-bus", rc == 126 and ("wcos-run: blocked: %s: scan unavailable" % rexe) in _err.getvalue(),
+         "rc=%s %r" % (rc, _err.getvalue()))
+
+# plan mode without a bus address does not scan (existing behaviour; the plan has no verdict keys)
+p, doc = scan_run(rexe, scan_env(None, timeout=None))
+case("plan-without-address-no-scan", p.returncode == 0 and doc and "verdict" not in doc, "rc=%d" % p.returncode)
+
 shutil.rmtree(tmp, ignore_errors=True)
+_n = {s: sum(1 for _, st in scan_cases if st == s) for s in ("PASS", "SKIP", "FAIL")}
+print("test_launcher scan cases: %d passed, %d skipped, %d failed" % (_n["PASS"], _n["SKIP"], _n["FAIL"]))
 for s in skips:
     print("SKIP: " + s)
 if failures:

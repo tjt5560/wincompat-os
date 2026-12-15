@@ -9,10 +9,14 @@ allow-listed environment and hands everything to the root helper through sudo.
 If the process is already inside /wcos.slice/app-*.scope (read from the
 kernel's /proc/self/cgroup, not from an environment variable) it just execs
 wine, so child processes stay in their parent's scope and firewall rules.
+On that child-exec path it first runs the scan hook itself (docs/compat/SCAN_HOOK.md
+section 10.4): open+fstat, State, Scan, State re-read, re-stat, then exec wine. A block
+prints "wcos-run: blocked: <file>: <reason>" and exits 126.
 """
 import os, re, sys
 
 HELPER = "/usr/libexec/wcos/wcos-run-helper"
+SCAN_MODULE = "/usr/libexec/wcos/wcos_scan.py"
 SUDO = "/usr/bin/sudo"
 WINE = "/usr/bin/wine"
 ALLOW = ("WINEPREFIX", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "LANG", "WINEDEBUG")
@@ -25,6 +29,48 @@ def in_app_scope(cg_file):
             return bool(APP_SCOPE.search(f.read()))
     except OSError:
         return False
+
+
+def scan_module():
+    """wcos_scan.py beside this script (development checkout) or the installed copy."""
+    import importlib.util
+    for path in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos_scan.py"), SCAN_MODULE):
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location("wcos_scan", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise ImportError("wcos_scan.py not found")
+
+
+def scan_child(exe):
+    """Child-exec path (already inside an app scope, no helper, no lock). Runs as the app user.
+    Returns 0 when wine may be exec'd, else prints the blocked line and returns 126. The test
+    switch never applies here, so the system bus and the 30 s timeout are always used."""
+    try:
+        S = scan_module()
+    except Exception as e:
+        sys.stderr.write("wcos-run: blocked: %s: scan failed\n" % exe)
+        sys.stderr.write("wcos-run: scan: cannot load wcos_scan.py: %s\n" % e)
+        return 126
+    hook = S.ScanHook(exe, {"exe_path": exe, "purpose": S.PURPOSE}, S.SYSTEM_BUS, S.SCAN_TIMEOUT)
+    try:
+        hook.prescan()
+        hook.confirm()
+    except S.Blocked as b:
+        sys.stderr.write(S.blocked_line(exe, b.reason))
+        return 126
+    except Exception:
+        sys.stderr.write(S.blocked_line(exe, "scan failed"))
+        return 126
+    finally:
+        hook.close()
+    return 0
+
+
+# Scan-hook test variables (wcos_scan.TEST_VARS). wcos-run never honours them itself: only
+# --dry-run passes them on to "wcos-run-helper --plan", which applies its test switch.
+SCAN_TEST_VARS = ("WCOS_SECURITY_BUS_ADDRESS", "WCOS_SCAN_TEST_TIMEOUT")
 
 
 def main(argv):
@@ -50,6 +96,11 @@ def main(argv):
     # --dry-run never executes, so these test hooks are harmless there.
     cg_file = os.environ.get("WCOS_RUN_PROC_CGROUP", "/proc/self/cgroup") if dry else "/proc/self/cgroup"
     exe = os.path.realpath(exe_arg)
+    if not dry:
+        for v in SCAN_TEST_VARS:
+            if v in os.environ:
+                sys.stderr.write("wcos-run: blocked: %s not allowed\n" % v)
+                return 126
     if in_app_scope(cg_file):
         cmd = [WINE, exe] + args
         if dry:
@@ -60,6 +111,9 @@ def main(argv):
                 import shlex
                 print("mode=direct\nargv: " + shlex.join(cmd))
             return 0
+        rc = scan_child(exe)
+        if rc:
+            return rc
         os.execv(WINE, cmd)
     env = []
     for k, v in os.environ.items():
