@@ -53,8 +53,8 @@ only (what steps users expect); no Microsoft text or visuals are used.
    as its own switch, **all off**: diagnostic reports, security cloud lookups, location, and any
    future opt-in feature. Pressing Continue without touching anything shares nothing. Each switch
    has a one-line description and a "what is sent" link. Update checks are shown on the same page
-   as a separate "Updates" line; their default is pending the owner's decision (ADR-0005 item 7;
-   recommended: on, anonymous, with a clear off switch).
+   as a separate "Updates" line; their default is **on** (owner decision, Dec 14, 2026; ADR-0005 item 7):
+   anonymous, on by default, with an easy opt-out, and no personal data.
 3. **Search provider choice screen.** Start searches this computer only until the user chooses a
    web provider here or later in Settings. The list is neutral (alphabetical or shuffled, nothing
    preselected, a "None, search this computer only" option, a custom URL option, and "Decide

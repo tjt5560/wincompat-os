@@ -29,7 +29,7 @@ flowchart LR
   GATES["6 Testing<br/>fuzz gates + -smp gates<br/>(M1 criteria 9, 11)"]
   SCHEMA2["4 Shell / 8 Installer<br/>shared settings schema<br/>(wave 2)"]
   BASM["systemd-boot automatic<br/>boot assessment (try counter)"]
-  AB2["8 Installer M2<br/>A/B updates with automatic rollback<br/>(proposed M14)"]
+  AB2["8 Installer M2<br/>A/B updates with automatic rollback<br/>(M20; move to M14 not approved)"]
 
   LEGAL --> CMP1 & SHL1 & DRV1
   DEVEX --> TEST1
@@ -70,7 +70,7 @@ waves refer to [PROJECT_PLAN.md](PROJECT_PLAN.md) "Re-sequenced delivery order")
 - **systemd guest image** (Kernel, wave 0): prerequisite for the service supervision tests,
   the update / A/B rollback tests, the installer power-loss test and the no-egress-by-default tests.
   None of those tests is built yet.
-- **A/B rollback** (Installer M2, proposed M14): needs the systemd guest image, systemd-boot
+- **A/B rollback** (Installer M2, M20; the proposed move to M14 was not approved on Dec 14, 2026): needs the systemd guest image, systemd-boot
   automatic boot assessment, and signed slot images from Security M1.
 - **Settings schema** shared by shell and installer (wave 2): Shell M1 Personalization and the
   Installer M1 first-boot hand-off both read and write it; its parser is a fuzz target.
@@ -100,7 +100,7 @@ waves refer to [PROJECT_PLAN.md](PROJECT_PLAN.md) "Re-sequenced delivery order")
 | Security suite M2 | signed definition update channel (separate from OS images) | Installer/Updates M1 | M12 | signed manifest format, hosting/mirror |
 | Security suite M3 | sandboxing primitives | Security M2 (sandboxing) | M18 | seccomp/Landlock profiles |
 | Supervision, update/A/B, power-loss and egress tests | systemd-based UEFI QEMU guest image (`-smp 4`) | Kernel (wave 0) | before those tests can be built | guest boots to systemd `multi-user`; services are systemd units |
-| A/B rollback (Installer M2, proposed M14) | systemd guest image; systemd-boot automatic boot assessment; signed slot images | Kernel, Security M1 | M14 (proposed) | "corrupt slot B ⇒ boots slot A" in QEMU; signed manifest ([ARCHITECTURE.md](ARCHITECTURE.md) "Update model") |
+| A/B rollback (Installer M2, M20; move to M14 not approved) | systemd guest image; systemd-boot automatic boot assessment; signed slot images | Kernel, Security M1 | M20 (current timeline) | "corrupt slot B ⇒ boots slot A" in QEMU; signed manifest ([ARCHITECTURE.md](ARCHITECTURE.md) "Update model") |
 | Shell M1 Personalization, Installer M1 first-boot hand-off | shared settings schema | Shell (wave 2) | M9 / M12 | validated `settings.toml`: unknown keys ignored, invalid values fall back to defaults, file fuzzed |
 | All merges (Testing M1 farm) | fuzz gates (short seeded run per change, long nightly run) and `-smp` gates (boot tests with ≥ 2 vCPUs, default 4) | Testing | M4 | [testing/M1_SPEC.md](../testing/M1_SPEC.md) criteria 9 and 11 |
 
@@ -146,7 +146,9 @@ The suite (team 7, see [PROJECT_PLAN.md](PROJECT_PLAN.md) "Built-in security sui
 - **Daily-driver alpha (M14–M18):** the suite's M2 (M18) is now also required. Its longest chain is
   Kernel config (M8) → suite M1 (M10) → Installer M1 definition channel (M12) / Compat M2 (M14) /
   Shell M2 Settings (M15) → suite M2 (M18). Shell M2 Settings (M15) → suite M2 (M18) leaves
-  3 months; the tightest new dependency is the malware lab (M8) for measured detection rates.
+  3 months; the tightest new dependency was the malware lab (M8) for measured detection rates.
+  The owner decided on Dec 14, 2026 that there is no malware-lab budget for now: testing uses only
+  EICAR generated at test time and synthetic samples until a real lab gets explicit approval.
   If Settings slips, Security Center v1 can ship as a temporary standalone window.
 - **Public beta (M24–M28):** suite M2 must be complete; suite M3 (M30) follows shortly after.
 
@@ -156,9 +158,9 @@ The suite (team 7, see [PROJECT_PLAN.md](PROJECT_PLAN.md) "Built-in security sui
   power-loss and egress tests; until it exists, those tests stay unbuilt. The fuzz and `-smp`
   gates sit on the Testing M1 merge gate (step 2 of the first-bootable-system path).
 - **Shell M1 / Installer M1:** both depend on the shared settings schema (wave 2).
-- **A/B updates (proposed M14):** longest new chain is systemd guest image → boot assessment +
-  Security M1 signing (M10) → A/B rollback test. If tjt5560 does not approve moving A/B from M20 to
-  M14, this chain moves back to M20 and stops gating the daily-driver alpha.
+- **A/B updates (M20; proposed move to M14 not approved, Dec 14, 2026):** longest new chain is systemd guest image → boot assessment +
+  Security M1 signing (M10) → A/B rollback test. Because the owner kept A/B on the current timeline,
+  this chain stays at M20 and does not gate the daily-driver alpha. Revisit after the installer basics are solid.
 
 ### Test tooling dependencies (added Dec 14, 2026; Testing bd73fc5, 88652f9)
 

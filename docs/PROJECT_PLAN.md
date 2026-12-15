@@ -41,7 +41,7 @@ was supplied. Windows is a behaviour reference only (clean-room rules unchanged)
 | 9 | Familiar Windows-like UI for everyday users | not reported | Shell M1 principle 1; usability studies | unchanged |
 | 10 | Customization (taskbar position, Start layout, …) | not reported | Shell M1 Personalization page (pulled forward from Settings in Shell M2, M15) | mockup page works |
 | 11 | Built-in full security suite, no third-party AV | not reported | Security M1 (M10) scanner, quarantine, firewall; M2 (M18) real-time | prototype with fuzz and fault-injection tests |
-| 12 | Reliable updates that don't break things | not reported | Installer M1 (A/B-ready layout, M12); A/B with automatic rollback **proposed move from M20 to M14**; definitions A/B in suite M2 | design in ARCHITECTURE.md "Update model" |
+| 12 | Reliable updates that don't break things | not reported | Installer M1 (A/B-ready layout, M12); A/B with automatic rollback on the current timeline (M20); the move to M14 was **not approved** (owner, Dec 14, 2026); definitions A/B in suite M2 | design in ARCHITECTURE.md "Update model" |
 
 ## Product direction (added Dec 14, 2026)
 Official product goals, target users and design principles approved by tjt5560 live in `docs/PRODUCT_DIRECTION.md`. Desktop themes and feel: `docs/design/DESKTOP_THEMES.md`. Public-facing roadmap: [ROADMAP.md](ROADMAP.md).
@@ -72,7 +72,7 @@ references for design habits, applied where Linux allows.
 - **No telemetry by default.** Any data sharing is opt-in, itemised, and visible; diagnostics stay local.
 - **No forced online account.** The default install is local and works offline.
 - **No bundled third-party apps, trialware or "recommended software".**
-- **No default search engine or search revenue deal** unless the owner decides otherwise (open decision).
+- **No default search engine or search revenue deal** (confirmed by the owner, Dec 14, 2026: neutral choice screen on first boot).
 - No microkernel or "verified OS" claims; no unbreakable-security marketing.
 
 ## Re-sequenced delivery order (revision of Dec 14, 2026)
@@ -86,8 +86,8 @@ a charter date and need the owner's approval.
 | **0 Foundations** | now – M2 | Wine bring-up harness (done) and corpus growth; reliability and privacy ADRs; fuzz, sanitizer, fault-injection and `-smp 4` gates in smoke; shell personalization mockup and specs; systemd-based QEMU guest image (prerequisite for supervision, update and egress tests) | new: gates and guest image |
 | **1 Core that must not break** | M1 – M9 | Testing M1 farm incl. fuzz/QEMU (M4); Kernel M1 (M6); Compat M1 (M6); **Shell M1: taskbar edges, removable Recommended, never-combine, search choice and the Personalization page are built before Explorer polish** (M9); Security M1 privacy defaults designed in | Shell Personalization page moves from M15 to M9 |
 | **2 Daily-use trust** | M10 – M14 | Security M1 scanner, quarantine and firewall as supervised services (M10); Installer M1 with **local account default, privacy screen, search choice, no bundled apps** (M12); settings schema shared by shell and installer | none |
-| **3 Updates you can trust** | M12 – M14 | A/B updates with automatic rollback and boot-health check | **proposed: Installer M2 A/B moves from M20 to M14** so daily-driver alpha users get safe updates |
-| **4 Alpha hardening** | M14 – M18 | Compat M2 coverage; Security M2 real-time protection with degraded-mode behaviour (fail-open vs fail-closed **pending tjt5560's decision**; M1 stays fail-closed) and signed anonymous definition updates; Settings and Security Center (M15–M18) | none |
+| **3 Updates you can trust** | M12 – M14 | A/B updates with automatic rollback and boot-health check | A/B stays at M20 on the current timeline; the proposed move to M14 was **not approved** (owner, Dec 14, 2026), revisit after installer basics are solid |
+| **4 Alpha hardening** | M14 – M18 | Compat M2 coverage; Security M2 real-time protection with degraded-mode behaviour (**fail-closed**, owner decision Dec 14, 2026, for M1 and beyond) and signed anonymous definition updates; Settings and Security Center (M15–M18) | none |
 | **5 Flashy / later** | M24 – M36 | DirectX/HDR/VRR/low-latency games (Graphics M3, M28); high-fidelity visual polish (Shell M3, M24); ML heuristics and cloud reputation (Security M3–M4, opt-in); differentiated shell features (M36) | explicitly after reliability and privacy gates are met |
 
 Rule for conflicts: if a flashy item and a reliability or privacy gate compete for the same
@@ -142,7 +142,7 @@ prototype [security/scanner-proto/](../security/scanner-proto/). Clean-room rule
 | Window | Integration milestone | Must be true (exit criteria) |
 |---|---|---|
 | **M6–M9** | First bootable system | Kernel M1 + Drivers M1 + Compat M1 + Graphics M1 (M8) + Shell M1 (M9): boots on QEMU and 2 reference PCs into the WCOS shell; the M1 app corpus (50 simple apps) launches from Explorer/Start; Testing M1 farm gates every merge |
-| **M14–M18** | Daily-driver alpha | Compat M2, Drivers M2, Shell M2, Graphics M2, Security M2 (M18), Kernel M2: team members use WCOS as their main machine; installer (M12) and update channel exist; **A/B updates with automatic rollback (proposed M14)**; privacy and reliability gates met (no telemetry by default, supervised services, fuzz and fault-injection suites green); built-in security suite M2 (real-time protection, Security Center v1) |
+| **M14–M18** | Daily-driver alpha | Compat M2, Drivers M2, Shell M2, Graphics M2, Security M2 (M18), Kernel M2: team members use WCOS as their main machine; installer (M12) and update channel exist; **A/B updates with automatic rollback (M20; proposed move to M14 not approved)**; privacy and reliability gates met (no telemetry by default, supervised services, fuzz and fault-injection suites green); built-in security suite M2 (real-time protection, Security Center v1) |
 | **M24–M28** | Public beta | Compat M3 (DirectX/.NET), Graphics M3, Shell M3 incl. accessibility, Testing M3 (500+ apps per change), Kernel M3 crash dumps, A/B updates (M20) |
 | **M36** | 1.0 RC | All M4s; Secure Boot/TPM-hardened kernel; mature vulnerability response |
 

@@ -98,7 +98,7 @@ flowchart LR
 | Shell ⇄ search | provider interface: local index + optional web provider chosen by the user | Shell | web provider absent until chosen |
 | Shell ⇄ compositor | Wayland protocols (layer-shell, foreign-toplevel, xdg-activation) | Graphics | any compliant compositor works |
 | Apps ⇄ Wine | PE modules + wineserver socket | Compat | upstream Wine ABI |
-| Suite broker ⇄ UI/CLI | D-Bus or varlink (decision in security M1) | Security | broker validates every request |
+| Suite broker ⇄ UI/CLI | D-Bus (owner decision, Dec 14, 2026) | Security | broker validates every request |
 | Scan engine ⇄ broker | fd passing over a Unix socket, JSON verdicts | Security | worker has no `open`/`exec`/network |
 | Updater ⇄ installer slots | signed manifest + slot layout | Installer/Updates | never writes the active slot |
 
@@ -150,7 +150,7 @@ see PROJECT_PLAN "Re-sequenced delivery order").
 ### Telemetry and diagnostics stance
 
 Off by default, opt-in and itemised; local-only diagnostics; no advertising ID; update checks are
-anonymous static fetches; the security suite makes no cloud lookups unless the user opts in
+anonymous static fetches, on by default with an easy opt-out (owner decision, Dec 14, 2026); the security suite makes no cloud lookups unless the user opts in
 (ADR-0005). Developers get quality data from the app corpus, the test farm, the isolated malware
 lab and voluntary reports whose content the user can read before sending.
 

@@ -61,6 +61,34 @@ scope still goes through the coordinator. Clean-room rules
 - **Optional Rust microkernel path:** a research track only. The Linux kernel stays
   the shipping base; no work starts without an owner decision.
 
-## Open items this touches
+## Decisions (2026-12-14)
+The project owner made these decisions on Dec 14, 2026. They are recorded in full in
+[ADR-0006](adr/0006-owner-decisions-2026-12-14.md).
+
+1. **Scanner fail mode: closed.** If a scan fails or cannot finish, the file is blocked, not
+   allowed. This applies from M1 onward. It is the safer default.
+2. **Security IPC: D-Bus.** D-Bus is the Linux standard and suits a hybrid system.
+3. **Scanning engine: YARA for custom rules plus a lightweight signature approach based on
+   SHA-256.** Full ClamAV integration is deferred and kept as a future option.
+4. **Firewall defaults: deny inbound, allow outbound.** A simple per-app prompt or rule screen
+   comes later. The firewall stays quiet when healthy.
+5. **Product name: keep "WCOS" as the working name** for now. Revisit before any major public
+   marketing.
+6. **Next apps, in order:** Notepad++ (done: 19 of 19 guest checks pass under Wine on the WCOS
+   kernel in emulated QEMU), then 7-Zip (in progress), PuTTY, WinSCP, and a simple browser or PDF
+   reader if feasible.
+7. **Malware lab: no budget for now.** Testing uses only EICAR (generated at test time) and
+   synthetic samples. A real malware lab needs explicit future approval.
+8. **Search provider: a neutral choice screen on first boot.** No default engine is forced; the
+   user picks.
+9. **Update checks: anonymous, on by default, with an easy opt-out.** No personal data is sent.
+10. **A/B updates: stay on the current timeline**, not moved to M14 yet. Revisit after the
+    installer basics are solid.
+11. **Funding: open source and community**, with optional future donations or sponsorships. No
+    commercial plans at this stage.
+
+## Settled items
 - Telemetry: settled as opt-in only (principle 1).
-- Licence, product name, search provider and update policy remain open decisions.
+- Licence: MPL-2.0 with DCO sign-off (Dec 14, 2026).
+- Product name, search provider, update checks and funding: settled on Dec 14, 2026 (see
+  "Decisions (2026-12-14)" above).

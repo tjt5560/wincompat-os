@@ -3,7 +3,8 @@
 ## Ordered next steps (re-sequenced order of [PROJECT_PLAN.md](PROJECT_PLAN.md), b2d872f; added Dec 14, 2026, 21:15)
 
 The lists further down are kept as they are; this section only puts the current work in the
-plan's wave order. Wave 3's A/B pull-forward (M20 → M14) is still **proposed** and needs tjt5560's approval.
+plan's wave order. Wave 3's A/B pull-forward (M20 → M14) was **not approved** (owner decision, Dec 14,
+2026): A/B updates stay on the current timeline and are revisited after the installer basics are solid.
 
 ### Wave 0: foundations (now – M2)
 
@@ -27,7 +28,7 @@ plan's wave order. Wave 3's A/B pull-forward (M20 → M14) is still **proposed**
 - Installer M1 (M12). After 0.1 exists, Testing adds the **installer power-loss** test (installer criterion 15) and the **QEMU no-egress-by-default** test (installer criterion 12, shell P12).
 - **Settings schema** shared by shell and installer (validated `settings.toml`, [ARCHITECTURE.md](ARCHITECTURE.md) "Component boundaries and interfaces"); fuzz target for it.
 
-### Wave 3: updates you can trust (M12 – M14, proposed)
+### Wave 3: updates you can trust (current timeline; the M20 → M14 pull-forward was not approved, Dec 14, 2026)
 
 - A/B updates with automatic rollback and boot-health check. The rollback test ("corrupt slot B ⇒ boots slot A") needs the systemd guest image (0.1), systemd-boot automatic boot assessment, and Security M1 signing. Testing adds the A/B rollback test once those exist.
 
@@ -49,8 +50,9 @@ plan's wave order. Wave 3's A/B pull-forward (M20 → M14) is still **proposed**
 2. **Get KVM-capable compute and set up CI with a remote** (needs tjt5560's choice of host and
    budget). Without KVM, VM tests run under TCG; acceptable for tiny initramfs boots (≈4 s) but not
    for a full desktop image or stress tests.
-3. **Decide licenses, DCO and name** ([OPEN_SOURCE.md](OPEN_SOURCE.md) section 6) so SPDX headers and a
-   `LICENSES/` folder can be added before any outside contribution.
+3. **Licenses, DCO and name: decided** ([OPEN_SOURCE.md](OPEN_SOURCE.md) section 6: MPL-2.0 + DCO, and
+   "WCOS" stays the working name). Still to do: add SPDX headers and a
+   `LICENSES/` folder before any outside contribution.
 4. **Shell toolkit spike (ADR-0003)** against an existing wlroots compositor (labwc) in a QEMU
    image with virtio-gpu: render a real taskbar + Start menu as layer-shell clients.
 5. **Seed the M1 app corpus (Testing):** `testing/corpus/m1.toml` with 10 redistributable apps
@@ -80,16 +82,26 @@ prototype with EICAR detection and quarantine ([../security/scanner-proto/](../s
 
 | # | Next action (suite) | Owner | Depends on |
 |---|---|---|---|
-| S1 | Decide the engine base: ClamAV (GPL-2.0, broad signatures), YARA (BSD-3-Clause, own rules), or both | tjt5560 | — |
+| S1 | **Decided (owner, Dec 14, 2026):** YARA with custom rules plus a lightweight SHA-256 signature list. Full ClamAV integration is deferred (future option) | Security | — |
 | S2 | Kernel team reviews `security-suite.proposed.config` and merges it after the Wine bring-up kernel work settles; rebuild and boot-test | Kernel | Wine bring-up |
 | S3 | Extend the prototype: bounded zip/7z/cab unpacking so EICAR inside archives is detected; JSON verdict format frozen | Security | — |
 | S4 | nftables firewall baseline prototype in a QEMU guest (inbound default deny, per-app cgroup rules) | Security | nftables in kernel config (S2) |
-| S5 | Privilege-separated skeleton: unprivileged seccomp-sandboxed engine worker + minimal broker over a Unix socket; choose D-Bus vs varlink for the UI API | Security | — |
+| S5 | Privilege-separated skeleton: unprivileged seccomp-sandboxed engine worker + minimal broker over a Unix socket; UI API is **D-Bus** (owner decision, Dec 14, 2026) | Security | — |
 | S6 | Signed definition format (manifest + signature), A/B slots and rollback prototype | Security, Installer/Updates | signing decision |
 | S7 | Assemble a licence-checked clean corpus (≥ 10,000 files) for false-positive measurement | Security, Testing | — |
-| S8 | Malware-sample lab design and isolation policy (no network, snapshots, no samples in git/CI) | Testing, Security | tjt5560's budget decision |
+| S8 | Malware-sample lab: **on hold** (owner decision, Dec 14, 2026: no budget). Use only EICAR generated at test time and synthetic tests; a real lab needs explicit future approval | Testing, Security | future owner approval |
 | S9 | Security Center UI mockup in the shell mockup style, original icons and layout | Shell, Security | — |
 | S10 | Counsel review of signature licensing and of section 13 of the clean-room guidelines | Legal | counsel engagement |
+
+Added from the owner's decisions of Dec 14, 2026 ([ADR-0006](adr/0006-owner-decisions-2026-12-14.md)):
+
+| # | Next action (from owner decisions) | Owner | Depends on |
+|---|---|---|---|
+| S11 | Scanner fail mode is **closed** for M1 and beyond: a file whose scan fails is blocked. Make sure the M2 real-time design follows this, and drop the fail-open recommendation | Security | — |
+| S12 | Firewall defaults: **deny inbound, allow outbound**; quiet when healthy. A simple per-app prompt or rule UI comes later | Security | S4 |
+| C1 | App order: Notepad++ (**done**, 19/19 guest checks under Wine on the WCOS kernel, TCG QEMU), then 7-Zip (in progress), PuTTY, WinSCP, and a simple browser or PDF reader if feasible | Compat | — |
+| U1 | Update checks: anonymous, **on by default**, easy opt-out, no personal data | Installer, Security | — |
+| U2 | First boot: **neutral search choice screen**, no default engine pre-selected; the user picks | Installer, Shell | — |
 
 ## Near-term testing improvement: mini PC runner (added Dec 14, 2026)
 

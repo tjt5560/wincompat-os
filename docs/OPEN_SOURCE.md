@@ -66,4 +66,11 @@ Licensing sits alongside two accepted design decisions that shape what we ship a
 
 1. **Decided:** MPL-2.0 for first-party code.
 2. **Decided:** DCO instead of a CLA.
-3. **Open:** Project/product name (WCOS is a working name) — needs a trademark search.
+3. **Decided Dec 14, 2026:** Keep "WCOS" as the working name for now. Revisit before any major
+   public marketing; a trademark search is still needed before then.
+
+## 7. Funding
+
+**Decided Dec 14, 2026:** WCOS is an open-source, community project. Optional donations or
+sponsorships may be considered later. There are no commercial plans at this stage, and no ads,
+bundled offers or search revenue deals.

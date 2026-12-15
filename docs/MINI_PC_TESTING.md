@@ -23,7 +23,7 @@ Limits, stated honestly:
 1. **Baseline parity:** run `boot-test.sh`, `wine-boot-test.sh` and `make smoke-all` on the fd19ecf kernel under hardware-accelerated virtualization. Same pass/fail as the box, plus wall-clock times. (Testing, Kernel)
 2. **systemd UEFI image (Kernel's kernel/systemd-image/):** OVMF + systemd-boot, -smp 4, supervised-service kill/restart, i6300esb watchdog and ramoops/pstore crash capture. Unblocks security M1 criteria 19 and 21. (Kernel, Security)
 3. **Security suite in a fast guest:** in-guest `/sys/kernel/security/lsm` = CONFIG_LSM after the SAFESETID fix, fanotify allow/deny, nftables per-app rules, Landlock, scanner + quarantine as services. (Security)
-4. **Wine app corpus at speed:** 7-Zip (x64 + 7za), Notepad, then the next apps (pending decision) with screenshots; run each several times to catch flakiness. (Compat, Testing)
+4. **Wine app corpus at speed:** 7-Zip (x64 + 7za), Notepad, then the next apps in the decided order (PuTTY, WinSCP, then a simple browser or PDF reader if feasible; owner decision, Dec 14, 2026) with screenshots; run each several times to catch flakiness. (Compat, Testing)
 5. **Stress and reliability:** -smp 4/8 Wine and ntsync under load, repeated cold boots, A/B update rollback and power-loss tests once they exist. (Testing, Kernel)
 6. **Real-hardware boot from USB (needs the owner's OK):** boot log, amdgpu modeset, NVMe, USB input, network, suspend/resume; collect `dmesg` and firmware/ACPI errors. Read-only: never touch the internal Windows disk. (Kernel)
 7. **Shell mockup and future shell on real displays:** 150%/200% scaling and keyboard checks still open in the shell spec. (coordinator; held for a shell-owner decision)

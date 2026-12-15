@@ -1,6 +1,7 @@
 # ADR-0005: Privacy defaults
 
-- Status: accepted (policy), Dec 14, 2026; items marked **needs tjt5560** are open
+- Status: accepted (policy), Dec 14, 2026; the open items 6, 7 and funding were settled by the
+  project owner on Dec 14, 2026 (see [ADR-0006](0006-owner-decisions-2026-12-14.md))
 - Context: the top owner-reported complaints include forced online accounts, ads and
   suggestions, forced search engines, bloatware and telemetry. WCOS positions itself as the
   opposite: familiar, quiet, private.
@@ -27,11 +28,12 @@
    search is **off until the user picks a provider** on the first-boot choice screen (alphabetical
    or randomised order, no pre-selected entry, a "None" option, and a custom URL option) or later
    in Settings. WCOS ships with **no default engine and no revenue-share deal**.
-   **Needs tjt5560:** confirm this "no default, no deal" policy (alternative: a neutral default).
+   **Decided (project owner, Dec 14, 2026):** confirmed. First boot shows a neutral choice screen
+   and no default engine is forced; the user picks.
 7. **Update checks are stateless and anonymous.** Plain HTTPS GET of static signed manifests; no
    device or installation ID, no inventory, no cookies; users can pick a mirror, switch checks to
-   manual, or update from a file. **Needs tjt5560:** default on (recommended: unpatched systems are
-   the bigger risk and the request carries no user data) or off until the user opts in.
+   manual, or update from a file. **Decided (project owner, Dec 14, 2026):** on by default,
+   anonymous, with an easy opt-out, and no personal data.
 8. **The security suite does not phone home** (cloud lookups and sample upload are opt-in; see the
    suite architecture section 12).
 9. **Settings are visible in one place** (Settings › Privacy lists every outbound feature and its
@@ -53,7 +55,8 @@
 - No telemetry means less data on crashes and hardware. We compensate with the app corpus,
   the test farm, the isolated malware lab and voluntary, content-visible bug reports.
 - Without revenue-share search deals or bundled offers, the project needs another funding story
-  (OPEN_SOURCE.md governance discussion; **needs tjt5560**).
+  (OPEN_SOURCE.md governance discussion). **Decided (project owner, Dec 14, 2026):** open source
+  and community, with optional future donations or sponsorships; no commercial plans at this stage.
 - Legal: privacy review (PIPEDA, GDPR) is still required before any opt-in collection endpoint
   exists; the default state avoids most of that surface.
 - Wine itself may contact network resources for some apps; Wine's own update and Gecko/Mono
