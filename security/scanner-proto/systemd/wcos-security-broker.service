@@ -1,0 +1,70 @@
+# WCOS security broker: org.wcos.Security1 on the system bus.
+# Install as /usr/lib/systemd/system/wcos-security-broker.service (see docs/security/ENGINE_BROKER_IPC.md,
+# "Service unit and bus activation"). Normally started on demand by the bus activation file
+# dbus/org.wcos.Security1.service; it can also be enabled or started directly.
+#
+# Fail closed: if this service is down, or keeps failing to start, clients get an error or a
+# timeout from the bus and the launcher blocks the launch. Nothing here turns a missing broker
+# into an "allow".
+
+[Unit]
+Description=WCOS security broker (org.wcos.Security1 scan service)
+Requires=dbus.service
+After=dbus.service
+Before=multi-user.target
+# A broker that keeps crashing stays down (start limit); launches are then blocked, not allowed.
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=dbus
+BusName=org.wcos.Security1
+# Install prefix /usr/lib/wcos/security/: wcos_dbus.py and the modules it imports
+# (wcos_broker.py, wcos_scan.py, engine_worker.py, ipc.py, sandbox.py, archive_scan.py, quarantine.py)
+# plus rules/. -B: never write .pyc files into the read-only install prefix.
+ExecStart=/usr/bin/python3 -B /usr/lib/wcos/security/wcos_dbus.py serve --system --config /etc/wcos/security/broker.json
+# SIGHUP reloads the definitions (new engine, cache dropped, DefinitionsChanged sent).
+ExecReload=/bin/kill -HUP $MAINPID
+# SIGTERM is handled by the broker and stops it cleanly.
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+Restart=on-failure
+RestartSec=2s
+User=root
+UMask=0077
+# The broker is a system service, not an app: it stays in system.slice, never in wcos.slice
+# or an app-<id>.scope.
+Slice=system.slice
+
+# Hardening. The broker must still receive fds passed over D-Bus (SCM_RIGHTS on AF_UNIX),
+# copy them into a memfd, and run its engine worker (python3 -I -B engine_worker.py), which
+# unshares a network namespace and installs its own seccomp filter.
+NoNewPrivileges=yes
+ProtectSystem=strict
+# State, quarantine and definition slots. The '-' prefix lets the unit start before the
+# directories exist; the broker does not write them yet (Scan never opens paths).
+ReadWritePaths=-/var/lib/wcos-sec -/var/lib/wcos/security
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=net user
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# Checked on the build box (Python 3.13.5, libffi 3.4.8): with MDWE set through prctl, the
+# engine started with its sandbox complete and scanned a clean file and EICAR correctly.
+MemoryDenyWriteExecute=yes
+# Deliberately not set: SystemCallFilter (must not block memfd_create, unshare or the engine's
+# socketpair), PrivateNetwork (not needed; AF_UNIX only already blocks IP sockets),
+# CapabilityBoundingSet (the engine drops to an unprivileged uid when started as root).
+
+[Install]
+WantedBy=multi-user.target
+Alias=dbus-org.wcos.Security1.service

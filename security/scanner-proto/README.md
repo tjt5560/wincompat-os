@@ -13,6 +13,8 @@ SHA-256 engine still works.
 | `wcos_dbus.py`, `dbus/org.wcos.Security1.conf`, `dbus/broker.example.json` | D-Bus front `org.wcos.Security1` (agreed scan-hook interface): `Scan(h, a{sv})`, `ScanPath`, `Version`/`Capabilities`/`State`, `Degraded`/`DefinitionsChanged`, per-call peer credentials, verdict cache, system-bus policy. Needs the Debian package `python3-dbus-next`; same sandboxed engine behind it |
 | `tests/test_dbus_broker.py`, `tests/private_bus.py`, `tests/dbus_helpers.py`, `tests/hook_client.py` | 26 tests on a private `dbus-daemon` (skip without it): EICAR, clean, BadFd, TooLarge, peer-credential and ScanPath denial, engine crash/hang/unavailable fail closed, Degraded + State, cache and DefinitionsChanged, context allow-list, Busy/Timeout, fd leaks, the policy file enforced by a real daemon, CLI. `hook_client.py` is a reference client for the launcher's rules |
 | `tests/fake_broker.py`, `tests/test_fake_broker.py` | fake `org.wcos.Security1` on a private bus for the launcher's scan-hook tests (scriptable modes, `--state`, stdin control, call log; usage in ENGINE_BROKER_IPC.md, "Fake broker for the launcher tests") and its 12 tests |
+| `systemd/wcos-security-broker.service`, `dbus/org.wcos.Security1.service` | systemd unit for the D-Bus broker (`Type=dbus`, SIGHUP reload, restart on failure, hardening, `system.slice`) and the system-bus activation file; install paths and the guest install list are in ENGINE_BROKER_IPC.md, "Service unit and bus activation" |
+| `tests/test_broker_unit.py` | 8 tests for the unit and activation file: static checks, `systemd-analyze verify`, and a `Scan` call that auto-starts the real broker on a private `dbus-daemon` (skips cleanly without the tools) |
 | `quarantine.py` | move-to-quarantine (scrambled, mode 0600, store 0700), list, restore (exact content, mode, mtime; refuses overwrite), delete |
 | `rules/wcos-test.yar` | our own YARA rules: EICAR (as hex, so the file does not contain the literal string) and a harmless synthetic marker |
 | `rules/hashes.json` | SHA-256 block list containing only the EICAR test file hash |
@@ -61,5 +63,5 @@ compressed): all members were read and EICAR was found. Those libraries are not 
 Archives: zip (stored, deflate, bzip2, lzma), 7z (copy, LZMA, LZMA2, deflate, bzip2, BCJ/delta
 filters, encoded headers) and cab (stored, MSZIP). Not supported, so reported "unscannable" and
 never clean: encrypted members, 7z BCJ2/PPMd/AES, cab LZX/Quantum and multi-cabinet sets, tar/rar/iso,
-and installers or self-extractors that need to be run (NSIS, Inno, MSI). No real-time scanning. Broker/engine split is a skeleton (deny-list seccomp, no systemd units, no uid drop here).
+and installers or self-extractors that need to be run (NSIS, Inno, MSI). No real-time scanning. Broker/engine split is a skeleton (deny-list seccomp, no uid drop here). The D-Bus broker has a systemd unit and bus activation file, not yet installed in the guest.
 XOR scrambling is obfuscation, not encryption. Rules are test rules only, not a malware database.

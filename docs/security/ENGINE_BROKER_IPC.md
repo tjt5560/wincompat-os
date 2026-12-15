@@ -82,7 +82,8 @@ The worker is recycled after 500 requests. A file that kills the engine gets no 
 - Dropping to a dedicated uid needs the broker to run as root; this box has no root, so
   `uid_dropped` is false here and untested. Landlock and a mount/PID namespace are not applied yet
   (Landlock needs the kernel option in [KERNEL_CONFIG_PROPOSAL.md](KERNEL_CONFIG_PROPOSAL.md)).
-- No systemd units (supervision, restart policy, socket activation): blocked on the systemd guest image.
+- Systemd unit and bus activation: written on Dec 15, 2026 (see "Service unit and bus activation"); not yet
+  installed or run in the guest image.
 - One engine, requests handled one at a time; no pool, no priorities, no per-user rate limit.
 - Quarantine still works by path with an inode/size/mtime check. Closing the remaining
   window needs a quarantine API that works on the scanned fd (open item with the quarantine fixes).
@@ -188,7 +189,7 @@ never appears on any bus.
   with pip.
 - **Run:** `wcos_dbus.py serve [--system | --address ADDR] [--config FILE]`. Prints
   `READY state=<state> defs_version=<v>` once it owns the name. SIGHUP reloads the definitions (new
-  engine, cache dropped, `DefinitionsChanged` sent); SIGTERM stops it. No systemd unit yet.
+  engine, cache dropped, `DefinitionsChanged` sent); SIGTERM stops it. The systemd unit is described in "Service unit and bus activation".
 - **Config (JSON, strict: unknown keys and wrong types are errors):** `allow_uids`, `allow_gids` (callers
   allowed to `Scan` and read properties), `broker_uid` (the uid allowed to call `ScanPath`; default the
   broker's own euid; tests set another uid to check the denial), `max_file_size` (default 256 MiB),
@@ -229,7 +230,7 @@ never appears on any bus.
 - **Not done:** not run on the real system bus or in the guest (no root on the build box);
   `ScanPath` options are ignored (no quarantine over D-Bus yet); no `Ping`/`QuarantineList`, no polkit
   admin methods; definition updates (`wcos_defs.py apply`) do not signal the broker yet (SIGHUP does);
-  no systemd unit or bus activation file.
+  the systemd unit and bus activation file are in "Service unit and bus activation" (not yet run in the guest).
 
 ## Fake broker for the launcher tests
 
@@ -301,3 +302,67 @@ starts the private daemon. `tests/hook_client.py` implements SCAN_HOOK section 1
 `busy,clean`, EICAR through `content`, both states, the signals, broker absent and bus unreachable, the
 call log, fd leaks, and the CLI with `--spawn-bus` and stdin control. Marker `dbus_fake_broker OK` in
 `tests/smoke.sh`.
+
+## Service unit and bus activation (Dec 15, 2026)
+
+Files:
+
+- `security/scanner-proto/systemd/wcos-security-broker.service`: `Type=dbus`, `BusName=org.wcos.Security1`,
+  `ExecReload=/bin/kill -HUP $MAINPID` (SIGHUP reloads the definitions), `Restart=on-failure`, a start limit
+  (5 starts in 60 s), `User=root`, `Slice=system.slice`. The broker is a system service, not an app, so it
+  never runs in `wcos.slice` or an `app-<id>.scope`.
+- `security/scanner-proto/dbus/org.wcos.Security1.service`: system-bus activation file, `Name=org.wcos.Security1`,
+  `Exec=/bin/false`, `User=root`, `SystemdService=wcos-security-broker.service`. With `SystemdService`, the bus
+  daemon asks systemd to start the unit instead of running `Exec`, so `/bin/false` only makes sure nothing is
+  started outside systemd.
+
+**Install prefix:** `/usr/lib/wcos/security/`. It holds `wcos_dbus.py` and the modules it imports
+(`wcos_broker.py`, `wcos_scan.py`, `engine_worker.py`, `ipc.py`, `sandbox.py`, `archive_scan.py`,
+`quarantine.py`) plus `rules/`. The unit runs
+`/usr/bin/python3 -B /usr/lib/wcos/security/wcos_dbus.py serve --system --config /etc/wcos/security/broker.json`.
+`-B` keeps Python from writing `.pyc` files into the read-only prefix.
+
+**Guest install list for Kernel:**
+
+| Source (security/scanner-proto/) | Guest path |
+|---|---|
+| `wcos_dbus.py`, `wcos_broker.py`, `wcos_scan.py`, `engine_worker.py`, `ipc.py`, `sandbox.py`, `archive_scan.py`, `quarantine.py`, `rules/` | `/usr/lib/wcos/security/` |
+| `dbus/broker.example.json`, edited: `allow_gids` must list the `wcos-app` gid (1001) | `/etc/wcos/security/broker.json` (root, 0644) |
+| `systemd/wcos-security-broker.service` | `/usr/lib/systemd/system/wcos-security-broker.service` |
+| `dbus/org.wcos.Security1.service` | `/usr/share/dbus-1/system-services/org.wcos.Security1.service` |
+| `dbus/org.wcos.Security1.conf` | `/usr/share/dbus-1/system.d/org.wcos.Security1.conf` |
+| packages | `python3-dbus-next`, `dbus` (dbus-daemon), `python3-yara` (optional; without it only SHA-256 is used) |
+
+The unit does not need to be enabled: the first `Scan` or property call activates it through the bus. Enabling
+it (`systemctl enable`) is optional and starts it at boot. `allow_gids` matters: the example config leaves it
+empty, and then only root may call `Scan`, so every app launch would be refused with `AccessDenied` (blocked,
+which is fail-closed, but wrong).
+
+**Hardening:** `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=-/var/lib/wcos-sec -/var/lib/wcos/security`
+(state, quarantine and definition slots; the `-` lets the unit start before they exist), `ProtectHome=read-only`,
+`PrivateTmp`, `ProtectKernel*`/`ProtectControlGroups`/`ProtectClock`/`ProtectHostname`, `RestrictAddressFamilies=AF_UNIX`
+(D-Bus and the engine socketpair are Unix sockets; fds passed over D-Bus arrive by `SCM_RIGHTS` on that socket),
+`RestrictNamespaces=net user` (the engine worker unshares a network namespace), `RestrictRealtime`,
+`RestrictSUIDSGID`, `LockPersonality`, `SystemCallArchitectures=native`, `MemoryDenyWriteExecute`, `UMask=0077`.
+No `SystemCallFilter`, so `memfd_create` (the broker copies each received fd into a sealed memfd) stays allowed.
+`MemoryDenyWriteExecute` was checked on the build box (Python 3.13.5, libffi 3.4.8): with MDWE set through
+`prctl`, the engine started with its sandbox complete and scanned a clean file and EICAR correctly. It has not
+been run under systemd itself (no systemd as PID 1 and no root on the build box).
+
+**Fail closed:** if the broker is down, crashes, or hits the start limit and stays down, the bus returns an error
+(or the client's 30 s timeout runs out) and the launcher blocks the launch with exit 126. The restart policy only
+brings the broker back; it never lets a launch through unscanned. Clients do not need to wait for boot: activation
+starts the broker on the first call.
+
+**Tests:** `tests/test_broker_unit.py` (8 tests, under 1 s, no root, no QEMU), marker `broker_unit OK` in
+`tests/smoke.sh`. Static checks: `Type`/`BusName`/`ExecReload`/`Restart`, `Slice=system.slice`, the hardening
+settings, the `ExecStart` flags exist in `wcos_dbus.py`'s argparse, and the activation file's `Name`,
+`SystemdService` and `User` match the unit file name, `BusName` and the policy (only root may own the name).
+`systemd-analyze verify` runs on the unit with the install paths stubbed; this box cannot write `/run`, so it runs
+inside a throwaway user and mount namespace with a tmpfs on `/run`. Activation: a private session-style
+`dbus-daemon` with a `servicedir` holding a copy of the activation file whose `Exec` starts the real broker
+(`serve --address`, using the address the daemon puts in `DBUS_SESSION_BUS_ADDRESS`; `SystemdService` and `User`
+removed because there is no systemd and no root). The test checks that the name has no owner before the first
+call, that a `Scan` call starts the broker and gets a `clean` verdict with all required keys, that `State` is
+`ok`, and that a second call reuses the same broker. A second test keeps `Exec=/bin/false` and checks that the
+failed activation gives an error reply, never a verdict. Each part skips cleanly when its tool is missing.
