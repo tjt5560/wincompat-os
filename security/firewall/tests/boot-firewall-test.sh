@@ -12,7 +12,9 @@
 #     a virtio-net on QEMU user-mode networking (slirp) with a TCP host forward
 #     host 127.0.0.1:PORT -> guest port 18080. No root, no tap device, no internet.
 #   * Inbound: while the guest listens on 18080, this script connects from the host to 127.0.0.1:PORT
-#     several times. PASS needs all of: the host never got the listener's banner, the guest accepted no
+#     several times (QEMU's slirp itself accepts those connects on the host side, so a bare connect with no
+#     banner is expected and is counted as slirp_accepts, not as a hit). PASS needs all of: the host never got
+#     the listener's banner (banner_hits=0), the guest accepted no
 #     connection from the host, and the guest's counter on the "in:default-drop" rule grew. The guest
 #     also connects to its own listener over loopback, which must work (proves the listener is up).
 #   * Outbound: this script runs a TCP listener on the host, bound to 127.0.0.1 on a free port, which sends
@@ -90,8 +92,12 @@ mkdir -p "$PAYLOAD/etc/wcos"
 printf 'TCP_PORT=%s\nTCP_BANNER=%s\n' "$TCPPORT" "$TCP_BANNER" > "$PAYLOAD/etc/wcos/phase1-fw-outbound.env"
 
 # Host-side inbound probe: runs while the guest boots. Starts when the guest says it is ready for inbound
-# probes, then connects to the forwarded port every few seconds, 6 times. Each attempt records CONNECTED
-# (banner received: inbound NOT dropped), REFUSED, TIMEOUT or ERROR.
+# probes, then connects to the forwarded port every few seconds, 6 times. Each attempt records one of:
+#   CONNECTED banner=...      the guest's listener banner came back: inbound was NOT dropped (a "banner hit")
+#   SLIRP-ACCEPT no-banner .. the TCP connect succeeded but no banner came (timeout, or closed at once). This is
+#                             QEMU's user-mode network (slirp) accepting on the HOST side of the forward, before
+#                             anything reaches the guest, so it is expected and proves nothing about the guest
+#   REFUSED, TIMEOUT, ERROR   no connection
 LOG=kernel/systemd-image/work/systemd-boot-test.log
 (
   for i in $(seq 1 900); do
@@ -107,9 +113,9 @@ try:
     s.connect(("127.0.0.1", int(sys.argv[1])))
     try:
         d = s.recv(64)
-        print("CONNECTED banner=%r" % d if d else "CONNECTED no-banner")
+        print("CONNECTED banner=%r" % d if d else "SLIRP-ACCEPT no-banner (closed, host-side accept)")
     except socket.timeout:
-        print("CONNECTED no-banner (timeout)")
+        print("SLIRP-ACCEPT no-banner (timeout, host-side accept)")
 except ConnectionRefusedError:
     print("REFUSED")
 except socket.timeout:
@@ -145,11 +151,12 @@ has() { grep -aq -- "$1" "$CLEAN"; }
 # ---- inbound
 IN_GUEST=$(grep -a "PHASE1-FW-GUEST: inbound dropped " "$CLEAN" | tail -n1 | sed 's/.*PHASE1-FW-GUEST: //')
 NPROBE=$(grep -ac . "$PROBES")
-NHIT=$(grep -ac "^CONNECTED banner=" "$PROBES")   # only the listener's banner proves the guest accepted
+NHIT=$(grep -ac "^CONNECTED banner=" "$PROBES")   # banner_hits: only the listener's banner proves the guest accepted
+NSLIRP=$(grep -ac "^SLIRP-ACCEPT" "$PROBES")        # slirp_accepts: host-side connects by QEMU user-net, expected
 if echo "$IN_GUEST" | grep -q "^inbound dropped PASS" && [ "$NPROBE" -ge 1 ] && [ "$NHIT" -eq 0 ] && ! grep -aq "no-ready-marker" "$PROBES"; then
-  verdict "inbound dropped PASS ($IN_GUEST; host probes=$NPROBE connected=0)"
+  verdict "inbound dropped PASS ($IN_GUEST; host probes=$NPROBE banner_hits=0 slirp_accepts=$NSLIRP (expected, host-side))"
 else
-  verdict "inbound dropped FAIL (guest: ${IN_GUEST:-no guest verdict}; host probes=$NPROBE connected=$NHIT)"
+  verdict "inbound dropped FAIL (guest: ${IN_GUEST:-no guest verdict}; host probes=$NPROBE banner_hits=$NHIT slirp_accepts=$NSLIRP (expected, host-side))"
   fails=$((fails+1))
 fi
 

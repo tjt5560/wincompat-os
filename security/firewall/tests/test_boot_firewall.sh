@@ -83,6 +83,52 @@ check "listener records the peer" "grep -q '^127.0.0.1:' $T/acc.txt"
 pkill -f "listen.py 18099" 2>/dev/null
 rm -rf "$T"
 
+# ---- slirp host-side accepts vs banner hits (Dec 15): the verdict field is banner_hits, not "connected"
+check "inbound verdict has no 'connected=' field any more" "! grep -q 'connected=' $HOST"
+check "inbound PASS and FAIL verdicts report banner_hits and slirp_accepts" "grep -q 'inbound dropped PASS (\$IN_GUEST; host probes=\$NPROBE banner_hits=0 slirp_accepts=\$NSLIRP (expected, host-side))' $HOST && grep -q 'banner_hits=\$NHIT slirp_accepts=\$NSLIRP (expected, host-side))' $HOST"
+check "banner_hits counts only the listener banner, slirp_accepts only SLIRP-ACCEPT lines" "grep -q 'NHIT=\$(grep -ac \"^CONNECTED banner=\" \"\$PROBES\")' $HOST && grep -q 'NSLIRP=\$(grep -ac \"^SLIRP-ACCEPT\" \"\$PROBES\")' $HOST"
+check "verdict prefixes Testing matches on are unchanged" "grep -q 'verdict \"inbound dropped PASS' $HOST && grep -q 'verdict \"outbound ok PASS' $HOST && grep -q 'PHASE1-FIREWALL: summary' $HOST"
+T2=$(mktemp -d)
+python3 - $HOST "$T2" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+# the host-side inbound probe (the heredoc that writes to $PROBES)
+m = re.search(r"python3 - \"\$HPORT\" >> \"\$PROBES\" 2>&1 <<'PY'\n(.*?)\nPY\n", s, re.S)
+open(sys.argv[2] + "/probe.py", "w").write(m.group(1))
+# the inbound verdict block
+a = s.index("# ---- inbound"); b = s.index("# ---- outbound")
+open(sys.argv[2] + "/inbound.sh", "w").write(s[a:b])
+PY
+cat > $T2/srv.py <<'PY'
+import socket, sys, time
+mode = sys.argv[1]
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(4)
+open(sys.argv[2], "w").write(str(s.getsockname()[1]))
+c, _ = s.accept()
+if mode == "banner":
+    c.sendall(b"wcos-phase1-fw-tcp\n"); time.sleep(1)
+elif mode == "silent":
+    time.sleep(5)
+c.close()
+PY
+probe_with() { rm -f $T2/port; (timeout 10 python3 -B $T2/srv.py $1 $T2/port &) ; i=0; while [ $i -lt 25 ] && [ ! -s $T2/port ]; do sleep 0.2; i=$((i+1)); done; timeout 10 python3 -B $T2/probe.py "$(cat $T2/port)"; }
+check "probe: a connect with no banner (silent peer) is SLIRP-ACCEPT, not CONNECTED" "[ \"\$(probe_with silent)\" = 'SLIRP-ACCEPT no-banner (timeout, host-side accept)' ]"
+check "probe: a connect closed at once is SLIRP-ACCEPT" "[ \"\$(probe_with close)\" = 'SLIRP-ACCEPT no-banner (closed, host-side accept)' ]"
+check "probe: a banner is CONNECTED banner= (a banner hit)" "probe_with banner | grep -q '^CONNECTED banner='"
+# the inbound verdict block, run against stub inputs: PASS logic must be as before
+inb() { # $1 guest verdict text, then the probe lines on stdin
+  cat > $T2/probes; printf 'x PHASE1-FW-GUEST: %s\n' "$1" > $T2/clean
+  bash -c 'fails=0; verdict() { echo "PHASE1-FIREWALL: $1"; }; CLEAN='$T2'/clean; PROBES='$T2'/probes; . '$T2'/inbound.sh; echo "fails=$fails"'
+}
+SL='SLIRP-ACCEPT no-banner (timeout, host-side accept)'
+GP='inbound dropped PASS drop-counter 0->13 host-connections-accepted=0 loopback-listener=ok'
+check "inbound PASS with 6 slirp accepts: banner_hits=0 slirp_accepts=6 (expected, host-side)" "printf '%s\n' \"\$SL\" \"\$SL\" \"\$SL\" \"\$SL\" \"\$SL\" \"\$SL\" | inb \"\$GP\" | grep -q '^PHASE1-FIREWALL: inbound dropped PASS (.*host probes=6 banner_hits=0 slirp_accepts=6 (expected, host-side))\$'"
+check "inbound PASS prints fails=0" "printf '%s\n' \"\$SL\" | inb \"\$GP\" | grep -q '^fails=0\$'"
+check "inbound FAIL on a banner hit (banner_hits=1), even if the guest says PASS" "printf '%s\n' \"CONNECTED banner=b'x'\" \"\$SL\" | inb \"\$GP\" | grep -q 'inbound dropped FAIL .*banner_hits=1 slirp_accepts=1'"
+check "inbound FAIL when the guest does not say PASS (drop counter / loopback / accepts)" "printf '%s\n' \"\$SL\" | inb 'inbound dropped FAIL drop-counter 0->0' | grep -q '^PHASE1-FIREWALL: inbound dropped FAIL '"
+check "inbound FAIL with no probes, or with the no-ready marker" "! printf '' | inb \"\$GP\" | grep -q '^PHASE1-FIREWALL: inbound dropped PASS' && ! printf '%s\n' no-ready-marker | inb \"\$GP\" | grep -q '^PHASE1-FIREWALL: inbound dropped PASS'"
+rm -rf "$T2"
+
 # missing image -> SKIP exit 77, no boot (only if the image is absent; otherwise not exercised)
 if [ ! -e "$ROOT/kernel/systemd-image/work/wcos-systemd.img" ]; then
   check "missing image gives SKIP exit 77" "cd $ROOT && $HOST | grep -q 'PHASE1-FIREWALL: SKIP'; [ \$? -eq 0 ]"
