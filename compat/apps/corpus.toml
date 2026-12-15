@@ -1,23 +1,183 @@
-# WCOS app corpus (seed). Every entry pins an official download URL and its SHA-256.
-# Binaries are NOT committed (docs/CLEAN_ROOM_AND_IP_GUIDELINES.md section 2.2); they are fetched
-# into kernel/boot/work/apps/ by compat/apps/fetch-apps.sh and verified before use.
+# WCOS app corpus (M1 seed, 10 apps). Every entry pins an official download URL and its SHA-256.
+# Binaries are NOT committed (docs/CLEAN_ROOM_AND_IP_GUIDELINES.md section 2.2): fetch-apps.sh
+# downloads them into a cache, verifies them, extracts archive members, verifies those too and
+# writes the runnable .exe files to kernel/boot/work/apps/ (git-ignored), where build-rootfs.sh
+# picks up *.exe for the Wine guest image.
+#
+# Fields: url + sha256 pin the official download. For archives, archive = "zip" or "7z", member is
+# the path inside the archive and member_sha256 pins the extracted file. file = name in the apps
+# dir. guest_check = what kernel/boot/guest/wcos-wine-tests.sh does with it. status = last
+# verified result in the QEMU guest (7.3.9-wcos kernel + Debian Wine 10.0); "not-run" = never run.
+# Only free/open-source or freeware apps from their official sources; no Microsoft binaries.
 
 [[app]]
 id = "7zip-7zr-26.06"
-name = "7-Zip standalone console (7zr.exe)"
+name = "7-Zip standalone console, 7z format only (7zr.exe, x86)"
 version = "26.06"
-license = "LGPL-2.1-or-later (7-Zip; see 7-zip.org/license.txt)"
+license = "LGPL-2.1-or-later (7-Zip; see https://www.7-zip.org/license.txt)"
+release_page = "https://www.7-zip.org/download.html"
 url = "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe"
 sha256 = "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc"
+file = "7zr.exe"
 kind = "console"
-release_page = "https://github.com/ip7z/7zip/releases/tag/26.06"
+arch = "x86"
+guest_check = "add + extract + SHA-256 verify; also run as ./7zr.exe via binfmt_misc"
+status = "passes-in-guest (2026-12-14 21:06 run: add/extract/verify)"
 
 [[app]]
 id = "7zip-x64-installer-26.06"
-name = "7-Zip 64-bit installer (7z2606-x64.exe)"
+name = "7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe"
 version = "26.06"
-license = "LGPL-2.1-or-later with unRAR restriction (7-Zip; see 7-zip.org/license.txt)"
+license = "LGPL-2.1-or-later with unRAR restriction (7-Zip; see https://www.7-zip.org/license.txt)"
+release_page = "https://www.7-zip.org/download.html"
 url = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe"
 sha256 = "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec"
+file = "7z2606-x64.exe"
 kind = "installer"
-release_page = "https://github.com/ip7z/7zip/releases/tag/26.06"
+arch = "x64"
+guest_check = "silent install (/S); installed 7z.exe add + extract + SHA-256 verify + t"
+status = "passes-in-guest (2026-12-14 21:06 run: install + t only)"
+
+[[app]]
+id = "7zip-7za-x64-26.06"
+name = "7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z"
+version = "26.06"
+license = "LGPL-2.1-or-later (7-Zip; see https://www.7-zip.org/license.txt)"
+release_page = "https://www.7-zip.org/download.html"
+url = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z"
+sha256 = "396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104"
+archive = "7z"
+member = "x64/7za.exe"
+member_sha256 = "dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa"
+file = "7za.exe"
+kind = "console"
+arch = "x64"
+guest_check = "zip add + extract + SHA-256 verify"
+status = "not-run"
+
+[[app]]
+id = "putty-0.85"
+name = "PuTTY SSH/Telnet client (putty.exe, x64)"
+version = "0.85"
+license = "MIT"
+release_page = "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"
+url = "https://the.earth.li/~sgtatham/putty/0.85/w64/putty.exe"
+sha256 = "d01fdb5aae8f112526040a39b0bfb9e27d813003178645e65f8d1cfdb2a26c87"
+file = "putty.exe"
+kind = "gui"
+arch = "x64"
+guest_check = "configuration window appears (wcos-wintext finds 'PuTTY Configuration') and closes on WM_CLOSE"
+status = "not-run"
+
+[[app]]
+id = "plink-0.85"
+name = "PuTTY command-line connection tool (plink.exe, x64)"
+version = "0.85"
+license = "MIT"
+release_page = "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"
+url = "https://the.earth.li/~sgtatham/putty/0.85/w64/plink.exe"
+sha256 = "969f36879d5716aa1a9811f43a6a6510e8f08372dbeb9695b810b9c776f39c75"
+file = "plink.exe"
+kind = "console"
+arch = "x64"
+guest_check = "plink -V prints 'Release 0.85'"
+status = "not-run"
+
+[[app]]
+id = "curl-8.24.0_1"
+name = "curl for Windows (curl.exe, x64, mingw build)"
+version = "8.24.0_1"
+license = "curl (MIT-style)"
+release_page = "https://curl.se/windows/"
+url = "https://curl.se/windows/dl-8.24.0_1/curl-8.24.0_1-win64-mingw.zip"
+sha256 = "12ebcfb9d525207a0857bebbaa06e7d5864cce0c862ea8b26aaa58ee70698d4a"
+archive = "zip"
+member = "curl-8.24.0_1-win64-mingw/bin/curl.exe"
+member_sha256 = "e89ae4f459552197bef2d1b15f310b4e844a05de01a7eaacb9fc9ceea123c83b"
+file = "curl.exe"
+kind = "console"
+arch = "x64"
+guest_check = "--version prints 'curl 8.24.0'; file:// download is byte-identical"
+status = "not-run"
+
+[[app]]
+id = "sqlite-tools-3.55.0"
+name = "SQLite command-line shell (sqlite3.exe, x64)"
+version = "3.55.0"
+license = "Public domain"
+release_page = "https://www.sqlite.org/download.html"
+url = "https://www.sqlite.org/2026/sqlite-tools-win-x64-3550000.zip"
+sha256 = "dc37d68b0009281e489531dbd76b078161e5d002a08056ec4f79e6e31542ebfe"
+archive = "zip"
+member = "sqlite3.exe"
+member_sha256 = "12fcfacba589ec810d824688074c7b5065e0f117378fc5a50a3816a9dc158b18"
+file = "sqlite3.exe"
+kind = "console"
+arch = "x64"
+guest_check = "creates a table in a database file, inserts 3 rows, sum() = 6"
+status = "not-run"
+
+[[app]]
+id = "nasm-3.02"
+name = "Netwide Assembler (nasm.exe, x64)"
+version = "3.02"
+license = "BSD-2-Clause"
+release_page = "https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/"
+url = "https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip"
+sha256 = "161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7"
+archive = "zip"
+member = "nasm-3.02/nasm.exe"
+member_sha256 = "04ec2385879f7e1c45dbe76c4020970555de48eeb97c23f59620ede061328f51"
+file = "nasm.exe"
+kind = "console"
+arch = "x64"
+guest_check = "-v prints 'NASM version 3.02'; assembles db 'WCOS' into exactly those 4 bytes"
+status = "not-run"
+
+[[app]]
+id = "jq-1.8.2"
+name = "jq JSON processor (jq-windows-amd64.exe)"
+version = "1.8.2"
+license = "MIT"
+release_page = "https://github.com/jqlang/jq/releases/tag/jq-1.8.2"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe"
+sha256 = "a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627"
+file = "jq.exe"
+kind = "console"
+arch = "x64"
+guest_check = "'.a|add' on {\"a\":[1,2,3]} prints 6"
+status = "not-run"
+
+[[app]]
+id = "ripgrep-16.0.0"
+name = "ripgrep (rg.exe, x64 MSVC build)"
+version = "16.0.0"
+license = "MIT OR Unlicense"
+release_page = "https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0"
+url = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip"
+sha256 = "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931"
+archive = "zip"
+member = "ripgrep-16.0.0-x86_64-pc-windows-msvc/rg.exe"
+member_sha256 = "a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64"
+file = "rg.exe"
+kind = "console"
+arch = "x64"
+guest_check = "rg -c counts the 50000 matching lines of the test text file"
+status = "not-run"
+
+# Host-side tool (Linux), used only by fetch-apps.sh to unpack .7z archives. Not a corpus app.
+[[tool]]
+id = "7zip-linux-x64-26.06"
+name = "7-Zip for Linux x64 (7zz)"
+version = "26.06"
+license = "LGPL-2.1-or-later (7-Zip)"
+url = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz"
+sha256 = "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e"
+member = "7zz"
+
+# Built from source in this repo by fetch-apps.sh (needs x86_64-w64-mingw32-gcc). Not downloaded.
+[[helper]]
+id = "wcos-wintext"
+source = "compat/apps/helpers/wcos-wintext.c"
+file = "wcos-wintext.exe"
+purpose = "scriptable GUI window check (title, Edit control text, WM_CLOSE) for Notepad and PuTTY"
