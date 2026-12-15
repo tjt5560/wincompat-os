@@ -298,3 +298,26 @@ expect_stdout = ["PHASE1-FIREWALL: inbound dropped PASS", "PHASE1-FIREWALL: outb
 forbid_stdout = ["PHASE1-FIREWALL: SKIP", "phase1 firewall: SKIP", "PHASE1-FIREWALL: inbound dropped FAIL", "PHASE1-FIREWALL: outbound ok FAIL"]
 tags = ["slow", "phase1", "boot", "security"]
 timeout = 1800
+
+# Kernel e1d3a3f/a74786f: A/B rollback (Phase 1 exit 5). Not in fast/slow: run with --tags ab-rollback.
+# Builds work/wcos-systemd-abtest.img (normal image untouched); 4+ TCG boots each. A harness stall-reset
+# (NOTE line) counts as a fail per coordinator.
+[[test]]
+name = "boot.qemu.ab-rollback.bootcheck"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; MODE=bootcheck kernel/systemd-image/ab-rollback-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["ab-rollback-test: 10 passed, 0 failed"]
+forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
+skip_exit_code = false
+tags = ["ab-rollback", "boot", "kernel"]
+timeout = 2100
+
+[[test]]
+name = "boot.qemu.ab-rollback.watchdog"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; MODE=watchdog kernel/systemd-image/ab-rollback-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["ab-rollback-test: 9 passed, 0 failed"]
+forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
+skip_exit_code = false
+tags = ["ab-rollback", "boot", "kernel"]
+timeout = 2100
