@@ -403,12 +403,40 @@ class Cli(Base):
         start = len(c.signals)
         p.send_signal(signal.SIGHUP)
         self.assertIsNotNone(c.wait_signal("DefinitionsChanged", timeout=10, start=start))
+        reload_line = p.stdout.readline().decode().strip()       # one journal line per reload
+        self.assertRegex(reload_line, r"^RELOAD signal=HUP defs_version=\S+ state=ok$")
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(10), 0)
         p.stdout.close()
         p.stderr.close()
         rep = c.get("State")
         self.assertEqual(rep.message_type, MessageType.ERROR)    # name released
+
+    def test_engine_that_cannot_start_is_logged_with_its_reason(self):
+        # a rules path that does not exist: the engine refuses to start; the journal must say why
+        cfg = self.write("cfg-bad.json", json.dumps({"allow_uids": [ME], "rules": ["/nonexistent/wcos.yar"]}).encode())
+        env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "wcos_dbus.py"), "serve", "--address",
+                              BUS.address, "--config", cfg], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.DEVNULL, env=env)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        out = []
+        for _ in range(4):                      # STATE degraded ..., READY state=degraded ...
+            line = p.stdout.readline().decode().strip()
+            out.append(line)
+            if line.startswith("READY"):
+                break
+        self.assertTrue(any(x.startswith("STATE degraded reason=engine refused to start: rule file or directory not found")
+                            for x in out), out)
+        self.assertTrue(out[-1].startswith("READY state=degraded defs_version="), out)
+        self.assertIn("reason=engine refused to start", out[-1])
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(10), 0)
+        err = p.stderr.read().decode()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertIn("wcos-broker: engine start failed: engine refused to start: rule file or directory not found", err)
+        self.assertIn("worker exit status 2", err)
 
 
 class Policy(Base):

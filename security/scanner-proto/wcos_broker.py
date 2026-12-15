@@ -15,6 +15,7 @@ Exit codes of scan: as wcos_scan.py (0 clean, 1 detections, 2 error, 3 unscannab
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import os
 import re
@@ -24,6 +25,7 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,6 +40,21 @@ VERDICTS = {"clean", "malicious", "unscannable", "skipped", "error"}
 ENGINES = {"yara", "sha256"}
 HEX = re.compile(r"^[0-9a-f]{64}$")
 REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
+STDERR_LINES_LOGGED = 50        # per engine process: a worker that spews cannot flood the journal
+STDERR_LINE_MAX = 300
+
+
+def log(msg: str) -> None:
+    """One line on the broker's stderr (the journal when run as the systemd unit)."""
+    try:
+        print(f"wcos-broker: {msg}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def printable(s, limit: int = STDERR_LINE_MAX) -> str:
+    """Engine output is untrusted: ASCII printable only, bounded, so it cannot forge log lines."""
+    return "".join(c if " " <= c <= "~" else "?" for c in str(s)[:limit])
 
 
 class BrokerError(Exception):
@@ -118,6 +135,8 @@ class Engine:
         self.served = 0
         self.restarts = 0
         self._id = 0
+        self.stderr_tail = collections.deque(maxlen=20)   # last lines the worker wrote to stderr
+        self._drain = None
 
     # -- lifecycle
     def start(self):
@@ -132,30 +151,73 @@ class Engine:
         if self.no_sandbox:
             cmd.append("--no-sandbox")
         env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}  # no inherited secrets
+        # The worker's stderr is drained by a thread into a short tail and logged line by line
+        # ("wcos-broker: engine[pid] stderr: ..."), so a worker that dies at start leaves its reason
+        # in the journal. WCOS_BROKER_DEBUG=1 lets it write to the broker's own stderr instead.
+        debug = bool(os.environ.get("WCOS_BROKER_DEBUG"))
+        self.stderr_tail.clear()
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=None if os.environ.get("WCOS_BROKER_DEBUG") else subprocess.DEVNULL,
+                                         stderr=None if debug else subprocess.PIPE,
                                          pass_fds=(child.fileno(),), env=env, cwd="/", start_new_session=True)
         finally:
             child.close()
+        self._drain = None
+        if not debug:
+            self._drain = threading.Thread(target=self._drain_stderr, args=(self.proc, self.proc.stderr),
+                                           name="wcos-engine-stderr", daemon=True)
+            self._drain.start()
         self.sock = parent
         self.sock.settimeout(self.startup_timeout)
         try:
             hello, _ = ipc.recv_msg(self.sock, expect_fds=0)
         except (ipc.IpcError, OSError) as e:
-            self.kill()
-            raise BrokerError(f"engine failed to start: {e}") from None
+            raise self._start_failed(f"engine failed to start: {printable(e) or type(e).__name__}") from None
         if hello.get("op") != "hello" or hello.get("v") != ipc.PROTO or not hello.get("ok"):
-            self.kill()
-            raise BrokerError(f"engine refused to start: {str(hello.get('error', 'bad hello'))[:200]}")
+            raise self._start_failed(f"engine refused to start: {printable(hello.get('error', 'bad hello'), 200)}")
         sb = hello.get("sandbox")
         self.status = {"sandbox": sb if isinstance(sb, dict) else {}, "engines": hello.get("engines", [])}
         if self.strict and not self.no_sandbox:
             missing = [k for k in REQUIRED_SANDBOX if self.status["sandbox"].get(k) is not True]
             if missing:
-                self.kill()
-                raise BrokerError("engine sandbox incomplete, refusing to scan: missing " + ", ".join(missing))
+                why = printable(self.status["sandbox"].get("seccomp_error", ""), 120)
+                raise self._start_failed("engine sandbox incomplete, refusing to scan: missing " + ", ".join(missing)
+                                         + (f" (seccomp_error: {why})" if why else ""))
         self.served = 0
+
+    def _drain_stderr(self, proc, pipe):
+        logged = 0
+        try:
+            for raw in iter(pipe.readline, b""):
+                line = printable(raw.decode("utf-8", "replace").rstrip("\r\n"))
+                self.stderr_tail.append(line)
+                if logged < STDERR_LINES_LOGGED:
+                    log(f"engine[{proc.pid}] stderr: {line}")
+                    logged += 1
+                    if logged == STDERR_LINES_LOGGED:
+                        log(f"engine[{proc.pid}] stderr: further lines suppressed")
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    def _start_failed(self, reason: str) -> "BrokerError":
+        """The worker did not come up: collect its exit status and stderr tail, log one line with the
+        cause, stop the worker, and return the BrokerError to raise (its text is the short reason)."""
+        try:
+            rc = self.proc.wait(timeout=0.5)       # a worker that died is reaped at once; one that lives is not
+            code = f"killed by signal {-rc}" if rc < 0 else f"exit status {rc}"
+        except (subprocess.TimeoutExpired, AttributeError):
+            code = "still running"
+        if self._drain is not None:
+            self._drain.join(2 if code != "still running" else 0.2)
+        tail = " | ".join(self.stderr_tail) or "no stderr output"
+        log(f"engine start failed: {reason}; worker {code}; stderr: {tail[:600]}")
+        self.kill()
+        return BrokerError(f"{reason} ({code})")
 
     def kill(self):
         if self.proc is not None:

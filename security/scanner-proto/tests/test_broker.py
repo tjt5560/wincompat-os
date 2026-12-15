@@ -236,6 +236,56 @@ class FailClosed(Base):
             e.start()
         self.assertIn("seccomp", str(cm.exception))
 
+    def start_logged(self, body, **kw):
+        """Start a fake worker and return (BrokerError text, what the broker logged on stderr)."""
+        import contextlib, io
+        err = io.StringIO()
+        e = self.engine(worker=self.fake_worker(body), **kw)
+        with contextlib.redirect_stderr(err):
+            with self.assertRaises(wb.BrokerError) as cm:
+                e.start()
+        return str(cm.exception), err.getvalue()
+
+    def test_failed_start_reports_exit_status_and_stderr(self):
+        msg, log = self.start_logged('sys.stderr.write("boom: cannot do it\\n")\nsys.exit(3)\n')
+        self.assertIn("exit status 3", msg)
+        self.assertIn("wcos-broker: engine[", log)
+        self.assertIn("stderr: boom: cannot do it", log)
+        self.assertIn("wcos-broker: engine start failed: engine failed to start", log)
+        self.assertIn("worker exit status 3; stderr: boom: cannot do it", log)
+
+    def test_failed_start_by_signal_and_without_stderr(self):
+        msg, log = self.start_logged("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n")
+        self.assertIn("killed by signal 9", msg)
+        self.assertIn("stderr: no stderr output", log)
+
+    def test_worker_stderr_is_sanitized_and_bounded(self):
+        body = ('sys.stderr.write("fake\\x1b[31m line\\x00\\n" + "x" * 2000 + "\\n")\n'
+                'for i in range(120):\n    sys.stderr.write("spam %d\\n" % i)\nsys.exit(1)\n')
+        _msg, log = self.start_logged(body)
+        self.assertNotIn("\x1b", log)
+        self.assertNotIn("\x00", log)
+        self.assertIn("stderr: fake?[31m line?", log)
+        self.assertLessEqual(max(len(x) for x in log.splitlines() if "engine[" in x), 400)
+        self.assertEqual(log.count("engine[") - log.count("further lines suppressed"), wb.STDERR_LINES_LOGGED)
+        self.assertIn("further lines suppressed", log)
+
+    def test_incomplete_sandbox_message_names_the_reason(self):
+        body = ('send({"v": 1, "op": "hello", "ok": True, "pid": 1, "sandbox": {"rlimits": True, "no_new_privs": True, '
+                '"seccomp": False, "seccomp_error": "seccomp filter install failed: Invalid argument"}})\nrecv()\n')
+        msg, log = self.start_logged(body)
+        self.assertIn("missing seccomp (seccomp_error: seccomp filter install failed: Invalid argument)", msg)
+        self.assertIn("worker still running", log)
+
+    def test_real_worker_setup_failure_is_reported_not_just_a_dead_socket(self):
+        body = ('sys.path.insert(0, %r)\nimport engine_worker as ew, sandbox\n'
+                'def boom(**kw):\n    raise ValueError("limit boom")\n'
+                'sandbox.apply = boom\nsys.exit(ew.main(sys.argv[1:]))\n') % os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        msg, log = self.start_logged(body)
+        self.assertIn("engine refused to start: worker setup failed: ValueError: limit boom", msg)
+        self.assertIn("exit status 4", msg)
+        self.assertIn("Traceback", log)
+
     def test_worker_that_never_starts(self):
         e = self.engine(worker=self.fake_worker("sys.exit(5)\n"), startup_timeout=5)
         with self.assertRaises(wb.BrokerError):

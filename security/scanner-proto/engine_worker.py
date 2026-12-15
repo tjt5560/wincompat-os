@@ -116,8 +116,20 @@ def main(argv=None) -> int:
         ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False, "error": str(e)})
         return 2
     limits = ws.ascan.Limits()
-    warm_up(rules, hashes, limits)
-    status = {} if a.no_sandbox else sandbox.apply(address_space_mb=a.as_mb)
+    try:
+        warm_up(rules, hashes, limits)
+        status = {} if a.no_sandbox else sandbox.apply(address_space_mb=a.as_mb)
+    except Exception as e:
+        # Tell the broker why (hello ok=false) and leave the traceback on stderr, which the broker logs.
+        # Without this a failure here is only a dead socket, with no reason in the journal.
+        import traceback
+        traceback.print_exc()
+        try:
+            ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False,
+                                "error": f"worker setup failed: {type(e).__name__}: {e}"[:200]})
+        except (ipc.IpcError, OSError):
+            pass
+        return 4
     ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": True, "pid": os.getpid(), "sandbox": status,
                         "engines": (["yara"] if rules is not None else []) + (["sha256"] if hashes else [])})
     max_bytes = a.max_file_mb << 20

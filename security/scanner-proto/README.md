@@ -58,6 +58,36 @@ writers in a throwaway venv (`py7zr` 1.1.4 for 7z in LZMA, LZMA2, BCJ+LZMA2, del
 Deflate and Copy, plus AES with and without header encryption; `cabarchive` for cab, stored and
 compressed): all members were read and EICAR was found. Those libraries are not repo dependencies.
 
+## Broker service: bus activation, journal lines, engine start failures
+
+**Bus re-activation is intended.** The broker is bus-activated (`dbus/org.wcos.Security1.service`,
+`SystemdService=wcos-security-broker.service`). After a plain `systemctl stop` or a kill, the next
+`Scan` from an allowed caller starts the broker again. A stopped broker is therefore not "scanning is
+off": the next launch brings it back, and every launch still needs a real "clean" verdict. The only way
+to make the broker impossible to reach is to stop **and** mask the unit (`systemctl stop` +
+`systemctl mask wcos-security-broker.service`). Under that condition activation fails and the launch
+hook (`wcos_scan.py` through `wcos-run`) blocks the launch with exit status 126 and the reason
+`scan unavailable` (SCAN_HOOK section 6). A broker that is up but degraded (engine not running) also
+blocks, with `scanner degraded` or `scan engine unavailable`. Nothing turns a missing or degraded
+broker into an allow.
+
+**Journal lines** (the unit's stdout and stderr go to the journal; `journalctl -u wcos-security-broker`):
+
+| Line | When |
+|---|---|
+| `READY state=ok defs_version=...` | the broker owns the bus name; `state=degraded` adds `reason=...` |
+| `STATE degraded reason=...` / `STATE ok` | every change of the `State` property, with the reason |
+| `RELOAD signal=HUP defs_version=... state=ok` | a SIGHUP (`systemctl reload`) was handled: engine restarted, cache dropped, `DefinitionsChanged` sent. `RELOAD signal=HUP failed: ...` if the reload itself failed |
+| `wcos-broker: engine start failed: <reason>; worker <exit status N / killed by signal N / still running>; stderr: <last lines>` | the engine did not come up (one line per failure) |
+| `wcos-broker: engine[<pid>] stderr: <line>` | each line the engine wrote to stderr, as it arrives (ASCII only, 300 characters, at most 50 lines per engine process) |
+
+The engine's setup (warm-up and sandbox) now reports its own failure: `engine_worker.py` sends
+`hello ok=false` with `worker setup failed: <exception>` and prints the traceback to stderr, so the
+broker log shows the cause instead of only a dead socket. `WCOS_BROKER_DEBUG=1` still lets the engine
+write straight to the broker's stderr. To check the engine by hand on a machine: run
+`python3 -B /usr/lib/wcos/security/wcos_broker.py status` as root (prints the sandbox the engine got, or
+the failure with the lines above).
+
 ## Limits (prototype)
 
 Archives: zip (stored, deflate, bzip2, lzma), 7z (copy, LZMA, LZMA2, deflate, bzip2, BCJ/delta

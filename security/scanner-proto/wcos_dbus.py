@@ -390,6 +390,8 @@ class SecurityService:
             return
         changed = state != self.state
         self.state, self.state_reason = state, reason
+        if changed:
+            print(f"STATE {state}" + (f" reason={wb.printable(reason)}" if reason else ""), flush=True)
         if state == "degraded":
             self.cache.clear()
             self._signal("Degraded", "s", [reason or "degraded"])
@@ -421,6 +423,15 @@ class SecurityService:
         self.cache.clear()
         self._signal("DefinitionsChanged", "s", [v])
         return v
+
+    async def reload_on_signal(self, name: str = "HUP") -> None:
+        """SIGHUP handler body: reload the definitions and log one line, so the journal shows the
+        reload was received and what it ended as (the new defs_version, and the state afterwards)."""
+        try:
+            v = await self.reload_definitions()
+            print(f"RELOAD signal={name} defs_version={v} state={self.state}", flush=True)
+        except Exception as e:                      # never let a failed reload take the broker down
+            print(f"RELOAD signal={name} failed: {type(e).__name__}: {wb.printable(e)}", flush=True)
 
     # -- properties
     def capabilities(self) -> list:
@@ -609,8 +620,9 @@ async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool) ->
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
-    loop.add_signal_handler(signal.SIGHUP, lambda: asyncio.ensure_future(svc.reload_definitions()))
-    print(f"READY state={svc.state} defs_version={svc.defs_version}", flush=True)
+    loop.add_signal_handler(signal.SIGHUP, lambda: asyncio.ensure_future(svc.reload_on_signal("HUP")))
+    print(f"READY state={svc.state} defs_version={svc.defs_version}"
+          + (f" reason={wb.printable(svc.state_reason)}" if svc.state != "ok" and svc.state_reason else ""), flush=True)
     disc = asyncio.ensure_future(svc.bus.wait_for_disconnect())
     halt = asyncio.ensure_future(stop.wait())
     await asyncio.wait([disc, halt], return_when=asyncio.FIRST_COMPLETED)
