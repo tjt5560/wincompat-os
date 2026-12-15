@@ -80,6 +80,30 @@ after, CapEff/CapBnd, PPid, `/proc/self/cgroup` (which unit the worker is in), `
 NoNewPrivs/Seccomp, the active LSM list and whether SafeSetID has a policy directory, which unshare path was taken
 and the errno of the first one that failed, and the errno of the failing id step.
 
+### Why the unit has no `User=` (Dec 15, 2026, slot 3 run 3)
+
+In the guest the engine's `setuid(65534)` failed with EPERM. The worker's own diagnostics showed
+`CapEff=000001f3fdfeff7f` against `CapBnd=000001f3fdfeffff`: only CAP_SETUID (bit 7) was missing, before the worker
+did anything. Cause, from systemd 257.13's `src/core/exec-invoke.c` (the version in the image): when a unit sets
+`User=` (even `User=root`), uses any seccomp-based option (`MemoryDenyWriteExecute`, `RestrictNamespaces`, ...)
+and has no `SystemCallFilter`, systemd sets `keep_seccomp_privileges` and, after switching user, calls
+`drop_capability(CAP_SETUID)`, which clears the bit from the inheritable, permitted and effective sets. The bounding
+set keeps it, but `NoNewPrivileges=yes` makes the kernel cap the exec's permitted set at the old one, so the
+service's `python3` never gets it back: a permanent drop (CapPrm lacks bit 7 as well), not a lowered effective set.
+`systemd-run` sets no `User=`, so the bisection never hit it. The fix is to leave `User=` out (a system service
+runs as root anyway). `NoNewPrivileges` and the other hardening are unchanged. The conclusion comes from reading
+the source plus the guest's capability masks; it was reproduced offline for the kernel half and for the fail-closed
+behaviour (`tests/test_broker_caps.py`, in a user namespace), not yet in the guest.
+
+The broker logs one `CAPS euid=... CapInh=... CapPrm=... CapEff=... CapBnd=... CapAmb=... CAP_SETUID=yes|no ...` line
+at start (plus `CAPS WARNING` when it is root without CAP_SETUID, CAP_SETGID or CAP_SYS_ADMIN), and the worker's
+`sandbox: before=... caps=...` line carries the same five sets. CapPrm lacking a bit that CapBnd has means it was
+dropped for good; CapEff lacking a bit that CapPrm has means it was only lowered.
+
+A least-privilege follow-up, not done because it cannot be tested without a guest boot: a `CapabilityBoundingSet=`
+of exactly what the broker needs (CAP_SETUID, CAP_SETGID, CAP_SYS_ADMIN for the network namespace, plus whatever
+the quarantine and definitions code needs as root).
+
 ## Fail closed
 
 | Situation | Verdict | `reason_code` |
@@ -100,7 +124,8 @@ The worker is recycled after 500 requests. A file that kills the engine gets no 
 - Dropping to a dedicated uid needs the broker to run as root; this box has no root, so
   `uid_dropped` is false here; the drop order and failure paths are tested offline with a fake kernel
   (`tests/test_sandbox_drop.py`). In the guest the drop failed with EPERM at `setuid` on Dec 15 (slot 3);
-  the cause is not yet confirmed, the new diagnostics are there to prove it on the next boot. Landlock and a mount/PID namespace are not applied yet
+  the cause was found by reading systemd's source and is described in "Why the unit has no `User=`"; the next
+  guest boot should show `CAPS ... CAP_SETUID=yes` and the engine starting. Landlock and a mount/PID namespace are not applied yet
   (Landlock needs the kernel option in [KERNEL_CONFIG_PROPOSAL.md](KERNEL_CONFIG_PROPOSAL.md)).
 - Systemd unit and bus activation: written on Dec 15, 2026 (see "Service unit and bus activation"); not yet
   installed or run in the guest image.
@@ -329,7 +354,7 @@ Files:
 
 - `security/scanner-proto/systemd/wcos-security-broker.service`: `Type=dbus`, `BusName=org.wcos.Security1`,
   `ExecReload=/bin/kill -HUP $MAINPID` (SIGHUP reloads the definitions), `Restart=on-failure`, a start limit
-  (5 starts in 60 s), `User=root`, `Slice=system.slice`. The broker is a system service, not an app, so it
+  (5 starts in 60 s), `Slice=system.slice`, and deliberately no `User=` (see "Why the unit has no `User=`"). The broker is a system service, not an app, so it
   never runs in `wcos.slice` or an `app-<id>.scope`.
 - `security/scanner-proto/dbus/org.wcos.Security1.service`: system-bus activation file, `Name=org.wcos.Security1`,
   `Exec=/bin/false`, `User=root`, `SystemdService=wcos-security-broker.service`. With `SystemdService`, the bus

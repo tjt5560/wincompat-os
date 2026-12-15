@@ -30,7 +30,10 @@ KillSignal=SIGTERM
 TimeoutStopSec=15s
 Restart=on-failure
 RestartSec=2s
-User=root
+# No User=root here, on purpose: a system service already runs as root. With User= set (even to root) and any
+# seccomp-based option below (and no SystemCallFilter), systemd 257 (src/core/exec-invoke.c, keep_seccomp_privileges)
+# removes CAP_SETUID from the process for good before it execs the service, and NoNewPrivileges stops the exec
+# from getting it back. The engine then fails at setuid(65534) with EPERM. See ENGINE_BROKER_IPC.md.
 UMask=0077
 # The broker is a system service, not an app: it stays in system.slice, never in wcos.slice
 # or an app-<id>.scope.

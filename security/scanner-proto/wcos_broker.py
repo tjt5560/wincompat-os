@@ -32,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import ipc  # noqa: E402
 import quarantine as qmod  # noqa: E402
+import sandbox  # noqa: E402
 
 WORKER = os.path.join(HERE, "engine_worker.py")
 DEFAULT_STORE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
@@ -50,6 +51,25 @@ def log(msg: str) -> None:
         print(f"wcos-broker: {msg}", file=sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
+
+
+def log_startup_caps() -> None:
+    """One CAPS line (euid, CapInh/Prm/Eff/Bnd/Amb, and whether CAP_SETUID, CAP_SETGID and CAP_SYS_ADMIN are
+    really held) at broker start, so a missing capability shows in the journal before any scan is asked for.
+    A root broker without CAP_SETUID cannot start the engine (it must drop to an unprivileged uid), so that
+    case also gets a WARNING line naming the usual cause."""
+    try:
+        ps = sandbox.proc_status()
+        log("CAPS " + sandbox.caps_line(ps))
+        if os.geteuid() == 0:
+            miss = [n for n, b in (("CAP_SETUID", sandbox.CAP_SETUID), ("CAP_SETGID", sandbox.CAP_SETGID),
+                                   ("CAP_SYS_ADMIN", sandbox.CAP_SYS_ADMIN))
+                    if not (sandbox.has_cap(b, ps, "CapPrm") and sandbox.has_cap(b, ps))]
+            if miss:
+                log("CAPS WARNING: root without " + ", ".join(miss) + ": the engine cannot drop its uid or unshare and will "
+                    "refuse to start (systemd drops CAP_SETUID from a unit that sets User= together with seccomp options)")
+    except Exception as e:      # diagnostics only: never stop the broker
+        log(f"CAPS unavailable: {type(e).__name__}")
 
 
 def printable(s, limit: int = STDERR_LINE_MAX) -> str:
@@ -503,6 +523,8 @@ def main(argv=None) -> int:
     eng = Engine(rules=a.rules, hashes=a.hashes, strict=not a.allow_unsandboxed)
     broker = Broker(eng, a.store)
     try:
+        if a.cmd in ("status", "serve"):
+            log_startup_caps()
         if a.cmd == "status":
             eng.start()
             print(json.dumps(eng.status, indent=2))

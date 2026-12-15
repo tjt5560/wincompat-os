@@ -109,8 +109,9 @@ def install_seccomp() -> None:
 # Capability numbers (linux/capability.h).
 CAP_SETGID = 6
 CAP_SETUID = 7
+CAP_SYS_ADMIN = 21
 
-_CAP_KEYS = ("Uid", "Gid", "PPid", "CapPrm", "CapEff", "CapBnd", "NoNewPrivs", "Seccomp")
+_CAP_KEYS = ("Uid", "Gid", "PPid", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs", "Seccomp")
 
 
 class SandboxError(Exception):
@@ -149,11 +150,22 @@ def proc_status() -> dict:
     return out
 
 
-def has_cap(bit: int, status: dict) -> bool:
+def has_cap(bit: int, status: dict, field: str = "CapEff") -> bool:
     try:
-        return bool((int(status.get("CapEff", "0"), 16) >> bit) & 1)
+        return bool((int(status.get(field, "0"), 16) >> bit) & 1)
     except ValueError:
         return False
+
+
+def caps_line(ps: dict = None) -> str:
+    """All five capability sets plus the three capabilities the engine start needs, on one short line.
+    CapPrm lacking a bit while CapBnd has it means the bit was dropped for good (an exec under
+    NoNewPrivs cannot regain it); CapEff lacking it while CapPrm has it means it was only lowered."""
+    ps = proc_status() if ps is None else ps
+    need = " ".join(f"{n}={'yes' if has_cap(b, ps, 'CapPrm') and has_cap(b, ps) else 'no'}"
+                    for n, b in (("CAP_SETUID", CAP_SETUID), ("CAP_SETGID", CAP_SETGID), ("CAP_SYS_ADMIN", CAP_SYS_ADMIN)))
+    sets = " ".join(f"{k}={ps.get(k, '?')}" for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
+    return f"euid={os.geteuid()} {sets} {need}"
 
 
 def _ids() -> str:
@@ -199,8 +211,9 @@ def _drop_ids(uid: int, gid: int, d: dict, ps: dict) -> None:
         cap = "setuid" if step == "setuid" else "setgid"
         want = CAP_SETUID if step == "setuid" else CAP_SETGID
         raise SandboxError(
-            f"cannot drop privileges to {uid}: {step}() failed with {_errname(e)}; {_ids()} "
-            f"CapEff={ps.get('CapEff', '?')} CAP_{cap.upper()}={'yes' if has_cap(want, ps) else 'no'}") from e
+            f"cannot drop privileges to {uid}: {step}() failed with {_errname(e)}; euid={os.geteuid()} "
+            f"CapEff={ps.get('CapEff', '?')} CapPrm={ps.get('CapPrm', '?')} "
+            f"CAP_{cap.upper()}={'yes' if has_cap(want, ps) else 'no'}") from e
     ru, eu, su = os.getresuid()
     rg, eg, sg = os.getresgid()
     if (ru, eu, su) != (uid,) * 3 or (rg, eg, sg) != (gid,) * 3:
@@ -297,7 +310,7 @@ def _apply(st, d, address_space_mb, cpu_seconds, drop_uid, gid, want_net_ns, req
     me, mygid = os.geteuid(), os.getegid()
     ps = proc_status()
     d["before"] = _ids()
-    d["caps"] = f"CapEff={ps.get('CapEff', '?')} CapBnd={ps.get('CapBnd', '?')}"
+    d["caps"] = " ".join(f"{k}={ps.get(k, '?')}" for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
     d["ppid"] = ps.get("PPid", "?")
     d["cgroup"] = " ".join(_read_file("/proc/self/cgroup", 300).split())[:120]
     d["uid_map"] = " ".join(_read_file("/proc/self/uid_map", 200).split())

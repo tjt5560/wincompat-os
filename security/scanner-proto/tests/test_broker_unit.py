@@ -121,13 +121,15 @@ class StaticChecks(unittest.TestCase):
     def test_activation_hands_over_to_systemd_and_runs_as_root(self):
         """dbus-daemon must not exec the broker itself: started that way it would run as the bus user
         without CAP_SETUID and the engine's uid drop could never work. SystemdService= makes dbus-daemon
-        ask systemd to start the unit instead, and the unit runs as root. (The Dec 15 guest journal shows
+        ask systemd to start the unit instead, and the unit runs as root (the default for a system service). (The Dec 15 guest journal shows
         exactly that: "Activating via systemd: ... unit='wcos-security-broker.service'".)"""
         a = self.act["D-BUS Service"]
         self.assertEqual(a.get("SystemdService"), "wcos-security-broker.service")
         self.assertEqual(a.get("User"), "root")
         self.assertEqual(a.get("Exec"), "/bin/false", "the only start path must be the systemd unit")
-        self.assertEqual(self.unit["Service"].get("User"), "root")
+        # The unit itself must NOT set User=: systemd 257 drops CAP_SETUID from a unit with User= (even root) plus
+        # seccomp-based hardening (see tests/test_broker_caps.py), and the engine's setuid then fails with EPERM.
+        self.assertNotIn("User", self.unit["Service"])
         self.assertNotIn("CapabilityBoundingSet", self.unit["Service"], "a bounding set must keep CAP_SETUID/CAP_SETGID/CAP_SYS_ADMIN for the engine")
         self.assertNotIn("PrivateUsers", self.unit["Service"], "a private user namespace would break setuid in the engine")
 

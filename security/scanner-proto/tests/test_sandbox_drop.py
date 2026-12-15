@@ -79,8 +79,8 @@ class FakeKernel:
             self.caps = "0" * 16
 
     def proc_status(self):
-        return {"Uid": "x", "PPid": "77", "CapEff": self.caps, "CapPrm": self.caps, "CapBnd": FULL_CAPS,
-                "NoNewPrivs": "0", "Seccomp": "0"}
+        return {"Uid": "x", "PPid": "77", "CapInh": "0" * 16, "CapEff": self.caps, "CapPrm": self.caps, "CapBnd": FULL_CAPS,
+                "CapAmb": "0" * 16, "NoNewPrivs": "0", "Seccomp": "0"}
 
     def read_file(self, path, limit=4096):
         return {"/proc/self/cgroup": "0::/system.slice/wcos-security-broker.service\n",
@@ -160,11 +160,11 @@ class OrderTests(unittest.TestCase):
             with self.assertRaises(sandbox.SandboxError) as cm:
                 sandbox.apply()
         msg = str(cm.exception)
-        for want in ("cannot drop privileges to 65534", "setuid() failed with EPERM", "ru/eu/su=0/0/0", "CapEff=" + NO_SETUID, "CAP_SETUID=no"):
+        for want in ("cannot drop privileges to 65534", "setuid() failed with EPERM", "euid=0", "CapEff=" + NO_SETUID, "CapPrm=" + NO_SETUID, "CAP_SETUID=no"):
             self.assertIn(want, msg)
         k.seccomp.assert_not_called()                      # never reaches seccomp, never returns a status
         err = k.stderr.getvalue()
-        for want in ("sandbox: before=ru/eu/su=0/0/0 rg/eg/sg=0/0/0", "CapEff=" + NO_SETUID, "CapBnd=" + FULL_CAPS, "ppid=77",
+        for want in ("sandbox: before=ru/eu/su=0/0/0 rg/eg/sg=0/0/0", "CapInh=" + "0" * 16, "CapPrm=" + NO_SETUID, "CapEff=" + NO_SETUID, "CapBnd=" + FULL_CAPS, "CapAmb=" + "0" * 16, "ppid=77",
                      "cgroup=0::/system.slice/wcos-security-broker.service", "uid_map=0 0 4294967295", "drop=setuid EPERM",
                      "unshare=netns", "error=SandboxError"):
             self.assertIn(want, err)
