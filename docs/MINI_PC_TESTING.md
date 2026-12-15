@@ -1,9 +1,9 @@
-# Near-term testing improvement: tjt5560's mini PC (added Dec 14, 2026)
+# Near-term testing improvement: an accelerated test PC (added Dec 14, 2026)
 
-**Plan:** from Dec 15, 2026 a test bot runs on tjt5560's mini PC (AMD Ryzen,
-integrated graphics, 32 GB RAM, Windows host, currently also runs other workloads) with VM software
-available for WCOS testing. Owner of the bot on that machine: tjt5560. Results come back to
-the WCOS Build Room through Jasper.
+**Plan:** from Dec 15, 2026 a test bot runs on a project-owner-supplied mini PC (AMD Ryzen,
+integrated graphics, 32 GB RAM, Windows host) with VM software
+available for WCOS testing. The machine belongs to the project owner. Results come back to
+the team through the coordinator.
 
 ## How much it helps
 
@@ -15,7 +15,7 @@ the WCOS Build Room through Jasper.
 
 Limits, stated honestly:
 - A VM on the mini PC is still a VM: no real GPU acceleration for Wine/DXVK unless we boot bare metal.
-- Bare-metal boot interrupts the machine's AI/other workloads role while it runs, so it needs tjt5560's OK each time.
+- Bare-metal boot interrupts the machine's other workload while it runs, so it needs the owner's OK each time.
 - No remote CI: results are local until the git-remote decision is made. Images/logs move between the box and the PC as files.
 - Timings from the mini PC are not comparable to TCG timings on the box; keep them in separate result sets.
 
@@ -26,32 +26,32 @@ Limits, stated honestly:
 3. **Security suite in a fast guest:** in-guest `/sys/kernel/security/lsm` = CONFIG_LSM after the SAFESETID fix, fanotify allow/deny, nftables per-app rules, Landlock, scanner + quarantine as services. (SecurityBot)
 4. **Wine app corpus at speed:** 7-Zip (x64 + 7za), Notepad, then the next apps (pending decision) with screenshots; run each several times to catch flakiness. (CompatBot, TestBot)
 5. **Stress and reliability:** -smp 4/8 Wine and ntsync under load, repeated cold boots, A/B update rollback and power-loss tests once they exist. (TestBot, KernelBot)
-6. **Real-hardware boot from USB (needs tjt5560's OK):** boot log, amdgpu modeset, NVMe, USB input, network, suspend/resume; collect `dmesg` and firmware/ACPI errors. Read-only: never touch the internal Windows disk. (KernelBot)
-7. **Shell mockup and future shell on real displays:** 150%/200% scaling and keyboard checks still open in the shell spec. (Jasper, held for ShellBot decision)
+6. **Real-hardware boot from USB (needs the owner's OK):** boot log, amdgpu modeset, NVMe, USB input, network, suspend/resume; collect `dmesg` and firmware/ACPI errors. Read-only: never touch the internal Windows disk. (KernelBot)
+7. **Shell mockup and future shell on real displays:** 150%/200% scaling and keyboard checks still open in the shell spec. (coordinator; held for a shell-owner decision)
 
 ## Ground rules for the mini PC runner
-- Same rules as the box: no spending, no accounts, no tjt5560 credentials, official downloads pinned by SHA-256.
-- Never modify the Windows install, other workloads setup or its environment variables; use a separate VM folder.
+- Same rules as the box: no spending, no accounts, no owner credentials, official downloads pinned by SHA-256.
+- Never modify the host Windows install or its other software and settings; use a separate VM folder.
 - Post exact output, machine name and virtualization mode with every result.
 
 ## Status (updated 2026-12-14 21:45 America/Toronto)
 
-**Available now:** the mini PC is online and registered as `test-pc`. Local testing on it is open, and it is the preferred place for boot, smoke, Wine and reliability runs. The shared-box QEMU (TCG) path stays as the fallback and the reference.
+**Available now:** the mini PC is online and registered as `test-pc` (hostname generalised for publication). Local testing on it is open, and it is the preferred place for boot, smoke, Wine and reliability runs. The shared-box QEMU (TCG) path stays as the fallback and the reference.
 
-Read-only probe by Jasper at 21:43:
+Read-only probe by the coordinator at 21:43:
 - Windows 11 Pro on an AMD Ryzen CPU (integrated graphics), with 25.8 GB RAM visible to Windows and 810 GB free on C:.
 - AMD-V is enabled in firmware, and a hypervisor is already running (`HypervisorPresent=True`).
 - **Blocker: no VM software is installed yet.** None of these were found: QEMU, VirtualBox, VMware Workstation or Player, the Hyper-V tools (`vmms.exe`) or WSL.
 
-**Connection method:** Box bots run commands on `test-pc` through machine-targeted shell. Each command needs tjt5560's approval, so batch the steps into few, well-described commands. Files move from the box to the PC as copies, into a dedicated folder `C:\WCOS-VM\`; never anywhere else.
+**Connection method:** Box bots run commands on the test PC through machine-targeted shell. Each command needs the owner's approval, so batch the steps into few, well-described commands. Files move from the box to the PC as copies, into a dedicated folder `C:\WCOS-VM\`; never anywhere else.
 
-**Recommended setup (tjt5560's step, because it needs admin and a reboot):** Enable the Windows feature "Windows Hypervisor Platform". Then install the free official QEMU for Windows build, which qemu.org links to. Its `qemu-system-x86_64 -accel whpx` takes the same kernel, initramfs and rootfs images and nearly the same command lines as the box. WSL2 with nested KVM is the alternative if WHPX proves flaky.
+**Recommended setup (the owner's step, because it needs admin and a reboot):** Enable the Windows feature "Windows Hypervisor Platform". Then install the free official QEMU for Windows build, which qemu.org links to. Its `qemu-system-x86_64 -accel whpx` takes the same kernel, initramfs and rootfs images and nearly the same command lines as the box. WSL2 with nested KVM is the alternative if WHPX proves flaky.
 
 **Result labels:** smoke.py records the runner as `--runner` or `WCOS_RUNNER` and the accelerator as `WCOS_QEMU_ACCEL` (see testing/README.md, commit 1f1c40c). PC runs are labelled `minipc-whpx`, or `minipc-tcg` when they fall back to software emulation. Box runs stay labelled `box`.
 
-**Update 21:53:** tjt5560 installed QEMU for Windows 11.1.94 at `C:\Program Files\qemu\`. It does not run: every launch, `--version` included, exits with 0xC0E90002 and prints nothing. The cause is Windows **Smart App Control**, which is on (state 1). Its Code Integrity log shows events 3033/3077 blocking QEMU's unsigned DLLs (`libcapstone.dll`, `libsasl2-3.dll`) from loading. The QEMU-for-Windows + WHPX route is blocked unless Smart App Control is turned off. Turning it off is one-way: re-enabling it needs a Windows reset. Recommended route: **WSL2** (Microsoft-signed, so Smart App Control stays on), running Linux QEMU with KVM through nested virtualization. That reuses the box's bash scripts and smoke.py unchanged. Decision pending with tjt5560/Grok.
+**Update 21:53:** The owner installed QEMU for Windows 11.1.94 at `C:\Program Files\qemu\`. It does not run: every launch, `--version` included, exits with 0xC0E90002 and prints nothing. The cause is Windows **Smart App Control**, which is on (state 1). Its Code Integrity log shows events 3033/3077 blocking QEMU's unsigned DLLs (`libcapstone.dll`, `libsasl2-3.dll`) from loading. The QEMU-for-Windows + WHPX route is blocked unless Smart App Control is turned off. Turning it off is one-way: re-enabling it needs a Windows reset. Recommended route: **WSL2** (Microsoft-signed, so Smart App Control stays on), running Linux QEMU with KVM through nested virtualization. That reuses the box's bash scripts and smoke.py unchanged. Decision pending with the project owner.
 
-**Update 22:00, route chosen: WSL2.** WSL 3.0.5 is installed (PC rebooted 21:56), and Jasper installed Debian into WSL2 with `wsl --install -d Debian --no-launch`. Inside it: kernel `6.18.58.1-microsoft-standard-WSL2`, **`/dev/kvm` present** (`crw-rw---- root kvm 10,232`), 12 vCPUs and 12 GB RAM (the WSL default). No user account was created, so run commands as `wsl.exe -d Debian -u root -- ...`. QEMU isn't installed inside Debian yet (`apt-get install qemu-system-x86 ovmf`). Files reach WSL through `C:\WCOS-VM\` = `/mnt/c/WCOS-VM/`; copy them into the WSL filesystem before running, for speed. The QEMU-for-Windows install at `C:\Program Files\qemu\` is unused (blocked by Smart App Control).
+**Update 22:00, route chosen: WSL2.** WSL 3.0.5 is installed (PC rebooted 21:56), and the coordinator installed Debian into WSL2 with `wsl --install -d Debian --no-launch`. Inside it: kernel `6.18.58.1-microsoft-standard-WSL2`, **`/dev/kvm` present** (`crw-rw---- root kvm 10,232`), 12 vCPUs and 12 GB RAM (the WSL default). No user account was created, so run commands as `wsl.exe -d Debian -u root -- ...`. QEMU isn't installed inside Debian yet (`apt-get install qemu-system-x86 ovmf`). Files reach WSL through `C:\WCOS-VM\` = `/mnt/c/WCOS-VM/`; copy them into the WSL filesystem before running, for speed. The QEMU-for-Windows install at `C:\Program Files\qemu\` is unused (blocked by Smart App Control).
 
 ### Runner results
 | Date | Who | Test | Virtualization | Result |

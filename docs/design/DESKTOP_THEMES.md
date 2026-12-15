@@ -1,4 +1,4 @@
-# Desktop themes and feel (owner decision, tjt5560, 2026-12-14)
+# Desktop themes and feel (owner decision, 2026-12-14)
 
 ## Wallpapers / themes
 Three original WCOS themes ship in the box (concept art in `wallpapers/`, to be re-rendered at 4K before release):

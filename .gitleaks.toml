@@ -1,0 +1,7 @@
+# Used by: gitleaks git . / gitleaks dir .   (privacy-audit)
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "keys_dir filename joined in a unit test (generic-api-key false positive, not a secret)"
+paths = ['''security/scanner-proto/tests/test_definitions\.py''']

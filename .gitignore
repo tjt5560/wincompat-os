@@ -14,3 +14,34 @@ __pycache__/
 *.pem
 *.key
 .venv-fuzz/
+
+# --- privacy-audit: never commit these (added before the repo goes public) ---
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+.routine-state/
+scratch/
+work/
+results/
+*.log
+*.img
+*.qcow2
+*.ext4
+*.squashfs
+*.iso
+*.zst
+*.cpio.*
+*.tar
+*.tar.*
+*.tgz
+*.zip
+*.7z
+*.msi
+bzImage*
+vmlinuz*
+# test-fixture binaries are explicitly allowed (small, built from fixtures/src)
+!compat/peloader/fixtures/bin/*.exe

@@ -1,6 +1,6 @@
 # WCOS product direction (official, owner-approved Dec 14, 2026)
 
-tjt5560 approved these brainstorm directions as official product goals and design
+The project owner approved these brainstorm directions as official product goals and design
 principles. They guide prioritisation; they do not override the re-sequenced
 delivery order or milestones in `PROJECT_PLAN.md`, and anything that needs new
 scope still goes through the coordinator. Clean-room rules
