@@ -274,7 +274,7 @@ class GeneratorTests(unittest.TestCase):
         r = "reject with icmpx type admin-prohibited"
         self.assertIn(f'app-d.scope" counter {r} comment "out:app:d:deny"', rej)
         self.assertIn(f'app-p.scope" counter {r} comment "out:app:p:prompt"', rej)
-        self.assertEqual(rej.count("reject"), 2)                       # inbound keeps silent drop; allow untouched
+        self.assertEqual(rej.count("reject"), 3)                       # inbound keeps silent drop; allow untouched
         self.assertIn("in:default-drop", rej)
         deny, _ = fw.generate(pol(base='version = 1\n[outbound]\ndefault = "deny"\ndeny_mode = "reject"\n'))
         self.assertIn(f'counter {r} comment "out:default-deny"', deny)
@@ -632,7 +632,7 @@ class NftSyntaxTests(unittest.TestCase):
             if len(real) < len(p.apps):
                 self.skipTest(f"need {len(p.apps)} real cgroup dirs under {root}, found {len(real)}")
             p = dataclasses.replace(p, apps=tuple(dataclasses.replace(a, cgroup=real[i]) for i, a in enumerate(p.apps)))
-            script, _ = fw.generate(p)
+            script, _, _, _ = fw.generate_for_root(p, root)
             r = subprocess.run(["unshare", "-rn", NFT_BIN, "-c", "-f", "-"], input=script, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f"{name}: nft -c rejected the ruleset: {r.stderr}")
             checked.append(name)
@@ -727,10 +727,10 @@ class AppIdTests(unittest.TestCase):
         for path in ("/usr/bin/7z.exe", "/home/u/My Apps/Notepad++.exe", "/home/u/\u30e1\u30e2\u5e33/\u30e1\u30e2\u5e33.exe", "/x/a b/My App (x86).EXE"):
             aid = fp.app_id_for_path(path)
             base = path.rsplit("/", 1)[-1]
-            self.assertTrue(aid.endswith("-" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:8]), (path, aid))
+            self.assertTrue(aid.endswith("-" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]), (path, aid))
             fp.validate_app_id(aid)
             self.assertLessEqual(len(aid), 48)
-        self.assertEqual(fp.app_id_for_path("/usr/bin/7z.exe"), "7z-exe-" + hashlib.sha256(b"/usr/bin/7z.exe").hexdigest()[:8])
+        self.assertEqual(fp.app_id_for_path("/usr/bin/7z.exe"), "7z-exe-" + hashlib.sha256(b"/usr/bin/7z.exe").hexdigest()[:16])
 
     def test_unicode_spaces_and_odd_names(self):
         cases = {
@@ -741,7 +741,7 @@ class AppIdTests(unittest.TestCase):
             "/x/___": "app-___-",
             "/x/-abc.exe": "abc-exe-",
             "/x/.exe": "exe-",
-            "/x/" + "A" * 100 + ".exe": "a" * 39 + "-",
+            "/x/" + "A" * 100 + ".exe": "a" * 31 + "-",
             "/x/tab\there.exe": "tab-here-exe-",
             '/x/quote".exe': "quote-exe-",
             "/x/semi;colon$().exe": "semi-colon-exe-",
@@ -751,7 +751,7 @@ class AppIdTests(unittest.TestCase):
             aid = fp.app_id_for_path(path)
             with self.subTest(path=path):
                 self.assertTrue(aid.startswith(prefix), (aid, prefix))
-                self.assertRegex(aid, r"\A[a-z0-9][a-z0-9_-]{0,38}-[0-9a-f]{8}\Z")
+                self.assertRegex(aid, r"\A[a-z0-9][a-z0-9_-]{0,30}-[0-9a-f]{16}\Z")
                 fp.validate_app_id(aid)                                   # the policy whitelist accepts every generated id
                 pol(f'[[app]]\nid = "{aid}"\naction = "deny"\n')          # ... and a policy can use it
 
@@ -827,8 +827,9 @@ class FallbackTests(unittest.TestCase):
         self.assertIn("hook output priority 0; policy accept;", s)
         for t in ("in:loopback", "in:established", "in:log-drop", "in:default-drop", "out:loopback", "out:default-allow"):
             self.assertIn(f'comment "{t}"', s)
-        self.assertNotIn("socket cgroupv2", s)
-        self.assertNotIn("reject", s)
+        self.assertNotIn("app-", s.split("chain output")[1])                  # no per-app rules
+        self.assertIn('socket cgroupv2 level 2 "wcos.slice/wineserver.scope"', s)   # wineserver stays denied in the fallback
+        self.assertNotIn("reject", s.split("chain input")[1].split("chain output")[0])
         rules = [l for l in s.split("\n") if l.startswith("\t\t") and "type filter" not in l]
         self.assertTrue(all(re.search(r"(^|\s)counter\b", l) for l in rules))
         self.assertEqual(set(re.findall(r"table (\w+ \w+)", s)), {"inet wcos_fw"})
@@ -890,9 +891,8 @@ class FallbackTests(unittest.TestCase):
 
     def test_fallback_apply_failure_exits_1_and_keeps_previous(self):
         fake = FakeNft()
-        old, _ = fw.generate(pol('[[app]]\nid="old"\naction="deny"\n'))
-        fake.table = old.split("delete table inet wcos_fw\n", 1)[1]
         before = fake.table
+        self.assertIsNone(before)                                   # boot: no table loaded yet
         fake.apply_rc = 1
         orig = fw.Nft
         fw.Nft = lambda binary=None: fake
@@ -908,6 +908,213 @@ class FallbackTests(unittest.TestCase):
         for _, script in fake.log:
             self.assertEqual(set(re.findall(r"table (\w+ \w+)", script)), {"inet wcos_fw"})
         self.assertEqual(fake.foreign, "table inet other {\n}\n")
+
+
+class WineserverAndUnlistedTests(unittest.TestCase):
+    """[wineserver] network (default deny) and unlisted_apps (default allow)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="wcos-fw-cg-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.state = tempfile.mkdtemp(prefix="wcos-fw-st-")
+        self.addCleanup(shutil.rmtree, self.state, True)
+
+    def mk(self, *rels):
+        for r in rels:
+            os.makedirs(os.path.join(self.root, r), exist_ok=True)
+
+    def test_defaults(self):
+        p = pol()
+        self.assertEqual(p.wineserver_network, "deny")
+        self.assertEqual(p.unlisted_apps, "allow")
+
+    def test_pure_generation_order_and_levels(self):
+        s, _ = fw.generate(pol('[[app]]\nid="a"\naction="allow"\n'))
+        out = s.split("chain output")[1]
+        i_ws = out.index('level 2 "wcos.slice/wineserver.scope" counter reject')
+        i_app = out.index('"wcos.slice/app-a.scope"')
+        i_un = out.index('socket cgroupv2 level 1 "wcos.slice" counter accept comment "out:slice:unlisted:allow"')
+        i_def = out.index('"out:default-allow"')
+        self.assertTrue(i_ws < i_app < i_un < i_def, out)
+        self.assertIn('log prefix "WCOS-FW-OUT-DENY wineserver "', out)
+
+    def test_user_manager_base_levels(self):
+        base = "user.slice/user-1000.slice/user@1000.service/wcos.slice"
+        s, _ = fw.generate(fp.parse_policy(f'version = 1\ncgroup_base = "{base}"\n[outbound]\ndefault = "allow"\n'.encode()))
+        self.assertIn(f'socket cgroupv2 level 5 "{base}/wineserver.scope" counter reject', s)
+        self.assertIn(f'socket cgroupv2 level 4 "{base}" counter accept comment "out:slice:unlisted:allow"', s)
+
+    def test_unlisted_deny_and_wineserver_allow(self):
+        s, _ = fw.generate(fp.parse_policy(b'version = 1\nunlisted_apps = "deny"\n[outbound]\ndefault = "allow"\n[wineserver]\nnetwork = "allow"\n'))
+        self.assertNotIn("wineserver", s)
+        self.assertIn('socket cgroupv2 level 1 "wcos.slice" limit rate 5/second burst 10 packets counter log prefix "WCOS-FW-OUT-DENY unlisted " comment "out:slice:unlisted:deny:log"', s)
+        self.assertIn('socket cgroupv2 level 1 "wcos.slice" counter reject with icmpx type admin-prohibited comment "out:slice:unlisted:deny"', s)
+        s, _ = fw.generate(fp.parse_policy(b'version = 1\nunlisted_apps = "deny"\n[outbound]\ndefault = "allow"\ndeny_mode = "drop"\n'))
+        self.assertIn('level 1 "wcos.slice" counter drop comment "out:slice:unlisted:deny"', s)
+        self.assertIn('level 2 "wcos.slice/wineserver.scope" counter drop comment "out:wineserver:deny"', s)
+
+    def test_bad_values_rejected(self):
+        for v in ('"Allow"', '"block"', "true", "1"):
+            rejects(self, f'version = 1\nunlisted_apps = {v}\n[outbound]\ndefault = "allow"\n', "bad-value")
+            rejects(self, BASE + f'[wineserver]\nnetwork = {v}\n', "bad-value")
+        rejects(self, BASE + '[wineserver]\nnetwork = "deny"\nfoo = 1\n', "unknown-key")
+        rejects(self, BASE + 'wineserver = 3\n', "unknown-key")   # top-level non-table key: unknown before type check
+
+    def test_apps_cannot_target_wineserver_scopes(self):
+        for cg in ("wcos.slice/wineserver.scope", "wcos.slice/wineserver-1000.scope", "wcos.slice/wineserver-0.scope"):
+            rejects(self, BASE + f'[[app]]\nid = "sneaky"\naction = "allow"\ncgroup = "{cg}"\n', "reserved-cgroup")
+        pol('[[app]]\nid = "ok"\naction = "allow"\ncgroup = "wcos.slice/wineserver-abc.scope"\n')   # not a uid form: not reserved
+
+    def test_discovery_only_existing_scopes(self):
+        self.assertEqual(fw.discover_wineserver_scopes(self.root, "wcos.slice"), [])
+        self.mk("wcos.slice/wineserver.scope", "wcos.slice/wineserver-1000.scope", "wcos.slice/wineserver-0.scope",
+                "wcos.slice/wineserver-abc.scope", "wcos.slice/wineserver-.scope", "wcos.slice/wineserverx.scope",
+                "wcos.slice/app-x.scope", "wcos.slice/wineserver-1000.service")
+        with open(os.path.join(self.root, "wcos.slice/wineserver-7.scope"), "w") as f:
+            f.write("")                                                   # a file, not a directory: ignored
+        self.assertEqual(fw.discover_wineserver_scopes(self.root, "wcos.slice"),
+                         ["wcos.slice/wineserver.scope", "wcos.slice/wineserver-0.scope", "wcos.slice/wineserver-1000.scope"])
+
+    def test_generate_for_root(self):
+        p = pol()
+        s, skipped, scopes, slice_exists = fw.generate_for_root(p, self.root)
+        self.assertEqual((scopes, slice_exists), ([], False))
+        self.assertNotIn("wineserver", s)
+        self.assertNotIn("out:slice:unlisted", s)
+        self.mk("wcos.slice/wineserver-1000.scope")
+        s, skipped, scopes, slice_exists = fw.generate_for_root(p, self.root)
+        self.assertEqual((scopes, slice_exists), (["wcos.slice/wineserver-1000.scope"], True))
+        self.assertIn('level 2 "wcos.slice/wineserver-1000.scope" counter reject', s)
+        self.assertIn('log prefix "WCOS-FW-OUT-DENY wineserver-1000 "', s)
+        self.assertNotIn('"wcos.slice/wineserver.scope"', s)
+        self.assertIn("out:slice:unlisted:allow", s)
+        fw.lint_script(s)
+
+    def _cli(self, fake, *args):
+        orig = fw.Nft
+        fw.Nft = lambda binary=None: fake
+        try:
+            return CliTests.run_cli(self, "--cgroup-root", self.root, "--state-dir", self.state, *args)
+        finally:
+            fw.Nft = orig
+
+    def test_cli_apply_loads_existing_wineserver_scopes(self):
+        self.mk("wcos.slice/wineserver.scope", "wcos.slice/wineserver-1001.scope")
+        rc, out, err = self._cli(FakeNft(), "apply", os.path.join(EXAMPLES, "default-allow.toml"))
+        self.assertEqual(rc, 0, err)
+
+    def test_cli_warns_when_no_wineserver_scope_exists(self):
+        rc, out, err = self._cli(FakeNft(), "apply", os.path.join(EXAMPLES, "default-allow.toml"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no wineserver scope exists", err)
+        self.assertIn("unlisted_apps slice rule not loaded", err)
+
+    # launcher contract: wcos_fw --cgroup-root R --json apply POLICY -> rc 0 and JSON with skipped_apps
+    def test_launcher_json_contract_skipped_apps(self):
+        aid = fp.app_id_for_path("/opt/apps/My App.exe")
+        other = fp.app_id_for_path("/opt/apps/other.exe")
+        self.mk(f"wcos.slice/app-{aid}.scope", "wcos.slice/wineserver.scope")
+        policy = os.path.join(self.state, "firewall.toml")
+        with open(policy, "w") as f:
+            f.write(f'version = 1\n[outbound]\ndefault = "allow"\n[[app]]\nid = "{aid}"\naction = "deny"\n[[app]]\nid = "{other}"\naction = "deny"\n')
+        rc, out, err = self._cli(FakeNft(), "--json", "apply", policy)
+        self.assertEqual(rc, 0, err)
+        doc = json.loads(out)
+        self.assertIs(doc["applied"], True)
+        self.assertIsInstance(doc["skipped_apps"], list)
+        self.assertEqual(doc["skipped_apps"], [{"id": other, "cgroup": f"wcos.slice/app-{other}.scope"}])
+        for e in doc["skipped_apps"]:
+            self.assertEqual(set(e), {"id", "cgroup"})
+            self.assertIsInstance(e["id"], str)
+            self.assertIsInstance(e["cgroup"], str)
+        # the launcher's own check: its cgroup / id must not appear in any skipped entry
+        mine = f"wcos.slice/app-{aid}.scope"
+        self.assertFalse(any(mine in str(x) or aid in str(x) for x in doc["skipped_apps"]))
+        self.assertEqual(doc["wineserver_scopes"], ["wcos.slice/wineserver.scope"])
+        # nothing skipped -> empty list, still present
+        os.makedirs(os.path.join(self.root, f"wcos.slice/app-{other}.scope"))
+        rc, out, err = self._cli(FakeNft(), "--json", "apply", policy)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out)["skipped_apps"], [])
+
+    def test_launcher_json_skipped_when_scope_missing(self):
+        aid = fp.app_id_for_path("/opt/apps/My App.exe")
+        policy = os.path.join(self.state, "firewall.toml")
+        with open(policy, "w") as f:
+            f.write(f'version = 1\n[outbound]\ndefault = "allow"\n[[app]]\nid = "{aid}"\naction = "allow"\n')
+        rc, out, err = self._cli(FakeNft(), "--json", "apply", policy)
+        self.assertEqual(rc, 0, err)
+        skipped = json.loads(out)["skipped_apps"]
+        mine = f"wcos.slice/app-{aid}.scope"
+        self.assertTrue(any(mine in str(x) or aid in str(x) for x in skipped))   # launcher blocks the start
+
+
+class BootOnlyFallbackUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="wcos-fw-fb2-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def run_with(self, fake, *args):
+        orig = fw.Nft
+        fw.Nft = lambda binary=None: fake
+        try:
+            return CliTests.run_cli(self, "--state-dir", self.d, *args)
+        finally:
+            fw.Nft = orig
+
+    def loaded(self):
+        fake = FakeNft()
+        old, _ = fw.generate(pol('[[app]]\nid="old"\naction="deny"\n'))
+        fake.table = old.split("delete table inet wcos_fw\n", 1)[1]
+        return fake
+
+    def test_table_loaded_and_bad_policy_keeps_table_exit_2(self):
+        for name, text in (("missing", None), ("bad.toml", "not toml ["), ("empty.toml", "")):
+            fake = self.loaded()
+            before = fake.table
+            p = os.path.join(self.d, name if text is not None else "does-not-exist.toml")
+            if text is not None:
+                with open(p, "w") as f:
+                    f.write(text)
+            rc, out, err = self.run_with(fake, "apply", "--fallback-on-error", p)
+            self.assertEqual(rc, 2, (name, err))
+            self.assertIn("keeping the current ruleset", err)
+            self.assertNotIn("FALLBACK firewall loaded", err)
+            self.assertEqual(fake.table, before)
+            self.assertEqual([k for k, _ in fake.log if k == "apply"], [])
+            self.assertEqual(out, "")
+
+    def test_no_table_and_bad_policy_loads_fallback_exit_3(self):
+        rc, out, err = self.run_with(FakeNft(), "apply", "--fallback-on-error", os.path.join(self.d, "missing.toml"))
+        self.assertEqual(rc, 3, err)
+
+    def test_cannot_read_ruleset_changes_nothing_exit_1(self):
+        fake = self.loaded()
+        before = fake.table
+        fake.snapshot_fails = True
+        rc, out, err = self.run_with(fake, "apply", "--fallback-on-error", os.path.join(self.d, "missing.toml"))
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot tell whether", err)
+        self.assertEqual(fake.table, before)
+
+    def test_table_loaded_valid_policy_applies(self):
+        fake = self.loaded()
+        rc, out, err = self.run_with(fake, "apply", "--fallback-on-error", os.path.join(EXAMPLES, "default-allow.toml"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("icmpv6-nd", fake.table)
+
+
+class AppId16HexTests(unittest.TestCase):
+    def test_vectors(self):
+        import hashlib
+        for path in ("/usr/bin/7z.exe", "/home/u/My Apps/Notepad++.exe", "/opt/wcos/\u30e1\u30e2\u5e33.exe", "/opt/wcos/" + "_" * 45 + ".exe"):
+            aid = fp.app_id_for_path(path)
+            self.assertEqual(aid.rsplit("-", 1)[1], hashlib.sha256(path.encode("utf-8")).hexdigest()[:16])
+            self.assertLessEqual(len(aid), 48)
+            fp.validate_app_id(aid)
+        self.assertTrue(fp.app_id_for_path("/opt/wcos/" + "_" * 45 + ".exe").startswith("app-" + "_" * 27 + "-"))
+        self.assertEqual(fp.APP_ID_HASH_HEX, 16)
+        self.assertEqual(fp.MAX_APP_ID_NAME_LEN, 31)
 
 
 if __name__ == "__main__":

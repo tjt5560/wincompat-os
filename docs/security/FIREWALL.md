@@ -46,6 +46,7 @@ exit codes: 0 ok, 1 runtime/apply failure (state rolled back), 2 invalid policy 
 
 ```toml
 version = 1
+unlisted_apps = "allow"      # optional: "allow" | "deny" for processes in <cgroup_base> with no per-app rule
 cgroup_base = "wcos.slice"   # optional: slice holding the app scopes (see "App ids and cgroups")
 
 [inbound]                    # optional; inbound is always default-deny
@@ -60,6 +61,9 @@ deny_mode = "reject"         # optional: "reject" (fast failure; INTERIM default
 log_drops = true
 rate_per_second = 5          # 1..1000
 burst = 10                   # 1..10000
+
+[wineserver]                 # optional
+network = "deny"             # default "deny": no network for wineserver scopes
 
 [[app]]                      # zero or more; first match wins, in file order
 id = "browser"               # [a-z0-9][a-z0-9_-]{0,47}; launcher ids: see "App ids and cgroups"
@@ -109,8 +113,8 @@ nft resolves a `socket cgroupv2` path **when the ruleset is loaded**; if the dir
 
 The launcher and the policy must agree on the app id. Helper: `fw_policy.app_id_for_path(path)` (also `app_unit_for_path`, `app_scope_cgroup`) and the CLI `wcos_fw.py app-id <path> [--cgroup-base BASE]`.
 
-- `<id>` = `lowercase exe basename` + `-` + the first 8 lowercase hex characters of SHA-256 of the full path encoded as UTF-8. **Assumption:** the coordinator's wording ("the lowercase exe name plus the first 8 hex characters") does not say whether there is a separator; we use a `-` separator, so ids look like `notepad-exe-0336912d`.
-- **Assumption (sanitising):** the basename may contain characters the id whitelist forbids (spaces, `.`, `+`, unicode). Each run of characters outside `[a-z0-9_-]` becomes one `-`, leading/trailing `-` are stripped, the name is cut to 39 characters, and a name that is empty or does not start with `[a-z0-9]` gets the prefix `app`. Examples: `/home/u/My Apps/Notepad++.exe` -> `notepad-exe-0336912d`; `/x/メモ帳.exe` -> `exe-f0f7182a`. The 8-hex path hash keeps ids of different paths apart; two paths whose hash prefixes collide (rare) would share an id.
+- `<id>` = `<name>` + `-` + the first **16** lowercase hex characters (64 bits) of SHA-256 of the path encoded as UTF-8. The launcher passes the realpath. Changed on Dec 14, 2026 from 8 hex characters (32 bits), which could be ground until it collided with a trusted app's id. **Assumption:** the separator is `-` (the coordinator's wording did not say).
+- **Assumption (sanitising):** the basename may contain characters the id whitelist forbids (spaces, `.`, `+`, unicode). `<name>` is the lowercase basename (`os.path.basename`); each run of characters outside `[a-z0-9_-]` becomes one `-`; leading/trailing `-` are stripped; the name is cut to **31** characters and trailing `-` stripped again; if it is then empty or does not start with `[a-z0-9]`, `app` (or `app-`) is prefixed and the result is cut to 31 again. Maximum total length 31 + 1 + 16 = 48, the parser limit. Test vectors (path -> id): `/home/u/My Apps/Notepad++.exe` -> `notepad-exe-0336912da7cc037c`; `/opt/wcos/メモ帳.exe` -> `exe-36f01c157d25d2f3`; `/opt/wcos/_____________________________________________.exe` -> `app-___________________________-e0b7095903fc7d7d`. CompatBot's `compat/launcher/wcos-run-helper` must implement exactly this rule.
 - The path is hashed exactly as given. The launcher must pass the same absolute path it starts (no symlink resolution is done).
 - Unit: `app-<id>`; with `--scope` systemd creates the scope unit `app-<id>.scope`. (`.service` would only apply if apps were ever run as services; that is not planned, mentioned only as a possible future option.)
 - Canonical cgroup path: `<cgroup_base>/app-<id>.scope`, matched with `socket cgroupv2 level N "<path>"`, N = depth of the full path.
@@ -120,11 +124,26 @@ The launcher and the policy must agree on the app id. Helper: `fw_policy.app_id_
 - Every generated id passes the parser's id whitelist `[a-z0-9][a-z0-9_-]{0,47}` (tested, including unicode and spaces).
 - Output of `app-id`: text lines `id=`, `unit=`, `scope_unit=`, `cgroup=`, `level=`; `--json` before the subcommand gives JSON.
 
-## Boot fallback (interim default 3)
+## Boot fallback (interim default 3, boot-only)
 
-`wcos_fw apply POLICY --fallback-on-error` behaves like `apply`, except that when POLICY is missing, unreadable or invalid it loads the built-in **inbound-deny-only baseline**: inbound default deny with loopback and established/related allowed (no ND/DHCP exceptions), outbound allow, no per-app rules, a counter on every rule and rate-limited `WCOS-FW-IN-DROP` logging. It prints `wcos_fw: WARNING: FALLBACK firewall loaded (...)` on stderr and exits **3**. If loading the fallback itself fails it exits 1 (previous table kept or rolled back). Without the flag, a missing or invalid policy still exits 2 and changes nothing. `apply-fallback` loads the baseline unconditionally (exit 0). The fallback goes through the same lint, `nft -c`, snapshot, atomic replace and verification as a normal apply, and only touches `inet wcos_fw`. Golden: `tests/golden/fallback.nft`. A boot unit should treat exit 3 as "running on fallback, raise a Security Center warning", not as success.
+`wcos_fw apply POLICY --fallback-on-error` behaves like `apply`, except that when POLICY is missing, unreadable or invalid:
+- **no `inet wcos_fw` table loaded** (boot): it loads the built-in **inbound-deny-only baseline** (inbound default deny with loopback and established/related allowed, no ND/DHCP exceptions; outbound allow, except the wineserver deny and the slice rule described below; counters and rate-limited logging), prints `wcos_fw: WARNING: FALLBACK firewall loaded (...)` on stderr and exits **3**.
+- **a table is already loaded**: it keeps the current ruleset unchanged, prints `wcos_fw: WARNING: ... is already loaded, keeping the current ruleset unchanged (the fallback is only loaded at boot, when no table exists)` and exits **2**. So a broken policy edit can never loosen a running firewall.
+- if it cannot read the ruleset to decide, it changes nothing and exits 1.
 
-Runtime errors (nft missing, apply failure) never trigger the fallback, even with the flag. Caveat: the fallback replaces whatever is loaded, so if a *stricter* policy (outbound deny) was active and a later re-apply finds the file broken, the fallback loosens outbound to allow. At boot nothing is loaded yet, which is the case this is designed for.
+If loading the fallback itself fails it exits 1. Without the flag, a missing or invalid policy still exits 2 and changes nothing. `apply-fallback` loads the baseline unconditionally (exit 0), even over a loaded table. The fallback goes through the same lint, `nft -c`, snapshot, atomic replace and verification as a normal apply, and only touches `inet wcos_fw`. Golden: `tests/golden/fallback.nft`. A boot unit should treat exit 3 as "running on fallback, raise a Security Center warning", not as success. Runtime errors (nft missing, apply failure) never trigger the fallback.
+
+## wineserver and unlisted apps
+
+**wineserver.** `[wineserver] network = "deny"` (the default) denies outbound network for the wineserver scopes directly below `<cgroup_base>`: `wineserver.scope` and the per-uid `wineserver-<uid>.scope` (uid = decimal digits). `network = "allow"` turns it off. The rules come before the per-app rules, and an `[[app]]` entry whose cgroup is a wineserver scope is rejected (`reserved-cgroup`), so no app entry can re-allow wineserver. Loopback stays allowed (it is accepted before any of these rules), so local Wine IPC keeps working.
+
+Approach for nft's load-time path resolution: at `check`/`apply` time wcos_fw lists `<cgroup-root>/<cgroup_base>` and emits one concrete `socket cgroupv2` rule pair (rate-limited log + deny) for each wineserver scope that exists. A scope that does not exist gets no rule, and apply warns `no wineserver scope exists ...`. nft has no wildcard or set match on cgroup paths, so this is the sound option; the consequence is that **the policy must be re-applied after a wineserver scope is created**. The launcher starts wineserver before it calls `wcos_fw apply`, so the scope exists at that apply. A wineserver scope created later (for example a new per-uid scope) is not denied until the next apply; until then it falls to the slice rule / outbound default. Pure `generate` (and the golden files) shows the canonical `<cgroup_base>/wineserver.scope` rule. Apply's JSON lists the matched scopes as `wineserver_scopes`. The fallback also denies existing wineserver scopes.
+
+**Unlisted apps.** `unlisted_apps = "allow" | "deny"` (default `"allow"`, following the interim outbound-allow default) applies to processes in `<cgroup_base>` that no wineserver or per-app rule matched. It is one `socket cgroupv2 level N "<cgroup_base>"` rule placed after the per-app rules and before the outbound default, with N = depth of the base (1 for `wcos.slice`, 4 for the user-manager base). Because it matches the whole subtree, it covers app scopes that exist but are not in the policy. With `"deny"` a scope that exists but whose rule was skipped is denied instead of falling through to outbound allow. If the base directory does not exist, the rule is omitted with a warning. Note: with `outbound.default = "deny"` and the default `unlisted_apps = "allow"`, processes in the slice are still allowed; set `unlisted_apps = "deny"` for a fail-closed slice.
+
+## Launcher contract
+
+The launcher runs `wcos_fw --cgroup-root R --json apply /etc/wcos/firewall.toml` and requires rc 0 and its own cgroup absent from `skipped_apps`. On success stdout is one JSON object with `"applied": true`, `"rules"`, `"had_previous"`, `"sha256"`, `"skipped_apps"` (always present; a list of `{"id": <app id>, "cgroup": <path>}` objects, empty if nothing was skipped) and `"wineserver_scopes"`. Pinned by `test_launcher_json_contract_skipped_apps`.
 
 ## Apply, rollback, status
 
@@ -147,7 +166,7 @@ Policy strings that reach nft syntax are app ids and cgroup paths. Defences, eac
 
 ## Testing
 
-`security/firewall/tests/test_firewall.py` (68 tests, marker `firewall_unit OK` in the scanner-proto smoke) covers parser, validation, hostile strings, golden generator output, apply/rollback/state-file logic against a fake nft, status parsing, CLI exit codes, an `nft -c` syntax check, and the real-kernel namespace probe (`netns_probe.py`). `fuzz_fw_policy.py` (marker `fuzz_fw_policy OK`) fuzzes parser and generator; seeded loop by default, `--atheris` if installed.
+`security/firewall/tests/test_firewall.py` (86 tests, marker `firewall_unit OK` in the scanner-proto smoke) covers parser, validation, hostile strings, golden generator output, apply/rollback/state-file logic against a fake nft, status parsing, CLI exit codes, an `nft -c` syntax check, and the real-kernel namespace probe (`netns_probe.py`). `fuzz_fw_policy.py` (marker `fuzz_fw_policy OK`) fuzzes parser and generator; seeded loop by default, `--atheris` if installed.
 
 What the namespace probe really exercises (real `nft` 1.1.3, real kernel, `unshare -rn`, a veth pair to a peer namespace, real cgroup2 paths):
 - `nft -c` and `nft -f` accept the generated rulesets; the `socket cgroupv2` match is hit for this process's cgroup (deny counter increments, UDP send gets EPERM) and not hit for another cgroup;
@@ -160,7 +179,7 @@ What it does **not** prove: the kernel log text (`WCOS-FW-...` lines) because `n
 
 `/scratch/fw-check/` has a scratch initramfs built the same way as the LSM check (`build.sh`, `boot.sh`, `init`). The guest applies the generated rulesets with the real nft, creates `wcos.slice/app-probe.scope` and `app-other.scope` cgroups, sends UDP from each over QEMU user networking, reads the counters, forwards a host UDP datagram into the guest for the inbound drop, checks that a ruleset with a missing cgroup fails atomically, and that a foreign table survives. It also looks for the `WCOS-FW-OUT-DENY` line in the kernel log. It must wait for the QEMU schedule.
 
-The first guest run (Dec 14, 21:59 ET, by the parent agent) reported 15 passed, 5 failed, all caused by the probe tooling: the initramfs busybox `nc` has no `-u`, so no UDP was sent, and `nc -ul` wrote usage text that was counted as delivered data. The probe was rebuilt afterwards (not booted): a static helper `fwprobe` (`udpsend`, `udprecv`, `tcpconnect`) replaces `nc`, stderr is kept apart from the payload file, EPERM checks are real PASS/FAIL, a missing `WCOS-FW-OUT-DENY`/`WCOS-FW-IN-DROP` dmesg line is SKIP unless `/proc/sys/net/netfilter/nf_log/2` shows a logger, the app cgroups are `wcos.slice/app-<id>.scope`, policy A relies on the `reject` default (policy B sets `deny_mode = "drop"` explicitly to keep testing drop), and a fallback section applies `generate-fallback` output.
+The first guest run (Dec 14, 21:59 ET, by the parent agent) reported 15 passed, 5 failed, all caused by the probe tooling: the initramfs busybox `nc` has no `-u`, so no UDP was sent, and `nc -ul` wrote usage text that was counted as delivered data. The probe was rebuilt afterwards (not booted): a static helper `fwprobe` (`udpsend`, `udprecv`, `tcpconnect`) replaces `nc`, stderr is kept apart from the payload file, EPERM checks are real PASS/FAIL, a missing `WCOS-FW-OUT-DENY`/`WCOS-FW-IN-DROP` dmesg line is SKIP unless `/proc/sys/net/netfilter/nf_log/2` shows a logger, the app cgroups are `wcos.slice/app-<id>.scope`, policy A relies on the `reject` default (policy B sets `deny_mode = "drop"` explicitly to keep testing drop), and a fallback section applies `generate-fallback` output. A later rebuild (Dec 14, ~22:19 ET, not booted) adds section F: `wineserver.scope` and `wineserver-1000.scope` denied, loopback still allowed for wineserver, an app rule with a 16-hex id, `unlisted_apps = "deny"` denying an unlisted app scope and `unlisted_apps = "allow"` letting it out; the fallback section also checks that wineserver stays denied. The probe still applies pre-generated rulesets, not the python CLI.
 
 ## Kernel dependencies
 

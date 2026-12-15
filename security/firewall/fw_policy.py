@@ -8,6 +8,7 @@ either returns a fully validated Policy or raises PolicyError.
 Schema (version 1):
 
     version = 1
+    unlisted_apps = "allow"    # optional: "allow" | "deny" for processes in <cgroup_base> not matched by a per-app rule
     cgroup_base = "wcos.slice" # optional: slice that holds the app scopes. System manager (default): "wcos.slice";
                                # user manager: "user.slice/user-1000.slice/user@1000.service/wcos.slice"
 
@@ -23,6 +24,9 @@ Schema (version 1):
     log_drops = true
     rate_per_second = 5        # 1..1000
     burst = 10                 # 1..10000 packets
+
+    [wineserver]               # optional
+    network = "deny"           # default "deny": no network for <cgroup_base>/wineserver.scope and wineserver-<uid>.scope
 
     [[app]]                    # zero or more
     id = "browser"             # [a-z0-9][a-z0-9_-]{0,47}; launcher ids come from app_id_for_path()
@@ -54,7 +58,9 @@ ID_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,47}\Z")
 # One cgroup path component. No '.', '..', '/', quotes, backslash, whitespace, control characters or '$'.
 CG_COMPONENT_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}\Z")
 
-TOP_KEYS = {"version", "cgroup_base", "inbound", "outbound", "logging", "app"}
+TOP_KEYS = {"version", "cgroup_base", "unlisted_apps", "inbound", "outbound", "logging", "wineserver", "app"}
+WINESERVER_KEYS = {"network"}
+WINESERVER_SCOPE_RE_SRC = r"wineserver(-[0-9]+)?\.scope"
 INBOUND_KEYS = {"allow_icmpv6_nd", "allow_dhcp_client"}
 OUTBOUND_KEYS = {"default", "deny_mode"}
 LOGGING_KEYS = {"log_drops", "rate_per_second", "burst"}
@@ -92,6 +98,8 @@ class Policy:
     log_rate: int = 5
     log_burst: int = 10
     apps: tuple = ()
+    unlisted_apps: str = "allow"
+    wineserver_network: str = "deny"
 
 
 def validate_app_id(value: object) -> str:
@@ -150,7 +158,7 @@ def default_app_cgroup(app_id: str, cgroup_base: str = DEFAULT_CGROUP_BASE) -> s
 
 # ---------------------------------------------------------------- app ids for the launcher
 
-APP_ID_HASH_HEX = 8
+APP_ID_HASH_HEX = 16   # 64 bits (was 8 = 32 bits, which can be ground to collide with a trusted app's id)
 MAX_APP_ID_LEN = 48
 MAX_APP_ID_NAME_LEN = MAX_APP_ID_LEN - 1 - APP_ID_HASH_HEX
 _NAME_BAD_RE = re.compile(r"[^a-z0-9_-]+")
@@ -160,13 +168,13 @@ _DASHES_RE = re.compile(r"-{2,}")
 def app_id_for_path(path) -> str:
     """App id for an executable path, as the launcher and the firewall policy agree on it:
 
-        <name>-<first 8 lowercase hex chars of SHA-256(full path as UTF-8)>
+        <name>-<first 16 lowercase hex chars of SHA-256(path as UTF-8)>
 
     <name> is the lowercase basename. The id whitelist only allows [a-z0-9_-], so (assumption, see
     FIREWALL.md) every run of other characters in the basename (spaces, dots, unicode, ...) becomes one
-    '-', leading/trailing '-' are removed, the name is cut to 39 characters, and a name that is empty or
-    does not start with [a-z0-9] gets the prefix 'app'. A relative path is hashed as given (UTF-8); the
-    launcher must pass the same absolute path it starts the app with.
+    '-', leading/trailing '-' are removed, the name is cut to 31 characters, and a name that is empty or
+    does not start with [a-z0-9] gets the prefix 'app' (and is re-cut to 31). Total length <= 48.
+    The launcher passes the realpath of the executable; the path is hashed exactly as given (UTF-8).
     """
     if isinstance(path, bytes):
         path = path.decode("utf-8", "surrogateescape")
@@ -248,6 +256,13 @@ def parse_policy(data: bytes) -> Policy:
         raise PolicyError("bad-version", f"unsupported policy version (this build reads version {VERSION})")
 
     cgroup_base = validate_cgroup_base(doc["cgroup_base"]) if "cgroup_base" in doc else DEFAULT_CGROUP_BASE
+    unlisted = doc.get("unlisted_apps", "allow")
+    if type(unlisted) is not str or unlisted not in ("allow", "deny"):
+        raise PolicyError("bad-value", 'unlisted_apps must be "allow" or "deny"')
+    ws = _table(doc, "wineserver", WINESERVER_KEYS, "wineserver")
+    ws_net = ws.get("network", "deny")
+    if type(ws_net) is not str or ws_net not in ("allow", "deny"):
+        raise PolicyError("bad-value", 'wineserver.network must be "deny" or "allow"')
 
     inb = _table(doc, "inbound", INBOUND_KEYS, "inbound")
     outb = _table(doc, "outbound", OUTBOUND_KEYS, "outbound")
@@ -287,6 +302,11 @@ def parse_policy(data: bytes) -> Policy:
             raise PolicyError("duplicate", f"two apps share cgroup path {cg}")
         ids.add(aid)
         cgs.add(cg)
+        if cg.rsplit("/", 1)[-1] == "wineserver.scope" or (cg.rsplit("/", 1)[-1].startswith("wineserver-") and cg.endswith(".scope")):
+            # wineserver scopes are governed by [wineserver]; an app entry must not be able to re-allow them
+            tail = cg.rsplit("/", 1)[-1]
+            if re.fullmatch(WINESERVER_SCOPE_RE_SRC, tail):
+                raise PolicyError("reserved-cgroup", f"app {aid}: {cg} is a wineserver scope, governed by [wineserver]")
         apps.append(App(aid, a["action"], cg))
 
     return Policy(
@@ -298,6 +318,8 @@ def parse_policy(data: bytes) -> Policy:
         log_drops=_bool(log, "log_drops", True, "logging"),
         log_rate=_int(log, "rate_per_second", 5, 1, 1000, "logging"),
         log_burst=_int(log, "burst", 10, 1, 10000, "logging"),
+        unlisted_apps=unlisted,
+        wineserver_network=ws_net,
         apps=tuple(apps),
     )
 

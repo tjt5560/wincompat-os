@@ -71,8 +71,27 @@ def _limit(p: fp.Policy) -> str:
     return f"limit rate {int(p.log_rate)}/second burst {int(p.log_burst)} packets"
 
 
-def generate(policy: fp.Policy, existing_cgroups=None):
+WINESERVER_SCOPE_RE = re.compile(r"\Awineserver(-[0-9]+)?\.scope\Z")
+
+
+def discover_wineserver_scopes(root: str, base: str) -> list:
+    """Existing wineserver scopes directly below <root>/<base>: wineserver.scope and wineserver-<uid>.scope
+    (uid = decimal digits). Sorted, 'wineserver.scope' first."""
+    d = os.path.join(root, base)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    found = [n for n in names if WINESERVER_SCOPE_RE.match(n) and os.path.isdir(os.path.join(d, n))]
+    return [f"{base}/{n}" for n in sorted(found, key=lambda n: (n != "wineserver.scope", n))]
+
+
+def generate(policy: fp.Policy, existing_cgroups=None, wineserver_scopes=None, slice_exists=True):
     """Return (script, skipped). skipped = [(app id, cgroup)] omitted because the cgroup dir does not exist.
+
+    wineserver_scopes: None = pure generation: emit the canonical '<cgroup_base>/wineserver.scope' rule (golden
+    output); otherwise the list of existing wineserver scope paths to match (see discover_wineserver_scopes).
+    slice_exists: False = the cgroup_base directory does not exist, so the unlisted_apps slice rule is omitted.
 
     existing_cgroups: None = trust that every cgroup exists (pure generation, used by golden tests and
     'generate'); otherwise a callable or container answering "does this relative cgroup path exist?".
@@ -117,6 +136,16 @@ def generate(policy: fp.Policy, existing_cgroups=None):
     if p.allow_dhcp_client:
         out.append(_rule("meta nfproto ipv4 udp sport 68 udp dport 67 counter accept", "out:dhcp4-client"))
         out.append(_rule("meta nfproto ipv6 udp sport 546 udp dport 547 counter accept", "out:dhcp6-client"))
+    # wineserver scopes: before the per-app rules, so no app entry can re-allow them (apps may not name them anyway)
+    if p.wineserver_network == "deny":
+        scopes = [f"{p.cgroup_base}/wineserver.scope"] if wineserver_scopes is None else list(wineserver_scopes)
+        lvl = len(p.cgroup_base.split("/")) + 1
+        for cg in scopes:
+            name = cg.rsplit("/", 1)[-1][:-len(".scope")]
+            m = f"socket cgroupv2 level {lvl} {_q(cg)}"
+            if p.log_drops:
+                out.append(_rule(f"{m} {_limit(p)} counter log prefix {_q(f'WCOS-FW-OUT-DENY {name} ')}", f"out:{name}:deny:log"))
+            out.append(_rule(f"{m} counter {out_verdict}", f"out:{name}:deny"))
     for a in p.apps:
         if existing_cgroups is not None and not _exists(existing_cgroups, a.cgroup):
             skipped.append((a.id, a.cgroup))
@@ -129,6 +158,16 @@ def generate(policy: fp.Policy, existing_cgroups=None):
         if p.log_drops:
             out.append(_rule(f"{m} {_limit(p)} counter log prefix {_q(f'WCOS-FW-OUT-{label} app={a.id} ')}", f"out:app:{a.id}:{a.action}:log"))
         out.append(_rule(f"{m} counter {out_verdict}", f"out:app:{a.id}:{a.action}"))
+    # slice-wide rule for processes in <cgroup_base> not matched above (after the per-app rules)
+    if slice_exists:
+        lvl = len(p.cgroup_base.split("/"))
+        m = f"socket cgroupv2 level {lvl} {_q(p.cgroup_base)}"
+        if p.unlisted_apps == "allow":
+            out.append(_rule(f"{m} counter accept", "out:slice:unlisted:allow"))
+        else:
+            if p.log_drops:
+                out.append(_rule(f"{m} {_limit(p)} counter log prefix {_q('WCOS-FW-OUT-DENY unlisted ')}", "out:slice:unlisted:deny:log"))
+            out.append(_rule(f"{m} counter {out_verdict}", "out:slice:unlisted:deny"))
     if p.outbound_default == "allow":
         out.append(_rule("counter accept", "out:default-allow"))
     else:
@@ -427,14 +466,30 @@ def _load_or_reason(path):
         return None, f"policy {kind}: {e}"
 
 
+def generate_for_root(pol, root):
+    """Generate against the live cgroup tree at root: missing app cgroups are skipped, wineserver rules are
+    emitted only for wineserver scopes that exist, the slice rule only if <root>/<cgroup_base> exists."""
+    scopes = discover_wineserver_scopes(root, pol.cgroup_base) if pol.wineserver_network == "deny" else []
+    slice_exists = os.path.isdir(os.path.join(root, pol.cgroup_base))
+    script, skipped = generate(pol, cgroup_checker(root), scopes, slice_exists)
+    return script, skipped, scopes, slice_exists
+
+
 def _apply_generated(args, nft, pol):
     """Shared by apply / apply-fallback. Returns (result, skipped)."""
-    script, skipped = generate(pol, cgroup_checker(args.cgroup_root))
+    script, skipped, scopes, slice_exists = generate_for_root(pol, args.cgroup_root)
     if skipped and args.strict_cgroups:
         raise FirewallError("cgroup missing for: " + ", ".join(f"{i} ({c})" for i, c in skipped))
     for i, c in skipped:
         print(f"wcos_fw: warning: app {i}: cgroup {c} does not exist, rule skipped (re-apply after the app's cgroup is created)", file=sys.stderr)
-    return apply_script(nft, script, args.state_dir, skipped), skipped
+    res = apply_script(nft, script, args.state_dir, skipped)
+    res["wineserver_scopes"] = scopes
+    if pol.wineserver_network == "deny" and not scopes:
+        print(f"wcos_fw: warning: no wineserver scope exists below {args.cgroup_root}/{pol.cgroup_base} yet; "
+              "wineserver deny rules not loaded (re-apply after the wineserver scope is created)", file=sys.stderr)
+    if not slice_exists:
+        print(f"wcos_fw: warning: {args.cgroup_root}/{pol.cgroup_base} does not exist; unlisted_apps slice rule not loaded", file=sys.stderr)
+    return res, skipped
 
 
 def _apply_fallback(args, nft, reason):
@@ -505,12 +560,27 @@ def main(argv=None) -> int:
             if args.cmd == "apply" and args.fallback_on_error:
                 pol, reason = _load_or_reason(args.policy)
                 if pol is None:
+                    try:
+                        loaded = nft.table_text() is not None
+                    except FirewallError as e:
+                        print(f"wcos_fw: {reason}; cannot tell whether {TABLE} is loaded ({e}); nothing changed", file=sys.stderr)
+                        return 1
+                    if loaded:
+                        print(f"wcos_fw: WARNING: {reason}; {TABLE} is already loaded, keeping the current ruleset "
+                              "unchanged (the fallback is only loaded at boot, when no table exists)", file=sys.stderr)
+                        return 2
                     _apply_fallback(args, nft, reason)
                     return FALLBACK_EXIT
             else:
                 pol = _load(args)
-            checker = None if args.cmd == "generate" else cgroup_checker(args.cgroup_root)
-            script, skipped = generate(pol, checker)
+            if args.cmd == "generate":
+                script, skipped = generate(pol)
+            else:
+                script, skipped, _scopes, _slice = generate_for_root(pol, args.cgroup_root)
+            if args.cmd == "apply":
+                res, skipped = _apply_generated(args, nft, pol)
+                print(json.dumps(res) if args.json else f"applied {res['rules']} rules to {TABLE}" + (f"; skipped {len(skipped)} app(s) with no cgroup" if skipped else ""))
+                return 0
             if skipped and args.strict_cgroups:
                 raise FirewallError("cgroup missing for: " + ", ".join(f"{i} ({c})" for i, c in skipped))
             for i, c in skipped:
@@ -518,14 +588,10 @@ def main(argv=None) -> int:
             if args.cmd == "generate":
                 sys.stdout.write(script)
                 return 0
-            if args.cmd == "check":
-                rc, err = nft.check(script)
-                if rc != 0:
-                    raise FirewallError(f"nft rejected the ruleset: {err[:400]}")
-                print("ruleset OK (nft -c)")
-                return 0
-            res = apply_script(nft, script, args.state_dir, skipped)
-            print(json.dumps(res) if args.json else f"applied {res['rules']} rules to {TABLE}" + (f"; skipped {len(skipped)} app(s) with no cgroup" if skipped else ""))
+            rc, err = nft.check(script)
+            if rc != 0:
+                raise FirewallError(f"nft rejected the ruleset: {err[:400]}")
+            print("ruleset OK (nft -c)")
             return 0
         if args.cmd == "rollback":
             res = rollback(nft, args.state_dir)

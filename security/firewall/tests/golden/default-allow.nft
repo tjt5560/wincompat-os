@@ -21,11 +21,14 @@ table inet wcos_fw {
 		meta nfproto ipv6 icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } counter accept comment "out:icmpv6-nd"
 		meta nfproto ipv4 udp sport 68 udp dport 67 counter accept comment "out:dhcp4-client"
 		meta nfproto ipv6 udp sport 546 udp dport 547 counter accept comment "out:dhcp6-client"
+		socket cgroupv2 level 2 "wcos.slice/wineserver.scope" limit rate 5/second burst 10 packets counter log prefix "WCOS-FW-OUT-DENY wineserver " comment "out:wineserver:deny:log"
+		socket cgroupv2 level 2 "wcos.slice/wineserver.scope" counter reject with icmpx type admin-prohibited comment "out:wineserver:deny"
 		socket cgroupv2 level 2 "wcos.slice/app-telemetry-probe.scope" limit rate 5/second burst 10 packets counter log prefix "WCOS-FW-OUT-DENY app=telemetry-probe " comment "out:app:telemetry-probe:deny:log"
 		socket cgroupv2 level 2 "wcos.slice/app-telemetry-probe.scope" counter reject with icmpx type admin-prohibited comment "out:app:telemetry-probe:deny"
 		socket cgroupv2 level 2 "wcos.slice/app-browser.scope" counter accept comment "out:app:browser:allow"
 		socket cgroupv2 level 2 "wcos.slice/app-installer.scope" limit rate 5/second burst 10 packets counter log prefix "WCOS-FW-OUT-PROMPT app=installer " comment "out:app:installer:prompt:log"
 		socket cgroupv2 level 2 "wcos.slice/app-installer.scope" counter reject with icmpx type admin-prohibited comment "out:app:installer:prompt"
+		socket cgroupv2 level 1 "wcos.slice" counter accept comment "out:slice:unlisted:allow"
 		counter accept comment "out:default-allow"
 	}
 }

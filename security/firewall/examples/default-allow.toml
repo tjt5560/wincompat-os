@@ -1,6 +1,7 @@
 # Example: outbound allowed unless an app is denied. Inbound is always default-deny.
 # INTERIM defaults (coordinator, 2026-12-14): outbound allow + per-app blocks, deny_mode "reject".
 version = 1
+unlisted_apps = "allow"      # default: processes in the app slice with no per-app rule
 
 [inbound]
 allow_icmpv6_nd = true
@@ -27,3 +28,6 @@ action = "allow"
 id = "installer"
 action = "prompt"
 cgroup = "wcos.slice/app-installer.scope"
+
+[wineserver]
+network = "deny"           # default: wineserver scopes get no network (loopback excepted)

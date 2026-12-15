@@ -3,6 +3,7 @@
 # User-manager variant of the app slice (system vs user manager is not decided yet):
 #   cgroup_base = "user.slice/user-1000.slice/user@1000.service/wcos.slice"
 version = 1
+unlisted_apps = "allow"      # default: processes in the app slice with no per-app rule
 
 [inbound]
 allow_dhcp_client = true
@@ -18,3 +19,6 @@ action = "allow"
 id = "resolver"
 action = "allow"
 cgroup = "system.slice/systemd-resolved.service"
+
+[wineserver]
+network = "deny"           # default: wineserver scopes get no network (loopback excepted)

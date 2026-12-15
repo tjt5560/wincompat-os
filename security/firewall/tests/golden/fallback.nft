@@ -15,6 +15,9 @@ table inet wcos_fw {
 	chain output {
 		type filter hook output priority 0; policy accept;
 		oifname "lo" counter accept comment "out:loopback"
+		socket cgroupv2 level 2 "wcos.slice/wineserver.scope" limit rate 5/second burst 10 packets counter log prefix "WCOS-FW-OUT-DENY wineserver " comment "out:wineserver:deny:log"
+		socket cgroupv2 level 2 "wcos.slice/wineserver.scope" counter reject with icmpx type admin-prohibited comment "out:wineserver:deny"
+		socket cgroupv2 level 1 "wcos.slice" counter accept comment "out:slice:unlisted:allow"
 		counter accept comment "out:default-allow"
 	}
 }

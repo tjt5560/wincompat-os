@@ -234,7 +234,7 @@ def main():
     class NoCheck(fw.Nft):
         def check(self, script):
             return 0, ""
-    bad, _ = fw.generate(fp.parse_policy(policy_text("allow", [("ghost", "deny", "wcos.slice/app-ghost-" + str(os.getpid()))]).encode()))
+    bad, _ = fw.generate(fp.parse_policy(policy_text("allow", [("ghost", "deny", "wcos.slice/app-ghost-" + str(os.getpid()))]).encode()), wineserver_scopes=[], slice_exists=False)
     live_before = nft.table_text()
     try:
         fw.apply_script(NoCheck(NFT), bad, state)
@@ -246,7 +246,7 @@ def main():
     step("failed 'nft -f' (missing cgroup) left the live table unchanged (same rules; counters may only have moved)")
 
     # ---- 8. verification failure after a successful nft -f is rolled back for real
-    pd = fw.generate(fp.parse_policy(policy_text("allow", [("selfapp", "deny", mine)]).encode()))[0]
+    pd = fw.generate(fp.parse_policy(policy_text("allow", [("selfapp", "deny", mine)]).encode()), wineserver_scopes=[], slice_exists=False)[0]
     class LyingVerify(fw.Nft):
         def ruleset_json(self):
             d = super().ruleset_json()
@@ -302,17 +302,31 @@ def main():
     assert c["out:app:selfapp:deny"] >= 1, c
     step(f"deny_mode: drop -> TCP connect hangs (timeout); reject -> fails in {dt:.2f}s with {res}")
 
-    # ---- 8c. boot fallback: missing / invalid policy with --fallback-on-error loads the inbound-deny-only baseline, exit 3
+    # ---- 8c. fallback is boot-only: with a table loaded, a missing/invalid policy + --fallback-on-error keeps it, exit 2
     pm_missing = os.path.join(pdir, "does-not-exist.toml")
+    pbad = write_policy(pdir, "invalid.toml", 'version = 1\n[outbound]\ndefault = "allow"\n[[app]]\nid = "a b"\naction = "deny"\n')
     r = fwcli(state, "apply", pm_missing); assert r.returncode == 2, (r.returncode, r.stderr)
     step("apply of a missing policy WITHOUT --fallback-on-error still exits 2 and changes nothing")
-    before_tags = sorted(counters(nft))
+    r = fwcli(state, "apply", pb); assert r.returncode == 0, r.stderr
+    live_before = nft.table_text()
+    tags_before = sorted(counters(nft))
+    for bad_pol, kind in ((pm_missing, "missing"), (pbad, "invalid")):
+        r = fwcli(state, "apply", "--fallback-on-error", bad_pol)
+        assert r.returncode == 2, (kind, r.returncode, r.stdout, r.stderr)
+        assert f"policy {kind}:" in r.stderr and "keeping the current ruleset" in r.stderr, r.stderr
+        assert fw.same_ruleset(nft.table_text(), live_before), f"{kind} policy changed the loaded table"
+        assert sorted(counters(nft)) == tags_before
+    step("table loaded + missing/invalid policy + --fallback-on-error: exit 2, warning, live table unchanged (fallback is boot-only)")
+
+    # ---- 8d. boot: no table loaded -> fallback is loaded, exit 3
+    r = fwcli(state, "remove"); assert r.returncode == 0, r.stderr
+    assert not fw.status(nft)["present"]
     r = fwcli(state, "apply", "--fallback-on-error", pm_missing)
     assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
     assert "WARNING: FALLBACK firewall loaded (policy missing:" in r.stderr, r.stderr
     c = counters(nft)
     assert "in:default-drop" in c and "out:default-allow" in c and not any(t.startswith("out:app:") for t in c), sorted(c)
-    step("missing policy + --fallback-on-error: exit 3, warning on stderr, live table = fallback (no per-app rules)")
+    step("no table loaded + missing policy + --fallback-on-error: exit 3, warning on stderr, live table = fallback (no per-app rules)")
     s, err = udp_send("10.99.0.2", 5000)
     assert s is not None, f"fallback: outbound must be allowed, got errno {err}"
     s.close()
@@ -331,18 +345,53 @@ def main():
     c = counters(nft)
     assert c["out:default-allow"] >= 1 and c["in:default-drop"] > d0, c
     step(f"fallback baseline enforced: outbound UDP allowed (out:default-allow={c['out:default-allow']}), unsolicited inbound dropped (in:default-drop={c['in:default-drop']})")
-    pbad = write_policy(pdir, "invalid.toml", 'version = 1\n[outbound]\ndefault = "allow"\n[[app]]\nid = "a b"\naction = "deny"\n')
-    r = fwcli(state, "apply", pb); assert r.returncode == 0, r.stderr
+    r = fwcli(state, "remove"); assert r.returncode == 0, r.stderr
     r = fwcli(state, "apply", "--fallback-on-error", pbad)
     assert r.returncode == 3 and "policy invalid:" in r.stderr, (r.returncode, r.stderr)
     assert not any(t.startswith("out:app:") for t in counters(nft))
-    step("invalid policy + --fallback-on-error: exit 3, fallback loaded over the previous table")
+    step("no table loaded + invalid policy + --fallback-on-error: exit 3, fallback loaded")
     r = fwcli(state, "apply", "--fallback-on-error", pb); assert r.returncode == 0, r.stderr
     assert "out:app:selfapp:allow" in counters(nft)
     step("valid policy + --fallback-on-error: exit 0, the policy itself is applied")
     r = fwcli(state, "apply-fallback"); assert r.returncode == 0, r.stderr
     assert not any(t.startswith("out:app:") for t in counters(nft))
-    step("apply-fallback: exit 0, fallback loaded")
+    step("apply-fallback: exit 0, fallback loaded (explicit request, regardless of the loaded table)")
+
+    # ---- 8e. wineserver deny + unlisted_apps, using this process's own cgroup as a stand-in scope
+    base = mine.rsplit("/", 1)[0] if "/" in mine else None
+    leaf = mine.rsplit("/", 1)[-1]
+    if base is None:
+        step("SKIP wineserver/unlisted: own cgroup is top-level, cannot stand in for <base>/wineserver.scope")
+    else:
+        pw = write_policy(pdir, "ws.toml", f'version = 1\ncgroup_base = "{base}"\nunlisted_apps = "allow"\n[outbound]\ndefault = "allow"\n'
+                          f'[[app]]\nid = "otherapp"\naction = "allow"\ncgroup = "{other}"\n')
+        # rename isn't possible; instead point the wineserver match at our own leaf by generating directly
+        pol_ws = fp.parse_policy(pw and open(pw, "rb").read())
+        scopes = [mine]   # stand-in for <base>/wineserver.scope: the match only cares about the path
+        script, _, = fw.generate(pol_ws, fw.cgroup_checker("/sys/fs/cgroup"), scopes, True)
+        fw.apply_script(fw.Nft(NFT), script, state)
+        s, err = udp_send("10.99.0.2", 5000)
+        assert s is None and err == 1, f"wineserver stand-in must be denied (EPERM), got {err}"
+        c = counters(nft)
+        deny_tags = [t for t in c if t.endswith(":deny") and "wineserver" not in t]
+        step(f"wineserver stand-in scope {mine!r} denied: sendto -> EPERM; counters {({t: c[t] for t in c if c[t]})}")
+        # unlisted deny: own cgroup matched by the level-of-base rule on <base>
+        pd = write_policy(pdir, "unl.toml", f'version = 1\ncgroup_base = "{base}"\nunlisted_apps = "deny"\n[outbound]\ndefault = "allow"\n[wineserver]\nnetwork = "allow"\n')
+        r = fwcli(state, "apply", pd); assert r.returncode == 0, (r.returncode, r.stderr)
+        s, err = udp_send("10.99.0.2", 5000)
+        c = counters(nft)
+        assert s is None and err == 1, f"unlisted_apps=deny must deny a process in the slice, got {err}"
+        assert c.get("out:slice:unlisted:deny", 0) >= 1, c
+        step(f"unlisted_apps=deny: process in {base!r} with no app rule denied by the level-{len(base.split('/'))} slice rule (counter {c['out:slice:unlisted:deny']})")
+        pa2 = write_policy(pdir, "unl2.toml", f'version = 1\ncgroup_base = "{base}"\nunlisted_apps = "deny"\n[outbound]\ndefault = "allow"\n[wineserver]\nnetwork = "allow"\n'
+                           f'[[app]]\nid = "selfapp"\naction = "allow"\ncgroup = "{mine}"\n')
+        r = fwcli(state, "apply", pa2); assert r.returncode == 0, (r.returncode, r.stderr)
+        s, err = udp_send("10.99.0.2", 5000)
+        assert s is not None, f"explicit app allow must win over unlisted_apps=deny, got errno {err}"
+        s.close()
+        c = counters(nft)
+        assert c["out:app:selfapp:allow"] >= 1 and c.get("out:slice:unlisted:deny", 0) == 0, c
+        step("unlisted_apps=deny: an explicit per-app allow placed before the slice rule still lets the app out")
     foreign_mid = subprocess.run([NFT, "list", "table", "inet", "other_tbl"], capture_output=True, text=True).stdout
     assert 'comment "foreign"' in foreign_mid
     step("foreign table inet other_tbl untouched by the fallback loads")
