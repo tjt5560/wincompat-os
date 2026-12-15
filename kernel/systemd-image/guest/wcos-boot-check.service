@@ -1,0 +1,18 @@
+# Gates boot-complete.target (systemd automatic boot assessment). systemd-bless-boot.service
+# (pulled in by systemd-bless-boot-generator when systemd-boot booted a counting entry) runs
+# after boot-complete.target and marks the entry good; if this check fails it never does.
+[Unit]
+Description=WCOS boot health check (gates boot-complete.target)
+Requires=wcos-firewall.service
+After=wcos-firewall.service multi-user.target
+Before=boot-complete.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wcos/wcos-boot-check
+StandardOutput=journal+console
+TimeoutStartSec=900
+
+[Install]
+RequiredBy=boot-complete.target

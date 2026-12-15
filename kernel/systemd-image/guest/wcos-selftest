@@ -64,6 +64,15 @@ if [ "$p1" -gt 0 ] 2>/dev/null && kill -9 "$p1"; then
 else bad heartbeat-no-mainpid; fi
 
 say "loader-entries=$(ls /efi/loader/entries 2>/dev/null | tr '\n' ' ')"
+# boot assessment (A/B): which entry booted, whether boot-complete.target was reached, and what
+# systemd-bless-boot reports for it (good | bad | indeterminate | clean)
+bc=$(systemctl is-active boot-complete.target)
+say "boot-assessment entry=$(efivar LoaderEntrySelected || echo none) count-path=$(efivar LoaderBootCountPath || echo none) boot-complete=$bc bless=$(/usr/lib/systemd/systemd-bless-boot status 2>&1 | tr '\n' ' ') firewall=$(cat /run/wcos/firewall.state 2>/dev/null || echo missing)"
+# rollback test image only: a boot that did not complete reboots, so systemd-boot counts the next try
+case " $(cat /proc/cmdline) " in *" wcos.abtest="*)
+  if [ "$bc" != active ]; then echo "WCOS-AB: boot not complete, rebooting"; sync; systemctl reboot --no-block; exit 0; fi
+  echo "WCOS-AB: boot complete on entry $(efivar LoaderEntrySelected || echo none)" ;;
+esac
 if [ -z "$fails" ]; then echo "WCOS-SYSTEMD-OK"; else echo "WCOS-SYSTEMD-FAIL:$fails"; fi
 sync
 systemctl poweroff --no-block

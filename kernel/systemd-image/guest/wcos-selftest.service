@@ -1,7 +1,7 @@
 [Unit]
 Description=WCOS systemd guest self-test (prints markers, then powers off)
 Wants=wcos-heartbeat.service
-After=multi-user.target wcos-heartbeat.service systemd-pstore.service
+After=multi-user.target wcos-heartbeat.service systemd-pstore.service boot-complete.target systemd-bless-boot.service
 
 [Service]
 Type=oneshot

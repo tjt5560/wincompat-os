@@ -4,15 +4,21 @@
 # no initramfs, no modules), i6300esb hardware watchdog via systemd, ramoops/pstore, two
 # test units (wcos-heartbeat.service, wcos-selftest.service), the app slice wcos.slice and the
 # wcos-app account (uid 1001), the boot firewall unit (wcos-firewall.service, Security's wcos_fw
-# and policy from security/firewall/) and Security's scan broker files.
+# and policy from security/firewall/), and A/B boot slots with boot counting and
+# systemd-bless-boot gated by wcos-boot-check.service.
 # Output: work/wcos-systemd.img (raw GPT, sparse). Needs sudo (mmdebstrap --mode=root, mkfs -d).
 # Env: KERNEL (bzImage), DEBIAN_SUITE (default trixie = current Debian stable), MIRROR,
 #      ESP_MB (default 128), ROOT_MB (default 1536), REBUILD_ROOTFS=1 to rerun mmdebstrap,
 #      KEEP_ROOTFS=0 to delete the unpacked rootfs dir after the image is made (default: keep),
-#      FW_POLICY (default security/firewall/examples/default-allow.toml).
+#      FW_POLICY (default security/firewall/examples/default-allow.toml),
+#      AB_TEST=bootcheck|watchdog builds the rollback-test variant work/wcos-systemd-abtest.img
+#      (slot A gets wcos.abtest=<mode>, slot B wcos.abtest=observe; see ab-rollback-test.sh).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"; DIR="$WORK/rootfs"; CACHE="$WORK/apt-cache"; IMG="$WORK/wcos-systemd.img"
+AB_TEST="${AB_TEST:-}"
+case "$AB_TEST" in ""|bootcheck|watchdog) ;; *) echo "AB_TEST must be bootcheck or watchdog"; exit 1;; esac
+[ -z "$AB_TEST" ] || IMG="$WORK/wcos-systemd-abtest.img"
 KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
 SUITE="${DEBIAN_SUITE:-trixie}"; MIRROR="${MIRROR:-http://deb.debian.org/debian}"
 ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-1536}"
@@ -26,7 +32,7 @@ CMDLINE="console=ttyS0,115200 root=PARTUUID=$ROOT_UUID rootfstype=ext4 rw rootwa
 TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + 1 ))
 [ "$TOTAL_MB" -le 3072 ] || { echo "image would be ${TOTAL_MB} MB (> 3 GB limit)"; exit 1; }
 [ -e "$KERNEL" ] || { echo "no kernel at $KERNEL (run kernel/boot/build-kernel.sh)"; exit 1; }
-PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,dbus,util-linux,mount,procps,kmod,iproute2,e2fsprogs,fdisk,dosfstools,mtools,nftables,python3,python3-dbus-next,dbus-daemon"
+PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,systemd-boot,dbus,util-linux,mount,procps,kmod,iproute2,e2fsprogs,fdisk,dosfstools,mtools,nftables,python3,python3-dbus-next,dbus-daemon"
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
 
@@ -57,15 +63,15 @@ EOF
 sudo install -m 0644 "$S/10-wcos-watchdog.conf" "$DIR/etc/systemd/system.conf.d/"
 sudo install -m 0644 "$S/wcos-heartbeat.service" "$S/wcos-selftest.service" "$DIR/etc/systemd/system/"
 sudo install -m 0755 "$S/wcos-selftest" "$DIR/usr/local/sbin/wcos-selftest"
-# app slice, app account, boot firewall (Phase 1 exits 2-4)
+# app slice, app account, boot firewall (Phase 1 exits 2-4) and the boot health check (exit 5)
 sudo install -d "$DIR/usr/libexec/wcos" "$DIR/usr/lib/wcos" "$DIR/etc/wcos" \
   "$DIR/etc/systemd/system/systemd-networkd.service.d"
-sudo install -m 0644 "$S/wcos.slice" "$S/wcos-firewall.service" "$DIR/etc/systemd/system/"
+sudo install -m 0644 "$S/wcos.slice" "$S/wcos-firewall.service" "$S/wcos-boot-check.service" "$DIR/etc/systemd/system/"
 sudo install -m 0644 "$S/10-wcos-firewall-required.conf" "$DIR/etc/systemd/system/systemd-networkd.service.d/"
 sudo install -m 0644 "$S/wcos-app.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-app.conf"
 sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
-sudo install -m 0755 "$S/wcos-firewall-boot" "$DIR/usr/libexec/wcos/"
+sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$DIR/usr/libexec/wcos/"
 # Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
 sudo install -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wcos/"
@@ -73,22 +79,32 @@ sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allo
 # Security's scan broker (bus-activated, so the unit is not enabled), copied unchanged
 "$ROOT/kernel/boot/install-security.sh" "$DIR"
 sudo chroot "$DIR" systemd-sysusers
-sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service
+sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 sudo rm -f "$DIR/etc/machine-id"; sudo touch "$DIR/etc/machine-id"   # fresh id on each boot of the base image
 
-# 3) ESP (vfat) with systemd-boot as the removable-media loader, the kernel and a
-#    boot-counting loader entry (wcos+3.conf: 3 tries, for ADR-0004 A/B rollback later)
+# 3) ESP (vfat) with systemd-boot as the removable-media loader and two A/B kernel slots, each
+#    with a boot-counting loader entry (+3 tries). Slot A (version 2) sorts first and is the
+#    default; once its tries are used up without systemd-bless-boot marking it good, systemd-boot
+#    sorts it last and boots slot B (version 1). Both slots hold the same kernel for now and share
+#    the one root partition (a second root partition does not fit the 3 GB image limit); an
+#    update writes the new kernel to the slot that is not running.
 T="$DIR/tmp/wcos-esp"; sudo rm -rf "$T"; sudo install -d "$T"
-sudo cp -L "$KERNEL" "$T/bzImage-wcos"
+sudo cp -L "$KERNEL" "$T/bzImage-wcos-a"; sudo cp -L "$KERNEL" "$T/bzImage-wcos-b"
 SDBOOT=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
-printf 'default wcos*\ntimeout 0\neditor no\n' | sudo tee "$T/loader.conf" >/dev/null
-sudo tee "$T/wcos+3.conf" >/dev/null <<EOF
-title   WCOS (Linux $(cat "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo 7.3.9) + systemd)
-version wcos
-linux   /EFI/wcos/bzImage-wcos
-options $CMDLINE
+KVER="$(cat "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo 7.3.9)"
+printf 'default wcos-*\ntimeout 0\neditor no\n' | sudo tee "$T/loader.conf" >/dev/null
+ABOPT=""; [ -z "$AB_TEST" ] || ABOPT=" wcos.abtest=$AB_TEST"
+for slot in a b; do
+  if [ $slot = a ]; then ver=2; opt="$CMDLINE$ABOPT"; else ver=1; opt="$CMDLINE${AB_TEST:+ wcos.abtest=observe}"; fi
+  sudo tee "$T/wcos-$slot+3.conf" >/dev/null <<EOF
+title    WCOS slot $slot (Linux $KVER + systemd)
+sort-key wcos
+version  $ver
+linux    /EFI/wcos/bzImage-wcos-$slot
+options  $opt
 EOF
+done
 sudo truncate -s "${ESP_MB}M" "$T/esp.img"
 sudo chroot "$DIR" sh -euc '
   cd /tmp/wcos-esp
@@ -97,9 +113,11 @@ sudo chroot "$DIR" sh -euc '
   mmd -i esp.img ::/EFI ::/EFI/BOOT ::/EFI/systemd ::/EFI/wcos ::/loader ::/loader/entries
   mcopy -i esp.img '"$SDBOOT"' ::/EFI/BOOT/BOOTX64.EFI
   mcopy -i esp.img '"$SDBOOT"' ::/EFI/systemd/systemd-bootx64.efi
-  mcopy -i esp.img bzImage-wcos ::/EFI/wcos/bzImage-wcos
+  mcopy -i esp.img bzImage-wcos-a ::/EFI/wcos/bzImage-wcos-a
+  mcopy -i esp.img bzImage-wcos-b ::/EFI/wcos/bzImage-wcos-b
   mcopy -i esp.img loader.conf ::/loader/loader.conf
-  mcopy -i esp.img "wcos+3.conf" "::/loader/entries/wcos+3.conf"
+  mcopy -i esp.img "wcos-a+3.conf" "::/loader/entries/wcos-a+3.conf"
+  mcopy -i esp.img "wcos-b+3.conf" "::/loader/entries/wcos-b+3.conf"
   mdir -i esp.img -/ ::'
 sudo mv "$T/esp.img" "$WORK/esp.part"; sudo rm -rf "$T"
 
