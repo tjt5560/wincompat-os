@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 /* wcos-peload: report on or run a PE image.
- *   wcos-peload [--report] [--run] [--force-relocate] [--lenient] [--coverage] FILE [args...]
+ *   wcos-peload [--report] [--run] [--force-relocate] [--lenient] [--coverage] [--json] FILE [args...]
+ * --json prints the report (and, with --coverage, the Win32 coverage) as one JSON object
+ * (schema "wcos-peload/report-v1", documented in README.md) instead of text.
  * When invoked as "wcos-binfmt" (binfmt_misc interpreter) it runs FILE. */
 #include "pe.h"
 #include "win32.h"
@@ -83,20 +85,131 @@ static void report(const pe_image *img, int coverage)
     else printf("Relocations: %ld entries (DIR64=%ld HIGHLOW=%ld ABSOLUTE/pad=%ld)\n", nr, counts[PE_REL_DIR64], counts[PE_REL_HIGHLOW], counts[PE_REL_ABSOLUTE]);
 }
 
+/* ---- JSON report (--json) ------------------------------------------------------------------
+ * All strings come from an untrusted image, so every byte outside printable ASCII is escaped as
+ * \u00XX (bytes >= 0x80 are treated as Latin-1). The output is always valid UTF-8 JSON. */
+static void json_str(const char *s)
+{
+    putchar('"');
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        if (*p == '"' || *p == '\\') printf("\\%c", *p);
+        else if (*p == '\n') fputs("\\n", stdout);
+        else if (*p == '\t') fputs("\\t", stdout);
+        else if (*p < 0x20 || *p >= 0x7f) printf("\\u%04x", *p);
+        else putchar(*p);
+    }
+    putchar('"');
+}
+
+typedef struct {
+    const char *last_dll; int coverage; long ok, missing, dll_ok, dll_missing; int nfn, ndll;
+} json_ctx;
+
+static void json_close_dll(json_ctx *c)
+{
+    if (!c->last_dll) return;
+    printf("]");
+    if (c->coverage) printf(", \"implemented\": %ld, \"missing\": %ld", c->dll_ok, c->dll_missing);
+    printf("}");
+}
+
+static int json_import(const pe_import *imp, void *vctx)
+{
+    json_ctx *c = vctx;
+    if (!c->last_dll || strcmp(c->last_dll, imp->dll) != 0) {
+        json_close_dll(c);
+        printf("%s\n      {\"name\": ", c->ndll++ ? "," : "");
+        json_str(imp->dll);
+        printf(", \"functions\": [");
+        c->last_dll = imp->dll; c->nfn = 0; c->dll_ok = c->dll_missing = 0;
+    }
+    printf("%s\n        {", c->nfn++ ? "," : "");
+    if (imp->by_ordinal) printf("\"ordinal\": %u", imp->hint_or_ordinal);
+    else { printf("\"name\": "); json_str(imp->name); printf(", \"hint\": %u", imp->hint_or_ordinal); }
+    printf(", \"iat_rva\": %u", imp->iat_rva);
+    if (c->coverage) {
+        int have = win32_resolve(imp->dll, imp->name, imp->hint_or_ordinal, imp->by_ordinal) != NULL;
+        printf(", \"implemented\": %s", have ? "true" : "false");
+        if (have) { c->ok++; c->dll_ok++; } else { c->missing++; c->dll_missing++; }
+    }
+    printf("}");
+    return 0;
+}
+
+static void report_json(const pe_image *img, const char *path, int coverage)
+{
+    char err[256];
+    printf("{\n  \"schema\": \"wcos-peload/report-v1\",\n  \"file\": ");
+    json_str(path);
+    printf(",\n  \"format\": \"%s\", \"is64\": %s, \"machine\": ", img->is64 ? "PE32+" : "PE32", img->is64 ? "true" : "false");
+    json_str(pe_machine_name(img->machine));
+    printf(", \"machine_id\": %u,\n  \"subsystem\": ", img->machine);
+    json_str(pe_subsystem_name(img->subsystem));
+    printf(", \"subsystem_id\": %u, \"subsystem_version\": \"%u.%u\",\n", img->subsystem,
+           img->major_subsystem_version, img->minor_subsystem_version);
+    printf("  \"image_base\": \"0x%llx\", \"size_of_image\": %u, \"entry_rva\": %u,\n",
+           (unsigned long long)img->image_base, img->size_of_image, img->entry_rva);
+    printf("  \"characteristics\": %u, \"dll_characteristics\": %u, \"is_dll\": %s,\n  \"entry_section\": ",
+           img->characteristics, img->dll_characteristics, (img->characteristics & PE_FILE_DLL) ? "true" : "false");
+    const pe_section *es = pe_section_for_rva(img, img->entry_rva);
+    if (es) json_str(es->name); else printf("null");
+    printf(",\n  \"data_directories\": [");
+    int nd = 0;
+    for (uint32_t i = 0; i < img->ndirs; i++) {
+        if (!img->dirs[i].size) continue;
+        printf("%s\n    {\"index\": %u, \"name\": ", nd++ ? "," : "", i);
+        json_str(pe_dir_name((int)i));
+        printf(", \"rva\": %u, \"size\": %u}", img->dirs[i].rva, img->dirs[i].size);
+    }
+    printf("%s],\n  \"sections\": [", nd ? "\n  " : "");
+    for (unsigned i = 0; i < img->nsections; i++) {
+        const pe_section *s = &img->sections[i];
+        uint32_t ch = s->characteristics;
+        printf("%s\n    {\"name\": ", i ? "," : "");
+        json_str(s->name);
+        printf(", \"virtual_address\": %u, \"virtual_size\": %u, \"raw_offset\": %u, \"raw_size\": %u, "
+               "\"characteristics\": %u, \"flags\": \"%c%c%c\"}",
+               s->virtual_address, s->virtual_size, s->raw_offset, s->raw_size, ch,
+               (ch & PE_SCN_MEM_READ) ? 'R' : '-', (ch & PE_SCN_MEM_WRITE) ? 'W' : '-', (ch & PE_SCN_MEM_EXECUTE) ? 'X' : '-');
+    }
+    printf("%s],\n  \"imports\": {\n    \"dlls\": [", img->nsections ? "\n  " : "");
+    json_ctx jc = {0};
+    jc.coverage = coverage;
+    long ni = pe_foreach_import(img, json_import, &jc, err, sizeof err);
+    json_close_dll(&jc);
+    printf("%s],\n    \"total\": %ld, \"error\": ", jc.ndll ? "\n    " : "", ni < 0 ? jc.ok + jc.missing : ni);
+    if (ni < 0) json_str(err); else printf("null");
+    printf("\n  },\n  \"coverage\": ");
+    if (coverage) {
+        long total = jc.ok + jc.missing;
+        printf("{\"resolver\": \"wcos-m0-shim\", \"resolver_exports\": %d, \"implemented\": %ld, \"missing\": %ld, \"total\": %ld, \"percent\": ",
+               win32_export_count(), jc.ok, jc.missing, total);
+        if (total > 0) printf("%.1f", 100.0 * jc.ok / total); else printf("null");
+        printf(", \"complete\": %s}", ni < 0 ? "false" : "true");
+    } else printf("null");
+    long counts[16] = {0};
+    long nr = pe_foreach_reloc(img, count_reloc, counts, err, sizeof err);
+    printf(",\n  \"relocations\": {\"total\": %ld, \"dir64\": %ld, \"highlow\": %ld, \"absolute\": %ld, \"error\": ",
+           nr < 0 ? 0 : nr, counts[PE_REL_DIR64], counts[PE_REL_HIGHLOW], counts[PE_REL_ABSOLUTE]);
+    if (nr < 0) json_str(err); else printf("null");
+    printf("}\n}\n");
+}
+
 static void usage(void)
 {
-    fprintf(stderr, "usage: wcos-peload [--report] [--coverage] [--run] [--force-relocate] [--lenient] FILE [args...]\n");
+    fprintf(stderr, "usage: wcos-peload [--report] [--coverage] [--json] [--run] [--force-relocate] [--lenient] FILE [args...]\n");
 }
 
 int main(int argc, char **argv)
 {
-    int do_report = 0, do_run = 0, force_reloc = 0, lenient = 0, coverage = 0, i = 1;
+    int do_report = 0, do_run = 0, force_reloc = 0, lenient = 0, coverage = 0, json = 0, i = 1;
     const char *self = strrchr(argv[0], '/');
     self = self ? self + 1 : argv[0];
     if (strcmp(self, "wcos-binfmt") == 0) do_run = 1;
     for (; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
         if (!strcmp(argv[i], "--report")) do_report = 1;
         else if (!strcmp(argv[i], "--coverage")) do_report = coverage = 1;
+        else if (!strcmp(argv[i], "--json")) do_report = json = 1;
         else if (!strcmp(argv[i], "--run")) do_run = 1;
         else if (!strcmp(argv[i], "--force-relocate")) force_reloc = 1;
         else if (!strcmp(argv[i], "--lenient")) lenient = 1;
@@ -110,8 +223,13 @@ int main(int argc, char **argv)
     if (!buf) { fprintf(stderr, "wcos-peload: %s: %s\n", path, strerror(errno)); return 2; }
     pe_image img;
     char err[256];
-    if (pe_parse(&img, buf, n, err, sizeof err) != 0) { fprintf(stderr, "wcos-peload: %s: %s\n", path, err); return 2; }
-    if (do_report) report(&img, coverage);
+    if (pe_parse(&img, buf, n, err, sizeof err) != 0) {
+        fprintf(stderr, "wcos-peload: %s: %s\n", path, err);
+        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path); printf(", \"error\": "); json_str(err); printf("}\n"); }
+        return 2;
+    }
+    if (json && do_run) { fprintf(stderr, "wcos-peload: --json cannot be combined with --run\n"); return 2; }
+    if (do_report) { if (json) report_json(&img, path, coverage); else report(&img, coverage); }
     if (!do_run) return 0;
 
     pe_load_opts o = {.force_relocate = force_reloc, .lenient = lenient, .resolve = win32_resolve,
