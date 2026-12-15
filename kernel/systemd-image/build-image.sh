@@ -73,6 +73,9 @@ sudo install -m 0644 "$S/wcos-app.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-a
 sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
 sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$DIR/usr/libexec/wcos/"
+# test-only guest-unit injection: no-op unless the harness attaches a virtio disk with serial wcosextra
+sudo install -m 0755 "$S/wcos-extra-units" "$DIR/usr/libexec/wcos/"
+sudo install -m 0644 "$S/wcos-extra-units.service" "$DIR/etc/systemd/system/"
 # Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
 sudo install -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wcos/"
@@ -83,7 +86,7 @@ sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allo
 [ -f "$ROOT/compat/launcher/wcos_scan.py" ] || { echo "missing compat/launcher/wcos_scan.py"; exit 1; }
 sudo install -o root -g root -m 0644 "$ROOT/compat/launcher/wcos_scan.py" "$DIR/usr/libexec/wcos/wcos_scan.py"
 sudo chroot "$DIR" systemd-sysusers
-sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service
+sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 # Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf
 sudo chroot "$DIR" systemctl mask nftables.service

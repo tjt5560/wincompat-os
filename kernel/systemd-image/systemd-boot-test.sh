@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # systemd UEFI guest test: boot work/wcos-systemd.img via run-uefi-qemu.sh and check the markers
 # printed by wcos-selftest.service on the serial console. Log: work/systemd-boot-test.log
+# Usage: systemd-boot-test.sh [--extra-units DIR]
+#   --extra-units DIR: test-only, passed to run-uefi-qemu.sh; DIR (laid out like the guest root) is
+#   injected into the guest for this boot only. See README.md "Test-only guest-unit injection".
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 [ -e "$WORK/wcos-systemd.img" ] || "$HERE/build-image.sh" || exit 1
+EXTRA=()
+if [ "${1:-}" = --extra-units ]; then
+  [ $# -ge 2 ] && [ -d "$2" ] || { echo "usage: $0 [--extra-units DIR]"; exit 2; }
+  EXTRA=(--extra-units "$2")
+elif [ $# -gt 0 ]; then echo "usage: $0 [--extra-units DIR]"; exit 2
+fi
 LOG="$WORK/systemd-boot-test.log"
 start=$(date +%s)
-QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh"; rc=$?
+QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "${EXTRA[@]}"; rc=$?
 echo "boot finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
 CLEAN="$WORK/systemd-boot-test.clean.log"; tr -d '\r' < "$LOG" > "$CLEAN"
 pass=0; fail=0

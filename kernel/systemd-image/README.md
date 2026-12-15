@@ -76,3 +76,43 @@ checks the record contains "Kernel panic - not syncing: sysrq triggered crash").
 - `/sys/class/watchdog/watchdog0/{identity,state,timeout}` are empty: `CONFIG_WATCHDOG_SYSFS` is not set.
 - No Wine in this image, so no binfmt_misc registration for Wine here (the Wine rootfs is kernel/boot/).
 - Runs without KVM (TCG); timings above are from the shared box.
+
+## Firewall unit and the self-test verdict
+- `wcos-firewall.service` runs with `ProtectSystem=strict`, which makes `/var` and `/run` read-only.
+  It therefore sets `ReadWritePaths=-/var/lib/wcos/fw -/run/wcos`: Security's `wcos_fw` writes its
+  snapshots in `/var/lib/wcos/fw`, and `wcos-firewall-boot` writes `/run/wcos/firewall.state`.
+  Both directories are created by `wcos.tmpfiles.conf`, and the unit runs after
+  `systemd-tmpfiles-setup.service`. The `-` prefix means a missing directory does not stop the unit.
+  Security's slot 3 boot found this bug: without these paths the policy apply failed with EROFS, no
+  state file was written, and `wcos-boot-check` failed.
+- `wcos-selftest` prints `WCOS-SYSTEMD-FAIL` instead of `WCOS-SYSTEMD-OK` when
+  `wcos-boot-check.service` failed or the journal has a `WCOS-BOOTCHECK: FAIL` line, when
+  `/run/wcos/firewall.state` is missing, when the live ruleset check (`rules-nft-j`) is not `ok`, or
+  when `systemd-bless-boot status` is not `good`. The rollback-test image (`wcos.abtest=` on the
+  kernel command line) keeps the old behaviour, because a failed boot check is expected there.
+
+## Test-only guest-unit injection
+Slot runs can add units and scripts to the guest for one boot without patching a copy of the image:
+```sh
+# DIR is laid out like the guest root
+mkdir -p extra/usr/local/sbin extra/etc/systemd/system
+cp mytest extra/usr/local/sbin/mytest && cp mytest.service extra/etc/systemd/system/
+kernel/systemd-image/systemd-boot-test.sh --extra-units extra
+kernel/systemd-image/run-uefi-qemu.sh --extra-units extra [image]    # or WCOS_EXTRA_UNITS=extra
+```
+- The harness packs DIR into a small ext4 disk in the run directory (`work/run-*/extra-units.img`,
+  git-ignored, deleted with the run) with `mkfs.ext4 -d`, so no root is needed. It attaches the disk
+  read-only as virtio-blk with serial `wcosextra`. The base image and its overlay are not modified.
+- In the guest, `wcos-extra-units.service` (started early, before `sysinit.target`) does nothing
+  unless a disk with serial `wcosextra` is present. When the disk is present, it mounts the disk read-only, copies
+  the files onto `/` as root with their modes kept, runs `systemctl daemon-reload`, and starts each
+  copied `*.service`, `*.socket`, `*.timer` or `*.path` with `--no-block`. Its messages are prefixed
+  `WCOS-EXTRA:` on the serial console.
+- Order extra units with their own `After=`/`Before=`. To capture results after the boot check and
+  blessing, use `After=boot-complete.target systemd-bless-boot.service`. To finish before the
+  self-test powers the guest off, add `Before=wcos-selftest.service`: the self-test then waits for
+  the extra unit. An extra unit that runs long should not block `multi-user.target` unless that is
+  intended.
+- Without `--extra-units` no disk is attached, so the production boot is unchanged apart from the
+  no-op helper.
+- Not booted yet: the injection hook has only static and host-side tests so far.

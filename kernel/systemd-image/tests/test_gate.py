@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Checks for the firewall ReadWritePaths fix, the self-test verdict gating and the test-only
+guest-unit injection hook (kernel/systemd-image). No QEMU. Prints 'test_gate: N passed, M failed'."""
+import configparser, glob, os, re, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+IMG = os.path.dirname(HERE)
+G = os.path.join(IMG, "guest")
+P = F = 0
+
+
+def ok(name, cond, detail=""):
+    global P, F
+    if cond:
+        P += 1; print(f"  ok   {name}")
+    else:
+        F += 1; print(f"  FAIL {name}{' - ' + detail if detail else ''}")
+
+
+def read(p):
+    with open(p) as f:
+        return f.read()
+
+
+def unit(path):
+    cp = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
+    cp.optionxform = str
+    cp.read(path)
+    return cp
+
+
+def paths(cp, key):
+    return [p.lstrip("-+!") for p in cp.get("Service", key, fallback="").split()]
+
+
+def covers(declared, need):
+    return any(need == d or need.startswith(d.rstrip("/") + "/") for d in declared)
+
+
+# --- 1. hardened units that write state must declare ReadWritePaths -------------------------
+fw = unit(os.path.join(G, "wcos-firewall.service"))
+rw = paths(fw, "ReadWritePaths")
+ok("firewall: ProtectSystem=strict", fw.get("Service", "ProtectSystem", fallback="") == "strict")
+ok("firewall: ReadWritePaths covers /var/lib/wcos/fw (wcos_fw snapshots)", covers(rw, "/var/lib/wcos/fw"), str(rw))
+ok("firewall: ReadWritePaths covers /run/wcos (firewall.state)", covers(rw, "/run/wcos"), str(rw))
+raw = fw.get("Service", "ReadWritePaths", fallback="").split()
+ok("firewall: ReadWritePaths entries use '-' (unit starts if a dir is missing)",
+   bool(raw) and all(p.startswith("-") for p in raw), str(raw))
+ok("firewall: runs after systemd-tmpfiles-setup.service (dirs exist)",
+   "systemd-tmpfiles-setup.service" in fw.get("Unit", "After", fallback="").split())
+tmp = read(os.path.join(G, "wcos.tmpfiles.conf"))
+ok("tmpfiles creates /var/lib/wcos/fw and /run/wcos",
+   re.search(r"^d /var/lib/wcos/fw ", tmp, re.M) is not None and re.search(r"^d /run/wcos ", tmp, re.M) is not None)
+
+WRITE_HINTS = [
+    (r"/var/lib/wcos/fw", "/var/lib/wcos/fw"),
+    (r"\$RUN/|WCOS_RUN_DIR:-/run/wcos|/run/wcos", "/run/wcos"),
+]
+checked = 0
+others = []
+for up in sorted(glob.glob(os.path.join(G, "*.service"))):
+    u = unit(up)
+    ps = u.get("Service", "ProtectSystem", fallback="no")
+    if ps in ("no", "false", ""):
+        continue
+    if os.path.basename(up) != "wcos-firewall.service":
+        others.append(os.path.basename(up))
+    declared = paths(u, "ReadWritePaths")
+    execs = " ".join(u.get("Service", k, fallback="") for k in ("ExecStart", "ExecStopPost", "ExecStartPre"))
+    body = "\n".join(read(os.path.join(G, os.path.basename(tok))) for tok in execs.split()
+                     if os.path.isfile(os.path.join(G, os.path.basename(tok))))
+    if "wcos_fw" in body:
+        body += "\n/var/lib/wcos/fw"   # Security's wcos_fw writes its state dir
+    for pat, need in WRITE_HINTS:
+        if re.search(pat, body):
+            checked += 1
+            ok(f"{os.path.basename(up)} (ProtectSystem={ps}) writes {need}: ReadWritePaths declares it",
+               covers(declared, need), str(declared))
+ok("the firewall unit's two write paths were checked", checked >= 2, str(checked))
+ok("no other guest unit uses ProtectSystem (nothing else from dfb8c22 to fix)", not others, str(others))
+
+# --- 2. self-test verdict gating -----------------------------------------------------------
+SELF = os.path.join(G, "wcos-selftest")
+LIVE_OK = '{"nftables": [{"chain": {"family": "inet", "table": "wcos_fw", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}}]}'
+
+
+def run_selftest(cmdline="console=ttyS0", state="policy", live="ok", bless="good", bc_failed=False,
+                 bc_result="success", journal_fail=False):
+    t = tempfile.mkdtemp()
+    try:
+        b = os.path.join(t, "bin"); os.makedirs(b)
+        run = os.path.join(t, "run"); os.makedirs(run)
+        if state is not None:
+            with open(os.path.join(run, "firewall.state"), "w") as fh:
+                fh.write(state + "\n")
+        stubs = {
+            "systemctl": f'''#!/bin/sh
+case "$1" in
+  is-active) case "$*" in *--quiet*) exit 0;; esac; echo active; exit 0;;
+  is-failed) [ "{int(bc_failed)}" = 1 ] && echo failed || echo active; exit 0;;
+  show) case "$*" in *Result*) echo "{bc_result}";; *MainPID*) cat {t}/pid;; *NRestarts*) cat {t}/nr;; *) echo "";; esac; exit 0;;
+  poweroff|reboot) exit 0;;
+esac
+exit 0
+''',
+            "nft": "#!/bin/sh\n" + (f"echo '{LIVE_OK}'\n" if live == "ok" else "exit 1\n"),
+            "journalctl": "#!/bin/sh\n" + ("echo 'WCOS-BOOTCHECK: FAIL firewall not loaded'\n" if journal_fail else "echo 'WCOS-BOOTCHECK: OK'\n"),
+            "sleep": "#!/bin/sh\nexit 0\n",
+            "kill": f"#!/bin/sh\necho 200 > {t}/pid; echo 2 > {t}/nr; exit 0\n",
+            "bless-boot": f"#!/bin/sh\necho {bless}\n",
+        }
+        with open(os.path.join(t, "pid"), "w") as fh: fh.write("100\n")
+        with open(os.path.join(t, "nr"), "w") as fh: fh.write("1\n")
+        for n, body in stubs.items():
+            p = os.path.join(b, n)
+            with open(p, "w") as fh:
+                fh.write(body)
+            os.chmod(p, 0o755)
+        src = read(SELF)
+        src = src.replace("/run/wcos", run).replace("/proc/cmdline", os.path.join(t, "cmdline"))
+        src = src.replace("/usr/libexec/wcos/wcos-fw-live", os.path.join(G, "wcos-fw-live"))
+        src = src.replace("/usr/lib/systemd/systemd-bless-boot status", "bless-boot")
+        with open(os.path.join(t, "cmdline"), "w") as fh:
+            fh.write(cmdline + "\n")
+        cp = os.path.join(t, "selftest")
+        with open(cp, "w") as fh:
+            fh.write(src)
+        env = {"PATH": b + ":/usr/bin:/bin:/usr/sbin:/sbin", "WCOS_RUN_DIR": run}
+        r = subprocess.run(["sh", cp], env=env, capture_output=True, text=True, timeout=60)
+        return r.stdout + r.stderr
+    finally:
+        shutil.rmtree(t)
+
+
+def verdict(out):
+    for line in out.splitlines():
+        if line.startswith("WCOS-SYSTEMD-OK") or line.startswith("WCOS-SYSTEMD-FAIL"):
+            return line
+    return "<none>"
+
+
+NEW = r"boot-check-failed|firewall-state-missing|rules-nft-j-|bless-"
+out = run_selftest()
+v = verdict(out)
+ok("clean slot-3 result: no boot-check/state/rules/bless failure added",
+   not re.search(NEW, v) and "phase1-slot3 firewall=active rules-nft-j=ok" in out and "bless=good" in out,
+   v + "\n" + out[-700:])
+
+for name, kw, token in [
+    ("failed wcos-boot-check.service", dict(bc_failed=True, bc_result="exit-code"), "boot-check-failed"),
+    ("WCOS-BOOTCHECK: FAIL in the journal", dict(journal_fail=True), "boot-check-failed"),
+    ("missing firewall state", dict(state=None), "firewall-state-missing"),
+    ("rules-nft-j not ok", dict(live="none"), "rules-nft-j-"),
+    ("bless=indeterminate", dict(bless="indeterminate"), "bless-indeterminate"),
+]:
+    v = verdict(run_selftest(**kw))
+    ok(f"{name} -> WCOS-SYSTEMD-FAIL ({token})", v.startswith("WCOS-SYSTEMD-FAIL") and token in v, v)
+
+v = verdict(run_selftest(cmdline="console=ttyS0 wcos.abtest=observe", bc_failed=True, bc_result="exit-code",
+                         journal_fail=True, state=None, bless="indeterminate"))
+ok("abtest path keeps existing behaviour (no new gating failures)", not re.search(NEW, v), v)
+
+# --- 3. test-only guest-unit injection -----------------------------------------------------
+H = os.path.join(G, "wcos-extra-units")
+hu = unit(os.path.join(G, "wcos-extra-units.service"))
+bi = read(os.path.join(IMG, "build-image.sh"))
+rq = read(os.path.join(IMG, "run-uefi-qemu.sh"))
+bt = read(os.path.join(IMG, "systemd-boot-test.sh"))
+hs = read(H)
+ok("helper and unit exist, helper executable", os.path.isfile(H) and os.access(H, os.X_OK))
+ok("helper exits 0 when no disk has serial wcosextra", '[ -n "$dev" ] || exit 0' in hs and "wcosextra" in hs)
+ok("helper unit is a oneshot ordered before sysinit.target", hu.get("Service", "Type", fallback="") == "oneshot"
+   and "sysinit.target" in hu.get("Unit", "Before", fallback="").split())
+ok("build-image.sh installs and enables the helper", '"$S/wcos-extra-units"' in bi
+   and '"$S/wcos-extra-units.service"' in bi and "wcos-extra-units.service" in re.search(r"systemctl enable ([^\n]+)", bi).group(1))
+ok("run-uefi-qemu.sh accepts --extra-units and WCOS_EXTRA_UNITS", "--extra-units" in rq and "WCOS_EXTRA_UNITS" in rq)
+ok("extra disk is virtio with serial wcosextra, read-only, built in the run dir",
+   "serial=wcosextra" in rq and "readonly=on" in rq and "$RUN/extra-units.img" in rq)
+ok("extra disk only attached when requested (EXTRADRIVE empty by default)", 'EXTRADRIVE=""' in rq)
+ok("systemd-boot-test.sh passes --extra-units through", "--extra-units" in bt and '"$' + '{EXTRA[@]}"' in bt)
+ok("README documents the injection hook", "Test-only guest-unit injection" in read(os.path.join(IMG, "README.md")))
+
+
+def run_helper(with_disk):
+    """Run the helper with stubbed mount/umount/systemctl/chown; guest paths redirected into a temp dir."""
+    t = tempfile.mkdtemp()
+    try:
+        b = os.path.join(t, "bin"); os.makedirs(b)
+        sysb = os.path.join(t, "sysblock"); os.makedirs(os.path.join(sysb, "vda"))
+        with open(os.path.join(sysb, "vda", "serial"), "w") as fh:
+            fh.write("rootdisk\n")
+        root = os.path.join(t, "guestroot"); os.makedirs(root)
+        log = os.path.join(t, "calls")
+        if with_disk:
+            srcd = os.path.join(t, "src")
+            os.makedirs(os.path.join(srcd, "usr/local/sbin")); os.makedirs(os.path.join(srcd, "etc/systemd/system"))
+            with open(os.path.join(srcd, "usr/local/sbin/mytest"), "w") as fh:
+                fh.write("#!/bin/sh\necho hi\n")
+            os.chmod(os.path.join(srcd, "usr/local/sbin/mytest"), 0o755)
+            with open(os.path.join(srcd, "etc/systemd/system/mytest.service"), "w") as fh:
+                fh.write("[Service]\nExecStart=/usr/local/sbin/mytest\n")
+            disk = os.path.join(t, "extra.img")
+            subprocess.run(["truncate", "-s", "8M", disk], check=True)
+            subprocess.run(["/sbin/mkfs.ext4", "-q", "-F", "-d", srcd, disk], check=True)
+            os.makedirs(os.path.join(sysb, "vdb"))
+            with open(os.path.join(sysb, "vdb", "serial"), "w") as fh:
+                fh.write("wcosextra\n")
+        mount = f'#!/bin/sh\necho "mount $*" >> {log}\nfor a; do last=$a; done\nmkdir -p "$last"\n'
+        if with_disk:
+            mount += f'/sbin/debugfs -R "rdump / $last" {disk} >/dev/null 2>&1\n'
+        mount += "exit 0\n"
+        stubs = {"mount": mount,
+                 "umount": f'#!/bin/sh\necho "umount $*" >> {log}\nexit 0\n',
+                 "systemctl": f'#!/bin/sh\necho "systemctl $*" >> {log}\nexit 0\n',
+                 "chown": "#!/bin/sh\nexit 0\n"}
+        for n, body in stubs.items():
+            p = os.path.join(b, n)
+            with open(p, "w") as fh:
+                fh.write(body)
+            os.chmod(p, 0o755)
+        src = read(H).replace("/sys/block", sysb)
+        src = src.replace("MNT=/run/wcos-extra", f"MNT={t}/mnt-extra")
+        src = src.replace("/run/wcos-extra.list", f"{t}/extra.list")
+        src = src.replace('mkdir -p "/$(dirname "$f")"', f'mkdir -p "{root}/$(dirname "$f")"')
+        src = src.replace('cp -P "$MNT/$f" "/$f"', f'cp -P "$MNT/$f" "{root}/$f"')
+        src = src.replace('chown -h root:root "/$f"', f'chown -h root:root "{root}/$f"')
+        hp = os.path.join(t, "helper")
+        with open(hp, "w") as fh:
+            fh.write(src)
+        r = subprocess.run(["sh", hp], env={"PATH": b + ":/usr/bin:/bin:/usr/sbin:/sbin"}, capture_output=True, text=True, timeout=60)
+        calls = read(log) if os.path.exists(log) else ""
+        files = sorted(os.path.relpath(os.path.join(dp, fn), root) for dp, _, fns in os.walk(root) for fn in fns)
+        return r.returncode, r.stdout + r.stderr, calls, files, src
+    finally:
+        shutil.rmtree(t)
+
+
+rc, out, calls, files, patched = run_helper(False)
+ok("helper without the extra disk: exit 0, no mount, no systemctl, silent",
+   rc == 0 and calls == "" and out.strip() == "", f"rc={rc} calls={calls!r} out={out!r}")
+ok("helper test redirects guest writes (no writes to the host /)", "/sys/block" not in patched and "guestroot" in patched)
+
+if os.path.exists("/sbin/debugfs") and os.path.exists("/sbin/mkfs.ext4"):
+    rc, out, calls, files, patched = run_helper(True)
+    files = [f for f in files if not f.startswith("lost+found")]
+    ok("helper with the extra disk: copies usr/local/sbin/mytest and the unit",
+       "usr/local/sbin/mytest" in files and "etc/systemd/system/mytest.service" in files, f"rc={rc} files={files} out={out!r}")
+    ok("helper with the extra disk: daemon-reload, then starts mytest.service",
+       "systemctl daemon-reload" in calls and "systemctl start --no-block mytest.service" in calls
+       and calls.index("daemon-reload") < calls.index("start --no-block"), calls)
+    ok("helper reports WCOS-EXTRA lines", "WCOS-EXTRA:" in out, out)
+else:
+    print("  skip helper disk test (mkfs.ext4/debugfs missing)")
+
+print(f"test_gate: {P} passed, {F} failed")
+sys.exit(1 if F else 0)

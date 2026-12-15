@@ -25,6 +25,12 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 RestrictAddressFamilies=AF_NETLINK AF_UNIX
 NoNewPrivileges=yes
 ProtectSystem=strict
+# ProtectSystem=strict makes /var and /run read-only too: Security's wcos_fw writes its snapshots
+# (previous.nft, current.nft) under /var/lib/wcos/fw and wcos-firewall-boot writes
+# /run/wcos/firewall.state. Both dirs come from wcos.tmpfiles.conf (After=systemd-tmpfiles-setup.service);
+# the '-' prefix lets the unit start even if one is missing. No other writes: the policy in /etc is read only.
+ReadWritePaths=-/var/lib/wcos/fw -/run/wcos
+Environment=PYTHONDONTWRITEBYTECODE=1
 StandardOutput=journal+console
 StandardError=journal+console
 

@@ -1,0 +1,19 @@
+[Unit]
+Description=WCOS test-only guest-unit injection (no-op unless a virtio disk with serial wcosextra is attached)
+# The start job is queued early; the helper only waits (After=) for local filesystems, so the extra
+# units are queued before multi-user.target and sysinit finish, and their own After=/Before= apply.
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wcos/wcos-extra-units
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=120
+
+[Install]
+WantedBy=sysinit.target

@@ -81,6 +81,20 @@ case " $(cat /proc/cmdline) " in *" wcos.abtest="*)
   if [ "$bc" != active ]; then echo "WCOS-AB: boot not complete, rebooting"; sync; systemctl reboot --no-block; exit 0; fi
   echo "WCOS-AB: boot complete on entry $(efivar LoaderEntrySelected || echo none)" ;;
 esac
+# The final verdict also depends on the boot check (Phase 1 slot 3): a failed wcos-boot-check (or a
+# WCOS-BOOTCHECK: FAIL line), a missing firewall state, a live ruleset check other than ok, or a boot
+# that systemd-bless-boot did not mark good turns WCOS-SYSTEMD-OK into WCOS-SYSTEMD-FAIL. Not on the
+# rollback-test image (wcos.abtest=...), where a failed boot check is the expected behaviour.
+case " $(cat /proc/cmdline) " in *" wcos.abtest="*) ;; *)
+  bcr=$(systemctl show -p Result --value wcos-boot-check.service 2>/dev/null)
+  bcf=$(systemctl is-failed wcos-boot-check.service 2>/dev/null)
+  if [ "$bcf" = failed ] || { [ -n "$bcr" ] && [ "$bcr" != success ]; } ||
+     journalctl -b -o cat 2>/dev/null | grep -q '^WCOS-BOOTCHECK: FAIL '; then bad boot-check-failed; fi
+  fwst=$(cat /run/wcos/firewall.state 2>/dev/null)
+  [ -n "$fwst" ] || bad firewall-state-missing
+  [ "$fwlive" = ok ] || bad "rules-nft-j-${fwlive:-none}"
+  [ "$bless" = good ] || bad "bless-${bless:-unknown}" ;;
+esac
 if [ -z "$fails" ]; then echo "WCOS-SYSTEMD-OK"; else echo "WCOS-SYSTEMD-FAIL:$fails"; fi
 sync
 systemctl poweroff --no-block

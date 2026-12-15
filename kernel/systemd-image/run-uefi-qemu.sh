@@ -2,12 +2,22 @@
 # Boot the systemd UEFI guest image in QEMU: q35, TCG, OVMF (pflash), systemd-boot, i6300esb.
 # Test runs never modify the base image: each run gets a qcow2 overlay and its own OVMF_VARS copy
 # in work/run-*/ (deleted afterwards unless KEEP_RUN=1). Serial console goes to QEMU_LOG.
-# Usage: run-uefi-qemu.sh [image]   (default work/wcos-systemd.img)
+# Usage: run-uefi-qemu.sh [--extra-units DIR] [image]   (default image work/wcos-systemd.img)
+# --extra-units DIR (or WCOS_EXTRA_UNITS=DIR): test-only guest-unit injection for this boot only.
+#   DIR is laid out like the guest root (e.g. usr/local/sbin/mytest, etc/systemd/system/mytest.service).
+#   It is packed into a small ext4 disk in the run dir and attached as a read-only virtio disk with
+#   serial "wcosextra"; the guest helper wcos-extra-units.service copies it in and starts the units.
+#   Without the option no disk is attached and the helper is a no-op. The base image is never modified.
 # Env: QEMU_LOG (default work/serial.log), QEMU_TIMEOUT (s, default 900), QEMU_SMP (default 4),
 #      QEMU_MEM (default 2G; the ramoops address assumes 2G), QEMU_REBOOT=1 keeps a guest reboot
 #      inside the same QEMU process (pstore test), QEMU_EXTRA (extra args), QEMU_ACCEL (default tcg)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+EXTRA_UNITS="${WCOS_EXTRA_UNITS:-}"
+if [ "${1:-}" = --extra-units ]; then
+  [ $# -ge 2 ] || { echo "--extra-units needs a directory"; exit 2; }
+  EXTRA_UNITS="$2"; shift 2
+fi
 IMG="$(realpath "${1:-$WORK/wcos-systemd.img}")"
 [ -e "$IMG" ] || { echo "no image at $IMG (run build-image.sh)"; exit 1; }
 LOG="${QEMU_LOG:-$WORK/serial.log}"
@@ -16,6 +26,17 @@ RUN="$WORK/run-$(date +%Y%m%d-%H%M%S)-$$"; mkdir -p "$RUN"
 [ "${KEEP_RUN:-0}" = 1 ] || trap 'rm -rf "$RUN"' EXIT
 cp "$VARS" "$RUN/OVMF_VARS_4M.fd"
 qemu-img create -q -f qcow2 -b "$IMG" -F raw "$RUN/overlay.qcow2"
+EXTRADRIVE=""
+if [ -n "$EXTRA_UNITS" ]; then
+  [ -d "$EXTRA_UNITS" ] || { echo "--extra-units: not a directory: $EXTRA_UNITS"; exit 2; }
+  # reject paths the guest helper would refuse, and links pointing outside DIR
+  if (cd "$EXTRA_UNITS" && find . -mindepth 1 | grep -Eq '(^|/)\.\.(/|$)'); then echo "bad path"; exit 2; fi
+  kb=$(du -sk "$EXTRA_UNITS" | cut -f1); mb=$(( kb / 1024 + 8 )); [ $mb -ge 8 ] || mb=8
+  truncate -s "${mb}M" "$RUN/extra-units.img"
+  /sbin/mkfs.ext4 -q -F -L WCOSEXTRA -d "$EXTRA_UNITS" "$RUN/extra-units.img"
+  EXTRADRIVE="-drive file=$RUN/extra-units.img,if=none,id=wcosextra,format=raw,readonly=on -device virtio-blk-pci,drive=wcosextra,serial=wcosextra"
+  echo "extra units from $EXTRA_UNITS (${mb}M disk, serial wcosextra)" >&2
+fi
 NOREBOOT="-no-reboot"; [ "${QEMU_REBOOT:-0}" = 1 ] && NOREBOOT=""
 : > "$LOG"
 echo "booting $IMG (UEFI, accel=${QEMU_ACCEL:-tcg}, smp=${QEMU_SMP:-4}), serial log: $LOG" >&2
@@ -26,4 +47,5 @@ timeout "${QEMU_TIMEOUT:-900}" qemu-system-x86_64 \
   -drive if=pflash,format=raw,unit=1,file="$RUN/OVMF_VARS_4M.fd" \
   -drive file="$RUN/overlay.qcow2",if=virtio,format=qcow2 \
   -device i6300esb -nic none \
+  $EXTRADRIVE \
   -nographic -monitor none -serial file:"$LOG" $NOREBOOT ${QEMU_EXTRA:-} < /dev/null

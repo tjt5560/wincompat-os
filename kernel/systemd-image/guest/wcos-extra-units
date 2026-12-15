@@ -1,0 +1,44 @@
+#!/bin/sh
+# WCOS test-only guest-unit injection (one boot only). Does nothing unless QEMU attached a virtio
+# disk with serial "wcosextra" (kernel/systemd-image/run-uefi-qemu.sh --extra-units DIR, or
+# WCOS_EXTRA_UNITS=DIR). That disk is an ext4 image of DIR laid out like the guest root, e.g.
+#   usr/local/sbin/mytest        etc/systemd/system/mytest.service
+# The files are copied onto / (root-owned, modes kept), then every copied *.service, *.socket,
+# *.timer and *.path is started with --no-block, in name order. A unit that must run at a
+# particular point should order itself (After=/Before=) like any other unit.
+# Output goes to the serial console with the prefix "WCOS-EXTRA:".
+say() { echo "WCOS-EXTRA: $*"; }
+dev=""
+for s in /sys/block/*/serial; do
+  [ -e "$s" ] || continue
+  if [ "$(tr -d ' \n' < "$s")" = wcosextra ]; then dev=/dev/${s%/serial}; dev=/dev/${dev##*/}; break; fi
+done
+[ -n "$dev" ] || exit 0
+MNT=/run/wcos-extra
+mkdir -p "$MNT"
+if ! mount -t ext4 -o ro "$dev" "$MNT"; then say "FAIL cannot mount $dev"; exit 1; fi
+rc=0
+list=$(cd "$MNT" && find . \( -type f -o -type l \) ! -path './lost+found' ! -path './lost+found/*' | sed 's|^\./||' | LC_ALL=C sort)
+if [ -z "$list" ]; then say "disk $dev has no files"; umount "$MNT"; exit 0; fi
+if printf '%s\n' "$list" | grep -Eq '(^|/)\.\.(/|$)|^/'; then say "FAIL unsafe path on the disk"; umount "$MNT"; exit 1; fi
+: > /run/wcos-extra.list
+copied=0
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if mkdir -p "/$(dirname "$f")" && cp -P "$MNT/$f" "/$f" && chown -h root:root "/$f"; then
+    echo "/$f" >> /run/wcos-extra.list; copied=$((copied+1))
+  else say "FAIL copy $f"; rc=1; fi
+done <<EOF
+$list
+EOF
+umount "$MNT"
+[ $rc = 0 ] || exit 1
+say "copied $(wc -l < /run/wcos-extra.list) file(s) from $dev: $(tr '\n' ' ' < /run/wcos-extra.list)"
+systemctl daemon-reload
+# unit files directly in a systemd unit directory (drop-in *.conf files are not started)
+units=$(grep -E '^/(etc/systemd/system|run/systemd/system|usr/lib/systemd/system|lib/systemd/system)/[^/]+\.(service|socket|timer|path)$' /run/wcos-extra.list | sed 's|.*/||' | LC_ALL=C sort -u)
+for u in $units; do
+  if systemctl start --no-block "$u"; then say "started $u"; else say "FAIL start $u"; rc=1; fi
+done
+[ -n "$units" ] || say "no units on the disk"
+exit $rc
