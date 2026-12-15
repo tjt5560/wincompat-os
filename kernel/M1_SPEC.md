@@ -32,6 +32,18 @@ model (M3), Secure Boot/TPM hardening (M4; Security M1 delivers signing earlier)
 | Testing | `boot-test.sh` markers on serial (`WCOS-INIT:`, `WCOS-BOOT-OK`) | stable strings, changes need Testing sign-off |
 | Security | kernel lockdown, module signing key slot, seccomp/namespaces enabled | |
 
+### Settled decisions affecting Kernel M1 (2026-12-14)
+
+- **A/B updates stay on the current timeline (not moved to M14).** The systemd image already
+  installs a boot-counting loader entry; the second slot and `systemd-bless-boot` marking land with
+  the M2 systemd-image work, and the watchdog-reset/rollback test is part of M1 acceptance.
+- **Firewall boot unit:** the image starts the per-app firewall with deny inbound / allow outbound
+  before networking comes up, together with Security. If the rules fail to load, inbound stays denied.
+- **Security IPC is D-Bus** and **scanning fails closed** (block on scan failure). The systemd image
+  ships the system bus; no kernel config change is needed unless that work shows one, in which case
+  it goes through the normal config-change process.
+- No other kernel configuration changes follow from these decisions.
+
 ## 3. Acceptance criteria (all measured in CI unless noted)
 
 1. **Build:** kernel builds from a clean checkout with one command (`make kernel`) in ≤ 10 min on an
