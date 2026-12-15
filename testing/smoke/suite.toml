@@ -213,3 +213,12 @@ requires = ["qemu-system-x86_64", "pgrep", "python3"]
 expect_stdout = ["FWCHECK-DONE", "FWCHECK summary: 53 passed, 0 failed"]
 tags = ["slow", "security", "qemu"]
 timeout = 120
+
+# Testing: privacy lint over tracked files (working tree + index), plus gitleaks when available. No QEMU.
+[[test]]
+name = "repo.privacy-lint"
+cmd = "python3 testing/privacy/privacy_lint.py"
+requires = ["python3", "git"]
+expect_stdout = ["privacy-lint: OK"]
+tags = ["fast", "privacy"]
+timeout = 60
