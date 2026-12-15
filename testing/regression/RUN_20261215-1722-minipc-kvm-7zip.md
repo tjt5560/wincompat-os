@@ -62,3 +62,5 @@ Offline verdict: FAIL. The suite entry reports this failure correctly, so no sui
 - Not a flake: this is a deterministic failure with a stated cause under investigation by Compat, so nothing is added to `FLAKES.md`.
 
 Follow-up: box TCG runs after `b08fff5` are still FAIL (rc=53); see `RUN_20261215-1750-box-tcg-7zip-after-b08fff5.md`.
+
+Follow-up: first guest PASS of `boot.qemu.launch-scan.7zip` on WINE image 8e5d43ab (box TCG, 18:24): see `RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md`.

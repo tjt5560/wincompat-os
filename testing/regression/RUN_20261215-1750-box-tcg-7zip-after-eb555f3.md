@@ -85,3 +85,5 @@ Offline verdict: FAIL for both runs.
 
 - `host.out` is a copy of the script's own stdout, which is what smoke.py judges, so it adds nothing the suite misses. It does keep the host verdict line, which the 17:22 run lost.
 - Not a flake: deterministic, so nothing is added to `FLAKES.md`.
+
+Follow-up: first guest PASS of `boot.qemu.launch-scan.7zip` on WINE image 8e5d43ab (box TCG, 18:24): see `RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md`.
