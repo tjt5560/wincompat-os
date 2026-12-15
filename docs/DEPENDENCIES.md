@@ -159,3 +159,17 @@ The suite (team 7, see [PROJECT_PLAN.md](PROJECT_PLAN.md) "Built-in security sui
 - **A/B updates (proposed M14):** longest new chain is systemd guest image → boot assessment +
   Security M1 signing (M10) → A/B rollback test. If tjt5560 does not approve moving A/B from M20 to
   M14, this chain moves back to M20 and stops gating the daily-driver alpha.
+
+### Test tooling dependencies (added Dec 14, 2026; TestBot 0500087, 5dca7d8)
+
+| Tool | Version | Source | Used by |
+|---|---|---|---|
+| clang | 19.1.7 | Debian apt | `make fuzz-libfuzzer`, `make tsan` |
+| libclang-rt-19-dev | 19.x | Debian apt | libFuzzer and TSan runtimes |
+| shellcheck | 0.10.0 | Debian apt | shell script lint in CI |
+| hypothesis | 6.173.3 | PyPI, in git-ignored `.venv-fuzz/` | property tests |
+| atheris | 3.1.0 | PyPI, in git-ignored `.venv-fuzz/` | Python fuzzing (no users yet) |
+| pyyaml | pinned in `.venv-fuzz/` | PyPI | ci.yml validation |
+| actionlint-py | pinned in `.venv-fuzz/` | PyPI | ci.yml lint |
+
+All are free and open source; none is shipped in the OS image.
