@@ -13,6 +13,7 @@ LOG="$WORK/boot-$(basename "$K").log"
 start=$(date +%s)
 "$HERE/run-qemu.sh" "$K" > "$LOG" 2>&1 < /dev/null
 echo "boot finished in $(( $(date +%s) - start ))s, log: $LOG"
+grep -a "^initrd .* sha256 " "$LOG" || echo "initrd: (no initrd line in log)"   # from run-qemu.sh stderr; smoke.py records it
 pass=0; fail=0
 expect() { if grep -q "$1" "$LOG"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "WCOS-INIT: started on kernel"
