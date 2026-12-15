@@ -76,8 +76,8 @@ python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set
 
 ### Import mode: recording mini PC logs (`--import-log`)
 
-smoke.py cannot reach the test mini PC. A bot runs Kernel's `kernel/minipc/run-wcos.ps1 -Test boot|wine`
-there, copies the log back to the box (e.g. under `kernel/minipc/work/results/`, Kernel's git-ignored
+smoke.py cannot reach the test mini PC. A bot runs the Kernel team's `kernel/minipc/run-wcos.ps1 -Test boot|wine`
+there, copies the log back to the box (e.g. under `kernel/minipc/work/results/`, the Kernel team's git-ignored
 folder), and smoke.py records that log **without running anything**:
 
 ```sh
@@ -143,7 +143,7 @@ How it works:
   (`tools/install-deps.sh` installs them). No network is used except by `--rebuild-kernel`.
 - **QEMU guard** (boot job): reports SKIP, never PASS, unless `--allow-qemu` is given **and** no
   `qemu-system*` process is running, no `build-kernel.sh`/kernel `make` is running, and no row of
-  `docs/WORKBOARD.md` (other than Testing's) mentions rebuild/kernel build. `--job all` also skips boot when
+  `docs/WORKBOARD.md` (other than the Testing team's) mentions rebuild/kernel build. `--job all` also skips boot when
   `build-test` did not pass. The boot job writes into the main tree's `kernel/boot/work` (initramfs, boot
   logs), exactly like `make boot`.
 - **Outputs** (git-ignored): `build-test.log`, `boot.log`, `smoke-results/`, `ci-local-summary.json`
