@@ -36,6 +36,8 @@ launch_scan_image_sha256 = "8e5d43abbf12dcbde525daf4089bf611d04ea46eee6e8d724493
 launch_scan_log = "testing/evidence/20261215-182452-box-f2f3/ (git-ignored evidence copy with sha256 manifest)"
 launch_scan_record = "testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md"
 launch_scan_first_launch_s = 61.2
+launch_scan_kvm_status = "passes-in-guest under KVM on the test PC (2026-12-15 18:51, source 4545b24, LAUNCHSCAN: 7zip PASS, first launch prefix_init_s=6.1, EICAR blocked rc=126, accel=kvm, 16 s wall)"
+launch_scan_kvm_log = "test PC C:\\WCOS-VM\\logs\\20261215-1851-compat-7zip-kvm.log (box copy compat/launcher/work/minipc-7zip/results-v3/, git-ignored)"
 
 [[app]]
 id = "7zip-x64-installer-26.06"
