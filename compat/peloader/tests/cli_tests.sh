@@ -57,5 +57,103 @@ PY2
 else
   echo "  skip json checks (python3 not installed)"
 fi
+# ---- export / delay-import / TLS directories (synthetic images from test_pe_dirs --emit) -------------
+SYN=""; [ $# -ge 3 ] && SYN=$3
+if [ -n "$SYN" ] && [ -d "$SYN" ] && command -v python3 >/dev/null 2>&1; then
+  jq_py() { python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if ($1) else 1)"; }
+  for w in 32 64; do
+    out=$("$BIN" --coverage --json "$SYN/exports$w.exe"); rc=$?
+    check "exports$w: json" jq_py "$rc == 0 and d['schema_revision']==2 and d['exports']['present'] and d['exports']['dll_name']=='synth.dll' and d['exports']['total']==3 and d['exports']['error'] is None" <<<"$out"
+    check "exports$w: names, ordinals, forwarder" jq_py "[(f['ordinal'], f['name'], f['forwarder']) for f in d['exports']['functions']] == [(10,'Alpha',None),(11,None,'NTDLL.Beta'),(12,'Gamma',None)] and d['exports']['ordinal_base']==10" <<<"$out"
+    check "exports$w: no delay imports, no TLS" jq_py "d['delay_imports']['total']==0 and not d['tls']['present']" <<<"$out"
+    out=$("$BIN" --coverage "$SYN/exports$w.exe")
+    check "exports$w: text report lists forwarder" grep -q -- "-> NTDLL.Beta" <<<"$out"
+    out=$("$BIN" --coverage --json "$SYN/tls$w.exe")
+    check "tls$w: json" jq_py "d['tls']['present'] and len(d['tls']['callbacks'])==2 and d['tls']['size_of_zero_fill']==32 and d['tls']['raw_data_size']==16 and d['tls']['raw_data_in_image'] and d['tls']['error'] is None" <<<"$out"
+    out=$("$BIN" --coverage "$SYN/tls$w.exe")
+    check "tls$w: text report" grep -q "2 callback(s)" <<<"$out"
+  done
+  out=$("$BIN" --json "$SYN/tls64.exe")
+  check "tls64: callback addresses are hex strings" jq_py "d['tls']['callbacks']==['0x140001400','0x140001410'] and d['tls']['address_of_callbacks']=='0x140001200'" <<<"$out"
+  out=$("$BIN" --json "$SYN/tls32.exe")
+  check "tls32: callback addresses" jq_py "d['tls']['callbacks']==['0x401400','0x401410']" <<<"$out"
+  for v in delay32 delay64 delay_va32; do
+    out=$("$BIN" --coverage --json "$SYN/$v.exe"); rc=$?
+    check "$v: dlls and functions" jq_py "$rc == 0 and [x['name'] for x in d['delay_imports']['dlls']]==['KERNEL32.dll','USERENV.dll'] and d['delay_imports']['total']==3 and d['delay_imports']['error'] is None" <<<"$out"
+    check "$v: shim coverage marks ExitProcess implemented" jq_py "d['coverage']['delay_implemented']==1 and d['coverage']['delay_missing']==2 and d['coverage']['delay_total']==3 and d['delay_imports']['dlls'][0]['functions'][0]['implemented'] is True and d['delay_imports']['dlls'][1]['functions'][0]['implemented'] is False and d['imports']['total']==0" <<<"$out"
+  done
+  out=$("$BIN" --coverage "$SYN/delay64.exe")
+  check "delay64: text report" grep -q "Win32 delay-import coverage: 1/3" <<<"$out"
+  out=$("$BIN" --json "$SYN/delay64.exe")
+  check "delay64: no implemented flags without --coverage" bash -c '! grep -q "\"implemented\"" ' <<<"$out"
+  # malformed directories: the report still prints (exit 0) and carries the error in the failing section only
+  out=$("$BIN" --json "$SYN/bad_exports64.exe"); rc=$?
+  check "bad_exports64: error reported" jq_py "$rc == 0 and 'ordinal index' in d['exports']['error'] and d['imports']['error'] is None" <<<"$out"
+  out=$("$BIN" --json "$SYN/bad_exports32.exe")
+  check "bad_exports32: unterminated forwarder" jq_py "'forwarder' in d['exports']['error']" <<<"$out"
+  out=$("$BIN" --json "$SYN/bad_delay64.exe")
+  check "bad_delay64: error reported" jq_py "d['delay_imports']['error'] is not None and d['exports']['error'] is None" <<<"$out"
+  out=$("$BIN" --json "$SYN/bad_delay32.exe")
+  check "bad_delay32: error reported" jq_py "d['delay_imports']['error'] is not None" <<<"$out"
+  out=$("$BIN" --json "$SYN/bad_tls64.exe")
+  check "bad_tls64: inverted range" jq_py "d['tls']['present'] and 'inverted' in d['tls']['error']" <<<"$out"
+  out=$("$BIN" --json "$SYN/bad_tls32.exe")
+  check "bad_tls32: callbacks capped" jq_py "len(d['tls']['callbacks'])==256 and d['tls']['error'] is not None" <<<"$out"
+  out=$("$BIN" --coverage "$SYN/bad_exports64.exe"); rc=$?
+  check "bad_exports64: text report exits 0 with an ERROR line" test "$rc" -eq 0 -a -n "$(grep 'ERROR:' <<<"$out")"
+  # existing fixtures carry no exports/delay imports; the sections are valid and error-free
+  out=$("$BIN" --coverage --json "$FIX/hello_crt.exe")
+  check "hello_crt: new sections present and clean" jq_py "not d['exports']['present'] and d['exports']['error'] is None and d['delay_imports']['error'] is None and d['tls']['error'] is None" <<<"$out"
+else
+  echo "  skip directory checks (no synthetic images dir or python3)"
+fi
+
+# ---- pinned corpus binaries: every image must report without errors. SKIPs when not fetched. ----------
+ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+WORK="$ROOT/kernel/boot/work"
+# (only with the third argument, i.e. from make test; other callers such as the TSan job keep the 25-check base set)
+if [ -n "$SYN" ] && ls "$WORK"/apps/*.exe >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  jq_py() { python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if ($1) else 1)"; }
+  summary=$(python3 - "$BIN" "$WORK" <<'PY3'
+import json, os, subprocess, sys
+bin_, work = sys.argv[1], sys.argv[2]
+files = []
+for top in (os.path.join(work, "apps"), os.path.join(work, "app-cache", "appdirs")):
+    for dp, _, fs in os.walk(top):
+        files += [os.path.join(dp, f) for f in fs if f.lower().endswith((".exe", ".dll"))]
+n = bad = 0
+tot = {"delay": 0, "exports": 0, "tls": 0}
+for f in sorted(files):
+    p = subprocess.run([bin_, "--coverage", "--json", f], capture_output=True, text=True)
+    n += 1
+    try:
+        d = json.loads(p.stdout)
+    except Exception:
+        bad += 1; print("unparsable output:", f, file=sys.stderr); continue
+    if "error" in d:
+        continue   # not a PE image the parser accepts (rejected cleanly, never a crash)
+    errs = [k for k in ("imports", "delay_imports", "exports", "tls") if d[k].get("error")]
+    if p.returncode != 0 or errs:
+        bad += 1; print("report errors:", f, errs, file=sys.stderr)
+    tot["delay"] += d["delay_imports"]["total"]; tot["exports"] += d["exports"]["total"]; tot["tls"] += 1 if d["tls"]["present"] else 0
+print("%d %d %d %d %d" % (n, bad, tot["delay"], tot["exports"], tot["tls"]))
+PY3
+)
+  set -- $summary
+  check "corpus: $1 pinned images report without errors (delay imports $3, exports $4, TLS dirs $5)" [ "$2" = "0" ]
+  W="$WORK/app-cache/appdirs/winscp/WinSCP.exe"
+  if [ -f "$W" ]; then
+    out=$("$BIN" --coverage --json "$W")
+    check "corpus: WinSCP.exe has 67 delay imports and 647 exports" jq_py "d['delay_imports']['total']==67 and d['exports']['total']==647 and d['exports']['dll_name']=='WinSCP.exe'" <<<"$out"
+  fi
+  J="$WORK/apps/jq.exe"
+  if [ -f "$J" ]; then
+    out=$("$BIN" --json "$J")
+    check "corpus: jq.exe has 3 TLS callbacks" jq_py "len(d['tls']['callbacks'])==3" <<<"$out"
+  fi
+else
+  echo "  SKIP corpus checks: pinned apps not fetched (compat/apps/fetch-apps.sh) or no synthetic-image dir given"
+fi
+
 echo "cli_tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

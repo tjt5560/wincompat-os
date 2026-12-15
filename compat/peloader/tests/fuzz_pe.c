@@ -8,7 +8,7 @@
  *                        reference box today, so the target prints SKIP when clang is missing).
  * Both use the same entry point, LLVMFuzzerTestOneInput, so any libFuzzer/AFL++ setup can reuse it.
  *
- * What is exercised per input: pe_parse, the import and relocation walkers with every returned
+ * What is exercised per input: pe_parse, the import, delay-import, export, TLS and relocation walkers with every returned
  * pointer dereferenced, and pe_load (map + relocate + bind imports, lenient mode) followed by
  * pe_unload. The entry point is never executed. Any ASan/UBSan report, crash or hang fails the run.
  *
@@ -32,6 +32,15 @@ static int on_import(const pe_import *imp, void *ctx)
     return 0;
 }
 
+static int on_export(const pe_export *e, void *ctx)
+{
+    (void)ctx;
+    sink += e->rva;
+    if (e->name) sink += strlen(e->name);
+    if (e->forwarder) sink += strlen(e->forwarder);
+    return 0;
+}
+
 static int on_reloc(uint32_t rva, int type, void *ctx)
 {
     const pe_image *img = ctx;
@@ -47,6 +56,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (pe_parse(&img, data, size, err, sizeof err) != 0) return 0;
     pe_foreach_import(&img, on_import, NULL, err, sizeof err);
     pe_foreach_reloc(&img, on_reloc, &img, err, sizeof err);
+    pe_foreach_delay_import(&img, on_import, NULL, err, sizeof err);
+    {
+        pe_export_info ei;
+        pe_export_header(&img, &ei, err, sizeof err);
+        if (ei.dll_name) sink += strlen(ei.dll_name);
+        pe_foreach_export(&img, on_export, NULL, err, sizeof err);
+        pe_tls_info tls;
+        pe_tls_read(&img, &tls, err, sizeof err);
+        sink += tls.ncallbacks;
+    }
     for (int i = 0; i < PE_NUM_DIRS; i++) {
         const uint8_t *p = pe_rva_ptr(&img, img.dirs[i].rva, img.dirs[i].size);
         if (p && img.dirs[i].size) sink += p[img.dirs[i].size - 1];
@@ -128,12 +147,12 @@ int main(int argc, char **argv)
     long iters = argc > 2 ? atol(argv[2]) : 30000;
     unsigned long long seed0 = argc > 3 ? strtoull(argv[3], NULL, 10) : 1214;
     rng_state = seed0;
-    blob seeds[16];
+    blob seeds[64];
     int ns = 0;
     DIR *d = opendir(dir);
     if (!d) { fprintf(stderr, "fuzz_pe: cannot open %s\n", dir); return 2; }
     struct dirent *e;
-    while ((e = readdir(d)) && ns < 16) {
+    while ((e = readdir(d)) && ns < 64) {
         size_t l = strlen(e->d_name);
         if (l < 5 || (strcmp(e->d_name + l - 4, ".exe") && strcmp(e->d_name + l - 4, ".dll"))) continue;
         char path[1024];

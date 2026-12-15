@@ -93,6 +93,53 @@ typedef int (*pe_reloc_cb)(uint32_t rva, int type, void *ctx); /* nonzero = stop
 /* Returns number of relocation entries visited (including ABSOLUTE padding), or -1. */
 long pe_foreach_reloc(const pe_image *img, pe_reloc_cb cb, void *ctx, char *err, size_t errlen);
 
+/* ---------------- export, delay-import and TLS directories ----------------
+ * All three walkers are bounds-checked like pe_foreach_import(): they return -1 with a message in
+ * err on a malformed directory and never read outside the file. Counts are capped (see below). */
+
+#define PE_MAX_EXPORTS 65536      /* ordinals are 16-bit */
+#define PE_MAX_TLS_CALLBACKS 256
+
+typedef struct {
+    int present;               /* export directory exists (size != 0) */
+    const char *dll_name;      /* the module's own name, or NULL */
+    uint32_t timestamp, ordinal_base, nfunctions, nnames;
+    uint16_t major_version, minor_version;
+} pe_export_info;
+
+typedef struct {
+    uint32_t ordinal;          /* ordinal_base + table index */
+    uint32_t rva;              /* code/data RVA; for a forwarder the RVA of the forwarder string */
+    const char *name;          /* NULL when exported by ordinal only */
+    const char *forwarder;     /* "DLL.Func" or "DLL.#N" when the entry is a forwarder, else NULL */
+} pe_export;
+
+typedef int (*pe_export_cb)(const pe_export *ex, void *ctx); /* nonzero = stop */
+
+/* Fill *info from the export directory header. Returns 0 (present=0 when there is no directory)
+ * or -1 if the header or one of its three tables is malformed. */
+int pe_export_header(const pe_image *img, pe_export_info *info, char *err, size_t errlen);
+/* Visit every non-empty export-table entry in ordinal order. Returns the number visited or -1. */
+long pe_foreach_export(const pe_image *img, pe_export_cb cb, void *ctx, char *err, size_t errlen);
+
+/* Delay-load import descriptors (data directory 13), reported with the same record as imports.
+ * Both the RVA-based (Attributes bit 0 set) and the old address-based layout are understood. */
+long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, char *err, size_t errlen);
+
+typedef struct {
+    int present;
+    uint64_t raw_start_va, raw_end_va;   /* StartAddressOfRawData / EndAddressOfRawData (virtual addresses) */
+    uint64_t index_va, callbacks_va;     /* AddressOfIndex / AddressOfCallBacks */
+    uint32_t zero_fill, characteristics; /* SizeOfZeroFill, Characteristics (alignment in bits 20-23) */
+    int raw_in_image;                    /* raw range lies inside [ImageBase, ImageBase+SizeOfImage] */
+    uint32_t ncallbacks;
+    uint64_t callbacks[PE_MAX_TLS_CALLBACKS]; /* virtual addresses, terminator excluded */
+} pe_tls_info;
+
+/* Parse the TLS directory (data directory 9). Returns 0 (present=0 if absent) or -1; on -1 the
+ * fields parsed before the problem are still filled in. */
+int pe_tls_read(const pe_image *img, pe_tls_info *tls, char *err, size_t errlen);
+
 const char *pe_machine_name(uint16_t machine);
 const char *pe_subsystem_name(uint16_t subsystem);
 const char *pe_dir_name(int index);

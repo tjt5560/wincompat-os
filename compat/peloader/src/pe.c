@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -207,6 +208,190 @@ long pe_foreach_reloc(const pe_image *img, pe_reloc_cb cb, void *ctx, char *err,
         off += bs;
     }
     return count;
+}
+
+/* ---------------- export / delay-import / TLS directories ---------------- */
+
+/* Virtual address -> RVA; 0 on success. */
+static int va_to_rva(const pe_image *img, uint64_t va, uint32_t *rva)
+{
+    if (va < img->image_base) return -1;
+    uint64_t d = va - img->image_base;
+    if (d >= img->size_of_image) return -1;
+    *rva = (uint32_t)d;
+    return 0;
+}
+
+static int rva_add(uint32_t base, uint64_t add, uint32_t *out)
+{
+    uint64_t v = (uint64_t)base + add;
+    if (v > 0xffffffffu) return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
+int pe_export_header(const pe_image *img, pe_export_info *o, char *err, size_t errlen)
+{
+    memset(o, 0, sizeof *o);
+    if (img->ndirs <= PE_DIR_EXPORT || img->dirs[PE_DIR_EXPORT].size == 0) return 0;
+    o->present = 1;
+    uint32_t rva = img->dirs[PE_DIR_EXPORT].rva;
+    if (img->dirs[PE_DIR_EXPORT].size < 40) return fail(err, errlen, "export directory too small (%u bytes)", img->dirs[PE_DIR_EXPORT].size);
+    const uint8_t *d = pe_rva_ptr(img, rva, 40);
+    if (!d) return fail(err, errlen, "export directory at 0x%x unreadable", rva);
+    o->timestamp = rd32(d + 4);
+    o->major_version = rd16(d + 8);
+    o->minor_version = rd16(d + 10);
+    uint32_t name_rva = rd32(d + 12);
+    o->ordinal_base = rd32(d + 16);
+    o->nfunctions = rd32(d + 20);
+    o->nnames = rd32(d + 24);
+    uint32_t fn_rva = rd32(d + 28), nm_rva = rd32(d + 32), ord_rva = rd32(d + 36);
+    if (name_rva) {
+        o->dll_name = pe_rva_str(img, name_rva);
+        if (!o->dll_name) return fail(err, errlen, "export directory: bad module name rva 0x%x", name_rva);
+    }
+    if (o->nfunctions > PE_MAX_EXPORTS) return fail(err, errlen, "export directory: %u functions (limit %u)", o->nfunctions, PE_MAX_EXPORTS);
+    if (o->nnames > PE_MAX_EXPORTS) return fail(err, errlen, "export directory: %u names (limit %u)", o->nnames, PE_MAX_EXPORTS);
+    if (o->nfunctions && !pe_rva_ptr(img, fn_rva, o->nfunctions * 4)) return fail(err, errlen, "export address table at 0x%x unreadable", fn_rva);
+    if (o->nnames && !pe_rva_ptr(img, nm_rva, o->nnames * 4)) return fail(err, errlen, "export name table at 0x%x unreadable", nm_rva);
+    if (o->nnames && !pe_rva_ptr(img, ord_rva, o->nnames * 2)) return fail(err, errlen, "export ordinal table at 0x%x unreadable", ord_rva);
+    return 0;
+}
+
+long pe_foreach_export(const pe_image *img, pe_export_cb cb, void *ctx, char *err, size_t errlen)
+{
+    pe_export_info info;
+    if (pe_export_header(img, &info, err, errlen) != 0) return -1;
+    if (!info.present || info.nfunctions == 0) return 0;
+    const uint8_t *dir = pe_rva_ptr(img, img->dirs[PE_DIR_EXPORT].rva, 40);
+    uint32_t fn_rva = rd32(dir + 28), nm_rva = rd32(dir + 32), ord_rva = rd32(dir + 36);
+    const uint8_t *fn = pe_rva_ptr(img, fn_rva, info.nfunctions * 4);
+    const uint8_t *nm = info.nnames ? pe_rva_ptr(img, nm_rva, info.nnames * 4) : NULL;
+    const uint8_t *ord = info.nnames ? pe_rva_ptr(img, ord_rva, info.nnames * 2) : NULL;
+    uint32_t *name_of = calloc(info.nfunctions, sizeof *name_of); /* name RVA per table index, 0 = none */
+    if (!name_of) return fail(err, errlen, "out of memory");
+    long count = -1;
+    for (uint32_t k = 0; k < info.nnames; k++) {
+        uint32_t idx = rd16(ord + k * 2), nrva = rd32(nm + k * 4);
+        if (idx >= info.nfunctions) { fail(err, errlen, "export name %u: ordinal index %u >= %u functions", k, idx, info.nfunctions); goto out; }
+        if (!pe_rva_str(img, nrva)) { fail(err, errlen, "export name %u: bad name rva 0x%x", k, nrva); goto out; }
+        if (!name_of[idx]) name_of[idx] = nrva; /* first name wins if a table lists an index twice */
+    }
+    uint32_t dir_rva = img->dirs[PE_DIR_EXPORT].rva, dir_size = img->dirs[PE_DIR_EXPORT].size;
+    count = 0;
+    for (uint32_t i = 0; i < info.nfunctions; i++) {
+        uint32_t frva = rd32(fn + i * 4);
+        if (!frva) continue; /* unused ordinal slot */
+        pe_export ex = {.ordinal = info.ordinal_base + i, .rva = frva};
+        if (name_of[i]) ex.name = pe_rva_str(img, name_of[i]);
+        if (frva >= dir_rva && (uint64_t)frva < (uint64_t)dir_rva + dir_size) {
+            ex.forwarder = pe_rva_str(img, frva);
+            if (!ex.forwarder) { fail(err, errlen, "export %u: unterminated forwarder string at 0x%x", i, frva); count = -1; goto out; }
+        }
+        count++;
+        if (cb && cb(&ex, ctx)) goto out;
+    }
+out:
+    free(name_of);
+    return count;
+}
+
+/* Delay-import fields are RVAs when Attributes bit 0 is set, otherwise virtual addresses. */
+static int dl_field(const pe_image *img, uint32_t attrs, uint64_t v, uint32_t *out)
+{
+    if (attrs & 1) {
+        if (v > 0xffffffffu) return -1;
+        *out = (uint32_t)v;
+        return 0;
+    }
+    if (v == 0) { *out = 0; return 0; }
+    return va_to_rva(img, v, out);
+}
+
+long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, char *err, size_t errlen)
+{
+    if (img->ndirs <= PE_DIR_DELAY_IMPORT || img->dirs[PE_DIR_DELAY_IMPORT].size == 0) return 0;
+    uint32_t rva = img->dirs[PE_DIR_DELAY_IMPORT].rva;
+    uint32_t tsz = img->is64 ? 8 : 4;
+    long count = 0;
+    static const uint8_t zero[32];
+    for (uint32_t i = 0; i < 4096; i++) {
+        uint32_t drva;
+        if (rva_add(rva, (uint64_t)i * 32, &drva) != 0) return fail(err, errlen, "delay import descriptor %u beyond 4 GiB", i);
+        const uint8_t *desc = pe_rva_ptr(img, drva, 32);
+        if (!desc) return fail(err, errlen, "delay import descriptor %u unreadable", i);
+        if (memcmp(desc, zero, 32) == 0) return count;
+        uint32_t attrs = rd32(desc), name_rva, iat, ilt;
+        if (dl_field(img, attrs, rd32(desc + 4), &name_rva) != 0 || dl_field(img, attrs, rd32(desc + 12), &iat) != 0 ||
+            dl_field(img, attrs, rd32(desc + 16), &ilt) != 0)
+            return fail(err, errlen, "delay import descriptor %u: address outside the image", i);
+        const char *dll = name_rva ? pe_rva_str(img, name_rva) : NULL;
+        if (!dll) return fail(err, errlen, "delay import descriptor %u: bad DLL name rva 0x%x", i, name_rva);
+        if (!ilt) return fail(err, errlen, "%s: delay import descriptor has no name table", dll);
+        for (uint32_t j = 0; j < 65536; j++) {
+            uint32_t trva, irva;
+            if (rva_add(ilt, (uint64_t)j * tsz, &trva) != 0 || rva_add(iat, (uint64_t)j * tsz, &irva) != 0)
+                return fail(err, errlen, "%s: delay thunk %u beyond 4 GiB", dll, j);
+            const uint8_t *t = pe_rva_ptr(img, trva, tsz);
+            if (!t) return fail(err, errlen, "%s: delay thunk %u unreadable", dll, j);
+            uint64_t v = img->is64 ? rd64(t) : rd32(t);
+            if (!v) break;
+            pe_import imp = {.dll = dll, .iat_rva = irva};
+            if (img->is64 ? (int)(v >> 63) : (int)(v >> 31)) {
+                imp.by_ordinal = 1;
+                imp.hint_or_ordinal = (uint16_t)(v & 0xffff);
+            } else {
+                uint32_t hn_rva;
+                if (dl_field(img, attrs, v, &hn_rva) != 0) return fail(err, errlen, "%s: delay thunk %u has invalid name rva", dll, j);
+                const uint8_t *hn = pe_rva_ptr(img, hn_rva, 2);
+                uint32_t str_rva;
+                if (rva_add(hn_rva, 2, &str_rva) != 0) return fail(err, errlen, "%s: delay thunk %u bad hint/name", dll, j);
+                imp.name = pe_rva_str(img, str_rva);
+                if (!hn || !imp.name) return fail(err, errlen, "%s: delay thunk %u bad hint/name", dll, j);
+                imp.hint_or_ordinal = rd16(hn);
+            }
+            count++;
+            if (cb && cb(&imp, ctx)) return count;
+        }
+    }
+    return fail(err, errlen, "delay import table not terminated");
+}
+
+int pe_tls_read(const pe_image *img, pe_tls_info *t, char *err, size_t errlen)
+{
+    memset(t, 0, sizeof *t);
+    if (img->ndirs <= PE_DIR_TLS || img->dirs[PE_DIR_TLS].size == 0) return 0;
+    t->present = 1;
+    uint32_t need = img->is64 ? 40 : 24, rva = img->dirs[PE_DIR_TLS].rva;
+    if (img->dirs[PE_DIR_TLS].size < need) return fail(err, errlen, "TLS directory too small (%u bytes, need %u)", img->dirs[PE_DIR_TLS].size, need);
+    const uint8_t *d = pe_rva_ptr(img, rva, need);
+    if (!d) return fail(err, errlen, "TLS directory at 0x%x unreadable", rva);
+    if (img->is64) {
+        t->raw_start_va = rd64(d); t->raw_end_va = rd64(d + 8); t->index_va = rd64(d + 16); t->callbacks_va = rd64(d + 24);
+        t->zero_fill = rd32(d + 32); t->characteristics = rd32(d + 36);
+    } else {
+        t->raw_start_va = rd32(d); t->raw_end_va = rd32(d + 4); t->index_va = rd32(d + 8); t->callbacks_va = rd32(d + 12);
+        t->zero_fill = rd32(d + 16); t->characteristics = rd32(d + 20);
+    }
+    if (t->raw_end_va < t->raw_start_va) return fail(err, errlen, "TLS raw data range is inverted (0x%llx > 0x%llx)",
+                                                    (unsigned long long)t->raw_start_va, (unsigned long long)t->raw_end_va);
+    uint64_t top = img->image_base + img->size_of_image;
+    t->raw_in_image = t->raw_start_va >= img->image_base && t->raw_end_va <= top;
+    if (!t->callbacks_va) return 0;
+    uint32_t cb_rva, tsz = img->is64 ? 8 : 4;
+    if (va_to_rva(img, t->callbacks_va, &cb_rva) != 0) return fail(err, errlen, "TLS callback array address 0x%llx outside the image", (unsigned long long)t->callbacks_va);
+    for (uint32_t i = 0; i <= PE_MAX_TLS_CALLBACKS; i++) {
+        uint32_t erva;
+        if (rva_add(cb_rva, (uint64_t)i * tsz, &erva) != 0) return fail(err, errlen, "TLS callback array beyond 4 GiB");
+        const uint8_t *p = pe_rva_ptr(img, erva, tsz);
+        if (!p) return fail(err, errlen, "TLS callback array entry %u unreadable", i);
+        uint64_t v = img->is64 ? rd64(p) : rd32(p);
+        if (!v) return 0;
+        if (i == PE_MAX_TLS_CALLBACKS) break;
+        t->callbacks[t->ncallbacks++] = v;
+    }
+    return fail(err, errlen, "TLS callback array has more than %d entries or is not terminated", PE_MAX_TLS_CALLBACKS);
 }
 
 const char *pe_machine_name(uint16_t m)

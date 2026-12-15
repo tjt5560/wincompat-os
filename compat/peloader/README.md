@@ -4,20 +4,25 @@ Written from the public PE Format specification only (see docs/LEGAL_CLEANROOM.m
 
 | File | Purpose |
 |---|---|
-| `src/pe.c`, `src/pe.h` | bounds-checked parser: DOS/PE headers, PE32 and PE32+, data directories, sections, imports, base relocations |
+| `src/pe.c`, `src/pe.h` | bounds-checked parser: DOS/PE headers, PE32 and PE32+, data directories, sections, imports, delay imports, exports (names, ordinals, forwarders), TLS directory, base relocations |
 | `src/loader.c` | maps x86-64 images (preferred base via `MAP_FIXED_NOREPLACE`, else relocate), binds imports, page protections |
 | `src/win32.c` | 14 shim functions (kernel32 + user32!MessageBoxA) using `__attribute__((ms_abi))`; `ExitProcess` longjmps back |
 | `src/main.c` | CLI; runs in binfmt_misc mode when invoked as `wcos-binfmt` |
 | `tests/test_pe.c` | 29 checks: fixture parsing, malformed input, every truncated prefix, 20k mutations, run/relocate/strict/lenient in a forked child |
-| `tests/cli_tests.sh` | 25 end-to-end CLI checks (13 for `--json`) |
+| `tests/test_pe_dirs.c` | 151 checks for exports, delay imports and TLS on PE32 and PE32+ images generated at test time (no binaries needed): valid layouts, 50+ malformed cases, every truncated prefix and 48k seeded mutations; `--emit DIR` writes the images for the CLI tests and the fuzz seeds |
+| `tests/cli_tests.sh` | 58 end-to-end CLI checks: fixtures, `--json`, the synthetic directory images, and (SKIPs when absent) every pinned corpus image |
+| `tools/corpus_coverage.py` | per-app coverage report over the pinned corpus (Markdown or JSON, SKIPs apps that are not fetched) |
 | `fixtures/` | mingw-w64 sources + committed binaries |
 
 ```sh
-make test                                   # normal + ASan/UBSan + CLI
+make test                                   # normal + ASan/UBSan + directory tests + CLI
 build/wcos-peload --report fixtures/bin/hello_min.exe
 build/wcos-peload --run fixtures/bin/hello_min.exe; echo $?        # prints 2 lines, exit 42
 build/wcos-peload --coverage fixtures/bin/hello_crt.exe            # 2/47 imports implemented
 build/wcos-peload --coverage --json fixtures/bin/hello_crt.exe     # same, machine-readable
+make fuzz                                   # seeded ASan/UBSan mutation fuzz (smoke)
+make fuzz-hour                              # 4 x 15 min libFuzzer = 1 CPU-hour (needs clang; weekly)
+python3 tools/corpus_coverage.py [--json] [--all-images]           # report for every fetched corpus app
 ```
 
 ### JSON report (`--json`, schema `wcos-peload/report-v1`)
@@ -36,7 +41,43 @@ flags and a `coverage` block). It can't be combined with `--run`. Top-level keys
 Strings taken from the image are escaped to pure ASCII (`\u00XX` for control and non-ASCII bytes).
 The resolver is still the 14-function M0 shim; reading Wine `.spec` files is the next step.
 
-**Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), TLS, SEH/unwind tables,
-DLL loading, delay imports, exports, resources, or threads, so normal CRT programs don't run.
+#### Schema revision 2 (additive; the schema id stays `wcos-peload/report-v1`)
+
+Revision 2 adds keys only; nothing in revision 1 changed meaning, so old consumers keep working.
+Top level gains `schema_revision` (the number 2) and three members that are always present for a
+parsed image:
+
+- `delay_imports`: `{dlls[], total, error}`, same shape as `imports` (`dlls[].name`, `functions[]` with
+  `name`+`hint` or `ordinal`, `iat_rva`; `implemented` flags and per-DLL `implemented`/`missing` only with `--coverage`).
+  Both the RVA-based descriptor layout (Attributes bit 0 set, all PE32+ images) and the older
+  address-based one (PE32 only) are read.
+- `exports`: `{present, dll_name, timestamp, ordinal_base, number_of_functions, number_of_names, functions[], total, error}`.
+  Each `functions[]` entry is `{ordinal, rva, name, forwarder}` in ordinal order; empty table slots are skipped,
+  `name` is `null` for ordinal-only exports and `forwarder` is `"DLL.Func"` / `"DLL.#N"` (otherwise `null`).
+- `tls`: `{present, ...}`; when present also `start_address_of_raw_data`, `end_address_of_raw_data` (hex strings,
+  virtual addresses as stored in the file), `raw_data_size`, `raw_data_in_image`, `address_of_index`, `address_of_callbacks`
+  (hex strings), `size_of_zero_fill`, `characteristics`, `callbacks[]` (hex virtual addresses, terminator excluded, at most 256)
+  and `error`.
+
+`coverage` gains `delay_implemented`, `delay_missing`, `delay_total`. Its existing counters still describe the ordinary import
+table only. A malformed export, delay-import or TLS directory is reported in that member's `error` string (whatever was
+parsed before the problem is kept); the rest of the report and the exit status 0 are unaffected. Text mode prints matching
+`Delay imports:`, `Exports:` and `TLS:` sections, and `ERROR:` lines for malformed directories.
+
+**Parser limits** (so hostile input stays cheap): at most 65536 exports, 4096 import and delay-import descriptors, 65536 thunks
+per descriptor, 256 TLS callbacks. Every RVA and virtual address is checked against the headers or the file-backed part of a
+section before it is read.
+
+#### Per-app report
+
+`tools/corpus_coverage.py` runs `--coverage --json` over every executable named in `compat/apps/corpus.toml` that has been fetched
+(`kernel/boot/work/apps` and `app-cache/appdirs`), and prints one Markdown row per app (or JSON, schema
+`wcos-peload/corpus-coverage-v1`). `--all-images` also checks the DLLs and plugins in bundle folders. The committed snapshot is
+`docs/compat/PE_COVERAGE_REPORT.md`. Note that "implemented" here means the 14-function M0 shim; the apps themselves run
+under Wine, whose coverage is tracked by the guest checks, not by this number.
+
+**Limits (honest):** executes only x86-64 images; no TEB/PEB (`gs`), SEH/unwind tables, DLL loading,
+resources, or threads, so normal CRT programs don't run. Exports, delay imports and the TLS directory are
+parsed and reported but not acted on: TLS callbacks are never run and delay imports are never bound.
 Images with SectionAlignment below the page size are mapped RWX. It is a test/diagnostic tool;
 the product loader comes from Wine (ADR-0002).

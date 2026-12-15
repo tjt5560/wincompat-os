@@ -19,6 +19,14 @@ $(B)/test_pe: $(SRC) tests/test_pe.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -Isrc -o $@ $(SRC) tests/test_pe.c
 $(B)/test_pe_asan: $(SRC) tests/test_pe.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) $(SAN) -Isrc -o $@ $(SRC) tests/test_pe.c
+# export / delay-import / TLS parsers: synthetic images built at test time (tests/test_pe_dirs.c)
+$(B)/test_pe_dirs: $(SRC) tests/test_pe_dirs.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) -Isrc -o $@ $(SRC) tests/test_pe_dirs.c
+$(B)/test_pe_dirs_asan: $(SRC) tests/test_pe_dirs.c $(HDR) | $(B)
+	$(CC) $(CFLAGS) $(SAN) -Isrc -o $@ $(SRC) tests/test_pe_dirs.c
+# synthetic images for the CLI tests and as extra fuzz seeds (regenerated every run)
+synth: $(B)/test_pe_dirs
+	rm -rf $(B)/synth && mkdir -p $(B)/synth && $(B)/test_pe_dirs --emit $(B)/synth
 
 # Fuzzing of the untrusted-input boundary (see tests/fuzz_pe.c). FUZZ_ITERS / FUZZ_SEED override.
 FUZZ_ITERS ?= 30000
@@ -27,25 +35,41 @@ FUZZ_SECONDS ?= 60
 SANF = -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
 $(B)/fuzz_pe_san: $(SRC) tests/fuzz_pe.c $(HDR) | $(B)
 	$(CC) $(CFLAGS) -O1 $(SANF) -DWCOS_FUZZ_STANDALONE -Isrc -o $@ $(SRC) tests/fuzz_pe.c
-fuzz: $(B)/fuzz_pe_san
-	./tests/fuzz_run.sh $(B)/fuzz_pe_san fixtures/bin $(FUZZ_ITERS) $(FUZZ_SEED)
+fuzz-seeds: synth
+	rm -rf $(B)/fuzz-seeds && mkdir -p $(B)/fuzz-seeds && cp fixtures/bin/*.exe $(B)/synth/*.exe $(B)/fuzz-seeds/
+fuzz: $(B)/fuzz_pe_san fuzz-seeds
+	./tests/fuzz_run.sh $(B)/fuzz_pe_san $(B)/fuzz-seeds $(FUZZ_ITERS) $(FUZZ_SEED)
 # Coverage-guided libFuzzer build; needs clang (absent on the current reference box -> SKIP).
 $(B)/fuzz_pe_libfuzzer: $(SRC) tests/fuzz_pe.c $(HDR) | $(B)
 	clang -O1 -g -std=c11 -fsanitize=fuzzer,address,undefined -Isrc -o $@ $(SRC) tests/fuzz_pe.c
 fuzz-libfuzzer:
 	@if command -v clang >/dev/null 2>&1; then \
-	  $(MAKE) $(B)/fuzz_pe_libfuzzer && mkdir -p $(B)/corpus && cp fixtures/bin/*.exe $(B)/corpus/ && \
-	  $(B)/fuzz_pe_libfuzzer $(B)/corpus -max_total_time=$(FUZZ_SECONDS) -max_len=65536; \
+	  $(MAKE) $(B)/fuzz_pe_libfuzzer synth && mkdir -p $(B)/corpus && cp fixtures/bin/*.exe $(B)/synth/*.exe $(B)/corpus/ && \
+	  $(B)/fuzz_pe_libfuzzer $(B)/corpus -max_total_time=$(FUZZ_SECONDS) -max_len=65536 -artifact_prefix=$(B)/; \
 	else echo "SKIP fuzz-libfuzzer: clang not installed (use 'make fuzz')"; fi
 
-test: $(B)/test_pe $(B)/test_pe_asan $(B)/wcos-peload
+# One CPU-hour of coverage-guided fuzzing (M1 criterion 7): FUZZ_JOBS parallel libFuzzer jobs of
+# FUZZ_JOB_SECONDS each; logs and any crash artifacts land in $(B)/fuzz-hour/. Weekly, not in smoke.
+FUZZ_JOBS ?= 4
+FUZZ_JOB_SECONDS ?= 900
+fuzz-hour:
+	@if command -v clang >/dev/null 2>&1; then \
+	  $(MAKE) $(B)/fuzz_pe_libfuzzer synth && mkdir -p $(B)/corpus $(B)/fuzz-hour && cp fixtures/bin/*.exe $(B)/synth/*.exe $(B)/corpus/ && \
+	  cd $(B)/fuzz-hour && ASAN_OPTIONS=detect_leaks=0 nice -n 10 ../fuzz_pe_libfuzzer ../corpus -jobs=$(FUZZ_JOBS) -workers=$(FUZZ_JOBS) \
+	    -max_total_time=$(FUZZ_JOB_SECONDS) -max_len=65536 -artifact_prefix=./ > summary.log 2>&1; rc=$$?; \
+	  echo "fuzz-hour: $(FUZZ_JOBS) jobs x $(FUZZ_JOB_SECONDS) s, exit $$rc, crash artifacts: $$(ls crash-* oom-* timeout-* 2>/dev/null | wc -l)"; exit $$rc; \
+	else echo "SKIP fuzz-hour: clang not installed"; fi
+
+test: $(B)/test_pe $(B)/test_pe_asan $(B)/test_pe_dirs $(B)/test_pe_dirs_asan $(B)/wcos-peload synth
 	$(B)/test_pe fixtures/bin
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_pe_asan fixtures/bin
-	./tests/cli_tests.sh $(B)/wcos-peload fixtures/bin
+	$(B)/test_pe_dirs
+	ASAN_OPTIONS=detect_leaks=0 $(B)/test_pe_dirs_asan
+	./tests/cli_tests.sh $(B)/wcos-peload fixtures/bin $(B)/synth
 
 static: $(B)/wcos-peload.static
 fixtures:
 	$(MAKE) -C fixtures
 clean:
 	rm -rf $(B)
-.PHONY: all test fuzz fuzz-libfuzzer static fixtures clean
+.PHONY: all test fuzz fuzz-seeds fuzz-libfuzzer fuzz-hour synth static fixtures clean

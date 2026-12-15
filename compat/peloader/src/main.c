@@ -51,6 +51,65 @@ static int count_reloc(uint32_t rva, int type, void *vctx)
     return 0;
 }
 
+/* Text-mode print of an untrusted string: non-printable bytes become \xNN. */
+static void puts_safe(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        if (*p < 0x20 || *p >= 0x7f) printf("\\x%02x", *p);
+        else putchar(*p);
+    }
+}
+
+static int print_export(const pe_export *e, void *v)
+{
+    (void)v;
+    printf("    #%-5u rva=0x%-8x ", e->ordinal, e->rva);
+    if (e->name) puts_safe(e->name); else fputs("(ordinal only)", stdout);
+    if (e->forwarder) { fputs("  -> ", stdout); puts_safe(e->forwarder); }
+    putchar('\n');
+    return 0;
+}
+
+/* Delay imports, exports and TLS (text mode). Sections are printed only when the directory exists. */
+static void report_dirs(const pe_image *img, int coverage)
+{
+    char err[256];
+    if (img->ndirs > PE_DIR_DELAY_IMPORT && img->dirs[PE_DIR_DELAY_IMPORT].size) {
+        printf("Delay imports:\n");
+        rep_ctx rc = {NULL, coverage, 0, 0};
+        long n = pe_foreach_delay_import(img, print_import, &rc, err, sizeof err);
+        if (n < 0) printf("  ERROR: %s\n", err);
+        else printf("  total: %ld\n", n);
+        if (coverage && n > 0)
+            printf("Win32 delay-import coverage: %ld/%ld implemented by the WCOS M0 shim (%.0f%%)\n", rc.ok, n, 100.0 * rc.ok / n);
+    }
+    pe_export_info ei;
+    int hr = pe_export_header(img, &ei, err, sizeof err);
+    if (ei.present) {
+        printf("Exports:\n");
+        if (hr != 0) printf("  ERROR: %s\n", err);
+        else {
+            printf("  module ");
+            if (ei.dll_name) puts_safe(ei.dll_name); else fputs("(unnamed)", stdout);
+            printf(", ordinal base %u, %u function(s), %u name(s)\n", ei.ordinal_base, ei.nfunctions, ei.nnames);
+            long n = pe_foreach_export(img, print_export, NULL, err, sizeof err);
+            if (n < 0) printf("  ERROR: %s\n", err);
+            else printf("  total: %ld\n", n);
+        }
+    }
+    pe_tls_info tls;
+    int tr = pe_tls_read(img, &tls, err, sizeof err);
+    if (tls.present) {
+        printf("TLS:\n");
+        printf("  raw data 0x%llx..0x%llx%s, index at 0x%llx, zero fill %u, characteristics 0x%x\n",
+               (unsigned long long)tls.raw_start_va, (unsigned long long)tls.raw_end_va, tls.raw_in_image ? "" : " (outside image)",
+               (unsigned long long)tls.index_va, tls.zero_fill, tls.characteristics);
+        printf("  callbacks array 0x%llx, %u callback(s)\n", (unsigned long long)tls.callbacks_va, tls.ncallbacks);
+        for (uint32_t i = 0; i < tls.ncallbacks; i++) printf("    0x%llx\n", (unsigned long long)tls.callbacks[i]);
+        if (tr != 0) printf("  ERROR: %s\n", err);
+    }
+}
+
 static void report(const pe_image *img, int coverage)
 {
     char err[256];
@@ -79,6 +138,7 @@ static void report(const pe_image *img, int coverage)
     else printf("  total: %ld\n", ni);
     if (coverage && ni > 0)
         printf("Win32 coverage: %ld/%ld imports implemented by the WCOS M0 shim (%.0f%%)\n", rc.ok, ni, 100.0 * rc.ok / ni);
+    report_dirs(img, coverage);
     long counts[16] = {0};
     long nr = pe_foreach_reloc(img, count_reloc, counts, err, sizeof err);
     if (nr < 0) printf("Relocations: ERROR: %s\n", err);
@@ -136,10 +196,63 @@ static int json_import(const pe_import *imp, void *vctx)
     return 0;
 }
 
+typedef struct { int n; } jexp_ctx;
+static int json_export(const pe_export *e, void *v)
+{
+    jexp_ctx *c = v;
+    printf("%s\n      {\"ordinal\": %u, \"rva\": %u, \"name\": ", c->n++ ? "," : "", e->ordinal, e->rva);
+    if (e->name) json_str(e->name); else printf("null");
+    printf(", \"forwarder\": ");
+    if (e->forwarder) json_str(e->forwarder); else printf("null");
+    printf("}");
+    return 0;
+}
+
+/* "delay_imports", "exports" and "tls" members (schema wcos-peload/report-v1, revision 2). */
+static void json_dirs(const pe_image *img, int coverage, json_ctx *dj)
+{
+    char err[256];
+    printf("  \"delay_imports\": {\n    \"dlls\": [");
+    long nd = pe_foreach_delay_import(img, json_import, dj, err, sizeof err);
+    json_close_dll(dj);
+    printf("%s],\n    \"total\": %ld, \"error\": ", dj->ndll ? "\n    " : "", nd < 0 ? dj->ok + dj->missing : nd);
+    if (nd < 0) json_str(err); else printf("null");
+    printf("\n  },\n");
+
+    pe_export_info ei;
+    int hr = pe_export_header(img, &ei, err, sizeof err);
+    printf("  \"exports\": {\"present\": %s, \"dll_name\": ", ei.present ? "true" : "false");
+    if (ei.dll_name) json_str(ei.dll_name); else printf("null");
+    printf(", \"timestamp\": %u, \"ordinal_base\": %u, \"number_of_functions\": %u, \"number_of_names\": %u,\n    \"functions\": [",
+           ei.timestamp, ei.ordinal_base, ei.nfunctions, ei.nnames);
+    jexp_ctx jx = {0};
+    long ne = 0;
+    if (hr == 0) ne = pe_foreach_export(img, json_export, &jx, err, sizeof err);
+    printf("%s],\n    \"total\": %ld, \"error\": ", jx.n ? "\n    " : "", ne < 0 ? jx.n : ne);
+    if (hr != 0 || ne < 0) json_str(err); else printf("null");
+    printf("},\n");
+
+    pe_tls_info t;
+    int tr = pe_tls_read(img, &t, err, sizeof err);
+    printf("  \"tls\": {\"present\": %s", t.present ? "true" : "false");
+    if (t.present) {
+        printf(", \"start_address_of_raw_data\": \"0x%llx\", \"end_address_of_raw_data\": \"0x%llx\", \"raw_data_size\": %llu, \"raw_data_in_image\": %s,\n"
+               "    \"address_of_index\": \"0x%llx\", \"address_of_callbacks\": \"0x%llx\", \"size_of_zero_fill\": %u, \"characteristics\": %u,\n    \"callbacks\": [",
+               (unsigned long long)t.raw_start_va, (unsigned long long)t.raw_end_va,
+               (unsigned long long)(t.raw_end_va - t.raw_start_va), t.raw_in_image ? "true" : "false",
+               (unsigned long long)t.index_va, (unsigned long long)t.callbacks_va, t.zero_fill, t.characteristics);
+        for (uint32_t i = 0; i < t.ncallbacks; i++) printf("%s\"0x%llx\"", i ? ", " : "", (unsigned long long)t.callbacks[i]);
+        printf("], \"error\": ");
+        if (tr != 0) json_str(err); else printf("null");
+    }
+    printf("},\n");
+    (void)coverage;
+}
+
 static void report_json(const pe_image *img, const char *path, int coverage)
 {
     char err[256];
-    printf("{\n  \"schema\": \"wcos-peload/report-v1\",\n  \"file\": ");
+    printf("{\n  \"schema\": \"wcos-peload/report-v1\",\n  \"schema_revision\": 2,\n  \"file\": ");
     json_str(path);
     printf(",\n  \"format\": \"%s\", \"is64\": %s, \"machine\": ", img->is64 ? "PE32+" : "PE32", img->is64 ? "true" : "false");
     json_str(pe_machine_name(img->machine));
@@ -179,13 +292,18 @@ static void report_json(const pe_image *img, const char *path, int coverage)
     json_close_dll(&jc);
     printf("%s],\n    \"total\": %ld, \"error\": ", jc.ndll ? "\n    " : "", ni < 0 ? jc.ok + jc.missing : ni);
     if (ni < 0) json_str(err); else printf("null");
-    printf("\n  },\n  \"coverage\": ");
+    printf("\n  },\n");
+    json_ctx dj = {0};
+    dj.coverage = coverage;
+    json_dirs(img, coverage, &dj);
+    printf("  \"coverage\": ");
     if (coverage) {
         long total = jc.ok + jc.missing;
         printf("{\"resolver\": \"wcos-m0-shim\", \"resolver_exports\": %d, \"implemented\": %ld, \"missing\": %ld, \"total\": %ld, \"percent\": ",
                win32_export_count(), jc.ok, jc.missing, total);
         if (total > 0) printf("%.1f", 100.0 * jc.ok / total); else printf("null");
-        printf(", \"complete\": %s}", ni < 0 ? "false" : "true");
+        printf(", \"complete\": %s, \"delay_implemented\": %ld, \"delay_missing\": %ld, \"delay_total\": %ld}",
+               ni < 0 ? "false" : "true", dj.ok, dj.missing, dj.ok + dj.missing);
     } else printf("null");
     long counts[16] = {0};
     long nr = pe_foreach_reloc(img, count_reloc, counts, err, sizeof err);
