@@ -62,11 +62,33 @@ for n in ("allow", "deny", "denyunset", "wsallow", "wstest", "fallback"):
 PY
   if [ -e "$TMP/checked/SKIP" ]; then skip "nft -c: $(cat "$TMP/checked/SKIP")"
   else
+    # Functional probe (nft -c, nothing installed): control rule, then level-1 and level-2 'socket cgroupv2'
+    # rules against dirs that exist, then the paths the checked rules use. Skip only if the probe for the
+    # levels used fails while the control passes. WCOS_TEST_NFT_PROBE_FAIL forces probe failures in tests.
+    PROBE=$(python3 "$G/../tests/cgroup2_fs.py" --probe "$NFT" "$TMP"/checked/*.nft 2>/dev/null)
+    PDEC=${PROBE%%$'\t'*}; PMSG=${PROBE#*$'\t'}
+    NFTFAIL=0
+    if [ "$PDEC" = skip ]; then skip "nft -c: $PMSG"
+    else
+    if [ "$PDEC" = fail ]; then bad "nft -c probe: $PMSG"; NFTFAIL=1; fi
+    if [ "$PDEC" = run ] && [ -n "$PMSG" ]; then echo "  note $PMSG"; fi
     for n in allow deny denyunset wsallow wstest fallback; do
-      if unshare -rn "$NFT" -c -f "$TMP/checked/$n.nft" >"$TMP/nftc.out" 2>&1; then ok "nft -c accepts $n.nft (cgroup paths mapped to real dirs)"; else bad "nft -c rejects $n.nft: $(head -n 2 "$TMP/nftc.out")"; fi
+      if unshare -rn "$NFT" -c -f "$TMP/checked/$n.nft" >"$TMP/nftc.out" 2>&1; then ok "nft -c accepts $n.nft (cgroup paths mapped to real dirs)"; else bad "nft -c rejects $n.nft: $(head -n 2 "$TMP/nftc.out")"; NFTFAIL=1; fi
     done
     printf 'table inet wcos_fw {\n\tchain c {\n\t\tnot-a-statement\n\t}\n}\n' > "$TMP/broken.nft"
     if unshare -rn "$NFT" -c -f "$TMP/broken.nft" >/dev/null 2>&1; then bad "nft -c sanity: a broken ruleset was accepted"; else ok "nft -c sanity: a broken ruleset is rejected"; fi
+    # On any nft failure, one diagnostic line so the log shows the cgroup view of this host.
+    if [ "$NFTFAIL" = 1 ]; then echo "  diag $(python3 "$G/../tests/cgroup2_fs.py" --diag $(python3 - "$TMP/checked" <<'PY'
+import glob, re, sys
+seen = []
+for f in sorted(glob.glob(sys.argv[1] + "/*.nft")):
+    for _, p in re.findall(r'socket cgroupv2 level (\d+) "([^"]*)"', open(f).read()):
+        if p not in seen:
+            seen.append(p)
+print(" ".join(seen))
+PY
+))"; fi
+    fi
   fi
   fi
 fi

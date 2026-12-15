@@ -614,6 +614,27 @@ def unshare_works():
     return None if r.returncode == 0 else "unshare -rn not permitted: " + r.stderr.strip()[:120]
 
 
+def cgroupv2_gate(testcase, nft, literals, root=None):
+    """Skip or fail before an nft 'socket cgroupv2' check, based on the functional probe.
+    skip: the probe for the levels used fails while the control rule compiles (host nft/kernel problem).
+    fail: the probe passes but a literal path used by the rules does not compile or does not exist."""
+    decision, text = cgroup2_fs.probe(nft, literals, root)
+    if decision == "skip":
+        testcase.skipTest(text)
+    if decision == "fail":
+        testcase.fail(text)
+    if text:
+        print("  note " + text)
+
+
+def script_literals(script):
+    out = []
+    for lvl, path in re.findall(r'socket cgroupv2 level (\d+) "([^"]*)"', script):
+        if (int(lvl), path) not in out:
+            out.append((int(lvl), path))
+    return out
+
+
 class NftSyntaxTests(unittest.TestCase):
     """'nft -c -f' inside 'unshare -rn' (needs no real privileges). Both example policies are checked with
     their fictional cgroups replaced by real, existing cgroup directories, because nft resolves the
@@ -630,14 +651,22 @@ class NftSyntaxTests(unittest.TestCase):
         if why:
             self.skipTest(why)
         real = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)) and fp.CG_COMPONENT_RE.match(n)) if os.path.isdir(root) else []
-        checked = []
+        checked, scripts = [], []
         for name in ("default-allow", "default-deny"):
             p = fp.load_policy(os.path.join(EXAMPLES, name + ".toml"))
             if len(real) < len(p.apps):
                 self.skipTest(f"need {len(p.apps)} real cgroup dirs under {root}, found {len(real)}")
             p = dataclasses.replace(p, apps=tuple(dataclasses.replace(a, cgroup=real[i]) for i, a in enumerate(p.apps)))
             script, _, _, _ = fw.generate_for_root(p, root)
+            scripts.append((name, script))
+        lits = []
+        for _, script in scripts:
+            lits += [x for x in script_literals(script) if x not in lits]
+        cgroupv2_gate(self, NFT_BIN, lits, root)
+        for name, script in scripts:
             r = subprocess.run(["unshare", "-rn", NFT_BIN, "-c", "-f", "-"], input=script, capture_output=True, text=True)
+            if r.returncode != 0:
+                print("  " + cgroup2_fs.diagnostic(lits, root))
             self.assertEqual(r.returncode, 0, f"{name}: nft -c rejected the ruleset: {r.stderr}")
             checked.append(name)
         # sanity: the checker really rejects a broken script, so a pass above means something
@@ -658,10 +687,29 @@ class NetnsTests(unittest.TestCase):
         why = cgroup2_fs.cgroup2_problem("/sys/fs/cgroup")
         if why:
             self.skipTest(why)
+        # the netns probe matches on this process's own cgroup and on a second level-1 cgroup
+        lits = []
+        mine = None
+        try:
+            with open("/proc/self/cgroup") as _f:
+                for line in _f:
+                    if line.startswith("0::"):
+                        mine = line.strip()[3:].strip("/")
+        except OSError:
+            pass
+        if mine and fp.CG_COMPONENT_RE.match(mine.split("/")[0]):
+            lits.append((len(mine.split("/")), mine))
+        for n in cgroup2_fs.level1_dirs("/sys/fs/cgroup"):
+            if not mine or n != mine.split("/")[0]:
+                lits.append((1, n))
+                break
+        cgroupv2_gate(self, NFT_BIN, lits, "/sys/fs/cgroup")
         r = subprocess.run(["unshare", "-rn", sys.executable, os.path.join(HERE, "netns_probe.py")], capture_output=True, text=True, timeout=180)
         steps = [l[5:] for l in r.stdout.splitlines() if l.startswith("STEP ")]
         if r.returncode != 0 and not steps and ("nf_tables" in r.stderr or "Operation not supported" in r.stderr or "Operation not permitted" in r.stderr):
             self.skipTest("kernel refuses nftables in an unprivileged namespace: " + r.stderr.strip()[-160:])
+        if r.returncode != 0:
+            print("  " + cgroup2_fs.diagnostic(lits, "/sys/fs/cgroup"))
         self.assertEqual(r.returncode, 0, f"netns probe failed after {len(steps)} step(s)\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
         self.assertIn("NETNS-PROBE-OK", r.stdout)
         print("  netns probe exercised (real nft + kernel, unshare -rn):")
@@ -1265,9 +1313,81 @@ class Cgroup2DetectionTests(unittest.TestCase):
         t = NftSyntaxTests("test_generated_rulesets_pass_nft_check")
         res = unittest.TestResult()
         t.run(res)
+        decision, text = cgroup2_fs.probe(NFT_BIN, [], "/sys/fs/cgroup") if NFT_BIN else ("run", "")
+        if decision == "skip":
+            self.assertEqual(len(res.skipped), 1, "probe failed, so the syntax check must skip: " + text)
+            return
         self.assertEqual(res.failures + res.errors, [])
         if NFT_BIN and not unshare_works():
-            self.assertEqual(res.skipped, [], "must not skip on a real cgroup2 host")
+            self.assertEqual(res.skipped, [], "must not skip when the cgroup2 host compiles 'socket cgroupv2'")
+
+
+    def _run_syntax(self):
+        t = NftSyntaxTests("test_generated_rulesets_pass_nft_check")
+        res = unittest.TestResult()
+        t.run(res)
+        return res
+
+    def _need_nft(self):
+        if not NFT_BIN or unshare_works() or cgroup2_fs.cgroup2_problem("/sys/fs/cgroup"):
+            self.skipTest("nft, unshare or cgroup2 unavailable")
+        if any(os.environ.get(k) for k in ("WCOS_TEST_NFT_PROBE_FAIL", "WCOS_TEST_NFT_LITERAL_FAIL")):
+            self.skipTest("a forced-probe variable is already set in the environment")
+
+    def test_forced_probe_failure_skips(self):
+        self._need_nft()
+        with mock_env("WCOS_TEST_NFT_PROBE_FAIL", "1"):
+            res = self._run_syntax()
+            t = NetnsTests("test_real_kernel_in_user_net_namespace")
+            res2 = unittest.TestResult()
+            t.run(res2)
+        self.assertEqual(res.failures + res.errors, [])
+        self.assertEqual(len(res.skipped), 1, res.skipped)
+        self.assertIn("host nft/kernel cannot compile 'socket cgroupv2' (probe:", res.skipped[0][1])
+        self.assertEqual(res2.failures + res2.errors, [])
+        self.assertEqual(len(res2.skipped), 1, res2.skipped)
+
+    def test_forced_control_failure_does_not_skip(self):
+        self._need_nft()
+        with mock_env("WCOS_TEST_NFT_PROBE_FAIL", "control"):
+            decision, text = cgroup2_fs.probe(NFT_BIN, [], "/sys/fs/cgroup")
+            res = self._run_syntax()
+        self.assertEqual(decision, "run")
+        self.assertIn("not skipping", text)
+        self.assertEqual(res.skipped, [], "a broken control rule must not cause a skip")
+
+    def test_literal_path_failure_fails_not_skips(self):
+        self._need_nft()
+        with mock_env("WCOS_TEST_NFT_LITERAL_FAIL", "1"):
+            res = self._run_syntax()
+        self.assertEqual(res.skipped, [])
+        self.assertEqual(len(res.failures), 1, res.failures)
+        self.assertIn("path or cgroup namespace problem", res.failures[0][1])
+
+    def test_probe_passes_on_this_host_or_reports_skip(self):
+        self._need_nft()
+        decision, text = cgroup2_fs.probe(NFT_BIN, [], "/sys/fs/cgroup")
+        self.assertIn(decision, ("run", "skip"))
+        if decision == "run":
+            self.assertEqual(text, "")
+
+
+class _Env:
+    def __init__(self, k, v):
+        self.k, self.v = k, v
+
+    def __enter__(self):
+        self.old = os.environ.get(self.k)
+        os.environ[self.k] = self.v
+
+    def __exit__(self, *a):
+        if self.old is None:
+            os.environ.pop(self.k, None)
+        else:
+            os.environ[self.k] = self.old
+
+
+mock_env = _Env
 
 
 if __name__ == "__main__":

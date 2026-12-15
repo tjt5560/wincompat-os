@@ -44,3 +44,28 @@ boot.sh prints the sha256 of the kernel image and of the initramfs it booted.
 
 ## What it does not cover
 The python CLI inside the guest (no python in the initramfs; the pre-generated rulesets are applied with nft directly, the CLI paths are covered by `tests/netns_probe.py`), the real launcher and systemd scopes, ICMPv6 ND and DHCP traffic.
+
+## Host-side nft cgroupv2 checks on the test PC (Dec 15, 2026)
+
+- First theory (973b7b1) was wrong. We assumed the nft failures on the test PC came from `/sys/fs/cgroup`
+  not being a cgroup2 mount. The rerun disproved that: `stat -f -c %T /sys/fs/cgroup` was `cgroup2fs`,
+  the mount was cgroup2, and the named directories existed, yet the checks still failed with
+  `Could not process rule: No such file or directory`.
+- Confirmed cause (Kernel, read-only on the test PC, logs `C:\WCOS-VM\logs\20261215-1848-kernel-nftprobe.log`
+  and `C:\WCOS-VM\logs\20261215-1848-kernel-nftprobe2.log`): the test PC's WSL kernel 6.18.58.1 has
+  `# CONFIG_NFT_SOCKET is not set`, and `modprobe nft_socket` fails. `/sys/fs/cgroup/init.scope` exists.
+  The control rule `meta l4proto tcp accept` returns rc 0, while `socket cgroupv2 level 1 "init.scope" accept`
+  fails with `Error: Could not process rule: No such file or directory`. On a host with NFT_SOCKET, a path
+  nft cannot find gives a different message, `cgroupv2 path fails: No such file or directory`.
+- Change: the host-side checks (`guest/tests/test_guest_build.sh`, `tests/test_firewall.py`) now run a
+  functional probe (`tests/cgroup2_fs.py --probe`) with `nft -c`. It compiles a control rule, a level-1 and a
+  level-2 `socket cgroupv2` rule against directories that exist, and then the paths the real rules use.
+  A check is skipped only if the probe for the levels it uses fails while the control rule compiles; the skip
+  reason carries the probe's exact nft error. If the control rule also fails, nothing is skipped. If the
+  level probe passes but a path used by the rules does not compile or does not exist, that is a FAIL
+  (path or cgroup namespace problem). On any nft failure one diagnostic line is printed with
+  `/proc/self/cgroup`, the cgroup namespace, the level-1 entries and whether each path exists.
+  The cgroup2-mount check stays as an extra skip condition.
+- Skip form of the guest build test stays `test_guest_build: 45 passed, 0 failed, 1 skipped`.
+- Fuzz slowdown: confirmed cause is that the test PC has no python3-cryptography, so the openssl
+  command-line fallback runs, at about 90 inputs/s.
