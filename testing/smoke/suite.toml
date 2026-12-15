@@ -142,7 +142,7 @@ tags = ["fast", "compat"]
 name = "boot.qemu.systemd-image"
 cmd = "test -e kernel/systemd-image/work/wcos-systemd.img || { echo 'SKIP: kernel/systemd-image/work/wcos-systemd.img missing (run kernel/systemd-image/build-image.sh)'; exit 77; }; test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing (/usr/share/OVMF/OVMF_{CODE,VARS}_4M.fd)'; exit 77; }; kernel/systemd-image/systemd-boot-test.sh"
 requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
-expect_stdout = ["systemd-boot-test: 12 passed, 0 failed"]
+expect_stdout = ["systemd-boot-test: 12 passed, 0 failed", "WCOS-SELFTEST: lsm=capability,landlock,lockdown,yama,safesetid,bpf,ima,evm\n", "WCOS-SELFTEST: watchdog=present identity=i6300ESB "]
 tags = ["slow", "boot", "kernel"]
 timeout = 300
 
