@@ -13,6 +13,8 @@
 #   make tsan       ThreadSanitizer job (testing/ci/tsan.sh) incl. a seeded-race self-test
 #   make test-ci    unit tests of the CI helpers (testing/ci/)
 #   make change-gate  "every change ships a test" gate; GATE_ARGS="--base origin/main --per-commit"
+#   make fuzz-tools  hypothesis + atheris in the git-ignored venv .venv-fuzz/ (no sudo; PyPI)
+#   make fuzz-python  hypothesis check + atheris runs of the Python fuzz targets (SKIP, exit 77, if absent)
 
 all:
 	$(MAKE) -C compat/peloader all
@@ -41,9 +43,13 @@ test-ci:
 	python3 -m unittest discover -s testing/ci -p 'test_*.py'
 change-gate:
 	python3 testing/ci/check_change_ships_test.py $(GATE_ARGS)
+fuzz-tools:
+	testing/ci/fuzz_tools.sh
+fuzz-python:
+	testing/ci/python_fuzz.sh $(PYFUZZ_SECONDS)
 deps:
 	tools/install-deps.sh
 clean:
 	$(MAKE) -C compat/peloader clean
 	rm -rf testing/results
-.PHONY: all test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate
+.PHONY: all test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python

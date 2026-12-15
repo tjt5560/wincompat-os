@@ -135,6 +135,18 @@ expect_stdout = ["fuzz.sh: libFuzzer OK"]
 tags = ["fast", "compat", "fuzz"]
 timeout = 120
 
+# Python fuzz tools (NEXT_ACTIONS 0.4): hypothesis check + atheris runs of the security team's
+# Python fuzz targets, using the git-ignored venv .venv-fuzz/ ('make fuzz-tools'). SKIPs (exit 77)
+# with a "SKIP: python-fuzz:" line when the venv, hypothesis or atheris is missing.
+[[test]]
+name = "testing.fuzz-tools.python"
+cmd = "testing/ci/python_fuzz.sh 3"
+requires = ["python3", "bash"]
+expect_stdout = ["hypothesis-check: OK", "python-fuzz: atheris 4/4 targets OK", "python-fuzz: OK"]
+forbid_stdout = ["SKIP: python-fuzz", "fell back to the seeded loop"]
+tags = ["fast", "testing", "fuzz"]
+timeout = 120
+
 [[test]]
 name = "compat.corpus"
 cmd = "python3 compat/apps/tests/test_corpus.py"
