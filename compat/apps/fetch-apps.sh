@@ -119,7 +119,8 @@ for h in corpus.get("helper", []):
     cc = shutil.which("x86_64-w64-mingw32-gcc")
     if not cc:
         print(f"SKIP {h['id']:28} (x86_64-w64-mingw32-gcc not installed)"); continue
-    subprocess.run([cc, "-O2", "-s", "-Wall", "-municode", "-o", str(dest / h["file"]),
+    subprocess.run([cc, "-O2", "-s", "-Wall", "-municode", "-Wl,--no-insert-timestamp",
+                    f"-ffile-prefix-map={root}=.", "-o", str(dest / h["file"]),
                     str(root / h["source"]), "-luser32"], check=True)
     print(f"OK   {h['id']:28} {h['file']:16} built from {h['source']}")
 sys.exit(1 if bad else 0)
