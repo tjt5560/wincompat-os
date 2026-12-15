@@ -353,13 +353,27 @@ call log, fd leaks, and the CLI with `--spawn-bus` and stdin control. Marker `db
 Files:
 
 - `security/scanner-proto/systemd/wcos-security-broker.service`: `Type=dbus`, `BusName=org.wcos.Security1`,
-  `ExecReload=/bin/kill -HUP $MAINPID` (SIGHUP reloads the definitions), `Restart=on-failure`, a start limit
-  (5 starts in 60 s), `Slice=system.slice`, and deliberately no `User=` (see "Why the unit has no `User=`"). The broker is a system service, not an app, so it
+  `ExecReload=/bin/kill -HUP $MAINPID` (SIGHUP reloads the definitions), `Restart=on-failure` with `RestartSec=500ms`, a start limit
+  (5 starts in 30 s), `Slice=system.slice`, and deliberately no `User=` (see "Why the unit has no `User=`"). The broker is a system service, not an app, so it
   never runs in `wcos.slice` or an `app-<id>.scope`.
 - `security/scanner-proto/dbus/org.wcos.Security1.service`: system-bus activation file, `Name=org.wcos.Security1`,
   `Exec=/bin/false`, `User=root`, `SystemdService=wcos-security-broker.service`. With `SystemdService`, the bus
   daemon asks systemd to start the unit instead of running `Exec`, so `/bin/false` only makes sure nothing is
   started outside systemd.
+
+**Restart timing (Dec 15, 2026, Phase 1 criterion 13).** `Restart=on-failure` restarts the broker after a crash or a
+SIGKILL, `RestartSec=500ms` (it was 2 s). Requirement: after SIGKILL of the main PID the unit is active again with
+a new MainPID, and answers a Scan with `verdict=clean`, within 2000 ms. That leaves 1500 ms for the Python start and
+the bus-name acquisition (`Type=dbus` is only active once the name is owned). The start limit is 5 starts in 30 s:
+with a 500 ms restart delay, a crash loop reaches it in about 2.5 s and the unit then stays failed, so the bus
+activation fails and the launcher blocks the launch (fail closed, never allow). After 30 s without a start the
+counter is clear and the next activation starts the broker again. A SIGTERM or clean exit is not restarted
+(`on-failure`). The guest check is `broker-restart` in the slot 3 payload
+(`guest/sec3-units/usr/local/sbin/wcos-sec3`, section 4b). The unit is baked into the image, so the check runs
+and counts only if `systemctl show -p RestartUSec` is `500ms`. On an older image it prints
+`WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=2s, needs rebuild)` and counts nothing (summary stays
+10). After the rebuild the summary is 11. Not yet observed in the guest: the first measured `restart_ms` comes with
+the first boot of a rebuilt image. The restart time includes the broker's start in software emulation (no KVM).
 
 **Install prefix:** `/usr/lib/wcos/security/`. It holds `wcos_dbus.py` and the modules it imports
 (`wcos_broker.py`, `wcos_scan.py`, `engine_worker.py`, `ipc.py`, `sandbox.py`, `archive_scan.py`,

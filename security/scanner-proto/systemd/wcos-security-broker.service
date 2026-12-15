@@ -13,7 +13,9 @@ Requires=dbus.service
 After=dbus.service
 Before=multi-user.target
 # A broker that keeps crashing stays down (start limit); launches are then blocked, not allowed.
-StartLimitIntervalSec=60s
+# With RestartSec=500ms a crash loop reaches the limit (5 starts) in about 2.5 s; after 30 s without a
+# start the counter is clear again and the next bus activation can start the broker.
+StartLimitIntervalSec=30s
 StartLimitBurst=5
 
 [Service]
@@ -28,8 +30,11 @@ ExecReload=/bin/kill -HUP $MAINPID
 # SIGTERM is handled by the broker and stops it cleanly.
 KillSignal=SIGTERM
 TimeoutStopSec=15s
+# Supervision: a crash or SIGKILL of the main process restarts the broker after 500 ms. The slot 3 guest check
+# (guest/sec3-units, "broker-restart") kills it and requires it back, active with a new MainPID and answering
+# Scan, within 2000 ms. A clean exit (SIGTERM, status 0) is not restarted (Restart=on-failure).
 Restart=on-failure
-RestartSec=2s
+RestartSec=500ms
 # No User=root here, on purpose: a system service already runs as root. With User= set (even to root) and any
 # seccomp-based option below (and no SystemCallFilter), systemd 257 (src/core/exec-invoke.c, keep_seccomp_privileges)
 # removes CAP_SETUID from the process for good before it execs the service, and NoNewPrivileges stops the exec

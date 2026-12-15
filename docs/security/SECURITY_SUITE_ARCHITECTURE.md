@@ -315,7 +315,7 @@ the kernel except for the kernel features it configures (fanotify, BPF-LSM, nfta
 
 | Service | Privilege | Supervision (systemd unit properties) | Behaviour when it fails |
 |---|---|---|---|
-| `wcos-secd` (broker) | small capability set | `Restart=on-failure`, `RestartSec=1`, `WatchdogSec=30`, start-rate limit with a degraded state | restarted in about 1 s; state re-read from disk; status shows "restarting" |
+| `wcos-secd` (broker) | small capability set | `Restart=on-failure`, `RestartSec=500ms` (prototype unit; guest check requires the broker back within 2 s, see ENGINE_BROKER_IPC.md), `WatchdogSec=30`, start-rate limit with a degraded state | restarted in about 1 s; state re-read from disk; status shows "restarting" |
 | `wcos-scan` worker(s) | none; seccomp + namespaces + Landlock | restarted per crash; a crashed worker's file gets verdict `error`, never `clean` | scan continues with the next file; repeated crash on the same file marks it `unscannable` (a parser-bug signal for the fuzz corpus) |
 | firewall manager | `CAP_NET_ADMIN` only | restart + watchdog | the rules already loaded in the kernel keep filtering while the manager restarts; on restart it re-applies the last known good ruleset; a ruleset that fails to load is rolled back automatically |
 | definition update client | unprivileged + broker call to activate | timer-driven, `Restart=on-failure` | a crash during download or verification leaves the active slot untouched; a crash loop after activation triggers rollback to the previous slot |

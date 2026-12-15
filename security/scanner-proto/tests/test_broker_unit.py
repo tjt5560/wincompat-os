@@ -45,6 +45,14 @@ def read(p):
         return f.read()
 
 
+def systemd_seconds(v):
+    """Seconds in a plain systemd time span such as 500ms, 2s or 30s (no compound spans)."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)(ms|s|min)?", v.strip())
+    assert m, v
+    n = float(m.group(1))
+    return n / 1000 if m.group(2) == "ms" else n * 60 if m.group(2) == "min" else n
+
+
 def unit_parser(text):
     cp = configparser.ConfigParser(strict=True, interpolation=None, delimiters=("=",), comment_prefixes=("#", ";"))
     cp.optionxform = str
@@ -79,6 +87,26 @@ class StaticChecks(unittest.TestCase):
         self.assertEqual(s["Restart"], "on-failure")
         self.assertEqual(s.get("User", "root"), "root")
         self.assertEqual(s.get("KillSignal", "SIGTERM"), "SIGTERM")
+
+    def test_restart_supervision(self):
+        """Phase 1 criterion 13: a killed broker is back within 2000 ms (the slot 3 'broker-restart' check).
+        RestartSec=500ms leaves 1500 ms for the start itself. The start limit keeps a crash loop from hammering:
+        5 starts in 30 s, then the unit stays down (fail closed) until the interval has passed."""
+        s = self.unit["Service"]
+        self.assertEqual(s["Restart"], "on-failure")
+        self.assertEqual(s["RestartSec"], "500ms")
+        self.assertLess(systemd_seconds(s["RestartSec"]), 2.0)
+        u = self.unit["Unit"]
+        self.assertEqual(u["StartLimitIntervalSec"], "30s")
+        self.assertEqual(u["StartLimitBurst"], "5")
+        # the limit must be reachable by a crash loop yet leave room for the guest check's own starts
+        # (activation, re-activation, one restart after SIGKILL)
+        self.assertGreaterEqual(int(u["StartLimitBurst"]), 4)
+        self.assertLessEqual(int(u["StartLimitBurst"]) * systemd_seconds(s["RestartSec"]),
+                             systemd_seconds(u["StartLimitIntervalSec"]), "the limit could never be hit")
+        self.assertNotIn("StartLimitAction", u, "no reboot/poweroff action: a stuck broker fails closed, it does not kill the machine")
+        self.assertNotIn("User", s, "User= makes systemd 257 drop CAP_SETUID (05c2f4d)")
+        self.assertNotIn("RestartForceExitStatus", s)
 
     def test_unit_not_in_app_slices(self):
         s = self.unit["Service"]

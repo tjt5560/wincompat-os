@@ -24,7 +24,16 @@ the tree. It then checks, and counts pass/fail for each:
    the engine still detects EICAR.
 4. The launcher scan hook allows the clean file and blocks EICAR with exit code 126.
 5. After a plain stop, the next scan starts the broker again (re-activation is intended).
-6. After stop and mask, the hook blocks the launch with exit code 126 and "scan unavailable".
+6. **Supervision (broker-restart).** SIGKILL the broker's main PID and time how long until the unit is
+   active again with a new MainPID, then a Scan must answer `verdict=clean`. The limit is 2000 ms (the unit
+   has `RestartSec=500ms`). This check is only counted when the image's unit has `RestartSec=500ms`
+   (read with `systemctl show -p RestartUSec`). The broker unit is baked into the image, and an image built
+   with the old `RestartSec=2s` cannot meet the limit, so there the script prints one clearly labelled line
+   and counts nothing:
+   `WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=2s, needs rebuild)`
+   (no PASS, FAIL or SKIP in the label, so no forbid trips on it). It is not a pass. After the image is
+   rebuilt from the current unit the check runs and counts.
+7. After stop and mask, the hook blocks the launch with exit code 126 and "scan unavailable".
 
 If a scan failed, it also prints a diagnosis (journal, and the engine check under each unit
 hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed` and `WCOS-SEC: DONE`.
@@ -44,7 +53,11 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 - `WCOS-SEC: broker-reload PASS RELOAD signal=HUP`
 - `WCOS-SEC: hook-blocks-eicar PASS rc=126`
 - `WCOS-SEC: launch-blocked-masked PASS rc=126 scan unavailable`
-- `WCOS-SEC: summary 10 passed, 0 failed`
+- `WCOS-SEC: summary 10 passed, 0 failed` on an image whose broker unit still has `RestartSec=2s`
+  (together with the `WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=2s, needs rebuild)` line);
+  after the image is rebuilt with `RestartSec=500ms` it must be `summary 11 passed, 0 failed`
+- after the rebuild, also `WCOS-SEC: broker-restart PASS restart_ms=` and ` limit_ms=2000`
+  (full line: `... PASS restart_ms=<n> limit_ms=2000 old_pid=<a> new_pid=<b> nrestarts=<k> answer=clean`)
 - `WCOS-SEC: DONE`
 
 ## Forbid (none may appear)
@@ -53,10 +66,15 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 - `CAPS WARNING`
 - `drop=setuid EPERM`
 - `engine start failed`
-- any `WCOS-SEC:` line containing ` FAIL`
+- any `WCOS-SEC:` line containing ` FAIL` (a failed restart check is `WCOS-SEC: broker-restart FAIL restart_ms=<n> limit_ms=2000 ...`)
+- after the rebuild only: `broker-restart NOT-RUN` (the unit in the image is not the 500 ms one)
 - `WCOS-SYSTEMD-FAIL`
 
 ## Offline check
 
 `tests/smoke.sh` runs `tests/test_guest_payload.py`: the two files exist with the modes above, the
-script parses (`sh -n`), and the tracked payload contains no contiguous EICAR string.
+script parses (`sh -n`), and the tracked payload contains no contiguous EICAR string. It also runs the
+broker-restart block against stub `systemctl`, `kill`, `date` and `sleep` functions and checks every branch: NOT-RUN
+for `RestartSec=2s`, an empty value or any other value (nothing counted), PASS (counted once), too slow, not
+answering, never back or same PID, and broker down before the kill. `tests/test_broker_unit.py` checks the unit
+values (`Restart=on-failure`, `RestartSec=500ms`, start limit 5 in 30 s, no `User=`).
