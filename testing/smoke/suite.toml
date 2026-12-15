@@ -70,7 +70,8 @@ timeout = 600
 name = "boot.qemu.wcos-kernel"
 cmd = "test -e kernel/boot/work/bzImage-wcos && kernel/boot/boot-test.sh kernel/boot/work/bzImage-wcos"
 requires = ["qemu-system-x86_64", "busybox", "cpio"]
-expect_stdout = ["boot-test: 5 passed, 0 failed", "via binfmt_misc", "/dev/ntsync present"]
+expect_stdout = ["boot-test: 5 passed, 0 failed", "via binfmt_misc", "/dev/ntsync present", "initramfs.cpio.gz sha256 "]
+forbid_stdout = ["initrd: (no initrd line in log)"]
 tags = ["slow", "kernel", "boot"]
 timeout = 600
 
