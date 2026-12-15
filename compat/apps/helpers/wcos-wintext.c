@@ -33,6 +33,12 @@
  *                   ok:    post WM_COMMAND IDOK, and if it is still there after 5 s IDYES (message boxes).
  *                 Prints "WINTEXT dialog=<h> class=<c> title=<t>" and "WINTEXT dialog-action=<close|ok>
  *                 gone=<0|1>". Exit 0 dialog gone, 3 dialog still open, 4 no dialog appeared.
+ * --dialog-wait N  with --dialog: wait up to N seconds (default 20) for the dialog to become visible.
+ *                 The dialog must belong to the same process as the main window (same pid).
+ * --wait-enabled N before --close: wait up to N s until the main window is enabled (a window with a modal
+ *                 dialog open is disabled and may ignore WM_CLOSE). Prints "WINTEXT main-enabled=<0|1> waited=<s>".
+ * --close-retry   with --close: wait 10 s, and if the window is still there and enabled, post WM_CLOSE once
+ *                 more (prints "WINTEXT close-retry=1"), then wait 10 s more. Without it: one WM_CLOSE, 20 s.
  * --type TEXT     type TEXT as Unicode characters.
  * With --close it then posts WM_CLOSE to the window and waits up to 20 s for it to go away
  * (prints "WINTEXT closed=1" or "WINTEXT closed=0").
@@ -65,6 +71,8 @@ static const wchar_t *g_cls = L"*";
 static const wchar_t *g_saveas, *g_type;
 static int g_save, g_noedit, g_dump_all;
 static const wchar_t *g_dialog_act;
+static int g_dialog_wait = 20, g_wait_enabled, g_close_retry;
+static DWORD g_main_pid;
 static wchar_t buf_cls[128];
 
 static void put_utf8(const char *label, const wchar_t *w)
@@ -223,6 +231,11 @@ static BOOL CALLBACK dialog_cb(HWND h, LPARAM lp)
     wchar_t cls[128];
     (void)lp;
     if (h == g_found || !IsWindowVisible(h)) return TRUE;
+    if (g_main_pid) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid != g_main_pid) return TRUE;   /* a window of another process (Wine services, tray) is not the app's dialog */
+    }
     cls[0] = 0;
     GetClassNameW(h, cls, 128);
     if (_wcsicmp(cls, L"TApplication") == 0) return TRUE;
@@ -240,7 +253,7 @@ static int wait_gone(HWND h, int quarter_seconds)
 static int dialog_action(const wchar_t *act)
 {
     wchar_t buf[512];
-    for (int t = 0; t < 80 && !g_dlg2; t++) { EnumWindows(dialog_cb, 0); if (!g_dlg2) Sleep(250); }
+    for (int t = 0; t < g_dialog_wait * 4 && !g_dlg2; t++) { EnumWindows(dialog_cb, 0); if (!g_dlg2) Sleep(250); }
     if (!g_dlg2) { printf("WINTEXT dialog=none\n"); return 4; }
     printf("WINTEXT dialog=%p enabled=%d\n", (void *)g_dlg2, IsWindowEnabled(g_dlg2) ? 1 : 0);
     GetClassNameW(g_dlg2, buf, 512); put_utf8("dialog-class", buf);
@@ -305,6 +318,9 @@ int wmain(int argc, wchar_t **argv)
         else if (wcscmp(argv[i], L"--cmd") == 0 && i + 1 < argc) g_cmd = _wtoi(argv[++i]);
         else if (wcscmp(argv[i], L"--dump") == 0) g_dump = 1;
         else if (wcscmp(argv[i], L"--dump-all") == 0) g_dump_all = 1;
+        else if (wcscmp(argv[i], L"--dialog-wait") == 0 && i + 1 < argc) { g_dialog_wait = _wtoi(argv[++i]); if (g_dialog_wait < 1) g_dialog_wait = 1; }
+        else if (wcscmp(argv[i], L"--wait-enabled") == 0 && i + 1 < argc) g_wait_enabled = _wtoi(argv[++i]);
+        else if (wcscmp(argv[i], L"--close-retry") == 0) g_close_retry = 1;
         else if (wcscmp(argv[i], L"--dialog") == 0 && i + 1 < argc) {
             g_dialog_act = argv[++i];
             if (wcscmp(g_dialog_act, L"close") != 0 && wcscmp(g_dialog_act, L"ok") != 0) { fprintf(stderr, "wcos-wintext: --dialog needs close or ok\n"); return 2; }
@@ -312,7 +328,7 @@ int wmain(int argc, wchar_t **argv)
         else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) g_dlgfile = argv[++i];
         else { fprintf(stderr, "wcos-wintext: bad option\n"); return 2; }
     }
-    if (i >= argc) { fprintf(stderr, "usage: wcos-wintext [--class CLASS|*] [--noedit] [--type TEXT] [--saveas FILE] [--save] [--dump] [--dump-all] [--dialog close|ok] [--close] TITLE-SUBSTRING [TIMEOUT-SECONDS]\n"); return 2; }
+    if (i >= argc) { fprintf(stderr, "usage: wcos-wintext [--class CLASS|*] [--noedit] [--type TEXT] [--saveas FILE] [--save] [--dump] [--dump-all] [--dialog close|ok] [--dialog-wait N] [--wait-enabled N] [--close] [--close-retry] TITLE-SUBSTRING [TIMEOUT-SECONDS]\n"); return 2; }
     g_want = argv[i++];
     int timeout = (i < argc) ? _wtoi(argv[i]) : 60;
     if (timeout <= 0) timeout = 60;
@@ -323,6 +339,7 @@ int wmain(int argc, wchar_t **argv)
     if (!g_found) { printf("WINTEXT found=0\n"); return 1; }
     wchar_t buf[512];
     printf("WINTEXT found=1\n");
+    GetWindowThreadProcessId(g_found, &g_main_pid);
     GetWindowTextW(g_found, buf, 512); put_utf8("title", buf);
     GetClassNameW(g_found, buf, 512); put_utf8("class", buf);
     EnumChildWindows(g_found, child_cb, 0);
@@ -384,10 +401,27 @@ int wmain(int argc, wchar_t **argv)
         return rc;
     }
     if (!do_close) return 0;
+    if (g_wait_enabled > 0) {
+        int t = 0;
+        while (t < g_wait_enabled * 4 && IsWindow(g_found) && !IsWindowEnabled(g_found)) { Sleep(250); t++; }
+        printf("WINTEXT main-enabled=%d waited=%d\n", IsWindow(g_found) && IsWindowEnabled(g_found) ? 1 : 0, t / 4);
+        fflush(stdout);
+    }
     PostMessageW(g_found, WM_CLOSE, 0, 0);
-    for (int t = 0; t < 80; t++) {
+    int quarters = g_close_retry ? 40 : 80;
+    for (int t = 0; t < quarters; t++) {
         if (!IsWindow(g_found)) { printf("WINTEXT closed=1\n"); return 0; }
         Sleep(250);
+    }
+    if (g_close_retry && IsWindow(g_found) && IsWindowEnabled(g_found)) {
+        /* The first WM_CLOSE may have been dropped while the app was still starting up or showing a modal dialog. */
+        printf("WINTEXT close-retry=1\n");
+        fflush(stdout);
+        PostMessageW(g_found, WM_CLOSE, 0, 0);
+        for (int t = 0; t < 40; t++) {
+            if (!IsWindow(g_found)) { printf("WINTEXT closed=1\n"); return 0; }
+            Sleep(250);
+        }
     }
     printf("WINTEXT closed=0\n");
     if (g_dump_all) { printf("WINTEXT after-close:\n"); EnumWindows(dump_all_cb, 0); }

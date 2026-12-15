@@ -131,15 +131,23 @@ else:
 
 # winscp-close contract: it passes only when the process is gone (exit-path recorded), never on a kill, and
 # keeps its self-diagnosing evidence (window list, screenshots) for the failure case.
-ok("exit-path=$EXITP" in guest and "exit-path=none" in guest, "winscp-close detail line records exit-path=<wm_close|dialog-close|dialog-ok|none>")
+ok("exit-path=$EXITP" in guest and "exit-path=none" in guest, "winscp-close detail line records exit-path=<...|none>")
+for _ep in ("dialog-close", "dialog-then-wm_close", "wm_close", "dialog-ok", "dialog-ok-then-wm_close", "wm_close-then-dialog-ok"):
+    ok(f"EXITP={_ep}" in guest or f"PRE={_ep}" in guest, f"winscp-close can end with exit-path={_ep}")
 ok("winscp-close.png" in guest and "--dump-all" in guest and "--dialog close" in guest and "--dialog ok" in guest, "winscp-close keeps the post-close screenshot, the window list and the dialog steps")
 _blk = guest[guest.index("# --- 9. WinSCP GUI"):guest.index("\nsummary\n")]
 _pass_lines = [l for l in _blk.splitlines() if "check winscp-close 0" in l]
 _gate = _blk[:_blk.index("check winscp-close 0")]
 ok(len(_pass_lines) == 1 and "$EXITP" in _pass_lines[0] and "kill $WPID" not in _gate and "wineserver -k" not in _gate, "winscp-close: the only PASS call is the process-gone path (no kill before the verdict)")
 ok("wsc_wait" in _blk and "wsc_alive" in _blk, "winscp-close: waits on the WinSCP process itself")
+# order: the Login dialog is closed before the main window gets WM_CLOSE, which waits for the window to be enabled and is re-sent once
+ok(_blk.index("--dialog close --dialog-wait") < _blk.index("--wait-enabled 8 --close --close-retry") < _blk.index("--dialog ok"), "winscp-close order: Login dialog, then main-window WM_CLOSE (enabled-wait + one retry), then IDOK as the last resort")
+ok(_blk.index("exit-path=$EXITP") > 0 and "wsc_digest" in _blk and "wsc_show" in _blk and "cut -c1-300" in _blk, "winscp-close: the detail line puts exit-path and steps first and caps the window list (WinSCP pid, noise classes dropped)")
+ok("$(date +%s) - S )) -lt 60" in _blk, "winscp-close: the last-resort step only runs with time left (bounded total)")
 _wt = (ROOT / "compat/apps/helpers/wcos-wintext.c").read_text()
 ok('L"--dump-all"' in _wt and 'L"--dialog"' in _wt, "wcos-wintext supports --dump-all and --dialog close|ok")
+ok(all(f'L"{o}"' in _wt for o in ("--dialog-wait", "--wait-enabled", "--close-retry")), "wcos-wintext supports --dialog-wait, --wait-enabled and --close-retry")
+ok("g_main_pid" in _wt and "pid != g_main_pid" in _wt, "wcos-wintext --dialog only acts on a window of the main window's process")
 
 # Guest summary contract: the skip count, if any, comes after "N passed, M failed".
 ok("summary $P passed, $F failed${FAILED:+ (failed:$FAILED)}$SKS" in guest, "guest summary keeps '<n> passed, <m> failed' before the skip count")

@@ -286,5 +286,5 @@ files = 4
 plugins = 0
 kind = "gui"
 arch = "x86"
-guest_check = "WinSCP.com /help prints 'WinSCP, Version 6.7.2' (winscp-console-help); WinSCP.exe main window found by wcos-wintext (winscp-window) and the process exits on a polite close (winscp-close: WM_CLOSE to the main window, else WM_CLOSE to the Login dialog, else IDOK/IDYES; PASS only if the process is gone, exit-path= in the detail line)"
+guest_check = "WinSCP.com /help prints 'WinSCP, Version 6.7.2' (winscp-console-help); WinSCP.exe main window found by wcos-wintext (winscp-window); winscp-close ends the process in this order: WM_CLOSE to the startup Login dialog, then WM_CLOSE to the (enabled) main window, re-sent once, then IDOK/IDYES as a last resort. PASS only if the process is gone, never on a kill; the detail line records exit-path=<dialog-close|dialog-then-wm_close|wm_close|dialog-ok|dialog-ok-then-wm_close|wm_close-then-dialog-ok|none> (a cancelled startup Login dialog leaves the main window open: winscp.net/eng/docs/ui_pref_window)"
 status = "not-run"

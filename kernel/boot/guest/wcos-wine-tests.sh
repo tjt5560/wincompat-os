@@ -302,13 +302,23 @@ if command -v Xvfb >/dev/null; then
   # title contains 'WinSCP' and lists all top-level windows (--dump, --dump-all); the full title and class are logged.
   # Launch: WinSCP.exe /ini=nul = the documented default configuration, nothing read from or saved to the registry
   # or an INI file (https://winscp.net/eng/docs/commandline, https://winscp.net/eng/docs/config).
-  # Close: WinSCP shows its Login dialog on startup (https://winscp.net/eng/docs/ui_login) and, by default, exits when
-  # that dialog is closed with no session open (https://winscp.net/eng/docs/ui_pref_window, "Keep main window open when the
-  # last session is closed"). A WM_CLOSE sent to the main window while that dialog is open may therefore do nothing,
-  # so the check tries, in order: WM_CLOSE to the main window (exit-path=wm_close), WM_CLOSE to the dialog (the same as
-  # its Close button or Esc; exit-path=dialog-close), IDOK/IDYES to the dialog (exit-path=dialog-ok). It passes only when the
-  # WinSCP process is really gone; a kill is never a pass. The exit confirmation of the Environment page only applies
-  # with active sessions (https://winscp.net/eng/docs/ui_pref_environment), and there is none here.
+  # Close: WinSCP shows its Login dialog on startup (https://winscp.net/eng/docs/ui_login). Cancelling that dialog does NOT
+  # end the program here: "Keep main window open when the last session is closed" only decides whether the application
+  # closes after the Login dialog that opens automatically when the last session is closed is cancelled
+  # (https://winscp.net/eng/docs/ui_pref_window), so a cancelled startup dialog leaves the main window open with no session
+  # (the first real guest run, wintext-winscp-dlg-close.log: dialog gone, main window enabled and visible, process alive).
+  # And a WM_CLOSE posted to the main window while the dialog is still being created or is modal is lost (same run,
+  # wintext-winscp-close.log: closed=0, the dialog became visible and disabled the main window). So the order is:
+  #   1. close the Login dialog (WM_CLOSE, what its Close button / Esc does); wcos-wintext waits for it to be visible
+  #      (exit-path=dialog-close if the process already ends there);
+  #   2. WM_CLOSE to the main window once it is enabled, re-sent once if it is still there after 10 s
+  #      (exit-path=dialog-then-wm_close; exit-path=wm_close when no dialog ever appeared);
+  #   3. only if still alive and time is left: IDOK/IDYES to a dialog (exit-path=dialog-ok, or dialog-ok-then-wm_close or
+  #      wm_close-then-dialog-ok when a main-window close follows or precedes it).
+  # No session is open, so the exit confirmation of https://winscp.net/eng/docs/ui_pref_environment (active sessions only)
+  # does not apply. It passes only when the WinSCP process is really gone; a kill is never a pass.
+  # The detail line starts with exit-path and steps, then a short list of the WinSCP windows (not the full dump); the full
+  # window lists stay in /results/wintext-winscp-*.log. Worst case is about 110 s (the third step only runs under 60 s).
   if [ -f "$WSCDIR/WinSCP.exe" ] && [ -f $APPS/wcos-wintext.exe ]; then
     t0; wine "$WSCDIR/WinSCP.exe" /ini=nul >$R/winscp-gui.log 2>&1 &
     WPID=$!
@@ -327,38 +337,76 @@ if command -v Xvfb >/dev/null; then
       pgrep -f 'WinSCP\.exe' >/dev/null 2>&1
     }
     wsc_wait() { n=$1; while [ "$n" -gt 0 ] && wsc_alive; do sleep 1; n=$((n-1)); done; ! wsc_alive; }
-    WTT="${WT:-WinSCP}"; EXITP=""; STEPS=""
+    # wsc_show LOG PREFIX: print a short digest of a wintext log: its non-window lines, then only the windows of the WinSCP
+    # process without the helper/tooltip/combo-box noise (the complete list stays in $R/LOG).
+    wsc_mainpid() { sed -n 's/^WINTEXT win .* pid=\([0-9]*\) .*class=TScpCommanderForm .*/\1/p' "$R/$1" 2>/dev/null | head -n 1; }
+    wsc_show() {
+      mp=$(wsc_mainpid "$1")
+      grep -v -E '^WINTEXT (win|window)' "$R/$1" | head -n 12 | sed "s/^/  | $2: /"
+      grep '^WINTEXT win ' "$R/$1" | grep -E "${mp:+ pid=$mp }" | grep -v -E 'class=(TPUtilWindow|ComboLBox|tooltips_class32|Wine IME|IME|TThreadWindow|WinSCPHiddenWindow[0-9]*) ' | head -n 20 | sed "s/^/  | $2: /"
+    }
+    # wsc_digest LOG: class(vis,en) of the WinSCP windows in the last snapshot of that log, noise classes left out
+    wsc_digest() {
+      mp=$(wsc_mainpid "$1")
+      awk -v mp="$mp" '
+        /^WINTEXT after-/ { out = "" }
+        /^WINTEXT win / {
+          if (mp != "" && index($0, " pid=" mp " ") == 0) next
+          if ($0 ~ /class=(TPUtilWindow|ComboLBox|tooltips_class32|Wine IME|IME|TThreadWindow|WinSCPHiddenWindow[0-9]*) /) next
+          v = ""; e = ""; c = ""
+          if (match($0, / vis=[01]/)) v = substr($0, RSTART + 5, 1)
+          if (match($0, / en=[01]/)) e = substr($0, RSTART + 4, 1)
+          if (match($0, / class=[^ ]+/)) c = substr($0, RSTART + 7, RLENGTH - 7)
+          out = out c "(vis=" v ",en=" e ");"
+        }
+        END { sub(/;$/, "", out); print (out == "" ? "none" : out) }' "$R/$1" 2>/dev/null | cut -c1-300
+    }
+    # wsc_shot FILE: screenshot of the guest display, kept as evidence
+    wsc_shot() { xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > "$R/$1" 2>/dev/null && echo "WCOS-WINE: screenshot $1 $(stat -c %s "$R/$1") bytes"; }
+    WTT="${WT:-WinSCP}"; EXITP=""; STEPS=""; DLG=none; RETRY=0
     t0
-    # 1. polite close of the main window; wcos-wintext waits 20 s for the window, then up to 15 s for the process
-    run wintext-winscp-close.log wine $APPS/wcos-wintext.exe --class '*' --dump-all --close "$WTT" 30; rc=$?
-    LASTLOG=wintext-winscp-close.log; STEPS="wm_close(rc=$rc)"
-    if wsc_wait 15; then EXITP=wm_close; fi
-    if [ -z "$EXITP" ]; then
-      # the window survived: keep the evidence (windows, screenshot), then try the dialog
-      sed 's/^/  | winscp wm_close did not end it: /' $R/wintext-winscp-close.log | head -n 30
-      xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/winscp-close.png 2>/dev/null && echo "WCOS-WINE: screenshot winscp-close.png $(stat -c %s $R/winscp-close.png) bytes"
-      # 2. WM_CLOSE to the dialog (what its Close button / Esc does); WinSCP exits when the Login dialog closes with no session
-      run wintext-winscp-dlg-close.log wine $APPS/wcos-wintext.exe --class '*' --dump-all --dialog close "$WTT" 10; drc=$?
-      LASTLOG=wintext-winscp-dlg-close.log; STEPS="$STEPS dialog-close(rc=$drc)"
-      sed 's/^/  | winscp dialog-close: /' $R/$LASTLOG | head -n 30
-      if wsc_wait 15; then EXITP=dialog-close; fi
+    # 1. the Login dialog first: wait up to 30 s for it to be visible, then WM_CLOSE to it
+    run wintext-winscp-dlg-close.log wine $APPS/wcos-wintext.exe --class '*' --dump-all --dialog close --dialog-wait 30 "$WTT" 10; drc=$?
+    LASTLOG=wintext-winscp-dlg-close.log; STEPS="dialog-close(rc=$drc)"
+    wsc_show "$LASTLOG" "winscp dialog-close"
+    if [ "$drc" -eq 0 ]; then
+      DLG=closed
+      if wsc_wait 3; then EXITP=dialog-close; fi
     fi
+    # 2. WM_CLOSE to the main window once it is enabled; wcos-wintext re-sends it once after 10 s
     if [ -z "$EXITP" ]; then
-      # 3. press the dialog's default button (IDOK, then IDYES for message boxes)
-      run wintext-winscp-dlg-ok.log wine $APPS/wcos-wintext.exe --class '*' --dump-all --dialog ok "$WTT" 10; drc=$?
-      LASTLOG=wintext-winscp-dlg-ok.log; STEPS="$STEPS dialog-ok(rc=$drc)"
-      sed 's/^/  | winscp dialog-ok: /' $R/$LASTLOG | head -n 30
-      if wsc_wait 15; then EXITP=dialog-ok; fi
+      wsc_shot winscp-close.png
+      run wintext-winscp-close.log wine $APPS/wcos-wintext.exe --class '*' --dump-all --wait-enabled 8 --close --close-retry "$WTT" 10; rc=$?
+      LASTLOG=wintext-winscp-close.log; STEPS="$STEPS wm_close(rc=$rc)"
+      grep -q '^WINTEXT close-retry=1' $R/$LASTLOG && RETRY=1
+      wsc_show "$LASTLOG" "winscp wm_close"
+      if wsc_wait 10; then
+        if [ "$DLG" = closed ]; then EXITP=dialog-then-wm_close; else EXITP=wm_close; fi
+      fi
+    fi
+    # 3. still alive and time left: IDOK, then IDYES, to a dialog that is up (a confirmation or message box)
+    if [ -z "$EXITP" ] && [ $(( $(date +%s) - S )) -lt 60 ]; then
+      run wintext-winscp-dlg-ok.log wine $APPS/wcos-wintext.exe --class '*' --dump-all --dialog ok --dialog-wait 4 "$WTT" 10; orc=$?
+      LASTLOG=wintext-winscp-dlg-ok.log; STEPS="$STEPS dialog-ok(rc=$orc)"
+      wsc_show "$LASTLOG" "winscp dialog-ok"
+      if [ "$orc" -eq 0 ]; then
+        if [ "$DLG" = closed ]; then PRE=dialog-ok-then-wm_close; else PRE=wm_close-then-dialog-ok; fi
+        if wsc_wait 5; then EXITP=dialog-ok
+        else
+          run wintext-winscp-close2.log wine $APPS/wcos-wintext.exe --class '*' --dump-all --wait-enabled 5 --close "$WTT" 5; rc=$?
+          LASTLOG=wintext-winscp-close2.log; STEPS="$STEPS wm_close(rc=$rc)"
+          if wsc_wait 6; then EXITP=$PRE; fi
+        fi
+      fi
     fi
     if [ -n "$EXITP" ]; then gone=0; else
       gone=1
-      xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/winscp-close-final.png 2>/dev/null && echo "WCOS-WINE: screenshot winscp-close-final.png $(stat -c %s $R/winscp-close-final.png) bytes"
+      wsc_shot winscp-close-final.png
     fi
-    WINS=$(grep '^WINTEXT win ' $R/$LASTLOG 2>/dev/null | sed 's/WINTEXT win //' | tr '\n' ';' | cut -c1-600)
     if [ "$gone" -eq 0 ]; then
-      check winscp-close 0 "exit-path=$EXITP; steps: $STEPS; WinSCP process exited without a kill"
+      check winscp-close 0 "exit-path=$EXITP; steps: $STEPS; close-retry=$RETRY; WinSCP process exited without a kill"
     else
-      check winscp-close 1 "exit-path=none, process still running (killed afterwards so later checks are unaffected); steps: $STEPS; windows: $WINS; last log tail: $(tail_log $LASTLOG)"
+      check winscp-close 1 "exit-path=none, process still running (killed afterwards so later checks are unaffected); steps: $STEPS; close-retry=$RETRY; windows: $(wsc_digest "$LASTLOG"); app output tail: $(tail_log winscp-gui.log)"
     fi
     kill $WPID 2>/dev/null
     wineserver -k
