@@ -506,6 +506,26 @@ def diag_wine_dirs(prefix):
     return out
 
 
+def diag_df(prefix, run=None):
+    """Free space of the filesystem holding the Wine prefix (or its nearest existing parent), from `df -Pk`. The
+    Available column is what a non-root user can still write (root-reserved blocks excluded). One bounded line;
+    a missing df or odd output is reported as a line, never an error."""
+    run = run or (lambda argv: _cmd_text(argv, timeout=15))
+    path = prefix
+    while path and path != "/" and not os.path.exists(path):
+        path = os.path.dirname(path)
+    path = path or "/"
+    try:
+        text = run(["df", "-Pk", path])
+    except Exception as e:   # df must never fail the launch
+        return ["prefix=%s unavailable (%s)" % (prefix, type(e).__name__)]
+    for l in text.splitlines()[1:]:
+        m = re.search(r"\s(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(\S.*)$", l)
+        if m:
+            return ["prefix=%s avail_kib=%s size_kib=%s used_kib=%s mount=%s" % (prefix, m.group(3), m.group(1), m.group(2), m.group(4))]
+    return ["prefix=%s unavailable (no df output)" % prefix]
+
+
 def first_launch_diag(child_pid, elapsed, why="still running"):
     """All diag lines (without the marker), bounded to DIAG_MAX_LINES - 2."""
     secs = []
@@ -513,6 +533,7 @@ def first_launch_diag(child_pid, elapsed, why="still running"):
     secs.append(("ps", diag_ps_select(_cmd_text(["ps", "-eo", "pid,ppid,user,stat,etimes,pcpu,rss,args"]))))
     secs.append(("prefix", diag_prefix_listing(PREFIX_DIR)))
     secs.append(("winedirs", diag_wine_dirs(PREFIX_DIR)))
+    secs.append(("df", diag_df(PREFIX_DIR)))
     secs.append(("stdout", diag_tail(FIRST_OUT)))
     secs.append(("stderr", diag_tail(FIRST_ERR)))
     secs.append(("journal", diag_journal_select(_cmd_text(["journalctl", "-b", "--no-pager", "-o", "short-monotonic",

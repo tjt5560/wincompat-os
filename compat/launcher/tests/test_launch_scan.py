@@ -429,5 +429,24 @@ with tempfile.TemporaryDirectory() as _wp:
     check(_wd == ["windows/system32 exists=yes entries=1 kernel32.dll=yes", "windows/syswow64 exists=no (No such file or directory)",
                   "system.reg arch=win64", ".update-timestamp 1750000000"], "diag wine dirs: %r" % _wd)
 
+# diag df: free space of the prefix's filesystem, one bounded line, never an error
+_DF = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda2 2883584 1317632 1603840 46% /\n"
+_d = G.diag_df("/var/lib/wcos-app/.wcos/prefix", run=lambda argv: _DF)
+check(_d == ["prefix=/var/lib/wcos-app/.wcos/prefix avail_kib=1603840 size_kib=2883584 used_kib=1317632 mount=/"], "diag df: parsed from df -Pk: %r" % _d)
+_seen = []
+with tempfile.TemporaryDirectory() as _dp:
+    _d = G.diag_df(os.path.join(_dp, "no", "such", "prefix"), run=lambda argv: _seen.append(argv) or _DF)
+    check(_seen == [["df", "-Pk", _dp]] and len(_d) == 1, "diag df: a missing prefix falls back to its nearest existing parent: %r" % _seen)
+check(len(G.diag_df("/x", run=lambda argv: "(df failed: [Errno 2] No such file or directory: 'df')")) == 1
+      and "unavailable" in G.diag_df("/x", run=lambda argv: "garbage")[0], "diag df: odd df output is one 'unavailable' line")
+def _boom(argv):
+    raise OSError("no df")
+check(G.diag_df("/x", run=_boom) == ["prefix=/x unavailable (OSError)"], "diag df: a raising df never fails the launch")
+check(len(G.diag_df(G.PREFIX_DIR)) == 1 and G.diag_df(G.PREFIX_DIR)[0].startswith("prefix=" + G.PREFIX_DIR), "diag df: real df on this host is one line")
+check(len(G.diag_df("/" + "p" * 4000, run=lambda argv: _DF)) == 1 and len(G.diag_clean(G.diag_df("/" + "p" * 4000, run=lambda argv: _DF)[0])) <= G.DIAG_LINE_MAX,
+      "diag df: one line, cut to the line cap by diag_clean")
+check(_src.count('secs.append(("df", diag_df(PREFIX_DIR)))') == 1 and _src.index('("df", diag_df') > _src.index('("winedirs"')
+      and "df -Pk" in _src and _src.index('("df", diag_df') < _src.index('("stdout"'), "first_launch_diag includes the df section next to winedirs")
+
 print("test_launch_scan: OK" if not failures else "test_launch_scan: FAILED (%d)" % len(failures))
 sys.exit(1 if failures else 0)
