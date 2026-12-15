@@ -5,12 +5,18 @@ Runs the [[test]] entries of suite.toml, prints a table, and writes
 testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
 
   smoke.py [--tags fast,slow|all] [--only NAME_SUBSTRING] [--suite FILE]
-           [--results-dir DIR] [--list]
+           [--results-dir DIR] [--list] [--runner NAME]
 
   --list         print the selected tests (name, tags, timeout, requires, whether a missing
                  tool would make it SKIP) and exit 0 without running anything or writing results.
   --tags all     select every test regardless of tags.
   --results-dir  where run directories go (default: <repo>/testing/results).
+  --runner NAME  label for the machine/runner this run happened on (e.g. box, minipc-whpx).
+                 Default: $WCOS_RUNNER, else "box" on Linux and the host OS name elsewhere.
+                 1-40 chars of [A-Za-z0-9._-], starting with a letter or digit. It is recorded in
+                 summary.json/junit.xml and becomes part of the run directory name:
+                 <YYYYmmdd-HHMMSS>-<runner>-<4 hex>. $WCOS_QEMU_ACCEL (e.g. whpx, tcg, kvm) is
+                 recorded as machine.qemu_accel; default "tcg" on Linux, "unknown" elsewhere.
 
 Skip: besides a missing tool in `requires`, a test that exits with the skip exit code (default 77,
 the automake convention; per-entry `skip_exit_code = N`, or `skip_exit_code = false` to disable) is
@@ -23,10 +29,12 @@ process tree of the test is killed so no orphans (e.g. a QEMU) keep running.
 
 Exit code: 0 if no test failed or timed out (skips are allowed), 1 otherwise.
 
-Run ids are <YYYYmmdd-HHMMSS>-<4 hex>, created with an exclusive mkdir, so concurrent runs in the
-same second never collide. summary.json (schema 2) records what is needed to reproduce a run: git
+Run ids are <YYYYmmdd-HHMMSS>-<runner>-<4 hex>, created with an exclusive mkdir, so concurrent runs in the
+same second never collide. summary.json (schema 3) records what is needed to reproduce a run: git
 SHA + dirty flag, runner host/ID, suite hash, sha256 of the kernel/rootfs images the executed tests
-referenced, and the exact command to re-run it. A test may name extra images explicitly with
+referenced, the exact command to re-run it, the runner label and a machine block (hostname,
+platform, OS, CPU model, QEMU accelerator) so mini PC and shared-box timings stay distinguishable.
+Schema 3 only adds fields; every schema 2 key keeps its name and meaning. A test may name extra images explicitly with
 images = ["kernel/boot/work/rootfs-x.ext4"] in suite.toml (optional; old suites need no change).
 """
 import argparse, datetime, hashlib, json, os, pathlib, platform, re, secrets, shutil, signal
@@ -53,6 +61,64 @@ def skip_reason(out, code):
         if line.lstrip().startswith("SKIP:"):
             return line.strip()
     return f"exit {code} (skip exit code)"
+
+
+RUNNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+
+
+def runner_label(cli=None, env=None):
+    """--runner, else $WCOS_RUNNER, else "box" on Linux / the OS name elsewhere. Validated."""
+    env = os.environ if env is None else env
+    if cli is not None:
+        label, src = cli, "--runner"
+    elif env.get("WCOS_RUNNER", "").strip():
+        label, src = env["WCOS_RUNNER"], "$WCOS_RUNNER"
+    else:
+        label, src = ("box" if sys.platform.startswith("linux") else (sys.platform or "unknown")), "default"
+    label = label.strip().lower()
+    if not RUNNER_RE.fullmatch(label):
+        raise ValueError(f"{src}: invalid runner label {label!r} (1-40 chars of [A-Za-z0-9._-], "
+                         "starting with a letter or digit)")
+    return label
+
+
+def cpu_model():
+    """CPU model string, cheaply; None if it cannot be found."""
+    try:
+        for line in pathlib.Path("/proc/cpuinfo").read_text(errors="replace").splitlines():
+            k, _, v = line.partition(":")
+            if k.strip().lower() in ("model name", "hardware", "cpu model") and v.strip():
+                return v.strip()
+    except OSError:
+        pass
+    if sys.platform == "win32":
+        v = os.environ.get("PROCESSOR_IDENTIFIER")
+        if v:
+            return v
+    try:
+        p = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                           timeout=5)
+        if p.returncode == 0 and p.stdout.strip():
+            return p.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return platform.processor() or None
+
+
+def machine_info(label, env=None):
+    """Where the run happened: enough to keep mini PC (WHPX) and box (TCG) timings apart."""
+    env = os.environ if env is None else env
+    accel = env.get("WCOS_QEMU_ACCEL", "").strip().lower()
+    return {"runner": label,
+            "hostname": socket.gethostname(),
+            "platform": platform.platform(),
+            "os": platform.system(),
+            "os_release": platform.release(),
+            "arch": platform.machine(),
+            "cpu_model": cpu_model(),
+            "cpus": os.cpu_count(),
+            "qemu_accel": accel or ("tcg" if sys.platform.startswith("linux") else "unknown"),
+            "qemu_accel_source": "WCOS_QEMU_ACCEL" if accel else "default"}
 
 
 IMAGE_RE = re.compile(r"kernel/boot/work/[A-Za-z0-9_./+-]+")
@@ -137,8 +203,11 @@ def write_junit(results, path, meta):
                        errors=n("timeout"), skipped=n("skip"), timestamp=meta["started"],
                        time=str(round(sum(r["seconds"] for r in results), 2)))
     props = ET.SubElement(suite, "properties")
-    for k in ("git_full", "dirty", "runner_id", "run_id"):
+    for k in ("git_full", "dirty", "runner_id", "run_id", "runner_label"):
         ET.SubElement(props, "property", name=k, value=str(meta[k]))
+    m = meta["machine"]
+    for k in ("hostname", "os", "platform", "cpu_model", "qemu_accel"):
+        ET.SubElement(props, "property", name=f"machine.{k}", value="" if m[k] is None else str(m[k]))
     for r in results:
         tc = ET.SubElement(suite, "testcase", classname="smoke", name=r["name"], time=str(r["seconds"]))
         if r["status"] == "fail":
@@ -277,10 +346,10 @@ def list_tests(all_tests, selected):
     print(f"smoke: {len(sel)} of {len(all_tests)} tests selected")
 
 
-def new_run_dir(root):
+def new_run_dir(root, label="box"):
     root.mkdir(parents=True, exist_ok=True)
     while True:
-        run_id = f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        run_id = f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{label}-{secrets.token_hex(2)}"
         try:
             (root / run_id).mkdir()  # exclusive: raises if it exists
             return run_id, root / run_id
@@ -303,14 +372,20 @@ def main():
     ap.add_argument("--suite", default=str(ROOT / "testing/smoke/suite.toml"))
     ap.add_argument("--results-dir", default=str(ROOT / "testing/results"))
     ap.add_argument("--list", action="store_true", help="list selected tests and exit")
+    ap.add_argument("--runner", default=None, metavar="NAME",
+                    help="runner/machine label (default: $WCOS_RUNNER, else 'box' on Linux)")
     a = ap.parse_args()
+    try:
+        label = runner_label(a.runner)
+    except ValueError as e:
+        ap.error(str(e))  # exit 2
     tags = set(a.tags.split(","))
     all_tests, tests = select(a.suite, tags, a.only)
     if a.list:
         list_tests(all_tests, tests)
         return 0
     results_root = pathlib.Path(a.results_dir).resolve()
-    run_id, outdir = new_run_dir(results_root)
+    run_id, outdir = new_run_dir(results_root, label)
     started = datetime.datetime.now().astimezone()
     results = []
     for t in tests:
@@ -319,12 +394,14 @@ def main():
         print(f"{r['status'].upper():5} {r['name']:<36} {r['seconds']:7.2f}s  {r['reason']}", flush=True)
     executed = [t for t, r in zip(tests, results) if r["status"] != "skip"]
     counts = {s: sum(r["status"] == s for r in results) for s in ("pass", "fail", "skip", "timeout")}
-    meta = {"run_id": run_id, "started": started.isoformat(timespec="seconds"), **git_state(), **runner_info()}
+    meta = {"run_id": run_id, "started": started.isoformat(timespec="seconds"), **git_state(), **runner_info(),
+            "runner_label": label, "machine": machine_info(label)}
     suite_bytes = pathlib.Path(a.suite).read_bytes()
     rel = lambda p: os.path.relpath(p, ROOT) if str(p).startswith(str(ROOT)) else str(p)
     rerun = ["python3", "testing/smoke/smoke.py", "--tags", a.tags] + (["--only", a.only] if a.only else []) \
+        + ["--runner", label] \
         + ([] if pathlib.Path(a.suite).resolve() == ROOT / "testing/smoke/suite.toml" else ["--suite", rel(a.suite)])
-    summary = {"schema": 2, "tags": sorted(tags), "only": a.only, **meta,
+    summary = {"schema": 3, "tags": sorted(tags), "only": a.only, **meta,
                "finished": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                "suite": rel(pathlib.Path(a.suite).resolve()), "suite_sha256": hashlib.sha256(suite_bytes).hexdigest(),
                "images": image_hashes(executed, results_root), "rerun": " ".join(rerun),
@@ -334,7 +411,8 @@ def main():
     set_latest(results_root, run_id)
     c = counts
     extra = f", {c['timeout']} timed out" if c["timeout"] else ""
-    print(f"smoke: {c['pass']} passed, {c['fail']} failed, {c['skip']} skipped{extra}  -> {rel(outdir)}")
+    print(f"smoke: {c['pass']} passed, {c['fail']} failed, {c['skip']} skipped{extra}  -> {rel(outdir)}"
+          f"  [runner {label}, accel {meta['machine']['qemu_accel']}]")
     return 1 if (c["fail"] or c["timeout"]) else 0
 
 

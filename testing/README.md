@@ -17,6 +17,7 @@ python3 testing/smoke/smoke.py --list        # what would run; nothing is execut
 python3 testing/smoke/smoke.py --tags all --list
 python3 testing/smoke/smoke.py --tags compat --only hello
 python3 testing/smoke/smoke.py --suite other.toml --results-dir /tmp/results
+python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set WCOS_RUNNER)
 ```
 
 - **Statuses:** `pass`, `fail`, `skip` (a `requires` tool is missing) and `timeout`. A timeout is
@@ -24,11 +25,31 @@ python3 testing/smoke/smoke.py --suite other.toml --results-dir /tmp/results
   the test's whole process tree is killed (no orphaned QEMU). JUnit reports it as `<error type="timeout">`.
 - **Tags:** `--tags a,b` selects tests having any of the tags; `--tags all` selects everything.
   `fast` runs on every change; `slow` (QEMU, kernel) on demand or nightly.
-- **Run id:** `YYYYmmdd-HHMMSS-<4 hex>`, created with an exclusive `mkdir`; concurrent runs never
+- **Run id:** `YYYYmmdd-HHMMSS-<runner>-<4 hex>`, created with an exclusive `mkdir`; concurrent runs never
   collide. `testing/results/latest` is switched atomically.
-- **Output line format** is unchanged: `smoke: N passed, N failed, N skipped`; `, N timed out` is
-  appended only when something timed out.
-- **`summary.json` (schema 2)** keeps the old keys (`run_id`, `tags`, `git`, `counts`, `results`);
+- **Output line format:** the counts are unchanged: `smoke: N passed, N failed, N skipped`; `, N timed out` is
+  appended only when something timed out. Since schema 3 the line ends with `  [runner NAME, accel ACCEL]`
+  after the results path.
+- **Runner label (schema 3):** `--runner NAME`, else `$WCOS_RUNNER`, else `box` on Linux (the OS name
+  elsewhere). Allowed: 1-40 chars of `[A-Za-z0-9._-]`, starting with a letter or digit; upper case is
+  lower-cased; anything else is a usage error (exit 2) before any test runs. The label is part of the
+  run directory name, so mini PC and shared-box runs are told apart by name, and is stored as
+  `runner_label` plus a `machine` object:
+
+  | `machine` key | Meaning |
+  |---|---|
+  | `runner` | the runner label (same as `runner_label`) |
+  | `hostname`, `platform`, `os`, `os_release`, `arch` | host identity |
+  | `cpu_model`, `cpus` | CPU model string (`/proc/cpuinfo`, or `PROCESSOR_IDENTIFIER` on Windows) and CPU count |
+  | `qemu_accel`, `qemu_accel_source` | `$WCOS_QEMU_ACCEL` (e.g. `whpx`, `tcg`, `kvm`), else `tcg` on Linux / `unknown` elsewhere; source is `WCOS_QEMU_ACCEL` or `default` |
+
+  JUnit `junit.xml` gets the same as `<property>` entries `runner_label`, `machine.hostname`,
+  `machine.os`, `machine.platform`, `machine.cpu_model`, `machine.qemu_accel`. The final summary line
+  gains `  [runner NAME, accel ACCEL]` after the results path. On the mini PC set e.g.
+  `WCOS_RUNNER=minipc-whpx WCOS_QEMU_ACCEL=whpx` (or `minipc-tcg` / `tcg` for its fallback). The
+  accelerator is whatever the caller declares; smoke.py does not detect it. Unit tests:
+  `testing/ci/test_smoke_runner.py` (run by `make test-ci`).
+- **`summary.json` (schema 3; schema 2 keys unchanged)** keeps the old keys (`run_id`, `tags`, `git`, `counts`, `results`);
   `counts` gains `timeout`. New fields, for reproducibility (M1 AC7):
 
 | Field | Meaning |
