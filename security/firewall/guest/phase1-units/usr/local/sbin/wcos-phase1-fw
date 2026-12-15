@@ -1,0 +1,137 @@
+#!/bin/sh
+# WCOS Phase 1 exit 3 guest check, TEST ONLY (injected with systemd-boot-test.sh --extra-units; never part of the image).
+# Started by wcos-phase1-fw.service after boot-complete and bless-boot, before wcos-selftest.service (which waits for it).
+# The host side (security/firewall/tests/boot-firewall-test.sh) adds a QEMU user-net NIC with a TCP hostfwd and
+# tries to connect to it from the host while this script runs.
+#   inbound : a TCP listener on LISTEN_PORT; connections from the host must be dropped by "inet wcos_fw input"
+#             (counter "in:default-drop" grows, no connection is accepted), while the same port answers on loopback.
+#   outbound: from the guest, ICMP echo to the slirp gateway 10.0.2.2 and a DNS query to 10.0.2.3. Both are answered
+#             by QEMU's user-net itself, so no real internet is needed.
+# Lines start with "PHASE1-FW-GUEST:"; the host script turns them into the PHASE1-FIREWALL verdicts.
+export PYTHONDONTWRITEBYTECODE=1
+PORT=18080
+D=/run/wcos-phase1-fw
+mkdir -p $D
+say() { echo "PHASE1-FW-GUEST: $*"; }
+ind() { sed 's/^/PHASE1-FW-GUEST: | /'; }
+
+say "begin firewall-state=$(cat /run/wcos/firewall.state 2>/dev/null || echo missing) live=$(/usr/libexec/wcos/wcos-fw-live 2>&1) unit=$(systemctl is-active wcos-firewall.service)"
+
+# --- network: the NIC added by the host side (anything but lo)
+IF=""
+i=0
+while [ $i -lt 30 ]; do
+  for n in /sys/class/net/*; do n=${n##*/}; [ "$n" = lo ] || { IF=$n; break; }; done
+  [ -n "$IF" ] && break
+  sleep 1; i=$((i+1))
+done
+if [ -z "$IF" ]; then
+  say "net FAIL no non-loopback interface (QEMU NIC missing)"
+else
+  ip link set "$IF" up
+  ip addr add 10.0.2.15/24 dev "$IF" 2>/dev/null
+  ip route replace default via 10.0.2.2 dev "$IF"
+  i=0; while [ $i -lt 10 ] && ! ip -4 addr show dev "$IF" | grep -q 'inet '; do sleep 1; i=$((i+1)); done
+  say "net IF=$IF addr=$(ip -4 -o addr show dev "$IF" | awk '{print $4}' | tr '\n' ' ')"
+fi
+
+# --- TCP listener
+cat > $D/listen.py <<'PY'
+import socket, sys, threading, time
+port, out = int(sys.argv[1]), sys.argv[2]
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", port)); s.listen(8)
+open(out + ".ready", "w").write("1")
+n = 0
+while True:
+    c, a = s.accept(); n += 1
+    with open(out, "a") as f: f.write("%s:%s\n" % a)
+    try: c.sendall(b"wcos-phase1-fw\n")
+    except OSError: pass
+    c.close()
+PY
+: > $D/accepted.txt
+python3 -B $D/listen.py $PORT $D/accepted.txt > $D/listen.log 2>&1 &
+LPID=$!
+i=0; while [ $i -lt 20 ] && [ ! -e $D/accepted.txt.ready ]; do sleep 0.5; i=$((i+1)); done
+[ -e $D/accepted.txt.ready ] && say "listener ready port=$PORT" || say "listener FAIL $(tr '\n' ' ' < $D/listen.log)"
+# loopback control: the listener itself works, and loopback is allowed by the firewall
+if python3 -B -c 'import socket,sys; s=socket.create_connection(("127.0.0.1",int(sys.argv[1])),5); print(s.recv(20))' $PORT >/dev/null 2>&1; then
+  say "loopback-connect ok"; LO=ok
+else say "loopback-connect FAIL"; LO=fail; fi
+
+cnt() { nft -j list chain inet wcos_fw input 2>/dev/null | python3 -c '
+import json, sys
+want = sys.argv[1]
+try: objs = json.load(sys.stdin)["nftables"]
+except Exception: print("none"); sys.exit()
+for o in objs:
+    r = o.get("rule")
+    if r and r.get("comment") == want:
+        for e in r.get("expr", []):
+            if "counter" in e: print(e["counter"].get("packets", 0)); sys.exit()
+print("none")' "$1"; }
+
+sleep 2
+DROP0=$(cnt in:default-drop); ACC0=$(wc -l < $D/accepted.txt)
+say "READY-FOR-INBOUND port=$PORT drop-counter-before=$DROP0"
+# host side probes during this window
+sleep 25
+DROP1=$(cnt in:default-drop); ACC1=$(wc -l < $D/accepted.txt)
+say "inbound window over: drop-counter $DROP0 -> $DROP1 accepted-total=$ACC1 (loopback control included) sources: $(tr '\n' ' ' < $D/accepted.txt)"
+HOSTACC=$(grep -vc '^127\.' $D/accepted.txt)
+if [ "$LO" = ok ] && [ "$HOSTACC" = 0 ] && [ "$DROP0" != none ] && [ "$DROP1" != none ] && [ "$DROP1" -gt "$DROP0" ]; then
+  say "inbound dropped PASS drop-counter $DROP0->$DROP1 host-connections-accepted=0 loopback-listener=ok"
+else
+  say "inbound dropped FAIL drop-counter $DROP0->$DROP1 host-connections-accepted=$HOSTACC loopback-listener=$LO"
+fi
+
+# --- outbound
+if [ -n "$IF" ]; then
+  cat > $D/out.py <<'PY'
+import socket, struct, sys, time, os
+def cksum(b):
+    if len(b) % 2: b += b"\0"
+    s = sum(struct.unpack("!%dH" % (len(b)//2), b))
+    s = (s >> 16) + (s & 0xffff); s += s >> 16
+    return (~s) & 0xffff
+res = {}
+# ICMP echo to the slirp gateway
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP); s.settimeout(5)
+    ident = os.getpid() & 0xffff
+    h = struct.pack("!BBHHH", 8, 0, 0, ident, 1); p = h[:2] + struct.pack("!H", cksum(h + b"wcos")) + h[4:] + b"wcos"
+    s.sendto(p, ("10.0.2.2", 0))
+    t = time.time()
+    while time.time() - t < 5:
+        d, a = s.recvfrom(200)
+        ihl = (d[0] & 15) * 4
+        if a[0] == "10.0.2.2" and d[ihl] == 0:
+            res["icmp"] = "reply"; break
+    res.setdefault("icmp", "no-reply")
+except Exception as e:
+    res["icmp"] = "error:%s" % type(e).__name__
+# DNS query for example.com to the slirp resolver
+try:
+    q = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"\x07example\x03com\x00" + struct.pack("!HH", 1, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5)
+    s.sendto(q, ("10.0.2.3", 53))
+    d, a = s.recvfrom(512)
+    res["dns"] = "reply" if len(d) > 12 and d[:2] == q[:2] else "bad-reply"
+except Exception as e:
+    res["dns"] = "error:%s" % type(e).__name__
+print("icmp=%s dns=%s" % (res["icmp"], res["dns"]))
+PY
+  OUT=$(timeout 30 python3 -B $D/out.py 2>&1 | tr '\n' ' ')
+  say "outbound result: $OUT"
+  case "$OUT" in
+    *icmp=reply*|*dns=reply*) say "outbound ok PASS $OUT" ;;
+    *) say "outbound ok FAIL $OUT" ;;
+  esac
+else
+  say "outbound ok FAIL no network interface"
+fi
+say "nft ruleset counters:"; nft list table inet wcos_fw 2>&1 | grep -E 'counter|policy' | ind
+kill $LPID 2>/dev/null
+say "DONE"
+exit 0

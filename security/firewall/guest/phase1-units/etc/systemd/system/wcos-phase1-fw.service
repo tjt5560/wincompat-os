@@ -1,0 +1,11 @@
+[Unit]
+Description=WCOS Phase 1 exit 3 firewall check (test-only, injected with --extra-units)
+After=multi-user.target wcos-firewall.service wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wcos-phase1-fw
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=300

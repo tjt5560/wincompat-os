@@ -24,6 +24,7 @@ python3 tests/test_definitions.py && echo "definitions_update OK"
 python3 tests/fuzz_manifest.py && echo "fuzz_manifest OK"
 python3 ../firewall/tests/test_firewall.py && echo "firewall_unit OK"
 python3 ../firewall/tests/fuzz_fw_policy.py && echo "fuzz_fw_policy OK"
+bash ../firewall/tests/test_boot_firewall.sh && echo "boot_firewall_offline OK"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/wcos-sec-smoke.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/scan"
