@@ -33,7 +33,25 @@ the tree. It then checks, and counts pass/fail for each:
    `WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=2s, needs rebuild)`
    (no PASS, FAIL or SKIP in the label, so no forbid trips on it). It is not a pass. After the image is
    rebuilt from the current unit the check runs and counts.
-7. After stop and mask, the hook blocks the launch with exit code 126 and "scan unavailable".
+7. **App id lookup (broker-app-id).** The broker derives the caller's app_id from the D-Bus peer pid
+   (`/proc/<pid>/cgroup`, which must stay readable under the unit's `ProtectControlGroups=yes`) and logs one
+   `wcos-broker: SCAN app_id=<id> reason=<why> peer_pid=<pid> uid=<uid> outcome=<..> label=<exe_path> client_app_id=<claim> client_app_id_ignored=same|mismatch`
+   line per Scan (the journal format Compat reuses). The check runs two Scans as `wcos-app`, both claiming
+   `app_id=sec3` (which the broker must ignore):
+   - inside a transient scope named the way `wcos-run-helper` names them
+     (`systemd-run --scope --uid=wcos-app --gid=wcos-app --slice=wcos.slice --unit=app-sec3probe`; the wrapper
+     prints its own pid and cgroup first and then `exec`s into the D-Bus client, so the pid is the peer pid):
+     the journal must show `app_id=sec3probe reason=scope` with that peer pid;
+   - from the test service itself (cgroup `/system.slice/..`): the journal must show
+     `app_id=unknown reason=not_app_scope`.
+   Both scans must answer `verdict=clean`. If the broker reports `reason=unreadable` the check prints
+   `broker-app-id FAIL cgroup_readable=0 ... BLOCKER-cgroup-unreadable(...)`; that is a blocker, and the
+   unit is never relaxed by the script. The lookup is baked into the image (`wcos_dbus.py`), so an image
+   built before commit c90219e (detected by `def lookup_app_id` in the installed `wcos_dbus.py`) prints one
+   labelled line and counts nothing:
+   `WCOS-SEC: broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild from c90219e or later)`
+   Pass line: `WCOS-SEC: broker-app-id PASS app_id=sec3probe unknown_ok=1 cgroup_readable=1 reason=scope outside_app_id=unknown outside_reason=not_app_scope peer_pid=<n> uid=<n> protect_cgroups=yes client_app_id_ignored=mismatch`.
+8. After stop and mask, the hook blocks the launch with exit code 126 and "scan unavailable".
 
 If a scan failed, it also prints a diagnosis (journal, and the engine check under each unit
 hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed` and `WCOS-SEC: DONE`.
@@ -53,9 +71,13 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 - `WCOS-SEC: broker-reload PASS RELOAD signal=HUP`
 - `WCOS-SEC: hook-blocks-eicar PASS rc=126`
 - `WCOS-SEC: launch-blocked-masked PASS rc=126 scan unavailable`
-- `WCOS-SEC: summary 10 passed, 0 failed` on an image whose broker unit still has `RestartSec=2s`
-  (together with the `WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=2s, needs rebuild)` line);
-  after the image is rebuilt with `RestartSec=500ms` it must be `summary 11 passed, 0 failed`
+- `WCOS-SEC: summary N passed, 0 failed` with N by image:
+  - 10 on an image with the old broker unit (`RestartSec=2s`) and no app_id lookup (both `NOT-RUN` lines printed);
+  - 11 on an image with `RestartSec=500ms` but no app_id lookup, or the reverse;
+  - **12** on an image built from commit fd20ab9 or later (`RestartSec=500ms` and the app_id lookup).
+- after the rebuild, also `WCOS-SEC: broker-app-id PASS app_id=sec3probe unknown_ok=1 cgroup_readable=1` and
+  `wcos-broker: SCAN app_id=sec3probe reason=scope` and `wcos-broker: SCAN app_id=unknown reason=not_app_scope`
+  in the broker journal
 - after the rebuild, also `WCOS-SEC: broker-restart PASS restart_ms=` and ` limit_ms=2000`
   (full line: `... PASS restart_ms=<n> limit_ms=2000 old_pid=<a> new_pid=<b> nrestarts=<k> answer=clean`)
 - `WCOS-SEC: DONE`
@@ -67,7 +89,8 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 - `drop=setuid EPERM`
 - `engine start failed`
 - any `WCOS-SEC:` line containing ` FAIL` (a failed restart check is `WCOS-SEC: broker-restart FAIL restart_ms=<n> limit_ms=2000 ...`)
-- after the rebuild only: `broker-restart NOT-RUN` (the unit in the image is not the 500 ms one)
+- after the rebuild only: `broker-restart NOT-RUN` (the unit in the image is not the 500 ms one) and `broker-app-id NOT-RUN` (no app_id lookup in the image)
+- `broker-app-id FAIL` (a `BLOCKER-cgroup-unreadable` in it means `/proc/<pid>/cgroup` was not readable under `ProtectControlGroups=yes`)
 - `WCOS-SYSTEMD-FAIL`
 
 ## Offline check
@@ -76,5 +99,6 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 script parses (`sh -n`), and the tracked payload contains no contiguous EICAR string. It also runs the
 broker-restart block against stub `systemctl`, `kill`, `date` and `sleep` functions and checks every branch: NOT-RUN
 for `RestartSec=2s`, an empty value or any other value (nothing counted), PASS (counted once), too slow, not
-answering, never back or same PID, and broker down before the kill. `tests/test_broker_unit.py` checks the unit
+answering, never back or same PID, and broker down before the kill. The broker-app-id block (section 4c) is run the same way against stubs, with journal lines produced by the broker's own `_record_scan` (so a format change breaks the test): NOT-RUN without the lookup, PASS (counted once), unreadable cgroup (BLOCKER), wrong app ids, scope not created, missing journal lines, peer pid mismatch, a client claim equal to the derived id, a scan that is not clean and an unhardened unit.
+`tests/test_broker_unit.py` checks the unit
 values (`Restart=on-failure`, `RestartSec=500ms`, start limit 5 in 30 s, no `User=`).

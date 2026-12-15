@@ -22,7 +22,7 @@ def restart_block():
     with open(SCRIPT) as f:
         body = f.read()
     a = body.index("# --- 4b.")
-    b = body.index("# --- 5.")
+    b = body.index("# --- 4c.")
     return body[a:b]
 
 
@@ -157,6 +157,186 @@ class GuestPayload(unittest.TestCase):
             body = f.read()
         self.assertIn(b"printf '%s%s%s'", body)          # assembled at runtime in the guest
         self.assertIn(b"> $D/eicar.com", body)
+
+
+
+def appid_block():
+    """The text of the broker-app-id check (section 4c) of the payload script."""
+    with open(SCRIPT) as f:
+        body = f.read()
+    return body[body.index("# --- 4c."):body.index("# --- 5.")]
+
+
+def real_scan_line(app_id, reason, pid, label, claimed="sec3"):
+    """A SCAN journal line written by the broker's own _record_scan (so the check is tested against the real format)."""
+    import contextlib
+    import io
+    import sys
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(HERE))
+    import wcos_dbus as wd
+    svc = wd.SecurityService(wd.Config())
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            svc._record_scan(app_id, reason, pid, 1001, {"app_id": claimed}, label, "clean")
+    finally:
+        svc.pool.shutdown()
+    return err.getvalue().strip()
+
+
+APPID_HARNESS = r"""
+U=wcos-security-broker.service; P=0; F=0
+say() { echo "WCOS-SEC: $*"; }
+res() { if [ "$2" = PASS ]; then P=$((P+1)); else F=$((F+1)); fi; say "$1 $2 $3"; }
+one() { tr '
+' ' ' | sed 's/ *$//'; }
+sleep() { :; }
+timeout() { shift; "$@"; }
+systemctl() { case "$*" in "show -p ProtectControlGroups --value"*) echo "$PCG" ;; *) echo "unexpected systemctl $*" >&2; return 9 ;; esac; }
+bj() { cat "$T/journal"; }
+scan() { echo "$OUTSIDE_OUT"; }
+"""
+
+CLEAN = "verdict=clean reason_code=clean defs_version=1 detections=0"
+
+
+def run_appid_block(gate=True, pcg="yes", icg="/wcos.slice/app-sec3probe.scope", pid=4242,
+                    inscope_scan=CLEAN, outside_scan=CLEAN, in_line=("sec3probe", "scope", 4242),
+                    out_line=("unknown", "not_app_scope", 77), claimed="sec3", journal=None):
+    with tempfile.TemporaryDirectory() as t:
+        d = os.path.join(t, "d")
+        os.mkdir(d)
+        dbuspy = os.path.join(t, "wcos_dbus.py")
+        with open(dbuspy, "w") as f:
+            f.write("def lookup_app_id(pid):\n    pass\n" if gate else "def nothing():\n    pass\n")
+        lines = []
+        if in_line:
+            lines.append(real_scan_line(in_line[0], in_line[1], in_line[2], d + "/appid-in.exe", claimed))
+        if out_line:
+            lines.append(real_scan_line(out_line[0], out_line[1], out_line[2], d + "/appid-out.exe", claimed))
+        with open(os.path.join(t, "journal"), "w") as f:
+            f.write("\n".join(lines if journal is None else journal) + "\n")
+        os.mkdir(os.path.join(t, "bin"))
+        stub = os.path.join(t, "bin", "systemd-run")      # dash cannot define a function with a '-' in its name
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\necho "$INSCOPE_OUT"\n')
+        os.chmod(stub, 0o755)
+        script = APPID_HARNESS + appid_block() + 'echo "COUNTS P=$P F=$F"\n'
+        env = {"PATH": os.path.join(t, "bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"), "T": t, "D": d, "DBUSPY": dbuspy, "PCG": pcg,
+               "INSCOPE_OUT": "inscope pid=%d cgroup=%s %s" % (pid, icg, inscope_scan), "OUTSIDE_OUT": outside_scan}
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+
+def result_line(out):
+    return [l for l in out.splitlines() if l.startswith("WCOS-SEC: broker-app-id ")]
+
+
+class AppIdCheck(unittest.TestCase):
+    """The broker-app-id check (section 4c), run against stubs: no root, no systemd, no QEMU. The journal lines
+    are produced by the broker's real _record_scan, so a change of the SCAN format breaks these tests."""
+
+    def test_image_without_lookup_prints_not_run_and_counts_nothing(self):
+        rc, out, err = run_appid_block(gate=False)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertEqual(out.splitlines(),
+                         ["WCOS-SEC: broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild from 497fa01 or later)",
+                          "COUNTS P=0 F=0"])
+        for word in ("SKIP", "FAIL", "PASS"):
+            self.assertNotIn(word, out)
+
+    def test_pass_counts_one_with_the_agreed_prefix(self):
+        rc, out, err = run_appid_block()
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=1 F=0", out)
+        (line,) = result_line(out)
+        self.assertTrue(line.startswith("WCOS-SEC: broker-app-id PASS app_id=sec3probe unknown_ok=1 cgroup_readable=1 "), line)
+        self.assertRegex(line, r" reason=scope outside_app_id=unknown outside_reason=not_app_scope peer_pid=4242 uid=1001 "
+                               r"protect_cgroups=yes client_app_id_ignored=mismatch$")
+        self.assertNotIn(" FAIL", out)
+        # the evidence lines carry the broker's own journal format, the one Compat reuses
+        self.assertIn("(4c) journal in-scope : wcos-broker: SCAN app_id=sec3probe reason=scope peer_pid=4242 ", out)
+
+    def test_cgroup_unreadable_is_a_blocker_fail(self):
+        rc, out, _ = run_appid_block(in_line=("unknown", "unreadable", 4242), out_line=("unknown", "unreadable", 77))
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1", out)
+        (line,) = result_line(out)
+        self.assertRegex(line, r"^WCOS-SEC: broker-app-id FAIL cgroup_readable=0 ")
+        self.assertIn("BLOCKER-cgroup-unreadable(in=unreadable,out=unreadable)", line)
+
+    def test_unreadable_only_for_the_in_scope_peer_is_still_a_blocker(self):
+        _, out, _ = run_appid_block(in_line=("unknown", "unreadable", 4242))
+        (line,) = result_line(out)
+        self.assertIn("cgroup_readable=0", line)
+        self.assertIn("BLOCKER-cgroup-unreadable", line)
+
+    def test_in_scope_scan_labelled_unknown_fails(self):
+        _, out, _ = run_appid_block(in_line=("unknown", "not_app_scope", 4242))
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        (line,) = result_line(out)
+        self.assertIn("in-scope-app_id=unknown/reason=not_app_scope(want sec3probe/scope)", line)
+        self.assertIn("cgroup_readable=1", line)
+
+    def test_outside_scan_labelled_with_an_app_id_fails(self):
+        _, out, _ = run_appid_block(out_line=("sec3probe", "scope", 77))
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertIn("outside-app_id=sec3probe/reason=scope(want unknown/not_app_scope)", result_line(out)[0])
+
+    def test_scope_not_created_fails(self):
+        _, out, _ = run_appid_block(icg="/system.slice/wcos-sec3.service")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertIn("scope-not-created(cgroup=/system.slice/wcos-sec3.service)", result_line(out)[0])
+
+    def test_missing_journal_lines_fail(self):
+        _, out, _ = run_appid_block(journal=[""])
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        line = result_line(out)[0]
+        self.assertIn("no-in-scope-SCAN-line", line)
+        self.assertIn("no-outside-SCAN-line", line)
+
+    def test_peer_pid_mismatch_fails(self):
+        _, out, _ = run_appid_block(in_line=("sec3probe", "scope", 9999))
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertIn("peer_pid=9999(want 4242)", result_line(out)[0])
+
+    def test_client_claim_equal_to_derived_is_not_a_proof_and_fails(self):
+        # if the client claim equals the derived id the check cannot show that the claim is ignored
+        _, out, _ = run_appid_block(claimed="sec3probe")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertIn("client-app_id-not-ignored(in=same,out=mismatch)", result_line(out)[0])
+
+    def test_scan_not_clean_and_unhardened_unit_fail(self):
+        _, out, _ = run_appid_block(inscope_scan="ERROR org.wcos.Security1.EngineUnavailable []")
+        self.assertIn("in-scope-scan-not-clean", result_line(out)[0])
+        _, out, _ = run_appid_block(pcg="no")
+        self.assertIn("protectcontrolgroups-not-set", result_line(out)[0])
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+
+    def test_block_sits_after_restart_check_and_before_mask(self):
+        with open(SCRIPT) as f:
+            body = f.read()
+        self.assertLess(body.index("# --- 4b."), body.index("# --- 4c."))
+        self.assertLess(body.index("# --- 4c."), body.index("# --- 5. activation impossible"))
+        blk = appid_block()
+        for needle in ("--scope", "--slice=wcos.slice", "--unit=app-$TID", "--uid=wcos-app", "ProtectControlGroups",
+                       "def lookup_app_id"):
+            self.assertIn(needle, blk)
+        # it must never touch the unit's hardening
+        self.assertNotIn("systemctl set-property", blk)
+        self.assertNotIn("edit", blk.replace("credit", ""))
+
+    def test_gate_string_is_in_the_current_broker_and_not_in_the_old_one(self):
+        with open(os.path.join(os.path.dirname(HERE), "wcos_dbus.py")) as f:
+            self.assertIn("def lookup_app_id", f.read())
+        r = subprocess.run(["git", "show", "497fa01^:security/scanner-proto/wcos_dbus.py"], capture_output=True, text=True,
+                           cwd=os.path.dirname(HERE))
+        if r.returncode != 0:
+            self.skipTest("git history not available")
+        self.assertNotIn("def lookup_app_id", r.stdout)
+
+    def test_wrapper_scope_name_matches_the_launcher_charset(self):
+        self.assertRegex("sec3probe", r"[a-z0-9][a-z0-9_-]{0,47}")
 
 
 if __name__ == "__main__":

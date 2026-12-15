@@ -145,6 +145,71 @@ else
   fi
 fi
 
+# --- 4c. broker-side app_id lookup (commit 497fa01): the broker derives the caller's app_id from the D-Bus peer pid
+#         (/proc/<pid>/cgroup, which must stay readable under the unit's ProtectControlGroups=yes) and logs one
+#         "wcos-broker: SCAN app_id=<id> reason=<why> peer_pid=<pid> ..." line per Scan (the format Compat reuses).
+#         Scan 1 runs inside a transient scope named like wcos-run-helper does (systemd-run --scope --uid=.. --gid=..
+#         --slice=wcos.slice --unit=app-<id>) and must log app_id=<id> reason=scope. Scan 2 runs from this service
+#         (cgroup /system.slice/...) and must log app_id=unknown reason=not_app_scope. Both scans send the client
+#         claim app_id=sec3, which the broker must ignore (logged as client_app_id_ignored=mismatch).
+#         The lookup code is baked into the image (wcos_dbus.py). An image built before 497fa01 has none, so there it
+#         prints one labelled NOT-RUN line and counts nothing (no PASS, FAIL or SKIP in the label). If /proc/<pid>/cgroup
+#         turns out unreadable for the broker, that is a FAIL that says BLOCKER; the unit is never relaxed here.
+: "${DBUSPY:=/usr/lib/wcos/security/wcos_dbus.py}"
+if ! grep -aq 'def lookup_app_id' "$DBUSPY" 2>/dev/null; then
+  say "broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild from 497fa01 or later)"
+else
+  TID=sec3probe
+  pcg=$(systemctl show -p ProtectControlGroups --value $U 2>/dev/null)
+  echo 'MZ harmless slot3 app-id file (in scope)' > $D/appid-in.exe
+  echo 'MZ harmless slot3 app-id file (outside)' > $D/appid-out.exe
+  cat > $D/inscope.sh <<'SH'
+#!/bin/sh
+# runs as wcos-app inside the transient scope: report own pid and cgroup, then exec into the D-Bus peer (same pid)
+echo "inscope pid=$$ cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup)"
+exec python3 -B "$1" "$2"
+SH
+  chmod 0644 $D/appid-in.exe $D/appid-out.exe $D/inscope.sh
+  fld() { echo "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
+  sline() { bj | grep -aF -- "SCAN app_id=" | grep -aF -- "label=$1 " | tail -n1; }
+  waitline() { i=0; l=; while [ $i -lt 15 ]; do l=$(sline "$1"); [ -n "$l" ] && break; i=$((i+1)); sleep 1; done; echo "$l"; }
+  inout=$(timeout 120 systemd-run --scope --quiet --collect --uid=wcos-app --gid=wcos-app --slice=wcos.slice --unit=app-$TID \
+          sh $D/inscope.sh $D/scan.py $D/appid-in.exe 2>&1 | one)
+  inl=$(waitline $D/appid-in.exe)
+  outout=$(scan $D/appid-out.exe)
+  outl=$(waitline $D/appid-out.exe)
+  say "(4c) in-scope run: $inout"
+  say "(4c) journal in-scope : ${inl:-<none>}"
+  say "(4c) outside run: $outout"
+  say "(4c) journal outside  : ${outl:-<none>}"
+  ipid=$(echo "$inout" | sed -n 's/^inscope pid=\([0-9]*\) .*/\1/p')
+  icg=$(echo "$inout" | sed -n 's/^inscope pid=[0-9]* cgroup=\([^ ]*\) .*/\1/p')
+  i_app=$(fld app_id "$inl"); i_rsn=$(fld reason "$inl"); i_pid=$(fld peer_pid "$inl"); i_uid=$(fld uid "$inl"); i_cli=$(fld client_app_id_ignored "$inl")
+  o_app=$(fld app_id "$outl"); o_rsn=$(fld reason "$outl"); o_cli=$(fld client_app_id_ignored "$outl")
+  if [ "$i_rsn" = unreadable ] || [ "$o_rsn" = unreadable ]; then cgr=0
+  elif [ "$i_rsn" = scope ] || [ "$o_rsn" = not_app_scope ]; then cgr=1
+  else cgr=unknown; fi
+  bad=""
+  [ "$pcg" = no ] && bad="$bad protectcontrolgroups-not-set"
+  [ "$icg" = "/wcos.slice/app-$TID.scope" ] || bad="$bad scope-not-created(cgroup=${icg:-none})"
+  case "$inout" in *verdict=clean\ *) ;; *) bad="$bad in-scope-scan-not-clean" ;; esac
+  case "$outout" in verdict=clean\ *) ;; *) bad="$bad outside-scan-not-clean" ;; esac
+  [ -n "$inl" ] || bad="$bad no-in-scope-SCAN-line"
+  [ -n "$outl" ] || bad="$bad no-outside-SCAN-line"
+  [ "$cgr" = 0 ] && bad="$bad BLOCKER-cgroup-unreadable(in=${i_rsn:-?},out=${o_rsn:-?})"
+  if [ "$cgr" != 0 ]; then
+    [ "$i_app" = "$TID" ] && [ "$i_rsn" = scope ] || bad="$bad in-scope-app_id=${i_app:-none}/reason=${i_rsn:-none}(want $TID/scope)"
+    [ "$o_app" = unknown ] && [ "$o_rsn" = not_app_scope ] || bad="$bad outside-app_id=${o_app:-none}/reason=${o_rsn:-none}(want unknown/not_app_scope)"
+  fi
+  [ -n "$ipid" ] && [ "$i_pid" = "$ipid" ] || bad="$bad peer_pid=${i_pid:-none}(want ${ipid:-none})"
+  [ "$i_cli" = mismatch ] && [ "$o_cli" = mismatch ] || bad="$bad client-app_id-not-ignored(in=${i_cli:-none},out=${o_cli:-none})"
+  if [ -z "$bad" ]; then
+    res broker-app-id PASS "app_id=$TID unknown_ok=1 cgroup_readable=1 reason=scope outside_app_id=unknown outside_reason=not_app_scope peer_pid=$i_pid uid=$i_uid protect_cgroups=${pcg:-?} client_app_id_ignored=mismatch"
+  else
+    res broker-app-id FAIL "cgroup_readable=$cgr protect_cgroups=${pcg:-?} app_id=${i_app:-none} outside_app_id=${o_app:-none} problems:$bad"
+  fi
+fi
+
 # --- 5. activation impossible (stop + mask): launch blocked, exit 126, "scan unavailable"
 systemctl stop $U; systemctl mask $U 2>&1 | ind
 hrc=0; out=$($APP python3 -B $D/hook.py $D/clean.exe 2>&1 | one); $APP python3 -B $D/hook.py $D/clean.exe >/dev/null 2>&1 || hrc=$?
