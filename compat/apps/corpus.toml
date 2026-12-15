@@ -1,0 +1,23 @@
+# WCOS app corpus (seed). Every entry pins an official download URL and its SHA-256.
+# Binaries are NOT committed (docs/CLEAN_ROOM_AND_IP_GUIDELINES.md section 2.2); they are fetched
+# into kernel/boot/work/apps/ by compat/apps/fetch-apps.sh and verified before use.
+
+[[app]]
+id = "7zip-7zr-26.06"
+name = "7-Zip standalone console (7zr.exe)"
+version = "26.06"
+license = "LGPL-2.1-or-later (7-Zip; see 7-zip.org/license.txt)"
+url = "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe"
+sha256 = "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc"
+kind = "console"
+release_page = "https://github.com/ip7z/7zip/releases/tag/26.06"
+
+[[app]]
+id = "7zip-x64-installer-26.06"
+name = "7-Zip 64-bit installer (7z2606-x64.exe)"
+version = "26.06"
+license = "LGPL-2.1-or-later with unRAR restriction (7-Zip; see 7-zip.org/license.txt)"
+url = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe"
+sha256 = "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec"
+kind = "installer"
+release_page = "https://github.com/ip7z/7zip/releases/tag/26.06"

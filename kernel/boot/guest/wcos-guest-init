@@ -1,0 +1,26 @@
+#!/bin/sh
+# PID 1 for the WCOS Wine guest (booted with init=/sbin/wcos-guest-init). Runs the Wine test
+# script, copies results to the second virtio disk as a tar stream, powers off.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+mount -o remount,rw / 2>/dev/null
+hostname wcos
+echo "WCOS-GUEST: kernel $(uname -r), $(nproc) cpus, $(awk '/MemTotal/{print int($2/1024)" MB"}' /proc/meminfo)"
+[ -e /dev/ntsync ] && echo "WCOS-GUEST: /dev/ntsync present" || echo "WCOS-GUEST: /dev/ntsync absent"
+if grep -q wcos.diag=1 /proc/cmdline; then sh /opt/wcos/wcos-diag.sh 2>&1 | tee /results/diag.log; else
+  sh /opt/wcos/wcos-wine-tests.sh 2>&1 | tee /results/console.log
+fi
+if [ -b /dev/vdb ]; then
+  tar -C /results -cf /dev/vdb . && echo "WCOS-GUEST: results written to /dev/vdb"
+fi
+sync
+echo "WCOS-GUEST: powering off"
+poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger
+sleep 30

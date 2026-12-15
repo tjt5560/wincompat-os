@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Boot the WCOS kernel with the Debian+Wine root filesystem in QEMU and run the Wine bring-up
+# tests (kernel/boot/guest/wcos-wine-tests.sh). The rootfs is used with -snapshot, so every run
+# starts from the same clean image. Results (logs, screenshots) come back on a second virtio disk
+# as a tar stream and are unpacked to kernel/boot/work/wine-results/.
+# Usage: wine-boot-test.sh [kernel]   Env: QEMU_TIMEOUT (default 3000 s), QEMU_MEM (3G), QEMU_SMP (4)
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+K="${1:-$WORK/bzImage-wcos}"
+IMG="$WORK/rootfs-wine.ext4"
+[ -e "$K" ] || { echo "no kernel at $K (make kernel)"; exit 1; }
+[ -f "$IMG" ] || "$HERE/build-rootfs.sh" || exit 1
+OUT="$WORK/wine-results"; LOG="$WORK/boot-wine.log"
+rm -rf "$OUT"; mkdir -p "$OUT"
+truncate -s 0 "$WORK/results.tar"; truncate -s 64M "$WORK/results.tar"
+ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"
+echo "booting $K + $IMG (accel=$ACCEL)"
+start=$(date +%s)
+timeout "${QEMU_TIMEOUT:-3000}" qemu-system-x86_64 -machine q35,accel=$ACCEL -cpu "${QEMU_CPU:-max}" \
+  -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-3G}" -nographic -no-reboot -snapshot \
+  -kernel "$K" \
+  -drive file="$IMG",format=raw,if=virtio \
+  -drive file="$WORK/results.tar",format=raw,if=virtio,snapshot=off \
+  -append "console=ttyS0 root=/dev/vda rw rootfstype=ext4 init=/sbin/wcos-guest-init panic=-1 loglevel=4 ${WCOS_APPEND:-}" \
+  > "$LOG" 2>&1 < /dev/null
+rc=$?
+secs=$(( $(date +%s) - start ))
+tar -xf "$WORK/results.tar" -C "$OUT" 2>/dev/null
+echo "qemu exit=$rc after ${secs}s; log: $LOG; results: $OUT"
+grep -aE "WCOS-(GUEST|WINE)|^  \|" "$LOG" | tr -d '\r'
+pass=0; fail=0
+expect() { if grep -aq "$1" "$LOG"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
+expect "WCOS-GUEST: kernel 7.3.9-wcos"
+expect "WCOS-WINE: wine-10"
+expect "WCOS-WINE: 7zr add rc=0"
+expect "WCOS-WINE: 7zr extract rc=0"
+expect "WCOS-WINE: 7zr checksum verify PASS"
+expect "WCOS-WINE: done"
+echo "wine-boot-test: $pass passed, $fail failed (${secs}s)"
+[ "$fail" -eq 0 ]

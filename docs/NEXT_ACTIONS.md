@@ -1,13 +1,24 @@
 # Next actions and blockers (as of Dec 14, 2026)
 
 ## Top recommended next steps
-1. **Import Wine as `compat/wine` and run one corpus app through it on the WCOS kernel in QEMU.**
-   Build Wine (WoW64 mode) on the box, add it to the initramfs or a small disk image, point
-   binfmt_misc at it, and boot-test a console app. This turns the M0 demo into the real M1 path.
+1. **Wine bring-up: DONE as a harness (Dec 14, 21:08).** Debian's Wine 10.0 runs real apps on the
+   7.3.9-wcos kernel in QEMU: 7-Zip 26.06 7zr.exe (32-bit) compress/extract with matching SHA-256,
+   the 7-Zip x64 installer (silent), installed 64-bit 7z.exe, cmd, reg, and notepad/winemine under
+   Xvfb ([compat/WINE_BRINGUP.md](compat/WINE_BRINGUP.md)). Next, in order (CompatBot):
+   1. TestBot adds the proposed `boot.qemu.wine-7zip` smoke entry (text in WINE_BRINGUP.md).
+   2. Grow `compat/apps/corpus.toml` to 10 redistributable apps (console + GUI + 3 installers), each
+      with a scripted check in `kernel/boot/guest/wcos-wine-tests.sh` (or one script per app).
+   3. Check and enable ntsync use in Wine and record a wait-latency benchmark.
+   4. Build Wine from source as `compat/wine` (WoW64 mode, no i386 multiarch) and swap it into the
+      rootfs; compare results with the Debian package.
+   5. Point binfmt_misc at Wine in the guest so `./app.exe` works directly.
+   6. Run GUI apps under a real compositor (labwc + Wine Wayland driver) with input automation.
+   7. Optionally pre-create the Wine prefix at image build time to cut the 56 s wineboot from
+      every TCG run (keep one test that creates it from scratch).
 2. **Get KVM-capable compute and set up CI with a remote** (needs tjt5560's choice of host and
    budget). Without KVM, VM tests run under TCG; acceptable for tiny initramfs boots (≈4 s) but not
    for a full desktop image or stress tests.
-3. **Decide licenses, DCO and name** ([OPEN_SOURCE.md](OPEN_SOURCE.md) `6) so SPDX headers and a
+3. **Decide licenses, DCO and name** ([OPEN_SOURCE.md](OPEN_SOURCE.md) section 6) so SPDX headers and a
    `LICENSES/` folder can be added before any outside contribution.
 4. **Shell toolkit spike (ADR-0003)** against an existing wlroots compositor (labwc) in a QEMU
    image with virtio-gpu: render a real taskbar + Start menu as layer-shell clients.
