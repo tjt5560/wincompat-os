@@ -9,6 +9,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#define PE_MIN_PREFERRED_BASE 0x10000ULL
+
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
@@ -111,7 +113,10 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
     size_t size = ((size_t)img->size_of_image + pg - 1) & ~(size_t)(pg - 1);
     void *want = (void *)(uintptr_t)img->image_base;
     void *base = MAP_FAILED;
-    if (!o->force_relocate) {
+    /* A preferred base in the first 64 KiB (0 included) is never used: page 0 must stay unmapped so a
+     * NULL dereference faults, and a root runner whose kernel allows low mappings (seen under WSL2)
+     * would otherwise really map the image at address 0. Such images are relocated like a taken base. */
+    if (!o->force_relocate && img->image_base >= PE_MIN_PREFERRED_BASE) {
         base = mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (base != MAP_FAILED && base != want) { munmap(base, size); base = MAP_FAILED; }
     }
@@ -122,6 +127,7 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
         base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (base == MAP_FAILED) return lfail(err, errlen, "mmap of %zu bytes failed", size);
     }
+    if (base == NULL) { munmap(base, size); return lfail(err, errlen, "image mapped at address 0"); }
     l->base = base;
     l->size = size;
     l->delta = (int64_t)((uint64_t)(uintptr_t)base - img->image_base);

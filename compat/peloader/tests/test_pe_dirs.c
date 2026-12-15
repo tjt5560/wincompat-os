@@ -428,6 +428,36 @@ static void sweeps(void)
     CHECK(1);
 }
 
+/* ---- loader: a preferred base below 64 KiB (0 included) is never mapped there ----
+ * A root runner whose kernel allows low mappings once really mapped an image at address 0
+ * (UBSan null memcpy in pe_load). Such images must be relocated, or rejected when relocations
+ * are stripped. On an unprivileged runner the old code fell back by luck, so the base check
+ * below is what catches a regression on a root runner. */
+static void test_low_base(void)
+{
+    const uint64_t lows[] = {0, 0x1000, 0xf000};
+    for (unsigned i = 0; i < sizeof lows / sizeof *lows; i++) {
+        for (int stripped = 0; stripped < 2; stripped++) {
+            synth s;
+            synth_init(&s, 1);
+            w64(s.buf + s.opt_off + 24, lows[i]);
+            if (stripped) w16(s.buf + 0x56, 0x0023); /* + IMAGE_FILE_RELOCS_STRIPPED */
+            pe_image img;
+            pe_loaded l;
+            char err[256];
+            pe_load_opts o = {.lenient = 1};
+            CHECK(parse(&s, &img) == 0 && img.image_base == lows[i]);
+            int rc = pe_load(&img, &o, &l, err, sizeof err);
+            if (stripped) {
+                CHECK(rc != 0 && strstr(err, "relocations are stripped") != NULL);
+            } else {
+                CHECK(rc == 0 && l.base != NULL && (uintptr_t)l.base >= 0x10000 && l.delta != 0);
+                if (rc == 0) pe_unload(&l);
+            }
+        }
+    }
+}
+
 /* ---------------- --emit ---------------- */
 static void emit(const char *dir)
 {
@@ -461,6 +491,7 @@ int main(int argc, char **argv)
     test_delay_bad();
     test_tls_bad();
     sweeps();
+    test_low_base();
     (void)sink;
     printf("test_pe_dirs: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

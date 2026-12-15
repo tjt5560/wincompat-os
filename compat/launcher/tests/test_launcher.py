@@ -88,12 +88,29 @@ def fw_id(real):
 HAVE_FW = os.path.exists(WCOS_FW) and fw_id("/opt/wcos/probe.exe") is not None
 
 
+# --- 0. root runner ------------------------------------------------------------
+# Every case below previews as the invoking user (run_as = "invoker"), and the helper refuses to
+# run apps as uid 0 by design. Under root (the mini PC WSL smoke run) check exactly that refusal,
+# then SKIP (exit 77) rather than crash or report a pass for cases that did not run.
+if os.geteuid() == 0:
+    exe = mkexe("root-probe.exe")
+    p, plan = run_client(exe)
+    check(plan is not None and plan.get("ok") is False and plan.get("error") == "uid-zero",
+          "as root, the invoker dry-run is refused with uid-zero: %r %s" % (plan, p.stderr))
+    if failures:
+        print("test_launcher: FAILED (%d)" % len(failures))
+        sys.exit(1)
+    print("test_launcher: SKIP: running as root; the helper refuses run_as uid 0 (checked), "
+          "so the invoker-mode cases need an unprivileged user")
+    sys.exit(77)
+
+
 # --- 1. id derivation + exact systemd-run argv -------------------------------
 exe = mkexe("Hello World (1).EXE")
 real = os.path.realpath(exe)
 p, plan = run_client(exe, ["a", "b c", "--flag=1"])
-check(p.returncode == 0 and plan and plan["ok"], "dry-run succeeds: " + p.stderr)
-if plan:
+check(p.returncode == 0 and plan and plan["ok"], "dry-run succeeds: %r %s" % (plan, p.stderr))
+if plan and plan.get("ok"):
     kv = fw_id(real) if HAVE_FW else None
     ident = kv["id"] if kv else plan["id"]
     if kv:
