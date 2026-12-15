@@ -56,6 +56,10 @@ referenced, the exact command to re-run it, the runner label and a machine block
 platform, OS, CPU model, QEMU accelerator) so mini PC and shared-box timings stay distinguishable.
 Schema 3 only adds fields; every schema 2 key keeps its name and meaning. A test may name extra images explicitly with
 images = ["kernel/boot/work/rootfs-x.ext4"] in suite.toml (optional; old suites need no change).
+Every local run also records build_artifacts: sha256, size and mtime of the standard bzImage, initramfs
+and rootfs (or "missing"), whether or not a test used them. Per result, booted_images lists every
+'<kernel|initrd|rootfs> <path> sha256 <sha>' line found in the captured output (booted_initrd keeps
+only the initrd lines, unchanged).
 """
 import argparse, datetime, hashlib, json, os, pathlib, platform, re, secrets, shutil, signal
 import socket, subprocess, sys, time, tomllib
@@ -144,7 +148,17 @@ def machine_info(label, env=None):
 IMAGE_RE = re.compile(r"kernel/boot/work/[A-Za-z0-9_./+-]+")
 IMAGE_NAME = re.compile(r"(^bzImage|^vmlinuz|^Image|\.ext4$|\.img$|\.qcow2$|\.iso$|^initramfs.*\.cpio(\.gz)?$)")
 # Scripts that build/consume an image without naming it on the command line.
-IMPLICIT_IMAGES = {"boot-test.sh": ["kernel/boot/work/initramfs.cpio.gz"]}
+# Keys match a whole script name (so "boot-test.sh" does not match "wine-boot-test.sh").
+IMPLICIT_IMAGES = {"boot-test.sh": ["kernel/boot/work/initramfs.cpio.gz"],
+                   "wine-boot-test.sh": ["kernel/boot/work/rootfs-wine.ext4"]}
+# Build artifacts recorded in every local run (Testing M1 criterion 7), whether or not a test used them.
+BUILD_ARTIFACTS = {"bzImage": "kernel/boot/work/bzImage-wcos",
+                   "initramfs": "kernel/boot/work/initramfs.cpio.gz",
+                   "rootfs": "kernel/boot/work/rootfs-wine.ext4"}
+
+
+def script_used(cmd, script):
+    return re.search(r"(^|[\s/;&|(])" + re.escape(script) + r"(\s|$)", cmd) is not None
 
 
 def descendants(pid):
@@ -226,10 +240,21 @@ def run_test(t, outdir):
     booted = booted_initrd(out)
     if booted:
         res["booted_initrd"] = booted
+    allb = booted_images(out)
+    if allb:
+        res["booted_images"] = allb
     return res
 
 
 INITRD_RE = re.compile(r"^initrd (\S+) sha256 ([0-9a-f]{64})\s*$", re.M)
+BOOTED_RE = re.compile(r"^(kernel|initrd|rootfs) (\S+) sha256 ([0-9a-f]{64})\s*$", re.M)
+
+
+def booted_images(out):
+    """Every image a boot actually used, from '<kernel|initrd|rootfs> <path> sha256 <sha>' lines in the
+    captured output. Superset of booted_initrd; only lines present in the output count."""
+    return [{"kind": m.group(1), "path": m.group(2), "sha256": m.group(3)}
+            for m in BOOTED_RE.finditer(out.replace("\r", ""))]
 
 
 def booted_initrd(out):
@@ -324,6 +349,9 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
     booted = booted_initrd(out)
     if booted:
         res["booted_initrd"] = booted
+    allb = booted_images(out)
+    if allb:
+        res["booted_images"] = allb
     return res
 
 
@@ -428,7 +456,7 @@ def image_hashes(executed, results_root):
         for m in IMAGE_RE.findall(t["cmd"]):
             refs.setdefault(m.rstrip(".,;)"), t["name"])
         for key, extra in IMPLICIT_IMAGES.items():
-            if key in t["cmd"]:
+            if script_used(t["cmd"], key):
                 for m in extra:
                     refs.setdefault(m, t["name"])
         for m in t.get("images", []):
@@ -446,6 +474,31 @@ def image_hashes(executed, results_root):
             out[rel] = {"sha256": sha256_file(real, cache, cache_file), "bytes": real.stat().st_size,
                         "resolved": str(real.relative_to(ROOT)) if real.is_relative_to(ROOT) else str(real),
                         "used_by": refs[rel]}
+    return out
+
+
+def build_artifacts(results_root):
+    """sha256 of the standard bzImage, initramfs and rootfs, recorded in every local run, so any run
+    can be tied to the exact images on disk when it finished. Missing files are recorded as missing.
+    The hash cache (keyed by path, size, mtime) lives in the default results dir, so throw-away
+    --results-dir runs do not re-hash a multi-GB rootfs."""
+    shared = ROOT / "testing" / "results"
+    cache_file = (shared if shared.is_dir() else results_root) / ".image-hash-cache.json"
+    try:
+        cache = json.loads(cache_file.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    out = {}
+    for kind, rel_path in BUILD_ARTIFACTS.items():
+        p = ROOT / rel_path
+        if not p.is_file():
+            out[kind] = {"path": rel_path, "status": "missing"}
+            continue
+        real = p.resolve()
+        st = real.stat()
+        out[kind] = {"path": rel_path, "status": "present", "sha256": sha256_file(real, cache, cache_file),
+                     "bytes": st.st_size,
+                     "mtime": datetime.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")}
     return out
 
 
@@ -592,7 +645,8 @@ def main():
                else sorted(tags), "only": a.only, **meta,
                "finished": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                "suite": rel(pathlib.Path(a.suite).resolve()), "suite_sha256": hashlib.sha256(suite_bytes).hexdigest(),
-               "images": image_hashes(executed, results_root), "rerun": " ".join(rerun),
+               "images": image_hashes(executed, results_root),
+               "build_artifacts": {} if importing else build_artifacts(results_root), "rerun": " ".join(rerun),
                "counts": counts, "results": results}
     if importing:
         summary["warnings"] = warnings

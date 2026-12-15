@@ -33,7 +33,9 @@ within 20 minutes. It is the first team milestone because every other team's M1 
 5. Every failure links to logs, serial console, and a screenshot where relevant, retained 90 days.
 6. A red main blocks merges (except reverts) and pages the owning team within 15 min.
 7. Results are reproducible: each run records git SHA, image hashes, runner ID; any run can be
-   re-executed from its summary.json.
+   re-executed from its summary.json. Every local run records `build_artifacts` (sha256, size and
+   mtime of bzImage-wcos, initramfs.cpio.gz and rootfs-wine.ext4); per result, `booted_images` lists
+   the `<kernel|initrd|rootfs> <path> sha256 <sha>` lines the boot printed.
 
 ## 3. Current results (this box)
 
@@ -58,10 +60,13 @@ feature lands, and none are marked passing before then.
 | Scanner fails closed | A file whose scan errors or times out, or hits a dead scanner, is blocked, not allowed. Fault injection covers scanner crash, rules that fail to load, and IPC loss | pending the fail-closed hook |
 | Security IPC on D-Bus | broker, Security Center and scan-hook calls go over D-Bus; the JSON-socket prototype tests stay until the port lands | pending the port |
 | YARA plus SHA-256 signatures, no ClamAV | scanner tests use EICAR generated at test time plus synthetic samples only; no live malware | in place |
-| Firewall denies inbound, allows outbound | guest boot asserts an unsolicited inbound connection is dropped and an outbound one succeeds | pending the boot unit |
+| Firewall denies inbound, allows outbound | guest boot asserts an unsolicited inbound connection is dropped and an outbound one succeeds | scaffold `phase1.boot-firewall` SKIPs until the boot unit and its hook land |
 | Anonymous update checks, on by default, easy opt-out | the captured update-check request carries no personal data (no user name, hostname, machine ID or account identifiers), and with opt-out on there is no request at all | pending the update client |
 | First-boot search is a neutral choice | the first-boot screen shows no preselected engine | pending the screen |
 | App corpus order | AppDB and corpus report rows for Notepad++ (done), then 7-Zip, PuTTY and WinSCP, then a simple browser or PDF reader if feasible | pending the AppDB |
+
+Phase 1 exits also have SKIP-until-feature scaffolds (testing/smoke/phase1/pending.sh, slow tag):
+`phase1.nonroot` (guest `id -u` is not 0) and `phase1.launcher-scopes` (two apps in two scopes).
 
 ## 3b. Reliability test layers (owner priorities, Dec 14, 2026)
 

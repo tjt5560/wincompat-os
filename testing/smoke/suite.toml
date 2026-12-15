@@ -103,7 +103,7 @@ timeout = 1800
 name = "testing.ci.unit"
 cmd = "make test-ci"
 requires = ["make", "python3", "git"]
-expect_stdout = ["Ran 78 tests", "OK"]
+expect_stdout = ["Ran 85 tests", "OK"]
 tags = ["fast", "testing"]
 timeout = 120
 
@@ -223,3 +223,27 @@ requires = ["python3", "git"]
 expect_stdout = ["privacy-lint: OK"]
 tags = ["fast", "privacy"]
 timeout = 60
+
+# Phase 1 exit checks (docs/roadmap/PHASES.md exits 2-4, Testing M1 section 3a). SKIP (exit 77)
+# until the owning team's hook script lands; see testing/smoke/phase1/pending.sh for the contract.
+[[test]]
+name = "phase1.nonroot"
+cmd = "testing/smoke/phase1/pending.sh nonroot"
+expect_stdout = ["PHASE1-NONROOT: uid ", " PASS"]
+forbid_stdout = ["PHASE1-NONROOT: uid 0 "]
+tags = ["slow", "phase1", "boot"]
+timeout = 1800
+
+[[test]]
+name = "phase1.launcher-scopes"
+cmd = "testing/smoke/phase1/pending.sh scopes"
+expect_stdout = ["PHASE1-SCOPES: 2 apps, 2 scopes PASS"]
+tags = ["slow", "phase1", "boot", "compat"]
+timeout = 1800
+
+[[test]]
+name = "phase1.boot-firewall"
+cmd = "testing/smoke/phase1/pending.sh firewall"
+expect_stdout = ["PHASE1-FIREWALL: inbound dropped PASS", "PHASE1-FIREWALL: outbound ok PASS"]
+tags = ["slow", "phase1", "boot", "security"]
+timeout = 1800
