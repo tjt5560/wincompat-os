@@ -348,6 +348,17 @@ class LocalService(Base):
         with self.assertRaises(ipc.IpcError):
             wb.client_request(self.sock_path, "ping")
 
+    def test_send_to_closed_peer_raises_ipc_closed(self):
+        # Deterministic form of the 22:44 flake: the peer is already gone when we send.
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        b.close()
+        try:
+            with self.assertRaises(ipc.IpcClosed):
+                for _ in range(3):  # first send may succeed into the buffer on some kernels
+                    ipc.send_msg(a, {"op": "ping"})
+        finally:
+            a.close()
+
     def test_bad_requests_get_errors_and_do_not_kill_the_service(self):
         self.start()
         for kw in ({"op": "scan"}, {"op": "nope"}, {"op": "ping", "fd": os.open("/dev/null", os.O_RDONLY)}):

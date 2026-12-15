@@ -27,8 +27,9 @@ class IpcError(Exception):
     """Malformed, oversized or unexpected message. The connection must be dropped."""
 
 
-class IpcClosed(IpcError):
-    """Peer closed the connection."""
+class IpcClosed(IpcError, ConnectionError):
+    """Peer closed the connection. Also a ConnectionError (OSError), so callers that already
+    treat a dropped socket as OSError (broker close, engine round-trip) keep failing the same way."""
 
 
 def encode(obj: dict) -> bytes:
@@ -43,9 +44,14 @@ def send_msg(sock: socket.socket, obj: dict, fds=()) -> None:
     fds = list(fds)
     if len(fds) > MAX_FDS:
         raise IpcError("too many fds")
-    sent = socket.send_fds(sock, [buf], fds) if fds else sock.send(buf)
-    if sent < len(buf):
-        sock.sendall(buf[sent:])
+    try:
+        sent = socket.send_fds(sock, [buf], fds) if fds else sock.send(buf)
+        if sent < len(buf):
+            sock.sendall(buf[sent:])
+    except (ConnectionResetError, BrokenPipeError):
+        # The peer may drop us at any time (e.g. the broker silently refusing a uid that is not
+        # allow-listed). Report it the same way recv_msg does, never as a raw OSError.
+        raise IpcClosed("connection reset") from None
 
 
 def _close_all(fds):
