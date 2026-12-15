@@ -249,8 +249,10 @@ timeout = 300
 # Security 874d76b/b006865: guest firewall probe build checks (no QEMU).
 [[test]]
 name = "security.firewall-guest-build"
-cmd = "security/firewall/guest/tests/test_guest_build.sh"
-expect_stdout = ["test_guest_build: 52 passed, 0 failed"]
+# On a host whose /sys/fs/cgroup is not cgroup2 (e.g. the test mini PC's WSL), Security 04c5176 skips the six nft -c
+# cgroupv2 checks as one skip with a reason. Accept exactly the full form or that skip form, nothing else.
+cmd = "out=$(security/firewall/guest/tests/test_guest_build.sh 2>&1); rc=$?; printf '%s\\n' \"$out\"; [ $rc -eq 0 ] || exit $rc; printf '%s\\n' \"$out\" | grep -Eqx 'test_guest_build: (52 passed, 0 failed|45 passed, 0 failed, 1 skipped)' && echo 'guest-build-count: OK'"
+expect_stdout = ["guest-build-count: OK"]
 tags = ["fast", "security"]
 timeout = 120
 
