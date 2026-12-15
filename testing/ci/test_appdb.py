@@ -74,5 +74,85 @@ class GenList(unittest.TestCase):
             self.assertEqual({r["status"] for r in doc["apps"]}, {"not-run", "no-check"})
 
 
+LS_FIELDS = ('launch_scan_status = "passes-in-guest (2099-01-01 box TCG, boot.qemu.launch-scan.7zip PASS)"\n'
+             'launch_scan_image_sha256 = "1234abcd"\n'
+             'launch_scan_log = "testing/evidence/20261215-182452-box-f2f3/ (git-ignored evidence copy)"\n'
+             'launch_scan_record = "testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md"\n'
+             'launch_scan_first_launch_s = 61.2\n')
+LS_CORPUS = CORPUS.replace('id = "a"\n', 'id = "a"\n' + LS_FIELDS, 1)
+STATUS_LINE = LS_FIELDS.splitlines(True)[0]
+
+
+def make_args(d):
+    return ["--corpus", str(d / "corpus.toml"), "--map", str(d / "map.toml"), "--results-dir", str(d / "results")]
+
+
+class LaunchScan(unittest.TestCase):
+    def run_md(self, d, corpus):
+        args = make_args(d) if (d / "results").is_dir() else make(d)
+        (d / "corpus.toml").write_text(corpus)
+        out = d / "LIST.md"
+        self.assertEqual(gen_list.main(args + ["--out", str(out)]), 0)
+        gen_list.main(args + ["--json", "--out", str(d / "o.json")])
+        return out, {r["id"]: r for r in json.loads((d / "o.json").read_text())["apps"]}
+
+    @staticmethod
+    def row(md, app):
+        return [l for l in md.splitlines() if l.startswith(f"| {app} |")][0]
+
+    def test_column_separate_dir_log_and_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            out, rows = self.run_md(d, LS_CORPUS)
+            md = out.read_text()
+            self.assertIn("| App | Arch | Kind | Status | Checks | Launcher path |", md)
+            self.assertIn("| pass | a-one PASS, a-two PASS | pass; image 1234abcd; first launch 61.2 s; "
+                          "log `testing/evidence/20261215-182452-box-f2f3/`; record `testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md` |", self.row(md, "a"))
+            self.assertEqual(rows["a"]["status"], "pass")
+            self.assertEqual(rows["a"]["launch_scan"]["log"], {"path": "testing/evidence/20261215-182452-box-f2f3/", "kind": "dir"})
+            self.assertEqual(rows["a"]["launch_scan"]["record"]["kind"], "file")
+            for app in ("b", "c", "d"):
+                self.assertIsNone(rows[app]["launch_scan"])
+                self.assertTrue(self.row(md, app).endswith("| not run |"))
+            self.assertEqual(gen_list.main(make_args(d) + ["--check", str(out)]), 0)
+            out.write_text(md.replace("record `testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md` |", "record `other` |"))
+            self.assertEqual(gen_list.main(make_args(d) + ["--check", str(out)]), 1)
+
+    def test_file_log_path_and_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            gone = LS_CORPUS.replace('"testing/evidence/20261215-182452-box-f2f3/ (git-ignored evidence copy)"',
+                                     '"testing/results/no-such-run/x.log (git-ignored; serial in res/y/)"')
+            out, rows = self.run_md(d, gone)
+            self.assertEqual(rows["a"]["launch_scan"]["log"],
+                             {"path": "testing/results/no-such-run/x.log", "kind": "missing"})
+            self.assertIn("log `testing/results/no-such-run/x.log` (not on this box)", out.read_text())
+            corpus = LS_CORPUS.replace('"testing/evidence/20261215-182452-box-f2f3/ (git-ignored evidence copy)"',
+                                       '"testing/appdb/checks.toml (git-ignored; serial in res/y/)"')
+            out, rows = self.run_md(d, corpus)
+            self.assertEqual(rows["a"]["launch_scan"]["log"]["kind"], "file")
+            self.assertIn("log `testing/appdb/checks.toml`; record `testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md` |", out.read_text())
+
+    def test_never_pass_without_pass_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            for raw, want in (("fails-in-guest (rc=53)", "fail"), ("skipped", "skip"),
+                              ("something else", "unknown"), ("", "not run")):
+                out, rows = self.run_md(d, LS_CORPUS.replace(STATUS_LINE, f'launch_scan_status = "{raw}"\n'))
+                self.assertEqual(rows["a"]["launch_scan"]["status"], want, raw)
+                self.assertEqual(rows["a"]["status"], "pass")  # plain-Wine column untouched
+            out, rows = self.run_md(d, LS_CORPUS.replace(STATUS_LINE, ""))  # only a log, no status
+            self.assertEqual(rows["a"]["launch_scan"]["status"], "not run")
+            self.assertTrue(self.row(out.read_text(), "a").endswith("| not run |"))
+
+    def test_plain_wine_pass_does_not_imply_launcher_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            out, rows = self.run_md(d, CORPUS)
+            self.assertEqual(rows["a"]["status"], "pass")
+            self.assertIsNone(rows["a"]["launch_scan"])
+            self.assertTrue(self.row(out.read_text(), "a").endswith("| not run |"))
+
+
 if __name__ == "__main__":
     unittest.main()
