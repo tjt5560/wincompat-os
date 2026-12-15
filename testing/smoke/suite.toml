@@ -277,6 +277,9 @@ timeout = 1800
 [[test]]
 name = "phase1.boot-firewall"
 cmd = "testing/smoke/phase1/pending.sh firewall"
-expect_stdout = ["PHASE1-FIREWALL: inbound dropped PASS", "PHASE1-FIREWALL: outbound ok PASS"]
+# Strict since 84bed76 (guest-verified 04:32 EST): exit 77 / SKIP is a failure (Phase 1 exit 6).
+skip_exit_code = false
+expect_stdout = ["PHASE1-FIREWALL: inbound dropped PASS", "PHASE1-FIREWALL: outbound ok PASS", "PHASE1-FIREWALL: summary 0 failed"]
+forbid_stdout = ["PHASE1-FIREWALL: SKIP", "phase1 firewall: SKIP", "PHASE1-FIREWALL: inbound dropped FAIL", "PHASE1-FIREWALL: outbound ok FAIL"]
 tags = ["slow", "phase1", "boot", "security"]
 timeout = 1800
