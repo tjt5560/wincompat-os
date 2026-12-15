@@ -4,6 +4,7 @@
   "max_file_size": 268435456,
   "max_pending": 8,
   "queue_timeout": 5.0,
+  "ready_wait": 20.0,
   "engine_timeout": 20.0,
   "cache_entries": 4096
 }

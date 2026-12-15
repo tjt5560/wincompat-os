@@ -15,6 +15,8 @@ python3 tests/test_broker_caps.py && echo "broker_caps OK"
 # D-Bus front on a private dbus-daemon; skips (and still prints the marker) without dbus-daemon/python3-dbus-next.
 python3 tests/test_dbus_broker.py && echo "dbus_broker OK"
 python3 tests/test_app_id.py && echo "app_id_lookup OK"
+# Bus name claimed first, engine loaded in the background: NotReady (never a verdict) while it loads.
+python3 tests/test_not_ready.py && echo "not_ready OK"
 python3 tests/test_fake_broker.py && echo "dbus_fake_broker OK"
 # Broker systemd unit and bus activation file; skips cleanly without systemd-analyze/dbus-daemon/python3-dbus-next.
 python3 tests/test_broker_unit.py && echo "broker_unit OK"

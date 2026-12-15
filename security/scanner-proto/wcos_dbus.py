@@ -38,6 +38,8 @@ import sys
 import threading
 import time
 
+T0 = time.monotonic()      # process clock for the NAME/ENGINE timing log lines
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import wcos_broker as wb  # noqa: E402
@@ -54,7 +56,7 @@ except ImportError:          # the JSON prototype keeps working without it
 NAME = IFACE = "org.wcos.Security1"
 PATH = "/org/wcos/Security1"
 ERR = IFACE + ".Error."
-ERRORS = ("AccessDenied", "BadFd", "TooLarge", "EngineUnavailable", "Timeout", "Busy")
+ERRORS = ("AccessDenied", "BadFd", "TooLarge", "EngineUnavailable", "Timeout", "Busy", "NotReady")
 PROPS_IFACE = "org.freedesktop.DBus.Properties"
 INTROSPECT_IFACE = "org.freedesktop.DBus.Introspectable"
 DBUS_ERR = "org.freedesktop.DBus.Error."
@@ -128,6 +130,7 @@ class Config:
         "max_file_size": int,      # bytes; larger fds get TooLarge
         "max_pending": int,        # scans running or queued; more get Busy
         "queue_timeout": float,    # seconds a scan may wait for the engine before it gets Timeout
+        "ready_wait": float,       # seconds a scan may wait while the engine is still loading before it gets NotReady
         "engine_timeout": float,   # seconds per engine request before the worker is killed
         "cache_entries": int,
         "rules": list,             # YARA rule files; default: the bundled test rules
@@ -142,6 +145,7 @@ class Config:
         self.max_file_size = 256 << 20
         self.max_pending = 8
         self.queue_timeout = 5.0
+        self.ready_wait = 20.0          # below the client's 30 s; 0 = answer NotReady at once
         self.engine_timeout = 20.0      # below the client's 30 s, so a hung engine still gets an answer out
         self.cache_entries = 4096
         self.rules: list = []
@@ -314,6 +318,10 @@ CGROUP_MAX = 65536
 STAT_MAX = 4096
 
 
+def _ms_since_start() -> int:
+    return int((time.monotonic() - T0) * 1000)
+
+
 def _read(path: str, limit: int) -> bytes | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOCTTY)
@@ -478,24 +486,104 @@ class SecurityService:
         self.last_context: dict | None = None      # for tests: the context after the allow-list
         self.proc_root = PROC_ROOT                 # tests point this at a fake /proc tree
         self.last_scan: dict | None = None         # for tests: the last Scan record (derived app_id, ...)
+        # Engine load state. 'ready' for the classic start() (engine loaded before the name is claimed);
+        # start(background_engine=True) claims the name first and loads the engine on the worker thread:
+        # 'loading' -> 'ready' | 'failed'. Scan and ScanPath never get a verdict while it is 'loading'.
+        self.engine_state = "ready"
+        self._ready_evt: asyncio.Event | None = None
+        self._load_task = None
+        self.waiting = 0                           # scans waiting for the engine to load
+        self.test_engine_delay_ms = 0              # test-only (see _serve): sleep before the engine load
+        self.name_ms = self.engine_ms = None       # ms since the process clock, for the timing log lines
         self.stats: collections.Counter = collections.Counter()
 
     # -- lifecycle
-    async def start(self, address: str | None = None, system: bool = False) -> None:
+    async def start(self, address: str | None = None, system: bool = False, background_engine: bool = False) -> None:
+        """Connect and claim the bus name. background_engine=False loads the engine first (the classic order).
+        background_engine=True starts loading the engine on the worker thread FIRST (so it runs in parallel with the
+        bus setup), claims the name as early as possible and returns without waiting: until the engine is loaded
+        every Scan/ScanPath waits (at most ready_wait seconds) or gets NotReady, never a verdict."""
         if not HAVE_DBUS:
             raise RuntimeError("python3-dbus-next is not installed")
         self.loop = asyncio.get_running_loop()
-        await self._in_pool(self._start_engine)
+        if background_engine:
+            self.engine_state = "loading"
+            self._ready_evt = asyncio.Event()
+            self._load_task = self.loop.run_in_executor(self.pool, self._load_engine_bg)
+        else:
+            await self._in_pool(self._start_engine)
         bus = MessageBus(bus_address=address, bus_type=BusType.SYSTEM if system else BusType.SESSION,
                          negotiate_unix_fd=True)
-        await bus.connect()
-        self.bus = bus
-        bus.add_message_handler(self._on_message)
-        reply = await bus.request_name(NAME, NameFlag.DO_NOT_QUEUE)
-        if reply != RequestNameReply.PRIMARY_OWNER:
+        try:
+            await bus.connect()
+            self.bus = bus
+            bus.add_message_handler(self._on_message)
+            reply = await bus.request_name(NAME, NameFlag.DO_NOT_QUEUE)
+            if reply != RequestNameReply.PRIMARY_OWNER:
+                raise RuntimeError(f"could not own {NAME}: {reply.name}")
+        except BaseException:
             self.bus = None
             await close_bus(bus)
-            raise RuntimeError(f"could not own {NAME}: {reply.name}")
+            if self._load_task is not None:
+                try:
+                    await self._load_task
+                except Exception:
+                    pass
+            raise
+        self.name_ms = _ms_since_start()
+        if background_engine:
+            wb.log(f"BUS-NAME owned ms={self.name_ms} engine={self.engine_state}")
+
+    def _load_engine_bg(self) -> None:
+        """Worker thread: load the engine, then publish the result on the loop. Any failure is a failed load."""
+        ok = False
+        try:
+            if self.test_engine_delay_ms > 0:
+                time.sleep(self.test_engine_delay_ms / 1000.0)
+            self.engine.start()
+            ok = True
+        except wb.BrokerError as e:
+            self._degrade(str(e))
+        except Exception as e:                      # e.g. the worker could not even be spawned
+            self._degrade(f"engine load failed: {type(e).__name__}")
+        self._on_loop(self._engine_loaded, ok)
+
+    def _engine_loaded(self, ok: bool) -> None:
+        self.engine_ms = _ms_since_start()
+        self.engine_state = "ready" if ok else "failed"
+        if ok:
+            wb.log(f"ENGINE ready ms={self.engine_ms}")
+        else:
+            wb.log(f"ENGINE load failed ms={self.engine_ms} state={self.state}")
+        if self._ready_evt is not None:
+            self._ready_evt.set()
+
+    async def engine_settled(self) -> None:
+        """Returns once the background engine load has finished, whether it worked or not."""
+        if self._ready_evt is not None:
+            await self._ready_evt.wait()
+
+    async def _await_ready(self) -> None:
+        """Gate for Scan and ScanPath. While the engine loads, wait for it (at most ready_wait seconds) and then
+        raise NotReady; a verdict is never produced from here. A failed load goes on to the normal path, which
+        retries the engine start and answers EngineUnavailable if it still cannot start."""
+        if self.engine_state != "loading":
+            return
+        if self.waiting >= self.cfg.max_pending:
+            self.stats["busy"] += 1
+            raise ScanError("Busy", "too many scans waiting for the engine; retry later")
+        self.waiting += 1
+        try:
+            if self.cfg.ready_wait > 0:
+                try:
+                    await asyncio.wait_for(self._ready_evt.wait(), self.cfg.ready_wait)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            self.waiting -= 1
+        if self.engine_state == "loading":
+            self.stats["not_ready"] += 1
+            raise ScanError("NotReady", "the scan engine is still loading; retry shortly")
 
     async def stop(self) -> None:
         bus, self.bus = self.bus, None
@@ -699,10 +787,12 @@ class SecurityService:
         label = ctx.get("exe_path") or "fd"
         outcome = "error"
         try:
+            await self._await_ready()           # NotReady (or a wait) while the engine loads; never a verdict
             v = await self._queue(self._scan_fd_sync, fds[idx], label)
             outcome = v.get("verdict", "error")
         except ScanError as e:
-            outcome = "error:" + e.name.rsplit(".", 1)[-1]
+            short = e.name.rsplit(".", 1)[-1]
+            outcome = "not_ready" if short == "NotReady" else "error:" + short
             raise
         finally:
             self._record_scan(app_id, app_reason, pid, uid, ctx, label, outcome)
@@ -736,7 +826,14 @@ class SecurityService:
             raise ScanError("AccessDenied", "ScanPath is limited to the broker's own uid; pass an fd to Scan")
         if msg.signature != "sa{sv}":
             raise ScanError(DBUS_ERR + "InvalidArgs", "expected (s a{sv})")
-        v = await self._queue(self._scan_path_sync, str(msg.body[0])[:4096])
+        path = str(msg.body[0])[:4096]
+        try:
+            await self._await_ready()
+        except ScanError as e:
+            if e.name == ERR + "NotReady":
+                self._record_scan(UNKNOWN, "scanpath", None, uid, {}, path, "not_ready")
+            raise
+        v = await self._queue(self._scan_path_sync, path)
         return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
 
     async def _queue(self, fn, *args):
@@ -800,18 +897,39 @@ class SecurityService:
 
 # ----------------------------------------------------------------------------- CLI
 
+def _test_hook(name: str, cap_ms: int = 60000):
+    """A test-only millisecond value from the environment, or None. Bad values are ignored and logged."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    if not re.fullmatch(r"[0-9]{1,6}", raw) or int(raw) > cap_ms:
+        wb.log(f"TEST-HOOK ignored {name}: not a number of ms in 0..{cap_ms}")
+        return None
+    return int(raw)
+
+
 async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool) -> int:
     eng = wb.Engine(rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout, strict=not allow_unsandboxed,
                     max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20),
                     require_uid_drop=system and not allow_unsandboxed)   # system service: the engine must drop its uid
     wb.log_startup_caps()            # CAPS line: shows in the journal what the unit really left this process
     svc = SecurityService(cfg, engine=eng)
-    await svc.start(address=address, system=system)
+    # Test-only knobs, read from the environment of a transient systemd drop-in written by the slot-3 check
+    # (guest/sec3-units); nothing sets them in the installed unit. They make the "scan while the engine is
+    # loading" case deterministic. Capped, and always announced in the journal.
+    delay_ms, wait_ms = _test_hook("WCOS_BROKER_TEST_ENGINE_DELAY_MS"), _test_hook("WCOS_BROKER_TEST_READY_WAIT_MS")
+    if delay_ms is not None or wait_ms is not None:
+        svc.test_engine_delay_ms = delay_ms or 0
+        if wait_ms is not None:
+            cfg.ready_wait = wait_ms / 1000.0
+        wb.log(f"TEST-HOOK engine_delay_ms={svc.test_engine_delay_ms} ready_wait_ms={int(cfg.ready_wait * 1000)}")
+    await svc.start(address=address, system=system, background_engine=True)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
     loop.add_signal_handler(signal.SIGHUP, lambda: asyncio.ensure_future(svc.reload_on_signal("HUP")))
+    await svc.engine_settled()       # READY keeps meaning "name owned and the engine load has finished"
     print(f"READY state={svc.state} defs_version={svc.defs_version}"
           + (f" reason={wb.printable(svc.state_reason)}" if svc.state != "ok" and svc.state_reason else ""), flush=True)
     disc = asyncio.ensure_future(svc.bus.wait_for_disconnect())

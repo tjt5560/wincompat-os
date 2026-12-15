@@ -222,6 +222,38 @@ and not written yet. Where this section differs from the migration plan above, t
   [DEFINITIONS_UPDATE.md](DEFINITIONS_UPDATE.md) section 6).
 - **Sample upload:** no sample upload at all.
 
+## Start order and NotReady (Dec 15, 2026)
+
+The broker used to load the engine and only then claim `org.wcos.Security1`. With the systemd unit
+(`Type=dbus`, `RestartSec=500ms`) that put the whole engine start between a restart and "the unit is active":
+4320 ms in the first guest run of the restart check on software emulation. `serve` now starts the engine
+load on the worker thread first (so it runs in parallel with the bus setup), claims the bus name as early as
+possible and does not wait for the engine.
+
+- **Hard rule:** until the engine has loaded, `Scan` and `ScanPath` never get a verdict. The call waits for
+  the load for at most `ready_wait` seconds (config key, default 20 s, below the client's 30 s; `0` = answer at
+  once) and then gets the error `org.wcos.Security1.Error.NotReady`. Callers block on it (fail closed); a
+  caller may retry. More than `max_pending` waiting scans get `Busy`. A call that waited and then finds the
+  load finished is scanned normally.
+- **A failed load** (the engine refuses to start, or cannot be spawned) sets `State` to `degraded`, sends
+  `Degraded`, wakes the waiting scans, and the normal path then retries the engine start: a scan gets the
+  engine's real verdict if the retry works and `EngineUnavailable` if it does not. It is never `clean` by default.
+- **`State` stays `ok` while the engine loads.** The launcher client reads `State` first and blocks on any
+  value other than `ok`, so a new value would turn the wait into a blocked launch. The gate is in `Scan` and
+  `ScanPath`, not in `State`. There is no new property.
+- **Journal (one line each, stderr of the unit):**
+  `wcos-broker: BUS-NAME owned ms=<n> engine=loading` and `wcos-broker: ENGINE ready ms=<n>` (or
+  `ENGINE load failed ms=<n> state=<s>`), with `ms` counted from the first line of `wcos_dbus.py`. Every Scan
+  that is refused with NotReady still writes its `SCAN` record, with `outcome=not_ready` (ScanPath: `app_id=unknown
+  reason=scanpath`). `READY state=<s> defs_version=<v>` on stdout keeps meaning "the engine load has finished".
+- **Test-only knobs** (read in `serve` only; capped at 60000 ms; announced by `wcos-broker: TEST-HOOK
+  engine_delay_ms=<n> ready_wait_ms=<n>`; a bad value is ignored and logged): `WCOS_BROKER_TEST_ENGINE_DELAY_MS` sleeps
+  before the engine load, `WCOS_BROKER_TEST_READY_WAIT_MS` replaces `ready_wait`. Nothing in the installed unit sets
+  them. The slot-3 check sets them through a transient drop-in under `/run/systemd/system` and removes it, which
+  makes the "scan during the load" case deterministic.
+- **Clients:** `compat/launcher/wcos_scan.py` maps unknown error names to "scan failed". A reason text for
+  `NotReady` ("scan engine starting") would be an improvement; that file is Compat's.
+
 ## D-Bus front (implemented, Dec 15, 2026)
 
 `security/scanner-proto/wcos_dbus.py` serves the agreed interface above. It is additive: the engine is the same
@@ -238,7 +270,7 @@ never appears on any bus.
 - **Config (JSON, strict: unknown keys and wrong types are errors):** `allow_uids`, `allow_gids` (callers
   allowed to `Scan` and read properties), `broker_uid` (the uid allowed to call `ScanPath`; default the
   broker's own euid; tests set another uid to check the denial), `max_file_size` (default 256 MiB),
-  `max_pending` (8), `queue_timeout` (5 s), `engine_timeout` (20 s, below the client's 30 s),
+  `max_pending` (8), `queue_timeout` (5 s), `ready_wait` (20 s, how long a scan waits for the engine to load), `engine_timeout` (20 s, below the client's 30 s),
   `cache_entries` (4096), `rules`, `hashes`, `defs_version`. Example: `dbus/broker.example.json`.
 - **Peer credentials:** on every call (including property reads) the broker asks the bus daemon for
   `GetConnectionCredentials(sender)` (backed by `SO_PEERCRED`). Allowed: the broker uid, a uid in
@@ -254,10 +286,12 @@ never appears on any bus.
   `detections` are `engine:name` strings (`engine:name in member` for archive members). Extra keys:
   `reason` (s), `size` (t), `cached` (b). Clients ignore unknown keys.
 - **Errors:** `Busy` when `max_pending` scans are running or queued; `Timeout` when a scan waited longer
-  than `queue_timeout` for the engine; `EngineUnavailable` when the engine cannot be (re)started. Bad
+  than `queue_timeout` for the engine; `EngineUnavailable` when the engine cannot be (re)started;
+  `NotReady` when the engine is still loading after `ready_wait` seconds (see "Start order and NotReady"). Bad
   arguments get `org.freedesktop.DBus.Error.InvalidArgs`; internal errors get a generic
   `org.freedesktop.DBus.Error.Failed` with no traceback.
-- **Fail closed:** engine crash, hang and protocol errors give `unscannable` with the codes in "Fail closed"
+- **Fail closed:** a Scan or ScanPath that arrives while the engine is still loading never gets a verdict
+  (see "Start order and NotReady"); engine crash, hang and protocol errors give `unscannable` with the codes in "Fail closed"
   above, never `clean`, and are not cached. An engine that cannot start sets `State` to `degraded`,
   sends `Degraded(reason)` and `PropertiesChanged`, drops the cache and answers `EngineUnavailable`. The
   next proper engine answer sets `State` back to `ok`.

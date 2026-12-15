@@ -24,15 +24,19 @@ the tree. It then checks, and counts pass/fail for each:
    the engine still detects EICAR.
 4. The launcher scan hook allows the clean file and blocks EICAR with exit code 126.
 5. After a plain stop, the next scan starts the broker again (re-activation is intended).
-6. **Supervision (broker-restart).** SIGKILL the broker's main PID and time how long until the unit is
-   active again with a new MainPID, then a Scan must answer `verdict=clean`. The limit is 2000 ms (the unit
-   has `RestartSec=500ms`). This check is only counted when the image's unit has `RestartSec=500ms`
-   (read with `systemctl show -p RestartUSec`). The broker unit is baked into the image, and an image built
-   with the old `RestartSec=2s` cannot meet the limit, so there the script prints one clearly labelled line
-   and counts nothing:
-   `WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=2s, needs rebuild)`
-   (no PASS, FAIL or SKIP in the label, so no forbid trips on it). It is not a pass. After the image is
-   rebuilt from the current unit the check runs and counts.
+6. **Supervision (broker-restart).** SIGKILL the broker's main PID and time how long it takes until the broker can
+   really answer: until the first real verdict on the clean test file, not just until the unit is active. A
+   persistent client (`poll.py`, as `wcos-app`) is armed before the kill. After the kill it waits until the bus name
+   has a new owner (which proves that systemd restarted the unit; a Scan alone would bus-activate it and pre-empt the
+   restart timer), then sends Scan until the first verdict. `NotReady` errors while the broker owns the name but the
+   engine is still loading are allowed and counted (`not_ready_seen`). The limit is 2000 ms (the unit has
+   `RestartSec=500ms`). The check is only counted when the image's unit has `RestartSec=500ms` (read with
+   `systemctl show -p RestartUSec`) and its broker claims the bus name before it loads the engine (detected by the
+   test hook name `WCOS_BROKER_TEST_ENGINE_DELAY_MS` in the installed `wcos_dbus.py`). Both are baked into the image; an
+   older image prints one clearly labelled line and counts nothing:
+   `WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=2s, needs rebuild)` or
+   `WCOS-SEC: broker-restart NOT-RUN (image broker loads the engine before it claims its bus name, needs rebuild with the background engine load)`
+   (no PASS, FAIL or SKIP in the label, so no forbid trips on it). It is not a pass.
 7. **App id lookup (broker-app-id).** The broker derives the caller's app_id from the D-Bus peer pid
    (`/proc/<pid>/cgroup`, which must stay readable under the unit's `ProtectControlGroups=yes`) and logs one
    `wcos-broker: SCAN app_id=<id> reason=<why> peer_pid=<pid> uid=<uid> outcome=<..> label=<exe_path> client_app_id=<claim> client_app_id_ignored=same|mismatch`
@@ -51,7 +55,20 @@ the tree. It then checks, and counts pass/fail for each:
    labelled line and counts nothing:
    `WCOS-SEC: broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild from c90219e or later)`
    Pass line: `WCOS-SEC: broker-app-id PASS app_id=sec3probe unknown_ok=1 cgroup_readable=1 reason=scope outside_app_id=unknown outside_reason=not_app_scope peer_pid=<n> uid=<n> protect_cgroups=yes client_app_id_ignored=mismatch`.
-8. After stop and mask, the hook blocks the launch with exit code 126 and "scan unavailable".
+8. **Not ready (broker-not-ready).** A Scan that arrives while the engine is still loading must get `NotReady`
+   (or wait), never a verdict. Deterministic, no race with the loader: the script writes a transient systemd drop-in
+   (`/run/systemd/system/wcos-security-broker.service.d/wcos-sec3-test.conf`) that sets the broker's test-only
+   variables `WCOS_BROKER_TEST_ENGINE_DELAY_MS=15000` (the engine load sleeps first) and
+   `WCOS_BROKER_TEST_READY_WAIT_MS=1500` (a Scan waits at most that long), restarts the broker, and requires: the first
+   Scan answers `ERROR org.wcos.Security1.Error.NotReady` after about 1.5 s; Scans repeated until the first verdict
+   give `NotReady` until then and that verdict is `clean`; EICAR then gives `malicious`; and the broker's own journal
+   shows a `TEST-HOOK` line, `outcome=not_ready` `SCAN` records, and no `clean` or `malicious` `SCAN` line before
+   `ENGINE ready`. The drop-in is removed (and systemd reloaded) at the end, pass or fail. On an image without
+   the hook name in `wcos_dbus.py` it prints
+   `WCOS-SEC: broker-not-ready NOT-RUN (image broker has no background engine load or NotReady, needs rebuild)`
+   and counts nothing. Pass line:
+   `WCOS-SEC: broker-not-ready PASS first_scan=NotReady waited_ms=<n> not_ready_seen=<k> first_verdict=clean after_start_ms=<n> eicar=malicious engine_delay_ms=15000 ready_wait_ms=1500 journal_not_ready=<j> verdict_after_ready=1 bus_name_ms=<n> engine_ready_ms=<n>`.
+9. After stop and mask, the hook blocks the launch with exit code 126 and "scan unavailable".
 
 If a scan failed, it also prints a diagnosis (journal, and the engine check under each unit
 hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed` and `WCOS-SEC: DONE`.
@@ -71,15 +88,22 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 - `WCOS-SEC: broker-reload PASS RELOAD signal=HUP`
 - `WCOS-SEC: hook-blocks-eicar PASS rc=126`
 - `WCOS-SEC: launch-blocked-masked PASS rc=126 scan unavailable`
-- `WCOS-SEC: summary N passed, 0 failed` with N by image:
-  - 10 on an image with the old broker unit (`RestartSec=2s`) and no app_id lookup (both `NOT-RUN` lines printed);
-  - 11 on an image with `RestartSec=500ms` but no app_id lookup, or the reverse;
-  - **12** on an image built from commit fd20ab9 or later (`RestartSec=500ms` and the app_id lookup).
+- `WCOS-SEC: summary N passed, 0 failed` with N by image (the payload is injected, the broker code and unit are baked in):
+  - **10** on an image from before commit c90219e and with `RestartSec=2s` (all of `broker-restart`, `broker-app-id` and
+    `broker-not-ready` print `NOT-RUN`);
+  - **11** on the image built from fd20ab9 (`RestartSec=500ms` and the app_id lookup, but the engine still loads before the
+    name is claimed): `broker-app-id` counts, `broker-restart` and `broker-not-ready` are `NOT-RUN`;
+  - **13** on an image that has the background engine load (the commit that adds this text) on top of that: all three count.
+    (With the 2000 ms limit on software emulation, `broker-restart` may FAIL as too slow; then the summary is
+    `12 passed, 1 failed` and the result says so. It is never turned into a pass.)
 - after the rebuild, also `WCOS-SEC: broker-app-id PASS app_id=sec3probe unknown_ok=1 cgroup_readable=1` and
   `wcos-broker: SCAN app_id=sec3probe reason=scope` and `wcos-broker: SCAN app_id=unknown reason=not_app_scope`
   in the broker journal
 - after the rebuild, also `WCOS-SEC: broker-restart PASS restart_ms=` and ` limit_ms=2000`
-  (full line: `... PASS restart_ms=<n> limit_ms=2000 old_pid=<a> new_pid=<b> nrestarts=<k> answer=clean`)
+  (full line: `... PASS restart_ms=<n> limit_ms=2000 old_pid=<a> new_pid=<b> nrestarts=<k> not_ready_seen=<j> answer=clean`)
+- after the rebuild, also `WCOS-SEC: broker-not-ready PASS first_scan=NotReady ` and in the broker journal
+  `wcos-broker: BUS-NAME owned ms=`, `wcos-broker: ENGINE ready ms=`, `wcos-broker: TEST-HOOK engine_delay_ms=15000 ready_wait_ms=1500`
+  and `outcome=not_ready`
 - `WCOS-SEC: DONE`
 
 ## Forbid (none may appear)
@@ -89,7 +113,8 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 - `drop=setuid EPERM`
 - `engine start failed`
 - any `WCOS-SEC:` line containing ` FAIL` (a failed restart check is `WCOS-SEC: broker-restart FAIL restart_ms=<n> limit_ms=2000 ...`)
-- after the rebuild only: `broker-restart NOT-RUN` (the unit in the image is not the 500 ms one) and `broker-app-id NOT-RUN` (no app_id lookup in the image)
+- after the rebuild only: `broker-restart NOT-RUN` (not the 500 ms unit, or the broker still loads the engine before it claims its name), `broker-app-id NOT-RUN` (no app_id lookup in the image) and `broker-not-ready NOT-RUN` (no background engine load)
+- `VERDICT-DURING-LOAD` (a Scan during the engine load got a verdict)
 - `broker-app-id FAIL` (a `BLOCKER-cgroup-unreadable` in it means `/proc/<pid>/cgroup` was not readable under `ProtectControlGroups=yes`)
 - `WCOS-SYSTEMD-FAIL`
 
@@ -99,6 +124,6 @@ hardening property). At the end it prints `WCOS-SEC: summary N passed, M failed`
 script parses (`sh -n`), and the tracked payload contains no contiguous EICAR string. It also runs the
 broker-restart block against stub `systemctl`, `kill`, `date` and `sleep` functions and checks every branch: NOT-RUN
 for `RestartSec=2s`, an empty value or any other value (nothing counted), PASS (counted once), too slow, not
-answering, never back or same PID, and broker down before the kill. The broker-app-id block (section 4c) is run the same way against stubs, with journal lines produced by the broker's own `_record_scan` (so a format change breaks the test): NOT-RUN without the lookup, PASS (counted once), unreadable cgroup (BLOCKER), wrong app ids, scope not created, missing journal lines, peer pid mismatch, a client claim equal to the derived id, a scan that is not clean and an unhardened unit.
+answering, never back or same PID, and broker down before the kill. The broker-restart block is run against stub `date` and `python3` scripts and `poll.py` itself is run against the real service on a private bus. The broker-not-ready block (section 4d) is run against stubs with a drop-in directory in a temp dir and the broker's real `_record_scan` lines. The broker-app-id block (section 4c) is run the same way against stubs, with journal lines produced by the broker's own `_record_scan` (so a format change breaks the test): NOT-RUN without the lookup, PASS (counted once), unreadable cgroup (BLOCKER), wrong app ids, scope not created, missing journal lines, peer pid mismatch, a client claim equal to the derived id, a scan that is not clean and an unhardened unit.
 `tests/test_broker_unit.py` checks the unit
 values (`Restart=on-failure`, `RestartSec=500ms`, start limit 5 in 30 s, no `User=`).

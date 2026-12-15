@@ -12,6 +12,8 @@ res() { if [ "$2" = PASS ]; then P=$((P+1)); else F=$((F+1)); fi; say "$1 $2 $3"
 ind() { sed 's/^/WCOS-SEC: | /'; }
 one() { tr '\n' ' ' | sed 's/ *$//'; }
 bj() { journalctl -b -u $U -o cat --no-pager 2>/dev/null; }
+ERRP=org.wcos.Security1.Error.
+fld() { echo "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 
 mkdir -p -m 0755 $D
 echo 'MZ harmless slot3 test file' > $D/clean.exe
@@ -110,37 +112,95 @@ s2=$(systemctl is-active $U)
 say "(c1) after plain stop: is-active=$s1; next hook rc=$hrc: $out; broker is-active=$s2"
 if [ "$s1" != active ] && [ "$s2" = active ] && [ $hrc = 0 ]; then res broker-reactivation PASS "stopped=$s1 after-next-scan=$s2 rc=$hrc"; else res broker-reactivation FAIL "stopped=$s1 after=$s2 rc=$hrc"; fi
 
-# --- 4b. supervision: SIGKILL the broker's main PID, time until it is active again with a NEW MainPID, then Scan.
-#         The unit is baked into the image. Only a unit with RestartSec=500ms is checked and counted (limit 2000 ms).
-#         An image built with the older RestartSec=2s cannot meet the limit by design, so it prints a labelled
-#         NOT-RUN line (not counted in the summary, no PASS/FAIL) instead of failing. Needs a rebuild to be counted.
+# --- 4b. supervision: SIGKILL the broker's main PID, then time how long until the broker can REALLY answer: until the
+#         first real verdict on the test file (not just "unit active"). The unit is baked into the image. Only a unit with
+#         RestartSec=500ms is checked and counted (limit 2000 ms). An image built with the older RestartSec=2s cannot meet
+#         the limit by design, so it prints a labelled NOT-RUN line (not counted, no PASS/FAIL) instead of failing. The
+#         same holds for an image whose broker still loads the engine BEFORE it claims its bus name (no background load,
+#         detected by the test hook name in the installed wcos_dbus.py): its answer needs the whole engine start after
+#         the restart. A persistent client (poll.py, as wcos-app) is armed before the kill. After the kill it waits until
+#         the bus name has a NEW owner, which proves systemd restarted the unit (a Scan would instead bus-activate it and
+#         pre-empt the restart timer), then sends Scan until the first real verdict. NotReady errors (the broker owns the
+#         name but the engine is still loading) are allowed while polling and counted (not_ready_seen).
+: "${DBUSPY:=/usr/lib/wcos/security/wcos_dbus.py}"
+now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
 rsu=$(systemctl show -p RestartUSec --value $U 2>/dev/null)
 if [ "$rsu" != 500ms ]; then
   say "broker-restart NOT-RUN (image unit RestartSec=${rsu:-unknown}, needs rebuild)"
+elif ! grep -aq 'WCOS_BROKER_TEST_ENGINE_DELAY_MS' "$DBUSPY" 2>/dev/null; then
+  say "broker-restart NOT-RUN (image broker loads the engine before it claims its bus name, needs rebuild with the background engine load)"
 else
-  now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
   LIM=2000
+  PD=$D/poll; mkdir -p -m 0777 $PD; rm -f $PD/armed $PD/go $PD/out
+  cat > $D/poll.py <<'PY'
+import asyncio, os, sys, time
+from dbus_next import BusType, Message, MessageType, Variant
+from dbus_next.aio import MessageBus
+NAME = "org.wcos.Security1"
+async def owner(bus):
+    rep = await bus.call(Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                                 interface="org.freedesktop.DBus", member="GetNameOwner", signature="s", body=[NAME]))
+    return rep.body[0] if rep.message_type == MessageType.METHOD_RETURN else None
+async def main():
+    path, armed, go = sys.argv[1:4]
+    bus = MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=True)
+    await bus.connect()
+    old = await owner(bus)
+    open(armed, "w").close()
+    while not os.path.exists(go):
+        await asyncio.sleep(0.01)
+    ctx = {k: Variant("s", v) for k, v in {"app_id": "sec3", "exe_path": path, "purpose": "wine-preexec"}.items()}
+    nr = other = 0; last = "-"; end = time.time() + 90
+    while time.time() < end:
+        cur = await owner(bus)
+        if cur is None or cur == old:
+            await asyncio.sleep(0.01); continue
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            rep = await asyncio.wait_for(bus.call(Message(destination=NAME, path="/org/wcos/Security1", interface=NAME,
+                                         member="Scan", signature="ha{sv}", body=[0, ctx], unix_fds=[fd])), 40)
+        except Exception as e:
+            other += 1; last = type(e).__name__; await asyncio.sleep(0.05); continue
+        finally:
+            os.close(fd)
+        if rep.message_type == MessageType.ERROR:
+            if rep.error_name.endswith(".NotReady"): nr += 1
+            else: other += 1; last = rep.error_name
+            await asyncio.sleep(0.05); continue
+        d = {k: v.value for k, v in rep.body[0].items()}
+        print("RESULT t_ms=%d not_ready=%d other_errors=%d last=%s verdict=%s reason_code=%s" % (
+            int(time.time() * 1000), nr, other, last, d.get("verdict"), d.get("reason_code") or "-"), flush=True)
+        return 0
+    print("RESULT timeout not_ready=%d other_errors=%d last=%s" % (nr, other, last), flush=True)
+    return 1
+sys.exit(asyncio.run(main()))
+PY
+  chmod 0644 $D/poll.py
   opid=$(systemctl show -p MainPID --value $U)
   if [ "$(systemctl is-active $U)" != active ] || [ -z "$opid" ] || [ "$opid" = 0 ]; then
     res broker-restart FAIL "restart_ms=-1 limit_ms=$LIM reason=broker-not-active-before-kill old_pid=$opid"
   else
-    t0=$(now_ms); kill -KILL "$opid"; npid=0; st=; i=0; rms=-1
-    while [ $i -lt 200 ]; do
-      st=$(systemctl show -p ActiveState --value $U); npid=$(systemctl show -p MainPID --value $U)
-      if [ "$st" = active ] && [ -n "$npid" ] && [ "$npid" != 0 ] && [ "$npid" != "$opid" ]; then rms=$(( $(now_ms) - t0 )); break; fi
-      i=$((i+1)); sleep 0.02
-    done
-    out=$(scan $D/clean.exe)
-    rst=$(systemctl show -p NRestarts --value $U 2>/dev/null)
-    if [ "$rms" -ge 0 ] && [ "$rms" -le $LIM ]; then
-      case "$out" in
-        verdict=clean\ *) res broker-restart PASS "restart_ms=$rms limit_ms=$LIM old_pid=$opid new_pid=$npid nrestarts=$rst answer=clean" ;;
-        *) res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM old_pid=$opid new_pid=$npid nrestarts=$rst answer=$out" ;;
-      esac
-    elif [ "$rms" -ge 0 ]; then
-      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=too-slow old_pid=$opid new_pid=$npid nrestarts=$rst answer=$out"
+    $APP python3 -B $D/poll.py $D/clean.exe $PD/armed $PD/go > $PD/out 2>&1 &
+    ppid=$!
+    i=0; while [ ! -e $PD/armed ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done
+    t0=$(now_ms); kill -KILL "$opid"; : > $PD/go
+    i=0; while [ $i -lt 1800 ] && ! grep -aq '^RESULT' $PD/out 2>/dev/null; do i=$((i+1)); sleep 0.05; done
+    kill "$ppid" 2>/dev/null
+    rl=$(grep -a '^RESULT' $PD/out 2>/dev/null | tail -n1)
+    tv=$(fld t_ms "$rl"); nr=$(fld not_ready "$rl"); oe=$(fld other_errors "$rl"); vd=$(fld verdict "$rl")
+    npid=$(systemctl show -p MainPID --value $U); rst=$(systemctl show -p NRestarts --value $U 2>/dev/null)
+    rms=-1; [ -n "$tv" ] && rms=$(( tv - t0 ))
+    say "(4b) poller: ${rl:-<no RESULT line> $(one < $PD/out | cut -c1-300)}"
+    if [ -z "$tv" ]; then
+      res broker-restart FAIL "restart_ms=-1 limit_ms=$LIM reason=no-verdict-before-timeout old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} other_errors=${oe:-0}"
+    elif [ "$npid" = "$opid" ] || [ -z "$npid" ] || [ "$npid" = 0 ]; then
+      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=not-active-with-new-pid old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0}"
+    elif [ "$vd" != clean ]; then
+      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=answer-not-clean old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=$vd"
+    elif [ "$rms" -ge 0 ] && [ "$rms" -le $LIM ]; then
+      res broker-restart PASS "restart_ms=$rms limit_ms=$LIM old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=clean"
     else
-      res broker-restart FAIL "restart_ms=-1 limit_ms=$LIM reason=not-active-with-new-pid state=$st pid=$npid old_pid=$opid answer=$out"
+      res broker-restart FAIL "restart_ms=$rms limit_ms=$LIM reason=too-slow old_pid=$opid new_pid=$npid nrestarts=$rst not_ready_seen=${nr:-0} answer=clean"
     fi
   fi
 fi
@@ -207,6 +267,62 @@ SH
     res broker-app-id PASS "app_id=$TID unknown_ok=1 cgroup_readable=1 reason=scope outside_app_id=unknown outside_reason=not_app_scope peer_pid=$i_pid uid=$i_uid protect_cgroups=${pcg:-?} client_app_id_ignored=mismatch"
   else
     res broker-app-id FAIL "cgroup_readable=$cgr protect_cgroups=${pcg:-?} app_id=${i_app:-none} outside_app_id=${o_app:-none} problems:$bad"
+  fi
+fi
+
+# --- 4d. not-ready: a Scan that arrives while the engine is still loading must get NotReady (or wait), never a verdict.
+#         Deterministic, no race with the loader: a transient systemd drop-in (written here, removed at the end) sets the
+#         broker's test-only knobs WCOS_BROKER_TEST_ENGINE_DELAY_MS (the engine load sleeps that long first) and
+#         WCOS_BROKER_TEST_READY_WAIT_MS (how long a Scan waits for the load before it gets NotReady). The first Scan must
+#         come back NotReady; scans are then repeated until the first real verdict, which must be clean, and the broker's
+#         own journal must show that no verdict was logged before "ENGINE ready". An image whose installed wcos_dbus.py has
+#         no such hook (no background engine load, no NotReady) prints one labelled NOT-RUN line and counts nothing.
+if ! grep -aq 'WCOS_BROKER_TEST_ENGINE_DELAY_MS' "$DBUSPY" 2>/dev/null; then
+  say "broker-not-ready NOT-RUN (image broker has no background engine load or NotReady, needs rebuild)"
+else
+  NRD=15000; NRW=1500
+: "${SYSD_RUN:=/run/systemd/system}"
+  DROP=$SYSD_RUN/$U.d
+  mkdir -p $DROP
+  printf '[Service]\nEnvironment=WCOS_BROKER_TEST_ENGINE_DELAY_MS=%s\nEnvironment=WCOS_BROKER_TEST_READY_WAIT_MS=%s\n' $NRD $NRW > $DROP/wcos-sec3-test.conf
+  systemctl daemon-reload; systemctl stop $U
+  c0=$(now_ms); src=0; sout=$(systemctl start $U 2>&1) || src=$?
+  say "(4d) systemctl start (Type=dbus, returns once the broker owns the name) rc=$src after $(( $(now_ms) - c0 )) ms: $sout"
+  t1=$(now_ms); first=$(scan $D/clean.exe); w=$(( $(now_ms) - t1 ))
+  say "(4d) first scan during the engine load: $first (client time $w ms)"
+  nrs=0; fv=; tv=; other=0; i=0
+  case "$first" in "ERROR $ERRP"NotReady*) nrs=1 ;; verdict=*) fv=$first; tv=$(now_ms) ;; *) other=1 ;; esac
+  while [ -z "$fv" ] && [ $i -lt 120 ]; do
+    i=$((i+1)); o=$(scan $D/clean.exe)
+    case "$o" in "ERROR $ERRP"NotReady*) nrs=$((nrs+1)) ;; verdict=*) fv=$o; tv=$(now_ms) ;; *) other=$((other+1)); lasto=$o ;; esac
+  done
+  eic=$(scan $D/eicar.com)
+  hj=$(bj | sed -n '/TEST-HOOK engine_delay_ms/,$p')
+  hook=$(echo "$hj" | grep -a 'TEST-HOOK engine_delay_ms' | head -n1)
+  jr=$(echo "$hj" | grep -an 'wcos-broker: ENGINE ready' | head -n1 | cut -d: -f1)
+  jv=$(echo "$hj" | grep -an 'wcos-broker: SCAN app_id=' | grep -aE 'outcome=(clean|malicious) ' | head -n1 | cut -d: -f1)
+  jn=$(echo "$hj" | grep -a 'wcos-broker: SCAN app_id=' | grep -ac 'outcome=not_ready ')
+  bnm=$(echo "$hj" | grep -a 'wcos-broker: BUS-NAME owned' | head -n1 | sed -n 's/.* ms=\([0-9]*\).*/\1/p')
+  enm=$(echo "$hj" | grep -a 'wcos-broker: ENGINE ready' | head -n1 | sed -n 's/.* ms=\([0-9]*\).*/\1/p')
+  say "(4d) hook line: ${hook:-<none>}"
+  say "(4d) journal: BUS-NAME ms=${bnm:-?} ENGINE ready ms=${enm:-?} line=${jr:-none}; first verdict SCAN line=${jv:-none}; not_ready SCAN lines=$jn"
+  say "(4d) first verdict: ${fv:-<none>}; eicar: $eic"
+  # always put the unit back: remove the drop-in, reload, stop (the next step stops and masks it anyway)
+  rm -rf $DROP; systemctl daemon-reload; systemctl stop $U
+  bad=""
+  [ "$src" = 0 ] || bad="$bad start-failed(rc=$src)"
+  case "$first" in "ERROR $ERRP"NotReady*) ;; verdict=*) bad="$bad VERDICT-DURING-LOAD($first)" ;; *) bad="$bad first-scan-not-NotReady($first)" ;; esac
+  [ "$w" -ge $((NRW - 100)) ] || bad="$bad first-scan-did-not-wait(client_ms=$w)"
+  case "$fv" in verdict=clean\ *) ;; *) bad="$bad first-verdict-not-clean(${fv:-none})" ;; esac
+  case "$eic" in verdict=malicious\ *) ;; *) bad="$bad eicar-not-malicious($eic)" ;; esac
+  [ -n "$hook" ] || bad="$bad no-TEST-HOOK-line"
+  [ -n "$jr" ] || bad="$bad no-ENGINE-ready-line"
+  { [ -n "$jv" ] && [ -n "$jr" ] && [ "$jv" -gt "$jr" ]; } || bad="$bad verdict-logged-before-ENGINE-ready(ready=${jr:-none},verdict=${jv:-none})"
+  [ "$jn" -ge 1 ] || bad="$bad no-outcome=not_ready-SCAN-line"
+  if [ -z "$bad" ]; then
+    res broker-not-ready PASS "first_scan=NotReady waited_ms=$w not_ready_seen=$nrs first_verdict=clean after_start_ms=$(( tv - c0 )) eicar=malicious engine_delay_ms=$NRD ready_wait_ms=$NRW journal_not_ready=$jn verdict_after_ready=1 bus_name_ms=${bnm:-?} engine_ready_ms=${enm:-?}"
+  else
+    res broker-not-ready FAIL "not_ready_seen=$nrs other_errors=$other problems:$bad"
   fi
 fi
 

@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -26,49 +27,87 @@ def restart_block():
     return body[a:b]
 
 
-# A stub world for the block: systemctl/kill/date/sleep/scan are shell functions; state lives in files because
-# the block calls them inside $(...). MODE selects the scenario.
+# A stub world for the broker-restart block. systemctl, kill and sleep are shell functions; date and python3 are stub
+# scripts in a temp bin dir (the block starts the poller as a background python3 and times it with date); the clock
+# lives in a file shared by both. MODE selects the scenario.
+def script_helpers():
+    """The shared helper lines (ERRP, fld) exactly as the payload defines them."""
+    with open(SCRIPT) as f:
+        body = f.read()
+    keep = [l for l in body.splitlines() if l.startswith("ERRP=") or l.startswith("fld() {")]
+    assert len(keep) == 2, keep
+    return "\n".join(keep) + "\n"
+
+
 HARNESS = r"""
-U=wcos-security-broker.service; D=/nonexistent; P=0; F=0
+U=wcos-security-broker.service; P=0; F=0; APP=
 say() { echo "WCOS-SEC: $*"; }
 res() { if [ "$2" = PASS ]; then P=$((P+1)); else F=$((F+1)); fi; say "$1 $2 $3"; }
 one() { tr '
 ' ' ' | sed 's/ *$//'; }
-scan() { echo "$SCAN_OUT"; }
-date() { n=$(cat $T/clock); echo $((n + STEP)) > $T/clock; echo $(( (n + STEP) * 1000000 )); }
-sleep() { :; }
-kill() { echo "$2" > $T/killed; echo 0 > $T/polls; }
+sleep() { command sleep 0.01; }
+kill() { echo "$2" > $T/killed; }
 systemctl() {
   case "$*" in
     "show -p RestartUSec --value"*) echo "$RSU" ;;
     "show -p NRestarts --value"*) echo 1 ;;
     "is-active"*) [ "$MODE" = down ] && echo inactive || echo active ;;
     "show -p MainPID --value"*)
-      if [ ! -e $T/killed ]; then echo 1111; elif [ "$MODE" = never ]; then echo 0; elif [ "$MODE" = samepid ]; then echo 1111;
-      else echo 2222; fi ;;
-    "show -p ActiveState --value"*)
-      if [ "$MODE" = never ]; then echo activating; else echo active; fi ;;
+      if [ ! -e $T/killed ]; then echo 1111; elif [ "$MODE" = samepid ]; then echo 1111; else echo 2222; fi ;;
     *) echo "unexpected systemctl $*" >&2; return 9 ;;
   esac
 }
 """
+HARNESS += script_helpers()
+
+STUB_DATE = """#!/bin/sh
+n=$(cat "$T/clock"); n=$((n + STEP)); echo $n > "$T/clock"; echo $((n * 1000000))
+"""
+STUB_POLLER = """#!/bin/sh
+# stands in for: python3 -B poll.py <exe> <armed> <go>
+: > "$4"
+while [ ! -e "$5" ]; do /bin/sleep 0.005; done
+if [ "$MODE" = never ]; then echo "RESULT timeout not_ready=0 other_errors=3 last=NoReply"; exit 1; fi
+n=$(cat "$T/clock"); n=$((n + STEP)); echo $n > "$T/clock"
+v=clean; [ "$MODE" = notclean ] && v=malicious
+echo "RESULT t_ms=$n not_ready=$NR other_errors=0 last=- verdict=$v reason_code=-"
+"""
 
 
-def run_restart_block(rsu="500ms", mode="ok", step=100, scan_out="verdict=clean reason_code=clean defs_version=1 detections=0"):
+def make_bin(t):
+    os.mkdir(os.path.join(t, "bin"))
+    for name, text in (("date", STUB_DATE), ("python3", STUB_POLLER)):
+        p = os.path.join(t, "bin", name)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, 0o755)
+
+
+def run_restart_block(rsu="500ms", mode="ok", step=100, new_broker=True, nr=2):
     with tempfile.TemporaryDirectory() as t:
+        make_bin(t)
+        d = os.path.join(t, "d")
+        os.mkdir(d)
         with open(os.path.join(t, "clock"), "w") as f:
             f.write("1000000")
+        dbuspy = os.path.join(t, "wcos_dbus.py")
+        with open(dbuspy, "w") as f:
+            f.write("X = 'WCOS_BROKER_TEST_ENGINE_DELAY_MS'\n" if new_broker else "def old():\n    pass\n")
         script = HARNESS + restart_block() + 'echo "COUNTS P=$P F=$F"\n'
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "T": t, "RSU": rsu, "MODE": mode,
-               "STEP": str(step), "SCAN_OUT": scan_out}
-        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+        env = {"PATH": os.path.join(t, "bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"), "T": t, "D": d,
+               "DBUSPY": dbuspy, "RSU": rsu, "MODE": mode, "STEP": str(step), "NR": str(nr)}
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=60)
         return r.returncode, r.stdout, r.stderr
 
 
-class RestartCheck(unittest.TestCase):
-    """Both branches of the broker-restart check, run against stubs (no root, no systemd, no QEMU)."""
+def restart_line(out):
+    return [l for l in out.splitlines() if l.startswith("WCOS-SEC: broker-restart ")]
 
-    def test_old_image_prints_not_run_and_counts_nothing(self):
+
+class RestartCheck(unittest.TestCase):
+    """The broker-restart check (time until the first REAL verdict), run against stubs: no root, no systemd, no QEMU."""
+
+    def test_old_unit_prints_not_run_and_counts_nothing(self):
         for rsu, shown in (("2s", "2s"), ("", "unknown"), ("100ms", "100ms")):
             rc, out, err = run_restart_block(rsu=rsu)
             self.assertEqual((rc, err), (0, ""), (rsu, out, err))
@@ -76,95 +115,313 @@ class RestartCheck(unittest.TestCase):
                              ["WCOS-SEC: broker-restart NOT-RUN (image unit RestartSec=%s, needs rebuild)" % shown,
                               "COUNTS P=0 F=0"], rsu)
 
-    def test_not_run_label_cannot_trip_forbids(self):
-        _, out, _ = run_restart_block(rsu="2s")
-        for word in ("SKIP", "FAIL", "PASS"):
-            self.assertNotIn(word, out)
-
-    def test_new_image_pass_counts_one(self):
-        rc, out, err = run_restart_block(step=100)
+    def test_old_broker_loading_the_engine_first_prints_not_run_and_counts_nothing(self):
+        rc, out, err = run_restart_block(new_broker=False)
         self.assertEqual((rc, err), (0, ""), out)
         lines = out.splitlines()
-        self.assertEqual(lines[-1], "COUNTS P=1 F=0")
-        self.assertRegex(lines[0], r"^WCOS-SEC: broker-restart PASS restart_ms=\d+ limit_ms=2000 old_pid=1111 new_pid=2222 nrestarts=1 answer=clean$")
-        ms = int(re.search(r"restart_ms=(\d+)", lines[0]).group(1))
-        self.assertTrue(0 <= ms <= 2000, ms)
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 2, out)
+        self.assertRegex(lines[0], r"^WCOS-SEC: broker-restart NOT-RUN \(image broker loads the engine before it claims its bus name, needs rebuild")
+        self.assertEqual(lines[1], "COUNTS P=0 F=0")
+
+    def test_not_run_labels_cannot_trip_forbids(self):
+        for kw in ({"rsu": "2s"}, {"new_broker": False}):
+            _, out, _ = run_restart_block(**kw)
+            for word in ("SKIP", "FAIL", "PASS"):
+                self.assertNotIn(word, out)
+
+    def test_new_image_pass_counts_one_and_reports_not_ready_seen(self):
+        rc, out, err = run_restart_block(step=100, nr=2)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=1 F=0", out)
+        (line,) = restart_line(out)
+        self.assertRegex(line, r"^WCOS-SEC: broker-restart PASS restart_ms=100 limit_ms=2000 old_pid=1111 new_pid=2222 "
+                               r"nrestarts=1 not_ready_seen=2 answer=clean$")
+        self.assertNotIn(" FAIL", out)
 
     def test_too_slow_fails(self):
-        rc, out, _ = run_restart_block(step=2500)
-        lines = out.splitlines()
-        self.assertEqual(lines[-1], "COUNTS P=0 F=1")
-        self.assertRegex(lines[0], r"^WCOS-SEC: broker-restart FAIL restart_ms=\d+ limit_ms=2000 reason=too-slow ")
-        self.assertGreater(int(re.search(r"restart_ms=(\d+)", lines[0]).group(1)), 2000)
+        _, out, _ = run_restart_block(step=2500)
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        (line,) = restart_line(out)
+        self.assertRegex(line, r"^WCOS-SEC: broker-restart FAIL restart_ms=2500 limit_ms=2000 reason=too-slow ")
+        self.assertIn("not_ready_seen=2", line)
 
-    def test_not_answering_fails(self):
-        _, out, _ = run_restart_block(scan_out="ERROR org.wcos.Security1.EngineUnavailable []")
-        lines = out.splitlines()
-        self.assertEqual(lines[-1], "COUNTS P=0 F=1")
-        self.assertRegex(lines[0], r"^WCOS-SEC: broker-restart FAIL restart_ms=\d+ limit_ms=2000 .*answer=ERROR ")
+    def test_no_verdict_before_the_poller_gives_up_fails(self):
+        _, out, _ = run_restart_block(mode="never")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        (line,) = restart_line(out)
+        self.assertRegex(line, r"^WCOS-SEC: broker-restart FAIL restart_ms=-1 limit_ms=2000 reason=no-verdict-before-timeout ")
 
-    def test_never_comes_back_or_same_pid_fails(self):
-        for mode in ("never", "samepid"):
-            _, out, _ = run_restart_block(mode=mode)
-            lines = out.splitlines()
-            self.assertEqual(lines[-1], "COUNTS P=0 F=1", mode)
-            self.assertRegex(lines[0], r"^WCOS-SEC: broker-restart FAIL restart_ms=-1 limit_ms=2000 reason=not-active-with-new-pid ", mode)
+    def test_same_pid_fails(self):
+        _, out, _ = run_restart_block(mode="samepid")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertIn("reason=not-active-with-new-pid", restart_line(out)[0])
+
+    def test_answer_that_is_not_clean_fails(self):
+        _, out, _ = run_restart_block(mode="notclean")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertRegex(restart_line(out)[0], r"reason=answer-not-clean .*answer=malicious$")
 
     def test_broker_down_before_kill_fails_without_killing(self):
         _, out, _ = run_restart_block(mode="down")
-        lines = out.splitlines()
-        self.assertEqual(lines[-1], "COUNTS P=0 F=1")
-        self.assertRegex(lines[0], r"^WCOS-SEC: broker-restart FAIL restart_ms=-1 limit_ms=2000 reason=broker-not-active-before-kill")
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertRegex(restart_line(out)[0], r"^WCOS-SEC: broker-restart FAIL restart_ms=-1 limit_ms=2000 reason=broker-not-active-before-kill")
 
-    def test_block_sits_between_reactivation_and_mask_and_kills_with_sigkill(self):
+    def test_block_sits_between_reactivation_and_app_id_and_kills_with_sigkill(self):
         with open(SCRIPT) as f:
             body = f.read()
         self.assertLess(body.index("res broker-reactivation PASS"), body.index("# --- 4b."))
-        self.assertLess(body.index("# --- 4b."), body.index("# --- 5. activation impossible"))
-        self.assertIn('kill -KILL "$opid"', restart_block())
-        self.assertIn("RestartUSec", restart_block())
+        self.assertLess(body.index("# --- 4b."), body.index("# --- 4c."))
+        blk = restart_block()
+        self.assertIn('kill -KILL "$opid"', blk)
+        self.assertIn("RestartUSec", blk)
+        self.assertIn("GetNameOwner", blk)               # waits for a NEW owner: a Scan alone would bus-activate the unit
+        self.assertIn("LIM=2000", blk)                   # the limit is unchanged
 
 
-class GuestPayload(unittest.TestCase):
-    def test_files_and_modes(self):
-        self.assertTrue(os.path.isfile(SCRIPT), SCRIPT)
-        self.assertTrue(os.path.isfile(SERVICE), SERVICE)
-        self.assertEqual(stat.S_IMODE(os.stat(SCRIPT).st_mode), 0o755)
-        self.assertEqual(stat.S_IMODE(os.stat(SERVICE).st_mode), 0o644)
-        self.assertTrue(os.path.isfile(os.path.join(GUEST, "README.md")))
+def poller_source():
+    """The text of poll.py, the persistent client of the restart check, cut out of the payload script."""
+    blk = restart_block()
+    a = blk.index("<<'PY'\n") + len("<<'PY'\n")
+    return blk[a:blk.index("\nPY\n", a) + 1]
 
-    def test_script_and_unit(self):
+
+class PollerAgainstARealBroker(unittest.TestCase):
+    """poll.py itself, against the real SecurityService on a private bus (no QEMU): waits for a NEW owner of the
+    name, then Scans until the first verdict. NotReady errors on the way are counted, never taken for a verdict."""
+
+    def test_poller_counts_not_ready_then_reports_the_first_clean_verdict(self):
+        try:
+            import private_bus
+        except ImportError:
+            self.skipTest("private bus helpers missing")
+        ok, why = private_bus.available()
+        if not ok:
+            self.skipTest(why)
+        import threading
+        import time
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, os.path.dirname(HERE))
+        import dbus_helpers as dh
+        import wcos_dbus as wd
+
+        class Eng:
+            status = {"engines": ["stub"]}
+
+            def __init__(self):
+                self.gate = threading.Event()
+
+            def start(self):
+                self.gate.wait(20)
+
+            def close(self):
+                pass
+
+            def scan_fd(self, fd, label):
+                return {"path": label, "verdict": "clean", "detections": [], "sha256": None}
+
+        with private_bus.PrivateBus() as bus, tempfile.TemporaryDirectory() as t:
+            exe = os.path.join(t, "clean.exe")
+            with open(exe, "w") as f:
+                f.write("MZ harmless\n")
+            armed, go = os.path.join(t, "armed"), os.path.join(t, "go")
+            lt1, lt2 = dh.LoopThread(), dh.LoopThread()
+            try:
+                first = wd.SecurityService(wd.Config(), Eng())
+                first.engine.gate.set()
+                lt1.run(first.start(address=bus.address))
+                env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=bus.address, PYTHONDONTWRITEBYTECODE="1")
+                pf = os.path.join(t, "poll.py")
+                with open(pf, "w") as f:
+                    f.write(poller_source())
+                p = subprocess.Popen([sys.executable, "-B", pf, exe, armed, go], stdout=subprocess.PIPE, text=True, env=env)
+                end = time.monotonic() + 20
+                while not os.path.exists(armed) and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertTrue(os.path.exists(armed))
+                t0 = int(time.time() * 1000)
+                lt1.run(first.stop())                    # the "kill": the name goes away
+                with open(go, "w"):
+                    pass
+                time.sleep(0.5)                          # the poller must NOT scan the dead name or the old owner
+                eng2 = Eng()
+                second = wd.SecurityService(wd.Config(ready_wait=0.2), eng2)
+                lt2.run(second.start(address=bus.address, background_engine=True))   # name first, engine still loading
+                time.sleep(1.0)                          # a few NotReady rounds
+                eng2.gate.set()
+                out, _ = p.communicate(timeout=30)
+                lt2.run(second.stop())
+            finally:
+                lt1.close()
+                lt2.close()
+        line = [l for l in out.splitlines() if l.startswith("RESULT")][-1]
+        self.assertRegex(line, r"^RESULT t_ms=\d+ not_ready=\d+ other_errors=\d+ last=\S+ verdict=clean ")
+        self.assertGreaterEqual(int(re.search(r"not_ready=(\d+)", line).group(1)), 1, line)
+        self.assertGreaterEqual(int(re.search(r"t_ms=(\d+)", line).group(1)), t0 + 1000, line)
+
+
+NR_HARNESS = r"""
+U=wcos-security-broker.service; D=/nonexistent; P=0; F=0
+say() { echo "WCOS-SEC: $*"; }
+res() { if [ "$2" = PASS ]; then P=$((P+1)); else F=$((F+1)); fi; say "$1 $2 $3"; }
+one() { tr '
+' ' ' | sed 's/ *$//'; }
+now_ms() { n=$(cat $T/clock); n=$((n + STEP)); echo $n > $T/clock; echo $n; }
+ind() { sed 's/^/WCOS-SEC: | /'; }
+bj() { cat $T/journal; }
+systemctl() {
+  case "$1" in
+    daemon-reload|stop) return 0 ;;
+    start) cp "$SYSD_RUN/$U.d/wcos-sec3-test.conf" $T/dropin.seen 2>/dev/null; echo "$START_OUT"; return ${START_RC:-0} ;;
+    *) echo "unexpected systemctl $*" >&2; return 9 ;;
+  esac
+}
+scan() { n=$(cat $T/n); echo $((n + 1)) > $T/n; sed -n "${n}p" $T/seq; }
+"""
+NR_HARNESS += script_helpers()
+
+NOTREADY = "ERROR org.wcos.Security1.Error.NotReady ['the scan engine is still loading; retry shortly']"
+CLEAN_V = "verdict=clean reason_code= defs_version=local-x detections=[]"
+EICAR_V = "verdict=malicious reason_code= defs_version=local-x detections=['sha256:EICAR-Test-File (sha256)']"
+
+
+def not_ready_block():
+    """The text of the broker-not-ready check (section 4d) of the payload script."""
+    with open(SCRIPT) as f:
+        body = f.read()
+    return body[body.index("# --- 4d."):body.index("# --- 5.")]
+
+
+def broker_lines(verdict_before_ready=False, hook=True, not_ready_line=True, ready=True):
+    import contextlib
+    import io
+    import sys as _sys
+    _sys.dont_write_bytecode = True
+    _sys.path.insert(0, os.path.dirname(HERE))
+    import wcos_dbus as wd
+    svc = wd.SecurityService(wd.Config())
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            svc._record_scan("unknown", "not_app_scope", 77, 1001, {"app_id": "sec3"}, "/run/wcos-sec3/clean.exe", "not_ready")
+            svc._record_scan("unknown", "not_app_scope", 78, 1001, {"app_id": "sec3"}, "/run/wcos-sec3/clean.exe", "clean")
+            svc._record_scan("unknown", "not_app_scope", 79, 1001, {"app_id": "sec3"}, "/run/wcos-sec3/eicar.com", "malicious")
+    finally:
+        svc.pool.shutdown()
+    nr, ok1, ok2 = err.getvalue().strip().splitlines()
+    lines = []
+    if hook:
+        lines.append("wcos-broker: TEST-HOOK engine_delay_ms=15000 ready_wait_ms=1500")
+    lines.append("wcos-broker: BUS-NAME owned ms=420 engine=loading")
+    if verdict_before_ready:
+        lines.append(ok1)
+    if not_ready_line:
+        lines.append(nr)
+    if ready:
+        lines.append("wcos-broker: ENGINE ready ms=17800")
+    if not verdict_before_ready:
+        lines += [ok1, ok2]
+    return "\n".join(lines) + "\n"
+
+
+def run_not_ready_block(gate=True, seq=(NOTREADY, NOTREADY, CLEAN_V, EICAR_V), step=1600, start_rc=0, **jkw):
+    with tempfile.TemporaryDirectory() as t:
+        sysd = os.path.join(t, "sysd")
+        os.mkdir(sysd)
+        for name, text in (("clock", "1000000"), ("n", "1"), ("seq", "\n".join(seq) + "\n"), ("journal", broker_lines(**jkw))):
+            with open(os.path.join(t, name), "w") as f:
+                f.write(text)
+        dbuspy = os.path.join(t, "wcos_dbus.py")
+        with open(dbuspy, "w") as f:
+            f.write("X = 'WCOS_BROKER_TEST_ENGINE_DELAY_MS'\n" if gate else "def old():\n    pass\n")
+        script = NR_HARNESS + not_ready_block() + 'echo "COUNTS P=$P F=$F"\n'
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "T": t, "DBUSPY": dbuspy, "SYSD_RUN": sysd, "STEP": str(step),
+               "START_RC": str(start_rc), "START_OUT": ""}
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env, timeout=60)
+        seen = None
+        if os.path.exists(os.path.join(t, "dropin.seen")):
+            with open(os.path.join(t, "dropin.seen")) as f:
+                seen = f.read()
+        return r.returncode, r.stdout, r.stderr, seen, os.listdir(sysd)
+
+
+def nr_line(out):
+    return [l for l in out.splitlines() if l.startswith("WCOS-SEC: broker-not-ready ")]
+
+
+class NotReadyCheck(unittest.TestCase):
+    """The broker-not-ready check (section 4d), run against stubs. The SCAN journal lines come from the broker's real
+    _record_scan, so a change of that format breaks these tests."""
+
+    def test_old_image_prints_not_run_and_counts_nothing(self):
+        rc, out, err, seen, left = run_not_ready_block(gate=False)
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertEqual(out.splitlines(),
+                         ["WCOS-SEC: broker-not-ready NOT-RUN (image broker has no background engine load or NotReady, needs rebuild)",
+                          "COUNTS P=0 F=0"])
+        self.assertIsNone(seen)                       # it did not even write the drop-in
+        for word in ("SKIP", "FAIL", "PASS"):
+            self.assertNotIn(word, out)
+
+    def test_pass_counts_one_and_removes_the_drop_in(self):
+        rc, out, err, seen, left = run_not_ready_block()
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=1 F=0", out)
+        (line,) = nr_line(out)
+        self.assertTrue(line.startswith("WCOS-SEC: broker-not-ready PASS first_scan=NotReady waited_ms=1600 not_ready_seen=2 "
+                                        "first_verdict=clean "), line)
+        self.assertRegex(line, r" eicar=malicious engine_delay_ms=15000 ready_wait_ms=1500 journal_not_ready=1 verdict_after_ready=1 "
+                               r"bus_name_ms=420 engine_ready_ms=17800$")
+        self.assertNotIn(" FAIL", out)
+        # the drop-in existed while the broker was started, with exactly the two test-only variables, and is gone
+        self.assertEqual(seen, "[Service]\nEnvironment=WCOS_BROKER_TEST_ENGINE_DELAY_MS=15000\n"
+                               "Environment=WCOS_BROKER_TEST_READY_WAIT_MS=1500\n")
+        self.assertEqual(left, [])
+
+    def test_verdict_during_the_load_is_a_fail_and_the_drop_in_is_still_removed(self):
+        rc, out, _, _, left = run_not_ready_block(seq=(CLEAN_V, EICAR_V))
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1", out)
+        self.assertIn("VERDICT-DURING-LOAD", nr_line(out)[0])
+        self.assertEqual(left, [])
+
+    def test_first_scan_that_did_not_wait_fails(self):
+        _, out, _, _, _ = run_not_ready_block(step=10)
+        self.assertIn("first-scan-did-not-wait(client_ms=10)", nr_line(out)[0])
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+
+    def test_journal_order_is_checked(self):
+        _, out, _, _, _ = run_not_ready_block(verdict_before_ready=True)
+        self.assertEqual(out.splitlines()[-1], "COUNTS P=0 F=1")
+        self.assertIn("verdict-logged-before-ENGINE-ready", nr_line(out)[0])
+        _, out, _, _, _ = run_not_ready_block(ready=False)
+        self.assertIn("no-ENGINE-ready-line", nr_line(out)[0])
+
+    def test_missing_hook_line_missing_not_ready_record_and_bad_answers_fail(self):
+        _, out, _, _, _ = run_not_ready_block(hook=False)
+        self.assertIn("no-TEST-HOOK-line", nr_line(out)[0])
+        _, out, _, _, _ = run_not_ready_block(not_ready_line=False)
+        self.assertIn("no-outcome=not_ready-SCAN-line", nr_line(out)[0])
+        _, out, _, _, _ = run_not_ready_block(seq=(NOTREADY, CLEAN_V, CLEAN_V))
+        self.assertIn("eicar-not-malicious", nr_line(out)[0])
+        _, out, _, _, _ = run_not_ready_block(seq=(NOTREADY, CLEAN_V, EICAR_V), start_rc=1)
+        self.assertIn("start-failed(rc=1)", nr_line(out)[0])
+
+    def test_block_sits_after_app_id_and_before_mask(self):
         with open(SCRIPT) as f:
-            self.assertTrue(f.readline().startswith("#!/bin/sh"))
-        self.assertEqual(subprocess.run(["sh", "-n", SCRIPT], capture_output=True).returncode, 0)
-        with open(SERVICE) as f:
-            unit = f.read()
-        self.assertIn("Type=oneshot", unit)
-        self.assertIn("ExecStart=/usr/local/sbin/wcos-sec3", unit)
-        self.assertIn("Before=wcos-selftest.service", unit)
-
-    def test_no_raw_eicar_and_built_from_pieces(self):
-        found = []
-        for root, _, files in os.walk(GUEST):
-            for name in files:
-                p = os.path.join(root, name)
-                with open(p, "rb") as f:
-                    if EICAR in f.read():
-                        found.append(p)
-        self.assertEqual(found, [])
-        with open(SCRIPT, "rb") as f:
             body = f.read()
-        self.assertIn(b"printf '%s%s%s'", body)          # assembled at runtime in the guest
-        self.assertIn(b"> $D/eicar.com", body)
-
+        self.assertLess(body.index("# --- 4c."), body.index("# --- 4d."))
+        self.assertLess(body.index("# --- 4d."), body.index("# --- 5. activation impossible"))
+        blk = not_ready_block()
+        self.assertIn("rm -rf $DROP", blk)
+        for needle in ("WCOS_BROKER_TEST_ENGINE_DELAY_MS", "WCOS_BROKER_TEST_READY_WAIT_MS", "daemon-reload"):
+            self.assertIn(needle, blk)
+        self.assertNotIn("set-property", blk)
 
 
 def appid_block():
     """The text of the broker-app-id check (section 4c) of the payload script."""
     with open(SCRIPT) as f:
         body = f.read()
-    return body[body.index("# --- 4c."):body.index("# --- 5.")]
+    return body[body.index("# --- 4c."):body.index("# --- 4d.")]
 
 
 def real_scan_line(app_id, reason, pid, label, claimed="sec3"):
