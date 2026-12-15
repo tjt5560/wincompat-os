@@ -29,6 +29,16 @@ import quarantine as qm  # noqa: E402
 import wcos_scan as ws  # noqa: E402
 
 # split so this source file does not itself match the synthetic marker rule
+def _read(path, mode="rb"):
+    with open(path, mode) as fh:
+        return fh.read()
+
+
+def _write(path, text):
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
 CONTENT = b"WCOS-SYNTHETIC-" + b"MALWARE-" + b"MARKER-" + b"x" * 100
 
 
@@ -47,7 +57,7 @@ class Env(unittest.TestCase):
     def assert_safe(self):
         """The invariant: never lose the file, never leave partial entries."""
         entries = self.store_entries()
-        orig_ok = os.path.isfile(self.f) and open(self.f, "rb").read() == CONTENT
+        orig_ok = os.path.isfile(self.f) and _read(self.f, "rb") == CONTENT
         blobs = [e for e in entries if e.endswith(".qbin")]
         metas = [e for e in entries if e.endswith(".json")]
         stray = [e for e in entries if not e.endswith((".qbin", ".json"))]
@@ -57,8 +67,9 @@ class Env(unittest.TestCase):
             self.assertEqual(entries, [], f"original kept but store not clean: {entries}")
         else:
             self.assertEqual(len(metas), 1, "original gone but no complete record")
-            meta = json.load(open(os.path.join(self.store, metas[0])))
-            raw = open(os.path.join(self.store, blobs[0]), "rb").read()
+            with open(os.path.join(self.store, metas[0])) as fh:
+                meta = json.load(fh)
+            raw = _read(os.path.join(self.store, blobs[0]), "rb")
             self.assertEqual(hashlib.sha256(qm._scramble(raw)).hexdigest(), meta["sha256"])
 
 
@@ -104,14 +115,14 @@ class QuarantineFaults(Env):
 
     def test_corrupt_record_does_not_hide_others_and_errors_cleanly(self):
         meta = qm.quarantine_file(self.f, self.store, [])
-        open(os.path.join(self.store, "20000101000000-deadbeef.json"), "w").write("{broken")
+        _write(os.path.join(self.store, "20000101000000-deadbeef.json"), "{broken")
         items = qm.list_quarantine(self.store)
         self.assertEqual(len(items), 2)
         self.assertTrue(any(i.get("corrupt") for i in items))
         with self.assertRaises(qm.QuarantineError):
             qm.restore_file(self.store, "20000101000000-deadbeef")
         self.assertEqual(qm.restore_file(self.store, meta["id"]), self.f)  # good item still restorable
-        self.assertEqual(open(self.f, "rb").read(), CONTENT)
+        self.assertEqual(_read(self.f, "rb"), CONTENT)
 
     def test_restore_failure_keeps_item(self):
         meta = qm.quarantine_file(self.f, self.store, [])
@@ -134,7 +145,7 @@ class QuarantineFaults(Env):
 class ScanLoopFaults(Env):
     def test_unreadable_file_is_reported_and_scan_continues(self):
         good = os.path.join(self.tmp.name, "good.txt")
-        open(good, "w").write("hello")
+        _write(good, "hello")
         real_open = open
 
         def flaky(path, mode="r", *a, **k):
