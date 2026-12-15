@@ -44,6 +44,34 @@ model (M3), Secure Boot/TPM hardening (M4; Security M1 delivers signing earlier)
   it goes through the normal config-change process.
 - No other kernel configuration changes follow from these decisions.
 
+### Phase 1 exits 2-5: status (2026-12-15)
+
+Done in the repo. Static tests pass and image trees were built. **Nothing below has been booted.**
+
+- **Exit 2, non-root guest:** the Wine checks run as `wcos-app` (uid/gid **1001**, home
+  `/var/lib/wcos-app`, prefix `/var/lib/wcos-app/.wine`). The guest init stays root for mounts,
+  `/results`, ntsync access and binfmt_misc. binfmt_misc writes go through a root FIFO helper that
+  accepts only the test's own writes. The guest prints `PHASE1-NONROOT: uid <n> PASS` (or
+  `PHASE1-NONROOT: uid 0 FAIL`) and `WCOS-WINE: id -u = <n>` before the first check. Verified in a
+  chroot of a scratch copy: `id -u` = 1001, the prefix is owned by 1001, and `wineboot -i` works as
+  wcos-app. Test: `kernel/boot/tests/test-nonroot-guest.sh`. **Needs a rootfs-wine rebuild and a
+  QEMU run.**
+- **D-Bus and the scan broker in both images:** python3-dbus-next, dbus-daemon and Security's broker
+  files (`kernel/boot/install-security.sh`), plus Compat's `wcos_scan.py`. rootfs-wine has no
+  systemd or system bus at boot, so bus activation there still needs the guest init to start them.
+- **Exits 3/4, boot firewall and app scopes (systemd image):** `wcos.slice` (system manager, no
+  Delegate), the `wcos-app` account via sysusers.d (the same uid), and `wcos-firewall.service`
+  before `network-pre.target`. It falls back from Security's policy to Security's built-in fallback,
+  then to a static last-resort inbound deny, and finally takes links down and fails; networkd
+  Requires the unit. All of these paths ran in a private network namespace. Test:
+  `kernel/systemd-image/tests/test_units.py`. **Not booted:** unit order at boot, and the
+  `app-<id>.scope` launch (Compat's launcher is not installed in the image yet).
+- **Exit 5, A/B and bless-boot:** two kernel slots with counting entries (`wcos-a+3`, `wcos-b+3`),
+  `systemd-boot` for `systemd-bless-boot`, and `wcos-boot-check.service` gating
+  `boot-complete.target`. The watchdog-reset/rollback test `kernel/systemd-image/ab-rollback-test.sh`
+  (`MODE=bootcheck|watchdog`) is **written, not run**; it needs a QEMU slot. Test:
+  `kernel/systemd-image/tests/test_bless.py`.
+
 ## 3. Acceptance criteria (all measured in CI unless noted)
 
 1. **Build:** kernel builds from a clean checkout with one command (`make kernel`) in ≤ 10 min on an
