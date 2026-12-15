@@ -64,6 +64,12 @@ for g in sorted((ROOT / "kernel/boot/guest").glob("*")):
 # already cached there or in kernel/boot/work/app-cache (read only). Never writes kernel/boot/work.
 import hashlib, os, tempfile
 bundles = c.get("bundle", [])
+# A passes-in-guest status must name the rootfs it passed on and the guest log that shows it
+# (coordinator rule, 2026-12-15): guest_rootfs_sha256 + guest_log next to the status.
+for e in c.get("app", []) + bundles:
+    if e["status"].startswith("passes-in-guest"):
+        ok(bool(HEX64.match(e.get("guest_rootfs_sha256", ""))), f"{e['id']}: passes-in-guest names guest_rootfs_sha256")
+        ok(str(e.get("guest_log", "")).startswith("testing/results/"), f"{e['id']}: passes-in-guest names guest_log")
 ok(len(bundles) >= 1, f"corpus has whole-folder bundles ({len(bundles)})")
 ok(len({b["install_dir"] for b in bundles}) == len(bundles), "bundle install_dir unique")
 for b in bundles:

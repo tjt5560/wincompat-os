@@ -8,6 +8,8 @@
 # the path inside the archive and member_sha256 pins the extracted file. file = name in the apps
 # dir. guest_check = what kernel/boot/guest/wcos-wine-tests.sh does with it. status = last
 # verified result in the QEMU guest (7.3.9-wcos kernel + Debian Wine 10.0); "not-run" = never run.
+# A passes-in-guest status also records guest_rootfs_sha256 (the rootfs-wine image it passed on) and
+# guest_log (the run log under testing/results/, git-ignored, kept on the shared box).
 # Only free/open-source or freeware apps from their official sources; no Microsoft binaries.
 
 [[app]]
@@ -22,7 +24,9 @@ file = "7zr.exe"
 kind = "console"
 arch = "x86"
 guest_check = "add + extract + SHA-256 verify; also run as ./7zr.exe via binfmt_misc"
-status = "passes-in-guest (2026-12-14 21:37 run: add/extract/verify + ./7zr.exe via binfmt_misc)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: 7zr-add-extract-verify PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "7zip-x64-installer-26.06"
@@ -36,7 +40,9 @@ file = "7z2606-x64.exe"
 kind = "installer"
 arch = "x64"
 guest_check = "silent install (/S); installed 7z.exe add + extract + SHA-256 verify + t"
-status = "passes-in-guest (2026-12-14 21:37 run: install, 7z.exe t + add/extract/verify)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: 7z-x64-installed-add-extract-verify PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "7zip-7za-x64-26.06"
@@ -53,7 +59,9 @@ file = "7za.exe"
 kind = "console"
 arch = "x64"
 guest_check = "zip add + extract + SHA-256 verify"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: 7za-x64-zip-add-extract-verify PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "putty-0.85"
@@ -67,7 +75,9 @@ file = "putty.exe"
 kind = "gui"
 arch = "x64"
 guest_check = "configuration window appears (wcos-wintext finds 'PuTTY Configuration') and closes on WM_CLOSE"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: putty-config-window PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "plink-0.85"
@@ -81,7 +91,9 @@ file = "plink.exe"
 kind = "console"
 arch = "x64"
 guest_check = "plink -V prints 'Release 0.85'"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: plink-version PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "curl-8.24.0_1"
@@ -98,7 +110,9 @@ file = "curl.exe"
 kind = "console"
 arch = "x64"
 guest_check = "--version prints 'curl 8.24.0'; file:// download is byte-identical"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: curl-version-and-file-download PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "sqlite-tools-3.55.0"
@@ -115,7 +129,9 @@ file = "sqlite3.exe"
 kind = "console"
 arch = "x64"
 guest_check = "creates a table in a database file, inserts 3 rows, sum() = 6"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: sqlite3-db-file PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "nasm-3.02"
@@ -132,7 +148,9 @@ file = "nasm.exe"
 kind = "console"
 arch = "x64"
 guest_check = "-v prints 'NASM version 3.02'; assembles db 'WCOS' into exactly those 4 bytes"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: nasm-assemble PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "jq-1.8.2"
@@ -146,7 +164,9 @@ file = "jq.exe"
 kind = "console"
 arch = "x64"
 guest_check = "'.a|add' on {\"a\":[1,2,3]} prints 6"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: jq-add PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "ripgrep-16.0.0"
@@ -163,7 +183,9 @@ file = "rg.exe"
 kind = "console"
 arch = "x64"
 guest_check = "rg -c counts the 50000 matching lines of the test text file"
-status = "passes-in-guest (2026-12-14 21:37 run)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: ripgrep-count PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[app]]
 id = "psftp-0.85"
@@ -178,7 +200,9 @@ file = "psftp.exe"
 kind = "console"
 arch = "x64"
 guest_check = "psftp.exe -V prints 'Release 0.85' (guest check psftp-version)"
-status = "not-run"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: psftp-version PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 # SumatraPDF 3.6.1 portable, 64-bit: the official download page (https://www.sumatrapdfreader.org/download-free-pdf-viewer)
 # links /dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip, which redirects to files.sumatrapdfreader.org. The zip holds one
@@ -202,7 +226,9 @@ file = "SumatraPDF.exe"
 kind = "gui"
 arch = "x64"
 guest_check = "sumatrapdf-open-close: as wcos-app, SumatraPDF.exe -appdata Z:\\tmp\\sumatra\\appdata opens a tiny PDF generated at test time (Z:\\tmp\\sumatra\\wcos-sumatra-test.pdf, one page); wcos-wintext finds a top-level window titled 'wcos-sumatra-test.pdf - SumatraPDF' (title-ok), a screenshot (sumatrapdf.png) is kept, then WM_CLOSE (enabled-wait, one retry). PASS only if the SumatraPDF process is really gone; a kill never counts and the detail line says 'SumatraPDF process exited without a kill'. Counted as 1 check (summary 23 -> 24)."
-status = "passes-in-guest (2026-12-15 02:24 run: sumatrapdf-open-close, title 'wcos-sumatra-test.pdf - SumatraPDF', process exited without a kill)"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: sumatrapdf-open-close PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 # Whole-folder apps (GUI apps that ship their own DLLs, plugins and data files). The official
 # archive is downloaded and verified, the whole folder is extracted into the app-cache
@@ -240,7 +266,9 @@ editor_component = "Scintilla/Lexilla are linked into notepad++.exe in 8.9.9.1: 
 kind = "gui"
 arch = "x64"
 guest_check = "launch with a file; window '<file> - Notepad++'; Scintilla text == file; save as (Ctrl+Alt+S, or Ctrl+S fallback); clean close"
-status = "not-run"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: notepadpp-window, notepadpp-scintilla-text, notepadpp-save-as, notepadpp-close PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
 
 [[bundle]]
 id = "notepadpp-x86-8.9.9.1"
@@ -311,4 +339,6 @@ plugins = 0
 kind = "gui"
 arch = "x86"
 guest_check = "WinSCP.com /help prints 'WinSCP, Version 6.7.2' (winscp-console-help); WinSCP.exe main window found by wcos-wintext (winscp-window); winscp-close ends the process in this order: WM_CLOSE to the startup Login dialog, then WM_CLOSE to the (enabled) main window, re-sent once, then IDOK/IDYES as a last resort. PASS only if the process is gone, never on a kill; the detail line records exit-path=<dialog-close|dialog-then-wm_close|wm_close|dialog-ok|dialog-ok-then-wm_close|wm_close-then-dialog-ok|none> (a cancelled startup Login dialog leaves the main window open: winscp.net/eng/docs/ui_pref_window)"
-status = "not-run"
+status = "passes-in-guest (2026-12-15 08:11 final smoke-all, summary 24 passed 0 failed: winscp-window, winscp-console-help, winscp-close PASS)"
+guest_rootfs_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/results/20261215-081157-box-0217/boot.qemu.wine-7zip.log"
