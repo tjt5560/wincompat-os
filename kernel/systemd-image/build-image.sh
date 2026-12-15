@@ -143,6 +143,17 @@ if [ "$WCOS_WINE" = 1 ]; then
   sudo chroot "$DIR" python3 -c 'import yara' || { echo "python3-yara not importable in the rootfs"; exit 1; }
 fi
 sudo chroot "$DIR" systemd-sysusers
+if [ "${WCOS_WINE}" = 1 ]; then
+  # wcos-user (uid/gid 1002, in wcos-users, not in sudo/adm, locked) and wcos-app (1001) still out of wcos-users
+  sudo chroot "$DIR" sh -euc '
+    p=$(getent passwd wcos-user) || { echo "wcos-user not created"; exit 1; }
+    [ "$(echo "$p" | cut -d: -f3,4,6,7)" = "1002:1002:/home/wcos-user:/bin/sh" ] || { echo "wcos-user entry wrong: $p"; exit 1; }
+    id -nG wcos-user | tr " " "\n" | grep -qx wcos-users || { echo "wcos-user not in wcos-users"; exit 1; }
+    ! id -nG wcos-user | tr " " "\n" | grep -qxE "sudo|adm" || { echo "wcos-user is in sudo or adm"; exit 1; }
+    case "$(getent shadow wcos-user | cut -d: -f2)" in "!"*|"*"*) ;; *) echo "wcos-user password not locked"; exit 1;; esac
+    ! id -nG wcos-app | tr " " "\n" | grep -qx wcos-users || { echo "wcos-app is in wcos-users"; exit 1; }
+  ' || { echo "WCOS_WINE=1 account check failed"; exit 1; }
+fi
 sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 # Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf

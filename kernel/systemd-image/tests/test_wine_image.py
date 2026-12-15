@@ -97,6 +97,18 @@ ok("sysusers creates group wcos-users", re.search(r"^g wcos-users -$", sy, re.M)
 app = read(os.path.join(IMG, "guest", "wcos-app.sysusers.conf"))
 ok("app account wcos-app uid 1001 is not added to wcos-users", "u wcos-app 1001:1001" in app and not re.search(r"^m wcos-app", sy + app, re.M))
 
+# --- non-root interactive test account wcos-user (uid/gid 1002) -----------------------------------
+all_sy = sy + app
+ok("sysusers declares wcos-user uid 1002, home /home/wcos-user, shell /bin/sh",
+   re.search(r'^u wcos-user 1002 "WCOS test user" /home/wcos-user /bin/sh$', sy, re.M) is not None)
+ok("sysusers adds wcos-user to wcos-users", re.search(r"^m wcos-user wcos-users$", sy, re.M) is not None)
+ok("no sysusers line adds wcos-user to sudo or adm", not re.search(r"^m wcos-user (sudo|adm)$", all_sy, re.M))
+ok("no sysusers line adds wcos-app to wcos-users", not re.search(r"^m wcos-app wcos-users$", all_sy, re.M))
+tf = read(os.path.join(W, "wcos-wine.tmpfiles.conf"))
+ok("tmpfiles creates /home/wcos-user 0750 wcos-user", "d /home/wcos-user 0750 wcos-user wcos-user -" in tf)
+ok("build verifies wcos-user after systemd-sysusers", 'getent passwd wcos-user' in bi and "WCOS_WINE=1 account check failed" in bi
+   and bi.index("systemd-sysusers") < bi.index("account check failed"))
+
 # --- tmpfiles / binfmt ---------------------------------------------------------------------------
 tf = read(os.path.join(W, "wcos-wine.tmpfiles.conf"))
 ok("tmpfiles: /run/wcos/launcher and /var/lib/wcos-app/.wcos", "d /run/wcos/launcher 0755 root root -" in tf
@@ -130,6 +142,31 @@ if im and os.path.isfile(im) and os.access(dbg, os.X_OK):
     ok("image: /etc/sudoers.d/wcos-launcher mode 0440", re.search(r"Mode:\s+0440", dfs("stat /etc/sudoers.d/wcos-launcher")) is not None)
     ok("image: /usr/bin/wcos-run present", "Mode:" in dfs("stat /usr/bin/wcos-run"))
     ok("image: /usr/lib/wine/wine present", "Mode:" in dfs("stat /usr/lib/wine/wine"))
+    T = tempfile.mkdtemp(prefix="wcos-wine-img.")
+    def dump(path):
+        out = os.path.join(T, path.strip("/").replace("/", "_"))
+        subprocess.run([dbg, "-R", f"dump {path} {out}", f"{im}?offset={off}"], capture_output=True, text=True)
+        return read(out) if os.path.isfile(out) else ""
+    def ent(text, name):
+        for l in text.splitlines():
+            f = l.split(":")
+            if f[0] == name:
+                return f
+        return None
+    pw, gr, sh = dump("/etc/passwd"), dump("/etc/group"), dump("/etc/shadow")
+    u, g = ent(pw, "wcos-user"), ent(gr, "wcos-user")
+    ok("image: wcos-user uid 1002 in /etc/passwd", u is not None and u[2] == "1002", repr(u))
+    ok("image: wcos-user gid 1002 (primary group wcos-user)", u is not None and u[3] == "1002" and g is not None and g[2] == "1002")
+    ok("image: wcos-user home /home/wcos-user, shell /bin/sh", u is not None and u[5:] == ["/home/wcos-user", "/bin/sh"])
+    wu = ent(gr, "wcos-users")
+    members = wu[3].split(",") if wu and len(wu) > 3 and wu[3] else []
+    ok("image: wcos-users includes wcos-user", "wcos-user" in members, repr(members))
+    ok("image: wcos-app not in wcos-users", "wcos-app" not in members and ent(pw, "wcos-app") is not None and ent(pw, "wcos-app")[3] != (wu[2] if wu else ""))
+    in_priv = [n for n in ("sudo", "adm") if (ent(gr, n) and "wcos-user" in ent(gr, n)[3].split(","))]
+    ok("image: wcos-user not in sudo or adm", not in_priv and u is not None and u[3] not in [ent(gr, n)[2] for n in ("sudo", "adm") if ent(gr, n)], repr(in_priv))
+    su = ent(sh, "wcos-user")
+    ok("image: wcos-user password locked", su is not None and su[1][:1] in ("!", "*"), repr(su[1] if su else None))
+    shutil.rmtree(T, ignore_errors=True)
 else:
     print("  skip image check (set WCOS_WINE_IMAGE=<built wcos-systemd-wine.img>)")
 

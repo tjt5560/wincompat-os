@@ -56,8 +56,21 @@ because they are imported, never executed. Say so if Compat/Security want 0755 a
 - Debian's `/etc/sudoers` keeps `Defaults env_reset` (the build fails if it is missing) and `@includedir /etc/sudoers.d`.
 - Group `wcos-users` from `/usr/lib/sysusers.d/wcos-users.conf` (`g wcos-users -`, dynamic system gid; 991 in this build).
 - App account `wcos-app` uid/gid 1001 (existing wcos-app.sysusers.conf) is **not** in wcos-users and has no sudo,
-  so it cannot call the helper. No interactive user exists in the image yet; root (the test unit) uses Debian's
-  `root ALL=(ALL:ALL) ALL`, and `Defaults!WCOS_RUN` applies to it too.
+  so it cannot call the helper. Root (the test unit) uses Debian's `root ALL=(ALL:ALL) ALL`, and
+  `Defaults!WCOS_RUN` applies to it too.
+- Non-root interactive test account `wcos-user` (added 2026-12-15, answers former open question 3), declared in
+  the same `/usr/lib/sysusers.d/wcos-users.conf` (variant only):
+
+      u wcos-user 1002 "WCOS test user" /home/wcos-user /bin/sh
+      m wcos-user wcos-users
+
+  Own primary group `wcos-user` (gid 1002), member of `wcos-users`, **not** in `sudo` or `adm`, password locked
+  (`!*` in /etc/shadow). Home `/home/wcos-user` is created at boot by tmpfiles
+  (`d /home/wcos-user 0750 wcos-user wcos-user -` in wcos-wine.tmpfiles.conf), so it is not in the image file itself.
+  `systemd-sysusers` runs at build time, so /etc/passwd and /etc/group already contain it (visible with debugfs).
+  After sysusers the build checks: uid/gid 1002, home and shell, in wcos-users, not in sudo/adm, password locked,
+  and wcos-app still not in wcos-users. Test runs use `runuser -u wcos-user -- wcos-run ...` from root, so the
+  launcher goes through `sudo -n` as a non-root member of wcos-users.
 
 ## 4. Scope contract (unchanged, guest/wcos.slice)
 
@@ -93,6 +106,8 @@ so the engine cannot fall back to SHA-only silently. The base image still has no
 - Rootfs tree 1976 MB; root ext4 has about 735 MB free for the Wine prefix and test data.
 - Build time 60 s wall with the .debs already in work/apt-cache (a first, interrupted attempt had fetched
   them); a cold build adds the download of about 380 MB of .debs.
+- Rebuild with wcos-user (2026-12-15 10:50 EST): 16 s wall (cached rootfs and .debs), 3,089,104,896 bytes
+  apparent, about 2.0 GB on disk, sha256 b2ccb73e…457f; previous variant kept as wcos-systemd-wine.img.prev.
 
 ## 9. Open questions
 
@@ -100,7 +115,6 @@ Compat:
 1. Is the tmpfiles line for `/var/lib/wcos-app/.wcos` right, or should the helper create it?
 2. First `wineboot` of the prefix under TCG may take minutes; pre-create the prefix at build time, or let
    the first launch do it (and raise the launch timeout)?
-3. Interactive user for wcos-users: the image has none; is root via Debian's default rule enough for M1 tests?
 4. Wine is reached through the /usr/bin/wine symlink chain; fine for the helper's checks?
 5. Other corpus apps / appdirs (only 7zr.exe now) and a display (Xvfb) for the GUI step later.
 Security:
