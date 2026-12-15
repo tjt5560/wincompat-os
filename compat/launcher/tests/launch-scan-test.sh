@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015  # A && B || C is intended: C is the failure path
+# SPDX-License-Identifier: MIT
+# End-to-end launch scan check: boot the systemd image with a test-only guest payload that launches an app through the
+# REAL launcher (wcos-run / wcos-run-helper) and asserts that the broker's journal line for the LAUNCH scan carries the
+# derived app id ("wcos-broker: SCAN app_id=<id> reason=scope ..."), not "unknown". Also a blocked launch (EICAR built
+# at run time): exit 126, the app never starts, outcome=malicious.
+#
+#   compat/launcher/tests/launch-scan-test.sh                       boot the guest, mode standin (needs the QEMU slot)
+#   compat/launcher/tests/launch-scan-test.sh --mode 7zip           same, with real Wine running 7zr.exe (needs an image
+#                                                                   with systemd + broker + Wine; WCOS_LAUNCHSCAN_IMAGE)
+#   compat/launcher/tests/launch-scan-test.sh --verdict-only LOG [--mode M]   judge an existing serial log, no boot
+#
+# NOT part of smoke or smoke-all: it only runs when invoked by name, and it boots QEMU (one run per slot).
+# Staged into the guest for one boot (no image rebuild, no root on the host): the guest check, a launcher config
+# written by the check, stand-ins for wine/wineserver (standin mode), and COPIES of the launcher files from this
+# checkout: wcos-run-helper, wcos-scan-step, wcos-gate, wcos_scan.py (replaces the image's copy for this boot) and wcos-run.
+# PASS needs ALL of: the guest verdict "RESULT launch-scan <mode> ... PASS" and "DONE", no FAIL in a guest RESULT or stage
+# line, WCOS-EXTRA started the unit, WCOS-BOOTCHECK OK, the boot test green, and the image sha256 unchanged.
+# Prints "LAUNCHSCAN: <mode> PASS" (exit 0) or "LAUNCHSCAN: <mode> FAIL (reasons)" (exit 1); "LAUNCHSCAN: SKIP <why>" and
+# exit 77 when the image, OVMF, QEMU or the boot script is missing. A problem inside the guest is always a FAIL.
+# Environment: WCOS_LAUNCHSCAN_BOOT_TIMEOUT (default 1800 s), WCOS_LAUNCHSCAN_OUT, WCOS_LAUNCHSCAN_IMAGE.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../../.." && pwd)"
+cd "$ROOT" || exit 1
+IMG="${WCOS_LAUNCHSCAN_IMAGE:-kernel/systemd-image/work/wcos-systemd.img}"
+BOOT=kernel/systemd-image/systemd-boot-test.sh
+PAYLOAD=compat/launcher/guest/launch-scan-units
+L=compat/launcher
+BOOTLOG=kernel/systemd-image/work/systemd-boot-test.log
+MODE=standin; VERDICT_LOG=""
+USAGE="usage: $0 [--mode standin|7zip] [--verdict-only SERIAL_LOG]"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; MODE="$2"; shift 2 ;;
+    --verdict-only) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; VERDICT_LOG="$2"; shift 2 ;;
+    *) echo "$USAGE" >&2; exit 2 ;;
+  esac
+done
+case "$MODE" in standin|7zip) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+
+skip() { echo "LAUNCHSCAN: SKIP $*"; exit 77; }
+
+# judge LOGFILE BOOT_RC SHA_CHANGED -> prints the verdict line, returns 0 on PASS
+judge() {
+  local log="$1" boot_rc="$2" sha_changed="$3" why=()
+  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null)
+  has() { printf '%s\n' "$clean" | grep -aq -- "$1"; }
+  if ! printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: RESULT launch-scan $MODE via=[a-z-]+ PASS"; then
+    local g; g=$(printf '%s\n' "$clean" | grep -a "LAUNCHSCAN-GUEST: RESULT" | tail -n1 | sed 's/.*LAUNCHSCAN-GUEST: //')
+    why+=("guest: ${g:-no RESULT line}")
+  fi
+  has "LAUNCHSCAN-GUEST: DONE" || why+=("guest check did not finish")
+  if printf '%s\n' "$clean" | grep -aE "LAUNCHSCAN-GUEST: (RESULT|stage )" | grep -aq "FAIL"; then why+=("guest printed a FAIL line"); fi
+  # the pass bar itself, read from the broker's own journal line as copied into the guest log
+  printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: SCAN wcos-broker: SCAN app_id=[a-z0-9][a-z0-9_-]* reason=scope " \
+    || why+=("no SCAN line with a derived app_id and reason=scope")
+  if printf '%s\n' "$clean" | grep -aq "LAUNCHSCAN-GUEST: SCAN wcos-broker: SCAN app_id=unknown "; then why+=("a SCAN line has app_id=unknown"); fi
+  has "WCOS-EXTRA: started wcos-launch-scan.service" || why+=("payload unit was not started")
+  has "WCOS-BOOTCHECK: OK" || why+=("no WCOS-BOOTCHECK OK")
+  printf '%s\n' "$clean" | grep -aEq "systemd-boot-test: [0-9]+ passed, 0 failed|WCOS-SYSTEMD-OK" || why+=("boot test not green")
+  [ "$boot_rc" = 0 ] || why+=("boot test exit $boot_rc")
+  [ "$sha_changed" = 0 ] || why+=("image sha256 changed during the boot")
+  if [ ${#why[@]} -eq 0 ]; then
+    echo "LAUNCHSCAN: $MODE PASS"; return 0
+  fi
+  local IFS=';'; echo "LAUNCHSCAN: $MODE FAIL (${why[*]})"; return 1
+}
+
+if [ -n "$VERDICT_LOG" ]; then
+  [ -r "$VERDICT_LOG" ] || { echo "LAUNCHSCAN: $MODE FAIL (no such log: $VERDICT_LOG)"; exit 1; }
+  judge "$VERDICT_LOG" 0 0; exit $?
+fi
+
+[ -e "$IMG" ] || skip "$IMG missing (build it with kernel/systemd-image/build-image.sh)"
+[ -r /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -r /usr/share/OVMF/OVMF_VARS_4M.fd ] || skip "OVMF firmware missing"
+command -v qemu-system-x86_64 >/dev/null || skip "qemu-system-x86_64 missing"
+[ -x "$BOOT" ] || skip "$BOOT missing"
+for t in sha256sum timeout; do command -v $t >/dev/null || skip "$t missing"; done
+# our own files are part of the repo: missing means a broken checkout, not a missing environment
+for f in "$PAYLOAD" $L/wcos-run-helper $L/wcos-scan-step $L/wcos-gate $L/wcos_scan.py $L/wcos-run; do
+  [ -e "$f" ] || { echo "LAUNCHSCAN: $MODE FAIL ($f missing)"; exit 1; }
+done
+
+OUTDIR="${WCOS_LAUNCHSCAN_OUT:-testing/results/launch-scan-$(date +%Y%m%d-%H%M%S)}"
+STAGE="$OUTDIR/payload"
+mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
+  && install -d -m 0755 "$STAGE/usr/libexec/wcos" "$STAGE/usr/bin" "$STAGE/etc" \
+  && install -m 0755 $L/wcos-run-helper $L/wcos-scan-step $L/wcos-gate "$STAGE/usr/libexec/wcos/" \
+  && install -m 0644 $L/wcos_scan.py "$STAGE/usr/libexec/wcos/wcos_scan.py" \
+  && install -m 0755 $L/wcos-run "$STAGE/usr/bin/wcos-run" \
+  && printf '%s\n' "$MODE" > "$STAGE/etc/wcos-launch-scan.mode" \
+  || { echo "LAUNCHSCAN: $MODE FAIL (cannot stage the payload in $OUTDIR)"; exit 1; }
+find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
+SHA_BEFORE=$(sha256sum "$IMG" | cut -d' ' -f1)
+echo "LAUNCHSCAN: image $IMG sha256 $SHA_BEFORE"
+echo "LAUNCHSCAN: payload staged in $STAGE (mode $MODE; guest check + launcher files from this checkout)"
+
+START=$(date +%s)
+timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-1800}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1
+BOOT_RC=$?
+echo "LAUNCHSCAN: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
+tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
+grep -a "LAUNCHSCAN-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -120
+SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)
+CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1
+judge "$OUTDIR/serial.clean.log" "$BOOT_RC" "$CHANGED"; rc=$?
+echo "LAUNCHSCAN: logs in $OUTDIR"
+exit $rc

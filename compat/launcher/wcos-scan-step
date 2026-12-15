@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+"""wcos-scan-step: the launch scan, run from INSIDE the app's own scope.
+
+  wcos-scan-step APP_ID EXE -- CMD [ARGS...]
+
+wcos-run-helper puts this behind the gate: `wcos-gate FIFO -- wcos-scan-step ID EXE -- wine EXE ARGS`.
+So it is a process of app-<id>.scope (started by systemd-run, as the app user, after the firewall was
+applied and the gate was released). It calls the scanner broker from there, which lets the broker derive
+the app id from the caller's pid (peer pid -> /proc/<pid>/cgroup -> app-<id>.scope). The client never
+sends an app_id.
+
+Order (docs/compat/SCAN_HOOK.md section 10.9): check we are in app-<id>.scope; open the exe once
+(O_RDONLY|O_NOFOLLOW, fstat); State; Scan that fd; State re-read; re-stat (dev, ino, size, mtime_ns,
+ctime_ns); re-stat once more right before exec; exec CMD. Any problem prints
+"wcos-run: blocked: <file>: <reason>" and exits 126 without exec'ing CMD (no retry after a changed file).
+The scope then ends: the app never ran.
+
+Known limitation: CMD is "wine EXE", so the kernel execs wine and wine opens EXE by path afterwards;
+execveat(fd, "", ..., AT_EMPTY_PATH) would exec the scanned file itself, which is not what runs here.
+The window between the last re-stat and wine's own open() is the one the M2 FAN_OPEN_EXEC_PERM check closes.
+
+The scan-hook test variables are never honoured here: if one is set the launch is blocked.
+"""
+import importlib.util, os, re, sys
+
+SCAN_MODULE = "/usr/libexec/wcos/wcos_scan.py"
+ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
+
+
+def scan_module():
+    """wcos_scan.py beside this script (development checkout) or the installed copy."""
+    for path in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos_scan.py"), SCAN_MODULE):
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location("wcos_scan", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise ImportError("wcos_scan.py not found")
+
+
+def own_scope_ok(app_id, cgroup_file):
+    """True only when the cgroup v2 line of this process is exactly /wcos.slice/app-<id>.scope."""
+    try:
+        with open(cgroup_file) as f:
+            lines = [l[3:] for l in f.read().splitlines() if l.startswith("0::")]
+    except OSError:
+        return False
+    return lines == ["/wcos.slice/app-%s.scope" % app_id]
+
+
+def block(S, exe, reason, detail=""):
+    sys.stderr.write(S.blocked_line(exe, reason))
+    if detail:
+        sys.stderr.write("wcos-scan-step: %s\n" % S.printable(detail, 300))
+    return 126
+
+
+def run(argv, execv=os.execv, cgroup_file="/proc/self/cgroup", bus=None, environ=None, S=None):
+    """-> 126 (blocked) or 2 (usage); on a clean verdict it calls execv and does not return.
+    bus is (address, timeout) and is a parameter for the in-process tests only: main() passes none, so
+    the system bus and the 30 s timeout are always used."""
+    environ = os.environ if environ is None else environ
+    if len(argv) < 4 or argv[2] != "--" or not ID_RE.fullmatch(argv[0]) or not argv[1].startswith("/"):
+        sys.stderr.write("usage: wcos-scan-step APP_ID /abs/EXE -- CMD [ARGS...]\n")
+        return 2
+    app_id, exe, cmd = argv[0], argv[1], argv[3:]
+    try:
+        S = S or scan_module()
+    except Exception as e:
+        sys.stderr.write("wcos-run: blocked: %s: scan failed\n" % exe)
+        sys.stderr.write("wcos-scan-step: cannot load wcos_scan.py: %s\n" % e)
+        return 126
+    for v in S.TEST_VARS:
+        if v in environ:
+            sys.stderr.write(S.not_allowed_line(v))
+            return 126
+    if bus is None:
+        bus = (S.SYSTEM_BUS, S.SCAN_TIMEOUT)
+    if not own_scope_ok(app_id, cgroup_file):
+        return block(S, exe, "scan failed", "not inside /wcos.slice/app-%s.scope, the broker could not derive the app id" % app_id)
+    hook = S.ScanHook(exe, {"exe_path": exe, "purpose": S.PURPOSE}, bus[0], bus[1])
+    try:
+        hook.prescan()        # open+fstat, State, Scan (+1 retry on Busy), verdict
+        hook.confirm()        # State re-read, re-stat
+        hook.recheck()        # re-stat once more, immediately before exec
+    except S.Blocked as b:
+        hook.close()
+        return block(S, exe, b.reason, b.detail)
+    except Exception as e:
+        hook.close()
+        return block(S, exe, "scan failed", "internal error: %r" % (e,))
+    # No hook.close() here: the fd and the bus socket are close-on-exec, so exec drops them with no gap.
+    try:
+        execv(cmd[0], cmd)
+    except OSError as e:
+        sys.stderr.write("wcos-scan-step: cannot exec %s: %s\n" % (cmd[0], e.strerror))
+        return 126
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))

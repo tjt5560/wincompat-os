@@ -3,7 +3,7 @@
 Contract: docs/compat/SCAN_HOOK.md (sections 2, 5, 6, 10.2, 10.6.1), agreed with Security.
 Used by wcos-run-helper (new-scope and join-scope paths) and by wcos-run (child-exec path).
 
-  hook = ScanHook(exe, {"app_id": ..., "exe_path": exe, "purpose": PURPOSE})
+  hook = ScanHook(exe, {"exe_path": exe, "purpose": PURPOSE})   # no app_id: the broker derives it
   hook.prescan()   # BEFORE the launch lock: open+fstat, State, Scan (+1 retry on Busy), verdict
   hook.confirm()   # UNDER the lock: State re-read, re-stat of the path and the kept fd
   hook.recheck()   # re-stat only (again right before "go")
@@ -28,7 +28,9 @@ SYSTEM_BUS = "unix:path=/run/dbus/system_bus_socket"
 PURPOSE = "wine-preexec"
 SCAN_TIMEOUT = 30.0          # SCAN_HOOK section 5
 BUSY_DELAY = 0.5             # one retry after 500 ms on Busy
-CONTEXT_KEYS = ("app_id", "exe_path", "purpose")
+# The client never sends an app_id: the broker derives it from the caller's pid and cgroup
+# (peer pid -> /proc/<pid>/cgroup -> app-<id>.scope), so the caller has to be inside the scope.
+CONTEXT_KEYS = ("exe_path", "purpose")
 REQUIRED = {"verdict": "s", "sha256": "s", "detections": "as", "defs_version": "s", "reason_code": "s"}
 VERDICTS = ("clean", "malicious", "unscannable", "skipped", "error")
 ADDRESS_VAR = "WCOS_SECURITY_BUS_ADDRESS"
@@ -92,7 +94,9 @@ def bus_settings(test_switch, env=None):
 
 
 def identity(st):
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    """What must not change between the scan and the exec: dev, ino, size, mtime_ns and ctime_ns
+    (ctime moves on any inode change, including a chmod or a rename of the inode's data)."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def open_exe(path):
@@ -113,8 +117,8 @@ def open_exe(path):
 
 
 def recheck(path, fd, ident):
-    """Re-stat the path (lstat, no symlink follow) and the kept fd; dev, ino, size and mtime_ns
-    must all equal the values from open_exe."""
+    """Re-stat the path (lstat, no symlink follow) and the kept fd; dev, ino, size, mtime_ns and
+    ctime_ns must all equal the values from open_exe. Any difference blocks; there is no retry."""
     try:
         lst = os.lstat(path)
         fst = os.fstat(fd)

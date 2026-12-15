@@ -1,0 +1,5 @@
+#!/bin/sh
+# WCOS launch-scan guest check, TEST ONLY: stand-in for "wineserver -p". Leaves a sleeper in the scope the
+# systemd-run step created, so the wineserver scope stays up like a persistent wineserver would.
+sleep 900 >/dev/null 2>&1 &
+exit 0

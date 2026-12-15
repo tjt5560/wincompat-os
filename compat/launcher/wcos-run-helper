@@ -32,6 +32,7 @@ DEFAULTS = {
     "wineserver": "/usr/bin/wineserver",
     "systemd_run": "/usr/bin/systemd-run",
     "gate": "/usr/libexec/wcos/wcos-gate",
+    "scan_step": "/usr/libexec/wcos/wcos-scan-step",   # the launch scan, run inside the app scope (needs use_gate = true)
     "run_dir": "/run/wcos/launcher",
     "wineserver_scope": "wineserver-uid",   # decided (Coordinator): wineserver-<uid>.scope, uid = run_as account; "wineserver" = wineserver.scope
     "allow_world_writable_dirs": False,
@@ -151,7 +152,8 @@ def scan_module():
 
 
 def scan_context(plan, S):
-    return {"app_id": plan["id"], "exe_path": plan["exe"], "purpose": S.PURPOSE}
+    # No app_id: the broker derives it from the caller's cgroup (see wcos-scan-step).
+    return {"exe_path": plan["exe"], "purpose": S.PURPOSE}
 
 
 def block(S, path, b, rc=126):
@@ -342,6 +344,11 @@ def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
     for k in sorted(env):
         eflags += ["-E", "%s=%s" % (k, env[k])]
     app_cmd = [conf["wine"], exe] + list(args)
+    # With the gate on, the scan runs inside the scope: wcos-scan-step execs the app only after a clean
+    # verdict (SCAN_HOOK 10.9). With the gate off (tests only) the helper scans itself, outside any scope.
+    scan_in_scope = bool(conf["use_gate"])
+    if scan_in_scope:
+        app_cmd = [conf["scan_step"], ident, exe, "--"] + app_cmd
     gate_fifo = os.path.join(conf["run_dir"], "gate-%s-%s" % (ident, "<pid>" if plan_mode else os.getpid()))
     if mode == "new-scope":
         gate_part = [conf["gate"], gate_fifo, "--"] if conf["use_gate"] else []
@@ -359,7 +366,7 @@ def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
         "exe": exe, "args": list(args), "cwd": cwd, "mode": mode,
         "uid": pw.pw_uid, "gid": pw.pw_gid, "user": pw.pw_name, "home": pw.pw_dir,
         "prefix": prefix, "env": env, "dropped_env": dropped,
-        "wineserver_running": ws_running, "wineserver_cgroup": ws_cg,
+        "wineserver_running": ws_running, "wineserver_cgroup": ws_cg, "scan_in_scope": scan_in_scope,
         "steps": [
             {"name": "wineserver", "skipped": ws_running, "argv": ws_argv},
             {"name": "firewall_apply", "skipped": False, "argv": fw_argv},
@@ -491,20 +498,32 @@ def scope_present(plan):
     return os.path.exists(os.path.join(plan["_cg_dir"], "cgroup.procs"))
 
 
+class NoHook:
+    """Placeholder for the helper-side scan steps when the scan runs inside the scope."""
+    def confirm(self): pass
+    def recheck(self): pass
+    def close(self): pass
+
+
 def run_real(plan, conf, pw, S, bus):
     # Scan hook, part 1 (SCAN_HOOK 10.6.1): open+fstat, State, Scan with retry and verdict
     # validation run BEFORE the launch lock, so a slow scan does not stall other launches.
     # Nothing has been started yet, so a block here just exits 126.
     address, timeout = bus
-    hook = S.ScanHook(plan["exe"], scan_context(plan, S), address, timeout)
-    try:
-        hook.prescan()
-    except S.Blocked as b:
-        hook.close()
-        block(S, plan["exe"], b)
-    except Exception as e:
-        hook.close()
-        block(S, plan["exe"], S.Blocked("scan failed", "internal error: %r" % (e,)))
+    if plan["scan_in_scope"]:
+        # SCAN_HOOK 10.9: the scan runs in the app's scope (wcos-scan-step, behind the gate), so the broker
+        # can derive the app id. The helper has nothing to scan: these steps are no-ops here.
+        hook = NoHook()
+    else:
+        hook = S.ScanHook(plan["exe"], scan_context(plan, S), address, timeout)
+        try:
+            hook.prescan()
+        except S.Blocked as b:
+            hook.close()
+            block(S, plan["exe"], b)
+        except Exception as e:
+            hook.close()
+            block(S, plan["exe"], S.Blocked("scan failed", "internal error: %r" % (e,)))
     os.makedirs(conf["run_dir"], 0o755, exist_ok=True)
     lock = open(os.path.join(conf["run_dir"], "lock"), "a")
     fcntl.flock(lock, fcntl.LOCK_EX)

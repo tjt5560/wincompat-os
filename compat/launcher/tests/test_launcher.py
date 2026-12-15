@@ -111,7 +111,11 @@ if plan:
     check("--slice=wcos.slice" in run and "--unit=app-" + ident in run, "--slice/--unit")
     sep = run.index("--")
     check(run[sep + 1] == "/usr/libexec/wcos/wcos-gate" and run[sep + 3] == "--", "gate wraps the app by default")
-    check(run[sep + 4:] == ["/usr/bin/wine", real, "a", "b c", "--flag=1"], "wine argv with exe + args intact")
+    # the scan runs inside the scope: the gate hands over to wcos-scan-step (id, exe), which execs wine on a clean verdict
+    check(run[sep + 4:sep + 7] == ["/usr/libexec/wcos/wcos-scan-step", ident, real] and run[sep + 7] == "--",
+          "gate hands over to wcos-scan-step with the app id and the exe: %r" % run[sep + 4:sep + 8])
+    check(run[sep + 8:] == ["/usr/bin/wine", real, "a", "b c", "--flag=1"], "wine argv with exe + args intact")
+    check(plan["scan_in_scope"] is True, "plan says the scan runs in the scope")
     # text mode prints the same argv
     p2, _ = run_client(exe, ["a", "b c", "--flag=1"], js=False)
     check(("argv: " + shlex.join(run)).replace("<pid>", "") in p2.stdout.replace("<pid>", ""), "text dry-run prints the same argv")
@@ -120,6 +124,7 @@ if plan:
     p3, plan3 = run_client(exe, ["x"], env=clean_env(WCOS_RUN_CONFIG=GATELESS, WCOS_TEST_MODE="1"))
     r3 = plan3["steps"][2]["argv"] if plan3 else []
     check(r3[r3.index("--") + 1:] == ["/usr/bin/wine", real, "x"], "use_gate=false gives the bare '-- wine EXE' shape")
+    check(plan3 and plan3["scan_in_scope"] is False, "use_gate=false (tests only): no step, the helper scans itself")
     # same exe reached through a symlink: client resolves, same id
     link = os.path.join(tmp, "link.exe")
     os.symlink(exe, link)
@@ -650,7 +655,7 @@ else:
     ok = p.returncode == 0 and doc and doc.get("ok") and doc.get("blocked") is False and doc.get("verdict") == "clean" \
         and doc.get("defs_version") == "fake-1" and doc.get("scan_calls") == 1 and len(sc) == 1 \
         and sc[0].get("signature") == "ha{sv}" and sc[0].get("fd_passed") and sc[0].get("fd_regular") \
-        and sc[0].get("fd_readable") and ctx == {"app_id": doc["id"], "exe_path": sexe, "purpose": "wine-preexec"}
+        and sc[0].get("fd_readable") and ctx == {"exe_path": sexe, "purpose": "wine-preexec"}
     case("clean-go", bool(ok), "rc=%d doc=%s log=%s err=%r" % (p.returncode, doc and {k: doc.get(k) for k in ("verdict", "scan_calls")}, sc, p.stderr[-200:]))
 
     for name, mode, reason in [("malicious-block", "malicious", "detected (fake:WCOS_EICAR_Test_File)"),

@@ -51,7 +51,7 @@ interface org.wcos.Security1
 
 - **`fd`**: a read-only fd on the PE, opened with `O_RDONLY|O_NOFOLLOW` and checked with `fstat`.
   A read-only fd is enough for M1; no memfd is used.
-- **`context`**: allow-listed keys `app_id`, `exe_path` and `purpose`. The broker ignores any other
+- **`context`**: allow-listed keys `exe_path` and `purpose` (the launcher no longer sends `app_id`: the broker derives it, section 10.9; a client `app_id` is still accepted but never used). The broker ignores any other
   key. `exe_path` is a label only and is never opened by the broker. The hook sends
   `purpose` = `"wine-preexec"`.
 - **`ScanPath`** stays limited to the broker's own uid (no confused deputy), so the hook always uses
@@ -157,7 +157,7 @@ hook-side cache and its cache-dropping rules are removed from this document.
 | 2 | Verdict shape | `a{sv}` dict; required `verdict`, `sha256`, `detections`, `defs_version`, `reason_code` (may be empty); unknown keys ignored; missing required key = malformed = block |
 | 3 | Degraded reporting | `Degraded(s reason)` signal and read-only `State` property (`"ok"`/`"degraded"`), read at startup; unreadable `State` blocks |
 | 4 | `skipped` | blocks |
-| 5 | fd type | read-only fd is enough for M1; open `O_RDONLY\|O_NOFOLLOW`, `fstat`, send that fd; re-stat the path just before `go` and compare dev, ino, size, mtime_ns; any change blocks; M2 adds `FAN_OPEN_EXEC_PERM` |
+| 5 | fd type | read-only fd is enough for M1; open `O_RDONLY\|O_NOFOLLOW`, `fstat`, send that fd; re-stat the path just before `go` and compare dev, ino, size, mtime_ns, ctime_ns; any change blocks; M2 adds `FAN_OPEN_EXEC_PERM` |
 | 6 | Exit code | 126, with `wcos-run: blocked: <file>: <reason>` |
 | 7 | Cache owner | broker; hook keeps no cache between launches |
 | 8 | Bus policy for the app uid | `wcos-app` uid and group may call `Scan` and read properties; `ScanPath` and admin methods denied; peer credentials checked on every call |
@@ -192,7 +192,7 @@ The scan steps go **after** the firewall apply succeeds and **before** the FIFO 
 writing:
 
 1. **Open and fstat.** Open the validated exe with `O_RDONLY|O_NOFOLLOW|O_CLOEXEC` and `fstat` it;
-   keep `dev`, `ino`, `size`, `mtime_ns`. Keep this fd open until the recheck in step 5. Failure
+   keep `dev`, `ino`, `size`, `mtime_ns`, `ctime_ns`. Keep this fd open until the recheck in step 5. Failure
    to open blocks (`scan failed`).
 2. **State check.** Connect to the system bus and read `State`. Unreadable blocks
    (`scan unavailable`); `"degraded"` blocks (`scanner degraded`).
@@ -202,7 +202,7 @@ writing:
 4. **Verdict validation.** Check the reply is a dict with all required keys and correct types. Only
    `clean` continues; every other verdict blocks with its reason (section 6).
 5. **Stat recheck, right before `go`.** `stat` the exe path (without following a symlink) and
-   compare `dev`, `ino`, `size`, `mtime_ns` with step 1, and with the `fstat` of the kept fd. Any
+   compare `dev`, `ino`, `size`, `mtime_ns`, `ctime_ns` with step 1, and with the `fstat` of the kept fd. Any
    difference blocks (`file changed before start`). Then open the FIFO and write `go\n` as today.
 
 On any failure in steps 1-5 the helper tears the launch down exactly as a failed firewall apply
@@ -346,7 +346,7 @@ plan-mode scan), `wcos-run` (child-exec path). Line numbers are as of the implem
   - `scan`: `Scan(h, a{sv})` with only `app_id`, `exe_path` and `purpose` (`"wine-preexec"`), a 30 s timeout,
     and one retry after 500 ms on `Busy`. Error names map to the section 6 reasons. The verdict must have all five
     keys with the right types and a known verdict; only `clean` passes.
-  - `recheck` (line 115): `lstat` of the path and `fstat` of the kept fd. `dev`, `ino`, `size` and `mtime_ns` must
+  - `recheck` (line 115): `lstat` of the path and `fstat` of the kept fd. `dev`, `ino`, `size`, `mtime_ns` and `ctime_ns` must
     equal the values from open time, else `file changed before start`.
   - Bus: always `unix:path=/run/dbus/system_bus_socket`, passed explicitly, so `DBUS_SYSTEM_BUS_ADDRESS` is never
     consulted.
@@ -385,6 +385,47 @@ plan-mode scan), `wcos-run` (child-exec path). Line numbers are as of the implem
   - The gap after `go` remains until M2 (`FAN_OPEN_EXEC_PERM`).
   - The SIGTERM-during-scan note in 10.6 now applies only to the part under the lock, because prescan runs before
     anything is started.
+
+### 10.9 The launch scan runs inside the app scope (Dec 15, 2026; supersedes the "scan before the scope" order of 10.2, 10.6.1 and 10.8 for gated launches)
+
+Why: the broker (Security, c90219e) derives the app id from the caller's pid: D-Bus peer pid, then
+§/proc/<pid>/cgroup§, then §/wcos.slice/app-<id>.scope§. A helper outside the scope therefore logged
+§app_id=unknown§ for every launch scan. The client never sends an §app_id§ any more.
+
+Order for a gated launch (§use_gate = true§, the only mode a real image accepts):
+
+1. Helper (root): lock, wineserver scope, FIFO, §systemd-run --scope ... -- wcos-gate FIFO -- wcos-scan-step ID EXE -- wine EXE ARGS§.
+   The gate is still the scope's first process and opens no sockets.
+2. Helper: wait for the scope cgroup, §wcos_fw apply§, check the result, write §go§, release the lock. The helper no
+   longer opens, scans or re-stats the exe itself (§NoHook§).
+3. Gate: reads §go§, §exec§s §wcos-scan-step§ (same pid, still in §app-<id>.scope§, still the app user).
+4. §wcos-scan-step§: checks that its own cgroup line is exactly §0::/wcos.slice/app-<id>.scope§ (anything else blocks
+   with no Scan call), refuses the scan-hook test variables, then §open_exe§ (one open, one fstat), State, Scan on that
+   fd, State re-read, re-stat of the path and the fd, and once more right before exec. Only then it §exec§s
+   §wine EXE ARGS§. Any problem prints §wcos-run: blocked: <file>: <reason>§ and exits 126: the scope ends and the app
+   never ran. The helper returns the child's exit code, so a block is still 126.
+5. Join-scope (second start of the same exe): the helper re-applies the firewall, then starts
+   §wcos-scan-step ... -- wine ...§ through the same join-the-cgroup-and-drop-privileges §Popen§, so that scan is in the scope too.
+
+Changes of behaviour, stated plainly:
+
+- The lock is held through the apply and §go§ only; the scan (up to about 60 s with the retry) now runs after the lock is
+  released, so a slow scan does not stall other launches (10.6.1's goal, reached differently).
+- A blocked launch now creates its scope first; it ends right away. Before, nothing was started.
+- The scan happens after the firewall apply and after §go§. The step only talks to the system bus over an §AF_UNIX§ socket.
+- The identity compared is now §dev, ino, size, mtime_ns, ctime_ns§ (Security, Dec 15). Refusal on any difference, no retry.
+- §use_gate = false§ (unit tests only, refused outside the test switch) keeps the old helper-side scan, outside any scope,
+  so the broker logs §unknown§ there. The helper's §--plan§ scan simulation (test switch) runs the same §ScanHook§ sequence
+  against a test bus; real launches run it in §wcos-scan-step§.
+
+Known limitation (not possible to fix here): the task is §wine EXE§, so the kernel execs the Wine binary and Wine opens EXE
+by path afterwards. §execveat(fd, "", ..., AT_EMPTY_PATH)§ would exec the scanned file itself, which is not what runs. The
+window between the last re-stat and Wine's own §open()§ stays open until the M2 §FAN_OPEN_EXEC_PERM§ check. A binfmt_misc
+registration with the open-binary flag would pass the scanned fd to the interpreter; that is a Kernel/Compat change not
+made here. The Wine binary itself is not scanned.
+
+Tests: §compat/launcher/tests/test_scan_step.py§ (host, fake broker, stub systemd-run chain) and the guest check
+§compat/launcher/tests/launch-scan-test.sh§ (not run yet: needs a QEMU slot; see its header for the command and pass bar).
 
 ## 11. Test plan (implemented host-side, see 11.1)
 
@@ -429,7 +470,7 @@ faked as a pass.
 
 | Plan item | Cases |
 |---|---|
-| 1 | clean-go (also checks that the fd is passed, regular and readable, and that the context is exactly app_id, exe_path and purpose=wine-preexec) |
+| 1 | clean-go (also checks that the fd is passed, regular and readable, and that the context is exactly exe_path and purpose=wine-preexec, no app_id) |
 | 2 | malicious-block, eicar-content-block (EICAR built at test time by Security's fixture) |
 | 3 | unscannable-block, error-block, skipped-block |
 | 4 | broker-absent-bus (no socket), broker-not-on-bus (a private bus without the name) |

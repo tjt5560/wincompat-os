@@ -1,0 +1,228 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# WCOS launch-scan guest check, TEST ONLY (injected with systemd-boot-test.sh --extra-units; never part of the
+# image; host side: compat/launcher/tests/launch-scan-test.sh). Runs as root from wcos-launch-scan.service after
+# boot-complete.
+#
+# Pass bar (coordinator): the LAUNCH scan of a real launch runs inside app-<id>.scope, so the broker's journal line
+# "wcos-broker: SCAN app_id=<id> reason=scope ..." carries the id the launcher derived, not "unknown".
+# Child-exec scans alone do not count.
+#
+# Stages (mode in /etc/wcos-launch-scan.mode: "standin" or "7zip"):
+#   1 launch   a clean exe is launched through the REAL launcher (wcos-run, or the helper directly when sudo is
+#              missing; the log says which). The app ("wine") runs only after the in-scope scan.
+#   2 blocked  an exe holding the EICAR test string (built here at run time, never stored) is launched: the launch
+#              must exit 126, the app must not start, the broker's SCAN line must say outcome=malicious.
+# standin mode: "wine" and "wineserver" are stand-ins (the systemd image has no Wine); no Wine is run.
+# 7zip mode:    needs an image that has systemd, the broker AND Wine with /opt/wcos/apps/7zr.exe; runs 7zr.exe "i".
+# Every line starts with "LAUNCHSCAN-GUEST:". Verdict: "RESULT launch-scan <mode> PASS|FAIL (...)" then "DONE".
+# The pure parts (parse_scan_lines, judge_launch, judge_blocked) are tested offline by tests/test_launch_scan.py.
+import hashlib, json, os, re, shutil, subprocess, sys, time
+
+MODE_FILE = "/etc/wcos-launch-scan.mode"
+HELPER = "/usr/libexec/wcos/wcos-run-helper"
+RUN = "/usr/bin/wcos-run"
+SUDO = "/usr/bin/sudo"
+STANDIN_DIR = "/usr/libexec/wcos-launchscan"
+EXE_DIR = "/opt/wcos-launchscan"
+CONF = "/etc/wcos/launcher.conf"
+APP_UID = 1001
+LAUNCH_TIMEOUT = 1200
+SCAN_RE = re.compile(r"wcos-broker: SCAN app_id=(\S+) reason=(\S+) peer_pid=(\S+) uid=(\S+) outcome=(\S+) label=(.*)$")
+STAGED_FILES = ("/usr/libexec/wcos/wcos-run-helper", "/usr/libexec/wcos/wcos-scan-step", "/usr/libexec/wcos/wcos-gate",
+                "/usr/libexec/wcos/wcos_scan.py", "/usr/bin/wcos-run", "/usr/lib/wcos/security/wcos_dbus.py")
+
+
+def say(msg):
+    print("LAUNCHSCAN-GUEST: " + msg, flush=True)
+
+
+def parse_scan_lines(text):
+    """SCAN records from journal text (one per matching line, in order)."""
+    out = []
+    for line in text.splitlines():
+        m = SCAN_RE.search(line)
+        if m:
+            out.append({"app_id": m.group(1), "reason": m.group(2), "peer_pid": m.group(3), "uid": m.group(4),
+                        "outcome": m.group(5), "rest": m.group(6), "raw": line.strip()[:300]})
+    return out
+
+
+def judge_launch(scans, app_id, rc, app_out, mode, cgroup_marker=True):
+    """-> list of problems (empty = PASS) for the clean launch of app <app_id>."""
+    bad = []
+    if rc != 0:
+        bad.append("launch exit code %r, want 0" % rc)
+    if "WCOS-LAUNCHSCAN-APP: started" in app_out and cgroup_marker:
+        if ("cgroup=/wcos.slice/app-%s.scope" % app_id) not in app_out:
+            bad.append("the app did not run in /wcos.slice/app-%s.scope" % app_id)
+        if "uid=%d " % APP_UID not in app_out:
+            bad.append("the app did not run as uid %d" % APP_UID)
+    elif mode == "standin":
+        bad.append("the stand-in app never started (no WCOS-LAUNCHSCAN-APP line)")
+    if mode == "7zip" and "7-Zip" not in app_out:
+        bad.append("7zr.exe output has no '7-Zip' banner")
+    if not scans:
+        bad.append("no 'wcos-broker: SCAN' line in the journal after the launch began")
+        return bad
+    first = scans[0]
+    if first["app_id"] != app_id:
+        bad.append("the LAUNCH scan (first SCAN line) has app_id=%s, want %s" % (first["app_id"], app_id))
+    if first["reason"] != "scope":
+        bad.append("the launch scan's reason=%s, want scope" % first["reason"])
+    if first["outcome"] != "clean":
+        bad.append("the launch scan's outcome=%s, want clean" % first["outcome"])
+    if not first["peer_pid"].isdigit():
+        bad.append("the launch scan has peer_pid=%s, want a pid" % first["peer_pid"])
+    if first["uid"] != str(APP_UID):
+        bad.append("the launch scan's caller uid=%s, want %d (the step runs as the app user)" % (first["uid"], APP_UID))
+    for s in scans:
+        if s["app_id"] == "unknown":
+            bad.append("a SCAN line has app_id=unknown: %s" % s["raw"][:160])
+        if "client_app_id" in s["rest"]:
+            bad.append("the client sent an app_id: %s" % s["raw"][:160])
+    return bad
+
+
+def judge_blocked(scans, app_id, rc, app_out, err):
+    """-> problems for the launch of a file holding the EICAR test string."""
+    bad = []
+    if rc != 126:
+        bad.append("blocked launch exit code %r, want 126" % rc)
+    if "WCOS-LAUNCHSCAN-APP: started" in app_out or "7-Zip" in app_out:
+        bad.append("the app ran although the scan blocked it")
+    if "wcos-run: blocked:" not in err:
+        bad.append("no 'wcos-run: blocked:' line on stderr")
+    mine = [s for s in scans if s["app_id"] == app_id]
+    if not mine:
+        bad.append("no SCAN line with app_id=%s for the blocked launch (lines: %s)" % (app_id, [s["app_id"] for s in scans]))
+    elif mine[0]["outcome"] != "malicious":
+        bad.append("the blocked launch's SCAN outcome=%s, want malicious" % mine[0]["outcome"])
+    if any(s["app_id"] == "unknown" for s in scans):
+        bad.append("a SCAN line has app_id=unknown")
+    return bad
+
+
+def sh(cmd, timeout=60, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+
+
+def sha(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:16]
+    except OSError:
+        return "missing"
+
+
+def journal_cursor():
+    r = sh(["journalctl", "-n0", "--show-cursor", "--no-pager"])
+    m = re.search(r"cursor: (\S+)", r.stdout + r.stderr)
+    return m.group(1) if m else None
+
+
+def journal_since(cursor, wait=10):
+    """Text of the journal after the cursor; waits up to <wait> s for at least one SCAN line (journald is async)."""
+    end = time.time() + wait
+    while True:
+        cmd = ["journalctl", "--no-pager", "-o", "cat"] + (["--after-cursor=" + cursor] if cursor else ["-b"])
+        txt = sh(cmd, timeout=120).stdout
+        if "wcos-broker: SCAN" in txt or time.time() > end:
+            return txt
+        time.sleep(1)
+
+
+def eicar():
+    return (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + b"EICAR-STANDARD-ANTIVIRUS" + b"-TEST-FILE!$H+H*")
+
+
+def write_exe(path, body):
+    with open(path, "wb") as f:
+        f.write(body)
+    os.chmod(path, 0o644)
+
+
+def launcher_argv(exe, args):
+    """The user-facing command when sudo exists, else the helper directly (what sudo -n would exec)."""
+    if os.path.exists(RUN) and os.path.exists(SUDO):
+        return "wcos-run", [RUN, exe] + args
+    return "helper-direct", [HELPER, "--exec", exe, "--cwd", "/", "--env", "WINEDEBUG=-all", "--"] + args
+
+
+def plan_id(exe, args):
+    r = sh([HELPER, "--plan", "--json", "--exec", exe, "--cwd", "/", "--"] + args)
+    if r.returncode != 0:
+        raise RuntimeError("helper --plan rc=%d: %s %s" % (r.returncode, r.stdout[:200], r.stderr[:200]))
+    plan = json.loads(r.stdout)
+    if not plan.get("ok") or plan.get("mode") != "new-scope" or not plan.get("scan_in_scope"):
+        raise RuntimeError("unexpected plan: mode=%r scan_in_scope=%r" % (plan.get("mode"), plan.get("scan_in_scope")))
+    return plan["id"]
+
+
+def launch(exe, args):
+    via, argv = launcher_argv(exe, args)
+    say("launch via=%s argv=%s" % (via, " ".join(argv)))
+    cur = journal_cursor()
+    t0 = time.time()
+    r = sh(argv, timeout=LAUNCH_TIMEOUT, cwd="/", stdin=subprocess.DEVNULL)
+    say("launch rc=%d after %.1fs" % (r.returncode, time.time() - t0))
+    for l in (r.stdout + r.stderr).splitlines()[:12]:
+        say("  | " + l[:200])
+    return via, r, parse_scan_lines(journal_since(cur))
+
+
+def main():
+    mode = open(MODE_FILE).read().strip() if os.path.exists(MODE_FILE) else "standin"
+    if mode not in ("standin", "7zip"):
+        raise RuntimeError("bad mode %r" % mode)
+    say("mode=%s" % mode)
+    for p in STAGED_FILES:
+        say("file %s sha256=%s" % (p, sha(p)))
+    os.makedirs(EXE_DIR, mode=0o755, exist_ok=True)
+    os.chmod(EXE_DIR, 0o755)
+    os.makedirs("/etc/wcos", exist_ok=True)
+    if mode == "standin":
+        with open(CONF, "w") as f:
+            f.write('wine = "%s/standin-wine"\nwineserver = "%s/standin-wineserver"\n' % (STANDIN_DIR, STANDIN_DIR))
+        os.chmod(CONF, 0o644)
+        clean = os.path.join(EXE_DIR, "wcos-launchscan-clean.exe")
+        write_exe(clean, b"MZ" + b"WCOS launch-scan stand-in, not a program".ljust(126, b"\0"))
+        args = ["arg1"]
+    else:
+        if os.path.exists(CONF):
+            os.unlink(CONF)          # real Wine, default launcher configuration
+        clean = "/opt/wcos/apps/7zr.exe"
+        if not (os.path.exists("/usr/bin/wine") and os.path.exists(clean)):
+            raise RuntimeError("7zip mode needs /usr/bin/wine and %s in this image (the systemd image has neither)" % clean)
+        args = ["i"]
+    bad_exe = os.path.join(EXE_DIR, "wcos-launchscan-eicar.exe")
+    write_exe(bad_exe, b"MZ" + b"\0" * 62 + eicar())
+    ident = plan_id(clean, args)
+    ident_bad = plan_id(bad_exe, [])
+    say("expected app ids: clean=%s blocked=%s" % (ident, ident_bad))
+    problems = []
+    via, r, scans = launch(clean, args)
+    for s in scans:
+        say("SCAN " + s["raw"])
+    pb = judge_launch(scans, ident, r.returncode, r.stdout, mode)
+    say("stage launch: %s" % ("PASS" if not pb else "FAIL " + "; ".join(pb)))
+    problems += ["launch: " + x for x in pb]
+    via2, r2, scans2 = launch(bad_exe, [])
+    for s in scans2:
+        say("SCAN " + s["raw"])
+    pb2 = judge_blocked(scans2, ident_bad, r2.returncode, r2.stdout, r2.stderr)
+    say("stage blocked: %s" % ("PASS" if not pb2 else "FAIL " + "; ".join(pb2)))
+    problems += ["blocked: " + x for x in pb2]
+    for u in ("app-%s.scope" % ident, "app-%s.scope" % ident_bad, "wineserver-%d.scope" % APP_UID):
+        sh(["systemctl", "stop", u], timeout=30)
+    if problems:
+        raise RuntimeError("; ".join(problems)[:900])
+    say("RESULT launch-scan %s via=%s PASS (launch scan app_id=%s reason=scope; blocked launch app_id=%s outcome=malicious)" % (mode, via, ident, ident_bad))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:   # any guest-side problem is a FAIL (never a SKIP)
+        say("RESULT launch-scan FAIL (%s: %s)" % (type(e).__name__, str(e).replace("\n", " ")[:900]))
+    say("DONE")

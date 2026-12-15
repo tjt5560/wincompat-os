@@ -35,13 +35,14 @@ Flow of a real launch (client = user, helper = root through sudo):
 2. `wcos-run-helper` (root): load `/etc/wcos/launcher.conf` (root-owned), resolve the run-as user, **re-validate
    everything**, derive id/unit/cgroup/argv itself (section 3, 4, 5).
 3. Under a lock: make sure `wcos.slice/wineserver-<uid>.scope` is running for the prefix (section 9), else start it.
-4. Start `systemd-run … -- wcos-gate FIFO -- wine EXE`. The gate blocks (as the app user, inside the new scope) on a
+4. Start `systemd-run … -- wcos-gate FIFO -- wcos-scan-step ID EXE -- wine EXE`. The gate blocks (as the app user, inside the new scope) on a
    root-created FIFO. systemd creates the scope cgroup.
 5. Helper waits for `/sys/fs/cgroup/wcos.slice/app-<id>.scope/`, then runs
    `wcos_fw --json apply /etc/wcos/firewall.toml`. nft resolves `socket cgroupv2 level 2 "<path>"` when the rules
    load, so the cgroup must exist first; that is why the app cannot simply start first (section 8).
-6. If apply succeeded **and** our cgroup is not in `skipped_apps`: write `go` into the FIFO; the gate `exec`s wine.
-   Otherwise (default `on_firewall_failure = "block"`) kill the gate: the app never ran, exit code 1.
+6. If apply succeeded **and** our cgroup is not in `skipped_apps`: write `go` into the FIFO; the gate `exec`s
+   `wcos-scan-step`, which scans the exe from inside the scope (so the broker can derive the app id, SCAN_HOOK 10.9) and
+   `exec`s wine only on a clean verdict (a block exits 126). Otherwise (default `on_firewall_failure = "block"`) kill the gate: the app never ran, exit code 1.
 7. Helper forwards signals and exits with the app's exit code. If the scope is already active (second instance of the
    same exe) the helper joins it instead (section 10).
 
@@ -52,6 +53,7 @@ Flow of a real launch (client = user, helper = root through sudo):
 | `/usr/bin/wcos-run` | the user | client, binfmt interpreter, `--dry-run` |
 | `/usr/libexec/wcos/wcos-run-helper` | root (sudo) | validate, derive, start |
 | `/usr/libexec/wcos/wcos-gate` | app uid, in the scope | wait for "firewall is in place" |
+| `/usr/libexec/wcos/wcos-scan-step` | app uid, in the scope | the launch scan, then `exec wine` (after the gate) |
 | `/usr/libexec/wcos/wcos_scan.py` | imported by the helper and by `wcos-run` | scan-hook D-Bus client (needs python3-dbus-next) |
 | `/etc/wcos/launcher.conf` | root-owned TOML | slice, run-as account, tool paths, switches |
 | `/etc/wcos/firewall.toml` | root-owned | the security policy |
