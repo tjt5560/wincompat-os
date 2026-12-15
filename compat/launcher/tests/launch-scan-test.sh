@@ -74,7 +74,9 @@ judge() {
   if printf '%s\n' "$clean" | grep -aqi "AccessDenied"; then why+=("a Scan call was rejected with AccessDenied: the drop to wcos-app (uid 1001) did not happen"); fi
   if printf '%s\n' "$clean" | grep -aq "LAUNCHSCAN-GUEST: SCAN wcos-broker: SCAN .* uid=1002 "; then why+=("a SCAN line has uid=1002: the drop to wcos-app (uid 1001) did not happen"); fi
   if [ "$MODE" = 7zip ]; then
-    printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: RESULT launch-scan 7zip via=sudo PASS" || why+=("7zip mode did not go through sudo (via=sudo)")
+    # only when no guest launch went through sudo at all (a FAIL verdict carries no via=, the launch lines do)
+    printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: (RESULT launch-scan 7zip via=sudo PASS|launch via=sudo )" \
+      || why+=("7zip mode did not go through sudo (via=sudo)")
     has "LAUNCHSCAN-GUEST: stage roundtrip: PASS" || why+=("no passing 7zr add+extract round trip")
     printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: first-launch prefix_init_s=[0-9]" || why+=("no first-launch prefix_init_s line")
     printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: prefix dir: /var/lib/wcos-app/.wcos/prefix exists=" || why+=("no prefix dir check line")
@@ -142,6 +144,11 @@ stage_wcos_run() {
 }
 
 OUTDIR="${WCOS_LAUNCHSCAN_OUT:-testing/results/launch-scan-$(date +%Y%m%d-%H%M%S)}"
+# this script's own output (LAUNCHSCAN lines, guest excerpt, verdict) is also kept in $OUTDIR/host.out
+mkdir -p "$OUTDIR" || { echo "LAUNCHSCAN: $MODE FAIL (cannot create $OUTDIR)"; exit 1; }
+exec > >(tee -a "$OUTDIR/host.out") 2>&1
+HOST_TEE=$!
+trap 'exec 1>&- 2>&-; wait "$HOST_TEE" 2>/dev/null' EXIT
 STAGE="$OUTDIR/payload"
 mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && install -d -m 0755 "$STAGE/usr/libexec/wcos" "$STAGE/usr/bin" "$STAGE/etc" \

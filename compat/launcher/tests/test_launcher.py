@@ -913,6 +913,69 @@ print((_ts.stdout.strip().splitlines() or ["test_two_scope: no output"])[-1])
 if _ts.returncode != 0:
     failures.append("test_two_scope.py failed")
     print(_ts.stdout[-3000:] + _ts.stderr[-1000:])
+# ---- prefix skeleton before "wineserver -p" (7zip launch rc=53 / c0000135 on the KVM run) ---------------------------
+# wineserver creates drive_c/windows{,/system32} only at its own startup and only if drive_c already exists
+# (server/registry.c init_registry); the helper starts the server before any wine client, so it lays out the
+# client's skeleton first (ntdll setup_config_dir: dosdevices, drive_c, c: -> ../drive_c, z: -> /).
+with tempfile.TemporaryDirectory() as _sk:
+    _pf = os.path.join(_sk, "prefix"); os.mkdir(_pf, 0o700)            # empty, as Kernel's tmpfiles leaves it
+    _made = H.prefix_skeleton(_pf)
+    check(_made == ["dosdevices", "drive_c", "dosdevices/c:", "dosdevices/z:"], "skeleton in an empty prefix: %r" % _made)
+    check(os.path.isdir(os.path.join(_pf, "drive_c")) and os.readlink(os.path.join(_pf, "dosdevices", "c:")) == "../drive_c"
+          and os.readlink(os.path.join(_pf, "dosdevices", "z:")) == "/", "skeleton matches Wine's own layout")
+    check(os.path.isdir(os.path.join(_pf, "dosdevices", "c:")), "dosdevices/c: resolves to drive_c")
+    check(H.prefix_skeleton(_pf) == [], "skeleton is a no-op on a prepared prefix")
+    os.rmdir(os.path.join(_pf, "drive_c"))
+    check(H.prefix_skeleton(_pf) == ["drive_c"], "skeleton repairs a missing drive_c when dosdevices exists")
+    _pf2 = os.path.join(_sk, "absent")
+    check(H.prefix_skeleton(_pf2)[:2] == ["prefix", "dosdevices"] and stat.S_IMODE(os.stat(_pf2).st_mode) == 0o700,
+          "skeleton creates a missing prefix dir 0700")
+    # an existing initialised prefix is never touched
+    _pf3 = os.path.join(_sk, "init"); os.makedirs(os.path.join(_pf3, "dosdevices")); os.makedirs(os.path.join(_pf3, "drive_c", "windows"))
+    check(H.prefix_skeleton(_pf3) == [] and not os.path.lexists(os.path.join(_pf3, "dosdevices", "c:")),
+          "skeleton leaves an existing dosdevices alone")
+    # without root it only acts for our own uid
+    check(H.ensure_prefix_skeleton({"uid": os.getuid() + 1, "gid": 0, "prefix": os.path.join(_sk, "other")}) is None
+          and not os.path.exists(os.path.join(_sk, "other")), "ensure_prefix_skeleton (no root) skips another uid")
+    # ensure_wineserver prepares the prefix BEFORE it starts the server
+    _cgr = os.path.join(_sk, "cg"); _pf4 = os.path.join(_sk, "p4"); os.mkdir(_pf4, 0o700)
+    _seen = []
+    def _fake_run(argv, **kw):
+        _seen.append(os.path.isdir(os.path.join(_pf4, "drive_c")))
+        os.makedirs(os.path.join(_cgr, "wcos.slice", "wineserver-1.scope"), exist_ok=True)
+        open(os.path.join(_cgr, "wcos.slice", "wineserver-1.scope", "cgroup.procs"), "w").write("42\n")
+        return subprocess.CompletedProcess(argv, 0)
+    _orig_run = H.subprocess.run
+    H.subprocess.run = _fake_run
+    try:
+        H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/wineserver-1.scope",
+                             "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk, "prefix": _pf4},
+                            {"cgroup_root": _cgr})
+    finally:
+        H.subprocess.run = _orig_run
+    check(_seen == [True], "ensure_wineserver lays out drive_c before it starts wineserver: %r" % _seen)
+    # a running server is left alone (no skeleton work, no second server)
+    _seen.clear(); os.rmdir(os.path.join(_pf4, "drive_c"))
+    H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/wineserver-1.scope",
+                         "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk, "prefix": _pf4}, {"cgroup_root": _cgr})
+    check(_seen == [] and not os.path.exists(os.path.join(_pf4, "drive_c")), "ensure_wineserver: server already up -> nothing")
+    # not fatal: an impossible skeleton (parent dir missing) only warns, and the server still starts
+    _seen.clear(); H.subprocess.run = _fake_run
+    import shutil as _sh; _sh.rmtree(_cgr)
+    try:
+        H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/wineserver-1.scope",
+                             "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk,
+                             "prefix": os.path.join(_sk, "no-such-parent", "prefix")}, {"cgroup_root": _cgr})
+        _went_on = True
+    except SystemExit:
+        _went_on = False
+    finally:
+        H.subprocess.run = _orig_run
+    check(_went_on and _seen == [False], "ensure_wineserver: a failed skeleton warns but does not stop the launch")
+_hsrc = open(HELPER).read()
+check(_hsrc.index("os.setuid(plan[\"uid\"])\n            os.umask") < _hsrc.index("prefix_skeleton(plan[\"prefix\"])\n            code = 0"),
+      "as root the skeleton is made only after dropping to the app user")
+
 if failures:
     print("test_launcher: FAILED (%d)" % len(failures))
     sys.exit(1)

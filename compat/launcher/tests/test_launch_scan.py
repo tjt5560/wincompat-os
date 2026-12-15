@@ -397,5 +397,23 @@ _TL = "\n".join(["LAUNCHSCAN-GUEST: mode=7zip block-defs=yara via=sudo",
 rc, out = judge2(_TL, ["--mode", "7zip"])
 check(rc == 77 and out == "LAUNCHSCAN: 7zip TIMEOUT stage=first-launch", "host judge: TIMEOUT with diag lines stays 77: %d %r" % (rc, out))
 
+# ---- via=sudo reason only without any sudo launch line; host.out in the results dir --------------------------------
+_F7 = "\n".join(["LAUNCHSCAN-GUEST: mode=7zip block-defs=yara via=sudo",
+                 "LAUNCHSCAN-GUEST: launch via=sudo argv=/usr/sbin/runuser -u wcos-user -- /usr/bin/wcos-run /opt/wcos/apps/7zr.exe a",
+                 "LAUNCHSCAN-GUEST: launch rc=53 after 5.3s",
+                 "LAUNCHSCAN-GUEST: RESULT launch-scan FAIL (RuntimeError: launch: launch exit code 53, want 0)",
+                 "LAUNCHSCAN-GUEST: DONE", "WCOS-BOOTCHECK: OK"]) + "\n"
+rc, out = judge2(_F7, ["--mode", "7zip"])
+check(rc == 1 and "did not go through sudo" not in out and "exit code 53" in out,
+      "host judge: a FAIL whose launches went via=sudo does not claim 'did not go through sudo': %r" % out)
+rc, out = judge2(_F7.replace("launch via=sudo argv", "launch via=sudo-root argv"), ["--mode", "7zip"])
+check(rc == 1 and "did not go through sudo (via=sudo)" in out, "host judge: no via=sudo launch line -> the sudo reason is kept: %r" % out)
+with tempfile.TemporaryDirectory() as _ho:
+    _r = subprocess.run(["bash", HOST, "--mode", "7zip", "--stage-only"], capture_output=True, text=True, timeout=60,
+                        env=dict(os.environ, WCOS_LAUNCHSCAN_OUT=os.path.join(_ho, "o")))
+    _h = os.path.join(_ho, "o", "host.out")
+    check(_r.returncode == 0 and os.path.exists(_h) and "LAUNCHSCAN: staged 7zip payload" in open(_h).read()
+          and "LAUNCHSCAN: staged 7zip payload" in _r.stdout, "host.out keeps the script's own output (and stdout still has it)")
+
 print("test_launch_scan: OK" if not failures else "test_launch_scan: FAILED (%d)" % len(failures))
 sys.exit(1 if failures else 0)

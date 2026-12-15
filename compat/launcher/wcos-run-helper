@@ -418,6 +418,60 @@ def wait_for(pred, child, timeout):
     return pred()
 
 
+def prefix_skeleton(prefix):
+    """Lay out what Wine's own client creates in a new prefix (ntdll setup_config_dir): the prefix dir, and when
+    dosdevices is missing, dosdevices/ + drive_c/ + dosdevices/c: -> ../drive_c + dosdevices/z: -> /. A missing drive_c
+    is created too. Must run AS THE APP USER (see ensure_prefix_skeleton). Returns the names it created.
+
+    Why: the helper starts "wineserver -p" BEFORE the first wine client. wineserver creates drive_c/windows and
+    drive_c/windows/system32 once, at startup (server/registry.c init_registry, mkdir of "drive_c/windows"), and that
+    mkdir fails when drive_c does not exist yet. In an empty prefix (pre-created by tmpfiles) the client only creates
+    drive_c later, so C:\\windows never appeared, wineboot could not install the fake dlls and every launch ended with
+    "could not load kernel32.dll, status c0000135" (exit 53)."""
+    made = []
+    if not os.path.isdir(prefix):
+        os.mkdir(prefix, 0o700)
+        made.append("prefix")
+    dd = os.path.join(prefix, "dosdevices")
+    if not os.path.lexists(dd):
+        os.mkdir(dd, 0o777)
+        made.append("dosdevices")
+        if not os.path.lexists(os.path.join(prefix, "drive_c")):
+            os.mkdir(os.path.join(prefix, "drive_c"), 0o777)
+            made.append("drive_c")
+        os.symlink("../drive_c", os.path.join(dd, "c:"))
+        os.symlink("/", os.path.join(dd, "z:"))
+        made += ["dosdevices/c:", "dosdevices/z:"]
+    elif not os.path.lexists(os.path.join(prefix, "drive_c")):
+        os.mkdir(os.path.join(prefix, "drive_c"), 0o777)
+        made.append("drive_c")
+    return made
+
+
+def ensure_prefix_skeleton(plan):
+    """prefix_skeleton() in a child that has dropped to the app user (the prefix is the user's, so root never
+    creates or follows anything in it). Without root (tests) it runs only if the plan's uid is our own."""
+    if os.getuid() != 0:
+        if plan["uid"] != os.getuid():
+            return None
+        return prefix_skeleton(plan["prefix"])
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            os.setgroups([])
+            os.setgid(plan["gid"])
+            os.setuid(plan["uid"])
+            os.umask(0o022)
+            prefix_skeleton(plan["prefix"])
+            code = 0
+        except BaseException:
+            pass
+        os._exit(code)
+    _, st = os.waitpid(pid, 0)
+    return os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0
+
+
 def ensure_wineserver(plan, conf):
     ws = plan["steps"][0]
     procs = os.path.join(conf["cgroup_root"], plan["wineserver_cgroup"], "cgroup.procs")
@@ -425,6 +479,15 @@ def ensure_wineserver(plan, conf):
         return os.path.exists(procs) and bool(open(procs).read().strip())
     if up():
         return
+    # before the server starts: it creates C:\windows only at startup and only if drive_c is already there
+    # Best effort, never fatal: if it cannot be done, Wine reports its own error on the launch.
+    try:
+        ok = ensure_prefix_skeleton(plan)
+    except OSError:
+        ok = False
+    if ok is False:
+        sys.stderr.write("wcos-run-helper: warning: could not prepare the Wine prefix %s as %s\n"
+                         % (plan["prefix"], plan["user"]))
     env = {"PATH": FIXED_PATH, "HOME": plan["home"], "WINEPREFIX": plan["prefix"]}
     # create the prefix parent dir as the user if needed is the wine's job; we
     # only guarantee the server lives in its own no-network scope.
