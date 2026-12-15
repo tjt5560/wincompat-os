@@ -76,7 +76,7 @@ timeout = 600
 name = "security.scanner-proto"
 cmd = "security/scanner-proto/tests/smoke.sh"
 requires = ["python3"]
-expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "scanner_unit OK", "fault_injection OK", "archive_scan OK", "fuzz_rules OK", "quarantine_hardening OK", "broker_engine OK", "fuzz_archive OK", "fuzz_ipc OK"]
+expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "scanner_unit OK", "fault_injection OK", "archive_scan OK", "fuzz_rules OK", "quarantine_hardening OK", "broker_engine OK", "fuzz_archive OK", "fuzz_ipc OK", "definitions_update OK", "fuzz_manifest OK"]
 tags = ["fast", "security"]
 timeout = 120
 
@@ -92,7 +92,7 @@ timeout = 300
 name = "boot.qemu.wine-7zip"
 cmd = "test -e kernel/boot/work/bzImage-wcos && kernel/boot/wine-boot-test.sh kernel/boot/work/bzImage-wcos"
 requires = ["qemu-system-x86_64", "mmdebstrap", "sudo"]
-expect_stdout = ["wine-boot-test: 6 passed, 0 failed", "7zr checksum verify PASS"]
+expect_stdout = ["wine-boot-test: 6 passed, 0 failed", "7zr checksum verify PASS", "WCOS-WINE: summary 15 passed, 0 failed"]
 tags = ["slow", "compat", "boot", "app-corpus"]
 timeout = 1800
 
@@ -127,3 +127,10 @@ requires = ["make", "clang"]
 expect_stdout = ["fuzz.sh: libFuzzer OK"]
 tags = ["fast", "compat", "fuzz"]
 timeout = 120
+
+[[test]]
+name = "compat.corpus"
+cmd = "python3 compat/apps/tests/test_corpus.py"
+expect_stdout = ["test_corpus: OK"]
+requires = ["python3"]
+tags = ["fast", "compat"]
