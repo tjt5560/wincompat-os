@@ -22,7 +22,7 @@ file = "7zr.exe"
 kind = "console"
 arch = "x86"
 guest_check = "add + extract + SHA-256 verify; also run as ./7zr.exe via binfmt_misc"
-status = "passes-in-guest (2026-12-14 21:06 run: add/extract/verify)"
+status = "passes-in-guest (2026-12-14 21:37 run: add/extract/verify + ./7zr.exe via binfmt_misc)"
 
 [[app]]
 id = "7zip-x64-installer-26.06"
@@ -36,7 +36,7 @@ file = "7z2606-x64.exe"
 kind = "installer"
 arch = "x64"
 guest_check = "silent install (/S); installed 7z.exe add + extract + SHA-256 verify + t"
-status = "passes-in-guest (2026-12-14 21:06 run: install + t only)"
+status = "passes-in-guest (2026-12-14 21:37 run: install, 7z.exe t + add/extract/verify)"
 
 [[app]]
 id = "7zip-7za-x64-26.06"
@@ -53,7 +53,7 @@ file = "7za.exe"
 kind = "console"
 arch = "x64"
 guest_check = "zip add + extract + SHA-256 verify"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 [[app]]
 id = "putty-0.85"
@@ -67,7 +67,7 @@ file = "putty.exe"
 kind = "gui"
 arch = "x64"
 guest_check = "configuration window appears (wcos-wintext finds 'PuTTY Configuration') and closes on WM_CLOSE"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 [[app]]
 id = "plink-0.85"
@@ -81,7 +81,7 @@ file = "plink.exe"
 kind = "console"
 arch = "x64"
 guest_check = "plink -V prints 'Release 0.85'"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 [[app]]
 id = "curl-8.24.0_1"
@@ -98,7 +98,7 @@ file = "curl.exe"
 kind = "console"
 arch = "x64"
 guest_check = "--version prints 'curl 8.24.0'; file:// download is byte-identical"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 [[app]]
 id = "sqlite-tools-3.55.0"
@@ -115,7 +115,7 @@ file = "sqlite3.exe"
 kind = "console"
 arch = "x64"
 guest_check = "creates a table in a database file, inserts 3 rows, sum() = 6"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 [[app]]
 id = "nasm-3.02"
@@ -132,7 +132,7 @@ file = "nasm.exe"
 kind = "console"
 arch = "x64"
 guest_check = "-v prints 'NASM version 3.02'; assembles db 'WCOS' into exactly those 4 bytes"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 [[app]]
 id = "jq-1.8.2"
@@ -146,7 +146,7 @@ file = "jq.exe"
 kind = "console"
 arch = "x64"
 guest_check = "'.a|add' on {\"a\":[1,2,3]} prints 6"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 [[app]]
 id = "ripgrep-16.0.0"
@@ -163,7 +163,7 @@ file = "rg.exe"
 kind = "console"
 arch = "x64"
 guest_check = "rg -c counts the 50000 matching lines of the test text file"
-status = "not-run"
+status = "passes-in-guest (2026-12-14 21:37 run)"
 
 # Host-side tool (Linux), used only by fetch-apps.sh to unpack .7z archives. Not a corpus app.
 [[tool]]

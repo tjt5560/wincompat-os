@@ -104,8 +104,9 @@ takes ~2 minutes.
 - Wine here is **Debian's prebuilt Wine 10.0 package**, not a WCOS fork; this is a bring-up harness,
   not the M1 product layer.
 - Wine is running in classic 32-bit + 64-bit mode (wine32:i386 multiarch), not WoW64 mode.
-- `/dev/ntsync` exists in the guest, but Debian's Wine 10.0 build was not checked for ntsync use;
-  treat ntsync as *not* exercised yet.
+- **ntsync is not in use.** `/dev/ntsync` exists in the guest (CONFIG_NTSYNC=y), but the 21:37 run found 0 open
+  `/dev/ntsync` fds in wineserver and in the Wine clients, and Debian's Wine 10.0 binaries contain no ntsync code. Upstream
+  Wine added ntsync in 10.16 (Oct 2025, now in the Wine 11 stable line). Using it needs a newer Wine, not a kernel change.
 - Headless X11 (Xvfb) only, no window manager, no Wayland driver, no input automation; GUI apps were
   shown to open and render, not to be used.
 - TCG emulation: timings are ~10–50× slower than KVM or real hardware; wineboot (56 s) dominates.
@@ -124,3 +125,38 @@ expect_stdout = ["wine-boot-test: 6 passed, 0 failed", "7zr checksum verify PASS
 tags = ["slow", "compat", "boot", "app-corpus"]
 timeout = 1800
 ```
+
+## Round 2 (Dec 14, 2026, 21:34-21:37 America/Toronto): per-app checks, binfmt_misc, 10-app corpus
+
+Commit f4b505f. The rootfs was rebuilt with the unedited `build-rootfs.sh` (8 s, 8261 MB sparse, 2.2 GB on disk) and
+`wine-boot-test.sh` ran once on the rebuilt 7.3.9-wcos kernel (4dfc4a0): **`wine-boot-test: 6 passed, 0 failed (154s)`**,
+and the guest printed **`WCOS-WINE: summary 15 passed, 0 failed`**. Log: `kernel/boot/work/boot-wine.log`.
+
+| Check (guest marker `WCOS-WINE: CHECK ...`) | What it proves |
+|---|---|
+| disk-space | at least `wcos.minfree` MB (default 1024) free on /, else `FATAL low disk` and stop before wineboot |
+| 7zr-add-extract-verify | 32-bit 7zr.exe 7z round trip, SHA-256 of all files match |
+| 7za-x64-zip-add-extract-verify | 64-bit 7za.exe (from 7z2606-extra.7z) zip round trip, SHA-256 match |
+| 7z-x64-installed-add-extract-verify | installed 64-bit 7z.exe 7z round trip, SHA-256 match (plus the existing `t`) |
+| binfmt-wine-direct-exec | `./7zr.exe l ...` runs with no `wine` prefix through `:wine:M::MZ::/usr/bin/wine:` |
+| binfmt-order-newest-wins | with the wine entry disabled, the older peloader-style `wcos-pe` MZ entry runs instead |
+| plink-version, curl-version-and-file-download, sqlite3-db-file, nasm-assemble, jq-add, ripgrep-count | each console app does a real task with a checked result |
+| notepad-window-and-text | `wcos-wintext.exe` (our helper, public Win32 API) finds "hello.txt - Notepad" and reads the Edit control text, which equals the file |
+| notepad-close | WM_CLOSE closes Notepad and the process exits |
+| putty-config-window | "PuTTY Configuration" window (class PuTTYConfigBox) appears and closes on WM_CLOSE |
+
+### binfmt_misc: which handler wins
+
+`fs/binfmt_misc.c` in 7.3.9 inserts each enabled entry at the **head** of the list (`hlist_add_head_rcu`) and
+`search_binfmt_handler()` returns the **first** match, so for two MZ magic entries the **most recently registered** one
+wins. The guest test registers the peloader-style entry first and Wine second, so Wine runs every PE. Disabling the
+wine entry (`echo 0 > /proc/sys/fs/binfmt_misc/wine`) makes the wcos-pe entry run, which proves both coexist.
+Policy: in images with Wine, register `wcos-pe` (if at all) before `wine`. The M0 initramfs has no Wine, so its
+`wcos-pe` entry is the only one there. Today the test script does the registration. For permanent registration,
+see the KernelBot ask in the CompatBot report (wcos-guest-init or /etc/binfmt.d).
+
+### Corpus
+
+`compat/apps/corpus.toml` pins 10 apps (URL + SHA-256, archive members pinned too). All 10 passed their check in the
+21:37 run. `fetch-apps.sh` verifies everything and builds `wcos-wintext.exe` with mingw-w64.
+`compat/apps/tests/test_corpus.py` checks the corpus offline (official hosts, pins, guest coverage, script syntax).
