@@ -210,8 +210,9 @@ cmd = "test -e kernel/systemd-image/work/wcos-systemd.img || { echo 'SKIP: kerne
 requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
 # The boot check gates bless-boot, but systemd-boot-test.sh still prints WCOS-SYSTEMD-OK when it fails
 # (slot 3, 20261215-015552-box-sec3), so gate on the BOOTCHECK line here as well.
-expect_stdout = ["systemd-boot-test: 12 passed, 0 failed", "WCOS-SELFTEST: lsm=capability,landlock,lockdown,yama,safesetid,bpf,ima,evm\n", "WCOS-SELFTEST: watchdog=present identity=i6300ESB ", "WCOS-BOOTCHECK: OK "]
-forbid_stdout = ["WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN"]
+expect_stdout = ["systemd-boot-test: 13 passed, 0 failed", "WCOS-SELFTEST: supervision heartbeat restart_ms=", "limit_ms=2000 PASS", "WCOS-SELFTEST: lsm=capability,landlock,lockdown,yama,safesetid,bpf,ima,evm\n", "WCOS-SELFTEST: watchdog=present identity=i6300ESB ", "WCOS-BOOTCHECK: OK "]
+# 13/0 with the 0.1 supervision timing check (Kernel 47b0d73); validated against 20261215-035433-box-ea33 (restart_ms=1131).
+forbid_stdout = ["WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN", "limit_ms=2000 FAIL"]
 tags = ["slow", "boot", "kernel"]
 timeout = 300
 
