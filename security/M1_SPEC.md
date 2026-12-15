@@ -25,10 +25,14 @@ Status (Dec 14, 2026): a prototype in [scanner-proto/](scanner-proto/), all in t
   acceptance criteria and gates (f6134db, e291b97). The quarantine code was hardened after review
   (restore symlink/TOCTOU, id collisions, directory fsync, untrusted metadata; bd20adf);
 - fuzz targets: rule/hash parsers, the archive unpacker and broker IPC messages (seeded loop,
-  atheris when installed). **No manifest parser exists yet** (S6, signed definitions), so there is
-  no manifest fuzz target.
+  atheris when installed) and, since S6, the definition manifest / signature / key-file parsers
+  (docs/security/DEFINITIONS_UPDATE.md).
+- signed definition updates (S6): strict manifest parser, Ed25519 verification (cryptography or
+  openssl CLI), rollback protection, A/B slots with atomic apply and automatic rollback, scanner
+  integration (`--definitions`). Test key only; real signing key and update hosting are open
+  (tjt5560).
 
-Not built: firewall, real-time scanning, Secure Boot and signing, definition updates, the status
+Not built: firewall, real-time scanning, Secure Boot and signing, the definition downloader and real keys, the status
 CLI (`wcos-secctl`), the clean corpus and the malware lab.
 
 ## 1. Scope

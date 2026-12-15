@@ -281,5 +281,57 @@ class StoreAndListErrors(Env):                                # findings 7, 8, 9
             self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.store, m["id"] + ext)).st_mode), 0o600, ext)
 
 
+class ExitCodes(Env):
+    """Interim decision (coordinator, pending tjt5560): per-file error verdicts and failed quarantines exit 2."""
+
+    def run_scan(self, *extra, fake=None, qerr=None):
+        out, err = io.StringIO(), io.StringIO()
+        patches = []
+        if fake is not None:
+            patches.append(mock.patch.object(ws, "scan_file", side_effect=fake))
+        if qerr:
+            patches.append(mock.patch.object(qm, "quarantine_file", side_effect=qm.QuarantineError(qerr)))
+        with contextlib.ExitStack() as st:
+            for p in patches:
+                st.enter_context(p)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = ws.main(["scan", self.f, "--store", self.store, "--rules", os.path.join(SP, "rules"),
+                              "--hashes", os.path.join(SP, "rules", "hashes.json"), *extra])
+        return rc, out.getvalue()
+
+    def verdict(self, v, **kw):
+        return lambda path, *a, **k: dict({"path": path, "verdict": v, "detections": [], "sha256": None}, **kw)
+
+    def test_error_verdict_exits_2(self):
+        rc, out = self.run_scan(fake=self.verdict("error", reason="unreadable"))
+        self.assertEqual(rc, 2)
+        self.assertIn("ERROR", out)
+
+    def test_error_wins_over_detection(self):
+        self.assertEqual(ws.exit_code([{"verdict": "malicious"}, {"verdict": "error"}]), 2)
+
+    def test_failed_quarantine_exits_2_and_is_reported(self):
+        det = self.verdict("malicious", sha256="0" * 64, detections=[{"engine": "t", "name": "X"}])
+        rc, out = self.run_scan("--quarantine", fake=det, qerr="disk full")
+        self.assertEqual(rc, 2)
+        self.assertIn("QUARANTINE FAILED", out)
+        self.assertIn("disk full", out)
+
+    def test_other_codes_unchanged(self):
+        self.assertEqual(self.run_scan(fake=self.verdict("clean"))[0], 0)
+        self.assertEqual(self.run_scan(fake=self.verdict("skipped"))[0], 0)
+        self.assertEqual(self.run_scan(fake=self.verdict("unscannable"))[0], 3)
+        self.assertEqual(self.run_scan(fake=self.verdict("malicious", detections=[{"engine": "t", "name": "X"}]))[0], 1)
+        self.assertEqual(self.run_scan("--quarantine", fake=self.verdict("clean"))[0], 0)
+
+    def test_broker_cli_uses_the_same_rule(self):
+        import wcos_broker as wb
+        cases = [([{"verdict": "clean"}], 0), ([{"verdict": "unscannable"}], 3), ([{"verdict": "malicious"}], 1),
+                 ([{"verdict": "error"}], 2), ([{"verdict": "malicious", "quarantine_error": "x"}], 2),
+                 ([{"verdict": "malicious"}, {"verdict": "error"}], 2), ([], 0)]
+        for res, want in cases:
+            self.assertEqual(wb.exit_code(res), want, res)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

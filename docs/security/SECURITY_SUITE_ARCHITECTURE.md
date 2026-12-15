@@ -217,6 +217,9 @@ The scanner parses attacker-controlled files, so it is the most exposed componen
                                    automatic rollback to A + user notification
 ```
 
+- Prototype status (S6, Dec 14, 2026): manifest format, Ed25519 verification, rollback counter, A/B slots,
+  atomic apply and automatic rollback are built; the downloader, schedule and real keys are not.
+  Details and open decisions: docs/security/DEFINITIONS_UPDATE.md.
 - Kept separate from Installer M2 A/B OS updates (M20) so definitions can change daily without a
   reboot, but uses the same signing and rollback principles.
 - Delta updates (M2+) to save bandwidth.
@@ -322,7 +325,7 @@ can never make the machine unusable; fail-closed is an enterprise policy option 
 | PE headers (scanner and `compat/peloader`) | `make -C compat/peloader fuzz` (ASan/UBSan; 1M inputs run once with no findings) and a libFuzzer entry point | truncated and mutated images | done for the loader; the scanner's PE probe is covered through `scan_file` fuzzing |
 | Archive unpacker (M1) | bomb limits (depth, size, ratio, members, time) implemented in the Python prototype with seeded mutation fuzzing in `scanner-proto/tests/test_archive.py`; libFuzzer entry point for the production unpacker still to add | truncated, nested, overlapping, lying-size and bomb archives | prototype done (S3 in NEXT_ACTIONS); production port open |
 | Broker IPC messages | `tests/fuzz_ipc.py` (seeded loop, atheris when installed): frame parser, verdict validator, service loop; checks no exception, no hang, no fd leak | malformed, oversized, wrong-id and self-contradictory messages (`tests/test_broker.py`) | done for the skeleton (30,000 inputs per run); nightly corpus run not set up |
-| Definition manifests, policy files | none: no manifest or policy parser exists yet (S6) | | planned with S6 |
+| Definition manifests, signature and key files | tests/fuzz_manifest.py (seeded loop, atheris when installed): parsers, tampered-manifest and tampered-signature rejection, accepted manifests re-checked against the schema | crash at each apply step, ENOSPC/EIO, tampered files at rest, failed health check (tests/test_definitions.py, 35 tests) | done for the client prototype (S6); policy-file parser not built; real key and hosting open |
 | Quarantine store | n/a | `tests/test_fault_injection.py`: ENOSPC/EIO/EACCES at every step; the user's file is never lost. `tests/test_quarantine_hardening.py`: symlink and TOCTOU, id collision, fsync ordering, hostile metadata | the 8 injection tests cover the step ordering but not directory fsync, id collisions or hostile records, which the review found and 23 new tests now cover; power-loss (real crash) testing is not done |
 | Service crash and restart | n/a | kill each service in a systemd QEMU guest, assert restart within 2 s and no lost state | planned; needs the systemd guest image (NEXT_ACTIONS) |
 

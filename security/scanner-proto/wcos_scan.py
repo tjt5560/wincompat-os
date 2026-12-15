@@ -213,6 +213,22 @@ def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=Non
 
 
 def cmd_scan(a) -> int:
+    if getattr(a, "definitions", None):          # signed definition set: re-verified on every use
+        import definitions as defs
+        if a.rules or a.hashes:
+            print("wcos-scan: --definitions cannot be combined with --rules or --hashes", file=sys.stderr)
+            return 2
+        try:
+            act = defs.DefinitionStore(a.definitions, defs.load_keys(a.keys)).active()
+        except defs.DefinitionsError as e:
+            print(f"wcos-scan: definitions: {e.code}: {e}", file=sys.stderr)
+            return 2
+        if act["fell_back"]:
+            print("wcos-scan: warning: the active definition set failed verification; using the previous one",
+                  file=sys.stderr)
+        if act["stale"]:
+            print(f"wcos-scan: warning: definitions expired at {act['manifest']['expires']}", file=sys.stderr)
+        a.rules, a.hashes = act["rules"], act["hashes"]
     try:
         rules = compile_rules(a.rules or [DEFAULT_RULES], explicit=bool(a.rules))
         hashes = load_hashes(a.hashes or DEFAULT_HASHES, required=True)
@@ -268,6 +284,8 @@ def cmd_scan(a) -> int:
                 extra = f" -> quarantined as {r['quarantined_as']}" if "quarantined_as" in r else ""
                 pe = f" (PE {r['pe']['machine']}, {r['pe']['sections']} sections)" if "pe" in r else ""
                 print(f"DETECTED  {r['path']}{pe}: {names}{extra}")
+                if "quarantine_error" in r:
+                    print(f"QUARANTINE FAILED  {r['path']}: {r['quarantine_error']}")
             elif r["verdict"] in ("error", "skipped", "unscannable"):
                 code = f" [{r['reason_code']}]" if "reason_code" in r else ""
                 print(f"{r['verdict'].upper():9} {r['path']}:{code} {r.get('reason', '')}")
@@ -275,7 +293,17 @@ def cmd_scan(a) -> int:
                 print(f"clean     {r['path']}")
         extra = f", {unscannable} unscannable" if unscannable else ""
         print(f"scanned {summary['files_scanned']} files, {detected} detected{extra}, {summary['seconds']} s")
-    return 1 if detected else (3 if unscannable else 0)
+    return exit_code(results)
+
+
+def exit_code(results) -> int:
+    """Interim decision (coordinator, pending tjt5560): a per-file error verdict or a failed quarantine means the scan
+    did not do what was asked, so it exits 2 even if something was also detected."""
+    if any(r["verdict"] == "error" or "quarantine_error" in r for r in results):
+        return 2
+    if any(r["verdict"] == "malicious" for r in results):
+        return 1
+    return 3 if any(r["verdict"] == "unscannable" for r in results) else 0
 
 
 def cmd_quarantine(a) -> int:
@@ -318,6 +346,8 @@ def main(argv=None) -> int:
     s.add_argument("--rules", action="append", help="YARA rule file or directory (repeatable)")
     s.add_argument("--hashes", help="SHA-256 block list (JSON)")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--definitions", metavar="STORE", help="use the active signed definition set in STORE (see wcos_defs.py)")
+    s.add_argument("--keys", default="/etc/wcos/security/keys", help="trusted definition-signing keys (with --definitions)")
     s.add_argument("-v", "--verbose", action="store_true")
     s.add_argument("--max-archive-depth", type=int, metavar="N", help="nested archive levels (default 3)")
     s.add_argument("--max-archive-members", type=int, metavar="N", help="members per top-level archive (default 10000)")

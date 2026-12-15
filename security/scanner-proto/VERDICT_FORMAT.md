@@ -39,13 +39,18 @@ Consumers must ignore unknown fields.
 
 ## Exit codes
 
-**Open decision (pending tjt5560 / the coordinator):** the exit code for per-file `error` verdicts
-(unreadable file, rule engine failure) and for a failed quarantine of a detected file is *not*
-decided. Today they leave the exit code unchanged (1 if anything was detected, else 0 or 3).
-Do not rely on this.
+**Interim decision (coordinator, Dec 14, 2026; pending tjt5560's confirmation):** a per-file `error`
+verdict (unreadable file, rule engine failure) and a failed quarantine of a detected file both exit 2,
+and 2 wins over 1: a scan that could not do what was asked must not look like a plain detection.
+Implemented in `wcos_scan.exit_code` (shared by `wcos_broker.py scan`) and covered by `ExitCodes` in
+`tests/test_quarantine_hardening.py`. A failed quarantine is also shown in the text output
+(`QUARANTINE FAILED`) and in the JSON result as `quarantine_error`.
 
-0 all clean; 1 at least one detection; 2 usage or runtime error (bad rules, missing path); 3 no
-detections but at least one `unscannable` file.
+Order of precedence: 2, then 1, then 3, then 0.
+
+0 all clean (or skipped only); 1 at least one detection and no errors; 2 usage or runtime error (bad
+rules or definitions, missing path), any per-file error verdict, or any failed quarantine; 3 no
+detections and no errors, but at least one `unscannable` file.
 
 ## Archive limits and reason codes
 

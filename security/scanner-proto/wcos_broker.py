@@ -406,6 +406,15 @@ def iter_paths(paths):
             yield p
 
 
+def exit_code(results) -> int:
+    """Same rule as wcos_scan.exit_code (interim decision, pending tjt5560): per-file errors and failed quarantines exit 2."""
+    if any(r["verdict"] == "error" or "quarantine_error" in r for r in results):
+        return 2
+    if any(r["verdict"] == "malicious" for r in results):
+        return 1
+    return 3 if any(r["verdict"] == "unscannable" for r in results) else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="wcos-broker", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -457,7 +466,7 @@ def main(argv=None) -> int:
                 elif r["verdict"] != "clean":
                     print(f"{r['verdict'].upper():9}", r["path"] + ":", r.get("reason_code", ""), r.get("reason", ""))
             print(f"scanned {len(results)} files, {det} detected, {uns} unscannable (sandboxed engine)")
-        return 1 if det else (3 if uns else 0)
+        return exit_code(results)
     except BrokerError as e:
         print(f"wcos-broker: {e}", file=sys.stderr)
         return 2
