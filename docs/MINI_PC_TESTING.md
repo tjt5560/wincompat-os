@@ -49,7 +49,9 @@ Read-only probe by Jasper at 21:43:
 
 **Result labels:** smoke.py records the runner as `--runner` or `WCOS_RUNNER` and the accelerator as `WCOS_QEMU_ACCEL` (see testing/README.md, commit 1f1c40c). PC runs are labelled `minipc-whpx`, or `minipc-tcg` when they fall back to software emulation. Box runs stay labelled `box`.
 
+**Update 21:53:** tjt5560 installed QEMU for Windows 11.1.94 at `C:\Program Files\qemu\`. It does not run: every launch, `--version` included, exits with 0xC0E90002 and prints nothing. The cause is Windows **Smart App Control**, which is on (state 1). Its Code Integrity log shows events 3033/3077 blocking QEMU's unsigned DLLs (`libcapstone.dll`, `libsasl2-3.dll`) from loading. The QEMU-for-Windows + WHPX route is blocked unless Smart App Control is turned off. Turning it off is one-way: re-enabling it needs a Windows reset. Recommended route: **WSL2** (Microsoft-signed, so Smart App Control stays on), running Linux QEMU with KVM through nested virtualization. That reuses the box's bash scripts and smoke.py unchanged. Decision pending with tjt5560/Grok.
+
 ### Runner results
 | Date | Who | Test | Virtualization | Result |
 |---|---|---|---|---|
-| (pending) | KernelBot/TestBot | first boot (`boot-test` equivalent) | QEMU + WHPX | blocked: VM software not installed |
+| (pending) | KernelBot/TestBot | first boot (`boot-test` equivalent) | QEMU + WHPX | blocked: Smart App Control blocks unsigned QEMU DLLs (21:53) |
