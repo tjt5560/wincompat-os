@@ -70,6 +70,12 @@ for e in c.get("app", []) + bundles:
     if e["status"].startswith("passes-in-guest"):
         ok(bool(HEX64.match(e.get("guest_rootfs_sha256", ""))), f"{e['id']}: passes-in-guest names guest_rootfs_sha256")
         ok(str(e.get("guest_log", "")).startswith(("testing/evidence/", "testing/results/")), f"{e['id']}: passes-in-guest names guest_log")
+        rec = ROOT / e.get("guest_record", "missing")
+        ok(rec.is_file(), f"{e['id']}: passes-in-guest names a tracked guest_record")
+        if rec.is_file():
+            m = re.search(r": ([a-z0-9, -]+) PASS\)$", e["status"])
+            for chk in (m.group(1).split(", ") if m else []):
+                ok(f"CHECK {chk} PASS" in rec.read_text(), f"{e['id']}: guest_record has CHECK {chk} PASS")
 ok(len(bundles) >= 1, f"corpus has whole-folder bundles ({len(bundles)})")
 ok(len({b["install_dir"] for b in bundles}) == len(bundles), "bundle install_dir unique")
 for b in bundles:
