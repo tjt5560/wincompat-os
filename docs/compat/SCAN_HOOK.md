@@ -427,6 +427,34 @@ made here. The Wine binary itself is not scanned.
 Tests: §compat/launcher/tests/test_scan_step.py§ (host, fake broker, stub systemd-run chain) and the guest check
 §compat/launcher/tests/launch-scan-test.sh§ (not run yet: needs a QEMU slot; see its header for the command and pass bar).
 
+### 10.10 Caveat, NotReady and the stand-in result (Dec 15, 2026)
+
+**Security's caveat.** The launch scan runs as the app's own uid (the app user, 1001), inside the app scope. It is
+therefore a *cooperative* gate on the launch path, not an enforcement boundary: code already running as that uid is
+not stopped by it. Enforcement arrives with fanotify (the S-series).
+
+**NotReady.** Security's broker (b4bec95) claims its bus name before the engine is loaded and answers
+`org.wcos.Security1.Error.NotReady` while the engine loads, never a verdict. The client (`wcos_scan.py`, used by
+`wcos-scan-step`, the helper and the child-exec path) treats it like a transient `Busy`: it waits and retries for at
+most 5 s in total, then blocks with exit 126 and the reason `scan engine starting`. It never allows. Host tests:
+`compat/launcher/tests/test_notready.py` with the Compat test double `notready_broker.py`.
+
+**Stand-in result.** `testing/results/launch-scan-20261215-103339/`, image sha256 `edd10da9…ac78b`, mode standin,
+`via=helper-direct` (no sudo in that image). The run is a FAIL in the records. The app_id stage counts as met, as a
+stand-in only: the launch scan line was
+`wcos-broker: SCAN app_id=wcos-launchscan-clean-exe-ade5ab9f53cf25fc reason=scope peer_pid=354 uid=1001 outcome=clean`.
+The block stage failed: the engine of that image is SHA-256 only (no python3-yara), and the SHA list only matches the
+bare EICAR file, so the MZ-prefixed EICAR sample came back `outcome=clean` and ran. Decision: the block stage uses a
+test-time hash override by default on the stand-in image (`--block-defs hash`: the sample is generated at test time,
+its SHA-256 is added to a copy of the bundled list under `/run/wcos-launchscan/`, `broker.json` points at it, the
+broker gets SIGHUP, `defs_version` must change, and `broker.json` is restored afterwards; neither the sample nor its
+hash is committed). `--mode 7zip` on the WINE=1 image defaults to `--block-defs yara`, which requires
+`engines=yara+sha256` and a `yara:` detection. The full bar needs a real run through sudo on the WINE=1 image.
+
+Known issue with the hash override: the broker reads `broker.json` once at start, and SIGHUP reloads the definition
+files at the paths it already knows, so a changed `"hashes"` path may not be picked up and `defs_version` would not
+change. The check then fails loudly. Not verified in a guest.
+
 ## 11. Test plan (implemented host-side, see 11.1)
 
 Use a fake broker on a private bus, for example `dbus-daemon --session` with a temporary config, or

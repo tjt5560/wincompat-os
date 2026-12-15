@@ -85,6 +85,8 @@ GOOD = "\n".join([
     "LAUNCHSCAN-GUEST: stage launch: PASS",
     "LAUNCHSCAN-GUEST: SCAN " + line(app_id=BID, outcome="malicious"),
     "LAUNCHSCAN-GUEST: stage blocked: PASS",
+    "LAUNCHSCAN-GUEST: hash defs: defs_version before=local-aaaa after=local-bbbb",
+    "LAUNCHSCAN-GUEST: hash defs: broker.json restored, defs_version now local-aaaa",
     "LAUNCHSCAN-GUEST: RESULT launch-scan standin via=helper-direct PASS (launch scan app_id=%s reason=scope; blocked launch app_id=%s outcome=malicious)" % (ID, BID),
     "LAUNCHSCAN-GUEST: DONE",
     "WCOS-BOOTCHECK: OK",
@@ -121,6 +123,52 @@ r = subprocess.run(["bash", HOST, "--mode", "bogus"], capture_output=True, text=
 check(r.returncode == 2, "host script: bad mode is a usage error (2)")
 r = subprocess.run(["bash", HOST, "--verdict-only", os.path.join(tmp, "missing")], capture_output=True, text=True, timeout=30)
 check(r.returncode == 1 and "no such log" in r.stdout, "host judge: missing log is a FAIL, not a pass")
+
+
+# ---- new pure judges: round trip, via, yara/hash block modes -----------------------------------------------------------
+check(G.judge_roundtrip(0, 0, True, ["a"]) == [], "roundtrip judge: clean round trip passes")
+check(G.judge_roundtrip(1, 0, True, ["a"]) and G.judge_roundtrip(0, 2, True, ["a"]) and G.judge_roundtrip(0, 0, False, ["a"])
+      and G.judge_roundtrip(0, 0, True, []), "roundtrip judge: bad add, bad extract, differing files and no files all fail")
+check(G.judge_via("sudo", "7zip") == [] and G.judge_via("helper-direct", "7zip") and G.judge_via("helper-direct", "standin") == [],
+      "via judge: 7zip needs via=sudo, standin may be helper-direct")
+BID2 = "blk"
+bl2 = G.parse_scan_lines(line(app_id=BID2, outcome="malicious"))
+check(G.judge_blocked(bl2, BID2, 126, "", "wcos-run: blocked: /x: detected (yara:WCOS_EICAR_Test_File)\n", "yara") == [],
+      "blocked judge yara mode: yara detection passes")
+check(any("yara detection" in x for x in G.judge_blocked(bl2, BID2, 126, "", "wcos-run: blocked: /x: detected (sha256:EICAR)\n", "yara")),
+      "blocked judge yara mode: a sha256-only detection fails")
+check(G.judge_blocked(bl2, BID2, 126, "", "wcos-run: blocked: /x: detected (sha256:EICAR)\n", "hash") == [], "blocked judge hash mode: passes without yara")
+check(any("want scope" in x for x in G.judge_blocked(G.parse_scan_lines(line(app_id=BID2, reason="other", outcome="malicious")), BID2, 126, "",
+      "wcos-run: blocked: /x: detected (x)\n", "hash")), "blocked judge: reason must be scope")
+check(G.yara_problem(True, ["scan-fd", "engine:yara", "engine:sha256"]) == "", "yara check: engines=yara+sha256 passes")
+check(G.engines_string(["scan-fd", "engine:yara", "engine:sha256"]) == "yara+sha256", "engines string is yara+sha256")
+for nm, mod, caps in [("no module", False, ["engine:yara", "engine:sha256"]), ("sha only", True, ["engine:sha256"]), ("unknown caps", True, None)]:
+    check(G.yara_problem(mod, caps).startswith("engine has no yara"), "yara check fails loudly: %s" % nm)
+
+
+def judge2(text, args):
+    p = os.path.join(tmp, "serial2.log")
+    with open(p, "w") as f:
+        f.write(text)
+    r = subprocess.run(["bash", HOST] + args + ["--verdict-only", p], capture_output=True, text=True, timeout=30)
+    return r.returncode, r.stdout.strip()
+
+
+rc, out = judge2(GOOD, ["--block-defs", "yara"])
+check(rc == 1 and "engines are not yara+sha256" in out, "host judge: yara mode needs the engines=yara+sha256 line: %r" % out)
+rc, out = judge2(GOOD + "LAUNCHSCAN-GUEST: broker engines=yara+sha256 capabilities=engine:yara,engine:sha256\n", ["--block-defs", "yara"])
+check(rc == 0, "host judge: yara mode passes with engines=yara+sha256: %r" % out)
+G7 = GOOD.replace("RESULT launch-scan standin via=helper-direct", "RESULT launch-scan 7zip via=sudo") \
+    .replace("LAUNCHSCAN-GUEST: stage launch: PASS", "LAUNCHSCAN-GUEST: stage roundtrip: PASS\nLAUNCHSCAN-GUEST: stage launch: PASS") \
+    + "LAUNCHSCAN-GUEST: broker engines=yara+sha256 capabilities=engine:yara,engine:sha256\n"
+rc, out = judge2(G7, ["--mode", "7zip"])
+check(rc == 0 and out == "LAUNCHSCAN: 7zip PASS", "host judge: 7zip good log passes (default block-defs yara): %d %r" % (rc, out))
+rc, out = judge2(G7.replace("via=sudo PASS", "via=helper-direct PASS"), ["--mode", "7zip"])
+check(rc == 1 and "sudo" in out, "host judge: 7zip via=helper-direct fails: %r" % out)
+rc, out = judge2(G7.replace("LAUNCHSCAN-GUEST: stage roundtrip: PASS\n", ""), ["--mode", "7zip"])
+check(rc == 1 and "round trip" in out, "host judge: 7zip without a round trip fails: %r" % out)
+r = subprocess.run(["bash", HOST, "--block-defs", "bogus"], capture_output=True, text=True, timeout=30)
+check(r.returncode == 2, "host script: bad --block-defs is a usage error (2)")
 
 print("test_launch_scan: OK" if not failures else "test_launch_scan: FAILED (%d)" % len(failures))
 sys.exit(1 if failures else 0)

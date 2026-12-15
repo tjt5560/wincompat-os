@@ -19,6 +19,9 @@ Known limitation: CMD is "wine EXE", so the kernel execs wine and wine opens EXE
 execveat(fd, "", ..., AT_EMPTY_PATH) would exec the scanned file itself, which is not what runs here.
 The window between the last re-stat and wine's own open() is the one the M2 FAN_OPEN_EXEC_PERM check closes.
 
+NotReady (engine still loading) is retried by wcos_scan.ScanHook for at most 5 s in total, then this step blocks
+with "scan engine starting" (exit 126). It never allows.
+
 The scan-hook test variables are never honoured here: if one is set the launch is blocked.
 """
 import importlib.util, os, re, sys

@@ -6,26 +6,48 @@
 #
 # Pass bar (coordinator): the LAUNCH scan of a real launch runs inside app-<id>.scope, so the broker's journal line
 # "wcos-broker: SCAN app_id=<id> reason=scope ..." carries the id the launcher derived, not "unknown".
-# Child-exec scans alone do not count.
+# Child-exec scans alone do not count. The full bar also needs the launch to go through sudo (via=sudo).
 #
-# Stages (mode in /etc/wcos-launch-scan.mode: "standin" or "7zip"):
-#   1 launch   a clean exe is launched through the REAL launcher (wcos-run, or the helper directly when sudo is
-#              missing; the log says which). The app ("wine") runs only after the in-scope scan.
-#   2 blocked  an exe holding the EICAR test string (built here at run time, never stored) is launched: the launch
-#              must exit 126, the app must not start, the broker's SCAN line must say outcome=malicious.
-# standin mode: "wine" and "wineserver" are stand-ins (the systemd image has no Wine); no Wine is run.
-# 7zip mode:    needs an image that has systemd, the broker AND Wine with /opt/wcos/apps/7zr.exe; runs 7zr.exe "i".
-# Every line starts with "LAUNCHSCAN-GUEST:". Verdict: "RESULT launch-scan <mode> PASS|FAIL (...)" then "DONE".
-# The pure parts (parse_scan_lines, judge_launch, judge_blocked) are tested offline by tests/test_launch_scan.py.
-import hashlib, json, os, re, shutil, subprocess, sys, time
+# Inputs (files staged by the host script):
+#   /etc/wcos-launch-scan.mode        "standin" or "7zip"
+#   /etc/wcos-launch-scan.block-defs  "hash" (default for standin mode) or "yara" (default for 7zip mode);
+#                                     "auto" or absent = the default for the mode
+#   /etc/wcos-launch-scan.7zr         path of 7zr.exe in the image (7zip mode; default /opt/wcos/apps/7zr.exe)
+#   /etc/wcos-launch-scan.user        account in wcos-users that calls wcos-run through sudo (default wcos-user)
+#
+# Stages:
+#   1 launch   standin: a clean stand-in exe. 7zip: the real 7zr.exe does an add and an extract round trip
+#              (as the app user), and the extracted files must match.
+#   2 blocked  an exe holding the EICAR test string (built here at run time, never stored) is launched: exit 126,
+#              the app never starts, the broker's SCAN line says outcome=malicious with the derived app_id and
+#              reason=scope.
+#              block-defs yara: the real yara engine must catch it; if the engine has no yara the stage fails with
+#              "engine has no yara". In yara mode the blocked line must name a yara detection.
+#              block-defs hash: TEST-ONLY hash list. The sample's SHA-256 is computed at run time and added to a copy of
+#              the bundled hashes.json in /run/wcos-launchscan/hashes.json; broker.json gets "hashes": that file; the
+#              broker gets SIGHUP; defs_version must change; everything is restored afterwards.
+# Launch path: when sudo, the installed /usr/bin/wcos-run and the test user exist, the launch is
+# "runuser -u USER -- /usr/bin/wcos-run EXE ..." and wcos-run itself calls sudo (via=sudo). Otherwise, on the old image
+# only, the helper is called directly as root (via=helper-direct). 7zip mode requires via=sudo.
+# Every line starts with "LAUNCHSCAN-GUEST:". Verdict: "RESULT launch-scan <mode> via=<via> PASS|FAIL (...)" then "DONE".
+# The pure parts (parse_scan_lines, judge_launch, judge_blocked, ...) are tested offline by tests/test_launch_scan.py.
+import hashlib, json, os, pwd, re, shutil, subprocess, sys, time
 
 MODE_FILE = "/etc/wcos-launch-scan.mode"
+BLOCK_FILE = "/etc/wcos-launch-scan.block-defs"
+SEVENZR_FILE = "/etc/wcos-launch-scan.7zr"
+USER_FILE = "/etc/wcos-launch-scan.user"
 HELPER = "/usr/libexec/wcos/wcos-run-helper"
 RUN = "/usr/bin/wcos-run"
 SUDO = "/usr/bin/sudo"
+RUNUSER = "/usr/sbin/runuser"
 STANDIN_DIR = "/usr/libexec/wcos-launchscan"
 EXE_DIR = "/opt/wcos-launchscan"
+WORK_DIR = "/var/tmp/wcos-launchscan"
 CONF = "/etc/wcos/launcher.conf"
+BROKER_CONF = "/etc/wcos/security/broker.json"
+BUNDLED_HASHES = "/usr/lib/wcos/security/rules/hashes.json"
+RUN_DIR = "/run/wcos-launchscan"
 APP_UID = 1001
 LAUNCH_TIMEOUT = 1200
 SCAN_RE = re.compile(r"wcos-broker: SCAN app_id=(\S+) reason=(\S+) peer_pid=(\S+) uid=(\S+) outcome=(\S+) label=(.*)$")
@@ -35,6 +57,15 @@ STAGED_FILES = ("/usr/libexec/wcos/wcos-run-helper", "/usr/libexec/wcos/wcos-sca
 
 def say(msg):
     print("LAUNCHSCAN-GUEST: " + msg, flush=True)
+
+
+def read_opt(path, default):
+    try:
+        with open(path) as f:
+            v = f.read().strip()
+        return v or default
+    except OSError:
+        return default
 
 
 def parse_scan_lines(text):
@@ -84,7 +115,28 @@ def judge_launch(scans, app_id, rc, app_out, mode, cgroup_marker=True):
     return bad
 
 
-def judge_blocked(scans, app_id, rc, app_out, err):
+def judge_roundtrip(add_rc, ext_rc, same, names):
+    """-> problems for the 7zr add + extract round trip. same: True when every extracted file matches its original."""
+    bad = []
+    if add_rc != 0:
+        bad.append("7zr add exit code %r, want 0" % add_rc)
+    if ext_rc != 0:
+        bad.append("7zr extract exit code %r, want 0" % ext_rc)
+    if not names:
+        bad.append("no test files were prepared")
+    if not same:
+        bad.append("the extracted files differ from the originals (or are missing)")
+    return bad
+
+
+def judge_via(via, mode):
+    """7zip mode (the WINE=1 image) must go through sudo; standin mode may be helper-direct on the old image."""
+    if mode == "7zip" and via != "sudo":
+        return ["launch went via=%s, want via=sudo (7zip mode needs sudo, the installed wcos-run and the test user)" % via]
+    return []
+
+
+def judge_blocked(scans, app_id, rc, app_out, err, block_defs="hash"):
     """-> problems for the launch of a file holding the EICAR test string."""
     bad = []
     if rc != 126:
@@ -96,11 +148,33 @@ def judge_blocked(scans, app_id, rc, app_out, err):
     mine = [s for s in scans if s["app_id"] == app_id]
     if not mine:
         bad.append("no SCAN line with app_id=%s for the blocked launch (lines: %s)" % (app_id, [s["app_id"] for s in scans]))
-    elif mine[0]["outcome"] != "malicious":
-        bad.append("the blocked launch's SCAN outcome=%s, want malicious" % mine[0]["outcome"])
+    else:
+        if mine[0]["outcome"] != "malicious":
+            bad.append("the blocked launch's SCAN outcome=%s, want malicious" % mine[0]["outcome"])
+        if mine[0]["reason"] != "scope":
+            bad.append("the blocked launch's SCAN reason=%s, want scope" % mine[0]["reason"])
     if any(s["app_id"] == "unknown" for s in scans):
         bad.append("a SCAN line has app_id=unknown")
+    if block_defs == "yara" and "detected (yara:" not in err:
+        bad.append("the blocked line does not name a yara detection: %r" % err.strip()[-160:])
     return bad
+
+
+def engines_string(caps):
+    """'yara+sha256' style text from the broker's Capabilities (engine:yara, engine:sha256), or None if unknown."""
+    if caps is None:
+        return None
+    return "+".join(c[len("engine:"):] for c in caps if c.startswith("engine:"))
+
+
+def yara_problem(has_module, caps):
+    """-> '' when the engine is yara+sha256, else the clear failure text. caps: the broker's Capabilities or None."""
+    if not has_module:
+        return "engine has no yara (the python3 yara module is not installed in this image)"
+    eng = engines_string(caps)
+    if eng != "yara+sha256":
+        return "engine has no yara (engines=%s, want engines=yara+sha256)" % (eng if eng is not None else "unknown")
+    return ""
 
 
 def sh(cmd, timeout=60, **kw):
@@ -113,6 +187,11 @@ def sha(path):
             return hashlib.sha256(f.read()).hexdigest()[:16]
     except OSError:
         return "missing"
+
+
+def sha_full(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
 
 def journal_cursor():
@@ -132,21 +211,64 @@ def journal_since(cursor, wait=10):
         time.sleep(1)
 
 
+def journal_all(pattern):
+    return sh(["journalctl", "-b", "--no-pager", "-o", "cat"], timeout=120).stdout
+
+
+def broker_defs_version():
+    """defs_version of the last broker start/reload line in the journal, or None."""
+    txt = journal_all(None)
+    found = re.findall(r"(?:READY state=\S+|RELOAD signal=\S+) defs_version=(\S+)", txt)
+    return found[-1] if found else None
+
+
+def broker_caps():
+    r = sh(["busctl", "get-property", "org.wcos.Security1", "/org/wcos/Security1", "org.wcos.Security1", "Capabilities"], timeout=30)
+    if r.returncode != 0:
+        return None
+    return re.findall(r'"([^"]*)"', r.stdout)
+
+
+def has_yara_module():
+    return sh([sys.executable, "-c", "import yara"], timeout=60).returncode == 0
+
+
 def eicar():
     return (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + b"EICAR-STANDARD-ANTIVIRUS" + b"-TEST-FILE!$H+H*")
 
 
-def write_exe(path, body):
+def write_exe(path, body, mode=0o644):
     with open(path, "wb") as f:
         f.write(body)
-    os.chmod(path, 0o644)
+    os.chmod(path, mode)
 
 
-def launcher_argv(exe, args):
-    """The user-facing command when sudo exists, else the helper directly (what sudo -n would exec)."""
+def pick_via(mode, user):
+    """-> (via, prefix argv).
+    sudo path, preferred: runuser -u USER -- wcos-run ..., where USER is in wcos-users and wcos-run calls sudo itself.
+    sudo path, fallback: wcos-run ... as root; wcos-run still calls "sudo -n -- wcos-run-helper" (root may use sudo).
+    Otherwise, on the old image only: the helper directly as root (via=helper-direct)."""
     if os.path.exists(RUN) and os.path.exists(SUDO):
-        return "wcos-run", [RUN, exe] + args
-    return "helper-direct", [HELPER, "--exec", exe, "--cwd", "/", "--env", "WINEDEBUG=-all", "--"] + args
+        try:
+            pwd.getpwnam(user)
+            import grp
+            groups = [g.gr_name for g in grp.getgrall() if user in g.gr_mem]
+            try:
+                groups.append(grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name)
+            except KeyError:
+                pass
+            if os.path.exists(RUNUSER) and "wcos-users" in groups:
+                return "sudo", [RUNUSER, "-u", user, "--", RUN]
+        except KeyError:
+            pass
+        return "sudo", [RUN]
+    return "helper-direct", [HELPER, "--exec"]
+
+
+def launcher_argv(via, prefix, exe, args):
+    if via == "sudo":
+        return prefix + [exe] + args
+    return prefix + [exe, "--cwd", "/", "--env", "WINEDEBUG=-all", "--"] + args
 
 
 def plan_id(exe, args):
@@ -154,30 +276,112 @@ def plan_id(exe, args):
     if r.returncode != 0:
         raise RuntimeError("helper --plan rc=%d: %s %s" % (r.returncode, r.stdout[:200], r.stderr[:200]))
     plan = json.loads(r.stdout)
-    if not plan.get("ok") or plan.get("mode") != "new-scope" or not plan.get("scan_in_scope"):
+    if not plan.get("ok") or not plan.get("scan_in_scope"):
         raise RuntimeError("unexpected plan: mode=%r scan_in_scope=%r" % (plan.get("mode"), plan.get("scan_in_scope")))
-    return plan["id"]
+    return plan["id"], plan.get("mode")
 
 
-def launch(exe, args):
-    via, argv = launcher_argv(exe, args)
+def launch(via, prefix, exe, args, cwd="/"):
+    argv = launcher_argv(via, prefix, exe, args)
     say("launch via=%s argv=%s" % (via, " ".join(argv)))
     cur = journal_cursor()
     t0 = time.time()
-    r = sh(argv, timeout=LAUNCH_TIMEOUT, cwd="/", stdin=subprocess.DEVNULL)
+    r = sh(argv, timeout=LAUNCH_TIMEOUT, cwd=cwd, stdin=subprocess.DEVNULL)
     say("launch rc=%d after %.1fs" % (r.returncode, time.time() - t0))
-    for l in (r.stdout + r.stderr).splitlines()[:12]:
+    for l in (r.stdout + r.stderr).splitlines()[:14]:
         say("  | " + l[:200])
-    return via, r, parse_scan_lines(journal_since(cur))
+    return r, parse_scan_lines(journal_since(cur))
+
+
+def reload_broker():
+    r = sh(["systemctl", "kill", "-s", "HUP", "wcos-security-broker.service"], timeout=30)
+    if r.returncode != 0:
+        pid = sh(["systemctl", "show", "-p", "MainPID", "--value", "wcos-security-broker.service"]).stdout.strip()
+        if pid.isdigit() and pid != "0":
+            os.kill(int(pid), 1)
+    time.sleep(3)
+
+
+class HashDefs:
+    """block-defs hash: test-only hash list with the sample's SHA-256, loaded by SIGHUP, restored afterwards."""
+    def __init__(self, sample):
+        self.sample = sample
+        self.saved = None
+        self.existed = os.path.exists(BROKER_CONF)
+
+    def __enter__(self):
+        os.makedirs(RUN_DIR, mode=0o755, exist_ok=True)
+        os.chmod(RUN_DIR, 0o755)
+        with open(BUNDLED_HASHES) as f:
+            doc = json.load(f)
+        digest = sha_full(self.sample)
+        doc.setdefault("sha256", {})[digest] = "WCOS launch-scan test sample (test-only, generated at run time)"
+        hp = os.path.join(RUN_DIR, "hashes.json")
+        with open(hp, "w") as f:
+            json.dump(doc, f)
+        os.chmod(hp, 0o644)
+        if self.existed:
+            with open(BROKER_CONF, "rb") as f:
+                self.saved = f.read()
+            conf = json.loads(self.saved)
+        else:
+            conf = {}
+        conf["hashes"] = hp
+        with open(BROKER_CONF, "w") as f:
+            json.dump(conf, f)
+        before = broker_defs_version()
+        reload_broker()
+        after = broker_defs_version()
+        say("hash defs: defs_version before=%s after=%s" % (before, after))
+        if before is None or after is None or before == after:
+            raise RuntimeError("defs_version did not change after SIGHUP (before=%s after=%s); the broker reloads the "
+                               "definition files of the paths it read at start and does not re-read broker.json" % (before, after))
+        return self
+
+    def __exit__(self, *exc):
+        if self.existed:
+            with open(BROKER_CONF, "wb") as f:
+                f.write(self.saved)
+        elif os.path.exists(BROKER_CONF):
+            os.unlink(BROKER_CONF)
+        reload_broker()
+        say("hash defs: broker.json restored, defs_version now %s" % broker_defs_version())
+        shutil.rmtree(RUN_DIR, ignore_errors=True)
+        return False
+
+
+def prep_roundtrip_files():
+    os.makedirs(WORK_DIR, mode=0o755, exist_ok=True)
+    os.chmod(WORK_DIR, 0o777)
+    data = os.path.join(WORK_DIR, "data")
+    out = os.path.join(WORK_DIR, "out")
+    for d in (data, out):
+        os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0o777)
+    names = []
+    for n, body in (("alpha.txt", b"WCOS launch-scan round trip alpha\n" * 40), ("beta.bin", bytes(range(256)) * 16)):
+        with open(os.path.join(data, n), "wb") as f:
+            f.write(body)
+        names.append(n)
+    return data, out, names
 
 
 def main():
-    mode = open(MODE_FILE).read().strip() if os.path.exists(MODE_FILE) else "standin"
+    mode = read_opt(MODE_FILE, "standin")
+    block_defs = read_opt(BLOCK_FILE, "auto")
+    sevenzr = read_opt(SEVENZR_FILE, "/opt/wcos/apps/7zr.exe")
+    user = read_opt(USER_FILE, "wcos-user")
     if mode not in ("standin", "7zip"):
         raise RuntimeError("bad mode %r" % mode)
-    say("mode=%s" % mode)
+    if block_defs == "auto":
+        block_defs = "yara" if mode == "7zip" else "hash"
+    if block_defs not in ("yara", "hash"):
+        raise RuntimeError("bad block-defs %r" % block_defs)
+    via, prefix = pick_via(mode, user)
+    say("mode=%s block-defs=%s via=%s" % (mode, block_defs, via))
     for p in STAGED_FILES:
         say("file %s sha256=%s" % (p, sha(p)))
+    problems = ["setup: " + x for x in judge_via(via, mode)]
     os.makedirs(EXE_DIR, mode=0o755, exist_ok=True)
     os.chmod(EXE_DIR, 0o755)
     os.makedirs("/etc/wcos", exist_ok=True)
@@ -189,35 +393,75 @@ def main():
         write_exe(clean, b"MZ" + b"WCOS launch-scan stand-in, not a program".ljust(126, b"\0"))
         args = ["arg1"]
     else:
-        if os.path.exists(CONF):
-            os.unlink(CONF)          # real Wine, default launcher configuration
-        clean = "/opt/wcos/apps/7zr.exe"
+        clean = sevenzr
         if not (os.path.exists("/usr/bin/wine") and os.path.exists(clean)):
-            raise RuntimeError("7zip mode needs /usr/bin/wine and %s in this image (the systemd image has neither)" % clean)
-        args = ["i"]
+            raise RuntimeError("7zip mode needs /usr/bin/wine and %s in this image" % clean)
+        args = None
     bad_exe = os.path.join(EXE_DIR, "wcos-launchscan-eicar.exe")
     write_exe(bad_exe, b"MZ" + b"\0" * 62 + eicar())
-    ident = plan_id(clean, args)
-    ident_bad = plan_id(bad_exe, [])
-    say("expected app ids: clean=%s blocked=%s" % (ident, ident_bad))
-    problems = []
-    via, r, scans = launch(clean, args)
-    for s in scans:
-        say("SCAN " + s["raw"])
-    pb = judge_launch(scans, ident, r.returncode, r.stdout, mode)
+
+    # ---- stage 1: launch
+    if mode == "standin":
+        ident, _ = plan_id(clean, args)
+        say("expected app id: clean=%s" % ident)
+        r, scans = launch(via, prefix, clean, args)
+        for s in scans:
+            say("SCAN " + s["raw"])
+        pb = judge_launch(scans, ident, r.returncode, r.stdout, mode)
+    else:
+        data, out, names = prep_roundtrip_files()
+        wz = "Z:" + WORK_DIR.replace("/", "\\")
+        add_args = ["a", "-mx=1", wz + "\\rt.7z", wz + "\\data\\*"]
+        ext_args = ["x", "-y", "-o" + wz + "\\out", wz + "\\rt.7z"]
+        ident, _ = plan_id(clean, add_args)
+        say("expected app id: 7zr=%s path=%s" % (ident, clean))
+        r, scans = launch(via, prefix, clean, add_args, cwd=WORK_DIR)
+        for s in scans:
+            say("SCAN " + s["raw"])
+        pb = judge_launch(scans, ident, r.returncode, r.stdout + r.stderr, mode)
+        add_rc = r.returncode
+        r2, scans2 = launch(via, prefix, clean, ext_args, cwd=WORK_DIR)
+        for s in scans2:
+            say("SCAN " + s["raw"])
+        same = all(os.path.exists(os.path.join(out, n)) and sha_full(os.path.join(out, n)) == sha_full(os.path.join(data, n))
+                   for n in names)
+        rt = judge_roundtrip(add_rc, r2.returncode, same, names)
+        pb += ["roundtrip: " + x for x in rt]
+        pb += judge_launch(scans2, ident, r2.returncode, r2.stdout + r2.stderr, mode)
+        say("stage roundtrip: %s%s" % ("PASS" if not rt else "FAIL ", "" if not rt else "; ".join(rt)))
     say("stage launch: %s" % ("PASS" if not pb else "FAIL " + "; ".join(pb)))
     problems += ["launch: " + x for x in pb]
-    via2, r2, scans2 = launch(bad_exe, [])
-    for s in scans2:
-        say("SCAN " + s["raw"])
-    pb2 = judge_blocked(scans2, ident_bad, r2.returncode, r2.stdout, r2.stderr)
-    say("stage blocked: %s" % ("PASS" if not pb2 else "FAIL " + "; ".join(pb2)))
-    problems += ["blocked: " + x for x in pb2]
+
+    # ---- stage 2: blocked launch
+    ident_bad, _ = plan_id(bad_exe, [])
+    say("expected app id: blocked=%s" % ident_bad)
+    engine_bad = ""
+    if block_defs == "yara":
+        caps = broker_caps()
+        say("broker engines=%s capabilities=%s" % (engines_string(caps), ",".join(caps) if caps is not None else "unknown"))
+        engine_bad = yara_problem(has_yara_module(), caps)
+        if engine_bad:
+            say("stage blocked: FAIL " + engine_bad)
+            problems.append("blocked: " + engine_bad)
+    if not engine_bad:
+        def do_block():
+            r3, scans3 = launch(via, prefix, bad_exe, [])
+            for s in scans3:
+                say("SCAN " + s["raw"])
+            return judge_blocked(scans3, ident_bad, r3.returncode, r3.stdout, r3.stderr, block_defs)
+        if block_defs == "hash":
+            with HashDefs(bad_exe):
+                pb2 = do_block()
+        else:
+            pb2 = do_block()
+        say("stage blocked: %s" % ("PASS" if not pb2 else "FAIL " + "; ".join(pb2)))
+        problems += ["blocked: " + x for x in pb2]
     for u in ("app-%s.scope" % ident, "app-%s.scope" % ident_bad, "wineserver-%d.scope" % APP_UID):
         sh(["systemctl", "stop", u], timeout=30)
     if problems:
         raise RuntimeError("; ".join(problems)[:900])
-    say("RESULT launch-scan %s via=%s PASS (launch scan app_id=%s reason=scope; blocked launch app_id=%s outcome=malicious)" % (mode, via, ident, ident_bad))
+    say("RESULT launch-scan %s via=%s PASS (launch scan app_id=%s reason=scope; blocked launch app_id=%s outcome=malicious; block-defs=%s)"
+        % (mode, via, ident, ident_bad, block_defs))
 
 
 if __name__ == "__main__":

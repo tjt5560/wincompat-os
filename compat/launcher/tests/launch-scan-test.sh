@@ -24,22 +24,35 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT" || exit 1
-IMG="${WCOS_LAUNCHSCAN_IMAGE:-kernel/systemd-image/work/wcos-systemd.img}"
+IMG="${WCOS_LAUNCHSCAN_IMAGE:-}"
+IMG_SET=0; [ -z "$IMG" ] || IMG_SET=1
+WINE_IMG=kernel/systemd-image/work/wcos-systemd-wine.img
+PLAIN_IMG=kernel/systemd-image/work/wcos-systemd.img
 BOOT=kernel/systemd-image/systemd-boot-test.sh
 PAYLOAD=compat/launcher/guest/launch-scan-units
 L=compat/launcher
 BOOTLOG=kernel/systemd-image/work/systemd-boot-test.log
-MODE=standin; VERDICT_LOG=""
-USAGE="usage: $0 [--mode standin|7zip] [--verdict-only SERIAL_LOG]"
+MODE=standin; VERDICT_LOG=""; BLOCK_DEFS=auto; SEVENZR=""; USER_NAME=""
+USAGE="usage: $0 [--mode standin|7zip] [--image IMG] [--block-defs hash|yara] [--7zr PATH] [--user NAME] [--verdict-only SERIAL_LOG]"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; MODE="$2"; shift 2 ;;
     --verdict-only) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; VERDICT_LOG="$2"; shift 2 ;;
+    --image) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; IMG="$2"; IMG_SET=1; shift 2 ;;
+    --block-defs) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; BLOCK_DEFS="$2"; shift 2 ;;
+    --7zr) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; SEVENZR="$2"; shift 2 ;;
+    --user) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; USER_NAME="$2"; shift 2 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
 done
 case "$MODE" in standin|7zip) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+case "$BLOCK_DEFS" in auto|hash|yara) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+# default image: the WINE=1 variant for --mode 7zip, the normal systemd image for standin
+if [ "$IMG_SET" = 0 ]; then
+  if [ "$MODE" = 7zip ]; then IMG="$WINE_IMG"; else IMG="$PLAIN_IMG"; fi
+fi
+[ "$BLOCK_DEFS" != auto ] || { if [ "$MODE" = 7zip ]; then BLOCK_DEFS="yara"; else BLOCK_DEFS="hash"; fi; }
 
 skip() { echo "LAUNCHSCAN: SKIP $*"; exit 77; }
 
@@ -53,6 +66,15 @@ judge() {
     why+=("guest: ${g:-no RESULT line}")
   fi
   has "LAUNCHSCAN-GUEST: DONE" || why+=("guest check did not finish")
+  if [ "$MODE" = 7zip ]; then
+    printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: RESULT launch-scan 7zip via=sudo PASS" || why+=("7zip mode did not go through sudo (via=sudo)")
+    has "LAUNCHSCAN-GUEST: stage roundtrip: PASS" || why+=("no passing 7zr add+extract round trip")
+  fi
+  if [ "$BLOCK_DEFS" = yara ]; then
+    has "LAUNCHSCAN-GUEST: broker engines=yara+sha256" || why+=("yara mode: broker engines are not yara+sha256")
+  else
+    printf '%s\n' "$clean" | grep -aq "LAUNCHSCAN-GUEST: hash defs: defs_version before=" || why+=("hash mode: no defs_version check line")
+  fi
   if printf '%s\n' "$clean" | grep -aE "LAUNCHSCAN-GUEST: (RESULT|stage )" | grep -aq "FAIL"; then why+=("guest printed a FAIL line"); fi
   # the pass bar itself, read from the broker's own journal line as copied into the guest log
   printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: SCAN wcos-broker: SCAN app_id=[a-z0-9][a-z0-9_-]* reason=scope " \
@@ -92,20 +114,46 @@ mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && install -m 0644 $L/wcos_scan.py "$STAGE/usr/libexec/wcos/wcos_scan.py" \
   && install -m 0755 $L/wcos-run "$STAGE/usr/bin/wcos-run" \
   && printf '%s\n' "$MODE" > "$STAGE/etc/wcos-launch-scan.mode" \
+  && printf '%s\n' "$BLOCK_DEFS" > "$STAGE/etc/wcos-launch-scan.block-defs" \
+  && { [ -z "$SEVENZR" ] || printf '%s\n' "$SEVENZR" > "$STAGE/etc/wcos-launch-scan.7zr"; } \
+  && { [ -z "$USER_NAME" ] || printf '%s\n' "$USER_NAME" > "$STAGE/etc/wcos-launch-scan.user"; } \
   || { echo "LAUNCHSCAN: $MODE FAIL (cannot stage the payload in $OUTDIR)"; exit 1; }
 find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
 SHA_BEFORE=$(sha256sum "$IMG" | cut -d' ' -f1)
 echo "LAUNCHSCAN: image $IMG sha256 $SHA_BEFORE"
-echo "LAUNCHSCAN: payload staged in $STAGE (mode $MODE; guest check + launcher files from this checkout)"
+echo "LAUNCHSCAN: payload staged in $STAGE (mode $MODE, block-defs $BLOCK_DEFS; guest check + launcher files from this checkout)"
 
 START=$(date +%s)
-timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-1800}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1
-BOOT_RC=$?
+if [ "$(realpath "$IMG")" = "$(realpath "$PLAIN_IMG")" ]; then
+  timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-1800}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1
+  BOOT_RC=$?
+else
+  # systemd-boot-test.sh always boots the normal image, so another image is booted with run-uefi-qemu.sh directly and
+  # the same markers are checked here (boot-test.out gets a "systemd-boot-test: N passed, M failed" line).
+  UEFI=kernel/systemd-image/run-uefi-qemu.sh
+  [ -x "$UEFI" ] || skip "$UEFI missing"
+  timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-1800}" env QEMU_LOG="$BOOTLOG" "$UEFI" --extra-units "$STAGE" "$IMG" > "$OUTDIR/qemu.out" 2>&1
+  BOOT_RC=$?
+  tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
+  bp=0; bf=0
+  for pat in "WCOS-SELFTEST: loader=systemd-boot " "WCOS-SELFTEST: pid1=systemd" "WCOS-BOOTCHECK: OK" "(^|: )WCOS-SYSTEMD-OK$" "reboot: Power down"; do
+    if grep -aEq "$pat" "$OUTDIR/serial.clean.log"; then bp=$((bp+1)); else bf=$((bf+1)); echo "  missing marker: $pat"; fi
+  done
+  { cat "$OUTDIR/qemu.out"; grep -a "WCOS-\|LAUNCHSCAN" "$OUTDIR/serial.clean.log"; echo "systemd-boot-test: $bp passed, $bf failed"; } > "$OUTDIR/boot-test.out"
+  [ "$bf" = 0 ] || BOOT_RC=1
+fi
 echo "LAUNCHSCAN: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
 tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
 grep -a "LAUNCHSCAN-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -120
 SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)
 CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1
+{
+  echo "image $IMG"
+  echo "sha256 before $SHA_BEFORE"
+  echo "sha256 after  $SHA_AFTER"
+  echo "mode $MODE block-defs $BLOCK_DEFS"
+} > "$OUTDIR/image-sha256.txt"
+echo "LAUNCHSCAN: image sha256 after the boot $SHA_AFTER (recorded in $OUTDIR/image-sha256.txt)"
 judge "$OUTDIR/serial.clean.log" "$BOOT_RC" "$CHANGED"; rc=$?
 echo "LAUNCHSCAN: logs in $OUTDIR"
 exit $rc

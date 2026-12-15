@@ -19,7 +19,7 @@ launcher's explicit test switch (see bus_settings); anywhere else their presence
 D-Bus client: dbus-next (the library Security's broker and reference client use), imported lazily.
 If it is missing the launch is blocked ("scan failed"); there is no other fallback.
 """
-import asyncio, os, stat
+import asyncio, os, stat, time
 
 NAME = IFACE = "org.wcos.Security1"
 OBJ_PATH = "/org/wcos/Security1"
@@ -28,6 +28,10 @@ SYSTEM_BUS = "unix:path=/run/dbus/system_bus_socket"
 PURPOSE = "wine-preexec"
 SCAN_TIMEOUT = 30.0          # SCAN_HOOK section 5
 BUSY_DELAY = 0.5             # one retry after 500 ms on Busy
+# NotReady (org.wcos.Security1.Error.NotReady, Security db0cc29): the engine is still loading. Wait and retry,
+# at most NOTREADY_BUDGET seconds in total, then block with "scan engine starting". Never a verdict, never allow.
+NOTREADY_BUDGET = 5.0
+NOTREADY_DELAY = 0.25
 # The client never sends an app_id: the broker derives it from the caller's pid and cgroup
 # (peer pid -> /proc/<pid>/cgroup -> app-<id>.scope), so the caller has to be inside the scope.
 CONTEXT_KEYS = ("exe_path", "purpose")
@@ -36,7 +40,7 @@ VERDICTS = ("clean", "malicious", "unscannable", "skipped", "error")
 ADDRESS_VAR = "WCOS_SECURITY_BUS_ADDRESS"
 TIMEOUT_VAR = "WCOS_SCAN_TEST_TIMEOUT"
 TEST_VARS = (ADDRESS_VAR, TIMEOUT_VAR)
-ERROR_REASONS = {ERR + "Busy": "scanner busy", ERR + "EngineUnavailable": "scan engine unavailable",
+ERROR_REASONS = {ERR + "NotReady": "scan engine starting", ERR + "Busy": "scanner busy", ERR + "EngineUnavailable": "scan engine unavailable",
                  ERR + "Timeout": "scan timed out"}
 
 
@@ -206,7 +210,9 @@ class ScanHook:
         M, MT, V = self._Message, self._MessageType, self._Variant
         ctx = {k: V("s", v) for k, v in self.context.items()}
         rep = None
-        for attempt in (1, 2):
+        busy_used = False
+        notready_deadline = None
+        while True:
             self.calls += 1
             msg = M(destination=NAME, path=OBJ_PATH, interface=IFACE, member="Scan", signature="ha{sv}",
                     body=[0, ctx], unix_fds=[self.fd])     # 'h' is the index into unix_fds
@@ -219,9 +225,19 @@ class ScanHook:
             if rep is None:
                 raise Blocked("scan failed", "no reply")
             if rep.message_type == MT.ERROR:
-                if rep.error_name == ERR + "Busy" and attempt == 1:
+                if rep.error_name == ERR + "Busy" and not busy_used:
+                    busy_used = True
                     self._run(asyncio.sleep(self.busy_delay))
                     continue
+                if rep.error_name == ERR + "NotReady":
+                    # bounded wait-and-retry: the budget starts at the first NotReady reply
+                    now = time.monotonic()
+                    if notready_deadline is None:
+                        notready_deadline = now + NOTREADY_BUDGET
+                    if now + NOTREADY_DELAY <= notready_deadline:
+                        self._run(asyncio.sleep(NOTREADY_DELAY))
+                        continue
+                    raise Blocked("scan engine starting", "NotReady for more than %g s" % NOTREADY_BUDGET)
                 raise Blocked(ERROR_REASONS.get(rep.error_name, "scan failed"), printable(rep.error_name, 200))
             if rep.message_type != MT.METHOD_RETURN:
                 raise Blocked("scan failed", "unexpected reply type")
