@@ -8,6 +8,8 @@ Owner: TestBot. Spec: [M1_SPEC.md](M1_SPEC.md). Results are written to `testing/
 | `smoke/smoke.py` | Runner: runs tests, writes JUnit + JSON, supports `--list` |
 | `ci_local.sh` | Local mirror of `.github/workflows/ci.yml` (no Docker/`act` on the reference box) |
 
+Optional suite key `forbid_stdout = ["..."]`: substrings that must NOT appear in the test's stdout+stderr. If one does, the entry fails with `forbidden output ...`, even when every `expect_stdout` string is present. Import mode applies it the same way.
+
 ## Smoke runner (`smoke/smoke.py`)
 
 ```sh

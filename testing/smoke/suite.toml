@@ -3,6 +3,7 @@
 #   cmd            shell command (bash -c)
 #   expect_exit    expected exit code (default 0)
 #   expect_stdout  list of substrings that must appear in stdout+stderr
+#   forbid_stdout  list of substrings that must NOT appear in stdout+stderr (optional)
 #   requires       executables that must be on PATH, else the test is SKIPPED
 #   tags           "fast" runs on every change; "slow" (QEMU, kernel) on demand / nightly
 #   timeout        seconds (default 120)
@@ -100,7 +101,7 @@ timeout = 1800
 name = "testing.ci.unit"
 cmd = "make test-ci"
 requires = ["make", "python3", "git"]
-expect_stdout = ["Ran 60 tests", "OK"]
+expect_stdout = ["Ran 65 tests", "OK"]
 tags = ["fast", "testing"]
 timeout = 120
 

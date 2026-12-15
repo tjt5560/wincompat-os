@@ -188,6 +188,9 @@ def evaluate(t, out, code, timed_out=False, limit=None):
     for s in t.get("expect_stdout", []):
         if s not in out:
             problems.append(f"missing output {s!r}")
+    for s in t.get("forbid_stdout", []):
+        if s in out:
+            problems.append(f"forbidden output {s!r}")
     return ("timeout" if timed_out else ("fail" if problems else "pass")), "; ".join(problems)
 
 
