@@ -1,0 +1,236 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# WCOS Phase 1 exit 4 guest check, TEST ONLY (injected with systemd-boot-test.sh --extra-units; never part
+# of the image). Started by wcos-phase1-scopes.service after boot-complete and bless-boot, before
+# wcos-selftest.service. The host side is compat/launcher/tests/two-scope-test.sh.
+#
+# What it does
+#   1. Creates two tiny files that start with "MZ" (stand-ins for exe files, no code in them) under
+#      /opt/wcos-scopetest, and a launcher config whose "wine" is a stand-in that only sleeps (the
+#      systemd image has no Wine).
+#   2. Asks the REAL launcher helper (/usr/libexec/wcos/wcos-run-helper --plan, copied in by the host
+#      script from compat/launcher/) for the plan of each exe: app id, unit name, cgroup path and the
+#      exact systemd-run argv. Nothing is hard-coded here.
+#   3. Runs that plan's "run" argv as root (the system manager creates the scope; wcos.slice has no
+#      Delegate=), so the process runs as uid 1001 inside app-<id>.scope below wcos.slice.
+#      NOT exercised: the helper's run_real (scan hook, firewall apply, wineserver scope, gate).
+#   4. Checks both apps at the same time: see judge().
+# Every line starts with "PHASE1-SCOPES-GUEST:". The verdict is "RESULT 2 apps, 2 scopes PASS|FAIL (...)".
+# The pure parts (parse_cgroup, gather, judge) read /proc and /sys/fs/cgroup through PROC_ROOT and
+# CGROUP_ROOT so the offline test can run them against a fake tree.
+import json, os, re, subprocess, sys, time
+
+PROC_ROOT = os.environ.get("WCOS_SCOPES_PROC_ROOT", "/proc")
+CGROUP_ROOT = os.environ.get("WCOS_SCOPES_CGROUP_ROOT", "/sys/fs/cgroup")
+HELPER = "/usr/libexec/wcos/wcos-run-helper"
+STANDIN = "/usr/libexec/wcos-scopetest/standin"
+EXE_DIR = "/opt/wcos-scopetest"
+CONF_DIR = "/run/wcos-scopetest"
+APP_UID = 1001
+SLICE = "wcos.slice"
+APPS = ("wcos-scopeprobe-one.exe", "wcos-scopeprobe-two.exe")
+LAUNCH_TIMEOUT = 90   # seconds for both scopes to appear (TCG is slow)
+
+
+def say(msg):
+    print("PHASE1-SCOPES-GUEST: " + msg, flush=True)
+
+
+def parse_cgroup(text):
+    """Path of the cgroup v2 line ("0::<path>") in a /proc/<pid>/cgroup text, or None."""
+    for line in text.splitlines():
+        if line.startswith("0::"):
+            return line[3:]
+    return None
+
+
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def read_pids(cgroup_root, unit):
+    """PIDs listed in <cgroup_root>/wcos.slice/<unit>/cgroup.procs ([] if the scope has none)."""
+    t = read_text(os.path.join(cgroup_root, SLICE, unit, "cgroup.procs"))
+    return [int(x) for x in t.split()] if t else []
+
+
+def pid_uids(proc_root, pid):
+    """(real, effective) uid from /proc/<pid>/status, or None."""
+    t = read_text(os.path.join(proc_root, str(pid), "status"))
+    m = re.search(r"^Uid:\s+(\d+)\s+(\d+)", t or "", re.M)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def gather(app, proc_root=PROC_ROOT, cgroup_root=CGROUP_ROOT, systemctl=None):
+    """Observe one app right now. systemctl(args) -> stdout text; None means "do not ask systemd"."""
+    pids = read_pids(cgroup_root, app["unit"])
+    obs = {"name": app["name"], "unit": app["unit"], "plan_cgroup": app["plan_cgroup"], "pids": pids,
+           "pid_cgroup": {}, "pid_uid": {}, "alive": {}, "active": None, "slice": None, "controlgroup": None}
+    for p in pids:
+        t = read_text(os.path.join(proc_root, str(p), "cgroup"))
+        obs["pid_cgroup"][p] = parse_cgroup(t) if t is not None else None
+        obs["pid_uid"][p] = pid_uids(proc_root, p)
+        obs["alive"][p] = os.path.isdir(os.path.join(proc_root, str(p)))
+    if systemctl:
+        obs["active"] = systemctl(["is-active", app["unit"]]).strip()
+        obs["slice"] = systemctl(["show", "-p", "Slice", "--value", app["unit"]]).strip()
+        obs["controlgroup"] = systemctl(["show", "-p", "ControlGroup", "--value", app["unit"]]).strip()
+    return obs
+
+
+def judge(snapshots, uid=APP_UID, need_systemd=True):
+    """snapshots: a list of rounds; each round is a list of two gather() results, taken while both apps
+    should be running. Returns a list of problems (empty = PASS)."""
+    bad = []
+    if not snapshots or any(len(r) != 2 for r in snapshots):
+        return ["need two apps in every round"]
+    first = snapshots[0]
+    a, b = first
+    if a["unit"] == b["unit"]:
+        bad.append("both apps got the same unit %s" % a["unit"])
+    if a["plan_cgroup"] == b["plan_cgroup"]:
+        bad.append("both apps got the same planned cgroup")
+    for n, rnd in enumerate(snapshots):
+        for o in rnd:
+            tag = "%s (round %d)" % (o["name"], n + 1)
+            want = "/%s/%s" % (SLICE, o["unit"])          # exactly one level below wcos.slice, no nested slice
+            if o["plan_cgroup"] != "%s/%s" % (SLICE, o["unit"]):
+                bad.append("%s: launcher plan cgroup %r is not wcos.slice/%s" % (tag, o["plan_cgroup"], o["unit"]))
+            if not o["pids"]:
+                bad.append("%s: scope %s has no process" % (tag, o["unit"]))
+            for p in o["pids"]:
+                if not o["alive"].get(p):
+                    bad.append("%s: pid %d is not alive" % (tag, p))
+                if o["pid_cgroup"].get(p) != want:
+                    bad.append("%s: pid %d cgroup is %r, want %r" % (tag, p, o["pid_cgroup"].get(p), want))
+                u = o["pid_uid"].get(p)
+                if u != (uid, uid):
+                    bad.append("%s: pid %d uid is %r, want %d" % (tag, p, u, uid))
+            if need_systemd:
+                if o["active"] != "active":
+                    bad.append("%s: %s is %r, want active" % (tag, o["unit"], o["active"]))
+                if o["slice"] != SLICE:
+                    bad.append("%s: %s Slice=%r, want %s" % (tag, o["unit"], o["slice"], SLICE))
+                if o["controlgroup"] != want:
+                    bad.append("%s: %s ControlGroup=%r, want %r" % (tag, o["unit"], o["controlgroup"], want))
+    # the two apps must be in separate scopes: disjoint pids, different cgroup path on every pid
+    if set(a["pids"]) & set(b["pids"]):
+        bad.append("the apps share a pid")
+    cg_a = {a["pid_cgroup"].get(p) for p in a["pids"]}
+    cg_b = {b["pid_cgroup"].get(p) for p in b["pids"]}
+    if cg_a & cg_b:
+        bad.append("the apps share a cgroup path %s" % sorted(x for x in cg_a & cg_b if x))
+    return bad
+
+
+def systemctl(args):
+    r = subprocess.run(["systemctl"] + args, capture_output=True, text=True, timeout=30)
+    return r.stdout
+
+
+def make_files():
+    os.makedirs(EXE_DIR, mode=0o755, exist_ok=True)
+    os.chmod(EXE_DIR, 0o755)
+    os.makedirs(CONF_DIR, mode=0o755, exist_ok=True)
+    paths = []
+    for n in APPS:
+        p = os.path.join(EXE_DIR, n)
+        with open(p, "wb") as f:   # "MZ" + zeros: passes the launcher's MZ/size hygiene check; it is never executed
+            f.write(b"MZ" + b"WCOS scope-test stand-in, not a program".ljust(126, b"\0"))
+        os.chmod(p, 0o644)
+        paths.append(p)
+    conf = os.path.join(CONF_DIR, "launcher.conf")
+    with open(conf, "w") as f:
+        f.write('wine = "%s"\nuse_gate = false\n' % STANDIN)   # use_gate=false is honoured only in the helper's test switch
+    return paths, conf
+
+
+def plan_for(exe, conf):
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "WCOS_TEST_MODE": "1"}
+    r = subprocess.run([HELPER, "--plan", "--json", "--config", conf, "--exec", exe, "--cwd", "/"],
+                       capture_output=True, text=True, env=env, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError("helper --plan rc=%d: %s %s" % (r.returncode, r.stdout.strip()[:200], r.stderr.strip()[:200]))
+    plan = json.loads(r.stdout)
+    if not plan.get("ok"):
+        raise RuntimeError("helper plan not ok: %s" % r.stdout[:200])
+    return plan
+
+
+def plan_problems(plan):
+    bad = []
+    unit = plan.get("unit", "")
+    run = plan["steps"][2]["argv"]
+    if plan.get("mode") != "new-scope":
+        bad.append("plan mode %r, want new-scope" % plan.get("mode"))
+    if plan.get("uid") != APP_UID:
+        bad.append("plan uid %r, want %d" % (plan.get("uid"), APP_UID))
+    if not re.fullmatch(r"app-[a-z0-9_-]+\.scope", unit):
+        bad.append("plan unit %r is not app-<id>.scope" % unit)
+    if plan.get("cgroup") != "%s/%s" % (SLICE, unit):
+        bad.append("plan cgroup %r" % plan.get("cgroup"))
+    for need in ("--scope", "--slice=" + SLICE, "--unit=" + unit[:-len(".scope")], "--uid=%d" % APP_UID):
+        if need not in run:
+            bad.append("systemd-run argv lacks %s" % need)
+    return bad
+
+
+def main():
+    say("begin slice=%s uid=%s kernel=%s" % (systemctl(["is-active", SLICE]).strip(), os.getuid(), os.uname().release))
+    exes, conf = make_files()
+    plans, procs, apps, problems = [], [], [], []
+    for exe in exes:
+        plan = plan_for(exe, conf)
+        plans.append(plan)
+        say("plan app=%s id=%s unit=%s cgroup=%s uid=%s" % (os.path.basename(exe), plan["id"], plan["unit"], plan["cgroup"], plan["uid"]))
+        problems += plan_problems(plan)
+        apps.append({"name": os.path.basename(exe), "unit": plan["unit"], "plan_cgroup": plan["cgroup"]})
+    if problems:
+        raise RuntimeError("; ".join(problems))
+    for plan, app in zip(plans, apps):
+        argv = plan["steps"][2]["argv"]
+        say("launch app=%s argv=%s" % (app["name"], " ".join(argv)))
+        procs.append(subprocess.Popen(argv, cwd="/", stdin=subprocess.DEVNULL, start_new_session=True,
+                                      stdout=open("/run/wcos-scopetest/%s.out" % app["name"], "w"), stderr=subprocess.STDOUT))
+    t0 = time.time()
+    while time.time() - t0 < LAUNCH_TIMEOUT:
+        if all(read_pids(CGROUP_ROOT, a["unit"]) for a in apps):
+            break
+        for p in procs:
+            if p.poll() is not None:
+                raise RuntimeError("systemd-run exited rc=%d before its scope had a process (see /run/wcos-scopetest/*.out)" % p.returncode)
+        time.sleep(0.5)
+    say("scopes up after %.1fs" % (time.time() - t0))
+    rounds = []
+    for i in range(3):    # three looks, 2 s apart: both apps stay alive together
+        if i:
+            time.sleep(2)
+        rounds.append([gather(a, systemctl=systemctl) for a in apps])
+        for o in rounds[-1]:
+            say("scope round=%d app=%s unit=%s active=%s slice=%s controlgroup=%s pids=%s cgroup=%s uid=%s" % (
+                i + 1, o["name"], o["unit"], o["active"], o["slice"], o["controlgroup"], o["pids"],
+                sorted({str(c) for c in o["pid_cgroup"].values()}), sorted({str(u) for u in o["pid_uid"].values()})))
+    bad = judge(rounds)
+    # clean up (informational): stop both scopes and see them go
+    for a in apps:
+        systemctl(["stop", a["unit"]])
+    time.sleep(1)
+    say("cleanup %s" % " ".join("%s=%s" % (a["unit"], systemctl(["is-active", a["unit"]]).strip()) for a in apps))
+    for p in procs:
+        if p.poll() is None:
+            p.kill()
+    if bad:
+        raise RuntimeError("; ".join(bad[:6]))
+    say("RESULT 2 apps, 2 scopes PASS")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:   # any guest-side problem is a FAIL (never a SKIP)
+        say("RESULT 2 apps, 2 scopes FAIL (%s: %s)" % (type(e).__name__, str(e).replace("\n", " ")[:600]))
+    say("DONE")

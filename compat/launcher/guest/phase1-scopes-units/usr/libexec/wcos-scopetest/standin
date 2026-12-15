@@ -1,0 +1,5 @@
+#!/bin/sh
+# WCOS Phase 1 exit 4, TEST ONLY: stand-in for /usr/bin/wine. The real launcher builds
+# "<wine> <exe> <args>"; the test config points "wine" here because the systemd image has no Wine.
+# It ignores its arguments and just stays alive so the scope can be inspected.
+exec /bin/sleep 300

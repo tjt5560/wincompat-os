@@ -1,0 +1,11 @@
+[Unit]
+Description=WCOS Phase 1 exit 4 two-scope check (test-only, injected with --extra-units)
+After=dbus.service multi-user.target wcos-firewall.service wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wcos-phase1-scopes
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=300

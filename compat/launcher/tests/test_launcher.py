@@ -902,6 +902,12 @@ _n = {s: sum(1 for _, st in scan_cases if st == s) for s in ("PASS", "SKIP", "FA
 print("test_launcher scan cases: %d passed, %d skipped, %d failed" % (_n["PASS"], _n["SKIP"], _n["FAIL"]))
 for s in skips:
     print("SKIP: " + s)
+# Phase 1 exit 4 offline checks (two-scope-test.sh, its guest payload and verdict logic): no QEMU, no root
+_ts = subprocess.run([sys.executable, "-B", os.path.join(HERE, "test_two_scope.py")], capture_output=True, text=True)
+print((_ts.stdout.strip().splitlines() or ["test_two_scope: no output"])[-1])
+if _ts.returncode != 0:
+    failures.append("test_two_scope.py failed")
+    print(_ts.stdout[-3000:] + _ts.stderr[-1000:])
 if failures:
     print("test_launcher: FAILED (%d)" % len(failures))
     sys.exit(1)

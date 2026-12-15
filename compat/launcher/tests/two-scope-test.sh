@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Phase 1 exit 4 (two apps, two scopes): boot the systemd image with a test-only guest payload, launch two
+# apps through the launcher's own plan and check that each one lands in its own scope below wcos.slice.
+# Hook for testing/smoke/phase1/pending.sh "scopes" (suite entry phase1.launcher-scopes).
+#
+#   compat/launcher/tests/two-scope-test.sh                  boot the guest and judge (needs the QEMU slot)
+#   compat/launcher/tests/two-scope-test.sh --verdict-only LOG   judge an existing serial log, no boot
+#
+# How it works
+#   * Stages a copy of compat/launcher/guest/phase1-scopes-units plus the real launcher helper
+#     (compat/launcher/wcos-run-helper, installed as /usr/libexec/wcos/wcos-run-helper, where wcos_scan.py
+#     and fw_policy.py already are in the image) into a results folder, and boots
+#     kernel/systemd-image/work/wcos-systemd.img through kernel/systemd-image/systemd-boot-test.sh
+#     --extra-units <staged dir>. No image rebuild, no network, no root on the host.
+#   * In the guest, wcos-phase1-scopes.service (compat/launcher/guest/.../wcos-phase1-scopes) asks the
+#     helper for the plan of two stand-in exe files, runs the plan's systemd-run argv (uid 1001,
+#     --scope --slice=wcos.slice --unit=app-<id>) and checks both apps while they run together.
+#     The image has no Wine, so the "wine" in the test launcher config is a stand-in that sleeps.
+#   * PASS needs ALL of: the guest verdict "RESULT 2 apps, 2 scopes PASS" and "DONE", no guest FAIL line,
+#     WCOS-EXTRA started the unit, WCOS-BOOTCHECK OK, the boot test itself passing (exit 0, N passed, 0 failed),
+#     and the image sha256 unchanged by the boot.
+# Prints, on success, exactly "PHASE1-SCOPES: 2 apps, 2 scopes PASS" (exit 0). On failure
+# "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (reason; ...)" (exit 1). When the image, OVMF, QEMU or the boot
+# script is missing it prints "PHASE1-SCOPES: SKIP <reason>" and exits 77; a problem inside the guest is
+# always a FAIL. Environment: WCOS_SCOPES_BOOT_TIMEOUT (seconds for the boot, default 900),
+# WCOS_SCOPES_OUT (results folder), WCOS_SCOPES_IMAGE (image path, test hook).
+# Never run while another QEMU job holds the slot.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../../.." && pwd)"
+cd "$ROOT" || exit 1
+IMG="${WCOS_SCOPES_IMAGE:-kernel/systemd-image/work/wcos-systemd.img}"
+BOOT=kernel/systemd-image/systemd-boot-test.sh
+PAYLOAD=compat/launcher/guest/phase1-scopes-units
+HELPER=compat/launcher/wcos-run-helper
+BOOTLOG=kernel/systemd-image/work/systemd-boot-test.log
+
+skip() { echo "PHASE1-SCOPES: SKIP $*"; exit 77; }
+
+# judge LOGFILE BOOT_RC SHA_CHANGED -> prints the verdict line, returns 0 on PASS
+judge() {
+  local log="$1" boot_rc="$2" sha_changed="$3" why=()
+  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null)
+  has() { printf '%s\n' "$clean" | grep -aq -- "$1"; }
+  if ! has "PHASE1-SCOPES-GUEST: RESULT 2 apps, 2 scopes PASS"; then
+    local g; g=$(printf '%s\n' "$clean" | grep -a "PHASE1-SCOPES-GUEST: RESULT" | tail -n1 | sed 's/.*PHASE1-SCOPES-GUEST: //')
+    why+=("guest: ${g:-no RESULT line}")
+  fi
+  has "PHASE1-SCOPES-GUEST: DONE" || why+=("guest check did not finish")
+  if printf '%s\n' "$clean" | grep -a "PHASE1-SCOPES-GUEST: " | grep -aq "FAIL"; then why+=("guest printed a FAIL line"); fi
+  has "WCOS-EXTRA: started wcos-phase1-scopes.service" || why+=("payload unit was not started")
+  has "WCOS-BOOTCHECK: OK" || why+=("no WCOS-BOOTCHECK OK")
+  printf '%s\n' "$clean" | grep -aEq "systemd-boot-test: [0-9]+ passed, 0 failed|WCOS-SYSTEMD-OK" || why+=("boot test not green")
+  [ "$boot_rc" = 0 ] || why+=("boot test exit $boot_rc")
+  [ "$sha_changed" = 0 ] || why+=("image sha256 changed during the boot")
+  if [ ${#why[@]} -eq 0 ]; then
+    echo "PHASE1-SCOPES: 2 apps, 2 scopes PASS"; return 0
+  fi
+  local IFS=';'; echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (${why[*]})"; return 1
+}
+
+if [ "${1:-}" = --verdict-only ]; then
+  [ -r "${2:-}" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (no such log: ${2:-})"; exit 1; }
+  judge "$2" 0 0; exit $?
+elif [ $# -gt 0 ]; then
+  echo "usage: $0 [--verdict-only SERIAL_LOG]" >&2; exit 2
+fi
+
+[ -e "$IMG" ] || skip "$IMG missing (build it with kernel/systemd-image/build-image.sh)"
+[ -r /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -r /usr/share/OVMF/OVMF_VARS_4M.fd ] || skip "OVMF firmware missing"
+command -v qemu-system-x86_64 >/dev/null || skip "qemu-system-x86_64 missing"
+[ -x "$BOOT" ] || skip "$BOOT missing"
+for t in sha256sum timeout; do command -v $t >/dev/null || skip "$t missing"; done
+# our own files are part of the repo: missing means a broken checkout, not a missing environment
+[ -d "$PAYLOAD" ] && [ -f "$HELPER" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (payload $PAYLOAD or $HELPER missing)"; exit 1; }
+
+OUTDIR="${WCOS_SCOPES_OUT:-testing/results/phase1-scopes-$(date +%Y%m%d-%H%M%S)}"
+STAGE="$OUTDIR/payload"
+mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
+  && install -d -m 0755 "$STAGE/usr/libexec/wcos" && install -m 0755 "$HELPER" "$STAGE/usr/libexec/wcos/wcos-run-helper" \
+  || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (cannot stage the payload in $OUTDIR)"; exit 1; }
+find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
+SHA_BEFORE=$(sha256sum "$IMG" | cut -d' ' -f1)
+echo "PHASE1-SCOPES: image $IMG sha256 $SHA_BEFORE"
+echo "PHASE1-SCOPES: payload staged in $STAGE (guest units + real wcos-run-helper)"
+
+START=$(date +%s)
+timeout "${WCOS_SCOPES_BOOT_TIMEOUT:-900}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1
+BOOT_RC=$?
+echo "PHASE1-SCOPES: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
+tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
+grep -a "PHASE1-SCOPES-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -80
+SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)
+CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1
+judge "$OUTDIR/serial.clean.log" "$BOOT_RC" "$CHANGED"; rc=$?
+echo "PHASE1-SCOPES: logs in $OUTDIR"
+exit $rc
