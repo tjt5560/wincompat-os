@@ -13,8 +13,9 @@ Modes
                 commits with their tests); exit status is 1 if any commit fails.
 
 Path classes (first match wins; patterns are documented in classify()):
-  test    anything under tests/ test/ testing/ fixtures/ kernel/boot/guest/, test_*.py, *_test.*,
-          kernel/boot/{verify-config,boot-test}.sh, suite.toml.   Needs: added/modified/renamed.
+  test    anything under tests/ test/ testing/ fixtures/ kernel/boot/guest/ or any */baseline/
+          directory, test_*.py, *_test.*, kernel/boot/{verify-config,boot-test}.sh, suite.toml,
+          and the mockup test runner shell/mockup/screenshot.py.   Needs: added/modified/renamed.
   exempt  docs and prose (docs/, legal/, *.md/.txt/.rst, LICENSE...), .gitignore-style dotfiles,
           images and fonts, CI workflow files, docs-only commits are therefore exempt.
   source  code and build logic: .c .h .cc .cpp .hpp .rs .py .sh .bash .js .ts .go .yar .mk,
@@ -51,6 +52,10 @@ EXEMPT_NAMES = {"LICENSE", "COPYING", "NOTICE", "AUTHORS", "CODEOWNERS", ".gitig
                 ".gitattributes", ".editorconfig"}
 TEST_DIRS = ("tests", "test", "testing", "fixtures")
 TEST_PREFIX = ("kernel/boot/guest/",)
+# Committed reference images a test compares against: any */baseline/ directory (e.g. shell/mockup/baseline/).
+TEST_DIRS_ANY = ("baseline",)
+# Test runners that live next to the thing they test (the mockup's renderer/baseline comparison).
+TEST_RUNNER_FILES = {"shell/mockup/screenshot.py"}
 TEST_FILES = {"kernel/boot/verify-config.sh", "kernel/boot/boot-test.sh", "suite.toml"}
 SOURCE_PREFIX = ("kernel/config/",)
 
@@ -63,7 +68,8 @@ def classify(path: str) -> str:
     ext = os.path.splitext(base)[1].lower()
     if any(d in TEST_DIRS for d in parts[:-1]) or p.startswith(TEST_PREFIX) or p in TEST_FILES \
             or base == "suite.toml" or fnmatch.fnmatch(base, "test_*") or fnmatch.fnmatch(base, "*_test.*") \
-            or fnmatch.fnmatch(base, "*.test.*"):
+            or fnmatch.fnmatch(base, "*.test.*") \
+            or any(d in TEST_DIRS_ANY for d in parts[:-1]) or p in TEST_RUNNER_FILES:
         return "test"
     if p.startswith(EXEMPT_PREFIX) or base in EXEMPT_NAMES or ext in EXEMPT_EXT:
         return "exempt"

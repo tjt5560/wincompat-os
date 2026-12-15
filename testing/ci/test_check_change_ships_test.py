@@ -27,6 +27,9 @@ CLASSES = {
     "testing/smoke/smoke.py": "test", "kernel/boot/verify-config.sh": "test",
     "kernel/boot/guest/check-7z.sh": "test", "compat/peloader/fixtures/src/hello_min.c": "test",
     "shell/test_panel.py": "test", "foo/bar_test.go": "test",
+    "shell/mockup/baseline/screenshot-desktop.png": "test", "x/y/baseline/ref.bin": "test",
+    "baseline": "other",                                        # a file named baseline is not a baseline dir
+    "shell/mockup/screenshot.py": "test", "other/mockup/screenshot.py": "source",
     # exempt
     "docs/WORKBOARD.md": "exempt", "README.md": "exempt", "docs/adr/0004.md": "exempt", "legal/NOTICE": "exempt",
     ".github/workflows/ci.yml": "exempt", ".gitignore": "exempt", "shell/mockup/panel.png": "exempt",
@@ -50,6 +53,24 @@ class Classify(unittest.TestCase):
         self.assertIsNone(g.escape_reason("subject\n\nNo-Test: refactor"))      # one word, too vague
         self.assertEqual(g.escape_reason("s\n\nno-test: pure rename of a file"), "pure rename of a file")
         self.assertIsNone(g.escape_reason("mentions the No-Test marker mid-sentence"))
+
+
+class BaselineAndRunner(unittest.TestCase):
+    def test_baseline_dir_counts_as_test(self):
+        v = g.judge([("M", "shell/mockup/baseline/screenshot-desktop.png"), ("M", "compat/peloader/src/pe.c")], "")
+        self.assertEqual(v["status"], "pass")
+
+    def test_mockup_runner_counts_as_test_even_alone(self):
+        self.assertEqual(g.judge([("M", "shell/mockup/screenshot.py")], "")["status"], "pass")
+
+    def test_other_screenshot_py_is_source(self):
+        self.assertEqual(g.judge([("M", "other/screenshot.py")], "")["status"], "fail")
+
+    def test_01292c9_shape(self):
+        # real shape of commit 01292c9: runner changed, baselines moved into baseline/, spec doc changed
+        v = g.judge([("M", "shell/M1_SPEC.md"), ("A", "shell/mockup/baseline/screenshot-desktop.png"),
+                     ("M", "shell/mockup/screenshot.py")], "")
+        self.assertEqual(v["status"], "pass")
 
 
 class Judge(unittest.TestCase):
