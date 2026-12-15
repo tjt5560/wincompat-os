@@ -91,7 +91,29 @@ Tracked as a next action in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md) (after the tea
 
 ---
 
-## Current Status (as of 2026-12-14, late evening ET)
+## Current Status (as of 2026-12-15 17:40 ET)
+
+**WCOS is in Phase 1 (Reliable Guest Environment), and it is nearly done.** Exits 2 to 5 are met in
+emulated QEMU, exit 6 is met on the build machine, and exit 1 is partly recorded. Phase 1 is not
+marked complete until every exit has a recorded run (see "How to read the phases").
+
+| Exit | Status | Evidence |
+|---|---|---|
+| 1. KVM on the test PC: 10/10 kernel boots, 3/3 wine-7zip at the current summary | **Partly recorded** | `boot.qemu.slot3-security.kvm` 3 of 3 PASS (13/0 each, ~25.7 s per boot, broker restarts 932, 936 and 928 ms against 2000 ms, image 574684c1; Testing a6fc4eb, Security f6dfb69). Not yet recorded: 10/10 `boot.qemu.wcos-kernel` under KVM after the stale-module fix (last: 8/10 on 2026-12-14), and 3/3 `boot.qemu.wine-7zip` under KVM at 24/0 (last: 3/3 at the older 15/0). |
+| 2. Non-root guest apps | **Met** (emulated) | `PHASE1-NONROOT: uid 1001 PASS`, run 20261215-081157-box-0217 (Kernel e06ceb0) |
+| 3. Boot-time firewall | **Met** (emulated) | `phase1.boot-firewall` PASS, same run (Security 67e5ae6, Testing 8a736cb) |
+| 4. Two apps in separate scopes | **Met** (emulated) | `PHASE1-SCOPES: 2 apps, 2 scopes PASS`, same run (Compat a580c9d) |
+| 5. Bless-boot and rollback | **Met** (emulated) | A/B rollback test bootcheck 10/0 and watchdog 9/0 (Kernel fd20ab9) |
+| 6. `make smoke` 0 failed on both machines | **Met on the box only** | `make smoke-all` 32/0/0 at 10ea028 (Testing 6abd752); no test-PC smoke run recorded |
+
+Still missing to close Phase 1: the two KVM repeat runs named in exit 1 and one smoke run on the
+test PC. Owners: Kernel and Testing. Est. ~Dec 16 to 17, 2026 (rough).
+
+Also tried today, not passing yet: 7-Zip through the launch scan as `wcos-user` timed out in Wine's
+first-run prefix setup under emulation (600 s budget, image 3be4c3d0). It is not counted as a pass or
+as a Wine failure; a KVM rerun is planned (diagnostics added in fa969af).
+
+## Earlier status (as of 2026-12-14, late evening ET, kept for history)
 
 **WCOS is in Phase 1 (Reliable Guest Environment).** Phase 0 (Foundations) has met its exit
 criteria, and some Phase 2 work has started early.
@@ -151,15 +173,19 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-14, late evening ET) |
-|---|---|---|
-| 0 | Foundations | Done (exit criteria met) |
-| 1 | Reliable Guest Environment | **In progress (current)** |
-| 2 | Core Compatibility Expansion | Started early (checks committed, not run) |
-| 3 | Desktop Shell v1 | Not started (mockup only) |
-| 4 | Security & Updates Hardening | Not started as a phase (prototypes exist) |
-| 5 | Installer & Dual-Boot Excellence | Not started (spec only) |
-| 6 | Polish & Ecosystem | Not started |
+| Phase | Name | Status (2026-12-15 17:40 ET) | Rough time range *(estimate)* |
+|---|---|---|---|
+| 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
+| 1 | Reliable Guest Environment | **Current, nearly done:** exits 2 to 5 met (emulated); exit 6 met on the box, test PC not recorded; exit 1 partly recorded (KVM slot3 3/3; the 10/10 kernel boots and 3/3 wine-7zip at 24/0 under KVM are not recorded yet) | est. ~Dec 16 to 17, 2026 |
+| 2 | Core Compatibility Expansion | Started early: psftp and WinSCP checks now run; 5-app list passes at 24/0 (emulated) | est. mid-Dec 2026 to early Jan 2027 |
+| 3 | Desktop Shell v1 | Not started (mockup only; KDE Plasma research in progress) | est. Jan to Mar 2027 |
+| 4 | Security & Updates Hardening | Not started as a phase (prototypes run in the test image) | est. Feb to Apr 2027 |
+| 5 | Installer & Dual-Boot Excellence | Not started (spec only) | est. Apr to Jun 2027 |
+| 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
+
+Time ranges are rough estimates, not commitments; they are revised with each roadmap update.
+Status for 2026-12-14 (late evening ET) was: Phase 0 done, Phase 1 in progress, Phase 2 started
+early with checks committed but not run, Phases 3 to 6 not started.
 
 ---
 
@@ -227,6 +253,16 @@ defaults in place.
 6. `make smoke` passes with 0 failed on a clean tree, on both the box (TCG) and the test PC.
 
 **Dependencies:** Phase 0 exit (met).
+
+**Status (2026-12-15 17:40 ET):** exits 2, 3, 4 and 5 met in emulated QEMU; exit 6 met on the box
+(32/0/0 at 10ea028), test-PC smoke not recorded; exit 1 partly recorded (KVM slot3 security image
+3/3 PASS, a6fc4eb), with the 10/10 KVM kernel boots and 3/3 KVM wine-7zip runs at 24/0 still to be
+recorded. See [Current Status](#current-status-as-of-2026-12-15-1740-et). Est. close ~Dec 16 to 17,
+2026 (rough).
+
+**Tester preview path** *(rough estimates)*: a QEMU VM image preview becomes possible once Phase 1
+is closed (est. late Dec 2026); a desktop preview after Phase 3 (est. ~Mar 2027); a USB installer
+for outside testers after Phase 5 (est. ~mid 2027).
 
 ---
 
@@ -445,3 +481,7 @@ starting point.
 - **2026-12-15 16:40 ET:** added the GPU support policy proposal (2026-12-15; pending
   validation by Kernel, Testing and Compat), cross-referenced with the proposed minimum
   hardware target.
+- **2026-12-15 17:40 ET:** overview table updated with current status and rough time ranges (the
+  2026-12-14 status is kept in a note); new Current Status section with Phase 1 exit-by-exit
+  evidence (exits 2 to 5 met, exit 6 met on the box only, exit 1 partly recorded); the earlier status
+  section is kept as history; Phase 1 status line and tester preview path added.
