@@ -10,6 +10,7 @@ mkdir -p /tmp/xdg && chmod 0700 /tmp/xdg
 APPS=/opt/wcos/apps; W=/tmp/7ztest; R=/results; mkdir -p $W/data $W/out
 WZ='Z:\tmp\7ztest'
 P=0; F=0; SK=0; FAILED=""
+skip() { SK=$((SK+1)); printf 'WCOS-WINE: CHECK %s SKIP - %s\n' "$1" "$2"; }
 t0() { S=$(date +%s); }
 el() { echo "$(( $(date +%s) - S ))s"; }
 t1() { echo "WCOS-WINE: $1 ($(el))"; }
@@ -114,10 +115,39 @@ else
   check binfmt-wine-direct-exec 1 "binfmt_misc not available in the guest"
 fi
 
+# pe_arch FILE: "x86", "x64" or "unknown" from the PE machine field (0x14c / 0x8664)
+pe_arch() {
+  m=$(od -An -tx1 -j "$(( $(od -An -tu4 -j 60 -N 4 "$1" 2>/dev/null | tr -d ' ') + 4 ))" -N 2 "$1" 2>/dev/null | tr -d ' \n')
+  case "$m" in 4c01) echo x86 ;; 6486) echo x64 ;; *) echo "unknown($m)" ;; esac
+}
+# tail_log LOG: last 3 non-empty lines of a log, joined, for failure details
+tail_log() { grep -v '^[[:space:]]*$' "$R/$1" 2>/dev/null | tail -n 3 | tr '\n' '|' | cut -c1-240; }
+
 # --- 5. console corpus apps ---------------------------------------------------------------
 t0; run plink.log wine $APPS/plink.exe -V
 has plink.log 'Release 0.85'; h=$?
 check plink-version $h "$(head -n1 $R/plink.log)"
+
+# psftp (PuTTY SFTP client, x64): version banner. SKIP if the exe is not in this rootfs.
+if [ -f $APPS/psftp.exe ]; then
+  t0; run psftp.log wine $APPS/psftp.exe -V; rc=$?
+  has psftp.log 'Release 0.85'; h=$?
+  check psftp-version $(( (rc != 0) + h )) "rc=$rc arch=$(pe_arch $APPS/psftp.exe) version-ok=$((1 - h)); $(head -n1 $R/psftp.log); output tail: $(tail_log psftp.log)"
+else
+  t0; skip psftp-version "no $APPS/psftp.exe in this rootfs"
+fi
+
+# WinSCP console (32-bit): WinSCP.com /help prints "WinSCP, Version 6.7.2 ..." and exits. No network, no credentials.
+# This also exercises the 32-bit Wine loader and wineserver32.
+WSCDIR=/opt/wcos/appdirs/winscp
+if [ -f "$WSCDIR/WinSCP.com" ]; then
+  t0; run winscp-help.log wine "$WSCDIR/WinSCP.com" /help /ini=nul; rc=$?
+  has winscp-help.log 'WinSCP, Version 6.7.2'; h=$?
+  check winscp-console-help $(( (rc != 0) + h )) "rc=$rc arch=$(pe_arch "$WSCDIR/WinSCP.com")/$(pe_arch "$WSCDIR/WinSCP.exe") version-ok=$((1 - h)); $(head -n1 $R/winscp-help.log); output tail: $(tail_log winscp-help.log)"
+  sed 's/^/  | winscp help: /' $R/winscp-help.log | head -n 4
+else
+  t0; skip winscp-console-help "no $WSCDIR/WinSCP.com in this rootfs"
+fi
 
 t0; run curl-v.log wine $APPS/curl.exe --version; v=$?
 run curl-file.log wine $APPS/curl.exe -sS -o 'Z:\tmp\curl-copy.txt' "file:///Z:/tmp/7ztest/data/text.txt"; d=$?
@@ -193,9 +223,9 @@ if command -v Xvfb >/dev/null; then
   # --- 8. Notepad++ (whole-folder app with its own plugin DLLs) ----------------------------
   # Runs only if the rootfs has the app folder (Kernel's build-rootfs.sh app-folder support).
   # Without it every Notepad++ check prints SKIP, is not counted, and the summary stays
-  # "15 passed, 0 failed" (the skip count is printed after it).
-  NPPDIR=/opt/wcos/appdirs/notepadpp-x64; NPP="$NPPDIR/notepad++.exe"; SK=0
-  skip() { SK=$((SK+1)); printf 'WCOS-WINE: CHECK %s SKIP - %s\n' "$1" "$2"; }
+  # at the count of the checks that ran (the skip count is printed after it). With Notepad++,
+  # psftp and WinSCP present, the expected summary is "23 passed, 0 failed" (19 + 4).
+  NPPDIR=/opt/wcos/appdirs/notepadpp-x64; NPP="$NPPDIR/notepad++.exe"
   if [ ! -f "$NPP" ]; then
     t0; skip notepadpp-window "no $NPP in this rootfs"
     skip notepadpp-scintilla-text "no $NPP in this rootfs"
@@ -252,6 +282,30 @@ if command -v Xvfb >/dev/null; then
     pgrep -f 'notepad++' >/dev/null; gone=$(( $? == 0 ))
     check notepadpp-close $gone "WM_CLOSE rc=$rc, process $( [ $gone -eq 0 ] && echo exited || echo 'still running')"
     wineserver -k
+  fi
+
+  # --- 9. WinSCP GUI (32-bit): the login dialog appears, then closes on WM_CLOSE. No network, no credentials.
+  # The expected title is not known in advance, so wcos-wintext looks for a visible top-level window whose
+  # title contains 'WinSCP' and lists all visible top-level windows (--dump); the full title and class are logged.
+  if [ -f "$WSCDIR/WinSCP.exe" ] && [ -f $APPS/wcos-wintext.exe ]; then
+    t0; wine "$WSCDIR/WinSCP.exe" /ini=nul >$R/winscp-gui.log 2>&1 &
+    WPID=$!
+    run wintext-winscp.log wine $APPS/wcos-wintext.exe --class '*' --dump 'WinSCP' 180; rc=$?
+    sed 's/^/  | /' $R/wintext-winscp.log
+    WT=$(sed -n 's/^WINTEXT title=//p' $R/wintext-winscp.log | head -1)
+    WC=$(sed -n 's/^WINTEXT class=//p' $R/wintext-winscp.log | head -1)
+    case "$WT" in *WinSCP*) tt=0 ;; *) tt=1 ;; esac
+    check winscp-window $(( rc + tt )) "wintext rc=$rc arch=$(pe_arch "$WSCDIR/WinSCP.exe") title='$WT' class='$WC'; windows: $(grep '^WINTEXT window ' $R/wintext-winscp.log | sed 's/WINTEXT window //' | tr '\n' ';' | cut -c1-300); app output tail: $(tail_log winscp-gui.log)"
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/winscp.png 2>/dev/null && echo "WCOS-WINE: screenshot winscp.png $(stat -c %s $R/winscp.png) bytes"
+    t0; run wintext-winscp-close.log wine $APPS/wcos-wintext.exe --class '*' --close "${WT:-WinSCP}" 30; rc=$?
+    for i in $(seq 1 30); do kill -0 $WPID 2>/dev/null || break; sleep 1; done
+    kill -0 $WPID 2>/dev/null; gone=$(( $? == 0 ))
+    check winscp-close $(( rc + gone )) "WM_CLOSE rc=$rc, process $( [ $gone -eq 0 ] && echo exited || echo 'still running'); $(tail_log wintext-winscp-close.log)"
+    kill $WPID 2>/dev/null
+    wineserver -k
+  else
+    t0; skip winscp-window "no $WSCDIR/WinSCP.exe in this rootfs"
+    skip winscp-close "no $WSCDIR/WinSCP.exe in this rootfs"
   fi
 fi
 summary

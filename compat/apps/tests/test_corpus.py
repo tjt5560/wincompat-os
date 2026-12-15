@@ -47,10 +47,7 @@ for a in apps:
         ok(a["archive"] in ("zip", "7z"), f"{a['id']}: archive type known")
         ok(bool(a.get("member")) and bool(HEX64.match(a.get("member_sha256", ""))), f"{a['id']}: member + member_sha256 pinned")
     ok(re.match(r"^(not-run|passes-in-guest|fails-in-guest)", a["status"]) is not None, f"{a['id']}: status vocabulary")
-    if a["guest_check"].startswith("none"):
-        print(f"  --   {a['id']}: no guest check yet ({a['guest_check']})")
-    else:
-        ok(a["file"] in guest, f"{a['id']}: {a['file']} exercised by wcos-wine-tests.sh")
+    ok(a["file"] in guest, f"{a['id']}: {a['file']} exercised by wcos-wine-tests.sh")
 for t in c.get("tool", []):
     ok(bool(HEX64.match(t["sha256"])) and urlparse(t["url"]).scheme == "https", f"tool {t['id']}: pinned")
 for h in c.get("helper", []):
