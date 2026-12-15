@@ -69,7 +69,8 @@ def run_helper(exe, args=(), env_pairs=(), cwd=None, config=CONF, js=True):
     for e in env_pairs:
         cmd += ["--env", e]
     cmd += ["--"] + list(args)
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=20,
+                       env=dict(os.environ, WCOS_TEST_MODE="1"))   # unit tests may use use_gate = false
     return p, (json.loads(p.stdout) if p.stdout.strip().startswith("{") else None)
 
 
@@ -115,7 +116,7 @@ if plan:
     check(("argv: " + shlex.join(run)).replace("<pid>", "") in p2.stdout.replace("<pid>", ""), "text dry-run prints the same argv")
     check("id=" + ident in p2.stdout, "text dry-run prints the id")
     # gate off = exactly the agreed shape
-    p3, plan3 = run_client(exe, ["x"], env=clean_env(WCOS_RUN_CONFIG=GATELESS))
+    p3, plan3 = run_client(exe, ["x"], env=clean_env(WCOS_RUN_CONFIG=GATELESS, WCOS_TEST_MODE="1"))
     r3 = plan3["steps"][2]["argv"] if plan3 else []
     check(r3[r3.index("--") + 1:] == ["/usr/bin/wine", real, "x"], "use_gate=false gives the bare '-- wine EXE' shape")
     # same exe reached through a symlink: client resolves, same id
@@ -415,6 +416,70 @@ check(gate(b"go\n") == (0, "started\n"), "gate releases the app on 'go'")
 check(gate(None)[0] == 126, "gate: helper closes without 'go' -> app never starts")
 check(gate(b"nope\n") == (126, ""), "gate: wrong token -> app never starts")
 check(subprocess.run(["/bin/sh", GATE], capture_output=True).returncode == 126, "gate with no args fails closed")
+
+# --- use_gate = false guard: honoured only with WCOS_TEST_MODE=1 and a test policy (--plan --config) ---
+def guard_helper(config, test_mode):
+    e = {k: v for k, v in os.environ.items() if k != "WCOS_TEST_MODE"}
+    if test_mode:
+        e["WCOS_TEST_MODE"] = "1"
+    cmd = [sys.executable, HELPER, "--plan", "--json"] + (["--config", config] if config else []) + ["--exec", exe]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=20, env=e)
+
+BLOCKMSG = "wcos-run: blocked: use_gate=false not allowed"
+pg = guard_helper(GATELESS, False)
+check(pg.returncode == 126 and BLOCKMSG in pg.stderr, "use_gate=false without WCOS_TEST_MODE is refused with exit 126: rc=%d %r" % (pg.returncode, pg.stderr))
+pg = guard_helper(GATELESS, True)
+check(pg.returncode == 0, "use_gate=false with WCOS_TEST_MODE=1 and a test policy is honoured: rc=%d %r" % (pg.returncode, pg.stderr))
+import importlib.machinery as _m, importlib.util as _u
+_l = _m.SourceFileLoader("wcos_run_helper_guard", HELPER)
+HG = _u.module_from_spec(_u.spec_from_loader("wcos_run_helper_guard", _l)); _l.exec_module(HG)
+_saved = os.environ.get("WCOS_TEST_MODE")
+os.environ["WCOS_TEST_MODE"] = "1"
+check(HG.use_gate_allowed({"use_gate": False}, HG.CONF_PATH, True) is False,
+      "switch set but config is the installed /etc/wcos/launcher.conf (not a test policy): refused")
+check(HG.use_gate_allowed({"use_gate": False}, GATELESS, False) is False,
+      "switch set and test config, but not plan mode (real launch): refused")
+check(HG.use_gate_allowed({"use_gate": False}, None, True) is False,
+      "switch set but no --config (installed policy): refused")
+check(HG.use_gate_allowed({"use_gate": False}, GATELESS, True) is True, "switch set, plan mode, test config: honoured")
+os.environ.pop("WCOS_TEST_MODE", None)
+check(HG.use_gate_allowed({"use_gate": False}, GATELESS, True) is False, "no switch: refused even with a test config")
+check(HG.use_gate_allowed({"use_gate": True}, None, False) is True, "use_gate=true is never refused")
+if _saved is not None:
+    os.environ["WCOS_TEST_MODE"] = _saved
+# client dry-run without the switch is refused too
+pc = subprocess.run([sys.executable, RUN, "--dry-run", exe], capture_output=True, text=True,
+                    env=dict({k: v for k, v in clean_env(WCOS_RUN_CONFIG=GATELESS).items() if k != "WCOS_TEST_MODE"}), timeout=20)
+check(pc.returncode == 126 and BLOCKMSG in pc.stderr, "client dry-run: use_gate=false without WCOS_TEST_MODE refused: rc=%d" % pc.returncode)
+
+# --- gate opens no sockets while it waits for 'go' -------------------------------------------
+if os.path.isdir("/proc/self/fd"):
+    gfifo = os.path.join(tmp, "sockgate.fifo")
+    os.mkfifo(gfifo, 0o600)
+    gp = subprocess.Popen(["/bin/sh", GATE, gfifo, "--", "/bin/true"])
+    import time as _t
+    _t.sleep(0.5)
+    def socks(pid):
+        out = []
+        for fd in os.listdir("/proc/%d/fd" % pid):
+            try:
+                t = os.readlink("/proc/%d/fd/%s" % (pid, fd))
+            except OSError:
+                continue
+            if t.startswith("socket:"):
+                out.append(t)
+        return out
+    kids = subprocess.run(["ps", "-o", "pid=", "--ppid", str(gp.pid)], capture_output=True, text=True).stdout.split()
+    found = socks(gp.pid) + [x for k in kids for x in socks(int(k))]
+    blocked = gp.poll() is None
+    check(blocked and not found, "gate blocks on the FIFO and has no socket fds before 'go' (sockets: %s)" % found)
+    wfd = os.open(gfifo, os.O_WRONLY)
+    os.write(wfd, b"go\n")
+    os.close(wfd)
+    check(gp.wait(timeout=10) == 0, "gate runs the command after 'go'")
+    os.unlink(gfifo)
+else:
+    skips.append("gate socket check: /proc not available")
 
 shutil.rmtree(tmp, ignore_errors=True)
 for s in skips:

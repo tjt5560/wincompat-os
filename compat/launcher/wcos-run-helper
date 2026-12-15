@@ -116,7 +116,23 @@ def load_conf(path, plan_mode):
         raise Reject("conf-wineserver", "wineserver_scope must be wineserver or wineserver-uid")
     if conf["on_firewall_failure"] not in ("block", "allow"):
         raise Reject("conf-fw", "on_firewall_failure must be block or allow")
+    conf["_config_path"] = path
     return conf
+
+
+def use_gate_allowed(conf, config_arg, plan_mode):
+    """use_gate = false is for unit tests only and fails closed. It is honoured only when
+    WCOS_TEST_MODE=1 is in the helper's environment AND a test policy is in use. The test
+    policy is an explicit --config file (only honoured with --plan) other than the installed
+    /etc/wcos/launcher.conf. A real launch reads only the installed file and, through sudo
+    with env_reset, never sees WCOS_TEST_MODE, so it always refuses use_gate = false."""
+    if conf["use_gate"]:
+        return True
+    if os.environ.get("WCOS_TEST_MODE") != "1":
+        return False
+    if not (plan_mode and config_arg):
+        return False
+    return os.path.realpath(config_arg) != os.path.realpath(CONF_PATH)
 
 
 class PlaceholderUser:
@@ -531,6 +547,9 @@ def main(argv):
         fatal("not-root", "must run as root (through sudo); use --plan to preview")
     try:
         conf = load_conf(ns.config or CONF_PATH, ns.plan)
+        if not use_gate_allowed(conf, ns.config, ns.plan):
+            sys.stderr.write("wcos-run: blocked: use_gate=false not allowed\n")
+            return 126
         pw = resolve_user(conf, ns.plan)
         plan = make_plan(conf, pw, ns.exe, ns.cwd, ns.env, args, ns.plan)
     except Reject as e:

@@ -239,6 +239,17 @@ When `wcos-run` is already inside `/wcos.slice/app-*.scope`, it `exec`s wine dir
   only honoured with `--dry-run`/`--plan`, so this applies to the plan output until real launches
   print JSON.
 
+### 10.6.1 Lock placement (agreed with Security, Dec 15, 2026)
+
+Security agreed that scanning before the launch lock is fine. The scan steps that do not need the
+lock (open and fstat, the `State` check, `Scan` with its retry, and verdict validation) run **before**
+the helper takes the lock on `run_dir/lock` (line 441), so a slow scan does not stall other launches.
+Under the lock only these happen, in this order: the `State` re-read, the re-stat of the exe path,
+the firewall apply (already under the lock today), and writing `go`. The re-stat under the lock must
+stay, so no other launch or file change can slip in between the recheck and `go`. A `State` that
+turned `"degraded"`, or cannot be read, during the scan blocks. This replaces the lock note in
+section 10.6.
+
 ### 10.6 Conflicts and timing notes (checked against the code)
 
 - **No gate timeout.** `wcos-gate` blocks in `read` with no timeout (line 11). The helper's 10 s
@@ -260,29 +271,6 @@ When `wcos-run` is already inside `/wcos.slice/app-*.scope`, it `exec`s wine dir
 - **Exit codes.** Helper runtime failures exit 1 (line 503) and rejected input exits 2. A scan
   block exits 126 as agreed. The gate itself already exits 126 when it is not released
   (`wcos-gate` lines 8-12), so a blocked launch and a gate that never got `go` share the code.
-
-## 11. Test plan (plan only)
-
-Use a fake broker on a private bus, for example `dbus-daemon --session` with a temporary config, or
-`dbus-run-session`. `dbus-daemon` and `busctl` are installed on the build box, and the Python
-package `dbus-next` is importable. The fake broker implements `Scan`, `State` and the error replies.
-The launcher's D-Bus client is not written yet, and these tests need no QEMU.
-
-1. `clean`: launch proceeds.
-2. `malicious`: blocked, reason `detected (...)`, exit 126. Use EICAR generated at test time only,
-   never committed raw, or a fake `malicious` reply.
-3. `unscannable`, `error`, `skipped`: blocked.
-4. Broker absent: blocked, `scan unavailable`.
-5. `State` = `"degraded"`, and `State` unreadable: blocked.
-6. No reply within 30 s: blocked, `scan timed out`.
-7. `Busy` once then `clean`: allowed. `Busy` twice: blocked, `scanner busy`.
-8. `EngineUnavailable`: blocked, `scan engine unavailable`.
-9. Missing required key, wrong type, unknown verdict: blocked, `scan failed`.
-10. File replaced, resized or modified between scan and `go`: blocked, `file changed before start`.
-11. Gate teardown on a block: the gate never execs wine, the FIFO is removed, no scope left running.
-12. Join-scope path and child-exec path: blocked the same way.
-13. No bypass: no flag or environment variable lets a blocked launch through.
-14. fd leaks: none after each case.
 
 ### 10.7 Full ordering with the firewall constraints (Security) and the scope layout (Kernel)
 
@@ -337,3 +325,36 @@ Checked against the current code:
   is equivalent for the resulting cgroup path, but it is an implementation detail, and none of the
   real path has been executed yet (LAUNCHER.md status line). The scan hook's own D-Bus connection
   is a separate connection to the system bus for `org.wcos.Security1`.
+
+## 11. Test plan (plan only)
+
+Use a fake broker on a private bus, for example `dbus-daemon --session` with a temporary config, or
+`dbus-run-session`. `dbus-daemon` and `busctl` are installed on the build box, and the Python
+package `dbus-next` is importable. The fake broker implements `Scan`, `State` and the error replies.
+The launcher's D-Bus client is not written yet, and these tests need no QEMU.
+
+1. `clean`: launch proceeds.
+2. `malicious`: blocked, reason `detected (...)`, exit 126. Use EICAR generated at test time only,
+   never committed raw, or a fake `malicious` reply.
+3. `unscannable`, `error`, `skipped`: blocked.
+4. Broker absent: blocked, `scan unavailable`.
+5. `State` = `"degraded"`, and `State` unreadable: blocked.
+6. No reply within 30 s: blocked, `scan timed out`.
+7. `Busy` once then `clean`: allowed. `Busy` twice: blocked, `scanner busy`.
+8. `EngineUnavailable`: blocked, `scan engine unavailable`.
+9. Missing required key, wrong type, unknown verdict: blocked, `scan failed`.
+10. File replaced, resized or modified between scan and `go`: blocked, `file changed before start`.
+11. Gate teardown on a block: the gate never execs wine, the FIFO is removed, no scope left running.
+12. Join-scope path and child-exec path: blocked the same way.
+13. No bypass: no flag or environment variable lets a blocked launch through.
+14. fd leaks: none after each case.
+15. **Gate opens no sockets before `go`** (Security, Dec 15, 2026): the gate may be the scope's first
+    process before the firewall apply only because it is our code, runs no app code, never opens a
+    socket and only reads the FIFO. Start `wcos-gate` on a FIFO, and while it blocks check
+    `/proc/<pid>/fd` (and its child processes) for `socket:` links; there must be none. Implemented
+    host-side in `compat/launcher/tests/test_launcher.py`.
+16. **`use_gate = false` is refused outside test mode** (Security, Dec 15, 2026): it is honoured only
+    when `WCOS_TEST_MODE=1` is set and a test policy is in use; anywhere else, including the guest
+    image and runs as `wcos-app`, the launch is refused with exit 126 and
+    `wcos-run: blocked: use_gate=false not allowed`. Test the refusal without the switch, and with the
+    switch but a non-test policy. Implemented in `compat/launcher/tests/test_launcher.py`.
