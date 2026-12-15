@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> Timeframes are rough targets, not promises. Last updated: 2026-12-15 00:02 ET.
+> Timeframes are rough targets, not promises. Last updated: 2026-12-15 09:26 ET.
 
 WCOS (working name) is a new operating system that runs your Windows apps, respects your privacy,
 and stays fast and quiet. It is built on a Linux kernel with a Wine-based compatibility layer and
@@ -9,6 +9,7 @@ its own original desktop. Our guiding principles are in [PRODUCT_DIRECTION.md](P
 
 ## Phases
 **Current phase: Phase 1, Reliable Guest Environment** (as of 2026-12-14, late evening ET). Phase 0 is done.
+Phase 1 progress (2026-12-15): exits 2, 3, 4 and 6 pass in emulated QEMU on the build machine. Still open: exit 1 (repeat runs on the test PC with hardware virtualization) and exit 5 (a recorded boot where the A/B update setup marks a healthy boot good; the rollback test is written but has not run yet).
 
 The phases, in order: 0 Foundations · 1 Reliable Guest Environment · 2 Core Compatibility Expansion · 3 Desktop Shell v1 · 4 Security & Updates Hardening · 5 Installer & Dual-Boot Excellence · 6 Polish & Ecosystem.
 
@@ -38,17 +39,27 @@ Deliverables, teams and measurable exit criteria for each phase: [roadmap/PHASES
   scanner fail mode, security IPC, scanning engine, firewall defaults, working name, app order,
   malware testing, search provider, update checks, A/B update timing and funding. See
   [Decisions](#decisions-2026-12-14) below.
+- **The first app list passes in the test system** (2026-12-15). 7-Zip, PuTTY, WinSCP, the
+  SumatraPDF reader and Notepad++ all pass their checks under Wine on the WCOS kernel in emulated
+  QEMU (24 of 24 checks), along with a few command-line tools (curl, SQLite, jq, ripgrep, NASM).
+  Not yet rerun on real hardware.
+- **Apps run as a normal user, with firewall defaults at boot** (2026-12-15). In emulated QEMU,
+  Windows apps run as an ordinary (non-admin) account, the firewall blocks unsolicited inbound
+  connections and allows outbound from the moment the system boots, and two apps start in
+  separate containers. The full automated suite passed 32 of 32 on a clean tree.
 
 ## 🔨 Now / in progress
-- **More real apps, in this order:** 7-Zip (in progress, alongside Notepad++, which is done), then
-  PuTTY, WinSCP, and a simple browser or PDF reader if feasible.
-- **Safe app launcher:** every Windows app starts in its own isolated container, with its own
-  firewall rules, from one consistent launcher.
-- **Reliability on real PCs:** repeated boot and app runs on real hardware until they pass every
-  time.
+- **Reliability on real PCs:** rerun the current system on the test PC with hardware
+  virtualization, 10 boots in a row and 3 full app runs, until they pass every time.
+- **Updates that roll back:** two update slots are set up in the test system; the team is now
+  running the test that a bad boot falls back to the good slot and a healthy boot is marked good.
+- **Safe app launcher:** apps already start in their own containers; next, the security service
+  works out which app is asking, so each app gets its own firewall rules and scan decisions.
 - **Built-in security suite, first pieces:** file scanner (YARA rules plus SHA-256 signatures,
   blocking any file it cannot fully scan), quarantine and per-app firewall (inbound blocked by
   default, outbound allowed).
+- **Stronger testing:** fuzz tests for more untrusted inputs; the automated build checks count as
+  proven only after a green run on the shared remote.
 
 ## ⏭️ Next (near-term)
 - **The WCOS desktop:** taskbar you can put on any screen edge, Start menu with search at the top,
@@ -102,8 +113,8 @@ The project owner settled these on 2026-12-14. Details are in
 - **Firewall defaults:** inbound denied, outbound allowed. A simple per-app prompt or rule screen
   comes later. Quiet when healthy.
 - **Product name:** "WCOS" stays the working name; revisited before any major public marketing.
-- **Next apps:** Notepad++ (done), 7-Zip (in progress), PuTTY, WinSCP, then a simple browser or PDF
-  reader if feasible.
+- **Next apps:** Notepad++, 7-Zip, PuTTY, WinSCP, then a simple browser or PDF reader if feasible.
+  All five (with SumatraPDF as the PDF reader) pass in emulated tests as of 2026-12-15.
 - **Malware testing:** no malware-lab budget for now. Only EICAR (generated at test time) and
   synthetic tests; a real malware lab needs explicit future approval.
 - **Search provider:** neutral choice screen on first boot, no default engine forced.
@@ -115,6 +126,10 @@ The project owner settled these on 2026-12-14. Details are in
 - **Licence:** already decided earlier on 2026-12-14: MPL-2.0 with DCO sign-off.
 
 ## Changelog
+- **2026-12-15 09:26 ET:** added the first app list (7-Zip, PuTTY, WinSCP, SumatraPDF, Notepad++) and
+  normal-user apps, boot-time firewall and separate app containers to Completed, all from
+  emulated tests; Now focuses on real-PC repeat runs, update rollback and per-app identity;
+  noted which Phase 1 exits are still open.
 - **2026-12-15 00:02 ET:** added the Phases section near the top, pointing to the new
   [phased plan](roadmap/PHASES.md); current phase is Phase 1.
 - **2026-12-14 23:42 ET:** recorded the project owner's 11 decisions; replaced "Still being

@@ -5,6 +5,8 @@ Never edit paths another bot has claimed. Ask in the "WCOS Build Room" chat inst
 
 | Owner | Paths | What | Since (America/Toronto) |
 |---|---|---|---|
+| Kernel | kernel/systemd-image/ (ab-rollback-test.sh, build-image.sh AB_TEST path, work/wcos-systemd-abtest.img) | A/B rollback boots, bootcheck + watchdog modes | 2026-12-15 09:15 |
+| Security | security/scanner-proto/, docs/security/ (broker-side app_id lookup from D-Bus peer pid -> /proc/<pid>/cgroup -> app-<id>.scope) | in progress | 2026-12-15 09:27 |
 
 ## Default ownership
 - Kernel: kernel/ (config, boot scripts, rebuilds)
