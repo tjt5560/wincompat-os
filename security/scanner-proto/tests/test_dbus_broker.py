@@ -459,6 +459,8 @@ class Policy(Base):
 
     def test_policy_enforced_by_dbus_daemon(self):
         """Run a daemon with the shipped policy, our account standing in for wcos-app."""
+        if ME == 0:
+            self.skipTest("running as root; the policy deliberately allows root to own the name")
         me, mygroup = pwd.getpwuid(ME).pw_name, grp.getgrgid(MYGID).gr_name
         with open(self.POLICY, encoding="utf-8") as f:
             text = f.read().replace('user="wcos-app"', f'user="{me}"').replace('group="wcos-app"', f'group="{mygroup}"')

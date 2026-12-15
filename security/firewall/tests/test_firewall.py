@@ -22,6 +22,7 @@ FW = os.path.dirname(HERE)
 sys.path.insert(0, FW)
 import fw_policy as fp  # noqa: E402
 import wcos_fw as fw  # noqa: E402
+import cgroup2_fs  # noqa: E402
 
 GOLDEN = os.path.join(HERE, "golden")
 EXAMPLES = os.path.join(FW, "examples")
@@ -624,7 +625,10 @@ class NftSyntaxTests(unittest.TestCase):
         why = unshare_works()
         if why:
             self.skipTest(why)
-        root = "/sys/fs/cgroup"
+        root = cgroup2_fs.cgroup_root()
+        why = cgroup2_fs.cgroup2_problem(root)
+        if why:
+            self.skipTest(why)
         real = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)) and fp.CG_COMPONENT_RE.match(n)) if os.path.isdir(root) else []
         checked = []
         for name in ("default-allow", "default-deny"):
@@ -651,6 +655,9 @@ class NetnsTests(unittest.TestCase):
             self.skipTest(why)
         if not os.path.isdir("/sys/fs/cgroup") or not os.path.exists("/proc/self/cgroup"):
             self.skipTest("no cgroup2 hierarchy visible")
+        why = cgroup2_fs.cgroup2_problem("/sys/fs/cgroup")
+        if why:
+            self.skipTest(why)
         r = subprocess.run(["unshare", "-rn", sys.executable, os.path.join(HERE, "netns_probe.py")], capture_output=True, text=True, timeout=180)
         steps = [l[5:] for l in r.stdout.splitlines() if l.startswith("STEP ")]
         if r.returncode != 0 and not steps and ("nf_tables" in r.stderr or "Operation not supported" in r.stderr or "Operation not permitted" in r.stderr):
@@ -1193,6 +1200,74 @@ class AppId16HexTests(unittest.TestCase):
         self.assertTrue(fp.app_id_for_path("/opt/wcos/" + "_" * 45 + ".exe").startswith("app-" + "_" * 27 + "-"))
         self.assertEqual(fp.APP_ID_HASH_HEX, 16)
         self.assertEqual(fp.MAX_APP_ID_NAME_LEN, 31)
+
+
+class Cgroup2DetectionTests(unittest.TestCase):
+    """The nft cgroup checks run only when the cgroup root really is cgroup2; elsewhere they skip."""
+
+    def test_real_cgroup2_mount_is_recognised(self):
+        if not os.path.isdir("/sys/fs/cgroup"):
+            self.skipTest("/sys/fs/cgroup missing")
+        why = cgroup2_fs.cgroup2_problem("/sys/fs/cgroup")
+        if cgroup2_fs.mount_fstype("/sys/fs/cgroup") != "cgroup2":
+            self.assertIsNotNone(why)
+            self.skipTest(why)
+        self.assertIsNone(why)
+
+    def test_plain_directory_is_not_cgroup2(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "a", "b"))
+        why = cgroup2_fs.cgroup2_problem(d)
+        self.assertIsNotNone(why)
+        self.assertIn("not a cgroup2 filesystem", why)
+        self.assertIsNotNone(cgroup2_fs.cgroup2_problem(os.path.join(d, "missing")))
+
+    def test_hybrid_layout_is_not_cgroup2(self):
+        # /proc/self/mounts view of a hybrid host: tmpfs at /sys/fs/cgroup, cgroup2 only at unified/
+        m = tempfile.NamedTemporaryFile("w", delete=False)
+        self.addCleanup(os.unlink, m.name)
+        m.write("tmpfs /sys/fs/cgroup tmpfs rw 0 0\n"
+                "cgroup /sys/fs/cgroup/cpu cgroup rw,cpu 0 0\n"
+                "cgroup2 /sys/fs/cgroup/unified cgroup2 rw 0 0\n")
+        m.close()
+        self.assertEqual(cgroup2_fs.mount_fstype("/sys/fs/cgroup", m.name), "tmpfs")
+        self.assertEqual(cgroup2_fs.mount_fstype("/sys/fs/cgroup/unified/x", m.name), "cgroup2")
+
+    def _fake_root(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for n in ("a", "b", "c", "d", "e"):
+            os.makedirs(os.path.join(d, n))
+        return d
+
+    def test_nft_syntax_check_skips_without_cgroup2(self):
+        d = self._fake_root()
+        old = os.environ.get("WCOS_TEST_CGROUP_ROOT")
+        os.environ["WCOS_TEST_CGROUP_ROOT"] = d
+        self.addCleanup(lambda: os.environ.__setitem__("WCOS_TEST_CGROUP_ROOT", old) if old is not None
+                        else os.environ.pop("WCOS_TEST_CGROUP_ROOT", None))
+        t = NftSyntaxTests("test_generated_rulesets_pass_nft_check")
+        res = unittest.TestResult()
+        t.run(res)
+        self.assertEqual(res.failures + res.errors, [])
+        if not NFT_BIN or unshare_works():
+            self.skipTest("nft or unshare unavailable; the earlier skip applies")
+        self.assertEqual(len(res.skipped), 1, res.skipped)
+        self.assertIn("not a cgroup2 filesystem", res.skipped[0][1])
+
+    def test_nft_syntax_check_runs_on_real_cgroup2(self):
+        if cgroup2_fs.cgroup2_problem("/sys/fs/cgroup"):
+            self.skipTest("host has no cgroup2 at /sys/fs/cgroup")
+        saved = os.environ.pop("WCOS_TEST_CGROUP_ROOT", None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "WCOS_TEST_CGROUP_ROOT", saved)
+        t = NftSyntaxTests("test_generated_rulesets_pass_nft_check")
+        res = unittest.TestResult()
+        t.run(res)
+        self.assertEqual(res.failures + res.errors, [])
+        if NFT_BIN and not unshare_works():
+            self.assertEqual(res.skipped, [], "must not skip on a real cgroup2 host")
 
 
 if __name__ == "__main__":

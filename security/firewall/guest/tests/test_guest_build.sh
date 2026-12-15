@@ -32,11 +32,16 @@ NFT=$(command -v nft || true); [ -n "$NFT" ] || for c in /usr/sbin/nft /sbin/nft
 if [ -z "$NFT" ]; then skip "nft -c: nft not installed"
 elif ! unshare -rn true >/dev/null 2>&1; then skip "nft -c: unshare -rn not permitted"
 else
-  # nft resolves cgroup paths at check time, so each rule's fictional path is mapped to a real cgroup dir of the same depth
+  # nft resolves 'socket cgroupv2' paths at check time, so each rule's fictional path is mapped to a real cgroup dir of
+  # the same depth. That only works if the cgroup root is really a cgroup2 mount (not cgroup v1/hybrid); otherwise skip.
+  # WCOS_TEST_CGROUP_ROOT overrides the root for testing the skip path only.
+  CGROOT=${WCOS_TEST_CGROUP_ROOT:-/sys/fs/cgroup}
+  if ! CGWHY=$(python3 "$G/../tests/cgroup2_fs.py" "$CGROOT" 2>&1); then skip "nft -c: $CGWHY"
+  else
   python3 - "$R" "$TMP/checked" <<'PY'
 import os, re, sys
 rules, out = sys.argv[1:3]
-root = "/sys/fs/cgroup"
+root = os.environ.get("WCOS_TEST_CGROUP_ROOT") or "/sys/fs/cgroup"
 real = {1: [], 2: []}
 for d1 in sorted(os.listdir(root)) if os.path.isdir(root) else []:
     p1 = os.path.join(root, d1)
@@ -48,7 +53,7 @@ for d1 in sorted(os.listdir(root)) if os.path.isdir(root) else []:
             real[2].append(d1 + "/" + d2)
 os.makedirs(out, exist_ok=True)
 if not real[1] or not real[2]:
-    open(os.path.join(out, "SKIP"), "w").write("no real cgroup directories of depth 1 and 2 under /sys/fs/cgroup\n")
+    open(os.path.join(out, "SKIP"), "w").write("no real cgroup directories of depth 1 and 2 under " + root + "\n")
     sys.exit(0)
 for n in ("allow", "deny", "denyunset", "wsallow", "wstest", "fallback"):
     s = open(os.path.join(rules, n + ".nft")).read()
@@ -62,6 +67,7 @@ PY
     done
     printf 'table inet wcos_fw {\n\tchain c {\n\t\tnot-a-statement\n\t}\n}\n' > "$TMP/broken.nft"
     if unshare -rn "$NFT" -c -f "$TMP/broken.nft" >/dev/null 2>&1; then bad "nft -c sanity: a broken ruleset was accepted"; else ok "nft -c sanity: a broken ruleset is rejected"; fi
+  fi
   fi
 fi
 

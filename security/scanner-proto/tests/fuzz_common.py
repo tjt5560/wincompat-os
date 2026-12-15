@@ -48,15 +48,17 @@ def mutate(rnd: random.Random, seed: bytes, rounds: int | None = None) -> bytes:
     return bytes(d)
 
 
-def run(name: str, fuzz_one, seeds, description: str = "") -> int:
+def run(name: str, fuzz_one, seeds, description: str = "", default_iterations: int = 30000,
+        default_max_seconds: float = 60.0, report_rate: bool = False, warn_below_rate: float | None = None,
+        warn_hint: str = "") -> int:
     """fuzz_one(data: bytes) must return normally for every input (it asserts its own invariants).
     The seeded loop derives each input from one of seeds; atheris feeds it raw bytes that the target
     maps onto a seed itself (see the target's fuzz_one)."""
     ap = argparse.ArgumentParser(description=description)
-    ap.add_argument("--iterations", type=int, default=int(os.environ.get("WCOS_FUZZ_ITERATIONS", "30000")))
+    ap.add_argument("--iterations", type=int, default=int(os.environ.get("WCOS_FUZZ_ITERATIONS", str(default_iterations))))
     ap.add_argument("--seed", type=int, default=int(os.environ.get("WCOS_FUZZ_SEED", "1214")))
     ap.add_argument("--atheris", action="store_true")
-    ap.add_argument("--max-seconds", type=float, default=float(os.environ.get("WCOS_FUZZ_SECONDS", "60")))
+    ap.add_argument("--max-seconds", type=float, default=float(os.environ.get("WCOS_FUZZ_SECONDS", str(default_max_seconds))))
     args, rest = ap.parse_known_args()
     if args.atheris or os.environ.get("WCOS_FUZZ_ENGINE") == "atheris":
         try:
@@ -83,5 +85,15 @@ def run(name: str, fuzz_one, seeds, description: str = "") -> int:
             raise
         if time.monotonic() - t0 > args.max_seconds:
             break
-    print(f"{name} OK: seed {args.seed}, {n} inputs in {time.monotonic() - t0:.1f} s, no crashes, hangs or invariant violations")
+    elapsed = time.monotonic() - t0
+    if not report_rate:
+        print(f"{name} OK: seed {args.seed}, {n} inputs in {elapsed:.1f} s, no crashes, hangs or invariant violations")
+        return 0
+    rate = n / elapsed if elapsed > 0 else float(n)
+    stopped = f", stopped at the {args.max_seconds:g} s cap before {args.iterations} inputs" if n < args.iterations else ""
+    print(f"{name} OK ({n} inputs in {elapsed:.1f} s, {rate:.0f}/s{stopped}): seed {args.seed}, "
+          f"no crashes, hangs or invariant violations")
+    if warn_below_rate is not None and rate < warn_below_rate:
+        print(f"{name} WARN: {rate:.0f} inputs/s is below the {warn_below_rate:g}/s floor; the run is still valid "
+              f"but much slower than expected{': ' + warn_hint if warn_hint else ''}")
     return 0

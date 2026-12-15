@@ -117,5 +117,11 @@ def atheris_entry(data: bytes) -> None:
 
 
 if __name__ == "__main__":
+    # 30000 inputs stays the target; a 20 s wall-clock cap keeps a slow host (e.g. the openssl CLI backend,
+    # about 3 process spawns per input) from eating the smoke entry's 120 s timeout. The input count and
+    # rate are always printed, and a rate below 1000/s prints a WARN line, so a slowdown stays visible.
     sys.exit(fc.run("fuzz_manifest", fuzz_one if "--atheris" not in sys.argv else atheris_entry, SEEDS,
-                    __doc__.strip().splitlines()[0]))
+                    __doc__.strip().splitlines()[0], default_max_seconds=20.0, report_rate=True,
+                    warn_below_rate=1000,
+                    warn_hint="check the Ed25519 backend (WCOS_ED25519_BACKEND; the openssl CLI fallback "
+                              "spawns a process per signature and verification)"))
