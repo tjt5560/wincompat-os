@@ -91,7 +91,7 @@ for b in bundles:
     if not b["guest_check"].startswith("none"):
         ok(b["install_dir"] in guest, f"{b['id']}: install_dir used by wcos-wine-tests.sh")
 
-scratch = pathlib.Path(os.environ.get("WCOS_CORPUS_TEST_SCRATCH", "/tmp/npp-scratch"))
+scratch = pathlib.Path(os.environ.get("WCOS_CORPUS_TEST_SCRATCH", "/tmp/wcos-corpus-scratch"))
 repo_cache = ROOT / "kernel/boot/work/app-cache"
 caches = [d for d in (scratch / "app-cache", repo_cache) if d.is_dir()]
 def cached(name):

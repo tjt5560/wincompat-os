@@ -208,27 +208,45 @@ if command -v Xvfb >/dev/null; then
     t0; wine "$NPP" -multiInst -nosession 'Z:\tmp\npp\npp-hello.txt' >$R/notepadpp.log 2>&1 &
     run wintext-npp.log wine $APPS/wcos-wintext.exe --class 'Notepad++' 'npp-hello.txt - Notepad++' 180; rc=$?
     sed 's/^/  | /' $R/wintext-npp.log
-    has wintext-npp.log 'title=npp-hello.txt - Notepad++'; tt=$?
+    # The title is "<path>npp-hello.txt - Notepad++<suffix>": Notepad++ shows the path it was given
+    # (here Z:\tmp\npp\) and appends " [Administrator]" when the process is elevated (Wine as root).
+    # Match "npp-hello.txt - Notepad++" as the file part and print the path prefix and any suffix.
+    NPPTITLE=$(sed -n 's/^WINTEXT title=//p' $R/wintext-npp.log | head -1)
+    NPPKEY='npp-hello.txt - Notepad++'
+    case "$NPPTITLE" in *"$NPPKEY"*) tt=0 ;; *) tt=1 ;; esac
+    NPPPRE=; NPPSUF=
+    if [ $tt -eq 0 ]; then NPPPRE=${NPPTITLE%%"$NPPKEY"*}; NPPSUF=${NPPTITLE#*"$NPPKEY"}; fi
     has wintext-npp.log 'class=Notepad++'; cl=$?
-    check notepadpp-window $(( rc + tt + cl )) "wintext rc=$rc title-ok=$((1 - tt)) class-ok=$((1 - cl)); $NPLUG plugin DLLs in $NPPDIR/plugins"
-    # Editor text: Scintilla SCI_GETTEXT through wcos-wintext (compared with CR removed).
+    check notepadpp-window $(( rc + tt + cl )) "wintext rc=$rc title-ok=$((1 - tt)) class-ok=$((1 - cl)) title-path-prefix='$NPPPRE' title-suffix='$NPPSUF'; $NPLUG plugin DLLs in $NPPDIR/plugins"
+    # Editor text: wcos-wintext reads the Scintilla control with WM_GETTEXT (compared with CR removed).
+    # (SCI_GETTEXT would need a buffer inside the Notepad++ process, so it came back empty.)
     sed -n 's/^WINTEXT scintilla=//p' $R/wintext-npp.log > $NP/sci.txt
     tr -d '\r' < $NP/npp-hello.txt | sed 's/$/\\n/' | tr -d '\n' > $NP/want.txt
     if [ -s $NP/sci.txt ] && [ "$(cat $NP/sci.txt)" = "$(cat $NP/want.txt)" ]; then sc=0; else sc=1; fi
-    check notepadpp-scintilla-text $sc "$(grep -m1 'sci_class=\|sci_encoding=' $R/wintext-npp.log | tr '\n' ' '); got: $(head -c 90 $NP/sci.txt)"
+    check notepadpp-scintilla-text $sc "$(grep -E '^WINTEXT (sci_class|sci_count|sci_encoding|scintilla_len_wm)=' $R/wintext-npp.log | sed 's/^WINTEXT //' | tr '\n' ' '); got: $(head -c 90 $NP/sci.txt)"
     xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/notepadpp.png 2>/dev/null && echo "WCOS-WINE: screenshot notepadpp.png $(stat -c %s $R/notepadpp.png) bytes"
-    # Save as: type a marker line, Ctrl+Alt+S to Z:\tmp\npp\npp-saveas.txt; fallback Ctrl+S on the
-    # opened file if the copy was not written. Pass = the saved file contains the marker.
-    t0; run wintext-npp-save.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --type 'WCOS-SAVEAS-MARKER ' --saveas 'Z:\tmp\npp\npp-saveas.txt' 'npp-hello.txt - Notepad++' 30
+    # Save as: post the marker to the editor (WM_CHAR, no keyboard focus needed), then Notepad++'s
+    # File > Save As command (IDM_FILE_SAVEAS 41008, from the public menuCmdID.h) and fill in the dialog it
+    # opens. If the copy was not written, fall back to File > Save (IDM_FILE_SAVE 41006) on the opened file.
+    # Pass = the marker is in the saved copy (or, for the fallback, in the original file). On failure the
+    # visible top-level windows are listed (--dump) and a screenshot is kept, to show which dialog is open.
+    t0; run wintext-npp-save.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --sci-type 'WCOS-SAVEAS-MARKER ' --cmd 41008 --dialog-file 'Z:\tmp\npp\npp-saveas.txt' --dump 'npp-hello.txt - Notepad++' 30
+    sed 's/^/  | save-as: /' $R/wintext-npp-save.log
     how="save-as"
     if ! grep -q WCOS-SAVEAS-MARKER $NP/npp-saveas.txt 2>/dev/null; then
-      run wintext-npp-save2.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --save 'Notepad++' 30
-      how="Ctrl+S fallback"
+      run wintext-npp-save2.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --cmd 41006 --dump 'Notepad++' 30
+      sed 's/^/  | save: /' $R/wintext-npp-save2.log
+      how="File>Save fallback"
     fi
     if grep -q WCOS-SAVEAS-MARKER $NP/npp-saveas.txt 2>/dev/null; then sv=0; elif [ "$how" != "save-as" ] && grep -q WCOS-SAVEAS-MARKER $NP/npp-hello.txt; then sv=0; else sv=1; fi
-    check notepadpp-save-as $sv "$how; saveas file $( [ -f $NP/npp-saveas.txt ] && echo present || echo absent); marker in saveas=$(grep -c WCOS-SAVEAS-MARKER $NP/npp-saveas.txt 2>/dev/null || echo 0) in original=$(grep -c WCOS-SAVEAS-MARKER $NP/npp-hello.txt)"
+    check notepadpp-save-as $sv "$how; saveas file $( [ -f $NP/npp-saveas.txt ] && echo present || echo absent); marker in saveas=$(grep -c WCOS-SAVEAS-MARKER $NP/npp-saveas.txt 2>/dev/null || echo 0) in original=$(grep -c WCOS-SAVEAS-MARKER $NP/npp-hello.txt); $(grep -E '^WINTEXT (sci-type|cmd|dialog|dialog-file)' $R/wintext-npp-save.log | sed 's/^WINTEXT //' | tr '\n' ' ')"
+    if [ $sv -ne 0 ]; then
+      run wintext-npp-dump.log wine $APPS/wcos-wintext.exe --class '*' --dump 'Notepad++' 10
+      sed 's/^/  | save-as FAIL windows: /' $R/wintext-npp-dump.log
+      xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/notepadpp-saveas-fail.png 2>/dev/null && echo "WCOS-WINE: screenshot notepadpp-saveas-fail.png $(stat -c %s $R/notepadpp-saveas-fail.png) bytes"
+    fi
     # If the save step left unsaved changes, Notepad++ would ask "save?" on close; save first.
-    t0; run wintext-npp-save3.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --save 'Notepad++' 30
+    t0; run wintext-npp-save3.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --cmd 41006 'Notepad++' 30
     run wintext-npp-close.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --close 'Notepad++' 30; rc=$?
     for i in $(seq 1 30); do pgrep -f 'notepad++' >/dev/null || break; sleep 1; done
     pgrep -f 'notepad++' >/dev/null; gone=$(( $? == 0 ))
