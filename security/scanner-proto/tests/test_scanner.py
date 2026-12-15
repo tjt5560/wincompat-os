@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Tests for the WCOS security-suite prototype scanner and quarantine.
+
+The EICAR test string is assembled at run time from three pieces, written only into a
+temporary directory, and deleted with that directory. It is never stored in the repo.
+"""
+import hashlib
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROTO = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(PROTO))
+SCAN = os.path.join(PROTO, "wcos_scan.py")
+sys.path.insert(0, PROTO)
+import quarantine as qmod  # noqa: E402
+
+# EICAR standard anti-malware test string, split so the literal does not appear in source.
+EICAR_PIECES = (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}", b"$EICAR-STANDARD-", b"ANTIVIRUS-TEST-FILE!$H+H*")
+EICAR_SHA256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+
+
+def eicar_bytes() -> bytes:
+    return b"".join(EICAR_PIECES)
+
+
+def run_scan(*args):
+    p = subprocess.run([sys.executable, SCAN, *args], capture_output=True, text=True, timeout=120)
+    return p.returncode, p.stdout, p.stderr
+
+
+class ScanTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="wcos-sec-test-")
+        self.target = os.path.join(self.tmp, "target")
+        self.store = os.path.join(self.tmp, "quarantine")
+        os.makedirs(os.path.join(self.target, "sub"))
+        self.eicar = os.path.join(self.target, "sub", "eicar.com")
+        with open(self.eicar, "wb") as f:
+            f.write(eicar_bytes())
+        with open(os.path.join(self.target, "notes.txt"), "w") as f:
+            f.write("just some clean notes\n")
+        self.synthetic = os.path.join(self.target, "synthetic.bin")
+        with open(self.synthetic, "wb") as f:
+            f.write(b"xx " + b"WCOS-" + b"SYNTHETIC-MALWARE-" + b"MARKER-001 yy")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_eicar_pieces_are_correct(self):
+        self.assertEqual(len(eicar_bytes()), 68)
+        self.assertEqual(hashlib.sha256(eicar_bytes()).hexdigest(), EICAR_SHA256)
+
+    def test_detects_eicar_and_synthetic_marker(self):
+        code, out, err = run_scan("scan", self.target, "--json", "--store", self.store)
+        self.assertEqual(code, 1, out + err)
+        res = json.loads(out)
+        by_name = {os.path.basename(r["path"]): r for r in res["results"]}
+        self.assertEqual(res["summary"]["files_scanned"], 3)
+        self.assertEqual(res["summary"]["detected"], 2)
+        e = by_name["eicar.com"]
+        self.assertEqual(e["verdict"], "malicious")
+        engines = {(d["engine"], d["name"]) for d in e["detections"]}
+        self.assertIn(("sha256", "EICAR-Test-File (sha256)"), engines)
+        if res["summary"]["yara_available"]:
+            self.assertIn(("yara", "WCOS_EICAR_Test_File"), engines)
+        self.assertEqual(by_name["notes.txt"]["verdict"], "clean")
+        self.assertIn("WCOS_Synthetic_Test_Marker",
+                      [d["name"] for d in by_name["synthetic.bin"]["detections"]])
+
+    def test_eicar_appended_to_pe_fixture_and_pe_info(self):
+        fixture = os.path.join(REPO, "compat", "peloader", "fixtures", "bin", "hello_crt.exe")
+        if not os.path.isfile(fixture):
+            self.skipTest("PE fixture not built")
+        infected = os.path.join(self.tmp, "hello_with_eicar.exe")
+        with open(fixture, "rb") as f, open(infected, "wb") as g:
+            g.write(f.read() + eicar_bytes())
+        code, out, _ = run_scan("scan", fixture, infected, "--json", "--store", self.store)
+        res = {os.path.basename(r["path"]): r for r in json.loads(out)["results"]}
+        self.assertEqual(res["hello_crt.exe"]["verdict"], "clean")
+        self.assertEqual(res["hello_crt.exe"]["pe"]["machine"], "x86-64")
+        self.assertEqual(res["hello_with_eicar.exe"]["verdict"], "malicious")
+        self.assertEqual(code, 1)
+
+    def test_clean_directory_exit_zero(self):
+        clean = os.path.join(self.tmp, "clean")
+        os.makedirs(clean)
+        for i in range(5):
+            with open(os.path.join(clean, f"f{i}.txt"), "w") as f:
+                f.write(f"clean file {i}\n")
+        code, out, _ = run_scan("scan", clean, "--store", self.store)
+        self.assertEqual(code, 0, out)
+        self.assertIn("5 files, 0 detected", out)
+
+    def test_repo_sources_have_no_false_positives(self):
+        # Scan the project's own source/docs (excluding build outputs) as a tiny clean corpus.
+        paths = [os.path.join(REPO, d) for d in ("docs", "compat/peloader/src", "security", "testing/smoke")]
+        code, out, _ = run_scan("scan", *[p for p in paths if os.path.exists(p)], "--json", "--store", self.store)
+        res = json.loads(out)
+        flagged = [r["path"] for r in res["results"] if r["verdict"] == "malicious"]
+        self.assertEqual(flagged, [])
+        self.assertEqual(code, 0)
+        self.assertGreater(res["summary"]["files_scanned"], 10)
+
+    def test_symlink_not_followed(self):
+        link = os.path.join(self.target, "link_to_eicar")
+        os.symlink(self.eicar, link)
+        code, out, _ = run_scan("scan", self.target, "--json", "--store", self.store)
+        paths = [os.path.basename(r["path"]) for r in json.loads(out)["results"]]
+        self.assertNotIn("link_to_eicar", paths)
+
+    def test_missing_path_is_error(self):
+        code, _, err = run_scan("scan", os.path.join(self.tmp, "does-not-exist"))
+        self.assertEqual(code, 2)
+        self.assertIn("no such file", err)
+
+    def test_quarantine_via_cli_and_restore(self):
+        with open(self.eicar, "rb") as f:
+            before = hashlib.sha256(f.read()).hexdigest()
+        os.chmod(self.eicar, 0o744)
+        code, out, err = run_scan("scan", self.target, "--quarantine", "--store", self.store)
+        self.assertEqual(code, 1, out + err)
+        self.assertFalse(os.path.exists(self.eicar), "detected file must be moved")
+        self.assertFalse(os.path.exists(self.synthetic))
+        code, out, _ = run_scan("quarantine", "list", "--json", "--store", self.store)
+        items = json.loads(out)
+        self.assertEqual(len(items), 2)
+        item = [m for m in items if m["original_path"] == self.eicar][0]
+        self.assertEqual(item["mode"], 0o744)
+        blob = os.path.join(self.store, item["id"] + ".qbin")
+        with open(blob, "rb") as f:
+            stored = f.read()
+        self.assertNotIn(eicar_bytes(), stored, "stored content must be scrambled")
+        self.assertEqual(stat.S_IMODE(os.stat(blob).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.store).st_mode), 0o700)
+        code, out, err = run_scan("quarantine", "restore", item["id"], "--store", self.store)
+        self.assertEqual(code, 0, out + err)
+        with open(self.eicar, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), before)
+        self.assertEqual(stat.S_IMODE(os.stat(self.eicar).st_mode), 0o744)
+        self.assertEqual(len(qmod.list_quarantine(self.store)), 1)
+
+
+class QuarantineUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="wcos-sec-q-")
+        self.store = os.path.join(self.tmp, "store")
+        self.f = os.path.join(self.tmp, "victim.txt")
+        with open(self.f, "w") as f:
+            f.write("content")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_restore_refuses_overwrite(self):
+        meta = qmod.quarantine_file(self.f, self.store)
+        with open(self.f, "w") as f:
+            f.write("new file at same path")
+        with self.assertRaises(qmod.QuarantineError):
+            qmod.restore_file(self.store, meta["id"])
+        dest = os.path.join(self.tmp, "elsewhere.txt")
+        self.assertEqual(qmod.restore_file(self.store, meta["id"], dest=dest), dest)
+        with open(dest) as f:
+            self.assertEqual(f.read(), "content")
+
+    def test_delete(self):
+        meta = qmod.quarantine_file(self.f, self.store)
+        qmod.delete_file(self.store, meta["id"])
+        self.assertEqual(qmod.list_quarantine(self.store), [])
+        self.assertFalse(os.path.exists(self.f))
+
+    def test_bad_ids_rejected(self):
+        for bad in ("../../etc/passwd", "", ".hidden", "nope"):
+            with self.assertRaises(qmod.QuarantineError):
+                qmod.restore_file(self.store, bad)
+
+    def test_corrupt_blob_detected(self):
+        meta = qmod.quarantine_file(self.f, self.store)
+        with open(os.path.join(self.store, meta["id"] + ".qbin"), "wb") as f:
+            f.write(b"tampered")
+        with self.assertRaises(qmod.QuarantineError):
+            qmod.restore_file(self.store, meta["id"])
+
+    def test_directory_rejected(self):
+        with self.assertRaises(qmod.QuarantineError):
+            qmod.quarantine_file(self.tmp, self.store)
+
+    def test_mtime_preserved(self):
+        os.utime(self.f, ns=(1_600_000_000_000_000_000, 1_600_000_000_123_456_789))
+        meta = qmod.quarantine_file(self.f, self.store)
+        qmod.restore_file(self.store, meta["id"])
+        self.assertEqual(os.stat(self.f).st_mtime_ns, 1_600_000_000_123_456_789)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

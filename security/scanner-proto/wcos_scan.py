@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""wcos-scan prototype (M0): on-demand scanner for the WCOS built-in security suite.
+
+Engines: YARA rules (if the `yara` Python module is installed) + a SHA-256 block list.
+PE files get basic header info (machine, section count) attached to the verdict.
+
+  wcos_scan.py scan PATH [PATH...] [--quarantine] [--store DIR] [--json] [--rules FILE] [--hashes FILE]
+  wcos_scan.py quarantine list|restore|delete [--store DIR] [ID] [--to PATH] [--overwrite]
+
+Exit codes: 0 = nothing detected, 1 = detections found, 2 = usage or runtime error.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import stat
+import struct
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import quarantine as qmod  # noqa: E402
+
+try:
+    import yara  # type: ignore
+except ImportError:  # hash engine still works without YARA
+    yara = None
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_RULES = os.path.join(HERE, "rules", "wcos-test.yar")
+DEFAULT_HASHES = os.path.join(HERE, "rules", "hashes.json")
+DEFAULT_STORE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
+                             "wcos-sec", "quarantine")
+MAX_FILE_SIZE = 512 * 1024 * 1024
+
+PE_MACHINES = {0x014C: "i386", 0x8664: "x86-64", 0xAA64: "arm64"}
+
+
+def load_hashes(path: str) -> dict:
+    if not path or not os.path.isfile(path):
+        return {}
+    with open(path) as f:
+        return {k.lower(): v for k, v in json.load(f).get("sha256", {}).items()}
+
+
+def compile_rules(paths: list):
+    if yara is None:
+        return None
+    files = {}
+    for p in paths:
+        if os.path.isdir(p):
+            for n in sorted(os.listdir(p)):
+                if n.endswith((".yar", ".yara")):
+                    files[n] = os.path.join(p, n)
+        elif os.path.isfile(p):
+            files[os.path.basename(p)] = p
+    return yara.compile(filepaths=files) if files else None
+
+
+def pe_info(data: bytes) -> dict | None:
+    """Minimal PE header read: returns None if not a PE file."""
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    (lfanew,) = struct.unpack_from("<I", data, 0x3C)
+    if lfanew + 24 > len(data) or data[lfanew:lfanew + 4] != b"PE\0\0":
+        return None
+    machine, nsections = struct.unpack_from("<HH", data, lfanew + 4)
+    return {"machine": PE_MACHINES.get(machine, hex(machine)), "sections": nsections}
+
+
+def iter_files(paths: list, store: str):
+    store_real = os.path.realpath(store)
+    for p in paths:
+        if os.path.islink(p):
+            continue
+        if os.path.isfile(p):
+            yield p
+        elif os.path.isdir(p):
+            for root, dirs, files in os.walk(p):
+                dirs[:] = [d for d in dirs if os.path.realpath(os.path.join(root, d)) != store_real]
+                for n in files:
+                    fp = os.path.join(root, n)
+                    if not os.path.islink(fp):
+                        yield fp
+        else:
+            raise FileNotFoundError(p)
+
+
+def scan_file(path: str, rules, hashes: dict) -> dict:
+    t0 = time.monotonic()
+    res = {"path": path, "verdict": "clean", "detections": [], "sha256": None}
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            res["verdict"] = "skipped"
+            res["reason"] = "not a regular file"
+            return res
+        if st.st_size > MAX_FILE_SIZE:
+            res["verdict"] = "skipped"
+            res["reason"] = "larger than size limit"
+            return res
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        res["verdict"] = "error"
+        res["reason"] = str(e)
+        return res
+    digest = hashlib.sha256(data).hexdigest()
+    res["sha256"] = digest
+    res["size"] = len(data)
+    pe = pe_info(data)
+    if pe:
+        res["pe"] = pe
+    if digest in hashes:
+        res["detections"].append({"engine": "sha256", "name": hashes[digest]})
+    if rules is not None:
+        for m in rules.match(data=data, timeout=30):
+            res["detections"].append({"engine": "yara", "name": m.rule})
+    if res["detections"]:
+        res["verdict"] = "malicious"
+    res["ms"] = round((time.monotonic() - t0) * 1000, 2)
+    return res
+
+
+def cmd_scan(a) -> int:
+    rules = compile_rules(a.rules or [DEFAULT_RULES])
+    hashes = load_hashes(a.hashes or DEFAULT_HASHES)
+    engines = (["yara"] if rules is not None else []) + (["sha256"] if hashes else [])
+    if not engines:
+        print("wcos-scan: no detection engine available (install python3-yara or provide --hashes)",
+              file=sys.stderr)
+        return 2
+    results, detected = [], 0
+    t0 = time.monotonic()
+    try:
+        files = list(iter_files(a.paths, a.store))
+    except FileNotFoundError as e:
+        print(f"wcos-scan: no such file or directory: {e}", file=sys.stderr)
+        return 2
+    for fp in files:
+        r = scan_file(fp, rules, hashes)
+        if r["verdict"] == "malicious":
+            detected += 1
+            if a.quarantine:
+                try:
+                    meta = qmod.quarantine_file(fp, a.store, r["detections"])
+                    r["quarantined_as"] = meta["id"]
+                except qmod.QuarantineError as e:
+                    r["quarantine_error"] = str(e)
+        results.append(r)
+    summary = {"files_scanned": len(results), "detected": detected, "engines": engines,
+               "yara_available": yara is not None, "seconds": round(time.monotonic() - t0, 3)}
+    if a.json:
+        print(json.dumps({"summary": summary, "results": results}, indent=2))
+    else:
+        print(f"wcos-scan prototype: engines={'+'.join(engines)}")
+        for r in results:
+            if r["verdict"] == "malicious":
+                names = ", ".join(f"{d['name']} [{d['engine']}]" for d in r["detections"])
+                extra = f" -> quarantined as {r['quarantined_as']}" if "quarantined_as" in r else ""
+                pe = f" (PE {r['pe']['machine']}, {r['pe']['sections']} sections)" if "pe" in r else ""
+                print(f"DETECTED  {r['path']}{pe}: {names}{extra}")
+            elif r["verdict"] in ("error", "skipped"):
+                print(f"{r['verdict'].upper():9} {r['path']}: {r.get('reason', '')}")
+            elif a.verbose:
+                print(f"clean     {r['path']}")
+        print(f"scanned {summary['files_scanned']} files, {detected} detected, {summary['seconds']} s")
+    return 1 if detected else 0
+
+
+def cmd_quarantine(a) -> int:
+    try:
+        if a.action == "list":
+            items = qmod.list_quarantine(a.store)
+            if a.json:
+                print(json.dumps(items, indent=2))
+            else:
+                for m in items:
+                    names = ", ".join(d["name"] for d in m["detections"])
+                    print(f"{m['id']}  {m['original_path']}  {m['size']} B  {names}")
+                print(f"{len(items)} item(s) in {a.store}")
+        elif a.action == "restore":
+            if not a.id:
+                print("restore needs an ID", file=sys.stderr)
+                return 2
+            print("restored", qmod.restore_file(a.store, a.id, a.to, a.overwrite))
+        elif a.action == "delete":
+            if not a.id:
+                print("delete needs an ID", file=sys.stderr)
+                return 2
+            qmod.delete_file(a.store, a.id)
+            print("deleted", a.id)
+    except qmod.QuarantineError as e:
+        print(f"quarantine: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="wcos-scan", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("scan", help="scan files or directories")
+    s.add_argument("paths", nargs="+")
+    s.add_argument("--quarantine", action="store_true", help="move detected files to quarantine")
+    s.add_argument("--store", default=DEFAULT_STORE)
+    s.add_argument("--rules", action="append", help="YARA rule file or directory (repeatable)")
+    s.add_argument("--hashes", help="SHA-256 block list (JSON)")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("-v", "--verbose", action="store_true")
+    q = sub.add_parser("quarantine", help="manage quarantined files")
+    q.add_argument("action", choices=["list", "restore", "delete"])
+    q.add_argument("id", nargs="?")
+    q.add_argument("--store", default=DEFAULT_STORE)
+    q.add_argument("--to", help="restore to this path instead of the original")
+    q.add_argument("--overwrite", action="store_true")
+    q.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    return cmd_scan(a) if a.cmd == "scan" else cmd_quarantine(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

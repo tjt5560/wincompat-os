@@ -1,0 +1,80 @@
+# Built-in security suite — M2 to M4 roadmap specs (short)
+
+Companion to [M1_SPEC.md](M1_SPEC.md). Architecture:
+[docs/security/SECURITY_SUITE_ARCHITECTURE.md](../docs/security/SECURITY_SUITE_ARCHITECTURE.md).
+Dates follow the 36-month plan in [docs/PROJECT_PLAN.md](../docs/PROJECT_PLAN.md).
+
+## M2 (due M18, daily-driver alpha window M14–M18)
+
+Scope:
+- **Real-time protection:** fanotify permission events (`FAN_OPEN_EXEC_PERM`, `FAN_CLOSE_WRITE`)
+  dispatched by `wcos-secd` to the sandboxed engine; verdict cache; exclusions.
+- **Process monitor:** BPF-LSM exec/fork/exit/rename/connect events; Wine process map (PID,
+  prefix, wineserver, PE path) so Windows apps and native processes appear in one view.
+- **Behavioural rules v1:** simple, explainable rules (e.g. a process rapidly rewriting many
+  documents; autorun writes), producing `suspicious` alerts.
+- **Automatic definition updates:** signed manifests, A/B slots, automatic rollback, jittered
+  schedule, offline update file.
+- **Security Center UI v1** in Settings (Shell M2, M15): protection status, scan buttons,
+  protection history, quarantine, firewall, updates, telemetry toggle (off). Original design.
+- **AMSI-compatible provider stub** in the Wine fork (public AMSI docs only), forwarding buffers
+  to the broker.
+- Privilege separation complete: unprivileged seccomp-sandboxed engine, minimal broker.
+
+Acceptance (measurable):
+1. Real-time: EICAR written to disk or downloaded is detected and quarantined within 2 s;
+   executing an EICAR-bearing PE fixture is blocked.
+2. Overhead: ≤ 5% on a standard compile workload and ≤ 10% on app launch time with real-time on.
+3. Process monitor: sees ≥ 99% of exec events in a scripted workload of 10,000 execs, including
+   Wine-launched Windows apps, and attributes each Wine process to its prefix.
+4. Updates: a signed update activates without reboot; a corrupted or wrongly signed update is
+   rejected; a crashing definition set is rolled back automatically within 5 minutes.
+5. Engine sandbox: a deliberately crashing parser in a test worker cannot open files, exec, or
+   use the network (seccomp test).
+6. UI: 8 of 10 new users find protection status and run a quick scan without help in ≤ 2 min.
+7. Kernel config proposal merged and verified in smoke tests.
+
+Dependencies: Kernel (fanotify permissions, BPF-LSM, cgroup BPF), Compat (AMSI provider hook,
+Wine process info), Shell (Settings, notifications), Installer/Updates (definition channel),
+Testing (lab).
+
+## M3 (due M30, public beta window M24–M28)
+
+Scope:
+- **Heuristics / ML:** static PE feature model trained on licensed corpora; combined scoring.
+- **Ransomware protection:** controlled folders — only allowed apps may modify protected user
+  folders (Documents, Pictures, Desktop, Wine prefix user folders); mass-change detection with
+  automatic block; optional snapshots of protected folders for rollback (evaluate btrfs/snapper).
+- **Exploit protection:** per-app settings for ASLR hardening, DEP/W^X (MDWE), CET shadow stacks
+  where hardware and binaries support them, seccomp profiles; defaults stronger than typical
+  consumer settings.
+- **Sandboxing ties** with Security M2/M3: run suspicious downloads in a restricted sandbox.
+- **Script-host scanning** through the AMSI-compatible provider.
+
+Acceptance:
+1. Detection rate ≥ 98% on the lab corpus of recent Windows and Linux malware, with ≤ 0.01%
+   false positives on the clean corpus (corpus refreshed quarterly).
+2. Ransomware simulation (harmless simulator written by Testing) in 20 scenarios: ≥ 18 blocked
+   before more than 50 user files are modified; protected-folder rollback restores originals.
+3. Shadow stack enabled for supported native binaries on CET hardware; no regressions in the
+   compat corpus.
+4. Performance budgets from M2 still met with all protections on.
+
+## M4 (due M36, 1.0 RC)
+
+Scope:
+- **Enterprise policy:** central configuration (managed settings file / MDM-style), enforced
+  exclusions, scan schedules, update sources, fail-closed option.
+- **Tamper protection:** suite services, definitions and policy protected from admin-less
+  changes and from malware; IMA appraisal of suite binaries.
+- **Cloud reputation (opt-in):** hash lookup for unknown files, privacy-preserving (no paths,
+  rotating ID), only if telemetry policy allows.
+- Integration with mature vulnerability response (Security M4).
+
+Acceptance:
+1. Policy applied and enforced on 100 managed test machines; local users cannot weaken it.
+2. Tamper tests: simulated malware attempts to stop services, alter definitions or add exclusions
+   fail without admin authentication; all attempts logged.
+3. Cloud reputation, when enabled, adds measurable detection on unknown samples without sending
+   file names, paths or contents; disabled by default.
+4. Independent security review / penetration test of the suite passed or findings fixed.

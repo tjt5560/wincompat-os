@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Smoke test for the security-suite prototype: unit tests + a visible EICAR demo scan.
+# The EICAR file is generated from split pieces inside a temp dir and removed afterwards.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+python3 tests/test_scanner.py
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/wcos-sec-smoke.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/scan"
+python3 - "$TMP/scan/eicar.com" <<'PY'
+import sys
+pieces = (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}", b"$EICAR-STANDARD-", b"ANTIVIRUS-TEST-FILE!$H+H*")
+open(sys.argv[1], "wb").write(b"".join(pieces))
+PY
+echo "clean text" > "$TMP/scan/clean.txt"
+cp ../../compat/peloader/fixtures/bin/hello_min.exe "$TMP/scan/" 2>/dev/null || true
+set +e
+python3 wcos_scan.py scan "$TMP/scan" --store "$TMP/quarantine" --quarantine
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || { echo "expected exit 1 (detection), got $rc"; exit 1; }
+[ ! -e "$TMP/scan/eicar.com" ] || { echo "EICAR file was not quarantined"; exit 1; }
+python3 wcos_scan.py quarantine list --store "$TMP/quarantine"
+echo "security.scanner-proto smoke OK"
