@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local mirror of .github/workflows/ci.yml (no Docker/act on the reference box).
 #
-#   testing/ci_local.sh [--job build-test|change-gate|tsan|boot|all] [--base REF] [--allow-qemu]
+#   testing/ci_local.sh [--job build-test|change-gate|tsan|fuzz|boot|all] [--base REF] [--allow-qemu]
 #                       [--rebuild-kernel] [--keep-worktree]
 #
 # Runs the workflow's jobs from a throw-away git worktree of HEAD, so uncommitted edits by other
@@ -15,6 +15,8 @@
 #   change-gate make test-ci; testing/ci/check_change_ships_test.py --base REF (default REF: merge-base
 #               with origin/main if it exists, else HEAD~1); needs git + python3
 #   tsan        make tsan (testing/ci/tsan.sh); SKIPs when no TSan-capable compiler is installed
+#   fuzz        testing/ci/fuzz.sh ${FUZZ_SECONDS:-10} (libFuzzer, fails on crash/leak/timeout artifacts);
+#               SKIPs when clang is missing
 #   boot        [make kernel, only with --rebuild-kernel]; kernel/boot/boot-test.sh <bzImage-wcos>
 # The boot job starts QEMU, so it is guarded: it reports SKIP (never PASS) unless --allow-qemu is
 # given AND no QEMU/kernel build is running AND docs/WORKBOARD.md announces no rebuild.
@@ -39,7 +41,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$JOB" in build-test|change-gate|tsan|boot|all) ;; *) echo "ci-local: --job must be build-test, change-gate, tsan, boot or all (got '$JOB')" >&2; exit 2 ;; esac
+case "$JOB" in build-test|change-gate|tsan|fuzz|boot|all) ;; *) echo "ci-local: --job must be build-test, change-gate, tsan, fuzz, boot or all (got '$JOB')" >&2; exit 2 ;; esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)" || { echo "ci-local: not inside a git repo" >&2; exit 2; }
@@ -128,6 +130,17 @@ job_tsan() {
   record_job $j pass $((SECONDS - t0)) ""
 }
 
+job_fuzz() {
+  local j=fuzz t0=$SECONDS m secs="${FUZZ_SECONDS:-10}"; LOG="$OUT/fuzz.log"; : > "$LOG"
+  m="$(missing_cmds make bash clang)"
+  [ -z "$m" ] || { record_job $j skip 0 "missing dependencies: $m (nothing was installed; apt install clang libclang-rt-19-dev)"; return; }
+  run_step $j "libFuzzer, ${secs} s" $((secs + 300)) env FUZZ_ARTIFACT_DIR="$OUT/fuzz-artifacts" testing/ci/fuzz.sh "$secs"
+  local rc=$?
+  [ "$rc" -ne 77 ] || { record_job $j skip 0 "clang not usable for libFuzzer"; return; }
+  [ "$rc" -eq 0 ] || { record_job $j fail $((SECONDS - t0)) "step 'libFuzzer' failed (exit $rc; artifacts in $OUT/fuzz-artifacts)"; return; }
+  record_job $j pass $((SECONDS - t0)) ""
+}
+
 boot_guard() {  # prints the reason to skip, or nothing when it is safe to boot
   local pids row cwd p
   [ "$ALLOW_QEMU" -eq 1 ] || { echo "QEMU not allowed: pass --allow-qemu to run the boot job"; return; }
@@ -176,8 +189,9 @@ case "$JOB" in
   build-test) job_build_test ;;
   change-gate) job_change_gate ;;
   tsan) job_tsan ;;
+  fuzz) job_fuzz ;;
   boot) job_boot ;;
-  all) job_build_test; job_change_gate; job_tsan; job_boot ;;
+  all) job_build_test; job_change_gate; job_tsan; job_fuzz; job_boot ;;
 esac
 
 # ---- summary ---------------------------------------------------------------------------------

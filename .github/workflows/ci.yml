@@ -54,6 +54,32 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 testing/ci/check_change_ships_test.py --base "$BASE"
+  fuzz:
+    # Coverage-guided libFuzzer run of the PE parser/loader. testing/ci/fuzz.sh wraps
+    # 'make fuzz-libfuzzer FUZZ_SECONDS=60' and fails on a non-zero exit, on crash-*/leak-*/timeout-*/
+    # oom-* files, on sanitizer errors, or if the run did not finish.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang-19 libclang-rt-19-dev make
+          # the peloader Makefile calls 'clang'; make sure that name resolves to clang-19
+          command -v clang >/dev/null || sudo ln -s "$(command -v clang-19)" /usr/local/bin/clang
+          clang --version
+      - name: libFuzzer, 60 s
+        run: testing/ci/fuzz.sh 60
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-artifacts
+          path: |
+            testing/results/fuzz/
+            compat/peloader/crash-*
+            compat/peloader/leak-*
+            compat/peloader/timeout-*
+          if-no-files-found: ignore
   tsan:
     # CONTRIBUTING section 6: threaded C code also runs under ThreadSanitizer.
     runs-on: ubuntu-24.04
