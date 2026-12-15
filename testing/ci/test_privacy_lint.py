@@ -3,6 +3,7 @@
 """Unit tests for testing/privacy/privacy_lint.py.
 
 Uses throw-away git repos and injectable test patterns (made-up words, never real names).
+Covers the working tree, the index (staged-only hits) and --rev.
 gitleaks is disabled with --no-gitleaks except in the missing-binary case.
 """
 import base64
@@ -78,6 +79,46 @@ class LintCase(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "add", "testing/privacy/patterns.txt"], check=True)
         p = subprocess.run([sys.executable, str(LINT), "--repo", str(self.repo), "--patterns", str(plain),
                             "--no-gitleaks"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+
+    def test_staged_only_hit_is_found(self):
+        self.add("docs/a.md", "owned by " + FAKE + "\n")
+        self.git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "base")
+        (self.repo / "docs" / "a.md").write_text("clean now\n")   # working tree fixed, index still has the hit
+        p = self.run_lint()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("docs/a.md:1: [index-only] owned by [redacted:owner-name]", p.stdout)
+        self.assertIn("privacy-lint: 1 hits", p.stdout)
+        self.assertNotIn(FAKE.lower(), p.stdout.lower())
+
+    def test_hit_in_both_is_reported_once(self):
+        self.add("docs/a.md", "owned by " + FAKE + "\n")
+        p = self.run_lint()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.count("docs/a.md:1:"), 1)
+        self.assertNotIn("-only]", p.stdout)
+        self.assertIn("privacy-lint: 1 hits", p.stdout)
+
+    def test_worktree_only_hit_is_tagged(self):
+        self.add("docs/a.md", "clean\n")
+        self.git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "base")
+        (self.repo / "docs" / "a.md").write_text("host " + FAKE2 + "\n")
+        p = self.run_lint()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("docs/a.md:1: [worktree-only] host [redacted:old-hostname]", p.stdout)
+
+    def test_rev_lints_committed_content(self):
+        self.add("docs/a.md", "owned by " + FAKE + "\n")
+        self.git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "bad")
+        (self.repo / "docs" / "a.md").write_text("clean\n")
+        self.git("add", "docs/a.md")
+        p = self.run_lint("--rev", "HEAD")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("docs/a.md:1: owned by [redacted:owner-name]", p.stdout)
+        p = self.run_lint()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_missing_gitleaks_is_skipped(self):

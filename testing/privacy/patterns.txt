@@ -11,3 +11,7 @@ vendor-model|b64|XGJnbWt0ZWM=
 local-ai-service|b64|XGJvbGxhbWE=
 personal-windows-path|b64|YzpbXFwvXSt1c2Vyc1tcXC9dK3R5bGVy
 scratch-path|plain|/workspace/scratch/
+hardware-model|b64|cmFkZW9uIDc2MG0=
+hardware-model|b64|cnl6ZW4gNSA3NjQw
+# hardware-model: the specific GPU/CPU of the project's test mini PC (identifies the owner's machine).
+# Generic words such as 'Ryzen', 'Radeon' or RAM sizes are deliberately not matched.

@@ -102,7 +102,7 @@ timeout = 1800
 name = "testing.ci.unit"
 cmd = "make test-ci"
 requires = ["make", "python3", "git"]
-expect_stdout = ["Ran 74 tests", "OK"]
+expect_stdout = ["Ran 78 tests", "OK"]
 tags = ["fast", "testing"]
 timeout = 120
 

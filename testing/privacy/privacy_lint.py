@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: MIT
 """privacy-lint: fail if tracked files contain private names, hosts, paths (see patterns.txt).
 
-Usage: privacy_lint.py [--repo DIR] [--patterns FILE] [--gitleaks PATH] [--no-gitleaks]
+Usage: privacy_lint.py [--repo DIR] [--patterns FILE] [--gitleaks PATH] [--no-gitleaks] [--rev REF]
 
-Scans tracked files with git grep -nIiE, one pattern at a time. Hits are printed as
+Scans tracked files with git grep -nIiE, one pattern at a time, both as on disk (working tree)
+and as staged (git grep --cached); a hit present in both is reported once, tagged [index] or
+[worktree] when it is in only one of them. --rev REF scans the committed tree REF instead
+(e.g. --rev HEAD). Untracked files and history are never scanned. Hits are printed as
   file:line: <line with every match replaced by [redacted:<label>]>
 so logs never spread the matched text; decoded patterns are never printed.
 Then, if the gitleaks binary exists, scans the tracked content with .gitleaks.toml.
@@ -49,8 +52,22 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
 
 
-def scan(repo, pats):
-    """Return {(file, line): text} of matching lines and the compiled regexes for masking."""
+def parse_grep(out, strip_rev=None):
+    found = {}
+    for raw in out.decode("utf-8", "replace").splitlines():
+        if strip_rev and raw.startswith(strip_rev + ":"):
+            raw = raw[len(strip_rev) + 1:]
+        m = re.match(r"^(.*?):(\d+):(.*)$", raw)
+        if m:
+            found[(m.group(1), int(m.group(2)))] = m.group(3)
+    return found
+
+
+def scan(repo, pats, sources=("worktree", "index"), rev=None):
+    """Return {(file, line): (text, {sources})} of matching lines and compiled regexes.
+
+    sources: "worktree" (tracked files as on disk) and/or "index" (staged content, git grep --cached).
+    rev: lint the committed tree <rev> instead (git grep <rev>). Hits seen in several sources are merged."""
     found = {}
     compiled = []
     excludes = [f":(exclude){p}" for p in SELF_PATHS]
@@ -59,14 +76,24 @@ def scan(repo, pats):
             compiled.append((label, re.compile(pat, re.I)))
         except re.error:
             sys.exit(f"privacy-lint: pattern for {label} is not a valid regex")
-        p = git(repo, "grep", "-nIiE", "-e", pat, "--", ".", *excludes)
-        if p.returncode not in (0, 1):
-            sys.stderr.write(p.stderr.decode("utf-8", "replace"))
-            sys.exit(2)
-        for raw in p.stdout.decode("utf-8", "replace").splitlines():
-            m = re.match(r"^(.*?):(\d+):(.*)$", raw)
-            if m:
-                found[(m.group(1), int(m.group(2)))] = m.group(3)
+        runs = []
+        if rev:
+            runs.append((rev, ["grep", "-nIiE", "-e", pat, rev, "--", ".", *excludes]))
+        else:
+            if "worktree" in sources:
+                runs.append(("worktree", ["grep", "-nIiE", "-e", pat, "--", ".", *excludes]))
+            if "index" in sources:
+                runs.append(("index", ["grep", "--cached", "-nIiE", "-e", pat, "--", ".", *excludes]))
+        for src, args in runs:
+            p = git(repo, *args)
+            if p.returncode not in (0, 1):
+                sys.stderr.write(p.stderr.decode("utf-8", "replace"))
+                sys.exit(2)
+            for key, text in parse_grep(p.stdout, strip_rev=rev).items():
+                if key in found:
+                    found[key][1].add(src)
+                else:
+                    found[key] = (text, {src})
     return found, compiled
 
 
@@ -76,7 +103,7 @@ def mask(text, compiled):
     return text
 
 
-def gitleaks_scan(repo, binary):
+def gitleaks_scan(repo, binary, rev=None):
     if not binary or not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
         print("gitleaks: skipped (binary not found)")
         return True
@@ -86,13 +113,19 @@ def gitleaks_scan(repo, binary):
         return False
     with tempfile.TemporaryDirectory() as d:
         # tracked content only: export HEAD-index tracked files into a temp dir
-        files = git(repo, "ls-files", "-z").stdout.decode().split("\0")
-        for f in filter(None, files):
-            src = pathlib.Path(repo) / f
-            if src.is_file() and not src.is_symlink():
-                dst = pathlib.Path(d) / f
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dst)
+        if rev:
+            # committed tree: export it
+            tar = subprocess.run(["git", "-C", str(repo), "archive", rev], capture_output=True)
+            if tar.returncode != 0:
+                print(f"gitleaks: FAILED (cannot export {rev})")
+                return False
+            subprocess.run(["tar", "-x", "-C", d], input=tar.stdout, check=True)
+        else:
+            # index (staged) content of tracked files
+            co = git(repo, "checkout-index", "-a", f"--prefix={d}/")
+            if co.returncode != 0:
+                print("gitleaks: FAILED (cannot export the index)")
+                return False
         p = subprocess.run([binary, "dir", d, "--config", str(cfg), "--no-banner", "--redact",
                             "--report-format", "json", "--report-path", str(pathlib.Path(d) / "report.json")],
                            capture_output=True)
@@ -107,7 +140,7 @@ def gitleaks_scan(repo, binary):
         except Exception:
             pass
     if p.returncode == 0:
-        print("gitleaks: OK (0 leaks in tracked content)")
+        print("gitleaks: OK (0 leaks in " + (f"{rev}" if rev else "staged") + " tracked content)")
         return True
     print(f"gitleaks: FAILED ({n} finding(s), exit {p.returncode})")
     return False
@@ -119,15 +152,20 @@ def main():
     ap.add_argument("--patterns", default=str(HERE / "patterns.txt"))
     ap.add_argument("--gitleaks", default=os.environ.get("PRIVACY_LINT_GITLEAKS", DEFAULT_GITLEAKS))
     ap.add_argument("--no-gitleaks", action="store_true")
+    ap.add_argument("--rev", default=None, metavar="REF", help="lint the committed tree REF (e.g. HEAD)")
     a = ap.parse_args()
     repo = a.repo or git(HERE, "rev-parse", "--show-toplevel").stdout.decode().strip()
     pats = load_patterns(a.patterns)
-    found, compiled = scan(repo, pats)
+    found, compiled = scan(repo, pats, rev=a.rev)
     for (f, ln) in sorted(found):
-        print(f"{f}:{ln}: {mask(found[(f, ln)], compiled)}")
+        text, srcs = found[(f, ln)]
+        tag = ""
+        if not a.rev and len(srcs) == 1:
+            tag = f" [{next(iter(srcs))}-only]"
+        print(f"{f}:{ln}:{tag} {mask(text, compiled)}")
     hits = len(found)
     print(f"privacy-lint: {hits} hits")
-    gl_ok = True if a.no_gitleaks else gitleaks_scan(repo, a.gitleaks)
+    gl_ok = True if a.no_gitleaks else gitleaks_scan(repo, a.gitleaks, a.rev)
     if hits == 0 and gl_ok:
         print("privacy-lint: OK")
         return 0
