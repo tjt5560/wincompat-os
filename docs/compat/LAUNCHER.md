@@ -161,7 +161,7 @@ Needed from the kernel side (systemd image; I have not edited `kernel/`):
   shell `/usr/sbin/nologin`, **not** in `wcos-users`, no sudo) — see decision A below.
 * `/etc/sudoers.d/wcos-launcher` as above; `/etc/wcos/launcher.conf` (root-owned `0644`), for example
   `run_as = "wcos-app"` and nothing else (everything else has a default).
-* Install `wcos-run` → `/usr/bin/wcos-run`, `wcos-run-helper` and `wcos-gate` → `/usr/libexec/wcos/` (root-owned `0755`),
+* Install `wcos-run` → `/usr/bin/wcos-run`, `wcos-run-helper`, `wcos-gate` and `wcos-scan-step` → `/usr/libexec/wcos/` (root-owned `0755`),
   `security/firewall/wcos_fw.py` (+`fw_policy.py`) → `/usr/libexec/wcos/`, policy → `/etc/wcos/firewall.toml`.
 * `/run/wcos/launcher` (`0755 root`, created by the helper if absent; or a `tmpfiles.d` line).
 * Packages: `python3` (≥3.11), `nftables`, `sudo`, `systemd`; cgroup v2 unified at `/sys/fs/cgroup` (systemd default).

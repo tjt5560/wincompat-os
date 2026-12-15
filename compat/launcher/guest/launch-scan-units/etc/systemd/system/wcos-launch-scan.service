@@ -8,4 +8,4 @@ Type=oneshot
 ExecStart=/usr/local/sbin/wcos-launch-scan
 StandardOutput=journal+console
 StandardError=journal+console
-TimeoutStartSec=1500
+TimeoutStartSec=2400

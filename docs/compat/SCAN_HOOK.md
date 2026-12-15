@@ -445,15 +445,53 @@ stand-in only: the launch scan line was
 `wcos-broker: SCAN app_id=wcos-launchscan-clean-exe-ade5ab9f53cf25fc reason=scope peer_pid=354 uid=1001 outcome=clean`.
 The block stage failed: the engine of that image is SHA-256 only (no python3-yara), and the SHA list only matches the
 bare EICAR file, so the MZ-prefixed EICAR sample came back `outcome=clean` and ran. Decision: the block stage uses a
-test-time hash override by default on the stand-in image (`--block-defs hash`: the sample is generated at test time,
-its SHA-256 is added to a copy of the bundled list under `/run/wcos-launchscan/`, `broker.json` points at it, the
-broker gets SIGHUP, `defs_version` must change, and `broker.json` is restored afterwards; neither the sample nor its
-hash is committed). `--mode 7zip` on the WINE=1 image defaults to `--block-defs yara`, which requires
-`engines=yara+sha256` and a `yara:` detection. The full bar needs a real run through sudo on the WINE=1 image.
+test-time hash list by default on the stand-in image (`--block-defs hash`). `--mode 7zip` on the WINE=1 image
+defaults to `--block-defs yara`, which requires `engines=yara+sha256` and a `yara:` detection. The full bar needs
+a real run through sudo on the WINE=1 image.
 
-Known issue with the hash override: the broker reads `broker.json` once at start, and SIGHUP reloads the definition
-files at the paths it already knows, so a changed `"hashes"` path may not be picked up and `defs_version` would not
-change. The check then fails loudly. Not verified in a guest.
+**Hash block stage (Security option (a), Dec 15, 2026).** The earlier plan pointed `broker.json` at a test list.
+That cannot work: the broker reads `broker.json` once at start, and SIGHUP only reloads the definition files at the
+paths it already knows. The guest test now, inside the guest:
+
+1. Writes a superset of `/usr/lib/wcos/security/rules/hashes.json`, in the same JSON format, to
+   `/run/wcos-launchscan/hashes.json`. It keeps every existing entry, including EICAR, and adds the SHA-256 of the
+   MZ-prefixed sample generated at test time. Neither the sample nor its hash is committed.
+2. Runs `mount --bind` of that file over `/usr/lib/wcos/security/rules/hashes.json`.
+3. Records the current `defs_version` and sends the broker `kill -HUP`. It requires a journal line
+   `RELOAD signal=HUP defs_version=<new> state=ok` with a value different from the recorded one.
+4. Runs the block stage: it requires `outcome=malicious`, exit 126, the app not running, and the derived app_id
+   with `reason=scope`.
+5. Always cleans up (try/finally, atexit and the SIGTERM/SIGINT handlers): `umount`, SIGHUP again, and requires
+   `defs_version` back at its original value. The guest logs `hash defs: bind mount removed ...` and adds
+   `MISMATCH` if the value did not come back. The host judge requires the cleanup line and fails on `MISMATCH`.
+
+`broker.json` is never edited and never gets a `defs_version`. Not verified in a guest yet. Also unverified: that
+the `READY ... defs_version=` line and the `RELOAD` lines print the same kind of value.
+
+**7-Zip must run as a real user.** A 7-Zip pass that ran only as root does not count. `--mode 7zip` launches with
+`runuser -u wcos-user -- wcos-run ...` (default `--user wcos-user`, uid 1002, in `wcos-users`). If that user is
+missing or not in `wcos-users`, or sudo or runuser is missing, the guest fails with "no fallback to root". The
+judge requires `via=sudo` and a SCAN line with the derived app_id, `reason=scope` and `uid=1001`. The root
+fallback stays only in standin mode, labelled `via=sudo-root`, and the 7-Zip judge rejects that label. Security's
+group check: in the guest, `id -nG wcos-app` must not contain `wcos-users`, otherwise the run fails with
+`group check: FAIL ...`. The guest also checks the SHA-256 of `/opt/wcos/apps/7zr.exe` against the
+`7zip-7zr-26.06` pin in `compat/apps/corpus.toml`, staged by the host as `/etc/wcos-launch-scan.7zr-sha256`.
+Not verified in a guest yet.
+
+
+**More 7-Zip requirements (coordinator and Security, Dec 15, 2026).**
+- The first 7zr launch also initialises the Wine prefix, which is slow under software emulation. It gets its own
+  budget of 600 s (staged by the host as `/etc/wcos-launch-scan.first-budget`, overridable with
+  `WCOS_LAUNCHSCAN_FIRST_BUDGET`). The guest logs `first-launch prefix_init_s=<n>`. If the budget runs out, the guest
+  logs `TIMEOUT stage=first-launch ...`, the host prints `LAUNCHSCAN: 7zip TIMEOUT stage=first-launch` and exits 77
+  (SKIP), unless the guest also printed a FAIL line. It is not reported as a Wine FAIL. Any other failure is still a
+  FAIL. For the WINE image boot the host raises the QEMU limit to 2400 s, and the payload unit allows 2400 s.
+- Before launching, 7-Zip mode logs `prefix dir: /var/lib/wcos-app/.wcos/prefix exists=... owner=... mode=...`
+  (Kernel creates that directory 0700, owned by wcos-app, at boot). This is logged only and not judged.
+- Yara mode requires the blocked line to name `detected (yara:WCOS_EICAR_Test_File)`.
+- If a Scan call is rejected with `AccessDenied` (the caller is not on the allow-list; `allow_gids` is [1001]), or a
+  SCAN line has `uid=1002`, that means the drop to wcos-app did not happen. It is a FAIL, printed as such, and is
+  never worked around.
 
 ## 11. Test plan (implemented host-side, see 11.1)
 

@@ -6,7 +6,7 @@ script (parse_scan_lines, judge_launch, judge_blocked) are fed sample broker lin
 synthetic serial logs. This does NOT show that a guest prints those lines; that is the QEMU run.
 Ends with "test_launch_scan: OK" or "FAILED (n)".
 """
-import importlib.machinery, importlib.util, os, subprocess, sys, tempfile
+import importlib.machinery, importlib.util, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
@@ -84,9 +84,10 @@ GOOD = "\n".join([
     "LAUNCHSCAN-GUEST: SCAN " + line(),
     "LAUNCHSCAN-GUEST: stage launch: PASS",
     "LAUNCHSCAN-GUEST: SCAN " + line(app_id=BID, outcome="malicious"),
+    "LAUNCHSCAN-GUEST:   | wcos-run: blocked: /opt/wcos-launchscan/wcos-launchscan-eicar.exe: detected (yara:WCOS_EICAR_Test_File)",
     "LAUNCHSCAN-GUEST: stage blocked: PASS",
     "LAUNCHSCAN-GUEST: hash defs: defs_version before=local-aaaa after=local-bbbb",
-    "LAUNCHSCAN-GUEST: hash defs: broker.json restored, defs_version now local-aaaa",
+    "LAUNCHSCAN-GUEST: hash defs: bind mount removed (umount rc=0), defs_version now local-aaaa, original local-aaaa",
     "LAUNCHSCAN-GUEST: RESULT launch-scan standin via=helper-direct PASS (launch scan app_id=%s reason=scope; blocked launch app_id=%s outcome=malicious)" % (ID, BID),
     "LAUNCHSCAN-GUEST: DONE",
     "WCOS-BOOTCHECK: OK",
@@ -160,15 +161,92 @@ rc, out = judge2(GOOD + "LAUNCHSCAN-GUEST: broker engines=yara+sha256 capabiliti
 check(rc == 0, "host judge: yara mode passes with engines=yara+sha256: %r" % out)
 G7 = GOOD.replace("RESULT launch-scan standin via=helper-direct", "RESULT launch-scan 7zip via=sudo") \
     .replace("LAUNCHSCAN-GUEST: stage launch: PASS", "LAUNCHSCAN-GUEST: stage roundtrip: PASS\nLAUNCHSCAN-GUEST: stage launch: PASS") \
-    + "LAUNCHSCAN-GUEST: broker engines=yara+sha256 capabilities=engine:yara,engine:sha256\n"
+    + "LAUNCHSCAN-GUEST: broker engines=yara+sha256 capabilities=engine:yara,engine:sha256\n" \
+    + "LAUNCHSCAN-GUEST: group check: wcos-app is not in wcos-users\n" \
+    + "LAUNCHSCAN-GUEST: 7zr pin: /opt/wcos/apps/7zr.exe sha256=" + "a" * 64 + " corpus pin=" + "a" * 64 + "\n" \
+    + "LAUNCHSCAN-GUEST: first-launch prefix_init_s=42.0" + chr(10) + "LAUNCHSCAN-GUEST: prefix dir: /var/lib/wcos-app/.wcos/prefix exists=yes owner=wcos-app:wcos-app mode=0700" + chr(10)
 rc, out = judge2(G7, ["--mode", "7zip"])
 check(rc == 0 and out == "LAUNCHSCAN: 7zip PASS", "host judge: 7zip good log passes (default block-defs yara): %d %r" % (rc, out))
 rc, out = judge2(G7.replace("via=sudo PASS", "via=helper-direct PASS"), ["--mode", "7zip"])
 check(rc == 1 and "sudo" in out, "host judge: 7zip via=helper-direct fails: %r" % out)
 rc, out = judge2(G7.replace("LAUNCHSCAN-GUEST: stage roundtrip: PASS\n", ""), ["--mode", "7zip"])
 check(rc == 1 and "round trip" in out, "host judge: 7zip without a round trip fails: %r" % out)
+
+rc, out = judge2(G7.replace("LAUNCHSCAN-GUEST: group check: wcos-app is not in wcos-users\n", ""), ["--mode", "7zip"])
+check(rc == 1 and "group check" in out, "host judge: 7zip without the wcos-app group check fails: %r" % out)
+rc, out = judge2(GOOD + "LAUNCHSCAN-GUEST: hash defs: bind mount removed (umount rc=0), defs_version now local-cccc, original local-aaaa MISMATCH\n", [])
+check(rc == 1 and "did not return" in out, "host judge: hash cleanup MISMATCH fails: %r" % out)
+rc, out = judge2(GOOD.replace("LAUNCHSCAN-GUEST: hash defs: bind mount removed (umount rc=0), defs_version now local-aaaa, original local-aaaa\n", ""), [])
+check(rc == 1 and "no cleanup line" in out, "host judge: hash mode without the cleanup line fails: %r" % out)
+src = open(GUEST).read()
+code = chr(10).join(l for l in src.splitlines() if not l.lstrip().startswith("#") and "never" not in l)
+check("broker.json" not in code and "BROKER_CONF" not in src, "the guest script no longer touches broker.json")
+check('"--bind"' in src and '"umount"' in src, "the guest script bind-mounts and unmounts the test hash list")
+check(G.judge_via("sudo-root", "7zip") != [], "7zip never accepts the root fallback label sudo-root")
+
+Y_OTHER = "detected (yara:WCOS_EICAR_Test_File)"
+rc, out = judge2(G7.replace(Y_OTHER, "detected (yara:Some_Other_Rule)"), ["--mode", "7zip"])
+check(rc == 1 and "WCOS_EICAR_Test_File" in out, "host judge: 7zip with another yara rule fails: %r" % out)
+TO = G7.replace("LAUNCHSCAN-GUEST: RESULT launch-scan 7zip via=sudo PASS", "LAUNCHSCAN-GUEST: TIMEOUT stage=first-launch (budget)")
+rc, out = judge2(TO, ["--mode", "7zip"])
+check(rc == 77 and out == "LAUNCHSCAN: 7zip TIMEOUT stage=first-launch", "host judge: first-launch timeout is SKIP 77, not FAIL: %d %r" % (rc, out))
+rc, out = judge2(TO + "LAUNCHSCAN-GUEST: stage blocked: FAIL x\n", ["--mode", "7zip"])
+check(rc == 1, "host judge: timeout together with a FAIL line is still FAIL: %d %r" % (rc, out))
+rc, out = judge2(TO, ["--mode", "standin"])
+check(rc != 77, "host judge: the timeout SKIP is for 7zip only: %d %r" % (rc, out))
+rc, out = judge2(G7 + "LAUNCHSCAN-GUEST:   | wcos-scan-step: org.wcos.Security1.Error.AccessDenied\n", ["--mode", "7zip"])
+check(rc == 1 and "drop to wcos-app" in out, "host judge: AccessDenied is a FAIL naming the missing drop: %r" % out)
+rc, out = judge2(G7.replace("uid=1001 outcome=clean", "uid=1002 outcome=clean"), ["--mode", "7zip"])
+check(rc == 1 and "uid=1002" in out, "host judge: SCAN uid=1002 is a FAIL: %r" % out)
+rc, out = judge2(G7.replace("LAUNCHSCAN-GUEST: first-launch prefix_init_s=42.0\n", ""), ["--mode", "7zip"])
+check(rc == 1 and "prefix_init_s" in out, "host judge: 7zip without prefix_init_s fails: %r" % out)
+check(any("WCOS_EICAR_Test_File" in x for x in G.judge_blocked(bl2, BID2, 126, "", "wcos-run: blocked: /x: detected (yara:Other)\n", "yara")),
+      "blocked judge yara mode: another yara rule fails")
+dp = G.denied_problem("7zip", [], ["", "wcos-scan-step: org.wcos.Security1.Error.AccessDenied"])
+check(dp and "drop to wcos-app" in dp[0], "denied_problem: AccessDenied is reported as the missing drop: %r" % dp)
+check(G.denied_problem("7zip", G.parse_scan_lines(line(uid="1002")), []) != [], "denied_problem: SCAN uid=1002 fails")
+check(G.denied_problem("7zip", G.parse_scan_lines(line()), ["fine"]) == [], "denied_problem: clean run passes")
+check("exists=no" in G.prefix_dir_state("/nonexistent/wcos-prefix"), "prefix_dir_state reports a missing dir")
 r = subprocess.run(["bash", HOST, "--block-defs", "bogus"], capture_output=True, text=True, timeout=30)
 check(r.returncode == 2, "host script: bad --block-defs is a usage error (2)")
+
+
+# ---- fixes finished after the interrupted edit: HUP reload wait, uid=1001 in 7zip, guest lines on stdout ----------
+_saved = (G.journal_all, G.broker_pid, G.os.kill, G.time.sleep)
+_state = {"lines": ["READY state=ok defs_version=local-aaaa", "RELOAD signal=HUP defs_version=local-aaaa state=ok"], "sent": []}
+G.journal_all = lambda pattern: "\n".join(_state["lines"])
+G.broker_pid = lambda: 4242
+G.time.sleep = lambda s: None
+
+
+def _kill_ok(pid, sig):
+    _state["sent"].append((pid, sig))
+    _state["lines"].append("RELOAD signal=HUP defs_version=local-bbbb state=ok")
+
+
+G.os.kill = _kill_ok
+check(len(G.reload_lines()) == 1, "reload_lines counts only RELOAD signal=HUP lines")
+check(G.reload_broker() == "local-bbbb" and _state["sent"] == [(4242, G.signal.SIGHUP)],
+      "reload_broker sends SIGHUP and returns the defs_version of the NEW reload line")
+
+
+def _kill_failed(pid, sig):
+    _state["lines"].append("RELOAD signal=HUP failed: RuleError: bad")
+
+
+G.os.kill = _kill_failed
+check(G.reload_broker() is None, "reload_broker: a 'RELOAD signal=HUP failed' line is not accepted")
+G.os.kill = lambda pid, sig: None
+check(G.reload_broker(wait=0) is None, "reload_broker: an old reload line is not reused when no new one appears")
+G.broker_pid = lambda: None
+check(G.reload_broker(wait=0) is None, "reload_broker: no broker pid -> None")
+G.journal_all, G.broker_pid, G.os.kill, G.time.sleep = _saved
+
+rc, out = judge2(G7.replace("uid=1001", "uid=0"), ["--mode", "7zip"])
+check(rc == 1 and "uid=1001" in out, "host judge: 7zip without a SCAN line with uid=1001 fails: %r" % out)
+hsrc = open(HOST).read()
+check(re.search(r'grep -a "LAUNCHSCAN-GUEST[^"]*" "\$OUTDIR/serial\.clean\.log"', hsrc) is not None,
+      "host script copies the LAUNCHSCAN-GUEST lines from the serial log to its stdout (suite expects them)")
 
 print("test_launch_scan: OK" if not failures else "test_launch_scan: FAILED (%d)" % len(failures))
 sys.exit(1 if failures else 0)
