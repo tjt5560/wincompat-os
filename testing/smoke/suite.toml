@@ -173,6 +173,23 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
 
+# Launch scan inside the app scope (compat/launcher/wcos-scan-step, Compat 4e56554). Host-only.
+[[test]]
+name = "compat.launcher-scan-step"
+cmd = "python3 compat/launcher/tests/test_scan_step.py"
+expect_stdout = ["test_scan_step cases: 21 passed, 0 skipped, 0 failed", "test_scan_step: OK"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 120
+
+[[test]]
+name = "compat.launcher-launch-scan"
+cmd = "python3 compat/launcher/tests/test_launch_scan.py"
+expect_stdout = ["test_launch_scan: OK"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 120
+
 # Kernel 016671d: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
 [[test]]
 name = "kernel.minipc.run-wcos-unit"
