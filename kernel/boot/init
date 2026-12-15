@@ -7,8 +7,8 @@ mount -t devtmpfs dev /dev 2>/dev/null
 echo "WCOS-INIT: started on kernel $(uname -r)"
 echo "WCOS-INIT: memory $(awk '/MemTotal/{print $2" kB"}' /proc/meminfo), cpus $(grep -c ^processor /proc/cpuinfo)"
 [ -e /dev/ntsync ] && echo "WCOS-INIT: /dev/ntsync present" || echo "WCOS-INIT: /dev/ntsync absent"
-if [ ! -d /proc/sys/fs/binfmt_misc ] || [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
-  [ -f /lib/modules/binfmt_misc.ko ] && insmod /lib/modules/binfmt_misc.ko 2>/dev/null
+# binfmt_misc is built into the WCOS kernel (CONFIG_BINFMT_MISC=y): only mount it, never load a module
+if [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
   mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null
 fi
 if echo ':wcos-pe:M::MZ::/bin/wcos-binfmt:' > /proc/sys/fs/binfmt_misc/register 2>/dev/null; then

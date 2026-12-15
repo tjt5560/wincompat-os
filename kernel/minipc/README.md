@@ -67,7 +67,15 @@ Logs go to `<bundle>/../results/` when the script runs from inside the bundle, o
 
 - Verifies `SHA256SUMS` (`sha256sum -c --ignore-missing`). For wine, unpacks
   `rootfs-wine.ext4.zst` with zstd if the unpacked image is missing, then checks the unpacked hash.
-- Refuses to start (exit 2) while another `qemu-system` process runs on the same host;
+- Never writes into the bundle: for wine it copies the clean bundle `results.tar` to
+  `<results>/wine-<stamp>.results.tar` for each run and gives QEMU that copy, so `SHA256SUMS` stays
+  valid for the next run.
+- Live log: if `/mnt/c/WCOS-VM/logs/live.log` (or `--live-log PATH`) already exists, appends
+  `=== <test> start <ISO-8601 time> runner=minipc-<accel> ===` and tees the run output into it
+  (append only; never creates, truncates or deletes it). `--live-log none` disables it.
+- Refuses to start (exit 2) while another `qemu-system` process runs on the same host (decided
+  from the output of `pgrep -a qemu-system`, not its exit code, because pgrep in WSL returned 0 with
+  no output);
   `--wait-idle SEC` waits instead. It never kills other processes.
 - Runs the same QEMU command lines as the box scripts: `-machine q35,accel=<kvm|tcg> -cpu max
   -smp 4 -nographic -no-reboot`; boot adds `-kernel bzImage-wcos -initrd initramfs.cpio.gz -append

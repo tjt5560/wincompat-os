@@ -18,7 +18,16 @@
 #   --wait-idle SEC      wait up to SEC seconds for any other qemu-system process on this host to
 #                        exit before starting (default 0 = refuse while another QEMU runs).
 #                        Never kills other processes.
+#   --live-log PATH|none append-only live log for a watcher on the Windows side (default
+#                        /mnt/c/WCOS-VM/logs/live.log). Only used if the file already exists: it is
+#                        never created, truncated, recreated or deleted. A header line
+#                        "=== <test> start <ISO-8601 time> runner=minipc-<accel> ===" is appended,
+#                        then the run's console output (tee -a). "none" disables it.
 #   -h | --help          show this help
+#
+# The bundle is never written to: the wine test copies the clean bundle results.tar to
+# <results>/wine-<stamp>.results.tar for each run, gives QEMU that copy and extracts from it, so the
+# bundle's SHA256SUMS stay valid.
 #
 # Output: everything goes to stdout and is tee'd into the saved log, so the log holds the guest
 # serial lines unchanged (WCOS-INIT:, WCOS-GUEST:, WCOS-WINE:, ...), the summary line
@@ -33,8 +42,9 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ORIG_ARGS=("$@")
 TEST=""; ACCEL="auto"; BUNDLE=""; RESULTS=""; SMP=4; MEM=""; CPU="max"; TIMEOUT=""; SKIP_HASH=0; WAIT_IDLE=0
+LIVE_LOG="/mnt/c/WCOS-VM/logs/live.log"
 
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 need_val() { [ "$1" -ge 2 ] || { echo "run-wcos: $2 needs a value" >&2; exit 2; }; }
 
 while [ $# -gt 0 ]; do
@@ -48,6 +58,7 @@ while [ $# -gt 0 ]; do
     --cpu) need_val $# "$1"; CPU="$2"; shift 2 ;;
     --timeout) need_val $# "$1"; TIMEOUT="$2"; shift 2 ;;
     --wait-idle) need_val $# "$1"; WAIT_IDLE="$2"; shift 2 ;;
+    --live-log) need_val $# "$1"; LIVE_LOG="$2"; shift 2 ;;
     --skip-hash) SKIP_HASH=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "run-wcos: unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -74,13 +85,30 @@ if [ "$TEST" = boot ]; then MEM="${MEM:-512M}"; TIMEOUT="${TIMEOUT:-300}"
 else MEM="${MEM:-3G}"; TIMEOUT="${TIMEOUT:-3000}"; fi
 
 mkdir -p "$RESULTS" || { echo "run-wcos: cannot create $RESULTS" >&2; exit 2; }
+RESULTS="$(cd "$RESULTS" && pwd)"                    # absolute: the script cd's into the bundle later
+[ -d "$BUNDLE" ] && BUNDLE="$(cd "$BUNDLE" && pwd)"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 LOG="$RESULTS/$TEST-$STAMP.log"
 
 # ---- tee all output (stdout+stderr) into the log; the trailer is printed last, then tee drains
 if [ -z "${WCOS_RUN_TEE:-}" ]; then
   export WCOS_RUN_TEE=1 WCOS_RUN_LOG="$LOG"
-  "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG") 2>&1
+  # live log: append only, and only if it already exists (never create it)
+  LIVE_NOTE=""; LIVE_TARGET=""
+  if [ "$LIVE_LOG" = none ]; then LIVE_NOTE="live log disabled (--live-log none)"
+  elif [ -f "$LIVE_LOG" ] && [ -w "$LIVE_LOG" ]; then LIVE_TARGET="$LIVE_LOG"
+  else LIVE_NOTE="live log $LIVE_LOG does not exist or is not writable; skipping it (not creating it)"; fi
+  export WCOS_RUN_LIVE_NOTE="$LIVE_NOTE"
+  if [ -n "$LIVE_TARGET" ]; then
+    case "$ACCEL" in
+      auto) if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then la=kvm; else la=tcg; fi ;;
+      *) la="$ACCEL" ;;
+    esac
+    printf '=== %s start %s runner=minipc-%s ===\n' "$TEST" "$(date -Iseconds)" "$la" >> "$LIVE_TARGET"
+    "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG" | tee -a "$LIVE_TARGET") 2>&1
+  else
+    "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG") 2>&1
+  fi
   rc=$?
   wait
   cp -f "$LOG" "$RESULTS/$TEST-latest.log" 2>/dev/null
@@ -105,6 +133,7 @@ finish() {  # finish <exit code>
 fail() { echo "run-wcos: ERROR: $1"; finish "${2:-2}"; }
 
 echo "run-wcos: test=$TEST bundle=$BUNDLE results=$RESULTS host=$(hostname) started $(date '+%Y-%m-%d %H:%M:%S %Z')"
+[ -z "${WCOS_RUN_LIVE_NOTE:-}" ] || echo "run-wcos: note: $WCOS_RUN_LIVE_NOTE"
 [ -d "$BUNDLE" ] || fail "bundle directory $BUNDLE not found"
 command -v qemu-system-x86_64 >/dev/null || fail "qemu-system-x86_64 not installed"
 command -v timeout >/dev/null || fail "timeout (coreutils) not installed"
@@ -146,23 +175,28 @@ else
   echo "run-wcos: WARNING: --skip-hash given; bundle not verified"
 fi
 
-# ---- shared QEMU slot: never run beside another QEMU, never kill one
-if pgrep -a qemu-system >/dev/null 2>&1; then
+# ---- shared QEMU slot: never run beside another QEMU, never kill one.
+# Decide from pgrep's OUTPUT, not its exit code: pgrep under WSL has returned 0 with no output.
+qemu_others() { QEMU_OTHERS="$(pgrep -a qemu-system 2>/dev/null || true)"; [ -n "$QEMU_OTHERS" ]; }
+if qemu_others; then
   if [ "$WAIT_IDLE" -gt 0 ]; then
     echo "run-wcos: another qemu-system process is running; waiting up to ${WAIT_IDLE}s"
     waited=0
-    while pgrep -a qemu-system >/dev/null 2>&1 && [ "$waited" -lt "$WAIT_IDLE" ]; do sleep 5; waited=$((waited+5)); done
+    while qemu_others && [ "$waited" -lt "$WAIT_IDLE" ]; do sleep 5; waited=$((waited+5)); done
   fi
-  if pgrep -a qemu-system >/dev/null 2>&1; then
-    pgrep -a qemu-system | cut -c1-160 | sed 's/^/  /'
+  if qemu_others; then
+    printf '%s\n' "$QEMU_OTHERS" | cut -c1-160 | sed 's/^/  /'
     fail "another qemu-system process is running on this host; not starting (use --wait-idle SEC to wait)"
   fi
 fi
 
-# ---- results disk for wine (blank 64 MiB, as wine-boot-test.sh)
+# ---- results disk for wine: a per-run working copy of the clean bundle results.tar (64 MiB,
+# as wine-boot-test.sh). The bundle copy is never written, so its SHA256SUMS entry stays valid.
 WINE_OUT="$RESULTS/wine-results-$STAMP"
+RESULTS_TAR="$RESULTS/$TEST-$STAMP.results.tar"
 if [ "$TEST" = wine ]; then
-  { truncate -s 0 results.tar && truncate -s 64M results.tar; } || fail "cannot reset results.tar in $BUNDLE (read-only?)"
+  [ -f "$BUNDLE/results.tar" ] || fail "results.tar missing from bundle $BUNDLE"
+  cp --sparse=always "$BUNDLE/results.tar" "$RESULTS_TAR" || fail "cannot copy results.tar to $RESULTS_TAR"
   rm -rf "$WINE_OUT"; mkdir -p "$WINE_OUT"
 fi
 
@@ -173,7 +207,7 @@ if [ "$TEST" = boot ]; then
 else
   QARGS+=(-snapshot -kernel bzImage-wcos
           -drive file=rootfs-wine.ext4,format=raw,if=virtio
-          -drive file=results.tar,format=raw,if=virtio,snapshot=off
+          -drive "file=$RESULTS_TAR,format=raw,if=virtio,snapshot=off"
           -append "console=ttyS0 root=/dev/vda rw rootfstype=ext4 init=/sbin/wcos-guest-init panic=-1 loglevel=4")
 fi
 printf 'run-wcos: qemu: qemu-system-x86_64'; printf ' %q' "${QARGS[@]}"; printf '\n'
@@ -202,7 +236,7 @@ if [ "$TEST" = boot ]; then
   grep -a "WCOS-INIT" "$SERIAL" 2>/dev/null | sed 's/^/  | /'
   echo "boot-test: $pass passed, $failed failed"
 else
-  tar -xf results.tar -C "$WINE_OUT" 2>/dev/null
+  tar -xf "$RESULTS_TAR" -C "$WINE_OUT" 2>/dev/null
   echo "qemu exit=$qrc after ${QEMU_SECS}s; serial log: $SERIAL; results: $WINE_OUT"
   expect "WCOS-GUEST: kernel 7.3.9-wcos" "WCOS-GUEST: kernel 7.3.9-wcos"
   expect "WCOS-WINE: wine-10" "WCOS-WINE: wine-10"
