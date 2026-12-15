@@ -37,8 +37,41 @@ within 20 minutes. It is the first team milestone because every other team's M1 
 
 ## 3. Current results (M0, this box)
 
-`make smoke-all` → 9 passed, 0 failed, 0 skipped (PE loader unit/ASan/CLI, 4 app fixtures, mockup
-render, kernel config check, QEMU boot with distro kernel and with the WCOS kernel).
+`make smoke-all` (Dec 14, 2026, after the owner-priorities pass) → 11 passed, 0 failed, 0 skipped: PE loader
+unit/ASan/CLI, 4 app fixtures, shell mockup render + 18 behaviour cases, kernel config check, QEMU boots
+with the distro kernel and the WCOS kernel (both now `-smp 4`, asserting all CPUs online), scanner
+prototype (17 unit + 8 fault-injection tests + seeded rule/hash/PE fuzz), PE parser/loader fuzz (ASan/UBSan).
+
+## 3b. Reliability test layers (owner priorities, Dec 14, 2026)
+
+Principles ([ADR-0004](../docs/adr/0004-reliability-and-fault-isolation.md)): every change ships a
+test; QEMU is used heavily; boundaries are fuzzed; failures are injected; sanitizers are on.
+
+| Layer | What | Tooling | State |
+|---|---|---|---|
+| Unit | pure logic next to the code | C test binaries, Python `unittest` | PE loader 29 checks, scanner 17, shell mockup 18 |
+| Integration | components together | smoke entries (QEMU boots, Wine runs, scanner CLI) | 11 entries pass |
+| Sanitizer builds | ASan + UBSan for every C component; TSan for threaded ones | `make test` (ASan/UBSan peloader), CI matrix | peloader done; TSan when threaded code exists |
+| Fuzzing | one target per untrusted-input boundary: PE loader (done), scanner rules and hash list (done), archive unpacker, IPC, manifests, settings and answer files (shell settings sanitiser fuzzed) | `make -C compat/peloader fuzz` (gcc, seeded, in smoke); libFuzzer via `make fuzz-libfuzzer` when clang exists; `security/scanner-proto/tests/fuzz_rules.py` | clang, hypothesis and atheris are not installed on the box; the standalone drivers need nothing extra |
+| Fault injection | disk-full, EIO, EACCES, crash, power loss at each step of stateful operations | monkeypatch tests (quarantine, done); QEMU kill-and-restart and corrupt-slot tests (planned, need the systemd guest image) | partial |
+| SMP | boots run `-smp 4` so ordering and locking bugs show up early | `QEMU_SMP` env, boot test asserts CPU count | done |
+| Resource budgets | idle RAM/CPU, start-up and latency numbers from the team specs | farm benchmarks | not yet measured |
+| Privacy checks | zero unsolicited network connections; no ad strings | shell mockup tests (done); QEMU egress test (planned) | partial |
+
+### Additional acceptance criteria (8-13)
+
+8. **Every change ships a test:** CI fails a change that edits source under `compat/`, `kernel/`,
+   `security/` or `shell/` without touching a test or carrying a recorded exemption (DevEx adds the
+   check; until then reviewers enforce it, [CONTRIBUTING.md](../CONTRIBUTING.md) section 6).
+9. **Fuzz gates:** each fuzz target runs a short seeded budget on every change (60 s total at most)
+   and a long budget nightly (at least 1M executions per target, persistent corpus); any crash,
+   sanitizer report or hang blocks release and becomes a regression test with the reproducing input.
+10. **Sanitizers:** the fast suite runs the C components under ASan+UBSan on every change.
+11. **SMP:** all QEMU boot tests use at least 2 vCPUs (default 4); a nightly job runs 1, 2 and 8.
+12. **Fault injection:** each stateful component (quarantine, updater, ruleset load, installer)
+    has a test that injects a failure at every step and asserts "no data lost, no partial state".
+13. **Supervision:** in the systemd guest, killing each supervised service with SIGKILL restores
+    it within 2 s (shell panel, settings, search, security broker and workers, firewall manager).
 
 ## 4. Risks
 
@@ -48,6 +81,8 @@ render, kernel config check, QEMU boot with distro kernel and with the WCOS kern
 | App corpus licensing | store URL + hash, fetch at test time; legal sign-off per app |
 | GUI tests are flaky | fixed clocks, fonts, DPI; wait-for-condition, never sleep |
 | Farm becomes a bottleneck | sharding by tag; build cache; per-team budgets |
+| Fuzzing tooling (no clang on the box; coverage-guided fuzzing needs it) | seeded standalone drivers in smoke now; libFuzzer targets use the same entry points once clang is installed; long runs nightly on the farm |
+| Fault-injection and supervision tests need a systemd guest image | Kernel/Testing build it first (NEXT_ACTIONS, single best next action) |
 
 ## 5. Staffing assumption (M1)
 
