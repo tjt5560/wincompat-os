@@ -1,0 +1,157 @@
+#!/bin/sh
+# WCOS Security slot 3 guest check, TEST ONLY (injected with run-uefi-qemu.sh --extra-units; never part of the image).
+# Started by wcos-sec3.service after wcos-firewall, wcos-boot-check, boot-complete.target and bless-boot,
+# and before wcos-selftest.service (which then waits for it). All output lines start with "WCOS-SEC:".
+export PYTHONDONTWRITEBYTECODE=1
+U=wcos-security-broker.service
+APP="setpriv --reuid=wcos-app --regid=wcos-app --init-groups"
+D=/run/wcos-sec3
+P=0; F=0
+say() { echo "WCOS-SEC: $*"; }
+res() { if [ "$2" = PASS ]; then P=$((P+1)); else F=$((F+1)); fi; say "$1 $2 $3"; }
+ind() { sed 's/^/WCOS-SEC: | /'; }
+one() { tr '\n' ' ' | sed 's/ *$//'; }
+bj() { journalctl -b -u $U -o cat --no-pager 2>/dev/null; }
+
+mkdir -p -m 0755 $D
+echo 'MZ harmless slot3 test file' > $D/clean.exe
+# EICAR is generated here at run time from pieces; the standard harmless test string is never stored whole.
+printf '%s%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}' '$EICAR-STANDARD-' 'ANTIVIRUS-TEST-FILE!$H+H*' > $D/eicar.com
+chmod 0644 $D/clean.exe $D/eicar.com
+
+# --- D-Bus Scan as wcos-app: prints "verdict=.. reason_code=.." or "ERROR <name>"
+cat > $D/scan.py <<'PY'
+import asyncio, os, sys
+from dbus_next import BusType, Message, MessageType, Variant
+from dbus_next.aio import MessageBus
+async def main():
+    fd = os.open(sys.argv[1], os.O_RDONLY)
+    bus = MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=True)
+    await bus.connect()
+    ctx = {k: Variant("s", v) for k, v in {"app_id": "sec3", "exe_path": sys.argv[1], "purpose": "wine-preexec"}.items()}
+    rep = await bus.call(Message(destination="org.wcos.Security1", path="/org/wcos/Security1",
+                                 interface="org.wcos.Security1", member="Scan", signature="ha{sv}",
+                                 body=[0, ctx], unix_fds=[fd]))
+    if rep.message_type == MessageType.ERROR:
+        print("ERROR", rep.error_name, rep.body); return 2
+    d = {k: v.value for k, v in rep.body[0].items()}
+    print("verdict=%s reason_code=%s defs_version=%s detections=%s" % (d.get("verdict"), d.get("reason_code"), d.get("defs_version"), d.get("detections")))
+    return 0
+sys.exit(asyncio.run(main()))
+PY
+# --- the launcher's scan hook (Compat's wcos_scan.py, installed in the image); blocked -> exit 126
+cat > $D/hook.py <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("wcos_scan", "/usr/libexec/wcos/wcos_scan.py")
+S = importlib.util.module_from_spec(spec); spec.loader.exec_module(S)
+p = sys.argv[1]
+h = S.ScanHook(p, {"app_id": "sec3", "exe_path": p, "purpose": S.PURPOSE})
+try:
+    h.prescan(); h.confirm(); h.recheck()
+except S.Blocked as b:
+    sys.stderr.write(S.blocked_line(p, b.reason)); sys.exit(126)
+except Exception as e:
+    sys.stderr.write("hook internal error %r\n" % (e,)); sys.exit(126)
+finally:
+    h.close()
+print("hook: allowed (clean)"); sys.exit(0)
+PY
+chmod 0644 $D/scan.py $D/hook.py
+scan() { $APP python3 -B $D/scan.py "$1" 2>&1 | one; }
+hook() { $APP python3 -B $D/hook.py "$1" 2>&1 | one; }
+
+say "begin uid=$(id -u) wcos-app=$(id wcos-app 2>&1 | one) boot-complete=$(systemctl is-active boot-complete.target) bless=$(/usr/lib/systemd/systemd-bless-boot status 2>&1 | one)"
+
+# --- 0. installed files
+miss=""
+for f in /usr/lib/systemd/system/$U /usr/share/dbus-1/system-services/org.wcos.Security1.service \
+         /usr/share/dbus-1/system.d/org.wcos.Security1.conf /etc/wcos/security/broker.json \
+         /usr/libexec/wcos/wcos_scan.py /usr/lib/wcos/security/wcos_dbus.py /usr/lib/wcos/security/engine_worker.py \
+         /usr/lib/wcos/security/rules/hashes.json; do [ -f "$f" ] || miss="$miss $f"; done
+if [ -z "$miss" ]; then res files PASS "all installed"; else res files FAIL "missing:$miss"; fi
+say "broker.json: $(tr -d ' \n' < /etc/wcos/security/broker.json 2>&1)"
+say "python=$(python3 --version 2>&1) broker-unit-enabled=$(systemctl is-enabled $U 2>&1) dbus=$(systemctl is-active dbus.service)"
+
+# --- 1. (a) bus activation by wcos-app, and a REAL verdict (not EngineUnavailable)
+pre=$(systemctl is-active $U)
+out=$(scan $D/clean.exe)
+say "(a) Scan clean.exe as wcos-app (gid $(id -g wcos-app)): $out"
+act=$(systemctl is-active $U); pid=$(systemctl show -p MainPID --value $U)
+actline=$(journalctl -b -u dbus.service -o cat --no-pager 2>/dev/null | grep -a "Activating via systemd: service name='org.wcos.Security1'" | head -n1 | cut -c1-160)
+say "(a) broker before=$pre after=$act MainPID=$pid; dbus: $actline"
+if [ "$pre" != active ] && [ "$act" = active ] && [ -n "$actline" ]; then res broker-activation PASS "pre=$pre post=$act pid=$pid"; else res broker-activation FAIL "pre=$pre post=$act pid=$pid activation-line=$([ -n "$actline" ] && echo yes || echo no)"; fi
+SCANFAIL=0
+case "$out" in verdict=clean\ *) res scan-clean PASS "$out" ;; *) res scan-clean FAIL "$out"; SCANFAIL=1 ;; esac
+out=$(scan $D/eicar.com)
+case "$out" in verdict=malicious\ *) res scan-eicar PASS "$out" ;; *) res scan-eicar FAIL "$out"; SCANFAIL=1 ;; esac
+say "broker journal so far:"; bj | ind
+
+# --- 2. (b) systemctl reload -> SIGHUP -> one RELOAD line, same process, engine still works
+n0=$(bj | grep -ac '^RELOAD signal=HUP')
+rc=0; out=$(systemctl reload $U 2>&1) || rc=$?
+i=0; while [ $i -lt 30 ] && [ "$(bj | grep -ac '^RELOAD signal=HUP')" = "$n0" ]; do sleep 1; i=$((i+1)); done
+pid2=$(systemctl show -p MainPID --value $U)
+rl=$(bj | grep -a '^RELOAD signal=HUP' | tail -n1)
+say "(b) systemctl reload rc=$rc $out; waited $i s; MainPID $pid -> $pid2; line: $rl"
+if [ $rc = 0 ] && [ "$pid2" = "$pid" ] && echo "$rl" | grep -aEq '^RELOAD signal=HUP defs_version=[^ ]+ state=ok$'; then res broker-reload PASS "$rl"; else res broker-reload FAIL "rc=$rc pid=$pid->$pid2 line=$rl"; fi
+out=$(scan $D/eicar.com)
+case "$out" in verdict=malicious\ *) res scan-after-reload PASS "$out" ;; *) res scan-after-reload FAIL "$out" ;; esac
+
+# --- 3. launcher hook as wcos-app: clean allowed, EICAR blocked
+hrc=0; out=$($APP python3 -B $D/hook.py $D/clean.exe 2>&1 | one); $APP python3 -B $D/hook.py $D/clean.exe >/dev/null 2>&1 || hrc=$?
+if [ $hrc = 0 ]; then res hook-allows-clean PASS "rc=0 $out"; else res hook-allows-clean FAIL "rc=$hrc $out"; fi
+hrc=0; out=$($APP python3 -B $D/hook.py $D/eicar.com 2>&1 | one); $APP python3 -B $D/hook.py $D/eicar.com >/dev/null 2>&1 || hrc=$?
+if [ $hrc = 126 ]; then res hook-blocks-eicar PASS "rc=126 $out"; else res hook-blocks-eicar FAIL "rc=$hrc $out"; fi
+
+# --- 4. bus re-activation is INTENDED: after a plain stop the next Scan starts the broker again
+systemctl stop $U; s1=$(systemctl is-active $U)
+hrc=0; out=$($APP python3 -B $D/hook.py $D/clean.exe 2>&1 | one); $APP python3 -B $D/hook.py $D/clean.exe >/dev/null 2>&1 || hrc=$?
+s2=$(systemctl is-active $U)
+say "(c1) after plain stop: is-active=$s1; next hook rc=$hrc: $out; broker is-active=$s2"
+if [ "$s1" != active ] && [ "$s2" = active ] && [ $hrc = 0 ]; then res broker-reactivation PASS "stopped=$s1 after-next-scan=$s2 rc=$hrc"; else res broker-reactivation FAIL "stopped=$s1 after=$s2 rc=$hrc"; fi
+
+# --- 5. activation impossible (stop + mask): launch blocked, exit 126, "scan unavailable"
+systemctl stop $U; systemctl mask $U 2>&1 | ind
+hrc=0; out=$($APP python3 -B $D/hook.py $D/clean.exe 2>&1 | one); $APP python3 -B $D/hook.py $D/clean.exe >/dev/null 2>&1 || hrc=$?
+s3=$(systemctl is-active $U)
+say "(c2) stop+mask: is-enabled=$(systemctl is-enabled $U 2>&1) hook rc=$hrc: $out; broker is-active=$s3"
+if [ $hrc = 126 ] && [ "$s3" != active ] && echo "$out" | grep -aq 'scan unavailable'; then res launch-blocked-masked PASS "rc=126 scan unavailable, broker=$s3"; else res launch-blocked-masked FAIL "rc=$hrc broker=$s3 out=$out"; fi
+journalctl -b -u dbus.service -o cat --no-pager 2>/dev/null | grep -a -i 'org.wcos.Security1' | tail -n 4 | ind
+systemctl unmask $U 2>&1 | ind
+
+# --- 6. only when a scan failed: say WHY. One run of the broker's own engine check per unit hardening
+#        property (a transient systemd unit, as root), then all of them together.
+if [ $SCANFAIL = 1 ]; then
+  say "--- diagnosis (a scan failed)"
+  say "journal of the broker (new engine start-failure lines):"; journalctl -b -u $U -o short-precise --no-pager 2>&1 | ind
+  dmesg 2>/dev/null | grep -a -i -E 'seccomp|audit|segfault|general protection|killed process|python|oom' | tail -n 20 | ind
+  say "plain: $(timeout 90 python3 -B /usr/lib/wcos/security/wcos_broker.py status 2>&1 | one | cut -c1-500)"
+  CHK="python3 -B /usr/lib/wcos/security/wcos_broker.py status"
+  bis() { r=$(timeout 120 systemd-run --quiet --wait --pipe --collect "$@" $CHK 2>&1 | one | cut -c1-300); }
+  for prop in NoNewPrivileges=yes ProtectSystem=strict ProtectHome=read-only PrivateTmp=yes ProtectKernelTunables=yes \
+              ProtectKernelModules=yes ProtectKernelLogs=yes ProtectControlGroups=yes ProtectClock=yes ProtectHostname=yes \
+              RestrictAddressFamilies=AF_UNIX "RestrictNamespaces=net user" RestrictRealtime=yes RestrictSUIDSGID=yes \
+              LockPersonality=yes SystemCallArchitectures=native MemoryDenyWriteExecute=yes UMask=0077; do
+    bis -p "$prop"; say "bisect $prop: $r"
+  done
+  bis -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=read-only -p PrivateTmp=yes -p ProtectKernelTunables=yes \
+      -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes \
+      -p RestrictAddressFamilies=AF_UNIX -p "RestrictNamespaces=net user" -p RestrictRealtime=yes -p RestrictSUIDSGID=yes \
+      -p LockPersonality=yes -p SystemCallArchitectures=native -p MemoryDenyWriteExecute=yes -p UMask=0077
+  say "bisect ALL (the broker unit's set): $r"
+  say "--- end diagnosis"
+fi
+
+# --- 7. system state, collected last (the extra unit runs after the boot check and bless-boot)
+say "--- system state (verbatim, '|' lines)"
+for c in "systemctl show -p Requires,After network-pre.target" "systemctl is-enabled nftables.service" \
+         "systemctl status wcos-firewall.service --no-pager -l" "/usr/libexec/wcos/wcos-fw-live" \
+         "nft -j list chain inet wcos_fw input" "cat /run/wcos/firewall.state" "systemctl is-active boot-complete.target" \
+         "/usr/lib/systemd/systemd-bless-boot status" "systemctl is-system-running" "systemctl --failed --no-pager"; do
+  say "\$ $c"; sh -c "$c" 2>&1 | ind
+done
+say "\$ journalctl -b -o cat | grep WCOS-BOOTCHECK"; journalctl -b -o cat --no-pager 2>/dev/null | grep -a '^WCOS-BOOTCHECK' | ind
+say "--- end system state"
+say "summary $P passed, $F failed"
+say "DONE"
+exit 0
