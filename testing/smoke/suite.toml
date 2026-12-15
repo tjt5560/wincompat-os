@@ -169,6 +169,14 @@ expect_stdout = ["test-boot-test-console: 7 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
+# KernelBot 768e4bc: boot-test.sh echoes the booted initrd line (no QEMU).
+[[test]]
+name = "kernel.boot.initrd-line"
+cmd = "kernel/boot/tests/test-boot-test-initrd-line.sh"
+expect_stdout = ["test-boot-test-initrd-line: 5 passed, 0 failed"]
+tags = ["fast", "kernel"]
+timeout = 60
+
 # SecurityBot 874d76b/b006865: guest firewall probe build checks (no QEMU).
 [[test]]
 name = "security.firewall-guest-build"
