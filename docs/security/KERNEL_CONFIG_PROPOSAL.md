@@ -81,7 +81,7 @@ Kernel-team step.
 
 ## In-guest results (kernel build 4dfc4a0, Dec 14, 2026)
 
-Reported by KernelBot from a guest boot; SecurityBot did not run QEMU for this.
+From guest boots of build 4dfc4a0; the fanotify and nftables rows come from the rerun log named below.
 
 | Check | Result |
 |---|---|
@@ -89,11 +89,12 @@ Reported by KernelBot from a guest boot; SecurityBot did not run QEMU for this.
 | Active LSMs | `capability,landlock,lockdown,yama,bpf,ima,evm` (no `loadpin`, no `safesetid`: see Decisions, item 2) |
 | BPF LSM | `bpf` is active. BTF is absent, as decided (deferred, item 3) |
 | `/proc/config.gz` | `CONFIG_NFT_*` (including CT, SOCKET, REJECT, LIMIT, LOG), `CONFIG_NF_LOG_SYSLOG`, `CONFIG_FANOTIFY` and `CONFIG_FANOTIFY_ACCESS_PERMISSIONS` are `=y` |
-| fanotify events | **not yet verified in the guest; rerun pending** |
-| nftables rule loading | **not yet verified in the guest; rerun pending** |
+| fanotify events | **passed** in the rerun on 4dfc4a0 (Dec 14, 2026, 21:32:41-21:32:46 ET): a `FAN_OPEN_PERM` event arrived; responding `FAN_ALLOW` let the open succeed (fd 3), responding `FAN_DENY` made it fail with errno 1 (EPERM) |
+| nftables rule loading | **passed** in the same rerun: a ruleset using `ct state`, `socket cgroupv2`/`transparent`/`mark`, `tcp reset` and `udp reject`, and `limit` + `log` loaded (`nft -f` rc 0). The log rule fired in dmesg, and a connection to the rejected port 9 got "connection refused". **Not exercised:** matching of the `socket cgroupv2` rule and per-rule counters |
 
-Having the options built in is not the same as the features working; the last two rows are the ones that
-matter for the M1 firewall and real-time scanning criteria and stay open until the rerun.
+Log of the rerun: `/scratch/lsm-check/qemu-lsm-v2.log` (outside the repo). Still open for the
+per-app firewall: the `socket cgroupv2` match itself (traffic from a process in the cgroup must be dropped) and the
+counters, which this run did not test.
 
 ## Risks and notes
 
