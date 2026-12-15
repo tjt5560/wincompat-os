@@ -151,7 +151,7 @@ boot_guard() {  # prints the reason to skip, or nothing when it is safe to boot
     cwd="$(readlink "/proc/$p/cwd" 2>/dev/null)"
     case "$cwd" in */kernel/boot/work/linux-*) echo "a kernel build is running (make in $cwd, pid $p)"; return ;; esac
   done
-  row="$(grep -E '^\|' "$REPO/docs/WORKBOARD.md" 2>/dev/null | grep -viE '^\| *(Owner|-)' | grep -v '^| *TestBot' \
+  row="$(grep -E '^\|' "$REPO/docs/WORKBOARD.md" 2>/dev/null | grep -viE '^\| *(Owner|-)' | grep -v '^| *Testing' \
          | grep -iE 'rebuild|kernel build|make kernel|build-kernel' | head -1 | cut -c1-140)"
   [ -z "$row" ] || { echo "WORKBOARD announces a rebuild: $row"; return; }
 }

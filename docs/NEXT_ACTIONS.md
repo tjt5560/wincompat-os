@@ -1,6 +1,6 @@
 # Next actions and blockers (as of Dec 14, 2026)
 
-## Ordered next steps (re-sequenced order of [PROJECT_PLAN.md](PROJECT_PLAN.md), b37cec8; added Dec 14, 2026, 21:15)
+## Ordered next steps (re-sequenced order of [PROJECT_PLAN.md](PROJECT_PLAN.md), b2d872f; added Dec 14, 2026, 21:15)
 
 The lists further down are kept as they are; this section only puts the current work in the
 plan's wave order. Wave 3's A/B pull-forward (M20 → M14) is still **proposed** and needs tjt5560's approval.
@@ -9,34 +9,34 @@ plan's wave order. Wave 3's A/B pull-forward (M20 → M14) is still **proposed**
 
 | # | Next action | Owner | Depends on |
 |---|---|---|---|
-| 0.1 | After the current kernel rebuild is released: build a **systemd-based UEFI (OVMF) QEMU guest image, `-smp 4`**, then one **supervised-service kill/restart test** (SIGKILL a supervised service, it is restarted within 2 s; testing M1 criterion 13). Shared prerequisite for the supervision, update/rollback, power-loss and egress tests | KernelBot (test entry via TestBot) | kernel rebuild released |
-| 0.2 | Wine follow-ups, in the order listed under "Top recommended next steps" item 1 below: per-app checks (64-bit 7z.exe, 7za.exe, Notepad), guest disk-space check, binfmt_misc → Wine, grow `compat/apps/corpus.toml` to 10 apps, ntsync check, Wine built from source, GUI apps under a compositor | CompatBot | — (hold QEMU runs during an announced rebuild) |
-| 0.3 | Security suite: finish **S1 bounded archive scanning** (committed in d37f9de; SecurityBot review in progress), then **S2 privilege-separated engine worker + broker skeleton**; after that, libFuzzer targets for `archive_scan.py` and the broker IPC | SecurityBot | fuzz tools (0.4) for libFuzzer runs |
-| 0.4 | CI: implement the **"every change ships a test" gate** and a **TSan job** (CONTRIBUTING, testing M1 criterion 8); make the **fuzz tools** available (clang/libFuzzer, atheris; hypothesis) so `make fuzz-libfuzzer` stops printing SKIP | TestBot | — |
-| 0.5 | Shell mockup: **150%/200% scaling, keyboard-only and performance checks**; then the **ADR-0003 native spike**, which should first prove layer-shell edge anchoring for the taskbar on all four edges (P1–P12) | Jasper (**held** pending tjt5560's decision on adding a ShellBot) | decision on ShellBot |
+| 0.1 | After the current kernel rebuild is released: build a **systemd-based UEFI (OVMF) QEMU guest image, `-smp 4`**, then one **supervised-service kill/restart test** (SIGKILL a supervised service, it is restarted within 2 s; testing M1 criterion 13). Shared prerequisite for the supervision, update/rollback, power-loss and egress tests | Kernel (test entry via Testing) | kernel rebuild released |
+| 0.2 | Wine follow-ups, in the order listed under "Top recommended next steps" item 1 below: per-app checks (64-bit 7z.exe, 7za.exe, Notepad), guest disk-space check, binfmt_misc → Wine, grow `compat/apps/corpus.toml` to 10 apps, ntsync check, Wine built from source, GUI apps under a compositor | Compat | — (hold QEMU runs during an announced rebuild) |
+| 0.3 | Security suite: finish **S1 bounded archive scanning** (committed in 654f379; Security review in progress), then **S2 privilege-separated engine worker + broker skeleton**; after that, libFuzzer targets for `archive_scan.py` and the broker IPC | Security | fuzz tools (0.4) for libFuzzer runs |
+| 0.4 | CI: implement the **"every change ships a test" gate** and a **TSan job** (CONTRIBUTING, testing M1 criterion 8); make the **fuzz tools** available (clang/libFuzzer, atheris; hypothesis) so `make fuzz-libfuzzer` stops printing SKIP | Testing | — |
+| 0.5 | Shell mockup: **150%/200% scaling, keyboard-only and performance checks**; then the **ADR-0003 native spike**, which should first prove layer-shell edge anchoring for the taskbar on all four edges (P1–P12) | Coordinator (**held** pending tjt5560's decision on adding a a Shell team) | decision on a Shell team |
 
 ### Wave 1: core that must not break (M1 – M9)
 
-- Testing M1 farm incl. fuzz and QEMU gates (M4): fuzz and `-smp` gates per testing M1 criteria 9 and 11 (TestBot).
+- Testing M1 farm incl. fuzz and QEMU gates (M4): fuzz and `-smp` gates per testing M1 criteria 9 and 11 (Testing).
 - Kernel M1 (M6), Compat M1 (M6).
 - Shell M1 with the personalization items first (M9); Security M1 privacy defaults designed in ([ADR-0005](adr/0005-privacy-defaults.md)).
 
 ### Wave 2: daily-use trust (M10 – M14)
 
 - Security M1 scanner, quarantine and firewall as supervised services (M10): needs 0.1 and 0.3.
-- Installer M1 (M12). After 0.1 exists, TestBot adds the **installer power-loss** test (installer criterion 15) and the **QEMU no-egress-by-default** test (installer criterion 12, shell P12).
+- Installer M1 (M12). After 0.1 exists, Testing adds the **installer power-loss** test (installer criterion 15) and the **QEMU no-egress-by-default** test (installer criterion 12, shell P12).
 - **Settings schema** shared by shell and installer (validated `settings.toml`, [ARCHITECTURE.md](ARCHITECTURE.md) "Component boundaries and interfaces"); fuzz target for it.
 
 ### Wave 3: updates you can trust (M12 – M14, proposed)
 
-- A/B updates with automatic rollback and boot-health check. The rollback test ("corrupt slot B ⇒ boots slot A") needs the systemd guest image (0.1), systemd-boot automatic boot assessment, and Security M1 signing. TestBot adds the A/B rollback test once those exist.
+- A/B updates with automatic rollback and boot-health check. The rollback test ("corrupt slot B ⇒ boots slot A") needs the systemd guest image (0.1), systemd-boot automatic boot assessment, and Security M1 signing. Testing adds the A/B rollback test once those exist.
 
 ## Top recommended next steps
 1. **Wine bring-up: DONE as a harness (Dec 14, 21:08).** Debian's Wine 10.0 runs real apps on the
    7.3.9-wcos kernel in QEMU: 7-Zip 26.06 7zr.exe (32-bit) compress/extract with matching SHA-256,
    the 7-Zip x64 installer (silent), installed 64-bit 7z.exe, cmd, reg, and notepad/winemine under
-   Xvfb ([compat/WINE_BRINGUP.md](compat/WINE_BRINGUP.md)). Next, in order (CompatBot):
-   1. TestBot adds the proposed `boot.qemu.wine-7zip` smoke entry (text in WINE_BRINGUP.md).
+   Xvfb ([compat/WINE_BRINGUP.md](compat/WINE_BRINGUP.md)). Next, in order (Compat):
+   1. Testing adds the proposed `boot.qemu.wine-7zip` smoke entry (text in WINE_BRINGUP.md).
    2. Grow `compat/apps/corpus.toml` to 10 redistributable apps (console + GUI + 3 installers), each
       with a scripted check in `kernel/boot/guest/wcos-wine-tests.sh` (or one script per app).
    3. Check and enable ntsync use in Wine and record a wait-latency benchmark.

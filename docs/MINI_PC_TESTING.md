@@ -20,12 +20,12 @@ Limits, stated honestly:
 
 ## Highest-value tests once it is available (in order)
 
-1. **Baseline parity:** run `boot-test.sh`, `wine-boot-test.sh` and `make smoke-all` on the 4dfc4a0 kernel under hardware-accelerated virtualization. Same pass/fail as the box, plus wall-clock times. (TestBot, KernelBot)
-2. **systemd UEFI image (KernelBot's kernel/systemd-image/):** OVMF + systemd-boot, -smp 4, supervised-service kill/restart, i6300esb watchdog and ramoops/pstore crash capture. Unblocks security M1 criteria 19 and 21. (KernelBot, SecurityBot)
-3. **Security suite in a fast guest:** in-guest `/sys/kernel/security/lsm` = CONFIG_LSM after the SAFESETID fix, fanotify allow/deny, nftables per-app rules, Landlock, scanner + quarantine as services. (SecurityBot)
-4. **Wine app corpus at speed:** 7-Zip (x64 + 7za), Notepad, then the next apps (pending decision) with screenshots; run each several times to catch flakiness. (CompatBot, TestBot)
-5. **Stress and reliability:** -smp 4/8 Wine and ntsync under load, repeated cold boots, A/B update rollback and power-loss tests once they exist. (TestBot, KernelBot)
-6. **Real-hardware boot from USB (needs the owner's OK):** boot log, amdgpu modeset, NVMe, USB input, network, suspend/resume; collect `dmesg` and firmware/ACPI errors. Read-only: never touch the internal Windows disk. (KernelBot)
+1. **Baseline parity:** run `boot-test.sh`, `wine-boot-test.sh` and `make smoke-all` on the fd19ecf kernel under hardware-accelerated virtualization. Same pass/fail as the box, plus wall-clock times. (Testing, Kernel)
+2. **systemd UEFI image (Kernel's kernel/systemd-image/):** OVMF + systemd-boot, -smp 4, supervised-service kill/restart, i6300esb watchdog and ramoops/pstore crash capture. Unblocks security M1 criteria 19 and 21. (Kernel, Security)
+3. **Security suite in a fast guest:** in-guest `/sys/kernel/security/lsm` = CONFIG_LSM after the SAFESETID fix, fanotify allow/deny, nftables per-app rules, Landlock, scanner + quarantine as services. (Security)
+4. **Wine app corpus at speed:** 7-Zip (x64 + 7za), Notepad, then the next apps (pending decision) with screenshots; run each several times to catch flakiness. (Compat, Testing)
+5. **Stress and reliability:** -smp 4/8 Wine and ntsync under load, repeated cold boots, A/B update rollback and power-loss tests once they exist. (Testing, Kernel)
+6. **Real-hardware boot from USB (needs the owner's OK):** boot log, amdgpu modeset, NVMe, USB input, network, suspend/resume; collect `dmesg` and firmware/ACPI errors. Read-only: never touch the internal Windows disk. (Kernel)
 7. **Shell mockup and future shell on real displays:** 150%/200% scaling and keyboard checks still open in the shell spec. (coordinator; held for a shell-owner decision)
 
 ## Ground rules for the mini PC runner
@@ -46,7 +46,7 @@ Read-only probe by the coordinator at 21:43:
 
 **Recommended setup (the owner's step, because it needs admin and a reboot):** Enable the Windows feature "Windows Hypervisor Platform". Then install the free official QEMU for Windows build, which qemu.org links to. Its `qemu-system-x86_64 -accel whpx` takes the same kernel, initramfs and rootfs images and nearly the same command lines as the box. WSL2 with nested KVM is the alternative if WHPX proves flaky.
 
-**Result labels:** smoke.py records the runner as `--runner` or `WCOS_RUNNER` and the accelerator as `WCOS_QEMU_ACCEL` (see testing/README.md, commit 1f1c40c). PC runs are labelled `minipc-whpx`, or `minipc-tcg` when they fall back to software emulation. Box runs stay labelled `box`.
+**Result labels:** smoke.py records the runner as `--runner` or `WCOS_RUNNER` and the accelerator as `WCOS_QEMU_ACCEL` (see testing/README.md, commit d214970). PC runs are labelled `minipc-whpx`, or `minipc-tcg` when they fall back to software emulation. Box runs stay labelled `box`.
 
 **Update 21:53:** The owner installed QEMU for Windows 11.1.94 at `C:\Program Files\qemu\`. It does not run: every launch, `--version` included, exits with 0xC0E90002 and prints nothing. The cause is Windows **Smart App Control**, which is on (state 1). Its Code Integrity log shows events 3033/3077 blocking QEMU's unsigned DLLs (`libcapstone.dll`, `libsasl2-3.dll`) from loading. The QEMU-for-Windows + WHPX route is blocked unless Smart App Control is turned off. Turning it off is one-way: re-enabling it needs a Windows reset. Recommended route: **WSL2** (Microsoft-signed, so Smart App Control stays on), running Linux QEMU with KVM through nested virtualization. That reuses the box's bash scripts and smoke.py unchanged. Decision pending with the project owner.
 
@@ -55,7 +55,7 @@ Read-only probe by the coordinator at 21:43:
 ### Runner results
 | Date | Who | Test | Virtualization | Result |
 |---|---|---|---|---|
-| 2026-12-14 22:02 | KernelBot | first boot via `run-wcos.sh` (bundle f2c6fb9) | WSL2 Debian + QEMU 10.0.13/KVM | PASS: boot-test 5/0, 1.28 s wall (box TCG 3.92 s) |
-| 2026-12-14 22:08 | TestBot | `boot.qemu.wcos-kernel`, `--runner minipc-kvm` (HEAD 43e583d) | WSL2 Debian + QEMU/KVM | PASS: 5/0, 1.00 s (box 4.14 s); results 20261214-220848-minipc-kvm-8f10 |
-| 2026-12-14 22:09 | TestBot | `boot.qemu.wine-7zip`, `--runner minipc-kvm` | WSL2 Debian + QEMU/KVM, smp 4, 3G | PASS: WCOS-WINE 15/0, wine-boot-test 6/0, 29 s (box TCG 157 s, ~5.4x); results 20261214-221017-minipc-kvm-ff64 |
-| 2026-12-14 22:11-22:18 | TestBot | repeat runs, `--runner minipc-kvm` | WSL2 Debian + QEMU/KVM | boot 8/10 (both failures = stale binfmt_misc.ko kernel messages interleaving console lines, fix queued in KernelBot item (d)); WCOS-RUN secs 1/1/2, power-off 0.739/0.768/0.792 s. Wine 3/3 (runs 4-10 not done, PC offline for the night), 27 s each, power-off 26.10/26.12/26.49 s |
+| 2026-12-14 22:02 | Kernel | first boot via `run-wcos.sh` (bundle c974fdd) | WSL2 Debian + QEMU 10.0.13/KVM | PASS: boot-test 5/0, 1.28 s wall (box TCG 3.92 s) |
+| 2026-12-14 22:08 | Testing | `boot.qemu.wcos-kernel`, `--runner minipc-kvm` (HEAD 7100df9) | WSL2 Debian + QEMU/KVM | PASS: 5/0, 1.00 s (box 4.14 s); results 20261214-220848-minipc-kvm-8f10 |
+| 2026-12-14 22:09 | Testing | `boot.qemu.wine-7zip`, `--runner minipc-kvm` | WSL2 Debian + QEMU/KVM, smp 4, 3G | PASS: WCOS-WINE 15/0, wine-boot-test 6/0, 29 s (box TCG 157 s, ~5.4x); results 20261214-221017-minipc-kvm-ff64 |
+| 2026-12-14 22:11-22:18 | Testing | repeat runs, `--runner minipc-kvm` | WSL2 Debian + QEMU/KVM | boot 8/10 (both failures = stale binfmt_misc.ko kernel messages interleaving console lines, fix queued in Kernel item (d)); WCOS-RUN secs 1/1/2, power-off 0.739/0.768/0.792 s. Wine 3/3 (runs 4-10 not done, PC offline for the night), 27 s each, power-off 26.10/26.12/26.49 s |

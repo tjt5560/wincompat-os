@@ -15,15 +15,15 @@ Status (Dec 14, 2026): a prototype in [scanner-proto/](scanner-proto/), all in t
 (`security.scanner-proto`):
 - on-demand scanner (YARA + SHA-256) with quarantine/restore and a frozen v1 JSON verdict format
   ([VERDICT_FORMAT.md](scanner-proto/VERDICT_FORMAT.md)); exit 3 for "unscannable";
-- **S1 done** (d37f9de): bounded zip/7z/cab scanning (depth, members, expanded size, ratio, time,
+- **S1 done** (654f379): bounded zip/7z/cab scanning (depth, members, expanded size, ratio, time,
   dictionary limits), fail closed with reason codes, 60 tests, checked against independent writers;
-- **S2 skeleton done** (19d87dd): a sandboxed unprivileged engine worker plus a broker that owns files,
+- **S2 skeleton done** (7e249f6): a sandboxed unprivileged engine worker plus a broker that owns files,
   quarantine and the local socket ([ENGINE_BROKER_IPC.md](../docs/security/ENGINE_BROKER_IPC.md)),
   31 tests; seccomp is a deny-list, no systemd units, no uid drop on this box;
 - inherited from the Forge/Security work and kept: fail-closed rule and hash loading and crash-safe
-  quarantine with fault injection (b892fef), privacy, supervision and fuzz/fault-injection
-  acceptance criteria and gates (f6134db, e291b97). The quarantine code was hardened after review
-  (restore symlink/TOCTOU, id collisions, directory fsync, untrusted metadata; bd20adf);
+  quarantine with fault injection (04c8210), privacy, supervision and fuzz/fault-injection
+  acceptance criteria and gates (55339c6, ca695df). The quarantine code was hardened after review
+  (restore symlink/TOCTOU, id collisions, directory fsync, untrusted metadata; 4d7c0e8);
 - fuzz targets: rule/hash parsers, the archive unpacker and broker IPC messages (seeded loop,
   atheris when installed) and, since S6, the definition manifest / signature / key-file parsers
   (docs/security/DEFINITIONS_UPDATE.md).
@@ -172,7 +172,7 @@ section 12; policy: [ADR-0005](../docs/adr/0005-privacy-defaults.md); fault isol
 21. **Supervised services:** `wcos-secd`, `wcos-scan` workers and the firewall manager run under
     systemd with restart and watchdog; killing each one (SIGKILL) restores service in ≤ 2 s
     without losing quarantine or protection-history data (systemd QEMU guest test).
-    *(**Blocked** on the systemd QEMU guest image (KernelBot); nothing implemented. The broker/engine
+    *(**Blocked** on the systemd QEMU guest image (Kernel); nothing implemented. The broker/engine
     skeleton restarts a crashed engine itself, tested without systemd, but that is not this criterion.)*
 22. **Fail safe on bad inputs:** a corrupt, truncated or hostile rule file, hash list, manifest or
     policy file makes the tool exit with code 2 and a one-line message, never a traceback, never
@@ -245,7 +245,7 @@ Implications:
 4. **Telemetry policy:** confirm opt-in only, default off; whether sample upload is offered.
 5. **Firewall defaults:** outbound allow by default (Windows-like) vs ask-on-first-connect.
 6. **Update-check default (privacy versus safety):** definition and OS update checks on by default (anonymous, stateless, see ADR-0005) with a clear off switch, or off until the user opts in at first boot. Recommendation: on by default, because unpatched machines are the larger risk, and the request carries no user data.
-7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy. **PENDING the project owner's decision, not settled.** The M2 gates in e291b97 and the M2-M4 roadmap assume fail-open only as the working assumption. The M1 on-demand scanner is fail-closed (exit 2) meanwhile.
+7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy. **PENDING the project owner's decision, not settled.** The M2 gates in ca695df and the M2-M4 roadmap assume fail-open only as the working assumption. The M1 on-demand scanner is fail-closed (exit 2) meanwhile.
 
 ## 9. Staffing assumption (M1)
 

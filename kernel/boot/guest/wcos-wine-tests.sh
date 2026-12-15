@@ -191,7 +191,7 @@ if command -v Xvfb >/dev/null; then
   wineserver -k
 
   # --- 8. Notepad++ (whole-folder app with its own plugin DLLs) ----------------------------
-  # Runs only if the rootfs has the app folder (KernelBot's build-rootfs.sh app-folder support).
+  # Runs only if the rootfs has the app folder (Kernel's build-rootfs.sh app-folder support).
   # Without it every Notepad++ check prints SKIP, is not counted, and the summary stays
   # "15 passed, 0 failed" (the skip count is printed after it).
   NPPDIR=/opt/wcos/appdirs/notepadpp-x64; NPP="$NPPDIR/notepad++.exe"; SK=0

@@ -1,6 +1,6 @@
 # WCOS per-app firewall (S4 baseline)
 
-Owner: SecurityBot. Status: prototype, unit-tested and exercised in a user+net namespace on the dev box. It ran in the WCOS QEMU guest from a scratch copy of the probe (48 passed, 0 failed on Dec 14); the repo copy in security/firewall/guest/ has not been booted yet (see "Guest verification"). Code: `security/firewall/`.
+Owner: Security. Status: prototype, unit-tested and exercised in a user+net namespace on the dev box. It ran in the WCOS QEMU guest from a scratch copy of the probe (48 passed, 0 failed on Dec 14); the repo copy in security/firewall/guest/ has not been booted yet (see "Guest verification"). Code: `security/firewall/`.
 
 ## Interim defaults (coordinator, Dec 14, 2026; pending the project owner's decision)
 
@@ -10,7 +10,7 @@ These are reversible defaults set by the coordinator on Dec 14, 2026 so the work
 2. **Denied apps:** `reject` (`outbound.deny_mode` defaults to `"reject"`; `"drop"` is still a valid explicit option).
 3. **Missing or invalid policy at boot:** load the built-in inbound-deny-only baseline (see "Boot fallback").
 
-App cgroups (coordinator, confirmed Dec 14, 2026): KernelBot adds `wcos.slice` to the systemd image; CompatBot's Wine launch path starts each app with `systemd-run --scope --slice=wcos.slice --unit=app-<id>` and calls `wcos_fw apply` first. Whether `wcos.slice` lives under the system manager or the user manager is **not decided**; the policy key `cgroup_base` selects it (default: system manager, `wcos.slice`).
+App cgroups (coordinator, confirmed Dec 14, 2026): Kernel adds `wcos.slice` to the systemd image; Compat's Wine launch path starts each app with `systemd-run --scope --slice=wcos.slice --unit=app-<id>` and calls `wcos_fw apply` first. Whether `wcos.slice` lives under the system manager or the user manager is **not decided**; the policy key `cgroup_base` selects it (default: system manager, `wcos.slice`).
 
 Clean-room note (CLEAN_ROOM_AND_IP_GUIDELINES section 13): everything here is written from the nftables and kernel documentation and our own requirements. No vendor firewall code, rule sets, UI text or assets were consulted or copied. Names such as `WCOS-FW-...` log prefixes are ours.
 
@@ -114,7 +114,7 @@ nft resolves a `socket cgroupv2` path **when the ruleset is loaded**; if the dir
 The launcher and the policy must agree on the app id. Helper: `fw_policy.app_id_for_path(path)` (also `app_unit_for_path`, `app_scope_cgroup`) and the CLI `wcos_fw.py app-id <path> [--cgroup-base BASE]`.
 
 - `<id>` = `<name>` + `-` + the first **16** lowercase hex characters (64 bits) of SHA-256 of the path encoded as UTF-8. The launcher passes the realpath. Changed on Dec 14, 2026 from 8 hex characters (32 bits), which could be ground until it collided with a trusted app's id. **Assumption:** the separator is `-` (the coordinator's wording did not say).
-- **Assumption (sanitising):** the basename may contain characters the id whitelist forbids (spaces, `.`, `+`, unicode). `<name>` is the lowercase basename (`os.path.basename`); each run of characters outside `[a-z0-9_-]` becomes one `-`; leading/trailing `-` are stripped; the name is cut to **31** characters and trailing `-` stripped again; if it is then empty or does not start with `[a-z0-9]`, `app` (or `app-`) is prefixed and the result is cut to 31 again. Maximum total length 31 + 1 + 16 = 48, the parser limit. Test vectors (path -> id): `/home/u/My Apps/Notepad++.exe` -> `notepad-exe-0336912da7cc037c`; `/opt/wcos/メモ帳.exe` -> `exe-36f01c157d25d2f3`; `/opt/wcos/_____________________________________________.exe` -> `app-___________________________-e0b7095903fc7d7d`. CompatBot's `compat/launcher/wcos-run-helper` must implement exactly this rule.
+- **Assumption (sanitising):** the basename may contain characters the id whitelist forbids (spaces, `.`, `+`, unicode). `<name>` is the lowercase basename (`os.path.basename`); each run of characters outside `[a-z0-9_-]` becomes one `-`; leading/trailing `-` are stripped; the name is cut to **31** characters and trailing `-` stripped again; if it is then empty or does not start with `[a-z0-9]`, `app` (or `app-`) is prefixed and the result is cut to 31 again. Maximum total length 31 + 1 + 16 = 48, the parser limit. Test vectors (path -> id): `/home/u/My Apps/Notepad++.exe` -> `notepad-exe-0336912da7cc037c`; `/opt/wcos/メモ帳.exe` -> `exe-36f01c157d25d2f3`; `/opt/wcos/_____________________________________________.exe` -> `app-___________________________-e0b7095903fc7d7d`. Compat's `compat/launcher/wcos-run-helper` must implement exactly this rule.
 - The path is hashed exactly as given. The launcher must pass the same absolute path it starts (no symlink resolution is done).
 - Unit: `app-<id>`; with `--scope` systemd creates the scope unit `app-<id>.scope`. (`.service` would only apply if apps were ever run as services; that is not planned, mentioned only as a possible future option.)
 - Canonical cgroup path: `<cgroup_base>/app-<id>.scope`, matched with `socket cgroupv2 level N "<path>"`, N = depth of the full path.
@@ -187,7 +187,7 @@ Since then (not booted from the repo copy): section B2 (outbound default deny, `
 
 ## Kernel dependencies
 
-All already `=y` in `kernel/config/wcos.config` since 4dfc4a0: `NF_TABLES`, `NF_TABLES_INET`, `NF_CONNTRACK`, `NFT_CT`, `NFT_SOCKET`, `NFT_REJECT`, `NFT_REJECT_INET`, `NFT_LIMIT`, `NFT_LOG`, `NF_LOG_SYSLOG`, `CGROUPS`, `SOCK_CGROUP_DATA`. Confirmed in the 7.3.9-wcos guest (nft loaded a ruleset using ct, socket, reject, limit and log). Runtime needs `CAP_NET_ADMIN` and the cgroup2 hierarchy mounted at `/sys/fs/cgroup`.
+All already `=y` in `kernel/config/wcos.config` since fd19ecf: `NF_TABLES`, `NF_TABLES_INET`, `NF_CONNTRACK`, `NFT_CT`, `NFT_SOCKET`, `NFT_REJECT`, `NFT_REJECT_INET`, `NFT_LIMIT`, `NFT_LOG`, `NF_LOG_SYSLOG`, `CGROUPS`, `SOCK_CGROUP_DATA`. Confirmed in the 7.3.9-wcos guest (nft loaded a ruleset using ct, socket, reject, limit and log). Runtime needs `CAP_NET_ADMIN` and the cgroup2 hierarchy mounted at `/sys/fs/cgroup`.
 
 ## Open decisions
 

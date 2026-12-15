@@ -137,7 +137,7 @@ expect_stdout = ["test_corpus: OK"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 
-# App launcher prototype unit tests (compat/launcher/, CompatBot 797e3ba).
+# App launcher prototype unit tests (compat/launcher/, Compat 797e3ba).
 [[test]]
 name = "compat.launcher-unit"
 cmd = "python3 compat/launcher/tests/test_launcher.py"
@@ -146,7 +146,7 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
 
-# KernelBot 016671d: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
+# Kernel 016671d: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
 [[test]]
 name = "kernel.minipc.run-wcos-unit"
 cmd = "kernel/minipc/tests/test-run-wcos.sh"
@@ -154,7 +154,7 @@ expect_stdout = ["test-run-wcos: 25 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 120
 
-# KernelBot 016671d: initramfs carries no stale binfmt_misc.ko and init never insmods.
+# Kernel 016671d: initramfs carries no stale binfmt_misc.ko and init never insmods.
 [[test]]
 name = "kernel.initramfs.no-stale-ko"
 cmd = "kernel/boot/tests/test-initramfs-no-stale-ko.sh"
@@ -162,7 +162,7 @@ expect_stdout = ["test-initramfs-no-stale-ko: 5 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
-# KernelBot e409766: boot-test.sh fails a boot whose console has stale-module kernel messages.
+# Kernel e409766: boot-test.sh fails a boot whose console has stale-module kernel messages.
 [[test]]
 name = "kernel.boot.console-check"
 cmd = "kernel/boot/tests/test-boot-test-console.sh"
@@ -170,7 +170,7 @@ expect_stdout = ["test-boot-test-console: 7 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
-# KernelBot 768e4bc: boot-test.sh echoes the booted initrd line (no QEMU).
+# Kernel 768e4bc: boot-test.sh echoes the booted initrd line (no QEMU).
 [[test]]
 name = "kernel.boot.initrd-line"
 cmd = "kernel/boot/tests/test-boot-test-initrd-line.sh"
@@ -178,7 +178,7 @@ expect_stdout = ["test-boot-test-initrd-line: 5 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
-# SecurityBot 874d76b/b006865: guest firewall probe build checks (no QEMU).
+# Security 874d76b/b006865: guest firewall probe build checks (no QEMU).
 [[test]]
 name = "security.firewall-guest-build"
 cmd = "security/firewall/guest/tests/test_guest_build.sh"
@@ -186,7 +186,7 @@ expect_stdout = ["test_guest_build: 52 passed, 0 failed"]
 tags = ["fast", "security"]
 timeout = 120
 
-# systemd UEFI guest image (kernel/systemd-image/, KernelBot 2752013). Unverified: added without a run.
+# systemd UEFI guest image (kernel/systemd-image/, Kernel 2752013). Unverified: added without a run.
 # The scripts build the image (sudo mmdebstrap) when it is missing, so the cmd first SKIPs (exit 77)
 # if the base image or the OVMF firmware is absent instead of building or failing.
 [[test]]
@@ -205,7 +205,7 @@ expect_stdout = ["pstore-test: 4 passed, 0 failed"]
 tags = ["slow", "boot", "kernel"]
 timeout = 300
 
-# SecurityBot 6bda27f: guest firewall probe (security/firewall/guest/boot.sh). Exit 77 = cannot run here -> SKIP (default).
+# Security 6bda27f: guest firewall probe (security/firewall/guest/boot.sh). Exit 77 = cannot run here -> SKIP (default).
 [[test]]
 name = "boot.qemu.fwcheck"
 cmd = "security/firewall/guest/boot.sh"

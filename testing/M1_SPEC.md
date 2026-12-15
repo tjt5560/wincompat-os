@@ -37,15 +37,15 @@ within 20 minutes. It is the first team milestone because every other team's M1 
 
 ## 3. Current results (this box)
 
-`make smoke` (fast suite, Dec 14, 2026 21:14 America/Toronto, HEAD `7b04ce5` plus uncommitted
-KernelBot/SecurityBot edits) → **8 passed, 0 failed, 0 skipped**: PE loader unit/ASan/CLI (29 unit
+`make smoke` (fast suite, Dec 14, 2026 21:14 America/Toronto, HEAD `aa603b8` plus uncommitted
+Kernel/Security edits) → **8 passed, 0 failed, 0 skipped**: PE loader unit/ASan/CLI (29 unit
 checks in each of the normal and ASan/UBSan builds, 25 CLI checks), 4 app-fixture runs, shell mockup
 render + 18 behaviour cases, scanner prototype (**17 unit + 8 fault-injection + 60 archive-scan
 tests**, seeded rule/hash fuzz), PE parser/loader fuzz (ASan/UBSan, 30,000 mutated inputs).
 
 The suite now has **12 entries: 8 fast + 4 slow**. The slow ones are the kernel config check, the
 QEMU boots of the distro kernel and the WCOS kernel, and `boot.qemu.wine-7zip`. The slow entries
-were **not re-run by TestBot** for this update (KernelBot kernel rebuild in progress). The last
+were **not re-run by Testing** for this update (Kernel kernel rebuild in progress). The last
 full `make smoke-all` results on record are other workers' runs at 21:10 and 21:12 (11/11, before
 the Wine entry was added).
 

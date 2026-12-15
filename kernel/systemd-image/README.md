@@ -1,7 +1,7 @@
 # WCOS systemd UEFI guest image (kernel/systemd-image/)
 
 A systemd-based guest that boots **our own kernel** (`kernel/boot/work/bzImage-wcos`, Linux 7.3.9,
-config committed in 4dfc4a0) the way M2 will boot: OVMF (UEFI) → systemd-boot → kernel (EFI stub,
+config committed in fd19ecf) the way M2 will boot: OVMF (UEFI) → systemd-boot → kernel (EFI stub,
 no initramfs, no modules) → systemd as PID 1. It is the prerequisite from ADR-0004 and
 ARCHITECTURE.md for supervision, the hardware watchdog, pstore and (later) A/B boot counting.
 

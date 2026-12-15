@@ -1,5 +1,5 @@
 #!/bin/busybox sh
-# WCOS firewall guest check (SecurityBot, S4). PID 1 in a scratch initramfs. Prints FWCHECK lines, powers off.
+# WCOS firewall guest check (Security, S4). PID 1 in a scratch initramfs. Prints FWCHECK lines, powers off.
 # Applies pre-generated rulesets (/fw/*.nft) with the real nft against the real 7.3.9-wcos kernel.
 # Traffic is driven by the static helper /bin/fwprobe (busybox nc in this initramfs has no UDP support).
 # App cgroups are the systemd scope paths wcos.slice/app-<id>.scope (systemd-run --scope --slice=wcos.slice --unit=app-<id>).

@@ -74,7 +74,7 @@ def run_helper(exe, args=(), env_pairs=(), cwd=None, config=CONF, js=True):
 
 
 def fw_id(real):
-    """The expected id is whatever SecurityBot's wcos_fw.py app-id prints for the realpath.
+    """The expected id is whatever Security's wcos_fw.py app-id prints for the realpath.
     Returns None if it cannot be run. No copy of the rule lives in this test."""
     fw = subprocess.run([sys.executable, WCOS_FW, "app-id", real], capture_output=True, text=True)
     kv = dict(l.split("=", 1) for l in fw.stdout.splitlines() if "=" in l)
@@ -260,7 +260,7 @@ fw = run_helper(exe)[1]["steps"][1]["argv"]
 check(fw[-3:] == ["--json", "apply", "/etc/wcos/firewall.toml"] or fw[-4:-1] == ["--json", "apply", "/etc/wcos/firewall.toml"],
       "firewall step is 'wcos_fw --json apply POLICY'")
 
-# --- 7. cross-check against SecurityBot's id rule ------------------------------
+# --- 7. cross-check against Security's id rule ------------------------------
 # The expected id is READ from wcos_fw.py app-id (never recomputed here), so a change of
 # the hash length on their side needs no change here. Each case must go red if the rule drifts.
 XC = [("underscore start", "_x.exe"),
@@ -365,7 +365,7 @@ check(not fwok(0, '{"applied": true}'), "missing skipped_apps -> fail")
 check(not fwok(0, '{"skipped_apps": "x"}'), "skipped_apps not a list -> fail")
 check(not fwok(0, '[]'), "JSON that is not an object -> fail")
 
-# --- 7b. wineserver scope default (Jasper: wineserver-<uid>) ---------------------
+# --- 7b. wineserver scope default (Coordinator: wineserver-<uid>) ---------------------
 check(H.DEFAULTS["wineserver_scope"] == "wineserver-uid", "default wineserver_scope is wineserver-uid")
 pld = run_helper(exe)[1]
 check(pld and pld.get("wineserver_cgroup") == "wcos.slice/wineserver-%d.scope" % pld["uid"],
@@ -375,7 +375,7 @@ open(OLDWS, "w").write('run_as = "invoker"\nallow_world_writable_dirs = true\nwi
 plo = run_helper(exe, config=OLDWS)[1]
 check(plo and plo.get("wineserver_cgroup") == "wcos.slice/wineserver.scope", "wineserver_scope=wineserver still selects wineserver.scope")
 
-# --- 7c. SecurityBot's published 16-hex vectors ----------------------------------
+# --- 7c. Security's published 16-hex vectors ----------------------------------
 VECTORS = [("/usr/bin/7z.exe", "7z-exe-fefadf29dc096953"),
            ("/home/u/My Apps/Notepad++.exe", "notepad-exe-0336912da7cc037c"),
            ("/opt/wcos/\u30e1\u30e2\u5e33.exe", "exe-36f01c157d25d2f3"),

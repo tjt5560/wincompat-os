@@ -18,7 +18,7 @@ import stat, subprocess, sys, time, tomllib
 
 CONF_PATH = "/etc/wcos/launcher.conf"
 DEFAULTS = {
-    "run_as": "wcos-app",         # decided (Jasper, interim): dedicated account; "invoker" (SUDO_UID) is the alternative
+    "run_as": "wcos-app",         # decided (Coordinator, interim): dedicated account; "invoker" (SUDO_UID) is the alternative
     "min_uid": 1000,              # lowest uid accepted when run_as = invoker
     "slice": "wcos.slice",
     "cgroup_root": "/sys/fs/cgroup",
@@ -29,7 +29,7 @@ DEFAULTS = {
     "systemd_run": "/usr/bin/systemd-run",
     "gate": "/usr/libexec/wcos/wcos-gate",
     "run_dir": "/run/wcos/launcher",
-    "wineserver_scope": "wineserver-uid",   # decided (Jasper): wineserver-<uid>.scope, uid = run_as account; "wineserver" = wineserver.scope
+    "wineserver_scope": "wineserver-uid",   # decided (Coordinator): wineserver-<uid>.scope, uid = run_as account; "wineserver" = wineserver.scope
     "allow_world_writable_dirs": False,
     "allow_winedebug": True,
     "use_gate": True,             # decided: gate on, fails closed. False = tests only (bare shape, firewall applies late)
@@ -40,7 +40,7 @@ PATH_MAX = 4096
 FIXED_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 
-# ---- app id: NOT implemented here. The single definition is SecurityBot's
+# ---- app id: NOT implemented here. The single definition is Security's
 # fw_policy.app_id_for_path (next to wcos_fw.py); we import it and use its result,
 # so the launcher and the firewall cannot drift (length of the hash included).
 _FW_POLICY = {}

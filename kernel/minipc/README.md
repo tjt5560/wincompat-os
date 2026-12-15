@@ -88,7 +88,7 @@ Logs go to `<bundle>/../results/` when the script runs from inside the bundle, o
     `WCOS-GUEST: kernel 7.3.9-wcos`, `WCOS-WINE: wine-10`, `WCOS-WINE: 7zr add rc=0`,
     `WCOS-WINE: 7zr extract rc=0`, `WCOS-WINE: 7zr checksum verify PASS`, `WCOS-WINE: done`.
 
-## Output and log contract (for TestBot / smoke.py --import-log)
+## Output and log contract (for Testing / smoke.py --import-log)
 
 All output goes to stdout and is tee'd into the saved log
 (`<results>/<test>-<stamp>.log`, copied to `<test>-latest.log`). The log therefore contains:
@@ -122,7 +122,7 @@ print to stderr and have no `WCOS-RUN` line. `--help` exits 0.
 ## Caveats
 
 - KVM timings on the mini PC are not comparable with TCG timings on the box; label them separately
-  (TestBot's `--runner` labels, commit 1f1c40c).
+  (Testing's `--runner` labels, commit d214970).
 - The trailer says `accel=kvm` or `accel=tcg`. The smoke importer accepts extra keys and known
   accelerator names include kvm (LABEL_ACCELS in smoke.py), but this was not tested with an import.
 - `-snapshot` puts QEMU's temporary overlay in `$TMPDIR` (usually `/tmp`).

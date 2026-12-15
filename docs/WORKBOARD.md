@@ -7,8 +7,8 @@ Never edit paths another bot has claimed. Ask in the "WCOS Build Room" chat inst
 |---|---|---|---|
 
 ## Default ownership
-- KernelBot: kernel/ (config, boot scripts, rebuilds)
-- CompatBot: compat/, docs/compat/
-- SecurityBot: security/, docs/security/
-- TestBot: testing/, .github/workflows/, Makefile test targets
+- Kernel: kernel/ (config, boot scripts, rebuilds)
+- Compat: compat/, docs/compat/
+- Security: security/, docs/security/
+- Testing: testing/, .github/workflows/, Makefile test targets
 - Shared docs (docs/PROJECT_PLAN.md, docs/DEPENDENCIES.md, docs/NEXT_ACTIONS.md, README.md): claim them first, and keep edits small and additive.

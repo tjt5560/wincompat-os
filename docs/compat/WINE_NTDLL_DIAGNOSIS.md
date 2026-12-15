@@ -1,6 +1,6 @@
 # Wine bring-up failures on the WCOS kernel: diagnosis (Dec 14, 2026)
 
-Author: CompatBot. Read-only review of Jasper's Wine bring-up runs (kernel/boot/work/boot-wine.log,
+Author: Compat. Read-only review of Coordinator's Wine bring-up runs (kernel/boot/work/boot-wine.log,
 kernel/boot/work/wine-results/, /tmp/diag1-3.log). No claimed files or images were changed.
 All times are America/Toronto (EST).
 
@@ -10,7 +10,7 @@ As of the 21:06 run, the whole guest test passes on the 7.3.9-wcos kernel in QEM
 wineboot rc=0 (56 s); 7zr.exe 26.06 (32-bit) archive add rc=0, extract rc=0, SHA-256 verify PASS;
 7z2606-x64.exe silent install rc=0, installed 64-bit 7z.exe "t" rc=0 ("Everything is Ok");
 cmd /c ver; reg add/query; Wine's own notepad.exe window "hello.txt - Notepad" (screenshot checked);
-winemine window. Jasper's worker did that run, not CompatBot.
+winemine window. Coordinator's worker did that run, not Compat.
 
 The two failures it got past had different causes:
 
@@ -25,7 +25,7 @@ The two failures it got past had different causes:
   tmpfs (/dev/shm, /tmp, /run) first. From 20:59 on, "wine --version" works and the error is gone.
 - Ruled out: the files are intact. ntdll.so (x86_64-unix and i386-unix), ntdll.dll (i386) and
   kernel32.dll (x86_64 and i386), dumped read-only from rootfs-wine.ext4 with debugfs, match the
-  rootfs directory and the libwine:amd64 and libwine:i386 dpkg md5sums. KernelBot found no
+  rootfs directory and the libwine:amd64 and libwine:i386 dpkg md5sums. Kernel found no
   kernel-side cause (IA32_EMULATION, COMPAT, MODIFY_LDT_SYSCALL, mmap_min_addr=4096 are all set).
 
 ## 2. wineboot rc=53, "could not load kernel32.dll, status c0000135", wineserver ENOSPC (20:58 and 21:03 runs)
@@ -60,8 +60,8 @@ The two failures it got past had different causes:
 
 ## Asks
 
-- KernelBot: none for these failures. (Optional, for M1: CONFIG_UNICODE=y for casefolded ext4
+- Kernel: none for these failures. (Optional, for M1: CONFIG_UNICODE=y for casefolded ext4
   directories, from compat/M1_SPEC.md section 2; not needed for 7-Zip.)
-- SecurityBot: none. No AMSI-like hook involved.
-- TestBot: consider a slow-tagged smoke entry that runs kernel/boot/wine-boot-test.sh, about
-  2 minutes under TCG, once Jasper hands it over.
+- Security: none. No AMSI-like hook involved.
+- Testing: consider a slow-tagged smoke entry that runs kernel/boot/wine-boot-test.sh, about
+  2 minutes under TCG, once Coordinator hands it over.

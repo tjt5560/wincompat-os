@@ -67,7 +67,7 @@ flowchart LR
 Reliability, privacy and update dependencies from the re-sequenced plan (added Dec 14, 2026;
 waves refer to [PROJECT_PLAN.md](PROJECT_PLAN.md) "Re-sequenced delivery order"):
 
-- **systemd guest image** (KernelBot, wave 0): prerequisite for the service supervision tests,
+- **systemd guest image** (Kernel, wave 0): prerequisite for the service supervision tests,
   the update / A/B rollback tests, the installer power-loss test and the no-egress-by-default tests.
   None of those tests is built yet.
 - **A/B rollback** (Installer M2, proposed M14): needs the systemd guest image, systemd-boot
@@ -160,7 +160,7 @@ The suite (team 7, see [PROJECT_PLAN.md](PROJECT_PLAN.md) "Built-in security sui
   Security M1 signing (M10) → A/B rollback test. If tjt5560 does not approve moving A/B from M20 to
   M14, this chain moves back to M20 and stops gating the daily-driver alpha.
 
-### Test tooling dependencies (added Dec 14, 2026; TestBot 0500087, 5dca7d8)
+### Test tooling dependencies (added Dec 14, 2026; Testing bd73fc5, 88652f9)
 
 | Tool | Version | Source | Used by |
 |---|---|---|---|

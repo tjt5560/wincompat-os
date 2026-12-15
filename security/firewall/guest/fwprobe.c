@@ -1,4 +1,4 @@
-/* fwprobe: tiny static network probe for the WCOS firewall guest check (SecurityBot, S4).
+/* fwprobe: tiny static network probe for the WCOS firewall guest check (Security, S4).
    Replaces busybox nc, which has no UDP support in this initramfs.
      fwprobe udpsend <ip> <port>            send one datagram; prints errno/strerror; exit 1 on error (e.g. EPERM)
      fwprobe udprecv <port> <secs>          listen <secs> seconds; writes ONLY received payload bytes to stdout,
