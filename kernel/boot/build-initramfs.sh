@@ -15,7 +15,12 @@ make -s -C "$ROOT/compat/peloader" static
 cp "$ROOT/compat/peloader/build/wcos-peload.static" "$STAGE/bin/wcos-peload"
 ln -s wcos-peload "$STAGE/bin/wcos-binfmt"
 cp "$ROOT"/compat/peloader/fixtures/bin/{hello_min,msgbox}.exe "$STAGE/opt/wcos/"
-# no kernel modules: binfmt_misc is built into the WCOS kernel (a stale distro .ko only prints errors)
+# binfmt_misc is built into the WCOS kernel. For the Debian test kernel, ship its module only under
+# lib/modules/<vermagic version>/ so init loads it on that kernel alone (never on WCOS: "section size must match").
+if [ -f "$WORK/binfmt_misc.ko" ]; then
+  KV="$(strings "$WORK/binfmt_misc.ko" | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -1)"
+  [ -n "$KV" ] && mkdir -p "$STAGE/lib/modules/$KV" && cp "$WORK/binfmt_misc.ko" "$STAGE/lib/modules/$KV/"
+fi
 cp "$HERE/init" "$STAGE/init"; chmod +x "$STAGE/init"
 (cd "$STAGE" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9) > "$WORK/initramfs.cpio.gz"
 echo "initramfs: $WORK/initramfs.cpio.gz ($(du -h "$WORK/initramfs.cpio.gz" | cut -f1))"
