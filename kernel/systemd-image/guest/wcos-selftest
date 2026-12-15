@@ -3,7 +3,9 @@
 # Prints parseable "WCOS-SELFTEST: ..." lines on the console, then WCOS-SYSTEMD-OK or
 # WCOS-SYSTEMD-FAIL, and powers the guest off.
 fails=""
-say() { echo "WCOS-SELFTEST: $*"; }
+# printf, not echo: the guest /bin/sh is dash, whose echo expands backslash escapes, so a
+# LoaderBootCountPath such as \loader\entries\wcos-b+2-1.conf lost its "\e" (printed as ESC).
+say() { printf 'WCOS-SELFTEST: %s\n' "$*"; }
 bad() { say "FAIL $*"; fails="$fails $1"; }
 efivar() { f=$(ls /sys/firmware/efi/efivars/"$1"-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f 2>/dev/null) && cat "$f" | tail -c +5 | tr -d '\000'; }   # 4-byte attribute header, then UTF-16LE
 

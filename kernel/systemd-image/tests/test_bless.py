@@ -135,5 +135,25 @@ ok("missing firewall state fails the check", rc == 1, out)
 rc, out = run_check("console=ttyS0", "policy", active=False)
 ok("inactive firewall unit fails the check", rc == 1, out)
 
+# selftest output keeps EFI paths literal: dash's echo turns "\e" into ESC, printf '%s' does not
+def say_out(msg, shell="dash"):
+    exe = shutil.which(shell)
+    if not exe:
+        return None
+    src = "\n".join(l for l in sf.splitlines() if l.startswith("say() "))
+    script = src + '\nsay "$1"\n'
+    r = subprocess.run([exe, "-c", script, "sh", msg], capture_output=True, timeout=20)
+    return r.stdout
+
+for shell in ("dash", "sh"):
+    for msg in (r"boot-assessment entry=wcos-b.conf count-path=\loader\entries\wcos-b+2-1.conf boot-complete=active",
+                r"loader-entries=\loader\entries\ %s \n \t \\ -n",
+                "-n leading dash"):
+        out = say_out(msg, shell)
+        if out is None:
+            print(f"  skip say() backslash check under {shell} (not installed)"); continue
+        ok(f"selftest say() under {shell} prints backslashes literally: {msg[:40]!r}",
+           out == b"WCOS-SELFTEST: " + msg.encode() + b"\n" and b"\x1b" not in out, repr(out))
+
 print(f"test_bless: {P} passed, {F} failed")
 sys.exit(1 if F else 0)
