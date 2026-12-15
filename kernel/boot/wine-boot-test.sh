@@ -27,7 +27,7 @@ rc=$?
 secs=$(( $(date +%s) - start ))
 tar -xf "$WORK/results.tar" -C "$OUT" 2>/dev/null
 echo "qemu exit=$rc after ${secs}s; log: $LOG; results: $OUT"
-grep -aE "WCOS-(GUEST|WINE)|^  \|" "$LOG" | tr -d '\r'
+grep -aE "WCOS-(GUEST|WINE)|PHASE1-|^  \|" "$LOG" | tr -d '\r'
 pass=0; fail=0
 expect() { if grep -aq "$1" "$LOG"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "WCOS-GUEST: kernel 7.3.9-wcos"
