@@ -43,7 +43,7 @@ tags = ["fast", "compat"]
 [[test]]
 name = "shell.mockup.render"
 cmd = "python3 shell/mockup/screenshot.py"
-expect_stdout = ["mockup render OK"]
+expect_stdout = ["mockup render OK", "shell mockup tests: ", " 0 failed"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120

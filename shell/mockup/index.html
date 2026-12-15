@@ -10,7 +10,9 @@
 <body>
 <!-- Original WCOS shell concept. Familiar layout (desktop, taskbar, Start menu,
      file explorer) but no Microsoft artwork, icons, fonts or trademarks.
-     See docs/LEGAL_CLEANROOM.md `Trade dress. -->
+     See docs/LEGAL_CLEANROOM.md `Trade dress.
+     Design rules (shell/M1_SPEC.md section 6): no ads or suggestion surfaces, no
+     network requests, every personalisation option lives in the Settings window. -->
 <main id="desktop" aria-label="Desktop">
   <ul class="desk-icons" role="list">
     <li class="desk-icon" tabindex="0"><span class="ico ico-pc"></span><span>This Computer</span></li>
@@ -46,30 +48,60 @@
     </div>
     <footer class="status">6 items · WCOS Explorer M1 mockup</footer>
   </section>
+
+  <section class="window" id="settings" role="dialog" aria-label="Settings" hidden>
+    <header class="titlebar">
+      <span class="ico ico-gear sm"></span><span class="title">Settings › Personalization</span>
+      <span class="wbtns"><button class="close" id="settings-close" aria-label="Close settings">&#10005;</button></span>
+    </header>
+    <div class="settings-body">
+      <fieldset>
+        <legend>Taskbar position</legend>
+        <label><input type="radio" name="taskbar" value="bottom"> Bottom</label>
+        <label><input type="radio" name="taskbar" value="top"> Top</label>
+        <label><input type="radio" name="taskbar" value="left"> Left</label>
+        <label><input type="radio" name="taskbar" value="right"> Right</label>
+      </fieldset>
+      <fieldset>
+        <legend>Taskbar buttons</legend>
+        <label><input type="radio" name="combine" value="always"> Combine windows of the same app</label>
+        <label><input type="radio" name="combine" value="never"> Never combine (one button per window, with labels)</label>
+      </fieldset>
+      <fieldset>
+        <legend>Start menu</legend>
+        <label><input type="checkbox" id="opt-recommended"> Show the Recommended section (removes it entirely when off)</label>
+      </fieldset>
+      <fieldset>
+        <legend>Search</legend>
+        <p class="note">Start always searches apps, settings and files on this computer. Web search is off until you choose a provider.</p>
+        <label>Web search provider
+          <select id="opt-search" aria-label="Web search provider"></select>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Privacy (read-only here; full page in Settings › Privacy)</legend>
+        <p class="note">Telemetry: off · Ads and suggestions: none · Online account: not required</p>
+      </fieldset>
+      <button class="pill" id="opt-reset">Reset to defaults</button>
+    </div>
+  </section>
 </main>
 
 <section id="startmenu" class="start" aria-label="Start menu" hidden>
-  <input class="start-search" placeholder="Type to search apps, settings and files">
-  <div class="start-h"><span>Pinned</span><button class="pill">All apps ›</button></div>
-  <div class="pinned" id="pinned"></div>
-  <div class="start-h"><span>Recent</span></div>
-  <ul class="recent">
-    <li><span class="ico ico-doc sm"></span><div><b>M1_SPEC.md</b><small>Kernel team · 2 min ago</small></div></li>
-    <li><span class="ico ico-app sm"></span><div><b>hello_min.exe</b><small>opened with wcos-peload · 5 min ago</small></div></li>
-    <li><span class="ico ico-doc sm"></span><div><b>WINE_INTEGRATION.md</b><small>docs/compat · today</small></div></li>
-  </ul>
+  <input class="start-search" id="start-search" placeholder="Type to search apps, settings and files" aria-label="Search">
+  <ul id="results" class="results" hidden></ul>
+  <div id="start-home">
+    <div class="start-h"><span>Pinned</span><button class="pill">All apps ›</button></div>
+    <div class="pinned" id="pinned"></div>
+    <div id="recommended-slot"></div>
+  </div>
   <footer class="start-foot"><span class="avatar">T</span><span>User</span><button class="power" aria-label="Power">&#9211;</button></footer>
 </section>
 
 <nav id="taskbar" aria-label="Taskbar">
   <button id="startbtn" class="tb-start" aria-label="Start" aria-expanded="false"><span class="logo"><i></i><i></i><i></i></span></button>
-  <div class="tb-search"><span>&#9906;</span> Search</div>
-  <div class="tb-apps">
-    <button class="tb-app active" title="Files"><span class="ico ico-folder"></span></button>
-    <button class="tb-app" title="Terminal"><span class="ico ico-term"></span></button>
-    <button class="tb-app" title="Browser"><span class="ico ico-web"></span></button>
-    <button class="tb-app" title="Settings"><span class="ico ico-gear"></span></button>
-  </div>
+  <div class="tb-search"><span class="mag">&#9906;</span><span class="lbl">Search</span></div>
+  <div class="tb-apps" id="tbapps"></div>
   <div class="tb-tray"><span title="Network">&#8776;</span><span title="Volume">&#9834;</span><span id="clock" class="clock"></span></div>
 </nav>
 <script src="shell.js"></script>
