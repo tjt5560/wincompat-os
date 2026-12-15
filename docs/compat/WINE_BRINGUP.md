@@ -188,8 +188,10 @@ There is also `updater/GUP.exe`. **There is no SciLexer.dll, Scintilla.dll or Le
 component is linked into `notepad++.exe`. So the "ships its own DLLs" part is the plugin DLLs.
 
 Layout: the whole folder goes to `/opt/wcos/appdirs/notepadpp-x64` (32-bit: `notepadpp-x86`), which Windows sees as
-`Z:\opt\wcos\appdirs\notepadpp-x64`. The portable zip ships `doLocalConf.xml`, so settings stay in the app folder,
-and the folder must be writable.
+`Z:\opt\wcos\appdirs\notepadpp-x64`. The portable zip ships `doLocalConf.xml`, which makes Notepad++ keep its settings in the app folder (it would
+have to be writable). `fetch-apps.sh` therefore removes it from the installed copy after verifying the folder
+(`install_remove` in `corpus.toml`), so settings go to `%APPDATA%` in the Wine prefix and the folder can be
+read-only (see `LAUNCHER.md`, section 13; not yet run under Wine).
 
 `fetch-apps.sh` extracts each folder into `<cache>/appdirs/<install_dir>/` and checks every file against the
 manifest, the `notepad++.exe` hash and the plugin count. The cache and apps dirs can be overridden with

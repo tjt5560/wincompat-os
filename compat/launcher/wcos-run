@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""wcos-run: start a Windows exe as a contained WCOS app.
+
+  wcos-run [--dry-run] [--json] EXE [ARGS...]
+
+This is the binfmt_misc interpreter for MZ files and the command to use by
+hand. It never makes a security decision: it normalises the path, collects the
+allow-listed environment and hands everything to the root helper through sudo.
+If the process is already inside /wcos.slice/app-*.scope (read from the
+kernel's /proc/self/cgroup, not from an environment variable) it just execs
+wine, so child processes stay in their parent's scope and firewall rules.
+"""
+import os, re, sys
+
+HELPER = "/usr/libexec/wcos/wcos-run-helper"
+SUDO = "/usr/bin/sudo"
+WINE = "/usr/bin/wine"
+ALLOW = ("WINEPREFIX", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "LANG", "WINEDEBUG")
+APP_SCOPE = re.compile(r"^0::/wcos\.slice/app-[a-z0-9_-]+\.scope$", re.M)
+
+
+def in_app_scope(cg_file):
+    try:
+        with open(cg_file) as f:
+            return bool(APP_SCOPE.search(f.read()))
+    except OSError:
+        return False
+
+
+def main(argv):
+    dry = js = False
+    while argv and argv[0].startswith("--") and argv[0] != "--":
+        if argv[0] == "--dry-run":
+            dry = True
+        elif argv[0] == "--json":
+            js = True
+        elif argv[0] in ("--help", "-h"):
+            print(__doc__)
+            return 0
+        else:
+            sys.stderr.write("wcos-run: unknown option %s\n" % argv[0])
+            return 2
+        argv = argv[1:]
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        sys.stderr.write("usage: wcos-run [--dry-run] [--json] EXE [ARGS...]\n")
+        return 2
+    exe_arg, args = argv[0], argv[1:]
+    # --dry-run never executes, so these test hooks are harmless there.
+    cg_file = os.environ.get("WCOS_RUN_PROC_CGROUP", "/proc/self/cgroup") if dry else "/proc/self/cgroup"
+    exe = os.path.realpath(exe_arg)
+    if in_app_scope(cg_file):
+        cmd = [WINE, exe] + args
+        if dry:
+            import json
+            if js:
+                print(json.dumps({"ok": True, "mode": "direct", "argv": cmd}, sort_keys=True))
+            else:
+                import shlex
+                print("mode=direct\nargv: " + shlex.join(cmd))
+            return 0
+        os.execv(WINE, cmd)
+    env = []
+    for k, v in os.environ.items():
+        if k in ALLOW or re.fullmatch(r"LC_[A-Z_]{1,30}", k):
+            env += ["--env", "%s=%s" % (k, v)]
+    common = ["--exec", exe, "--cwd", os.getcwd()] + env + ["--"] + args
+    if dry:
+        helper = os.environ.get("WCOS_RUN_HELPER") or os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos-run-helper")
+        pre = [sys.executable, helper, "--plan"] + (["--json"] if js else [])
+        if os.environ.get("WCOS_RUN_CONFIG"):
+            pre += ["--config", os.environ["WCOS_RUN_CONFIG"]]
+        os.execv(sys.executable, pre + common)
+    os.execv(SUDO, [SUDO, "-n", "--", HELPER] + common)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

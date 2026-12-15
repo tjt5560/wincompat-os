@@ -171,7 +171,10 @@ status = "passes-in-guest (2026-12-14 21:37 run)"
 # [[bundle]].files_manifest (paths relative to the folder, SHA-256 per file). install_dir is the
 # folder name the rootfs build must copy to <rootfs>/opt/wcos/appdirs/<install_dir>/ and the guest
 # test script looks there. Notepad++ keeps settings next to the exe only if doLocalConf.xml exists
-# (the portable zip ships it), so the folder must be writable in the guest.
+# (the portable zip ships it). The launcher (docs/compat/LAUNCHER.md) runs apps from a read-only,
+# root-owned app folder, so [[bundle]].install_remove lists files that fetch-apps.sh deletes from the
+# extracted copy AFTER the folder is verified against the manifest: without doLocalConf.xml Notepad++
+# stores settings in %APPDATA% (inside the Wine prefix of the user running it).
 
 [[bundle]]
 id = "notepadpp-x64-8.9.9.1"
@@ -188,6 +191,7 @@ archive = "zip"
 install_dir = "notepadpp-x64"
 install_layout = "whole folder -> /opt/wcos/appdirs/notepadpp-x64 (Windows view Z:\\opt\\wcos\\appdirs\\notepadpp-x64); 221 files, 27 MB"
 exe = "notepad++.exe"
+install_remove = ["doLocalConf.xml"]
 exe_sha256 = "5518ad65f576b993c48da1878bda83a62f7a101d246aefab472379ca8800390c"
 files_manifest = "compat/apps/manifests/npp.8.9.9.1.portable.x64.files.sha256"
 files = 221
@@ -214,6 +218,7 @@ archive = "zip"
 install_dir = "notepadpp-x86"
 install_layout = "whole folder -> /opt/wcos/appdirs/notepadpp-x86; 221 files, 26 MB; for the later 32-bit corpus item"
 exe = "notepad++.exe"
+install_remove = ["doLocalConf.xml"]
 exe_sha256 = "2565e422748177dc53a47b780c5c66c4cb6d4a7bbf893f28c17b171f23874af1"
 files_manifest = "compat/apps/manifests/npp.8.9.9.1.portable.files.sha256"
 files = 221

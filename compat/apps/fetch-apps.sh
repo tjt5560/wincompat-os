@@ -105,6 +105,10 @@ for b in corpus.get("bundle", []):
     if problems:
         shutil.rmtree(tmpd, ignore_errors=True)
         print(f"BAD  {b['id']:28} " + "; ".join(problems)); bad += 1; continue
+    for rel in b.get("install_remove", []):   # verified above; now drop files the read-only install must not have
+        q = tmpd / rel
+        if q.is_file():
+            q.unlink()
     shutil.rmtree(out, ignore_errors=True)
     tmpd.rename(out)
     nfiles = len(got.splitlines())

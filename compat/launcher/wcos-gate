@@ -1,0 +1,13 @@
+#!/bin/sh
+# wcos-gate FIFO -- CMD [ARGS...]
+# Runs inside the app's brand-new scope as the app user. Blocks until the root
+# helper has applied the firewall for this scope and writes to FIFO. If the
+# helper dies or refuses, read gets EOF/failure and the app never starts.
+fifo=$1
+[ -n "$fifo" ] || exit 126
+shift
+[ "$1" = "--" ] && shift
+[ $# -gt 0 ] || exit 126
+read -r _go < "$fifo" || exit 126
+[ "$_go" = "go" ] || exit 126
+exec "$@"

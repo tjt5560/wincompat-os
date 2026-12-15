@@ -1,0 +1,459 @@
+#!/usr/bin/python3
+"""wcos-run-helper: the privileged half of the WCOS app launcher.
+
+Runs as root (via sudo, see docs/compat/LAUNCHER.md). The caller supplies only
+an exe path, arguments, a cwd and a few environment values. This program
+validates all of it and derives everything else itself: the app id, the unit
+name, the slice, the uid/gid and the full systemd-run argv.
+
+  wcos-run-helper --plan [--json] [--config F] --exec EXE [--cwd D] [--env K=V]... [-- ARGS]
+      Compute and print the plan. No side effects, needs no privilege.
+  wcos-run-helper --exec EXE ...            (root only)
+      Do it: wineserver scope, gate, firewall apply, start, wait, exit code.
+
+Python 3.11+ (tomllib), standard library only.
+"""
+import argparse, errno, fcntl, hashlib, json, os, pwd, re, shlex, signal
+import stat, subprocess, sys, time, tomllib
+
+CONF_PATH = "/etc/wcos/launcher.conf"
+DEFAULTS = {
+    "run_as": "invoker",          # "invoker" (SUDO_UID) or a fixed account name
+    "min_uid": 1000,              # lowest uid accepted when run_as = invoker
+    "slice": "wcos.slice",
+    "cgroup_root": "/sys/fs/cgroup",
+    "firewall_policy": "/etc/wcos/firewall.toml",
+    "wcos_fw": "/usr/libexec/wcos/wcos_fw.py",
+    "wine": "/usr/bin/wine",
+    "wineserver": "/usr/bin/wineserver",
+    "systemd_run": "/usr/bin/systemd-run",
+    "gate": "/usr/libexec/wcos/wcos-gate",
+    "run_dir": "/run/wcos/launcher",
+    "allow_world_writable_dirs": False,
+    "allow_winedebug": True,
+    "use_gate": True,             # False = the bare "systemd-run ... -- wine EXE" shape (firewall applies late)
+    "on_firewall_failure": "block",   # "block" | "allow"
+}
+ARG_MAX_COUNT, ARG_MAX_BYTES = 1024, 128 * 1024
+PATH_MAX = 4096
+FIXED_PATH = "/usr/local/bin:/usr/bin:/bin"
+ID_NAME_MAX = 39
+
+# ---- id rule: MUST stay identical to security/firewall/fw_policy.app_id_for_path
+def app_id(real_path):
+    """<lowercase basename, [a-z0-9_-] only, <=39 chars>-<first 8 hex of
+    SHA-256 over the UTF-8 bytes of the resolved absolute Unix path>."""
+    base = os.path.basename(real_path).lower()
+    name = re.sub(r"[^a-z0-9_-]+", "-", base)
+    name = re.sub(r"-{2,}", "-", name).strip("-")[:ID_NAME_MAX].strip("-")
+    if not name or not re.match(r"[a-z0-9]", name[0]):
+        name = ("app-" + name).strip("-") if name else "app"
+    digest = hashlib.sha256(os.fsencode(real_path)).hexdigest()[:8]
+    return name + "-" + digest
+
+
+class Reject(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code, self.msg = code, msg
+
+
+def load_conf(path, plan_mode):
+    conf = dict(DEFAULTS)
+    if not os.path.exists(path):
+        if not plan_mode:
+            raise Reject("conf-missing", "config %s not found" % path)
+        return conf
+    st = os.stat(path)
+    if not plan_mode and (st.st_uid != 0 or st.st_mode & 0o022):
+        raise Reject("conf-unsafe", "%s must be root-owned and not group/world writable" % path)
+    with open(path, "rb") as f:
+        user = tomllib.load(f)
+    for k, v in user.items():
+        if k not in DEFAULTS:
+            raise Reject("conf-key", "unknown config key %r" % k)
+        if type(v) is not type(DEFAULTS[k]):
+            raise Reject("conf-type", "config key %r has wrong type" % k)
+        conf[k] = v
+    if not re.fullmatch(r"[a-z0-9_]+\.slice", conf["slice"]):
+        raise Reject("conf-slice", "slice must match [a-z0-9_]+.slice (a dash would nest slices)")
+    if conf["on_firewall_failure"] not in ("block", "allow"):
+        raise Reject("conf-fw", "on_firewall_failure must be block or allow")
+    return conf
+
+
+def resolve_user(conf, plan_mode):
+    if conf["run_as"] == "invoker":
+        if plan_mode:
+            uid = os.getuid()
+        else:
+            s = os.environ.get("SUDO_UID", "")
+            if not s.isdigit():
+                raise Reject("no-invoker", "SUDO_UID missing: run through sudo")
+            uid = int(s)
+        try:
+            pw = pwd.getpwuid(uid)
+        except KeyError:
+            raise Reject("no-user", "uid %d has no passwd entry" % uid)
+        if uid < conf["min_uid"] and not (plan_mode and uid == os.getuid()):
+            raise Reject("uid-too-low", "uid %d is below min_uid" % uid)
+    else:
+        try:
+            pw = pwd.getpwnam(conf["run_as"])
+        except KeyError:
+            raise Reject("no-user", "run_as account %r not found" % conf["run_as"])
+    if pw.pw_uid == 0:
+        raise Reject("uid-zero", "refusing to run apps as root")
+    return pw
+
+
+def validate_exe(path, conf, uid):
+    """Hygiene checks, not the security boundary (that is uid + cgroup).
+    Returns the canonical path. Raises Reject."""
+    if not isinstance(path, str) or not path or "\0" in path or len(path.encode("utf-8", "surrogateescape")) > PATH_MAX:
+        raise Reject("bad-path", "empty, NUL or too long")
+    if not path.startswith("/"):
+        raise Reject("not-absolute", "exe path must be absolute")
+    if os.path.normpath(path) != path:
+        raise Reject("not-canonical", "path has //, . or .. components")
+    if os.path.realpath(path) != path:
+        raise Reject("symlink-in-path", "path is not its own realpath (symlink somewhere in it)")
+    try:
+        lst = os.lstat(path)
+    except OSError as e:
+        raise Reject("not-found", "%s: %s" % (path, e.strerror))
+    if not stat.S_ISREG(lst.st_mode):
+        raise Reject("not-regular", "not a regular file")
+    if lst.st_mode & 0o022:
+        raise Reject("writable-exe", "exe is group/world writable")
+    if lst.st_uid not in (0, uid):
+        raise Reject("bad-owner", "exe owned by uid %d (want root or the run-as user)" % lst.st_uid)
+    # directories from / down: no symlinks (already implied), owner root/run-as,
+    # not group/world writable, unless the config relaxes it.
+    d = os.path.dirname(path)
+    parts, cur = [], "/"
+    for comp in [c for c in d.split("/") if c]:
+        cur = os.path.join(cur, comp)
+        parts.append(cur)
+    for dirpath in ["/"] + parts:
+        ds = os.lstat(dirpath)
+        if not stat.S_ISDIR(ds.st_mode):
+            raise Reject("bad-dir", "%s is not a directory" % dirpath)
+        if ds.st_uid not in (0, uid):
+            raise Reject("bad-dir-owner", "%s is owned by uid %d" % (dirpath, ds.st_uid))
+        if ds.st_mode & 0o022 and not conf["allow_world_writable_dirs"]:
+            raise Reject("writable-dir", "%s is group/world writable" % dirpath)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as e:
+        raise Reject("open-failed", "%s: %s" % (path, e.strerror))
+    try:
+        fst = os.fstat(fd)
+        if (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+            raise Reject("raced", "file changed while being checked")
+        if fst.st_size < 64:
+            raise Reject("too-small", "smaller than a DOS header")
+        if os.read(fd, 2) != b"MZ":
+            raise Reject("not-mz", "does not start with MZ")
+    finally:
+        os.close(fd)
+    return path
+
+
+ENV_RULES = {
+    "DISPLAY": r"[A-Za-z0-9_.:\-]{1,64}",
+    "WAYLAND_DISPLAY": r"[A-Za-z0-9_.\-]{1,64}",
+    "LANG": r"[A-Za-z0-9_.@\-]{1,64}",
+    "WINEDEBUG": r"[-+A-Za-z0-9_,]{0,256}",
+}
+
+
+def filter_env(pairs, conf, pw, prefix):
+    """Allow-list. Not-listed names are dropped (reported); listed names with
+    bad values reject the launch. Returns (env, dropped)."""
+    env, dropped = {}, []
+    for item in pairs:
+        if "=" not in item:
+            raise Reject("bad-env", "malformed --env %r" % item)
+        k, v = item.split("=", 1)
+        if "\0" in v or "\n" in v or len(v) > 4096:
+            raise Reject("bad-env", "bad value for %s" % k)
+        if k == "WINEPREFIX":
+            if v != prefix:
+                raise Reject("prefix-not-allowed", "WINEPREFIX must be %s" % prefix)
+        elif k == "XDG_RUNTIME_DIR":
+            if v != "/run/user/%d" % pw.pw_uid:
+                raise Reject("bad-env", "XDG_RUNTIME_DIR must be /run/user/%d" % pw.pw_uid)
+        elif re.fullmatch(r"LC_[A-Z_]{1,30}", k):
+            if not re.fullmatch(r"[A-Za-z0-9_.@\-]{1,64}", v):
+                raise Reject("bad-env", "bad value for %s" % k)
+        elif k in ENV_RULES:
+            if k == "WINEDEBUG" and not conf["allow_winedebug"]:
+                dropped.append(k)
+                continue
+            if not re.fullmatch(ENV_RULES[k], v):
+                raise Reject("bad-env", "bad value for %s" % k)
+        else:
+            dropped.append(k)
+            continue
+        env[k] = v
+    return env, dropped
+
+
+def systemd_run_base(conf, pw, unit, extra_props=()):
+    argv = [conf["systemd_run"], "--scope", "--quiet", "--collect",
+            "--uid=%d" % pw.pw_uid, "--gid=%d" % pw.pw_gid,
+            "--slice=" + conf["slice"], "--unit=" + unit]
+    for p in extra_props:
+        argv += ["-p", p]
+    return argv
+
+
+def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
+    exe = validate_exe(exe, conf, pw.pw_uid)
+    if not isinstance(cwd, str) or not cwd.startswith("/") or not os.path.isdir(cwd):
+        raise Reject("bad-cwd", "cwd must be an existing absolute directory")
+    if len(args) > ARG_MAX_COUNT or sum(len(a.encode("utf-8", "surrogateescape")) + 1 for a in args) > ARG_MAX_BYTES:
+        raise Reject("args-too-big", "too many/large arguments")
+    prefix = os.path.join(pw.pw_dir, ".wcos", "prefix")
+    allowed, dropped = filter_env(env_pairs, conf, pw, prefix)
+    # Fixed values. Caller-supplied values never override these.
+    env = dict(allowed)
+    env.update({"HOME": pw.pw_dir, "USER": pw.pw_name, "LOGNAME": pw.pw_name,
+                "PATH": FIXED_PATH, "WINEPREFIX": prefix})
+    ident = app_id(exe)
+    unit = "app-" + ident
+    cg = "%s/%s.scope" % (conf["slice"], unit)
+    cg_dir = os.path.join(conf["cgroup_root"], cg)
+    procs = os.path.join(cg_dir, "cgroup.procs")
+    mode = "join-scope" if (os.path.exists(procs) and open(procs).read().strip()) else "new-scope"
+    ws_cg = "%s/wineserver.scope" % conf["slice"]
+    ws_procs = os.path.join(conf["cgroup_root"], ws_cg, "cgroup.procs")
+    ws_running = os.path.exists(ws_procs) and bool(open(ws_procs).read().strip())
+    eflags = []
+    for k in sorted(env):
+        eflags += ["-E", "%s=%s" % (k, env[k])]
+    app_cmd = [conf["wine"], exe] + list(args)
+    gate_fifo = os.path.join(conf["run_dir"], "gate-%s-%s" % (ident, "<pid>" if plan_mode else os.getpid()))
+    if mode == "new-scope":
+        gate_part = [conf["gate"], gate_fifo, "--"] if conf["use_gate"] else []
+        run_argv = systemd_run_base(conf, pw, unit) + eflags + ["--"] + gate_part + app_cmd
+    else:
+        run_argv = None
+    ws_argv = systemd_run_base(conf, pw, "wineserver", ["IPAddressDeny=any"]) + \
+        ["-E", "HOME=" + pw.pw_dir, "-E", "WINEPREFIX=" + prefix, "--", conf["wineserver"], "-p"]
+    fw_argv = ["/usr/bin/python3", conf["wcos_fw"]]
+    if conf["cgroup_root"] != DEFAULTS["cgroup_root"]:
+        fw_argv += ["--cgroup-root", conf["cgroup_root"]]
+    fw_argv += ["--json", "apply", conf["firewall_policy"]]
+    return {
+        "ok": True, "id": ident, "unit": unit + ".scope", "cgroup": cg, "level": 2,
+        "exe": exe, "args": list(args), "cwd": cwd, "mode": mode,
+        "uid": pw.pw_uid, "gid": pw.pw_gid, "user": pw.pw_name, "home": pw.pw_dir,
+        "prefix": prefix, "env": env, "dropped_env": dropped,
+        "wineserver_running": ws_running, "wineserver_cgroup": ws_cg,
+        "steps": [
+            {"name": "wineserver", "skipped": ws_running, "argv": ws_argv},
+            {"name": "firewall_apply", "skipped": mode == "join-scope", "argv": fw_argv},
+            {"name": "run", "argv": run_argv if run_argv else ["<join %s then exec as uid %d>" % (cg, pw.pw_uid)] + app_cmd},
+        ],
+        "_cg_dir": cg_dir, "_app_cmd": app_cmd, "_eflags": eflags, "_gate_fifo": gate_fifo,
+    }
+
+
+def public(plan):
+    return {k: v for k, v in plan.items() if not k.startswith("_")}
+
+
+def print_plan(plan, as_json):
+    p = public(plan)
+    if as_json:
+        print(json.dumps(p, indent=2, sort_keys=True, ensure_ascii=True))
+        return
+    for k in ("id", "unit", "cgroup", "level", "exe", "mode", "uid", "gid", "user", "home", "prefix", "cwd"):
+        print("%s=%s" % (k, p[k]))
+    print("env=" + " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in sorted(p["env"].items())))
+    print("dropped_env=" + ",".join(p["dropped_env"]))
+    for s in p["steps"]:
+        print("step %s%s: %s" % (s["name"], " (skipped)" if s.get("skipped") else "", shlex.join(s["argv"])))
+    print("argv: " + shlex.join(p["steps"][2]["argv"]))
+
+
+# ------------------------------------------------------------ real execution
+def clean_env(plan):
+    e = dict(plan["env"])
+    return e
+
+
+def fatal(code, msg, rc=2):
+    sys.stderr.write("wcos-run-helper: %s: %s\n" % (code, msg))
+    sys.exit(rc)
+
+
+def wait_for(pred, child, timeout):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return True
+        if child is not None and child.poll() is not None:
+            return False
+        time.sleep(0.05)
+    return pred()
+
+
+def ensure_wineserver(plan, conf):
+    ws = plan["steps"][0]
+    procs = os.path.join(conf["cgroup_root"], plan["wineserver_cgroup"], "cgroup.procs")
+    def up():
+        return os.path.exists(procs) and bool(open(procs).read().strip())
+    if up():
+        return
+    env = {"PATH": FIXED_PATH, "HOME": plan["home"], "WINEPREFIX": plan["prefix"]}
+    # create the prefix parent dir as the user if needed is the wine's job; we
+    # only guarantee the server lives in its own no-network scope.
+    rc = subprocess.run(ws["argv"], env=env, cwd="/").returncode
+    if not wait_for(up, None, 5):
+        fatal("wineserver", "wineserver scope did not come up (rc=%s)" % rc, 1)
+
+
+def join_and_drop(plan, pw):
+    def fn():
+        with open(os.path.join(plan["_cg_dir"], "cgroup.procs"), "w") as f:
+            f.write(str(os.getpid()))
+        os.setgroups([])
+        os.initgroups(pw.pw_name, pw.pw_gid)
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+    return fn
+
+
+def forward_signals(child):
+    def handler(signum, _frame):
+        try:
+            # a tty ^C already reached the child when we share its process group
+            if signum in (signal.SIGINT, signal.SIGQUIT):
+                try:
+                    if os.getpgid(child.pid) == os.getpgrp() and os.tcgetpgrp(0) == os.getpgrp():
+                        return
+                except OSError:
+                    pass
+            os.kill(child.pid, signum)
+        except ProcessLookupError:
+            pass
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2):
+        signal.signal(s, handler)
+
+
+def exit_code(child):
+    rc = child.wait()
+    return 128 - rc if rc < 0 else rc
+
+
+def run_real(plan, conf, pw):
+    os.makedirs(conf["run_dir"], 0o755, exist_ok=True)
+    lock = open(os.path.join(conf["run_dir"], "lock"), "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    ensure_wineserver(plan, conf)
+    env = clean_env(plan)
+    if plan["mode"] == "join-scope":
+        child = subprocess.Popen(plan["_app_cmd"], env=env, cwd=plan["cwd"], preexec_fn=join_and_drop(plan, pw))
+        lock.close()
+        forward_signals(child)
+        return exit_code(child)
+    fifo = plan["_gate_fifo"]
+    use_gate = conf["use_gate"]
+    if use_gate:
+        os.mkfifo(fifo, 0o600)
+        os.chown(fifo, pw.pw_uid, pw.pw_gid)
+    child = None
+    try:
+        child = subprocess.Popen(plan["steps"][2]["argv"], env=env, cwd=plan["cwd"])
+        if not wait_for(lambda: os.path.exists(os.path.join(plan["_cg_dir"], "cgroup.procs")), child, 10):
+            raise Reject("scope-missing", "scope cgroup %s never appeared" % plan["cgroup"])
+        fw = subprocess.run(plan["steps"][1]["argv"], capture_output=True, text=True)
+        fw_ok = fw.returncode == 0
+        if fw_ok:
+            try:
+                skipped = json.loads(fw.stdout).get("skipped_apps", [])
+                fw_ok = not any(plan["cgroup"] in str(s) or plan["id"] in str(s) for s in skipped)
+            except ValueError:
+                fw_ok = False
+        if not fw_ok and conf["on_firewall_failure"] == "block":
+            raise Reject("firewall", "wcos_fw apply failed or skipped this app (rc=%d): %s" % (fw.returncode, fw.stderr.strip()[:300]))
+        if not use_gate:
+            lock.close()
+            forward_signals(child)
+            return exit_code(child)
+        # release the gate
+        deadline = time.time() + 10
+        while True:
+            try:
+                wfd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as e:
+                if e.errno != errno.ENXIO or child.poll() is not None or time.time() > deadline:
+                    raise Reject("gate", "gate did not open")
+                time.sleep(0.02)
+        os.write(wfd, b"go\n")
+        os.close(wfd)
+    except BaseException as e:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait()
+        try:
+            os.unlink(fifo)
+        except OSError:
+            pass
+        lock.close()
+        if isinstance(e, Reject):
+            fatal(e.code, e.msg, 1)
+        raise
+    try:
+        os.unlink(fifo)
+    except OSError:
+        pass
+    lock.close()
+    forward_signals(child)
+    return exit_code(child)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="wcos-run-helper", add_help=True)
+    ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--config")
+    ap.add_argument("--exec", dest="exe", required=True)
+    ap.add_argument("--cwd", default="/")
+    ap.add_argument("--env", action="append", default=[])
+    if "--" in argv:
+        i = argv.index("--")
+        opts, args = argv[:i], argv[i + 1:]
+    else:
+        opts, args = argv, []
+    ns = ap.parse_args(opts)
+    if ns.config and not ns.plan:
+        fatal("config-override", "--config is only honoured with --plan")
+    if not ns.plan and os.geteuid() != 0:
+        fatal("not-root", "must run as root (through sudo); use --plan to preview")
+    try:
+        conf = load_conf(ns.config or CONF_PATH, ns.plan)
+        pw = resolve_user(conf, ns.plan)
+        plan = make_plan(conf, pw, ns.exe, ns.cwd, ns.env, args, ns.plan)
+    except Reject as e:
+        if ns.json:
+            print(json.dumps({"ok": False, "error": e.code, "message": e.msg}, sort_keys=True))
+        else:
+            sys.stderr.write("wcos-run-helper: %s: %s\n" % (e.code, e.msg))
+            print("error=" + e.code)
+        return 2
+    if ns.plan:
+        print_plan(plan, ns.json)
+        return 0
+    try:
+        return run_real(plan, conf, pw)
+    except Reject as e:
+        fatal(e.code, e.msg, 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

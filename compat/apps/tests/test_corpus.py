@@ -84,6 +84,10 @@ for b in bundles:
         ok(bool(exe) and exe[0][:64] == b["exe_sha256"], f"{b['id']}: manifest agrees with exe_sha256")
         plugs = [l for l in lines if l[66:].startswith("plugins/") and l[66:].endswith(".dll")]
         ok(len(plugs) == b.get("plugins"), f"{b['id']}: {len(plugs)} plugin DLLs (corpus says {b.get('plugins')})")
+    rem = b.get("install_remove", [])
+    ok(rem == ["doLocalConf.xml"], f"{b['id']}: install_remove drops doLocalConf.xml (read-only install, settings go to %APPDATA%)")
+    if m.is_file():
+        ok(all(any(l[66:] == r for l in lines) for r in rem), f"{b['id']}: install_remove entries are in the manifest")
     if not b["guest_check"].startswith("none"):
         ok(b["install_dir"] in guest, f"{b['id']}: install_dir used by wcos-wine-tests.sh")
 
@@ -107,6 +111,7 @@ if caches and all(cached(n) for n in need) and not os.environ.get("WCOS_CORPUS_T
         for b in bundles:
             d = cache / "appdirs" / b["install_dir"]
             ok(d.is_dir() and (d / b["exe"]).is_file(), f"{b['id']}: whole folder extracted to appdirs/{b['install_dir']}")
+            ok(not any((d / r).exists() for r in b.get("install_remove", [])), f"{b['id']}: install_remove files are gone from the installed copy")
         if bundles:
             b = bundles[0]
             victim = cache / "appdirs" / (b["install_dir"] + ".tamper")
