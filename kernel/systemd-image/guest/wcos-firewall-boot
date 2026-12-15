@@ -1,0 +1,44 @@
+#!/bin/sh
+# WCOS boot firewall loader, run by wcos-firewall.service.
+#   wcos-firewall-boot start       load the policy; on any failure keep inbound denied
+#   wcos-firewall-boot stop-post   after a failed/killed start: make sure inbound is denied
+# Order: 1) wcos_fw apply POLICY --fallback-on-error (exit 0 policy, 3 built-in fallback,
+#        2 a table is already loaded and kept); 2) wcos_fw apply-fallback; 3) static last-resort
+#        ruleset with nft; 4) take every non-loopback link down and exit 1.
+# The result is written to $RUN/firewall.state (policy | fallback | kept | last-resort | none) for
+# the Security Center; anything but "policy" is a warning.
+# Paths can be overridden for tests: WCOS_FW, WCOS_FW_POLICY, WCOS_FW_LAST, WCOS_RUN_DIR, WCOS_NET_DIR.
+FW=${WCOS_FW:-/usr/libexec/wcos/wcos_fw.py}
+POLICY=${WCOS_FW_POLICY:-/etc/wcos/firewall.toml}
+LAST=${WCOS_FW_LAST:-/usr/lib/wcos/firewall-last-resort.nft}
+RUN=${WCOS_RUN_DIR:-/run/wcos}
+NET=${WCOS_NET_DIR:-/sys/class/net}
+mkdir -p "$RUN"
+say() { echo "wcos-firewall: $*"; }
+state() { echo "$1" > "$RUN/firewall.state"; }
+last_resort() {
+  if nft -f "$LAST"; then state last-resort; say "WARNING: last-resort inbound-deny ruleset loaded"; return 0; fi
+  say "ERROR: no firewall ruleset could be loaded; taking non-loopback links down"
+  for l in "$NET"/*; do
+    n=${l##*/}; [ "$n" = lo ] || [ ! -e "$l" ] || ip link set dev "$n" down
+  done
+  state none; return 1
+}
+case "$1" in
+  start)
+    python3 "$FW" apply "$POLICY" --fallback-on-error; rc=$?
+    case $rc in
+      0) state policy; say "policy $POLICY loaded"; exit 0 ;;
+      3) state fallback; say "WARNING: running on the built-in fallback (policy missing or invalid)"; exit 0 ;;
+      2) if nft list table inet wcos_fw >/dev/null 2>&1; then state kept; say "WARNING: policy invalid, existing ruleset kept"; exit 0; fi ;;
+    esac
+    say "policy apply failed (rc=$rc), loading the built-in fallback"
+    if python3 "$FW" apply-fallback; then state fallback; say "WARNING: running on the built-in fallback"; exit 0; fi
+    last_resort; exit $? ;;
+  stop-post)
+    [ "${SERVICE_RESULT:-success}" = success ] && exit 0
+    say "start did not finish (${SERVICE_RESULT}); checking that inbound is denied"
+    nft list table inet wcos_fw >/dev/null 2>&1 && exit 0
+    last_resort; exit $? ;;
+  *) echo "usage: wcos-firewall-boot start|stop-post" >&2; exit 2 ;;
+esac

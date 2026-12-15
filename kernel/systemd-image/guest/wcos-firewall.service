@@ -1,0 +1,25 @@
+# WCOS firewall at boot (Phase 1 exit 3): load the per-app firewall (deny inbound, allow
+# outbound, per-app rules; Security's wcos_fw and policy) before any network is configured.
+# Fail closed: wcos-firewall-boot falls back to Security's built-in inbound-deny baseline, then
+# to a static last-resort inbound-deny ruleset, and if nothing loads it takes every non-loopback
+# link down and fails; systemd-networkd Requires= this unit (drop-in), so it then stays down.
+# ExecStopPost covers a killed or timed-out start the same way.
+[Unit]
+Description=WCOS firewall (deny inbound, allow outbound) before networking
+DefaultDependencies=no
+Wants=network-pre.target wcos.slice
+Before=network-pre.target shutdown.target
+After=local-fs.target systemd-tmpfiles-setup.service wcos.slice
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wcos/wcos-firewall-boot start
+ExecStopPost=/usr/libexec/wcos/wcos-firewall-boot stop-post
+TimeoutStartSec=90
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=sysinit.target

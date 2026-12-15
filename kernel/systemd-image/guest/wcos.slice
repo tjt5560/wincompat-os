@@ -1,0 +1,16 @@
+# WCOS app slice (system manager). Every Windows app runs in a transient scope named exactly
+# app-<id>.scope directly below this slice (no nested slice), started by the launcher with
+# systemd-run --scope --slice=wcos.slice --unit=app-<id>. The firewall matches
+# socket cgroupv2 level 2 "wcos.slice/app-<id>.scope", so the cgroup path must stay
+# /sys/fs/cgroup/wcos.slice/app-<id>.scope. The wineserver scope (wineserver[-<uid>].scope) also
+# lives directly here and gets no network from the firewall policy.
+# No Delegate=: delegation would let the app account write cgroup.procs.
+[Unit]
+Description=WCOS Windows apps
+Before=slices.target
+
+[Slice]
+TasksMax=2048
+MemoryHigh=80%
+MemoryMax=90%
+CPUWeight=100

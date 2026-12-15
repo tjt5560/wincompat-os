@@ -1,0 +1,13 @@
+# WCOS last-resort firewall: used only when neither the policy nor Security's built-in
+# fallback could be loaded. Inbound: drop everything except loopback and replies.
+# Outbound: allowed (no output hook). Same table name as the normal ruleset, so a later
+# successful wcos_fw apply replaces it.
+add table inet wcos_fw
+delete table inet wcos_fw
+table inet wcos_fw {
+	chain input {
+		type filter hook input priority 0; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+	}
+}

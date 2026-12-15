@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Build the WCOS systemd UEFI guest image: Debian (official mirror) + systemd/udev as PID 1,
 # systemd-boot on a GPT ESP, our own kernel (kernel/boot/work/bzImage-wcos, built-in drivers,
-# no initramfs, no modules), i6300esb hardware watchdog via systemd, ramoops/pstore, and two
-# test units (wcos-heartbeat.service, wcos-selftest.service).
+# no initramfs, no modules), i6300esb hardware watchdog via systemd, ramoops/pstore, two
+# test units (wcos-heartbeat.service, wcos-selftest.service), the app slice wcos.slice and the
+# wcos-app account (uid 1001), the boot firewall unit (wcos-firewall.service, Security's wcos_fw
+# and policy from security/firewall/) and Security's scan broker files.
 # Output: work/wcos-systemd.img (raw GPT, sparse). Needs sudo (mmdebstrap --mode=root, mkfs -d).
 # Env: KERNEL (bzImage), DEBIAN_SUITE (default trixie = current Debian stable), MIRROR,
 #      ESP_MB (default 128), ROOT_MB (default 1536), REBUILD_ROOTFS=1 to rerun mmdebstrap,
-#      KEEP_ROOTFS=0 to delete the unpacked rootfs dir after the image is made (default: keep).
+#      KEEP_ROOTFS=0 to delete the unpacked rootfs dir after the image is made (default: keep),
+#      FW_POLICY (default security/firewall/examples/default-allow.toml).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"; DIR="$WORK/rootfs"; CACHE="$WORK/apt-cache"; IMG="$WORK/wcos-systemd.img"
@@ -23,12 +26,13 @@ CMDLINE="console=ttyS0,115200 root=PARTUUID=$ROOT_UUID rootfstype=ext4 rw rootwa
 TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + 1 ))
 [ "$TOTAL_MB" -le 3072 ] || { echo "image would be ${TOTAL_MB} MB (> 3 GB limit)"; exit 1; }
 [ -e "$KERNEL" ] || { echo "no kernel at $KERNEL (run kernel/boot/build-kernel.sh)"; exit 1; }
-PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,dbus,util-linux,mount,procps,kmod,iproute2,e2fsprogs,fdisk,dosfstools,mtools"
+PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,dbus,util-linux,mount,procps,kmod,iproute2,e2fsprogs,fdisk,dosfstools,mtools,nftables,python3,python3-dbus-next,dbus-daemon"
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
 
 # 1) rootfs (cached; downloaded .debs cached in work/apt-cache so rebuilds don't refetch)
-if [ "${REBUILD_ROOTFS:-0}" = 1 ] || [ ! -f "$DIR/.complete" ]; then
+# The package list is recorded in .complete; a changed list reruns mmdebstrap.
+if [ "${REBUILD_ROOTFS:-0}" = 1 ] || [ ! -f "$DIR/.complete" ] || [ "$(sudo cat "$DIR/.complete")" != "$PKGS" ]; then
   sudo rm -rf "$DIR"
   sudo mmdebstrap --mode=root --variant=apt --include="$PKGS" \
     --aptopt='APT::Install-Recommends "false"' \
@@ -38,7 +42,7 @@ if [ "${REBUILD_ROOTFS:-0}" = 1 ] || [ ! -f "$DIR/.complete" ]; then
     --customize-hook="sync-out /var/cache/apt/archives $CACHE" \
     --customize-hook='rm -f "$1"/var/cache/apt/archives/*.deb "$1"/var/cache/apt/*.bin; rm -rf "$1"/var/lib/apt/lists/*' \
     "$SUITE" "$DIR" "$MIRROR"
-  sudo touch "$DIR/.complete"
+  echo "$PKGS" | sudo tee "$DIR/.complete" >/dev/null
 fi
 echo "rootfs ready in $(( $(date +%s) - start ))s ($(sudo du -sm "$DIR" | cut -f1) MB)"
 
@@ -53,7 +57,23 @@ EOF
 sudo install -m 0644 "$S/10-wcos-watchdog.conf" "$DIR/etc/systemd/system.conf.d/"
 sudo install -m 0644 "$S/wcos-heartbeat.service" "$S/wcos-selftest.service" "$DIR/etc/systemd/system/"
 sudo install -m 0755 "$S/wcos-selftest" "$DIR/usr/local/sbin/wcos-selftest"
-sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service
+# app slice, app account, boot firewall (Phase 1 exits 2-4)
+sudo install -d "$DIR/usr/libexec/wcos" "$DIR/usr/lib/wcos" "$DIR/etc/wcos" \
+  "$DIR/etc/systemd/system/systemd-networkd.service.d"
+sudo install -m 0644 "$S/wcos.slice" "$S/wcos-firewall.service" "$DIR/etc/systemd/system/"
+sudo install -m 0644 "$S/10-wcos-firewall-required.conf" "$DIR/etc/systemd/system/systemd-networkd.service.d/"
+sudo install -m 0644 "$S/wcos-app.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-app.conf"
+sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
+sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
+sudo install -m 0755 "$S/wcos-firewall-boot" "$DIR/usr/libexec/wcos/"
+# Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
+sudo install -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$DIR/usr/libexec/wcos/"
+sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wcos/"
+sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allow.toml}" "$DIR/etc/wcos/firewall.toml"
+# Security's scan broker (bus-activated, so the unit is not enabled), copied unchanged
+"$ROOT/kernel/boot/install-security.sh" "$DIR"
+sudo chroot "$DIR" systemd-sysusers
+sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 sudo rm -f "$DIR/etc/machine-id"; sudo touch "$DIR/etc/machine-id"   # fresh id on each boot of the base image
 
