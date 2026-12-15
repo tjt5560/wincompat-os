@@ -1,11 +1,18 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> Timeframes are rough targets, not promises. Last updated: 2026-12-14 23:42 ET.
+> Timeframes are rough targets, not promises. Last updated: 2026-12-15 00:02 ET.
 
 WCOS (working name) is a new operating system that runs your Windows apps, respects your privacy,
 and stays fast and quiet. It is built on a Linux kernel with a Wine-based compatibility layer and
 its own original desktop. Our guiding principles are in [PRODUCT_DIRECTION.md](PRODUCT_DIRECTION.md).
+
+## Phases
+**Current phase: Phase 1, Reliable Guest Environment** (as of 2026-12-14, late evening ET). Phase 0 is done.
+
+The phases, in order: 0 Foundations · 1 Reliable Guest Environment · 2 Core Compatibility Expansion · 3 Desktop Shell v1 · 4 Security & Updates Hardening · 5 Installer & Dual-Boot Excellence · 6 Polish & Ecosystem.
+
+Deliverables, teams and measurable exit criteria for each phase: [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ---
 
@@ -108,6 +115,8 @@ The project owner settled these on 2026-12-14. Details are in
 - **Licence:** already decided earlier on 2026-12-14: MPL-2.0 with DCO sign-off.
 
 ## Changelog
+- **2026-12-15 00:02 ET:** added the Phases section near the top, pointing to the new
+  [phased plan](roadmap/PHASES.md); current phase is Phase 1.
 - **2026-12-14 23:42 ET:** recorded the project owner's 11 decisions; replaced "Still being
   decided" with a Decisions list; added Notepad++ end to end to Completed; set the app order in
   Now / in progress.

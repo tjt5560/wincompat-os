@@ -1,0 +1,317 @@
+# WCOS phased plan
+
+> **Living document.** It shows which phase WCOS is in, what each phase delivers, and how each
+> phase is measured as finished. It sits under the public [roadmap](../ROADMAP.md) and the ordered
+> actions in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md). Owner decisions are in
+> [ADR-0006](../adr/0006-owner-decisions-2026-12-14.md). Created 2026-12-15 00:02 ET.
+
+## Current Status (as of 2026-12-14, late evening ET)
+
+**WCOS is in Phase 1 (Reliable Guest Environment).** Phase 0 (Foundations) has met its exit
+criteria, and some Phase 2 work has started early.
+
+Why Phase 0 is done:
+- The repository is public, and the privacy scrub of its content and history is done.
+  `repo.privacy-lint` is part of the fast smoke suite.
+- The WCOS kernel (7.3.9-wcos) boots in QEMU (`boot.qemu.wcos-kernel` PASS). A systemd UEFI
+  guest image with supervised-service restart and pstore crash capture also exists
+  (`boot.qemu.systemd-image`, `boot.qemu.pstore`).
+- The Wine layer runs real Windows apps on the WCOS kernel.
+  `boot.qemu.wine-7zip` PASS with `WCOS-WINE: summary 19 passed, 0 failed`, including the four
+  Notepad++ checks (window, text read-back, Save As, close). Notepad++ is the first real Windows
+  GUI app verified end to end.
+- All of these results are from emulated (TCG) QEMU on the shared build machine.
+
+What Phase 1 still needs:
+- **Test PC / KVM rerun of the current image.** Earlier KVM runs on the test PC (2026-12-14
+  evening) passed the boot test and an older Wine suite (15/0), but repeated boots passed only
+  8 of 10 because of stale console messages. That fix has landed since. A newer transfer bundle
+  is built but has not been copied to the test PC yet, so the current Notepad++ 19/0 image has
+  not been rerun under KVM.
+- **Non-root guest apps.** The guest Wine tests still run as root (the guest uses
+  `HOME=/root`, and Notepad++ shows Wine's elevated "[Administrator]" title). Kernel has this queued.
+- **Firewall defaults at boot.** The per-app firewall guest probe passes
+  (`boot.qemu.fwcheck`, 53 passed, 0 failed, box TCG), but there is no boot-time systemd unit yet
+  that applies deny inbound / allow outbound before networking comes up. Kernel and Security have
+  this queued.
+- **A/B groundwork.** Boot counting is in the systemd image, but `systemd-bless-boot` and the
+  second slot are not exercised yet. Kernel has bless-boot queued. A/B updates stay on the
+  current timeline (ADR-0006 #10).
+- **Smoke green on a clean tree.** `make smoke` is 20 passed, 0 failed, 0 skipped when green
+  (last run 20261214-235725). A stray untracked `.pyc` made `security.scanner-proto` fail briefly
+  tonight; Security fixed it so the scan reads only tracked files.
+
+Started early (Phase 2 work):
+- The psftp and WinSCP guest checks are committed (ad31ba8): `psftp-version`,
+  `winscp-console-help`, `winscp-window`, `winscp-close`. **None of them has run in a guest yet.**
+  They wait for the next rootfs rebuild, which should pick up psftp, the WinSCP folder and
+  wine32. The expected summary after that rebuild is `WCOS-WINE: summary 23 passed, 0 failed`.
+- wine32 is already installed in the rootfs, so 32-bit apps have a base to run on. This is not
+  yet verified with a 32-bit app in the guest.
+
+## How to read the phases
+
+- Phases are sequential, but a team may start work from a later phase early when it does not
+  depend on the current phase's exit. Early work counts only when its own checks pass.
+- A phase is finished only when every exit criterion has a recorded run (smoke result, guest
+  summary or timed run). Nothing is marked done from a plan or a commit alone.
+- Milestone names (M1, M2, ...) refer to the team specs: [Kernel M1](../../kernel/M1_SPEC.md),
+  [Compat M1](../../compat/M1_SPEC.md), [Security M1](../../security/M1_SPEC.md),
+  [Testing M1](../../testing/M1_SPEC.md), [Installer M1](../../installer/M1_SPEC.md) and
+  [Shell M1](../../shell/M1_SPEC.md). Action IDs (0.1, S1, C1, U1, ...) refer to
+  [NEXT_ACTIONS.md](../NEXT_ACTIONS.md).
+- Team names: Kernel, Compat, Security, Testing, Coordinator (which also holds `shell/` and
+  `installer/`).
+
+## Overview
+
+| Phase | Name | Status (2026-12-14, late evening ET) |
+|---|---|---|
+| 0 | Foundations | Done (exit criteria met) |
+| 1 | Reliable Guest Environment | **In progress (current)** |
+| 2 | Core Compatibility Expansion | Started early (checks committed, not run) |
+| 3 | Desktop Shell v1 | Not started (mockup only) |
+| 4 | Security & Updates Hardening | Not started as a phase (prototypes exist) |
+| 5 | Installer & Dual-Boot Excellence | Not started (spec only) |
+| 6 | Polish & Ecosystem | Not started |
+
+---
+
+## Phase 0: Foundations (done)
+
+**Goal:** a public, privacy-clean repository and a reproducible QEMU boot that runs at least one
+real Windows GUI app.
+
+**Primary teams:** Kernel, Compat, Testing, Coordinator.
+
+**Key deliverables:**
+- Public repository under MPL-2.0 with DCO sign-off, privacy-scrubbed content and history, and
+  the `repo.privacy-lint` check in fast smoke.
+- WCOS kernel build and config check (`kernel.config.fragment`), initramfs boot in QEMU
+  (Kernel M1 criteria 1, 2 and 6).
+- Wine integration skeleton: binfmt_misc to Wine, Wine rootfs, guest test script
+  (`kernel/boot/guest/wcos-wine-tests.sh`).
+- First real Windows GUI app: Notepad++ (app order C1, first item).
+- Smoke suite and CI scripts (Testing M1).
+
+**Exit criteria:**
+1. The repository is public, and `repo.privacy-lint` passes with 0 hits.
+2. `boot.qemu.wcos-kernel` passes from a clean checkout.
+3. `boot.qemu.wine-7zip` passes with at least one real Windows GUI app fully checked.
+   Reached: `WCOS-WINE: summary 19 passed, 0 failed`, including all four Notepad++ checks.
+
+**Dependencies:** none.
+
+---
+
+## Phase 1: Reliable Guest Environment (current)
+
+**Goal:** a guest that boots the same way every time, on the test PC under KVM and in TCG,
+runs apps as a normal user, isolates apps from each other, and starts with the firewall
+defaults in place.
+
+**Primary teams:** Kernel, Testing, Security; Compat for the guest app checks.
+
+**Key deliverables:**
+- Copy the test bundle to the test PC and rerun the boot and Wine tests under KVM
+  ([MINI_PC_TESTING.md](../MINI_PC_TESTING.md); Testing M1 "KVM rerun pending").
+- Rebuild the Wine rootfs with psftp, the WinSCP folder and wine32 checked (this also serves
+  Phase 2).
+- Non-root guest: Windows apps and their Wine prefixes run as an unprivileged user.
+- Reproducible builds: every smoke and KVM run records the git SHA and image hashes
+  (Testing M1 criterion 7).
+- Basic process isolation: each Windows app starts through one launcher in its own scope, as the
+  base for per-app firewall rules (ROADMAP "Safe app launcher").
+- Firewall defaults live at boot: deny inbound, allow outbound, applied before networking comes
+  up; if the rules fail to load, inbound stays denied (ADR-0006 #4, S12, Kernel M1 "Firewall boot
+  unit").
+- A/B groundwork on the current timeline: second slot and `systemd-bless-boot` marking on the
+  systemd image (Kernel M1 "Settled decisions"; NEXT_ACTIONS Wave 3).
+
+**Exit criteria:**
+1. On the test PC under KVM, `boot.qemu.wcos-kernel` passes 10 of 10 consecutive boots, and
+   `boot.qemu.wine-7zip` passes 3 of 3 runs with the current expected summary.
+2. The guest Wine checks run as a non-root user, shown by `id -u` not equal to 0 in the guest
+   log, and the full expected summary still passes.
+3. A boot-time firewall check passes in the guest: an unsolicited inbound connection is dropped,
+   an outbound connection succeeds, and the rules are loaded before networking is up
+   (Testing M1 section 3a, firewall row).
+4. A launcher isolation check shows two Windows apps running in separate scopes.
+5. `systemd-bless-boot` marks a healthy boot good on the systemd image, recorded in a guest run.
+6. `make smoke` passes with 0 failed on a clean tree, on both the box (TCG) and the test PC.
+
+**Dependencies:** Phase 0 exit (met).
+
+---
+
+## Phase 2: Core Compatibility Expansion
+
+**Goal:** the everyday Windows apps in the decided order run reliably, 32-bit support is
+confirmed, and users can see compatibility status.
+
+**Primary teams:** Compat, Testing; Kernel for rootfs rebuilds.
+
+**Key deliverables:**
+- App order (ADR-0006 #6, C1): Notepad++ (done), 7-Zip, PuTTY, WinSCP, then a simple browser or
+  PDF reader if feasible.
+- psftp and WinSCP guest checks (committed, not yet run) pass after the rebuild.
+- 32-bit support: 32-bit apps run in the guest (wine32 is in the rootfs; WinSCP portable and
+  7zr are 32-bit). Compat M1 criterion 4.
+- Grow the corpus toward 10 redistributable apps (NEXT_ACTIONS 0.2 and "Top recommended next steps" item 5), each pinned
+  by SHA-256.
+- PE loader and API coverage: `wcos-peload --coverage` with JSON output and Wine `.spec`
+  reading, export directory, delay imports and TLS directory parsing (Compat M1 criterion 7).
+- App Compatibility Center skeleton: a generated list of each app's status from the corpus
+  results (Testing M1 section 3a, "App corpus order" row).
+
+**Exit criteria:**
+1. `boot.qemu.wine-7zip` passes with `WCOS-WINE: summary 23 passed, 0 failed` or better, with
+   0 SKIP among the psftp and WinSCP checks.
+2. 5 to 10 common Windows apps are green in the corpus (each app's scripted checks pass) in
+   3 consecutive runs on the same image, on the box and on the test PC.
+3. At least one 32-bit GUI app (WinSCP) and one 32-bit console app pass in the guest.
+4. The App Compatibility Center skeleton lists every corpus app with its latest status, and the
+   list is regenerated by a test that fails if the list is stale.
+5. `compat.corpus` and `compat.launcher-unit` pass in `make smoke`.
+
+**Dependencies:** Phase 1 exit for "reliable" (repeat runs under KVM, non-root). Individual app
+checks may run earlier in the root guest.
+
+---
+
+## Phase 3: Desktop Shell v1
+
+**Goal:** a usable daily desktop that feels Windows-like and polished.
+
+**Primary teams:** Coordinator (shell/), Compat (Windows app windows under the compositor),
+Kernel (graphics boot), Testing.
+
+**Key deliverables:**
+- Taskbar on any screen edge, Start menu with search at the top, labelled taskbar buttons, no
+  ads and no "Recommended" clutter ([Shell M1](../../shell/M1_SPEC.md) P1–P12).
+- Basic window management: move, resize, minimize, maximize, snap.
+- Theme system with live previews for the three original themes (Aurora, Glass Silk, Dusk
+  Ridges).
+- File manager basics.
+- Smooth scrolling foundation: 60 fps momentum scrolling.
+- Native toolkit spike (ADR-0003) against a wlroots compositor; GUI Windows apps under a real
+  compositor (NEXT_ACTIONS 0.5 and top step 1.6). Shell work is held until the owner decides on
+  a shell owner.
+- UX lessons to apply: [OS UX lessons](../research/OS_UX_LESSONS.md).
+
+**Exit criteria:**
+1. In QEMU with virtio-gpu, the session boots to a desktop showing the taskbar and Start menu,
+   captured in a screenshot test.
+2. A Windows GUI app (Notepad++) opens, is moved, minimized and closed from the taskbar in a
+   scripted guest run.
+3. Theme switching between the three themes works without a restart, checked by screenshot
+   comparison.
+4. Scrolling is measured at or near 60 fps on the reference session (frame timing recorded).
+5. Shell M1 checks for no ads (P11) and no network requests by the shell (P12) pass.
+
+**Dependencies:** Phase 1 exit (reliable guest); Phase 2 apps available to launch from the
+desktop.
+
+---
+
+## Phase 4: Security & Updates Hardening
+
+**Goal:** a quiet, trustworthy security model and safe updates.
+
+**Primary teams:** Security, Kernel, Compat (scan hook), Testing, Coordinator (installer/updates).
+
+**Key deliverables:**
+- Security IPC over D-Bus for the broker, CLI and UI (ADR-0006 #2, S5).
+- Scanner fails closed everywhere, including the Wine-side scan hook: a file whose scan fails,
+  cannot be reached or times out is blocked (ADR-0006 #1, S11).
+- Scanning engine: YARA plus SHA-256 signatures; ClamAV stays deferred (ADR-0006 #3, S1).
+- seccomp-sandboxed, unprivileged engine worker (Security M1 criterion 16).
+- Boot-time firewall carried over from Phase 1, quiet when healthy; per-app rule UI later
+  (ADR-0006 #4).
+- A/B or other safe update path with automatic rollback, on the current timeline: revisited
+  after the installer basics are solid, not pushed later (ADR-0006 #10). Signed definition
+  updates with A/B slots (S6).
+- Anonymous update checks, on by default with an easy opt-out, carrying no personal data
+  (ADR-0006 #9, U1). Any telemetry is opt-in only.
+- Testing uses only EICAR generated at test time and synthetic samples (ADR-0006 #7, S8).
+
+**Exit criteria:**
+1. The fail-closed smoke check passes: scanner crash, rules that fail to load and IPC loss each
+   leave the file blocked (Testing M1 section 3a).
+2. D-Bus smoke checks pass for broker, CLI and scan-hook calls.
+3. EICAR (plain, in zip/7z/cab) and 100% of the synthetic detection samples are detected, with
+   zero false positives on files shipped in the image.
+4. The engine worker runs unprivileged under seccomp, shown in the guest.
+5. The A/B rollback test passes: a corrupted slot B boots slot A automatically.
+6. The update-check test shows no personal data in the request, and no request at all after
+   opt-out.
+7. `make smoke` passes with 0 failed.
+
+**Dependencies:** Phase 1 exit (systemd image, boot firewall, A/B groundwork). A/B updates stay
+on the current timeline and are not moved to a later phase; per ADR-0006 #10 their timing is
+revisited once the installer basics are solid.
+
+---
+
+## Phase 5: Installer & Dual-Boot Excellence
+
+**Goal:** someone can install WCOS alongside Windows quickly, safely and with clear guidance.
+
+**Primary teams:** Coordinator (installer/), Kernel, Security (signing), Testing.
+
+**Key deliverables:**
+- Live environment to try WCOS without installing.
+- Clean dual-boot: "Alongside Windows" leaves Windows bootable, with an easy way back.
+- First-boot experience: local account by default, theme choice with previews, privacy screen
+  with every sharing option off, and a neutral search choice screen with no engine
+  pre-selected (ADR-0006 #8, U2). Update checks shown as on by default with an easy opt-out
+  (ADR-0006 #9).
+- A/B-ready disk layout (Installer M1 criterion 16).
+- UX lessons to apply: [OS UX lessons](../research/OS_UX_LESSONS.md).
+
+**Exit criteria:**
+1. A timed run of a side-by-side install next to Windows, from installer start to first
+   desktop, finishes in under 15 minutes, with the steps written down.
+2. In 100% of dual-boot test runs, Windows still boots afterwards (Installer M1 criterion 5).
+3. Install and first boot complete with no network and no online account prompt
+   (Installer M1 criterion 11).
+4. The first-boot search screen shows no preselected engine (Installer M1 criterion 13).
+5. Power-loss injection at each install phase leaves the disk unchanged or the previous system
+   bootable (Installer M1 criterion 15).
+6. The default path takes at most 6 clicks and 5 screens (Installer M1 criterion 1).
+
+**Dependencies:** Phase 3 (desktop and first-boot screens) and Phase 4 (signing, safe updates
+groundwork).
+
+---
+
+## Phase 6: Polish & Ecosystem
+
+**Goal:** ready for broader testing and feedback.
+
+**Primary teams:** all teams; Coordinator for documentation and public material.
+
+**Key deliverables:**
+- More apps beyond the first set, including a browser or PDF reader if feasible.
+- Performance tuning on older hardware.
+- Documentation for users and testers.
+- Community contribution guidelines and paths for testers, reporters and theme makers.
+- Public demos. The working name stays WCOS until it is revisited before marketing
+  (ADR-0006 #5). Funding stays community-based with optional donations (ADR-0006 #11).
+- A regularly updated public roadmap with timestamps.
+- UX lessons to apply: [OS UX lessons](../research/OS_UX_LESSONS.md).
+
+**Exit criteria:**
+1. At least 10 common Windows apps green in the corpus, with results published in the
+   compatibility list.
+2. A public demo build boots and runs the demo apps in a recorded run.
+3. Contribution guidelines are published, with SPDX headers and a `LICENSES/` folder in place.
+4. Outside testers can follow the install guide and reach the desktop without help, recorded in
+   test feedback.
+
+**Dependencies:** Phases 2 to 5 exits.
+
+---
+
+## Changelog
+- **2026-12-15 00:02 ET:** phased plan created; current phase recorded as Phase 1.
