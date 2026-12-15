@@ -72,7 +72,7 @@ Phase 1 exit checks live in testing/smoke/phase1/pending.sh (slow tag): `phase1.
 
 Phase 1 exit 6 closed on Dec 15, 2026: `make smoke-all` at 10ea028, run
 `20261215-081157-box-0217` (08:11-08:22 ET, box, TCG), 32 passed, 0 failed, 0 skipped. Exit 1
-(KVM repeat runs on the test mini PC) is still open.
+(KVM repeat runs on the test mini PC) is still open. Durable summary: [RUN_20261215-081157-box-0217.md](regression/RUN_20261215-081157-box-0217.md).
 
 ## 3b. Reliability test layers (owner priorities, Dec 14, 2026)
 
@@ -84,7 +84,7 @@ test; QEMU is used heavily; boundaries are fuzzed; failures are injected; saniti
 | Unit | pure logic next to the code | C test binaries, Python `unittest` | PE loader 29 checks, scanner 17 unit + 8 fault-injection + 60 archive, shell mockup 18 |
 | Integration | components together | smoke entries (QEMU boots, Wine runs, scanner CLI) | 32 entries in the Dec 15 smoke-all; see section 3 |
 | Sanitizer builds | ASan + UBSan for every C component; TSan for threaded ones | `make test` (ASan/UBSan peloader), CI matrix | peloader done; TSan when threaded code exists |
-| Fuzzing | one target per untrusted-input boundary: PE loader (done), scanner rules and hash list (done), archive unpacker, IPC, manifests, settings and answer files (shell settings sanitiser fuzzed) | `make -C compat/peloader fuzz` (gcc, seeded, in smoke); libFuzzer via `make fuzz-libfuzzer` when clang exists; `security/scanner-proto/tests/fuzz_rules.py` | clang is installed and `peloader.fuzz.libfuzzer` runs in smoke; hypothesis and atheris live in the git-ignored `.venv-fuzz/` (`make fuzz-tools`) and `make fuzz-python` runs the 4 atheris targets plus a hypothesis check (smoke `testing.fuzz-tools.python`); the standalone drivers need nothing extra |
+| Fuzzing | one target per untrusted-input boundary: PE loader (done), scanner rules and hash list (done), archive unpacker, IPC, manifests, settings and answer files (shell settings sanitiser fuzzed) | `make -C compat/peloader fuzz` (gcc, seeded, in smoke); libFuzzer via `make fuzz-libfuzzer` when clang exists; `security/scanner-proto/tests/fuzz_rules.py` | clang is installed and `peloader.fuzz.libfuzzer` runs in smoke; hypothesis and atheris live in the git-ignored `.venv-fuzz/` (`make fuzz-tools`) and `make fuzz-python` runs the 4 atheris targets plus a hypothesis check (smoke `testing.fuzz-tools.python`); 0.4 closed provisionally on local results: the CI gate counts as proven only after a green ci.yml run on the remote, which waits on the coordinator's safe sync; the standalone drivers need nothing extra |
 | Fault injection | disk-full, EIO, EACCES, crash, power loss at each step of stateful operations | monkeypatch tests (quarantine, done); QEMU kill-and-restart and corrupt-slot tests (planned, need the systemd guest image) | partial |
 | SMP | boots run `-smp 4` so ordering and locking bugs show up early | `QEMU_SMP` env, boot test asserts CPU count | done |
 | Resource budgets | idle RAM/CPU, start-up and latency numbers from the team specs | farm benchmarks | not yet measured |
