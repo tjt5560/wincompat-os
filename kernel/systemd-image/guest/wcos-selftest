@@ -1,0 +1,69 @@
+#!/bin/sh
+# WCOS systemd guest self-test (runs as wcos-selftest.service after multi-user.target).
+# Prints parseable "WCOS-SELFTEST: ..." lines on the console, then WCOS-SYSTEMD-OK or
+# WCOS-SYSTEMD-FAIL, and powers the guest off.
+fails=""
+say() { echo "WCOS-SELFTEST: $*"; }
+bad() { say "FAIL $*"; fails="$fails $1"; }
+efivar() { f=$(ls /sys/firmware/efi/efivars/"$1"-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f 2>/dev/null) && cat "$f" | tail -c +5 | tr -d '\000'; }   # 4-byte attribute header, then UTF-16LE
+
+# pstore round-trip mode: only when the test attaches a virtio disk with serial "wcospstore"
+if grep -qsx wcospstore /sys/block/*/serial; then
+  if [ -e /var/lib/wcos/pstore-armed ]; then
+    found=$(find /sys/fs/pstore /var/lib/systemd/pstore -name 'dmesg-ramoops-*' 2>/dev/null | head -n1)
+    if [ -n "$found" ] && grep -q 'sysrq triggered crash' "$found"; then
+      echo "WCOS-PSTORE-OK record=$found: $(grep -m1 -o 'Kernel panic - not syncing: sysrq triggered crash' "$found")"; else
+      echo "WCOS-PSTORE-FAIL no dmesg-ramoops record"; ls -lR /sys/fs/pstore /var/lib/systemd/pstore 2>&1 | head -20; fi
+    rm -f /var/lib/wcos/pstore-armed; sync
+    systemctl poweroff --no-block; exit 0
+  fi
+  touch /var/lib/wcos/pstore-armed; sync
+  echo "WCOS-PSTORE: crashing (sysrq-c) backend=$(cat /sys/module/pstore/parameters/backend 2>/dev/null)"
+  sleep 1; echo c > /proc/sysrq-trigger; exit 1
+fi
+
+say "loader=$(efivar LoaderInfo || echo none) entry=$(efivar LoaderEntrySelected || echo none)"
+say "kernel=$(uname -r) cmdline=$(cat /proc/cmdline)"
+pid1=$(cat /proc/1/comm); say "pid1=$pid1"; [ "$pid1" = systemd ] || bad pid1
+n=$(nproc); say "nproc=$n"; [ "$n" = 4 ] || bad nproc
+
+i=0; while [ "$(systemctl is-active multi-user.target)" != active ] && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
+mu=$(systemctl is-active multi-user.target); say "multi-user.target=$mu"; [ "$mu" = active ] || bad multi-user
+failed=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' '); say "failed-units=[$failed]"
+
+lsm=$(cat /sys/kernel/security/lsm 2>/dev/null); say "lsm=$lsm"
+case ",$lsm," in *,landlock,*) ;; *) bad lsm-landlock ;; esac
+case ",$lsm," in *,bpf,*) ;; *) bad lsm-bpf ;; esac
+
+reg=$(dmesg | grep -m1 'Registered ramoops as persistent store backend')
+say "ramoops: ${reg:-not registered} mem_address=$(cat /sys/module/ramoops/parameters/mem_address 2>/dev/null)"
+if [ "$(findmnt -n -o FSTYPE /sys/fs/pstore)" = pstore ] && [ -n "$reg" ]; then
+  say "pstore=mounted backend=$(cat /sys/module/pstore/parameters/backend 2>/dev/null)"
+else bad pstore-not-mounted-or-ramoops-not-registered; fi
+
+wd=$(systemctl show -p RuntimeWatchdogUSec --value)
+dmesg | grep -m1 -iE 'i6300esb|watchdog0' | sed 's/^/WCOS-SELFTEST: dmesg: /'
+# identity/state/timeout need CONFIG_WATCHDOG_SYSFS (not set in wcos.config); empty until then
+if [ -c /dev/watchdog ] && [ -c /dev/watchdog0 ]; then
+  say "watchdog=present identity=$(cat /sys/class/watchdog/watchdog0/identity 2>/dev/null) state=$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null) timeout=$(cat /sys/class/watchdog/watchdog0/timeout 2>/dev/null) runtime=$wd"
+else bad watchdog-missing; fi
+
+# supervised-service restart: kill -9 the heartbeat's main process, systemd must restart it
+U=wcos-heartbeat.service
+i=0; while [ "$(systemctl is-active $U)" != active ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+p1=$(systemctl show -p MainPID --value $U); n1=$(systemctl show -p NRestarts --value $U)
+say "heartbeat before pid=$p1 restarts=$n1"
+if [ "$p1" -gt 0 ] 2>/dev/null && kill -9 "$p1"; then
+  ok=0; t0=$(date +%s)
+  for i in $(seq 1 60); do
+    sleep 1; p2=$(systemctl show -p MainPID --value $U); n2=$(systemctl show -p NRestarts --value $U)
+    if [ "$p2" -gt 0 ] && [ "$p2" != "$p1" ] && [ "$n2" -gt "$n1" ] && [ "$(systemctl is-active $U)" = active ]; then ok=1; break; fi
+  done
+  if [ $ok = 1 ]; then say "heartbeat restarted pid=$p1->$p2 restarts=$n1->$n2 in $(( $(date +%s) - t0 ))s"
+  else bad heartbeat-not-restarted; say "heartbeat after pid=$p2 restarts=$n2 state=$(systemctl is-active $U)"; fi
+else bad heartbeat-no-mainpid; fi
+
+say "loader-entries=$(ls /efi/loader/entries 2>/dev/null | tr '\n' ' ')"
+if [ -z "$fails" ]; then echo "WCOS-SYSTEMD-OK"; else echo "WCOS-SYSTEMD-FAIL:$fails"; fi
+sync
+systemctl poweroff --no-block

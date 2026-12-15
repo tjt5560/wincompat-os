@@ -1,0 +1,11 @@
+[Unit]
+Description=WCOS heartbeat (supervised-service restart test, ADR-0004)
+
+[Service]
+ExecStart=/bin/sh -c 'echo "WCOS-HEARTBEAT: start pid=$$$$"; while :; do sleep 10; done'
+Restart=always
+RestartSec=1
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

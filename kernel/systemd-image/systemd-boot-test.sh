@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# systemd UEFI guest test: boot work/wcos-systemd.img via run-uefi-qemu.sh and check the markers
+# printed by wcos-selftest.service on the serial console. Log: work/systemd-boot-test.log
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+[ -e "$WORK/wcos-systemd.img" ] || "$HERE/build-image.sh" || exit 1
+LOG="$WORK/systemd-boot-test.log"
+start=$(date +%s)
+QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh"; rc=$?
+echo "boot finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
+CLEAN="$WORK/systemd-boot-test.clean.log"; tr -d '\r' < "$LOG" > "$CLEAN"
+pass=0; fail=0
+expect() { if grep -aEq "$2" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
+expect "systemd-boot loaded the kernel"    "WCOS-SELFTEST: loader=systemd-boot "
+expect "kernel is ours (7.3.9)"            "WCOS-SELFTEST: kernel=7\.3\.9"
+expect "systemd is PID 1"                  "WCOS-SELFTEST: pid1=systemd"
+expect "cpus ${QEMU_SMP:-4}"               "WCOS-SELFTEST: nproc=${QEMU_SMP:-4}\$"
+expect "multi-user.target reached"         "WCOS-SELFTEST: multi-user.target=active"
+expect "LSM list has landlock"             "WCOS-SELFTEST: lsm=(.*,)?landlock(,|\$)"
+expect "LSM list has bpf"                  "WCOS-SELFTEST: lsm=(.*,)?bpf(,|\$)"
+expect "pstore mounted (ramoops backend)"  "WCOS-SELFTEST: pstore=mounted backend=ramoops"
+expect "watchdog present, systemd arms it" "WCOS-SELFTEST: watchdog=present .*runtime=30s"
+expect "heartbeat restarted after kill -9" "WCOS-SELFTEST: heartbeat restarted "
+expect "WCOS-SYSTEMD-OK"                   "(^|: )WCOS-SYSTEMD-OK$"
+expect "guest powered off cleanly"         "reboot: Power down"
+grep -a "WCOS-" "$CLEAN" | sed 's/^/  | /'
+echo "systemd-boot-test: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]
