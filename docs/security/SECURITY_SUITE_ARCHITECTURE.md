@@ -236,6 +236,18 @@ The scanner parses attacker-controlled files, so it is the most exposed componen
   default, with an easy opt-out, and carry no personal data.
 - Each third-party feed's licence is recorded (M1 spec section 8).
 
+### 7.1 OS update slots and the Wine runtime (design note, approved by the coordinator 2026-12-15)
+
+Each A/B OS slot's signed UKI embeds the dm-verity root hash of that slot's read-only `/usr`
+image (for example `usrhash=` / `roothash=` on the sealed kernel command line), so the UKI
+vouches for the whole slot and a tampered slot fails to mount or read. Wine, `wcos-run`, the
+broker and the shipped security rules sit inside that verified `/usr` and need no separate
+signing step. Writable per-user Wine prefixes can't be signed and stay covered by scan-at-launch
+and on-access scanning; a future prefix template ships read-only in `/usr` and is copied out
+owned by the app user with mode 0700. Definition updates keep the separate Ed25519-signed A/B
+store above, because they change outside OS slot updates. Design only; needs `CONFIG_DM_VERITY`
+and a verity image-build step via Kernel later. Details: [M1 spec](../../security/M1_SPEC.md) section 2.
+
 ## 8. Performance design
 
 | Technique | Effect |

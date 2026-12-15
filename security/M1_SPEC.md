@@ -74,6 +74,19 @@ policy, tamper protection, cloud reputation (M4).
 - Note: the shim path uses a Microsoft-signed shim binary distributed by Linux distributions.
   Using that signed binary is normal for Linux distributions; it does not involve Microsoft
   source or assets. Counsel should confirm redistribution terms before release.
+- **Slot and runtime integrity (design note, approved by the coordinator 2026-12-15):**
+  each A/B slot's signed UKI embeds the dm-verity root hash of that slot's read-only `/usr`
+  image (for example `usrhash=` / `roothash=` on the kernel command line sealed inside the
+  UKI), so the signed UKI vouches for the whole slot and a tampered slot fails to mount or
+  read. Wine, `wcos-run`, the broker and the shipped security rules live in that verified
+  `/usr` and need no separate signing step. Writable per-user Wine prefixes (for example
+  `/var/lib/wcos-app/.wcos/prefix`) can't be signed and stay covered by scan-at-launch and
+  on-access scanning; a future baked prefix template ships read-only in `/usr` and is copied
+  out owned by the app user with mode 0700. Definition updates keep their own Ed25519-signed
+  A/B store ([architecture](../docs/security/SECURITY_SUITE_ARCHITECTURE.md) section 7), since
+  they update outside OS slot updates. Needs `CONFIG_DM_VERITY` (and likely
+  `CONFIG_DM_VERITY_VERIFY_ROOTHASH_SIG` as an option) plus a verity build step in the image
+  build, a separate later request through Kernel. Status: design only, nothing implemented.
 
 ## 3. Components and interfaces (suite part)
 
