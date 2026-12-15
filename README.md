@@ -14,7 +14,7 @@ being its own clean-room product. The architecture is a **hybrid**:
    ([ADR-0004](docs/adr/0004-reliability-and-fault-isolation.md)), and no telemetry, ads, forced
    online account or bundled apps by default ([ADR-0005](docs/adr/0005-privacy-defaults.md)).
 
-The charter, teams and milestones are in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
+The charter, teams and milestones are in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md). See the [roadmap](docs/ROADMAP.md) for what's done, in progress and planned.
 
 ## Status (Dec 14, 2026 — bootstrap, "M0")
 
