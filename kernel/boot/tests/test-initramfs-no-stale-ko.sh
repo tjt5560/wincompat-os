@@ -2,8 +2,8 @@
 # No-QEMU regression test: the initramfs must never load a kernel module built for a different kernel.
 # A Debian binfmt_misc.ko loaded on the WCOS kernel printed "module binfmt_misc: .gnu.linkonce.this_module
 # section size must match ..." into the serial console and split other lines. The Debian test kernel still
-# needs that module, so it may ship only under lib/modules/<its vermagic version>/, and init may load
-# modules only from /lib/modules/$(uname -r)/.
+# needs that module, so it ships only in initramfs-distro.cpio.gz (see test-initramfs-distro-module.sh);
+# the WCOS initramfs carries none, and init may load modules only from /lib/modules/$(uname -r)/.
 # Usage: test-initramfs-no-stale-ko.sh [initramfs.cpio.gz]   (default: kernel/boot/work/initramfs.cpio.gz)
 # Exit: 0 pass, 1 fail, 77 skipped (initramfs not built).
 set -uo pipefail
@@ -47,9 +47,8 @@ if [ ! -f "$CPIO" ]; then
   echo "test-initramfs-no-stale-ko: $pass passed, $failn failed (initramfs not checked)"
   [ "$failn" -eq 0 ] && exit 77 || exit 1
 fi
-S="$(stale_kos "$CPIO")"
-if [ -z "$S" ]; then ok "built initramfs: every .ko sits under lib/modules/<its vermagic>/ (none for $(cat "$HERE/../work/VERSION" 2>/dev/null || echo WCOS))"
-else bad "built initramfs has mismatched modules: $S"; fi
+KOS="$(gzip -dc "$CPIO" | cpio -t 2>/dev/null | grep -E '\.ko(\.[a-z0-9]+)?$' || true)"
+if [ -z "$KOS" ]; then ok "WCOS initramfs ($(basename "$CPIO")) contains no *.ko"; else bad "WCOS initramfs contains: $KOS"; fi
 if gzip -dc "$CPIO" | cpio -t 2>/dev/null | grep -q '^init$'; then ok "initramfs has /init"; else bad "initramfs has no /init"; fi
 echo "test-initramfs-no-stale-ko: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]

@@ -8,10 +8,11 @@ echo "WCOS-INIT: started on kernel $(uname -r)"
 echo "WCOS-INIT: memory $(awk '/MemTotal/{print $2" kB"}' /proc/meminfo), cpus $(grep -c ^processor /proc/cpuinfo)"
 [ -e /dev/ntsync ] && echo "WCOS-INIT: /dev/ntsync present" || echo "WCOS-INIT: /dev/ntsync absent"
 # binfmt_misc is built into the WCOS kernel (CONFIG_BINFMT_MISC=y). The Debian test kernel has it as a
-# module, shipped only under /lib/modules/<its uname -r>/, so it is loaded only on the kernel it was built for.
+# module, shipped only in initramfs-distro.cpio.gz under /lib/modules/<its uname -r>/, so it is loaded
+# only on the kernel it was built for. The WCOS initramfs carries no modules.
 if [ ! -e /proc/sys/fs/binfmt_misc/register ]; then
   KO="/lib/modules/$(uname -r)/binfmt_misc.ko"
-  [ -d /proc/sys/fs/binfmt_misc ] || { [ -f "$KO" ] && insmod "$KO" 2>/dev/null; }
+  grep -qw binfmt_misc /proc/filesystems || { [ -f "$KO" ] && insmod "$KO"; }
   mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null
 fi
 if echo ':wcos-pe:M::MZ::/bin/wcos-binfmt:' > /proc/sys/fs/binfmt_misc/register 2>/dev/null; then
