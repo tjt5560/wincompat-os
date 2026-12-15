@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check that every CONFIG_ line of the WCOS fragment made it into a final .config.
+# Check that every CONFIG_ line of the WCOS fragment made it into a final .config,
+# and that every LSM named in CONFIG_LSM has its option built in (=y).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FRAG="$HERE/../config/wcos.config"
@@ -12,4 +13,52 @@ while IFS= read -r line; do
   fi
 done < "$FRAG"
 echo "verify-config: $miss missing"
-[ "$miss" -eq 0 ]
+
+# --- LSM list check ---------------------------------------------------------
+# CONFIG_LSM is a plain string; a name whose CONFIG_ option is not =y is silently ignored by the
+# kernel at boot (the lsm= line just omits it), which is how loadpin/safesetid went missing once.
+lsm_opt() {  # LSM name -> CONFIG option name ("" = unknown, "-" = always built in)
+  case "$1" in
+    landlock)   echo SECURITY_LANDLOCK;;
+    lockdown)   echo SECURITY_LOCKDOWN_LSM;;
+    yama)       echo SECURITY_YAMA;;
+    safesetid)  echo SECURITY_SAFESETID;;
+    loadpin)    echo SECURITY_LOADPIN;;
+    integrity)  echo INTEGRITY;;
+    bpf)        echo BPF_LSM;;
+    selinux)    echo SECURITY_SELINUX;;
+    apparmor)   echo SECURITY_APPARMOR;;
+    tomoyo)     echo SECURITY_TOMOYO;;
+    smack)      echo SECURITY_SMACK;;
+    ipe)        echo SECURITY_IPE;;
+    capability) echo -;;
+    *)          echo "";;
+  esac
+}
+lsm_bad=0
+frag_lsm="$(sed -n 's/^CONFIG_LSM="\(.*\)"$/\1/p' "$FRAG" | tail -n1)"
+if [ -z "$frag_lsm" ]; then
+  echo "LSM-CHECK: no CONFIG_LSM in $FRAG"; lsm_bad=1
+else
+  built_lsm="$(sed -n 's/^CONFIG_LSM="\(.*\)"$/\1/p' "$CFG" | tail -n1)"
+  if [ "$built_lsm" != "$frag_lsm" ]; then
+    echo "LSM-CHECK: built CONFIG_LSM is \"$built_lsm\", fragment says \"$frag_lsm\""; lsm_bad=$((lsm_bad+1))
+  fi
+  # check the names of the BUILT list (what the kernel will really use); it equals the fragment when the first check passes
+  IFS=, read -r -a names <<< "${built_lsm:-$frag_lsm}"
+  for n in "${names[@]}"; do
+    opt="$(lsm_opt "$n")"
+    if [ -z "$opt" ]; then
+      echo "LSM-CHECK: unknown LSM name '$n' in CONFIG_LSM (add it to lsm_opt in verify-config.sh)"; lsm_bad=$((lsm_bad+1))
+    elif [ "$opt" = "-" ]; then
+      echo "LSM-CHECK: $n ok (always built in)"
+    elif grep -qx "CONFIG_$opt=y" "$CFG"; then
+      echo "LSM-CHECK: $n ok (CONFIG_$opt=y)"
+    else
+      echo "LSM-CHECK: FAIL: '$n' is listed in CONFIG_LSM but CONFIG_$opt is not =y in the built .config (got: $(grep -E "^(# )?CONFIG_$opt[= ]" "$CFG" || echo unset)); the kernel would silently drop it"
+      lsm_bad=$((lsm_bad+1))
+    fi
+  done
+fi
+echo "verify-config: $lsm_bad LSM problem(s)"
+[ "$miss" -eq 0 ] && [ "$lsm_bad" -eq 0 ]
