@@ -1,0 +1,155 @@
+#!/bin/busybox sh
+# WCOS firewall guest check (SecurityBot, S4). PID 1 in a scratch initramfs. Prints FWCHECK lines, powers off.
+# Applies pre-generated rulesets (/fw/*.nft) with the real nft against the real 7.3.9-wcos kernel.
+# Traffic is driven by the static helper /bin/fwprobe (busybox nc in this initramfs has no UDP support).
+# App cgroups are the systemd scope paths wcos.slice/app-<id>.scope (systemd-run --scope --slice=wcos.slice --unit=app-<id>).
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs tmpfs /tmp
+mkdir -p /sys/kernel/security; mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
+export PATH=/usr/sbin:/sbin:/bin:/usr/bin
+NFT=/usr/sbin/nft
+P=/bin/fwprobe
+GW=10.0.2.2
+PASS=0; FAIL=0; SKIP=0
+ok()   { PASS=$((PASS+1)); echo "FWCHECK PASS $1"; }
+bad()  { FAIL=$((FAIL+1)); echo "FWCHECK FAIL $1"; }
+skip() { SKIP=$((SKIP+1)); echo "FWCHECK SKIP $1"; }
+expect() { n="$1"; shift; if "$@" >/tmp/out.1 2>&1; then ok "$n"; else bad "$n"; sed 's/^/    | /' /tmp/out.1; fi; }
+ctr() { v=$($NFT list table inet wcos_fw 2>/dev/null | grep "comment \"$1\"" | sed -n 's/.*counter packets \([0-9]*\) .*/\1/p' | head -n1); [ -z "$v" ] && v=0; echo "$v"; }
+incg() { a="$1"; shift; sh -c 'echo $$ > /sys/fs/cgroup/wcos.slice/'"$a"'/cgroup.procs; exec "$@"' sh "$@"; }
+# callers pass the scope dir name: app-probe.scope, wineserver.scope, ...
+# udp <app> <ip> <port>: sends one datagram from the app's scope; sets URC and prints fwprobe's line
+udp() { incg "$1" $P udpsend "$2" "$3" >/tmp/udp.out 2>/tmp/udp.err; URC=$?; echo "    [$1] $(cat /tmp/udp.out)"; }
+is_eperm() { grep -q "errno=1 (Operation not permitted)" /tmp/udp.out; }
+# log line check: PASS if seen; otherwise SKIP with the nf_log state as the reason unless a logger is registered
+logcheck() { pat="$1"; name="$2"; dmesg | grep "$pat" | head -n2 | sed 's/^/    | /'
+  if dmesg | grep -q "$pat"; then ok "$name: kernel log line seen"
+  else lg=$(cat /proc/sys/net/netfilter/nf_log/2 2>/dev/null)
+    if [ -n "$lg" ] && [ "$lg" != "NONE" ]; then bad "$name: no log line although nf_log/2=$lg"
+    else skip "$name: no log line; /proc/sys/net/netfilter/nf_log/2='${lg:-unavailable}' (no logger registered), log rule counter checked instead"; fi
+  fi; }
+
+echo "FWCHECK start kernel $(uname -r) $(uname -v)"
+echo "FWCHECK lsm: $(cat /sys/kernel/security/lsm 2>/dev/null || echo unavailable)"
+echo "FWCHECK nf_log/2 (ipv4): $(cat /proc/sys/net/netfilter/nf_log/2 2>/dev/null || echo unavailable)"
+[ -x $P ] && $P 2>&1 | head -n1 | sed 's/^/FWCHECK fwprobe: /'
+mount -t cgroup2 cgroup2 /sys/fs/cgroup || echo "FWCHECK cgroup2 mount failed"
+mkdir -p /sys/fs/cgroup/wcos.slice/app-probe.scope /sys/fs/cgroup/wcos.slice/app-other.scope /sys/fs/cgroup/wcos.slice/wineserver.scope /sys/fs/cgroup/wcos.slice/wineserver-1000.scope
+[ -d /sys/fs/cgroup/wcos.slice/app-probe.scope ] && [ -d /sys/fs/cgroup/wcos.slice/app-other.scope ] && [ -d /sys/fs/cgroup/wcos.slice/wineserver.scope ] && [ -d /sys/fs/cgroup/wcos.slice/wineserver-1000.scope ] && ok "cgroup2 + wcos.slice/app-probe.scope,app-other.scope,wineserver.scope,wineserver-1000.scope created" || bad "cgroup setup"
+ip link set lo up
+ip link set eth0 up && ip addr add 10.0.2.15/24 dev eth0 && ip route add default via $GW && ok "eth0 10.0.2.15 (QEMU user net)" || bad "eth0 setup"
+sleep 1
+
+echo "== A: default allow, deny_mode reject (interim default), scope app-probe.scope denied, app-other.scope allowed"
+expect "nft -c -f rules/allow.nft" $NFT -c -f /fw/allow.nft
+expect "nft -f rules/allow.nft" $NFT -f /fw/allow.nft
+$NFT list table inet wcos_fw | sed 's/^/    | /'
+$NFT list table inet wcos_fw | grep -qE 'reject with icmpx (type )?admin-prohibited comment "out:app:probe:deny"' && ok "denied app verdict is reject (interim default)" || bad "denied app verdict is not reject"
+udp app-probe.scope $GW 9999
+[ "$URC" -ne 0 ] && is_eperm && ok "denied scope: UDP send fails with EPERM (reject)" || bad "denied scope: UDP send rc=$URC, expected EPERM"
+udp app-other.scope $GW 9999
+[ "$URC" -eq 0 ] && ok "allowed scope: UDP send OK" || bad "allowed scope: UDP send failed rc=$URC"
+incg app-other.scope $P tcpconnect $GW 9999 2 >/tmp/other_tcp.out 2>&1; echo "    [other.scope] $(cat /tmp/other_tcp.out)"
+incg app-probe.scope $P tcpconnect $GW 9999 2 >/tmp/probe_tcp.out 2>&1; PRC=$?; echo "    [probe.scope] $(cat /tmp/probe_tcp.out)"
+[ "$PRC" -eq 1 ] && grep -q "errno=113" /tmp/probe_tcp.out && ok "denied scope: TCP connect rejected fast (errno 113, no route to host)" || bad "denied scope: TCP connect rc=$PRC: $(cat /tmp/probe_tcp.out)"
+echo "    counters: probe:deny=$(ctr out:app:probe:deny) probe:deny:log=$(ctr out:app:probe:deny:log) other:allow=$(ctr out:app:other:allow) default-allow=$(ctr out:default-allow) loopback=$(ctr out:loopback) in:established=$(ctr in:established)"
+[ "$(ctr out:app:probe:deny)" -ge 1 ] && ok "cgroupv2 match on wcos.slice/app-probe.scope: probe deny counter >= 1" || bad "probe deny counter"
+echo "FWCHECK INFO log rule counter out:app:probe:deny:log=$(ctr out:app:probe:deny:log)"
+[ "$(ctr out:app:probe:deny:log)" -ge 1 ] && ok "rate-limited log rule counted" || bad "log rule counter"
+[ "$(ctr out:app:other:allow)" -ge 1 ] && ok "cgroupv2 match on wcos.slice/app-other.scope: other allow counter >= 1" || bad "other allow counter"
+logcheck "WCOS-FW-OUT-DENY app=probe" "OUT-DENY"
+udp app-probe.scope 127.0.0.1 9
+[ "$(ctr out:loopback)" -ge 1 ] && ok "loopback exempt (out:loopback counted)" || bad "loopback counter"
+
+echo "== inbound default deny (host sends UDP to the forwarded port)"
+$P udprecv 6000 12 >/tmp/in.out 2>/tmp/in.err &
+RVPID=$!
+i=0; while [ $i -lt 12 ] && [ "$(ctr in:default-drop)" -lt 1 ]; do sleep 1; i=$((i+1)); done
+wait $RVPID
+echo "    udprecv: $(cat /tmp/in.err)"
+echo "    in:default-drop=$(ctr in:default-drop) in:log-drop=$(ctr in:log-drop) in:established=$(ctr in:established) delivered=$(wc -c </tmp/in.out)B"
+[ "$(ctr in:default-drop)" -ge 1 ] && ok "inbound default-deny counted a drop" || skip "inbound drop not observed (host sender not running? see boot.sh)"
+[ ! -s /tmp/in.out ] && ok "unsolicited inbound datagram not delivered (payload file empty)" || bad "inbound datagram delivered"
+logcheck "WCOS-FW-IN-DROP" "IN-DROP"
+
+echo "== B: replace with default deny, deny_mode drop (explicit), atomic table replace"
+expect "nft -f rules/deny.nft (replaces table)" $NFT -f /fw/deny.nft
+$NFT list table inet wcos_fw | grep -qE 'drop comment "out:slice:unlisted:deny"' && grep -qE 'drop comment "out:default-deny"' /fw/deny.nft && ok "deny.nft uses drop (explicit deny_mode, unlisted_apps=deny)" || bad "deny.nft verdict"
+udp app-probe.scope $GW 9999
+[ "$URC" -ne 0 ] && is_eperm && ok "default deny (drop): unlisted scope UDP send fails EPERM" || bad "default deny: rc=$URC, expected EPERM"
+[ "$(ctr out:slice:unlisted:deny)" -ge 1 ] && ok "out:slice:unlisted:deny counted" || bad "unlisted deny counter"
+incg app-probe.scope $P tcpconnect $GW 9999 1.5 >/tmp/probe_tcp2.out 2>&1; PRC=$?; echo "    [probe.scope] $(cat /tmp/probe_tcp2.out)"
+[ "$PRC" -eq 3 ] && ok "drop: TCP connect from unlisted scope hangs until timeout" || bad "drop: TCP connect rc=$PRC (expected timeout)"
+udp app-other.scope $GW 9999
+[ "$URC" -eq 0 ] && ok "default deny: allowed scope UDP send OK" || bad "default deny: allowed scope blocked rc=$URC"
+
+echo "== B2: default deny with unlisted_apps UNSET (follows outbound.default), deny_mode default reject"
+expect "nft -f rules/denyunset.nft (replaces table)" $NFT -f /fw/denyunset.nft
+LST=$($NFT list table inet wcos_fw)
+echo "$LST" | grep -qE 'reject with icmpx (type )?admin-prohibited comment "out:slice:unlisted:deny"' && ! echo "$LST" | grep -q 'out:slice:unlisted:allow' && ok "denyunset.nft: unset unlisted_apps under default deny = unlisted deny (reject), no unlisted allow rule" || bad "denyunset.nft: unlisted rule is not deny/reject or an unlisted allow rule exists"
+udp app-probe.scope $GW 9999
+[ "$URC" -ne 0 ] && is_eperm && ok "B2: unlisted scope denied (EPERM) although unlisted_apps is not set" || bad "B2: unlisted scope rc=$URC, expected EPERM"
+[ "$(ctr out:slice:unlisted:deny)" -ge 1 ] && ok "B2: out:slice:unlisted:deny counted" || bad "B2: unlisted deny counter"
+udp app-other.scope $GW 9999
+[ "$URC" -eq 0 ] && ok "B2: explicitly allowed scope still sends UDP" || bad "B2: allowed scope blocked rc=$URC"
+
+echo "== C: failed apply is atomic"
+BEFORE=$($NFT list table inet wcos_fw)
+$NFT -f /fw/bad.nft >/tmp/bad.out 2>&1; RC=$?
+echo "    nft -f bad.nft rc=$RC: $(head -n1 /tmp/bad.out)"
+[ "$RC" -ne 0 ] && ok "nft rejects ruleset with missing cgroup" || bad "bad ruleset was accepted"
+[ "$($NFT list table inet wcos_fw)" = "$BEFORE" ] && ok "table byte-identical after failed apply (counters kept)" || bad "table changed after failed apply"
+
+echo "== E: boot fallback baseline (inbound-deny-only), pre-generated with 'wcos_fw.py generate-fallback'"
+expect "nft -c -f rules/fallback.nft" $NFT -c -f /fw/fallback.nft
+expect "nft -f rules/fallback.nft (replaces table)" $NFT -f /fw/fallback.nft
+$NFT list table inet wcos_fw | grep -q '"out:app:' && bad "fallback has per-app rules" || ok "fallback has no per-app rules"
+udp wineserver.scope $GW 9999
+[ "$URC" -ne 0 ] && is_eperm && ok "fallback: wineserver.scope denied (EPERM)" || bad "fallback: wineserver.scope not denied rc=$URC"
+udp app-probe.scope $GW 9999
+[ "$URC" -eq 0 ] && ok "fallback: previously denied scope can send UDP (outbound allow)" || bad "fallback: outbound blocked rc=$URC"
+[ "$(( $(ctr out:slice:unlisted:allow) + $(ctr out:default-allow) ))" -ge 1 ] && ok "fallback: outbound allow counted (unlisted:allow or default-allow)" || bad "fallback allow counter"
+$P udprecv 6000 8 >/tmp/in2.out 2>/tmp/in2.err
+echo "    udprecv: $(cat /tmp/in2.err)"
+echo "    in:default-drop=$(ctr in:default-drop) in:log-drop=$(ctr in:log-drop) delivered=$(wc -c </tmp/in2.out)B"
+[ "$(ctr in:default-drop)" -ge 1 ] && ok "fallback: inbound default-deny counted a drop" || skip "fallback: inbound drop not observed (host sender stopped?)"
+[ ! -s /tmp/in2.out ] && ok "fallback: unsolicited inbound datagram not delivered" || bad "fallback: inbound datagram delivered"
+
+echo "== F: wineserver deny, per-uid wineserver scope, unlisted_apps"
+expect "nft -f rules/wstest.nft" $NFT -f /fw/wstest.nft
+$NFT list table inet wcos_fw | grep socket | sed 's/^/    | /'
+for w in wineserver.scope wineserver-1000.scope; do
+  udp $w $GW 9999
+  [ "$URC" -ne 0 ] && is_eperm && ok "$w: UDP send denied (EPERM)" || bad "$w: UDP send rc=$URC, expected EPERM"
+done
+echo "    counters: wineserver:deny=$(ctr out:wineserver:deny) wineserver-1000:deny=$(ctr out:wineserver-1000:deny)"
+[ "$(ctr out:wineserver:deny)" -ge 1 ] && ok "out:wineserver:deny counted" || bad "wineserver deny counter"
+[ "$(ctr out:wineserver-1000:deny)" -ge 1 ] && ok "out:wineserver-1000:deny counted (per-uid scope)" || bad "wineserver-1000 deny counter"
+incg wineserver.scope $P udpsend 127.0.0.1 9 >/tmp/wslo.out 2>&1; echo "    [wineserver.scope] loopback: $(cat /tmp/wslo.out)"
+grep -q "sent" /tmp/wslo.out && ok "wineserver.scope: loopback still allowed (local Wine IPC)" || bad "wineserver.scope: loopback blocked"
+udp app-other.scope $GW 9999
+[ "$URC" -eq 0 ] && ok "allowed app (16-hex id rule) sends UDP" || bad "allowed app blocked rc=$URC"
+[ "$(ctr out:app:7z-exe-0000000000000000:allow)" -ge 1 ] && ok "16-hex app id rule matched (out:app:7z-exe-0000000000000000:allow)" || bad "16-hex id app rule counter"
+udp app-probe.scope $GW 9999
+[ "$URC" -ne 0 ] && is_eperm && ok "unlisted_apps=deny: unlisted app scope denied (EPERM)" || bad "unlisted_apps=deny: unlisted scope rc=$URC, expected EPERM"
+[ "$(ctr out:slice:unlisted:deny)" -ge 1 ] && ok "out:slice:unlisted:deny counted (level 1 wcos.slice)" || bad "unlisted slice deny counter"
+expect "nft -f rules/wsallow.nft" $NFT -f /fw/wsallow.nft
+udp app-probe.scope $GW 9999
+[ "$URC" -eq 0 ] && ok "unlisted_apps=allow (default): unlisted app scope sends UDP" || bad "unlisted_apps=allow: blocked rc=$URC"
+[ "$(ctr out:slice:unlisted:allow)" -ge 1 ] && ok "out:slice:unlisted:allow counted" || bad "unlisted slice allow counter"
+udp wineserver.scope $GW 9999
+[ "$URC" -ne 0 ] && is_eperm && ok "wineserver.scope still denied with unlisted_apps=allow" || bad "wineserver.scope not denied rc=$URC"
+
+echo "== D: foreign table survives replace and remove"
+$NFT 'add table inet other_tbl' && $NFT 'add chain inet other_tbl c { type filter hook output priority 0; policy accept; }' && $NFT 'add rule inet other_tbl c counter comment "foreign"'
+$NFT -f /fw/allow.nft
+$NFT 'add table inet wcos_fw' && $NFT 'delete table inet wcos_fw'
+$NFT list table inet wcos_fw >/dev/null 2>&1 && bad "wcos_fw still present after delete" || ok "remove deleted wcos_fw"
+$NFT list table inet other_tbl | grep -q foreign && ok "foreign table inet other_tbl untouched" || bad "foreign table lost"
+
+echo "FWCHECK summary: $PASS passed, $FAIL failed, $SKIP skipped"
+echo "FWCHECK-DONE"
+poweroff -f

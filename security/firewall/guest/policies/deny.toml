@@ -1,0 +1,12 @@
+# guest check policy B: outbound default deny, only app-other allowed
+version = 1
+unlisted_apps = "deny"      # explicit on purpose; since b006865 an unset value would follow outbound.default (see denyunset.toml)
+[inbound]
+allow_dhcp_client = true
+[outbound]
+default = "deny"
+deny_mode = "drop"           # explicit: section B checks the silent drop behaviour
+[[app]]
+id = "other"
+action = "allow"
+cgroup = "wcos.slice/app-other.scope"

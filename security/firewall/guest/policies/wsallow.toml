@@ -1,0 +1,4 @@
+# guest check policy W2: unlisted_apps allow (default); wineserver still denied by default
+version = 1
+[outbound]
+default = "allow"

@@ -1,0 +1,16 @@
+# guest check policy A: outbound default allow, cgroup app-probe denied, app-other allowed
+version = 1
+[inbound]
+allow_dhcp_client = true
+allow_icmpv6_nd = true
+[outbound]
+default = "allow"
+# deny_mode omitted -> "reject" (interim default since 2026-12-14)
+[[app]]
+id = "probe"
+action = "deny"
+cgroup = "wcos.slice/app-probe.scope"
+[[app]]
+id = "other"
+action = "allow"
+cgroup = "wcos.slice/app-other.scope"

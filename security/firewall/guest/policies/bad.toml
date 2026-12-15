@@ -1,0 +1,9 @@
+# valid policy whose cgroup will not exist in the guest: 'nft -f' must fail atomically
+version = 1
+[outbound]
+default = "allow"
+# deny_mode omitted -> "reject" (interim default since 2026-12-14)
+[[app]]
+id = "ghost"
+action = "deny"
+cgroup = "wcos.slice/app-does-not-exist.scope"
