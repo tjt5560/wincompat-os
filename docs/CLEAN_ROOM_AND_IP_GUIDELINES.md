@@ -205,6 +205,8 @@ file, author, source, license, date.
    "WCOS" is a working name only and has not been cleared.
 7. Forks and redistributors follow the trademark policy in [OPEN_SOURCE.md](OPEN_SOURCE.md)
    section 4 (unmodified builds may use the name; forks must rename).
+8. **Third-party licences:** accepted licences, Coordinator-OK exceptions and vendored crates are
+   recorded in [LICENSE_ALLOWLIST.md](LICENSE_ALLOWLIST.md).
 
 ## 7. Contribution requirements
 
