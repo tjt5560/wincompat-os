@@ -8,6 +8,8 @@ either returns a fully validated Policy or raises PolicyError.
 Schema (version 1):
 
     version = 1
+    cgroup_base = "wcos.slice" # optional: slice that holds the app scopes. System manager (default): "wcos.slice";
+                               # user manager: "user.slice/user-1000.slice/user@1000.service/wcos.slice"
 
     [inbound]                  # optional; inbound is always default-deny
     allow_icmpv6_nd = false    # IPv6 neighbour discovery (both directions)
@@ -15,7 +17,7 @@ Schema (version 1):
 
     [outbound]
     default = "allow"          # required: "allow" or "deny" for apps with no rule
-    deny_mode = "drop"         # optional: "drop" (silent; TCP connect times out) or "reject" (fast failure)
+    deny_mode = "reject"       # optional: "reject" (fast failure; INTERIM default) or "drop" (silent; TCP connect times out)
 
     [logging]                  # optional
     log_drops = true
@@ -23,12 +25,14 @@ Schema (version 1):
     burst = 10                 # 1..10000 packets
 
     [[app]]                    # zero or more
-    id = "browser"             # [a-z0-9][a-z0-9_-]{0,47}
+    id = "browser"             # [a-z0-9][a-z0-9_-]{0,47}; launcher ids come from app_id_for_path()
     action = "deny"            # "allow" | "deny" | "prompt"  (prompt = deny + log for now)
-    cgroup = "wcos.slice/app-browser"   # optional; default "wcos.slice/app-<id>"
+    cgroup = "wcos.slice/app-browser.scope"   # optional; default "<cgroup_base>/app-<id>.scope"
 """
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import tomllib
 from dataclasses import dataclass
@@ -38,7 +42,10 @@ MAX_POLICY_BYTES = 256 * 1024
 MAX_APPS = 256
 MAX_CGROUP_DEPTH = 8
 MAX_CGROUP_LEN = 256
-DEFAULT_CGROUP_PREFIX = "wcos.slice/app-"
+DEFAULT_CGROUP_BASE = "wcos.slice"
+APP_UNIT_PREFIX = "app-"
+APP_SCOPE_SUFFIX = ".scope"   # systemd-run --scope --unit=app-<id> creates app-<id>.scope
+DEFAULT_DENY_MODE = "reject"  # INTERIM default set by the coordinator on 2026-12-14 (was "drop")
 ACTIONS = ("allow", "deny", "prompt")
 DEFAULTS = ("allow", "deny")
 DENY_MODES = ("drop", "reject")
@@ -47,7 +54,7 @@ ID_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,47}\Z")
 # One cgroup path component. No '.', '..', '/', quotes, backslash, whitespace, control characters or '$'.
 CG_COMPONENT_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}\Z")
 
-TOP_KEYS = {"version", "inbound", "outbound", "logging", "app"}
+TOP_KEYS = {"version", "cgroup_base", "inbound", "outbound", "logging", "app"}
 INBOUND_KEYS = {"allow_icmpv6_nd", "allow_dhcp_client"}
 OUTBOUND_KEYS = {"default", "deny_mode"}
 LOGGING_KEYS = {"log_drops", "rate_per_second", "burst"}
@@ -77,7 +84,8 @@ class App:
 @dataclass(frozen=True)
 class Policy:
     outbound_default: str
-    deny_mode: str = "drop"
+    deny_mode: str = DEFAULT_DENY_MODE
+    cgroup_base: str = DEFAULT_CGROUP_BASE
     allow_icmpv6_nd: bool = False
     allow_dhcp_client: bool = False
     log_drops: bool = True
@@ -103,6 +111,86 @@ def validate_cgroup_path(value: object) -> str:
         if not CG_COMPONENT_RE.match(p) or p in (".", "..") or ".." in p:
             raise PolicyError("bad-cgroup", f"cgroup path component not allowed: {_show(value)}")
     return value
+
+
+# Per-user manager directories: user-<uid>.slice and user@<uid>.service; the uid must be decimal digits only.
+_USER_SLICE_RE = re.compile(r"\Auser-([^.]*)\.slice\Z")
+_USER_SERVICE_RE = re.compile(r"\Auser@([^.]*)\.service\Z")
+_DIGITS_RE = re.compile(r"\A[0-9]+\Z")
+
+
+def validate_cgroup_base(value: object) -> str:
+    """The slice that holds the app scopes, e.g. 'wcos.slice' or
+    'user.slice/user-1000.slice/user@1000.service/wcos.slice'. Same whitelist as cgroup paths, plus:
+    the last component must be a slice ('*.slice'), and any user-<x>.slice / user@<x>.service component
+    must have x = digits only. The base must leave room for one more level (the app scope)."""
+    if type(value) is not str or not value:
+        raise PolicyError("bad-cgroup-base", f"cgroup_base must be a non-empty string: {_show(value)}")
+    try:
+        validate_cgroup_path(value)
+    except PolicyError as e:
+        raise PolicyError("bad-cgroup-base", f"cgroup_base: {e.message}") from None
+    parts = value.split("/")
+    if len(parts) >= MAX_CGROUP_DEPTH:
+        raise PolicyError("bad-cgroup-base", f"cgroup_base deeper than {MAX_CGROUP_DEPTH - 1} levels: {_show(value)}")
+    if not parts[-1].endswith(".slice") or parts[-1] == ".slice":
+        raise PolicyError("bad-cgroup-base", f"cgroup_base must end in a slice ('*.slice'): {_show(value)}")
+    for p in parts:
+        for rx in (_USER_SLICE_RE, _USER_SERVICE_RE):
+            m = rx.match(p)
+            if m and not _DIGITS_RE.match(m.group(1)):
+                raise PolicyError("bad-cgroup-base", f"uid in cgroup_base component must be digits only: {_show(p)}")
+    return value
+
+
+def default_app_cgroup(app_id: str, cgroup_base: str = DEFAULT_CGROUP_BASE) -> str:
+    """Canonical cgroup of an app started with systemd-run --scope --slice=<base> --unit=app-<id>."""
+    return f"{cgroup_base}/{APP_UNIT_PREFIX}{app_id}{APP_SCOPE_SUFFIX}"
+
+
+# ---------------------------------------------------------------- app ids for the launcher
+
+APP_ID_HASH_HEX = 8
+MAX_APP_ID_LEN = 48
+MAX_APP_ID_NAME_LEN = MAX_APP_ID_LEN - 1 - APP_ID_HASH_HEX
+_NAME_BAD_RE = re.compile(r"[^a-z0-9_-]+")
+_DASHES_RE = re.compile(r"-{2,}")
+
+
+def app_id_for_path(path) -> str:
+    """App id for an executable path, as the launcher and the firewall policy agree on it:
+
+        <name>-<first 8 lowercase hex chars of SHA-256(full path as UTF-8)>
+
+    <name> is the lowercase basename. The id whitelist only allows [a-z0-9_-], so (assumption, see
+    FIREWALL.md) every run of other characters in the basename (spaces, dots, unicode, ...) becomes one
+    '-', leading/trailing '-' are removed, the name is cut to 39 characters, and a name that is empty or
+    does not start with [a-z0-9] gets the prefix 'app'. A relative path is hashed as given (UTF-8); the
+    launcher must pass the same absolute path it starts the app with.
+    """
+    if isinstance(path, bytes):
+        path = path.decode("utf-8", "surrogateescape")
+    if type(path) is not str or not path:
+        raise PolicyError("bad-app-path", f"app path must be a non-empty string: {_show(path)}")
+    if "\x00" in path:
+        raise PolicyError("bad-app-path", "NUL byte in app path")
+    base = os.path.basename(path)   # same as the launcher (compat/launcher/wcos-run-helper app_id)
+    name = _DASHES_RE.sub("-", _NAME_BAD_RE.sub("-", base.lower())).strip("-")
+    name = name[:MAX_APP_ID_NAME_LEN].rstrip("-")
+    if not name or not ("a" <= name[0] <= "z" or "0" <= name[0] <= "9"):
+        name = ("app" + ("-" + name if name else ""))[:MAX_APP_ID_NAME_LEN].rstrip("-")
+    digest = hashlib.sha256(path.encode("utf-8", "surrogateescape")).hexdigest()[:APP_ID_HASH_HEX]
+    return validate_app_id(f"{name}-{digest}")
+
+
+def app_unit_for_path(path) -> str:
+    """systemd unit name (without type suffix) used by systemd-run --unit=...: 'app-<id>'."""
+    return APP_UNIT_PREFIX + app_id_for_path(path)
+
+
+def app_scope_cgroup(path, cgroup_base: str = DEFAULT_CGROUP_BASE) -> str:
+    """Cgroup path (relative to the cgroup2 mount) of the app's scope: '<cgroup_base>/app-<id>.scope'."""
+    return default_app_cgroup(app_id_for_path(path), validate_cgroup_base(cgroup_base))
 
 
 def _show(v: object) -> str:
@@ -159,6 +247,8 @@ def parse_policy(data: bytes) -> Policy:
     if type(doc["version"]) is not int or doc["version"] != VERSION:
         raise PolicyError("bad-version", f"unsupported policy version (this build reads version {VERSION})")
 
+    cgroup_base = validate_cgroup_base(doc["cgroup_base"]) if "cgroup_base" in doc else DEFAULT_CGROUP_BASE
+
     inb = _table(doc, "inbound", INBOUND_KEYS, "inbound")
     outb = _table(doc, "outbound", OUTBOUND_KEYS, "outbound")
     log = _table(doc, "logging", LOGGING_KEYS, "logging")
@@ -167,7 +257,7 @@ def parse_policy(data: bytes) -> Policy:
     if type(outb["default"]) is not str or outb["default"] not in DEFAULTS:
         raise PolicyError("bad-value", 'outbound.default must be "allow" or "deny"')
 
-    deny_mode = outb.get("deny_mode", "drop")
+    deny_mode = outb.get("deny_mode", DEFAULT_DENY_MODE)
     if type(deny_mode) is not str or deny_mode not in DENY_MODES:
         raise PolicyError("bad-value", 'outbound.deny_mode must be "drop" or "reject"')
 
@@ -189,7 +279,7 @@ def parse_policy(data: bytes) -> Policy:
         aid = validate_app_id(a["id"])
         if type(a["action"]) is not str or a["action"] not in ACTIONS:
             raise PolicyError("bad-value", f'app {aid}: action must be one of {", ".join(ACTIONS)}')
-        cg = validate_cgroup_path(a["cgroup"]) if "cgroup" in a else DEFAULT_CGROUP_PREFIX + aid
+        cg = validate_cgroup_path(a["cgroup"]) if "cgroup" in a else default_app_cgroup(aid, cgroup_base)
         validate_cgroup_path(cg)  # the default must also pass (id length + prefix)
         if aid in ids:
             raise PolicyError("duplicate", f"duplicate app id: {aid}")
@@ -202,6 +292,7 @@ def parse_policy(data: bytes) -> Policy:
     return Policy(
         outbound_default=outb["default"],
         deny_mode=deny_mode,
+        cgroup_base=cgroup_base,
         allow_icmpv6_nd=_bool(inb, "allow_icmpv6_nd", False, "inbound"),
         allow_dhcp_client=_bool(inb, "allow_dhcp_client", False, "inbound"),
         log_drops=_bool(log, "log_drops", True, "logging"),

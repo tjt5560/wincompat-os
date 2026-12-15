@@ -1,4 +1,7 @@
-# Example: outbound denied unless an app is explicitly allowed.
+# Example: outbound denied unless an app is explicitly allowed (not the interim default; needs a prompt UI).
+#
+# User-manager variant of the app slice (system vs user manager is not decided yet):
+#   cgroup_base = "user.slice/user-1000.slice/user@1000.service/wcos.slice"
 version = 1
 
 [inbound]

@@ -176,7 +176,8 @@ def main():
     pb = write_policy(pdir, "b.toml", policy_text("allow", [("selfapp", "allow", mine), ("otherapp", "deny", other)]))
     r = fwcli(state, "apply", pb); assert r.returncode == 0, r.stderr
     c0 = counters(nft)
-    assert "out:app:selfapp:deny" not in c0 and c0["out:app:selfapp:allow"] == 0, c0
+    assert "out:app:selfapp:deny" not in c0, c0
+    base_allow = c0["out:app:selfapp:allow"]   # usually 0; a stray packet from this cgroup right after the reload is tolerated
     peer.stdin.write("echo\n"); peer.stdin.flush()
     s, err = udp_send("10.99.0.2", 5000, b"hello", timeout=3)
     assert s is not None, f"allowed app must be able to send, got errno {err}"
@@ -187,7 +188,7 @@ def main():
     assert data == b"reply:hello"
     assert peer.stdout.readline().strip() == "PEER-ECHOED"
     c = counters(nft)
-    assert c["out:app:selfapp:allow"] >= 1 and c["out:app:otherapp:deny"] == 0 and c["out:default-allow"] == 0, c
+    assert c["out:app:selfapp:allow"] > base_allow and c["out:app:otherapp:deny"] == 0 and c["out:default-allow"] == 0, (base_allow, c)
     assert c["in:established"] >= 1, c
     step(f"allow rule matched (packets={c['out:app:selfapp:allow']}); deny rule of the OTHER cgroup stayed 0; reply accepted via ct state (in:established={c['in:established']})")
     s.close()
@@ -289,8 +290,8 @@ def main():
         finally:
             c.close()
     pm = policy_text("allow", [("selfapp", "deny", mine)])
-    pdrop = write_policy(pdir, "drop.toml", pm)
-    prej = write_policy(pdir, "reject.toml", pm.replace('default = "allow"', 'default = "allow"\ndeny_mode = "reject"'))
+    pdrop = write_policy(pdir, "drop.toml", pm.replace('default = "allow"', 'default = "allow"\ndeny_mode = "drop"'))
+    prej = write_policy(pdir, "reject.toml", pm)   # deny_mode omitted -> INTERIM default "reject"
     r = fwcli(state, "apply", pdrop); assert r.returncode == 0, r.stderr
     res, dt = tcp_connect(0.7)
     assert res == "timeout", f"deny_mode=drop: connect should hang, got {res}"
@@ -300,6 +301,51 @@ def main():
     c = counters(nft)
     assert c["out:app:selfapp:deny"] >= 1, c
     step(f"deny_mode: drop -> TCP connect hangs (timeout); reject -> fails in {dt:.2f}s with {res}")
+
+    # ---- 8c. boot fallback: missing / invalid policy with --fallback-on-error loads the inbound-deny-only baseline, exit 3
+    pm_missing = os.path.join(pdir, "does-not-exist.toml")
+    r = fwcli(state, "apply", pm_missing); assert r.returncode == 2, (r.returncode, r.stderr)
+    step("apply of a missing policy WITHOUT --fallback-on-error still exits 2 and changes nothing")
+    before_tags = sorted(counters(nft))
+    r = fwcli(state, "apply", "--fallback-on-error", pm_missing)
+    assert r.returncode == 3, (r.returncode, r.stdout, r.stderr)
+    assert "WARNING: FALLBACK firewall loaded (policy missing:" in r.stderr, r.stderr
+    c = counters(nft)
+    assert "in:default-drop" in c and "out:default-allow" in c and not any(t.startswith("out:app:") for t in c), sorted(c)
+    step("missing policy + --fallback-on-error: exit 3, warning on stderr, live table = fallback (no per-app rules)")
+    s, err = udp_send("10.99.0.2", 5000)
+    assert s is not None, f"fallback: outbound must be allowed, got errno {err}"
+    s.close()
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("10.99.0.1", 6000))
+    rx.settimeout(1.0)
+    d0 = counters(nft)["in:default-drop"]
+    peer.stdin.write("send\n"); peer.stdin.flush()
+    assert peer.stdout.readline().strip() == "PEER-SENT"
+    try:
+        rx.recvfrom(100)
+        raise AssertionError("fallback: unsolicited inbound datagram was delivered")
+    except socket.timeout:
+        pass
+    rx.close()
+    c = counters(nft)
+    assert c["out:default-allow"] >= 1 and c["in:default-drop"] > d0, c
+    step(f"fallback baseline enforced: outbound UDP allowed (out:default-allow={c['out:default-allow']}), unsolicited inbound dropped (in:default-drop={c['in:default-drop']})")
+    pbad = write_policy(pdir, "invalid.toml", 'version = 1\n[outbound]\ndefault = "allow"\n[[app]]\nid = "a b"\naction = "deny"\n')
+    r = fwcli(state, "apply", pb); assert r.returncode == 0, r.stderr
+    r = fwcli(state, "apply", "--fallback-on-error", pbad)
+    assert r.returncode == 3 and "policy invalid:" in r.stderr, (r.returncode, r.stderr)
+    assert not any(t.startswith("out:app:") for t in counters(nft))
+    step("invalid policy + --fallback-on-error: exit 3, fallback loaded over the previous table")
+    r = fwcli(state, "apply", "--fallback-on-error", pb); assert r.returncode == 0, r.stderr
+    assert "out:app:selfapp:allow" in counters(nft)
+    step("valid policy + --fallback-on-error: exit 0, the policy itself is applied")
+    r = fwcli(state, "apply-fallback"); assert r.returncode == 0, r.stderr
+    assert not any(t.startswith("out:app:") for t in counters(nft))
+    step("apply-fallback: exit 0, fallback loaded")
+    foreign_mid = subprocess.run([NFT, "list", "table", "inet", "other_tbl"], capture_output=True, text=True).stdout
+    assert 'comment "foreign"' in foreign_mid
+    step("foreign table inet other_tbl untouched by the fallback loads")
 
     # ---- 9. remove deletes only our table
     r = fwcli(state, "remove"); assert r.returncode == 0, r.stderr

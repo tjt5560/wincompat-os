@@ -7,11 +7,19 @@ Owns exactly one nftables table, "inet wcos_fw". It never lists, flushes or dele
   wcos_fw.py generate POLICY            print the nft script (no nft needed)
   wcos_fw.py check    POLICY            generate + "nft -c -f -" (syntax and kernel-support check, nothing applied)
   wcos_fw.py apply    POLICY            check, snapshot the old table, atomic replace, verify, roll back on failure
+  wcos_fw.py apply    POLICY --fallback-on-error
+                                        as apply, but if POLICY is missing or invalid, load the built-in
+                                        inbound-deny-only fallback instead and exit 3 (warning on stderr)
+  wcos_fw.py apply-fallback             always load the built-in inbound-deny-only fallback (exit 0)
+  wcos_fw.py generate-fallback          print the fallback nft script
+  wcos_fw.py app-id   PATH [--cgroup-base BASE] [--json]
+                                        app id, unit name and scope cgroup for an executable path
   wcos_fw.py rollback                   restore the table as it was before the last apply
   wcos_fw.py remove                     delete our table (firewall off)
   wcos_fw.py status [--json]            per-rule packet/byte counters, read from "nft -j list ruleset"
 
-Exit codes: 0 ok, 1 runtime/apply failure (state is rolled back), 2 invalid policy or usage.
+Exit codes: 0 ok, 1 runtime/apply failure (state is rolled back), 2 invalid policy or usage,
+            3 'apply --fallback-on-error': policy missing/invalid, the fallback baseline was loaded instead.
 """
 from __future__ import annotations
 
@@ -183,6 +191,23 @@ def lint_script(script: str) -> None:
 
 def expected_tags(script: str) -> list:
     return re.findall(r'comment "([a-z0-9_:.-]+)"$', script, re.M)
+
+
+# ---------------------------------------------------------------- boot fallback
+
+FALLBACK_EXIT = 3
+
+
+def fallback_policy() -> fp.Policy:
+    """Built-in inbound-deny-only baseline (INTERIM default, coordinator 2026-12-14): inbound default deny
+    with loopback and established/related allowed, outbound allow, no per-app rules, counters and
+    rate-limited logging. Used when the policy file is missing or invalid at boot."""
+    return fp.Policy(outbound_default="allow", apps=())
+
+
+def fallback_script() -> str:
+    script, _ = generate(fallback_policy())
+    return script
 
 
 # ---------------------------------------------------------------- nft runner
@@ -393,6 +418,52 @@ def _load(args):
         sys.exit(2)
 
 
+def _load_or_reason(path):
+    """(policy, None) or (None, reason). Missing, unreadable and invalid all count as 'no usable policy'."""
+    try:
+        return fp.load_policy(path), None
+    except fp.PolicyError as e:
+        kind = "missing" if e.code == "unreadable" and not os.path.exists(path) else "invalid"
+        return None, f"policy {kind}: {e}"
+
+
+def _apply_generated(args, nft, pol):
+    """Shared by apply / apply-fallback. Returns (result, skipped)."""
+    script, skipped = generate(pol, cgroup_checker(args.cgroup_root))
+    if skipped and args.strict_cgroups:
+        raise FirewallError("cgroup missing for: " + ", ".join(f"{i} ({c})" for i, c in skipped))
+    for i, c in skipped:
+        print(f"wcos_fw: warning: app {i}: cgroup {c} does not exist, rule skipped (re-apply after the app's cgroup is created)", file=sys.stderr)
+    return apply_script(nft, script, args.state_dir, skipped), skipped
+
+
+def _apply_fallback(args, nft, reason):
+    res, _ = _apply_generated(args, nft, fallback_policy())
+    res = dict(res, fallback=True, reason=reason)
+    print(f"wcos_fw: WARNING: FALLBACK firewall loaded ({reason}); inet wcos_fw now has the built-in "
+          "inbound-deny-only baseline (inbound default deny, loopback + established/related allowed, outbound allow, "
+          "no per-app rules). Fix the policy and run 'wcos_fw apply' again.", file=sys.stderr)
+    print(json.dumps(res) if args.json else f"fallback applied: {res['rules']} rules to {TABLE}")
+
+
+def _app_id(args):
+    try:
+        aid = fp.app_id_for_path(args.path)
+        base = fp.validate_cgroup_base(args.cgroup_base)
+    except fp.PolicyError as e:
+        print(f"wcos_fw: {e}", file=sys.stderr)
+        return 2
+    cg = fp.default_app_cgroup(aid, base)
+    doc = {"path": args.path, "id": aid, "unit": fp.APP_UNIT_PREFIX + aid, "scope_unit": fp.APP_UNIT_PREFIX + aid + fp.APP_SCOPE_SUFFIX,
+           "cgroup_base": base, "cgroup": cg, "level": len(cg.split("/"))}
+    if args.json:
+        print(json.dumps(doc, ensure_ascii=False))
+    else:
+        for k in ("id", "unit", "scope_unit", "cgroup", "level"):
+            print(f"{k}={doc[k]}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="wcos_fw", description=__doc__.strip().splitlines()[0])
     ap.add_argument("--nft", help="path to the nft binary (default: search PATH, then /usr/sbin/nft)")
@@ -405,17 +476,39 @@ def main(argv=None) -> int:
         s.add_argument("policy")
         if name in ("generate", "check", "apply"):
             s.add_argument("--strict-cgroups", action="store_true", help="fail instead of skipping apps whose cgroup does not exist yet")
-    for name in ("rollback", "remove", "status"):
-        sub.add_parser(name)
+        if name == "apply":
+            s.add_argument("--fallback-on-error", action="store_true",
+                           help="if POLICY is missing or invalid, load the built-in inbound-deny-only fallback and exit 3")
+    for name in ("rollback", "remove", "status", "apply-fallback", "generate-fallback"):
+        s = sub.add_parser(name)
+        if name == "apply-fallback":
+            s.add_argument("--strict-cgroups", action="store_true", help=argparse.SUPPRESS)
+    s = sub.add_parser("app-id")
+    s.add_argument("path")
+    s.add_argument("--cgroup-base", default=fp.DEFAULT_CGROUP_BASE, help="slice holding the app scopes (default: wcos.slice)")
     args = ap.parse_args(argv)
     nft = Nft(args.nft)
     try:
+        if args.cmd == "app-id":
+            return _app_id(args)
+        if args.cmd == "generate-fallback":
+            sys.stdout.write(fallback_script())
+            return 0
+        if args.cmd == "apply-fallback":
+            _apply_fallback(args, nft, "requested with apply-fallback")
+            return 0
         if args.cmd == "validate":
             pol = _load(args)
             print(json.dumps({"valid": True, "apps": len(pol.apps)}) if args.json else f"policy OK: {len(pol.apps)} app rule(s), outbound default {pol.outbound_default}")
             return 0
         if args.cmd in ("generate", "check", "apply"):
-            pol = _load(args)
+            if args.cmd == "apply" and args.fallback_on_error:
+                pol, reason = _load_or_reason(args.policy)
+                if pol is None:
+                    _apply_fallback(args, nft, reason)
+                    return FALLBACK_EXIT
+            else:
+                pol = _load(args)
             checker = None if args.cmd == "generate" else cgroup_checker(args.cgroup_root)
             script, skipped = generate(pol, checker)
             if skipped and args.strict_cgroups:

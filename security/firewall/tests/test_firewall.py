@@ -58,9 +58,9 @@ class ParserTests(unittest.TestCase):
         p = fp.parse_policy(rd(os.path.join(EXAMPLES, "default-allow.toml")))
         self.assertTrue(p.allow_icmpv6_nd and p.allow_dhcp_client)
         self.assertEqual([(a.id, a.action, a.cgroup) for a in p.apps], [
-            ("telemetry-probe", "deny", "wcos.slice/app-telemetry-probe"),
-            ("browser", "allow", "wcos.slice/app-browser"),
-            ("installer", "prompt", "wcos.slice/app-installer")])
+            ("telemetry-probe", "deny", "wcos.slice/app-telemetry-probe.scope"),
+            ("browser", "allow", "wcos.slice/app-browser.scope"),
+            ("installer", "prompt", "wcos.slice/app-installer.scope")])
         self.assertEqual({a.level for a in p.apps}, {2})
 
     def test_cgroup_override_and_level(self):
@@ -98,8 +98,9 @@ class ParserTests(unittest.TestCase):
         rejects(self, BASE + "[logging]\nlog_drops = 1\n", "bad-type")
 
     def test_deny_mode(self):
-        self.assertEqual(pol().deny_mode, "drop")
-        self.assertEqual(fp.parse_policy(b'version = 1\n[outbound]\ndefault = "deny"\ndeny_mode = "reject"\n').deny_mode, "reject")
+        self.assertEqual(pol().deny_mode, "reject")                           # INTERIM default (2026-12-14)
+        self.assertEqual(fp.Policy("allow").deny_mode, "reject")
+        self.assertEqual(fp.parse_policy(b'version = 1\n[outbound]\ndefault = "deny"\ndeny_mode = "drop"\n').deny_mode, "drop")
         for bad in ('"Reject"', '"block"', "true", "1", '""'):
             rejects(self, f'version = 1\n[outbound]\ndefault = "allow"\ndeny_mode = {bad}\n', "bad-value")
 
@@ -108,7 +109,7 @@ class ParserTests(unittest.TestCase):
             rejects(self, BASE + f'[[app]]\nid="a"\naction="{bad}"\n', "bad-value")
         rejects(self, BASE + '[[app]]\nid="a"\naction="allow"\n[[app]]\nid="a"\naction="deny"\n', "duplicate")
         rejects(self, BASE + '[[app]]\nid="a"\naction="allow"\ncgroup="x/y"\n[[app]]\nid="b"\naction="deny"\ncgroup="x/y"\n', "duplicate")
-        rejects(self, BASE + '[[app]]\nid="a"\naction="allow"\ncgroup="wcos.slice/app-b"\n[[app]]\nid="b"\naction="deny"\n', "duplicate")
+        rejects(self, BASE + '[[app]]\nid="a"\naction="allow"\ncgroup="wcos.slice/app-b.scope"\n[[app]]\nid="b"\naction="deny"\n', "duplicate")
 
     def test_limits_and_encoding(self):
         rejects(self, b"x" * (fp.MAX_POLICY_BYTES + 1), "too-large")
@@ -243,7 +244,7 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("policy accept;", allow.split("chain output")[1])
         self.assertIn('counter accept comment "out:default-allow"', allow)
         self.assertIn("policy drop;", deny.split("chain output")[1])
-        self.assertIn('counter drop comment "out:default-deny"', deny)
+        self.assertIn('counter reject with icmpx type admin-prohibited comment "out:default-deny"', deny)
 
     def test_options_off_and_logging_off(self):
         s, _ = fw.generate(pol("[logging]\nlog_drops = false\n"))
@@ -257,20 +258,22 @@ class GeneratorTests(unittest.TestCase):
 
     def test_actions_map_to_verdicts(self):
         s, _ = fw.generate(pol('[[app]]\nid="a"\naction="allow"\n[[app]]\nid="d"\naction="deny"\n[[app]]\nid="p"\naction="prompt"\n'))
-        self.assertIn('socket cgroupv2 level 2 "wcos.slice/app-a" counter accept comment "out:app:a:allow"', s)
-        self.assertIn('socket cgroupv2 level 2 "wcos.slice/app-d" counter drop comment "out:app:d:deny"', s)
+        self.assertIn('socket cgroupv2 level 2 "wcos.slice/app-a.scope" counter accept comment "out:app:a:allow"', s)
+        self.assertIn('socket cgroupv2 level 2 "wcos.slice/app-d.scope" counter reject with icmpx type admin-prohibited comment "out:app:d:deny"', s)
         self.assertIn('log prefix "WCOS-FW-OUT-DENY app=d "', s)
-        self.assertIn('socket cgroupv2 level 2 "wcos.slice/app-p" counter drop comment "out:app:p:prompt"', s)
+        self.assertIn('socket cgroupv2 level 2 "wcos.slice/app-p.scope" counter reject with icmpx type admin-prohibited comment "out:app:p:prompt"', s)
         self.assertIn('log prefix "WCOS-FW-OUT-PROMPT app=p "', s)
 
     def test_reject_mode_only_changes_outbound_deny_verdicts(self):
         extra = '[[app]]\nid="d"\naction="deny"\n[[app]]\nid="p"\naction="prompt"\n[[app]]\nid="a"\naction="allow"\n'
-        drop, _ = fw.generate(pol(extra))
-        rej, _ = fw.generate(pol(extra, base='version = 1\n[outbound]\ndefault = "allow"\ndeny_mode = "reject"\n'))
+        drop, _ = fw.generate(pol(extra, base='version = 1\n[outbound]\ndefault = "allow"\ndeny_mode = "drop"\n'))
+        rej, _ = fw.generate(pol(extra))
+        rej_explicit, _ = fw.generate(pol(extra, base='version = 1\n[outbound]\ndefault = "allow"\ndeny_mode = "reject"\n'))
+        self.assertEqual(rej, rej_explicit)                            # omitted deny_mode == "reject"
         self.assertNotIn("reject", drop)
         r = "reject with icmpx type admin-prohibited"
-        self.assertIn(f'app-d" counter {r} comment "out:app:d:deny"', rej)
-        self.assertIn(f'app-p" counter {r} comment "out:app:p:prompt"', rej)
+        self.assertIn(f'app-d.scope" counter {r} comment "out:app:d:deny"', rej)
+        self.assertIn(f'app-p.scope" counter {r} comment "out:app:p:prompt"', rej)
         self.assertEqual(rej.count("reject"), 2)                       # inbound keeps silent drop; allow untouched
         self.assertIn("in:default-drop", rej)
         deny, _ = fw.generate(pol(base='version = 1\n[outbound]\ndefault = "deny"\ndeny_mode = "reject"\n'))
@@ -278,15 +281,15 @@ class GeneratorTests(unittest.TestCase):
 
     def test_missing_cgroups_are_skipped_and_reported(self):
         p = pol('[[app]]\nid="a"\naction="allow"\n[[app]]\nid="b"\naction="deny"\n')
-        s, skipped = fw.generate(p, {"wcos.slice/app-a"})
-        self.assertEqual(skipped, [("b", "wcos.slice/app-b")])
+        s, skipped = fw.generate(p, {"wcos.slice/app-a.scope"})
+        self.assertEqual(skipped, [("b", "wcos.slice/app-b.scope")])
         self.assertIn("app:a:allow", s)
         self.assertNotIn("app:b", s)
         d = tempfile.mkdtemp()
         try:
-            os.makedirs(os.path.join(d, "wcos.slice/app-a"))
+            os.makedirs(os.path.join(d, "wcos.slice/app-a.scope"))
             s, skipped = fw.generate(p, fw.cgroup_checker(d))
-            self.assertEqual(skipped, [("b", "wcos.slice/app-b")])
+            self.assertEqual(skipped, [("b", "wcos.slice/app-b.scope")])
         finally:
             shutil.rmtree(d)
 
@@ -657,6 +660,254 @@ class NetnsTests(unittest.TestCase):
         print("  netns probe exercised (real nft + kernel, unshare -rn):")
         for s in steps:
             print("    - " + s)
+
+
+USER_BASE = "user.slice/user-1000.slice/user@1000.service/wcos.slice"
+
+
+class CgroupBaseTests(unittest.TestCase):
+    """cgroup_base: system manager (default, level 2) or user manager (level 5); canonical app cgroup is
+    '<cgroup_base>/app-<id>.scope' (systemd-run --scope --unit=app-<id>)."""
+
+    def test_default_is_system_manager_base_level_2(self):
+        p = pol('[[app]]\nid="browser"\naction="allow"\n')
+        self.assertEqual(p.cgroup_base, "wcos.slice")
+        self.assertEqual((p.apps[0].cgroup, p.apps[0].level), ("wcos.slice/app-browser.scope", 2))
+        s, _ = fw.generate(p)
+        self.assertIn('socket cgroupv2 level 2 "wcos.slice/app-browser.scope" counter accept', s)
+
+    def test_explicit_system_base(self):
+        p = fp.parse_policy((BASE + '[[app]]\nid="browser"\naction="deny"\n').replace("version = 1\n", 'version = 1\ncgroup_base = "wcos.slice"\n', 1).encode())
+        self.assertEqual(p.apps[0].cgroup, "wcos.slice/app-browser.scope")
+
+    def test_user_manager_base_level_5(self):
+        text = f'version = 1\ncgroup_base = "{USER_BASE}"\n[outbound]\ndefault = "allow"\n[[app]]\nid = "browser"\naction = "deny"\n[[app]]\nid = "svc"\naction = "allow"\ncgroup = "system.slice/systemd-resolved.service"\n'
+        p = fp.parse_policy(text.encode())
+        self.assertEqual(p.cgroup_base, USER_BASE)
+        self.assertEqual((p.apps[0].cgroup, p.apps[0].level), (USER_BASE + "/app-browser.scope", 5))
+        self.assertEqual((p.apps[1].cgroup, p.apps[1].level), ("system.slice/systemd-resolved.service", 2))   # explicit cgroup is not rebased
+        s, _ = fw.generate(p)
+        self.assertIn(f'socket cgroupv2 level 5 "{USER_BASE}/app-browser.scope" counter reject with icmpx type admin-prohibited comment "out:app:browser:deny"', s)
+        self.assertIn('socket cgroupv2 level 2 "system.slice/systemd-resolved.service" counter accept', s)
+        fw.lint_script(s)
+
+    def test_other_uids_and_nesting(self):
+        for base, level in (("user.slice/user-0.slice/user@0.service/wcos.slice", 5),
+                            ("user.slice/user-65534.slice/user@65534.service/apps.slice/wcos.slice", 6),
+                            ("machine.slice/wcos.slice", 3)):
+            p = fp.parse_policy(f'version = 1\ncgroup_base = "{base}"\n[outbound]\ndefault = "allow"\n[[app]]\nid="a"\naction="allow"\n'.encode())
+            self.assertEqual((p.apps[0].cgroup, p.apps[0].level), (base + "/app-a.scope", level), base)
+
+    def test_bad_bases_rejected(self):
+        bad = ["/wcos.slice", "wcos.slice/", "../wcos.slice", "wcos.slice/../x.slice", "wcos.slice/..", "/sys/fs/cgroup/wcos.slice",
+               "wcos.slice/app-x.scope", "wcos", "wcos.service", ".slice", "", "wcos slice", 'wcos.slice" ; flush ruleset ; "',
+               "wcos.slice\n", "wcos\\slice", "wcos.slice/$x", "wcos.slices/x", "\u00e9.slice",
+               "user.slice/user-abc.slice/user@1000.service/wcos.slice", "user.slice/user-1000.slice/user@abc.service/wcos.slice",
+               "user.slice/user-.slice/wcos.slice", "user.slice/user@.service/wcos.slice", "user.slice/user-10a0.slice/wcos.slice",
+               "user.slice/user-1000.slice/user@1000x.service/wcos.slice", "user.slice/user-\u0661\u0660\u0660\u0660.slice/wcos.slice",
+               "/".join(["a.slice"] * 8)]
+        for b in bad:
+            with self.subTest(base=b):
+                with self.assertRaises(fp.PolicyError) as cm:
+                    fp.validate_cgroup_base(b)
+                self.assertEqual(cm.exception.code, "bad-cgroup-base")
+                rejects(self, f'version = 1\ncgroup_base = {json.dumps(b)}\n[outbound]\ndefault = "allow"\n', "bad-cgroup-base")
+        for b in ("5", "true", "1.5", "[]", "{}"):
+            rejects(self, f'version = 1\ncgroup_base = {b}\n[outbound]\ndefault = "allow"\n', "bad-cgroup-base")
+        for ok in ("wcos.slice", USER_BASE, "user.slice/user-1000.slice/user@1000.service/wcos.slice"):
+            self.assertEqual(fp.validate_cgroup_base(ok), ok)
+
+    def test_duplicate_default_cgroups_under_base(self):
+        rejects(self, BASE + f'[[app]]\nid="a"\naction="allow"\ncgroup="wcos.slice/app-b.scope"\n[[app]]\nid="b"\naction="deny"\n', "duplicate")
+
+
+class AppIdTests(unittest.TestCase):
+    def test_known_values(self):
+        import hashlib
+        for path in ("/usr/bin/7z.exe", "/home/u/My Apps/Notepad++.exe", "/home/u/\u30e1\u30e2\u5e33/\u30e1\u30e2\u5e33.exe", "/x/a b/My App (x86).EXE"):
+            aid = fp.app_id_for_path(path)
+            base = path.rsplit("/", 1)[-1]
+            self.assertTrue(aid.endswith("-" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:8]), (path, aid))
+            fp.validate_app_id(aid)
+            self.assertLessEqual(len(aid), 48)
+        self.assertEqual(fp.app_id_for_path("/usr/bin/7z.exe"), "7z-exe-" + hashlib.sha256(b"/usr/bin/7z.exe").hexdigest()[:8])
+
+    def test_unicode_spaces_and_odd_names(self):
+        cases = {
+            "/home/u/My Apps/Notepad++.exe": "notepad-exe-",
+            "/home/u/\u30e1\u30e2\u5e33/\u30e1\u30e2\u5e33.exe": "exe-",           # non-ASCII letters are dropped -> 'exe'
+            "/x/\u00c9diteur de texte.exe": "diteur-de-texte-exe-",
+            "/x/UPPER Case.EXE": "upper-case-exe-",
+            "/x/___": "app-___-",
+            "/x/-abc.exe": "abc-exe-",
+            "/x/.exe": "exe-",
+            "/x/" + "A" * 100 + ".exe": "a" * 39 + "-",
+            "/x/tab\there.exe": "tab-here-exe-",
+            '/x/quote".exe': "quote-exe-",
+            "/x/semi;colon$().exe": "semi-colon-exe-",
+            "/x/under_score.exe": "under_score-exe-",
+        }
+        for path, prefix in cases.items():
+            aid = fp.app_id_for_path(path)
+            with self.subTest(path=path):
+                self.assertTrue(aid.startswith(prefix), (aid, prefix))
+                self.assertRegex(aid, r"\A[a-z0-9][a-z0-9_-]{0,38}-[0-9a-f]{8}\Z")
+                fp.validate_app_id(aid)                                   # the policy whitelist accepts every generated id
+                pol(f'[[app]]\nid = "{aid}"\naction = "deny"\n')          # ... and a policy can use it
+
+    def test_long_name_starting_with_underscore_stays_within_48(self):
+        for path in ("/x/" + "_" * 45 + ".exe", "/x/_" + "a" * 50, "/x/" + "_" * 39):
+            aid = fp.app_id_for_path(path)
+            self.assertLessEqual(len(aid), 48, aid)
+            fp.validate_app_id(aid)
+
+    def test_same_basename_different_paths_differ_and_stable(self):
+        a, b = fp.app_id_for_path("/opt/a/app.exe"), fp.app_id_for_path("/opt/b/app.exe")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.split("-")[0], b.split("-")[0])
+        self.assertEqual(a, fp.app_id_for_path("/opt/a/app.exe"))
+        self.assertNotEqual(fp.app_id_for_path("/opt/a/App.exe"), a)       # the full path is hashed as given (case-sensitive)
+
+    def test_unit_and_scope_paths(self):
+        path = "/home/u/My Apps/Notepad++.exe"
+        aid = fp.app_id_for_path(path)
+        self.assertEqual(fp.app_unit_for_path(path), "app-" + aid)
+        self.assertEqual(fp.app_scope_cgroup(path), f"wcos.slice/app-{aid}.scope")
+        self.assertEqual(fp.app_scope_cgroup(path, USER_BASE), f"{USER_BASE}/app-{aid}.scope")
+        with self.assertRaises(fp.PolicyError):
+            fp.app_scope_cgroup(path, "../wcos.slice")
+
+    def test_invalid_paths(self):
+        for bad in ("", None, 5):
+            with self.assertRaises(fp.PolicyError):
+                fp.app_id_for_path(bad)
+        with self.assertRaises(fp.PolicyError):
+            fp.app_id_for_path("/x/a\x00b")
+
+    def test_cli(self):
+        rc, out, err = CliTests.run_cli(self, "app-id", "/home/u/My Apps/Notepad++.exe")
+        self.assertEqual(rc, 0, err)
+        aid = fp.app_id_for_path("/home/u/My Apps/Notepad++.exe")
+        self.assertEqual(out, f"id={aid}\nunit=app-{aid}\nscope_unit=app-{aid}.scope\ncgroup=wcos.slice/app-{aid}.scope\nlevel=2\n")
+        rc, out, err = CliTests.run_cli(self, "--json", "app-id", "/x/\u30e1\u30e2\u5e33.exe", "--cgroup-base", USER_BASE)
+        self.assertEqual(rc, 0, err)
+        doc = json.loads(out)
+        self.assertEqual((doc["cgroup"], doc["level"]), (f"{USER_BASE}/app-{doc['id']}.scope", 5))
+        rc, out, err = CliTests.run_cli(self, "app-id", "/x/a.exe", "--cgroup-base", "user.slice/user-abc.slice/wcos.slice")
+        self.assertEqual(rc, 2)
+        self.assertIn("bad-cgroup-base", err)
+
+    def test_generated_ids_usable_in_policy_and_ruleset(self):
+        aid = fp.app_id_for_path("/home/u/\u30e1\u30e2 \u5e33/App Name.exe")
+        p = pol(f'cgroup_placeholder = 0\n'.replace("cgroup_placeholder = 0\n", "") + f'[[app]]\nid = "{aid}"\naction = "deny"\n')
+        s, _ = fw.generate(p)
+        self.assertIn(f'socket cgroupv2 level 2 "wcos.slice/app-{aid}.scope"', s)
+        fw.lint_script(s)
+
+
+class FallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="wcos-fw-fb-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def run_cli(self, *args):
+        return CliTests.run_cli(self, *args)
+
+    def test_fallback_golden(self):
+        s = fw.fallback_script()
+        path = os.path.join(GOLDEN, "fallback.nft")
+        if os.environ.get("WCOS_FW_UPDATE_GOLDEN") == "1":
+            with open(path, "w") as f:
+                f.write(s)
+        self.assertEqual(s, rd(path).decode())
+        rc, out, _ = self.run_cli("generate-fallback")
+        self.assertEqual((rc, out), (0, s))
+        # inbound default deny, loopback + established/related allowed, outbound allow, counters, rate-limited log, no app rules
+        self.assertIn("hook input priority 0; policy drop;", s)
+        self.assertIn("hook output priority 0; policy accept;", s)
+        for t in ("in:loopback", "in:established", "in:log-drop", "in:default-drop", "out:loopback", "out:default-allow"):
+            self.assertIn(f'comment "{t}"', s)
+        self.assertNotIn("socket cgroupv2", s)
+        self.assertNotIn("reject", s)
+        rules = [l for l in s.split("\n") if l.startswith("\t\t") and "type filter" not in l]
+        self.assertTrue(all(re.search(r"(^|\s)counter\b", l) for l in rules))
+        self.assertEqual(set(re.findall(r"table (\w+ \w+)", s)), {"inet wcos_fw"})
+        fw.lint_script(s)
+
+    def _apply_with_fake(self, *args):
+        fake = FakeNft()
+        orig = fw.Nft
+        fw.Nft = lambda binary=None: fake
+        try:
+            rc, out, err = self.run_cli("--state-dir", self.d, *args)
+        finally:
+            fw.Nft = orig
+        return rc, out, err, fake
+
+    def test_missing_policy_without_flag_still_exits_2(self):
+        rc, out, err, fake = self._apply_with_fake("apply", os.path.join(self.d, "missing.toml"))
+        self.assertEqual(rc, 2)
+        self.assertEqual(fake.log, [])
+        self.assertIsNone(fake.table)
+
+    def test_missing_policy_with_flag_loads_fallback_exit_3(self):
+        rc, out, err, fake = self._apply_with_fake("apply", "--fallback-on-error", os.path.join(self.d, "missing.toml"))
+        self.assertEqual(rc, 3, err)
+        self.assertIn("WARNING: FALLBACK firewall loaded (policy missing:", err)
+        self.assertIn("fallback applied", out)
+        self.assertIn("in:default-drop", fake.table)
+        self.assertNotIn("socket cgroupv2", fake.table)
+
+    def test_invalid_policy_with_flag_loads_fallback_exit_3(self):
+        for name, text in (("bad.toml", BASE + '[[app]]\nid="a b"\naction="allow"\n'), ("garbage.toml", "not toml ["),
+                           ("empty.toml", ""), ("nover.toml", '[outbound]\ndefault = "allow"\n')):
+            p = os.path.join(self.d, name)
+            with open(p, "w") as f:
+                f.write(text)
+            rc, out, err, fake = self._apply_with_fake("--json", "apply", "--fallback-on-error", p)
+            self.assertEqual(rc, 3, (name, err))
+            self.assertIn("policy invalid:", err)
+            self.assertTrue(json.loads(out)["fallback"])
+            self.assertIn("in:default-drop", fake.table)
+
+    def test_directory_as_policy_is_invalid(self):
+        rc, out, err, fake = self._apply_with_fake("apply", "--fallback-on-error", self.d)
+        self.assertEqual(rc, 3)
+        self.assertIn("policy invalid:", err)
+
+    def test_valid_policy_with_flag_applies_normally(self):
+        rc, out, err, fake = self._apply_with_fake("apply", "--fallback-on-error", os.path.join(EXAMPLES, "default-allow.toml"))
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("FALLBACK", err)
+        self.assertIn("out:default-allow", fake.table)                        # app rules are skipped: their cgroups do not exist here
+        self.assertIn("icmpv6-nd", fake.table)                              # the example policy, not the fallback (which has no nd/dhcp rules)
+
+    def test_apply_fallback_subcommand(self):
+        rc, out, err, fake = self._apply_with_fake("apply-fallback")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("FALLBACK firewall loaded", err)
+        self.assertIn("in:default-drop", fake.table)
+
+    def test_fallback_apply_failure_exits_1_and_keeps_previous(self):
+        fake = FakeNft()
+        old, _ = fw.generate(pol('[[app]]\nid="old"\naction="deny"\n'))
+        fake.table = old.split("delete table inet wcos_fw\n", 1)[1]
+        before = fake.table
+        fake.apply_rc = 1
+        orig = fw.Nft
+        fw.Nft = lambda binary=None: fake
+        try:
+            rc, out, err = self.run_cli("--state-dir", self.d, "apply", "--fallback-on-error", os.path.join(self.d, "missing.toml"))
+        finally:
+            fw.Nft = orig
+        self.assertEqual(rc, 1)
+        self.assertEqual(fake.table, before)
+
+    def test_fallback_only_touches_our_table(self):
+        rc, out, err, fake = self._apply_with_fake("apply", "--fallback-on-error", os.path.join(self.d, "missing.toml"))
+        for _, script in fake.log:
+            self.assertEqual(set(re.findall(r"table (\w+ \w+)", script)), {"inet wcos_fw"})
+        self.assertEqual(fake.foreign, "table inet other {\n}\n")
 
 
 if __name__ == "__main__":

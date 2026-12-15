@@ -1,4 +1,5 @@
 # Example: outbound allowed unless an app is denied. Inbound is always default-deny.
+# INTERIM defaults (coordinator, 2026-12-14): outbound allow + per-app blocks, deny_mode "reject".
 version = 1
 
 [inbound]
@@ -7,6 +8,7 @@ allow_dhcp_client = true
 
 [outbound]
 default = "allow"
+deny_mode = "reject"          # default; "drop" is still available
 
 [logging]
 log_drops = true
@@ -24,4 +26,4 @@ action = "allow"
 [[app]]
 id = "installer"
 action = "prompt"
-cgroup = "wcos.slice/app-installer"
+cgroup = "wcos.slice/app-installer.scope"
