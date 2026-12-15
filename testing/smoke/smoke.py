@@ -155,10 +155,32 @@ def git(*args):
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
+def dirty_paths():
+    """Paths from `git status --porcelain -z`. Not run through git(), whose .strip() would eat the
+    leading space of a first line like " M path" and make the [3:] slice cut off its first character.
+    -z also leaves paths with spaces or non-ASCII bytes unquoted. For renames/copies the entry is
+    "XY NEW\0OLD\0"; both paths are listed."""
+    p = subprocess.run(["git", "status", "--porcelain", "-z"], cwd=ROOT, capture_output=True)
+    if p.returncode != 0:
+        return []
+    fields = p.stdout.decode("utf-8", "surrogateescape").split("\0")
+    files, i = [], 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        files.append(entry[3:])
+        if entry[0] in "RC" or entry[1] in "RC":
+            if i < len(fields) and fields[i]:
+                files.append(fields[i])
+            i += 1
+    return files
+
+
 def git_state():
     """SHA + dirty flag. Dirty = tracked changes or untracked (non-ignored) files in the tree."""
-    porcelain = git("status", "--porcelain")
-    files = [l[3:] for l in porcelain.splitlines()]
+    files = dirty_paths()
     diff = subprocess.run(["git", "diff", "HEAD"], cwd=ROOT, capture_output=True).stdout
     return {"git": git("rev-parse", "--short", "HEAD"), "git_full": git("rev-parse", "HEAD"),
             "branch": git("branch", "--show-current"), "dirty": bool(files), "dirty_files": files[:50],
