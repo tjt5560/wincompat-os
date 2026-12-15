@@ -189,7 +189,8 @@ echo "LAUNCHSCAN: boot finished in $(( $(date +%s) - START ))s, boot test exit $
 tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
 # systemd-boot-test.sh only echoes WCOS- lines, so the guest check's lines are copied from the serial log itself;
 # the suite entries require several LAUNCHSCAN-GUEST lines on this script's stdout.
-grep -a "LAUNCHSCAN-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA" "$OUTDIR/serial.clean.log" | sed 's/^/  | /' | head -200
+# up to 400: a first-launch timeout adds at most 240 bounded 'diag:' lines
+grep -a "LAUNCHSCAN-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA" "$OUTDIR/serial.clean.log" | sed 's/^/  | /' | head -400
 grep -a "systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /'
 SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)
 CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1

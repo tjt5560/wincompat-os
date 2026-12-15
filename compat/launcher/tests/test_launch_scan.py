@@ -301,5 +301,101 @@ check(rc == 1 and "wcos-run check" in out, "host judge: 7zip with a failing wcos
 rc, out = judge2(GOOD, ["--mode", "standin"])
 check(rc == 0 and out == "LAUNCHSCAN: standin PASS", "host judge: standin does not need the wcos-run check line: %d %r" % (rc, out))
 
+# ---- first-launch timeout diagnostics (printed before the kill, bounded, end marker) ---------------------------------
+_ps = "  PID  PPID USER STAT ETIMES %CPU RSS COMMAND\n" + "".join(
+    "%5d 1 root S 10 0.0 100 /usr/sbin/daemon%d\n" % (i, i) for i in range(60)) \
+    + "  900 1 wcos-app R 590 97.0 50000 C:\\windows\\system32\\wineboot.exe --init\n" \
+    + "  901 1 wcos-app S 590 1.0 9000 /usr/bin/wineserver\n  902 1 root S 600 0.0 3000 /usr/sbin/runuser -u wcos-user -- /usr/bin/wcos-run x\n"
+_sel = G.diag_ps_select(_ps)
+check(_sel[0].lstrip().startswith("PID") and len(_sel) == 4 and any("wineboot" in l for l in _sel)
+      and not any("daemon" in l for l in _sel), "diag ps: long list -> header + wine/wineserver/runuser lines only: %r" % _sel)
+_short = "PID CMD\n1 /sbin/init\n2 sleep\n"
+check(G.diag_ps_select(_short) == ["PID CMD", "1 /sbin/init", "2 sleep"], "diag ps: a short list is printed whole")
+_many = "PID CMD\n" + "".join("%d wine-proc\n" % i for i in range(80))
+_m = G.diag_ps_select(_many)
+check(len(_m) == G.DIAG_PS_MAX + 2 and "more matching" in _m[-1], "diag ps: matching processes are capped")
+
+with tempfile.TemporaryDirectory() as _pd:
+    os.makedirs(os.path.join(_pd, "drive_c", "windows", "system32", "deep"))
+    open(os.path.join(_pd, "system.reg"), "w").write("x" * 123)
+    open(os.path.join(_pd, "drive_c", "windows", "system32", "deep", "f"), "w").write("y")
+    _pl = G.diag_prefix_listing(_pd)
+    check(any(l.endswith(" drive_c/") for l in _pl) and any(l.endswith(" drive_c/windows/") for l in _pl)
+          and not any("system32" in l for l in _pl), "diag prefix: two levels deep, not three: %r" % _pl)
+    check("system.reg exists=yes size=123" in _pl and "user.reg exists=no size=-" in _pl,
+          "diag prefix: reports system.reg/user.reg existence and size")
+    for _i in range(100):
+        open(os.path.join(_pd, "f%03d" % _i), "w").close()
+    _pl = G.diag_prefix_listing(_pd)
+    check(len(_pl) <= G.DIAG_PREFIX_MAX + 4 and "first %d shown" % G.DIAG_PREFIX_MAX in _pl[0], "diag prefix: bounded")
+check(G.diag_prefix_listing("/nonexistent-wcos-prefix")[0].startswith("prefix /nonexistent-wcos-prefix missing"),
+      "diag prefix: a missing prefix is reported, not an error")
+
+with tempfile.NamedTemporaryFile("w", delete=False) as _tf:
+    _tf.write("".join("line %d\n" % i for i in range(100)))
+_t = G.diag_tail(_tf.name)
+check(len(_t) == 40 and _t[0] == "line 60" and _t[-1] == "line 99", "diag tail: the last 40 lines")
+os.unlink(_tf.name)
+check(G.diag_tail("/nonexistent-wcos-out")[0].startswith("(cannot read"), "diag tail: a missing capture file is reported")
+
+_j = "\n".join(["[1.0] systemd[1]: Started app-7zr-exe-5f52aa7e5f613f70.scope.",
+                "[2.0] wcos-launch-scan[358]: LAUNCHSCAN-GUEST: launch via=sudo argv=... wine",
+                "[3.0] kernel: something else"] + ["[4.%d] wineserver[9]: msg %d" % (i, i) for i in range(80)])
+_js = G.diag_journal_select(_j)
+check(len(_js) == 60 and _js[-1].endswith("msg 79") and not any("LAUNCHSCAN-GUEST" in l for l in _js)
+      and not any("kernel:" in l for l in _js), "diag journal: wine/app scope lines only, own lines dropped, last 60")
+check(G.diag_mem("0.50 1.20 2.00 1/100 42", "MemTotal: 2000 kB\nMemFree: 100 kB\nMemAvailable: 900 kB\nBuffers: 1 kB\n")
+      == ["loadavg 0.50 1.20 2.00", "mem MemTotal=2000 kB MemFree=100 kB MemAvailable=900 kB"], "diag mem: loadavg + free memory")
+check(G.diag_clean("LAUNCHSCAN-GUEST: stage launch: FAIL x\r" + "z" * 500).startswith("LAUNCHSCAN-GUEST_ stage")
+      and len(G.diag_clean("z" * 500)) == G.DIAG_LINE_MAX, "diag clean: no fake guest markers, line length bounded")
+check(G.FIRST_LAUNCH_BUDGET == 600, "first-launch budget stays 600 s")
+
+# run_first_launch end to end with a slow fake launch: diag lines BEFORE the kill, end marker, then FirstLaunchTimeout
+_said = []
+_orig = (G.say, G.RUN_DIR, G.FIRST_OUT, G.FIRST_ERR, G.PREFIX_DIR)
+with tempfile.TemporaryDirectory() as _rd:
+    G.say = _said.append
+    G.RUN_DIR = _rd; G.FIRST_OUT = os.path.join(_rd, "o"); G.FIRST_ERR = os.path.join(_rd, "e"); G.PREFIX_DIR = _rd
+    _mark = os.path.join(_rd, "alive")
+    _argv = ["sh", "-c", "echo wine-out-line; echo wine-err-line >&2; sleep 2; touch %s; sleep 30" % _mark]
+    _t0 = G.time.time()
+    try:
+        G.run_first_launch(_argv, 1, "/", _t0)
+        _raised = False
+    except G.FirstLaunchTimeout:
+        _raised = True
+    _took = G.time.time() - _t0
+    G.time.sleep(2.5)
+    check(_raised and _took < 15, "run_first_launch raises FirstLaunchTimeout on timeout (%.1fs)" % _took)
+    check(not os.path.exists(_mark), "run_first_launch kills the launch after the diag")
+    check(_said and _said[-1] == "diag: end" and all(x.startswith("diag: ") for x in _said),
+          "diag lines all start with 'diag: ' and end with 'diag: end': %r" % _said[-3:])
+    check(any(x == "diag: stdout | wine-out-line" for x in _said) and any(x == "diag: stderr | wine-err-line" for x in _said),
+          "diag shows the captured stdout and stderr tails")
+    for _tag in ("begin", "ps", "prefix", "journal", "mem"):
+        check(any(x.startswith("diag: %s | " % _tag) for x in _said), "diag has a %s section" % _tag)
+    check(len(_said) <= G.DIAG_MAX_LINES, "diag stays within %d lines (%d)" % (G.DIAG_MAX_LINES, len(_said)))
+    _said.clear()
+    _r = G.run_first_launch(["sh", "-c", "echo ok-out; echo ok-err >&2; exit 3"], 10, "/", G.time.time())
+    check(_r.returncode == 3 and _r.stdout == "ok-out\n" and _r.stderr == "ok-err\n" and not _said,
+          "run_first_launch without a timeout returns rc/stdout/stderr like sh() and prints no diag")
+G.say, G.RUN_DIR, G.FIRST_OUT, G.FIRST_ERR, G.PREFIX_DIR = _orig
+_big = ["x"] * 1000
+_orig_sel = G.diag_ps_select
+G.diag_ps_select = lambda _t: _big
+check(len(G.first_launch_diag(1, "600")) == G.DIAG_MAX_LINES - 2, "first_launch_diag is hard-capped")
+G.diag_ps_select = _orig_sel
+_src = open(GUEST).read()
+check(_src.index("emit_first_launch_diag(p.pid, elapsed)") < _src.index("p.kill()"), "diag is printed before the kill")
+
+# host judge: a TIMEOUT log with diag lines is still TIMEOUT (77), and diag lines never fake a FAIL or PASS
+_TL = "\n".join(["LAUNCHSCAN-GUEST: mode=7zip block-defs=yara via=sudo",
+                 "LAUNCHSCAN-GUEST: diag: stdout | LAUNCHSCAN-GUEST_ stage launch: FAIL fake",
+                 "LAUNCHSCAN-GUEST: diag: journal | wcos-broker: AccessDenied",
+                 "LAUNCHSCAN-GUEST: diag: end",
+                 "LAUNCHSCAN-GUEST: TIMEOUT stage=first-launch (x)", "LAUNCHSCAN-GUEST: DONE", "WCOS-BOOTCHECK: OK"]) + "\n"
+rc, out = judge2(_TL, ["--mode", "7zip"])
+check(rc == 77 and out == "LAUNCHSCAN: 7zip TIMEOUT stage=first-launch", "host judge: TIMEOUT with diag lines stays 77: %d %r" % (rc, out))
+
 print("test_launch_scan: OK" if not failures else "test_launch_scan: FAILED (%d)" % len(failures))
 sys.exit(1 if failures else 0)

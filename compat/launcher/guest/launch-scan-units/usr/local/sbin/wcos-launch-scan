@@ -356,17 +356,188 @@ def plan_id(exe, args):
     return plan["id"], plan.get("mode")
 
 
+# ---- first-launch timeout diagnostics (7zip mode). Printed BEFORE the first launch is killed, all bounded, so a
+# timeout tells "slow" (wine/wineboot still busy, prefix growing, CPU in use) from "hung" (idle, prefix stuck).
+FIRST_OUT = os.path.join(RUN_DIR, "first-launch.stdout")   # the first launch's stdout/stderr go to files from the start,
+FIRST_ERR = os.path.join(RUN_DIR, "first-launch.stderr")   # so the tail can be read while the process still runs
+DIAG_PS_NAMES = ("wine", "wineserver", "wineboot", "7zr", "wcos-run", "runuser")
+DIAG_PS_ALL_MAX = 40       # a ps list this short is printed whole
+DIAG_PS_MAX = 30
+DIAG_PREFIX_MAX = 40
+DIAG_TAIL = 40
+DIAG_JOURNAL_N = 60
+DIAG_LINE_MAX = 200
+DIAG_MAX_LINES = 240       # hard cap for all diag lines together (the host prints the first 400 guest lines)
+DIAG_JOURNAL_RE = re.compile(r"wine|app-[a-z0-9_-]+\.scope|7zr|wcos-run|wcos-run-helper|wcos-gate")
+
+
+def diag_clean(text):
+    """One diag payload line: no CR, no control chars, never a fake guest marker, at most DIAG_LINE_MAX chars."""
+    t = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "?", text.replace("\r", ""))
+    return t.replace("LAUNCHSCAN-GUEST:", "LAUNCHSCAN-GUEST_")[:DIAG_LINE_MAX]
+
+
+def diag_ps_select(ps_text):
+    """ps -eo ... output -> lines to print: the whole list when short, else the header + matching processes (bounded)."""
+    lines = [l for l in ps_text.splitlines() if l.strip()]
+    if not lines:
+        return ["(ps gave no output)"]
+    if len(lines) <= DIAG_PS_ALL_MAX:
+        return lines
+    hdr, rest = lines[0], lines[1:]
+    pick = [l for l in rest if any(n in l for n in DIAG_PS_NAMES) and "ps -eo" not in l]
+    out = [hdr] + pick[:DIAG_PS_MAX]
+    if len(pick) > DIAG_PS_MAX:
+        out.append("(%d more matching processes not shown)" % (len(pick) - DIAG_PS_MAX))
+    return out
+
+
+def diag_prefix_listing(root, depth=2, limit=DIAG_PREFIX_MAX):
+    """Entries of <root> down to <depth> levels as "<size> <relpath>[/]", bounded; then system.reg/user.reg/userdef.reg."""
+    out, n, total = [], 0, 0
+    if not os.path.isdir(root):
+        out.append("prefix %s missing" % root)
+    else:
+        base = root.rstrip("/").count("/")
+        for dp, dns, fns in os.walk(root):
+            lvl = dp.rstrip("/").count("/") - base
+            if lvl >= depth:
+                dns[:] = []
+            if lvl >= depth:
+                continue
+            dns.sort()
+            for name in sorted(dns) + sorted(fns):
+                p = os.path.join(dp, name)
+                total += 1
+                if n >= limit:
+                    continue
+                try:
+                    st = os.lstat(p)
+                    size = st.st_size
+                except OSError:
+                    size = -1
+                rel = os.path.relpath(p, root) + ("/" if os.path.isdir(p) and not os.path.islink(p) else "")
+                out.append("%10d %s" % (size, rel))
+                n += 1
+        out.insert(0, "prefix %s: %d entries within %d levels%s" % (root, total, depth,
+                                                                   "" if total <= limit else " (first %d shown)" % limit))
+    for reg in ("system.reg", "user.reg", "userdef.reg"):
+        p = os.path.join(root, reg)
+        out.append("%s exists=%s size=%s" % (reg, "yes" if os.path.exists(p) else "no",
+                                             os.path.getsize(p) if os.path.exists(p) else "-"))
+    return out
+
+
+def diag_tail(path, n=DIAG_TAIL):
+    """Last <n> lines of a capture file (read from the end, at most 64 KiB)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            data = f.read().decode("utf-8", "replace")
+    except OSError as e:
+        return ["(cannot read %s: %s)" % (path, e.strerror)]
+    lines = data.splitlines()
+    if not lines:
+        return ["(empty, %d bytes)" % size]
+    return lines[-n:]
+
+
+def diag_journal_select(text, n=DIAG_JOURNAL_N):
+    """Journal lines about wine and the app/wineserver scopes, without this check's own lines; the last <n>."""
+    pick = [l for l in text.splitlines() if DIAG_JOURNAL_RE.search(l) and "wcos-launch-scan[" not in l
+            and "LAUNCHSCAN-GUEST" not in l]
+    return pick[-n:] if pick else ["(no wine/app scope lines in the journal)"]
+
+
+def diag_mem(loadavg_text, meminfo_text):
+    keep = {}
+    for l in meminfo_text.splitlines():
+        k = l.split(":", 1)[0]
+        if k in ("MemTotal", "MemFree", "MemAvailable", "SwapFree"):
+            keep[k] = l.split(":", 1)[1].strip()
+    la = " ".join(loadavg_text.split()[:3]) or "?"
+    return ["loadavg %s" % la, "mem " + " ".join("%s=%s" % (k, keep[k]) for k in
+                                                ("MemTotal", "MemFree", "MemAvailable", "SwapFree") if k in keep)]
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _cmd_text(argv, timeout=30):
+    try:
+        r = sh(argv, timeout=timeout)
+        return r.stdout + (("\n" + r.stderr) if r.returncode and r.stderr else "")
+    except (OSError, subprocess.SubprocessError) as e:
+        return "(%s failed: %s)" % (argv[0], e)
+
+
+def first_launch_diag(child_pid, elapsed):
+    """All diag lines (without the marker), bounded to DIAG_MAX_LINES - 2."""
+    secs = []
+    secs.append(("begin", ["first launch pid=%s still running after %ss; budget %d s" % (child_pid, elapsed, FIRST_LAUNCH_BUDGET)]))
+    secs.append(("ps", diag_ps_select(_cmd_text(["ps", "-eo", "pid,ppid,user,stat,etimes,pcpu,rss,args"]))))
+    secs.append(("prefix", diag_prefix_listing(PREFIX_DIR)))
+    secs.append(("stdout", diag_tail(FIRST_OUT)))
+    secs.append(("stderr", diag_tail(FIRST_ERR)))
+    secs.append(("journal", diag_journal_select(_cmd_text(["journalctl", "-b", "--no-pager", "-o", "short-monotonic",
+                                                           "-n", "400"], timeout=60))))
+    secs.append(("mem", diag_mem(_read("/proc/loadavg"), _read("/proc/meminfo"))))
+    out = []
+    for tag, lines in secs:
+        for l in lines:
+            out.append("%s | %s" % (tag, diag_clean(l)))
+    cap = DIAG_MAX_LINES - 2
+    if len(out) > cap:
+        out = out[:cap - 1] + ["cut: %d diag lines over the cap" % (len(out) - cap + 1)]
+    return out
+
+
+def emit_first_launch_diag(child_pid, elapsed):
+    try:
+        lines = first_launch_diag(child_pid, elapsed)
+    except Exception as e:   # diagnostics must never turn a TIMEOUT into a FAIL
+        lines = ["diag error %s: %s" % (type(e).__name__, diag_clean(str(e)))]
+    for l in lines:
+        say("diag: " + l)
+    say("diag: end")
+
+
+def run_first_launch(argv, timeout, cwd, t0):
+    """The first launch, with stdout/stderr captured to files under RUN_DIR (readable while it runs). On timeout:
+    print the diag lines, THEN kill it, and raise FirstLaunchTimeout. Returns a CompletedProcess like sh()."""
+    os.makedirs(RUN_DIR, mode=0o755, exist_ok=True)
+    with open(FIRST_OUT, "w") as fo, open(FIRST_ERR, "w") as fe:
+        p = subprocess.Popen(argv, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL, cwd=cwd)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            elapsed = "%.0f" % (time.time() - t0)
+            emit_first_launch_diag(p.pid, elapsed)
+            p.kill()
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            raise FirstLaunchTimeout(elapsed)
+    return subprocess.CompletedProcess(argv, rc, _read(FIRST_OUT), _read(FIRST_ERR))
+
+
 def launch(via, prefix, exe, args, cwd="/", timeout=None, first=False):
     argv = launcher_argv(via, prefix, exe, args)
     say("launch via=%s argv=%s" % (via, " ".join(argv)))
     cur = journal_cursor()
     t0 = time.time()
-    try:
+    if first:
+        r = run_first_launch(argv, timeout or LAUNCH_TIMEOUT, cwd, t0)
+    else:
         r = sh(argv, timeout=timeout or LAUNCH_TIMEOUT, cwd=cwd, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        if first:
-            raise FirstLaunchTimeout("%.0f" % (time.time() - t0))
-        raise
     say("launch rc=%d after %.1fs" % (r.returncode, time.time() - t0))
     if first:
         say("first-launch prefix_init_s=%.1f" % (time.time() - t0))
