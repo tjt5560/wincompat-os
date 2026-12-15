@@ -77,3 +77,11 @@ requires = ["python3"]
 expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File"]
 tags = ["fast", "security"]
 timeout = 120
+
+[[test]]
+name = "peloader.fuzz.asan-ubsan"
+cmd = "make -s -C compat/peloader fuzz"
+expect_stdout = ["no sanitizer findings"]
+requires = ["gcc", "make"]
+tags = ["fast", "compat", "fuzz"]
+timeout = 300
