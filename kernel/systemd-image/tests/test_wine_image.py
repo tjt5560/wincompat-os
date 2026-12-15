@@ -175,6 +175,22 @@ if im and os.path.isfile(im) and os.access(dbg, os.X_OK):
     ok("image: tmpfiles d /var/lib/wcos-app/.wcos/prefix 0700 wcos-app wcos-app", ["d", "/var/lib/wcos-app/.wcos/prefix", "0700", "wcos-app", "wcos-app", "-"] in itf, repr(itf))
     su = ent(sh, "wcos-user")
     ok("image: wcos-user password locked", su is not None and su[1][:1] in ("!", "*"), repr(su[1] if su else None))
+    # Wine PE files must have no debug sections (build-image.sh strips them in the WCOS_WINE=1 build).
+    # Fails on a Wine image built before that change; passes once the image is rebuilt.
+    for arch, rel, obj in (("x86_64", "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernel32.dll", "x86_64-w64-mingw32-objdump"),
+                           ("i386", "/usr/lib/i386-linux-gnu/wine/i386-windows/kernel32.dll", "i686-w64-mingw32-objdump")):
+        name = f"image: {arch} kernel32.dll has no .debug_* sections"
+        tool = shutil.which(obj)
+        out = os.path.join(T, f"kernel32-{arch}.dll")
+        subprocess.run([dbg, "-R", f"dump {rel} {out}", f"{im}?offset={off}"], capture_output=True, text=True)
+        if not tool:
+            ok(name, False, f"missing {obj}")
+        elif not os.path.isfile(out) or os.path.getsize(out) == 0:
+            ok(name, False, f"could not read {rel} from the image")
+        else:
+            r = subprocess.run([tool, "-h", out], capture_output=True, text=True)
+            dbgsecs = [l.split()[1] for l in r.stdout.splitlines() if len(l.split()) > 1 and l.split()[1].startswith(".debug_")]
+            ok(name, r.returncode == 0 and not dbgsecs, f"rc={r.returncode} sections={dbgsecs}" if dbgsecs or r.returncode else "")
     shutil.rmtree(T, ignore_errors=True)
 else:
     print("  skip image check (set WCOS_WINE_IMAGE=<built wcos-systemd-wine.img>)")

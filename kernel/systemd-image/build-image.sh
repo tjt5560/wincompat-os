@@ -69,6 +69,10 @@ if [ "$WCOS_WINE" = 1 ]; then
   SHA7=$(python3 -c 'import sys,tomllib; a=[x for x in tomllib.load(open(sys.argv[1],"rb"))["app"] if x["id"]=="7zip-7zr-26.06"]; print(a[0]["sha256"])' "$ROOT/compat/apps/corpus.toml")
   [ -f "$APP7" ] || { echo "no $APP7 (run compat/apps/fetch-apps.sh, official pinned source)"; exit 1; }
   [ "$(sha256sum "$APP7" | cut -d' ' -f1)" = "$SHA7" ] || { echo "7zr.exe sha256 does not match corpus.toml pin $SHA7"; exit 1; }
+  # PE debug strip (below, before mkfs) needs the mingw-w64 binutils; fail early if they are missing
+  for t in x86_64-w64-mingw32-strip i686-w64-mingw32-strip x86_64-w64-mingw32-objdump i686-w64-mingw32-objdump; do
+    command -v "$t" >/dev/null 2>&1 || { echo "WCOS_WINE=1: missing $t (mingw-w64 binutils, needed to strip Wine PE debug info)"; exit 1; }
+  done
 fi
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
@@ -198,9 +202,46 @@ sudo chroot "$DIR" sh -euc '
   mdir -i esp.img -/ ::'
 sudo mv "$T/esp.img" "$ESP_PART"; sudo rm -rf "$T"
 
+# Wine variant only: strip debug info from Wine's PE files (DLLs, EXEs, drivers) in the staged
+# rootfs. Wine copies them into each per-user prefix; with debug info they are 711 + 595 MiB and
+# filled the guest disk (Compat: 7-Zip rc=53, copy error 112). --strip-debug cuts them to about
+# 231 + 216 MiB. Only files that still have .debug_* sections are stripped: mingw strip rewrites
+# the PE TimeDateStamp on every run, so re-stripping a cached rootfs would change the image.
+if [ "$WCOS_WINE" = 1 ]; then
+  for spec in "x86_64-linux-gnu/wine/x86_64-windows x86_64-w64-mingw32" "i386-linux-gnu/wine/i386-windows i686-w64-mingw32"; do
+    read -r rel tc <<<"$spec"; d="$DIR/usr/lib/$rel"
+    sudo test -d "$d" || { echo "WCOS_WINE=1: missing Wine PE directory /usr/lib/$rel in the staged rootfs"; exit 1; }
+    echo "wine PE debug strip: /usr/lib/$rel before $(sudo du -sh "$d" | cut -f1)"
+    # Collect the files that still carry .debug_* sections, then strip them in one batch, the same
+    # as: find "$d" -type f -exec ${tc}-strip --strip-debug {} +
+    # (strip given several files at once also lowers their PE FileAlignment to 0x200, which is
+    # where the measured 231 + 216 MiB comes from; one file per call keeps 0x1000 and saves less).
+    todo=()
+    while IFS= read -r -d '' f; do
+      hdr=$(sudo "${tc}-objdump" -h "$f" 2>&1) || { echo "WCOS_WINE=1: ${tc}-objdump failed on $f: $hdr"; exit 1; }
+      if grep -q '\.debug_' <<<"$hdr"; then todo+=("$f"); fi
+    done < <(sudo find "$d" -type f -print0)
+    if [ "${#todo[@]}" -gt 0 ]; then
+      sudo "${tc}-strip" --strip-debug "${todo[@]}" || { echo "WCOS_WINE=1: ${tc}-strip --strip-debug failed in /usr/lib/$rel"; exit 1; }
+    fi
+    left=0
+    while IFS= read -r -d '' f; do
+      hdr=$(sudo "${tc}-objdump" -h "$f" 2>&1) || { echo "WCOS_WINE=1: ${tc}-objdump failed on $f: $hdr"; exit 1; }
+      if grep -q '\.debug_' <<<"$hdr"; then left=$((left+1)); fi
+    done < <(sudo find "$d" -type f -print0)
+    [ "$left" = 0 ] || { echo "WCOS_WINE=1: $left files in /usr/lib/$rel still have .debug_* sections after strip"; exit 1; }
+    echo "wine PE debug strip: /usr/lib/$rel after  $(sudo du -sh "$d" | cut -f1) (${#todo[@]} files stripped)"
+  done
+fi
+
 # 4) root ext4 from the rootfs dir
 sudo rm -f "$ROOT_PART"; sudo truncate -s "${ROOT_MB}M" "$ROOT_PART"
-sudo mkfs.ext4 -q -F -L wcosroot -d "$DIR" "$ROOT_PART"
+# Wine variant only: 1% reserved blocks instead of 5% (about 113 MiB more usable by wcos-app)
+if [ "$WCOS_WINE" = 1 ]; then
+  sudo mkfs.ext4 -q -F -m 1 -L wcosroot -d "$DIR" "$ROOT_PART"
+else
+  sudo mkfs.ext4 -q -F -L wcosroot -d "$DIR" "$ROOT_PART"
+fi
 
 # 5) GPT disk: 1 MiB, ESP, root (x86-64 root type from the discoverable partitions spec), 1 MiB.
 #    sfdisk comes from the guest rootfs (the host has no partitioning tools).
