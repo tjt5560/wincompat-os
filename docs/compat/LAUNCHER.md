@@ -260,6 +260,16 @@ execs wine with the same clean environment. No firewall re-apply (the scope is a
 relies on systemd tolerating foreign pids in a scope it created (it does track the cgroup, not the pid list).
 The dry-run reports this as `mode=join-scope`.
 
+## 10a. Scan hook before the gate is released (design, agreed with Security)
+
+Design only; not implemented. The agreed D-Bus interface, fail-closed rules and the exact step order are in
+[SCAN_HOOK.md](SCAN_HOOK.md) section 10. In short: after the firewall apply succeeds and before `go` is written to the
+gate FIFO, the helper opens the exe (`O_RDONLY|O_NOFOLLOW`), reads the broker `State`, calls `Scan` (30 s timeout, one
+retry after 500 ms on `Busy`), validates the verdict dict, and re-stats the path right before `go`. Only a `clean`
+verdict continues. Any failure tears the gate down like a failed firewall apply, prints
+`wcos-run: blocked: <file>: <reason>` and exits 126. The join-scope path has no gate, so the scan runs before the
+process starts; the child-exec path inside a scope scans in `wcos-run` before `exec`ing wine.
+
 ## 11. Exit code, stdio, signals
 
 * stdio: sudo with `!use_pty` → helper → `systemd-run` → gate → wine, all inherit fds 0/1/2 unchanged.

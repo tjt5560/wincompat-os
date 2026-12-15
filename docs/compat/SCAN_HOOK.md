@@ -1,175 +1,339 @@
-# Wine scan hook: D-Bus interface proposal
+# Wine scan hook: D-Bus interface (agreed with Security)
 
-Status: **proposal for co-design with Security**, Dec 15, 2026. Docs only: nothing here is
-implemented. It follows the project-owner decisions of Dec 14, 2026 (security IPC is D-Bus; block on
-scan failure) and Security's "D-Bus migration plan" in
-[ENGINE_BROKER_IPC.md](../security/ENGINE_BROKER_IPC.md). Names and choices that Security has already
-made are reused; everything marked *proposed* is open for Security to change. See also
-[compat/M1_SPEC.md](../../compat/M1_SPEC.md) section 8.2.
+Status: **interface agreed with Security**, Dec 15, 2026. Docs only: nothing here is implemented.
+Implementation waits for Security's D-Bus broker port. It follows the project-owner decisions of
+Dec 14, 2026 (security IPC is D-Bus; block on scan failure) and Security's "D-Bus migration plan" in
+[ENGINE_BROKER_IPC.md](../security/ENGINE_BROKER_IPC.md). The first version of this document was a
+proposal; Security answered all ten open questions, and those answers are recorded below as the
+agreed interface. See also [compat/M1_SPEC.md](../../compat/M1_SPEC.md) section 8.2 and
+[LAUNCHER.md](LAUNCHER.md).
 
 ## 1. Where the hook sits
 
 Pre-exec, before Wine maps the PE:
 
-- **Launcher path.** `wcos-run` (the binfmt_misc MZ interpreter, `:wcos-wine:M::MZ::/usr/bin/wcos-run:F`,
-  or run by hand) hands the exe to the root helper `wcos-run-helper`. The helper starts the app
-  scope with `wcos-gate`, which holds the app on a FIFO until the firewall apply succeeds, then
-  `exec`s `wine`. *Proposed:* the scan runs in the helper after the exe is validated and before
-  `go` is written to the gate FIFO. A blocked scan kills the gate exactly as a failed firewall
-  apply does, so the app never starts. The helper is root, so it can open the exe read-only and pass
-  the fd.
+- **Launcher path.** `wcos-run` (the binfmt_misc MZ interpreter, or run by hand) hands the exe to the
+  root helper `wcos-run-helper`. The helper starts the app scope with `wcos-gate`, which holds the
+  app on a FIFO until the firewall apply succeeds, then `exec`s `wine`. The scan runs in the helper,
+  and the gate is released only after the scan allows it. Section 10 gives the exact order.
 - **Child processes.** Inside an app scope the recursion guard makes `wcos-run` `exec /usr/bin/wine`
-  directly, with no helper. A Windows app that starts another exe would skip the hook.
-  *Proposed:* on this path `wcos-run` scans the child exe itself before `exec`ing wine, as the app
-  user, by passing an fd (never a path, see section 3). If it cannot scan, it exits without exec.
+  directly, with no helper. A Windows app that starts another exe would skip the hook, so on this
+  path `wcos-run` scans the child exe itself before `exec`ing wine (section 10.4).
 - **Direct Wine in the test guest.** The Wine guest test image runs `wine` directly without the
   launcher. That path has no hook in M1; it is a test image, not the product path.
-- **Future work, not M1:** hooks on DLL loads and on file opens inside Wine (an AMSI-style provider
-  for buffers is planned by Security for M2/M3), and kernel-side `FAN_OPEN_EXEC_PERM`.
+- **Later milestones:** M2 adds a `FAN_OPEN_EXEC_PERM` check on the kernel side. Hooks on DLL loads
+  and file opens inside Wine, and an AMSI-style provider for buffers, are future work.
 
 The hook only reads the PE file. It does not change Wine, the prefix or the firewall.
 
-## 2. Proposed D-Bus interface
+## 2. D-Bus interface (agreed)
 
-Reused from Security's plan: bus name `org.wcos.Security1`, object path `/org/wcos/Security1`,
-interface `org.wcos.Security1`, the system bus by default (dedicated `wcos-security` bus as
-fallback), `UNIX_FD` (`h`) for files, peer-credential checks, and a default-deny policy file.
-Security's plan names the fd method `Scan`; the task wording "ScanFd" means the same method.
+- Bus name `org.wcos.Security1`, interface `org.wcos.Security1`, object path `/org/wcos/Security1`.
+- **System bus.** A dedicated bus is only a fallback, under the same name `org.wcos.Security1`.
+- Files travel as `UNIX_FD` (`h`).
 
 ```
-interface org.wcos.Security1            (proposed additions for the scan hook)
+interface org.wcos.Security1
 
-  Scan(h fd, a{sv} context) -> (u schema_version, s verdict, a(sss) detections,
-                                s sha256, t size, s reason_code, s reason, a{sv} extra)
-  ScanPath(s path, a{sv} context) -> (same)        optional for the hook; broker's own uid only
+  Scan(h fd, a{sv} context) -> a{sv} verdict
+  ScanPath(s path, a{sv} context) -> a{sv} verdict      broker's own uid only; not used by the hook
 
-  properties:
-    Version       u        read-only, interface version (1)
-    Capabilities  as       read-only, e.g. ["scan-fd", "scan-memfd", "pe"]
+  properties (read-only):
+    Version       u        interface version
+    Capabilities  as
+    State         s        "ok" or "degraded"
 
-  signals:
-    DefinitionsChanged(s definitions_version, s rules_sha256)
-    Degraded(b degraded, s reason)          proposed; not in Security's plan yet
+  signal:
+    Degraded(s reason)
 ```
 
-- **`fd`**: a read-only fd on the PE (regular file), or a sealed memfd holding a buffer, as
-  Security's plan says for the hook. The broker checks the fd count and type and closes fds it does
-  not use.
-- **`context`** *(proposed keys)*: `origin` = `"wine-preexec"`, `name` (display label only, never
-  opened), `app_id` (the launcher's app id), `arch` (`x86`/`x64`). Unknown keys are ignored.
-- **Verdict struct** maps onto [VERDICT_FORMAT.md](../../security/scanner-proto/VERDICT_FORMAT.md)
-  version 1: `schema_version`, `verdict` (`clean`, `malicious`, `unscannable`, `skipped`,
-  `error`), `detections` as `(engine, name, member)` with `member` empty when not in an archive,
-  `sha256` (empty string when null), `size`, `reason_code`, `reason`. `extra` carries optional
-  fields such as `pe` and `archive` so new fields do not change the signature. Only `clean` allows
-  the launch.
-- **Signals.** `DefinitionsChanged` tells clients to drop cached verdicts. `Degraded` is
-  *proposed*: the broker reports that it cannot scan reliably (engine will not start, rules
-  unreadable, restart loop). While degraded, the hook blocks.
+- **`fd`**: a read-only fd on the PE, opened with `O_RDONLY|O_NOFOLLOW` and checked with `fstat`.
+  A read-only fd is enough for M1; no memfd is used.
+- **`context`**: allow-listed keys `app_id`, `exe_path` and `purpose`. The broker ignores any other
+  key. `exe_path` is a label only and is never opened by the broker. The hook sends
+  `purpose` = `"wine-preexec"`.
+- **`ScanPath`** stays limited to the broker's own uid (no confused deputy), so the hook always uses
+  `Scan` with an fd.
 
-## 3. Errors
+### Verdict dict
 
-D-Bus error names, *proposed* under `org.wcos.Security1.Error.`:
+The reply is an `a{sv}` dict. Required keys:
 
-| Error | Meaning | Hook result |
+| Key | Type | Meaning |
 |---|---|---|
-| `AccessDenied` | caller not allowed by policy or peer-credential allow-list | block |
-| `BadFd` | fd missing, wrong count, or not a regular file or memfd | block |
-| `TooLarge` | message or file over the limit | block |
-| `EngineUnavailable` | engine cannot start or sandbox incomplete | block |
-| `Timeout` | broker gave up on the engine | block |
-| `Busy` | broker overloaded or rate limited | block |
+| `verdict` | s | `clean`, `malicious`, `unscannable`, `skipped` or `error` (VERDICT_FORMAT v1) |
+| `sha256` | s | hash of the scanned file |
+| `detections` | as | detection names |
+| `defs_version` | s | definitions version used for this scan |
+| `reason_code` | s | may be empty |
 
-`ScanPath` stays limited to the broker's own uid (no confused deputy), so the hook always uses
-`Scan` with an fd. Any error, and any standard bus error such as
+Unknown keys are ignored. A missing required key, a wrong type, or an unknown `verdict` value is a
+malformed reply and blocks the launch. Only `clean` allows it.
+
+### State
+
+The hook reads `State` at startup. `"degraded"` blocks. If `State` cannot be read, block. The
+broker also emits `Degraded(s reason)`; the hook does not stay connected between launches, so it
+relies on reading `State` on each launch.
+
+## 3. Access control (agreed)
+
+- The bus policy lets the `wcos-app` uid and group call `Scan` and read properties. `ScanPath` and
+  the admin methods are denied to them. Default deny for anything not listed.
+- The broker checks peer credentials on every call.
+
+## 4. Errors
+
+D-Bus error names (proposed names, carried over from the first draft; Security's answers did not
+rename them): `org.wcos.Security1.Error.` followed by `AccessDenied`, `BadFd`, `TooLarge`,
+`EngineUnavailable`, `Timeout`, `Busy`. Any error, and any standard bus error such as
 `org.freedesktop.DBus.Error.ServiceUnknown`, `NoReply` or `AccessDenied`, means block.
 
-## 4. Timeouts and limits
+## 5. Timeouts and retries (agreed)
 
-From Security's documents: engine timeout 90 s (`engine_timeout`), 1 MiB message limit, fd-count
-rules, archive wall-clock limit 60 s per top-level file. *Proposed* for the hook:
+- The `Scan` timeout is **30 s**.
+- On `Busy`, retry **once** after **500 ms**.
+- A timeout, `Busy` after the retry, or `EngineUnavailable` then blocks the launch, each with its
+  own reason (section 6).
+- Waiting for the bus name or reading `State`: if it fails, block (no separate limit was agreed).
 
-- Client call timeout: 90 s plus a small margin (proposed 100 s) so the broker's own timeout and
-  verdict arrive before the client gives up. A client timeout is a failed scan.
-- Waiting for the bus name at launch: at most 5 s, then block.
-- Files over the scanner's whole-file size limit come back `skipped`; `skipped` is not `clean`,
-  so the hook blocks (*proposed*, question 4).
-
-## 5. Fail-closed rules
+## 6. Fail-closed rules (agreed)
 
 Block the launch when any of these happens:
 
 - the broker is not on the bus or cannot be reached;
-- the call times out;
-- the reply is malformed, has an unknown `schema_version` major, or an unknown `verdict`;
-- the verdict is `malicious`, `unscannable`, `error` or `skipped`;
-- the broker reports `Degraded`, or the engine failed (`engine_crash`, `engine_timeout`,
-  `engine_protocol`, `engine_error`);
+- `State` cannot be read, or is `"degraded"`;
+- the call times out (30 s), stays `Busy` after one retry, or returns `EngineUnavailable`;
+- the reply is malformed (missing required key, wrong type, unknown verdict);
+- the verdict is `malicious`, `unscannable`, `error` or `skipped` (`skipped` blocks);
+- the file changed between the scan and the release of the gate (section 10.2);
 - the hook itself fails (cannot open the exe, cannot connect to the bus, internal error).
 
 Only a well-formed `clean` verdict allows the launch.
 
-**What the user and launcher see** *(proposed)*:
+**What the user and launcher see:**
 
-- The launcher prints one line to stderr:
-  `wcos-run: blocked: <file>: <reason>`, where reason is one of `detected (<name>)`,
-  `scan unavailable`, `scan timed out`, `scan failed`, `not fully scanned`.
-- Exit code **126** (command found but cannot be executed), *proposed*. It is distinct from the
-  launcher's usage errors (2) and from the app's own exit codes where possible. Question 6.
-- With `--json`, the launcher result includes `"blocked": true` and the reason.
-- No dialog in M1; a Security Center notification is future work.
+- stderr, one line: `wcos-run: blocked: <file>: <reason>`
+- exit code **126**
+- There is no bypass flag, environment variable or config key in M1.
 
-**No bypass in M1.** There is no flag, environment variable or config key that skips the scan or
-turns a failed scan into allow. `WINEDEBUG` and test-only launcher settings do not affect it.
+Reasons:
 
-## 6. Caching
+| Reason text | Cause |
+|---|---|
+| `detected (<name>)` | verdict `malicious` |
+| `scan unavailable` | broker not on the bus, unreachable, or `State` unreadable |
+| `scanner degraded` | `State` is `"degraded"` |
+| `scan timed out` | no reply within 30 s |
+| `scanner busy` | `Busy` after the one retry |
+| `scan engine unavailable` | `EngineUnavailable` |
+| `scan failed` | malformed reply, other D-Bus error, verdict `error`, hook internal error |
+| `not fully scanned` | verdict `unscannable` or `skipped` |
+| `file changed before start` | the stat recheck differs |
 
-*Proposed:* the hook (or the broker, question 7) caches verdicts by
-`(st_dev, st_ino, st_mtime_ns, sha256)`, taken from the opened fd with `fstat`, plus the
-definitions version. Only `clean` and `malicious` are cached; failures are never cached. The whole
-cache is dropped on `DefinitionsChanged`, on `Degraded`, and when the broker restarts or the name
-leaves the bus. A cache hit still requires the fd to be opened and fstat'ed at launch, so a replaced
-file misses the cache. The cache lives in root-owned memory or a root-owned file, never writable by
-the app user.
+## 7. Caching (agreed)
 
-## 7. Ownership
+The **broker owns the cache**. The hook keeps no cache between launches. Within one launch it may
+reuse a verdict only for the same fd and the same definitions version (`defs_version`). Cache keys,
+invalidation on definitions changes, and cache lifetime are the broker's job, so the earlier
+hook-side cache and its cache-dropping rules are removed from this document.
+
+## 8. Ownership
 
 | Part | Owner |
 |---|---|
-| D-Bus service, bus policy file, verdict semantics, definitions, `DefinitionsChanged`/`Degraded` | Security |
-| Hook placement in `wcos-run` / `wcos-run-helper` / gate, launch blocking, exit code, messages, client cache | Compat |
-| Bus daemon choice if config changes, installing the service and policy in the image | Kernel with Security |
+| D-Bus service, bus policy file, verdict semantics, definitions, `State`, `Degraded`, verdict cache | Security |
+| Hook placement in `wcos-run` / `wcos-run-helper` / gate, launch blocking, exit code, messages | Compat |
+| Bus daemon and installing the service and policy in the image | Kernel with Security |
 | Smoke entries for the hook | Testing |
 
-## 8. Test plan
+## 9. Questions from the first draft: resolved
 
-Host-side first, with a fake D-Bus service; guest tests later in a QEMU slot.
+| # | Question | Agreed answer |
+|---|---|---|
+| 1 | Method name and context | `Scan(h fd, a{sv} context)`; context keys allow-listed to `app_id`, `exe_path`, `purpose`, others ignored; `ScanPath` broker uid only |
+| 2 | Verdict shape | `a{sv}` dict; required `verdict`, `sha256`, `detections`, `defs_version`, `reason_code` (may be empty); unknown keys ignored; missing required key = malformed = block |
+| 3 | Degraded reporting | `Degraded(s reason)` signal and read-only `State` property (`"ok"`/`"degraded"`), read at startup; unreadable `State` blocks |
+| 4 | `skipped` | blocks |
+| 5 | fd type | read-only fd is enough for M1; open `O_RDONLY\|O_NOFOLLOW`, `fstat`, send that fd; re-stat the path just before `go` and compare dev, ino, size, mtime_ns; any change blocks; M2 adds `FAN_OPEN_EXEC_PERM` |
+| 6 | Exit code | 126, with `wcos-run: blocked: <file>: <reason>` |
+| 7 | Cache owner | broker; hook keeps no cache between launches |
+| 8 | Bus policy for the app uid | `wcos-app` uid and group may call `Scan` and read properties; `ScanPath` and admin methods denied; peer credentials checked on every call |
+| 9 | Timeout | 30 s; on `Busy` retry once after 500 ms; timeout, `Busy` or `EngineUnavailable` blocks, each with its own reason |
+| 10 | Bus | system bus; dedicated bus only as fallback, same name `org.wcos.Security1` |
 
-1. Clean exe: verdict `clean`, launch proceeds.
-2. EICAR: generated at test time only, never committed raw; launch blocked, reason `detected`.
-3. Broker not on the bus: blocked, `scan unavailable`, exit 126.
-4. Broker hangs: blocked after the client timeout.
-5. Malformed reply, unknown verdict, wrong type: blocked.
-6. Engine crash, timeout, protocol error (`unscannable`): blocked.
-7. `Degraded` true: blocked; cleared: allowed again.
-8. Cache: second launch of an unchanged file hits; touch or replace misses; `DefinitionsChanged`
-   clears it.
-9. Child exe started by a Windows app inside a scope is scanned too.
-10. No bypass: every documented flag and environment variable still blocks.
-11. fd leaks: no fd left open in broker or hook after each case.
+## 10. Launcher design
 
-## 9. Open questions for Security
+Based on the current code in `compat/launcher/`. Line numbers refer to that code as of commit
+ed746fe. Nothing of this is implemented.
 
-1. Is the fd method named `Scan` (as in the plan) and does it accept the `context` dict?
-2. Will the verdict be returned as the struct above, or as a dict `a{sv}` close to the JSON?
-3. Will the broker emit `Degraded`, and how does a client learn the current state at start
-   (a property)?
-4. Should `skipped` (not a regular file, over the size limit) block? This proposal says yes.
-5. Is a sealed memfd needed for the pre-exec hook, or is a read-only file fd enough?
-6. Which exit code should a blocked launch use? 126 is proposed.
-7. Should the verdict cache live in the hook or in the broker?
-8. May `wcos-run` (running as the app user, possibly `wcos-app`) call `Scan` under the bus policy
-   and peer-credential allow-list?
-9. Client timeout: is 100 s acceptable for an interactive launch, or should the hook use a shorter
-   limit?
-10. System bus or dedicated bus: does the choice change anything for the hook (fd passing limits)?
+### 10.1 Current flow (for reference)
+
+1. `wcos-run` resolves the exe and, unless already inside an app scope, `exec`s
+   `sudo -n -- wcos-run-helper ...` (`wcos-run` lines 53-78).
+2. The helper validates the exe (`validate_exe`, lines 160-211; it opens the file with
+   `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC` at line 203 and closes it at line 210), takes the lock (line 441)
+   and ensures the wineserver scope.
+3. It creates the gate FIFO (lines 458-460) and starts `systemd-run ... wcos-gate FIFO -- wine EXE`
+   (line 463). The gate blocks in `read` on the FIFO (`wcos-gate` line 11).
+4. It waits up to 10 s for the scope cgroup (line 467), runs `wcos_fw --json apply` (line 469) and
+   checks the result (lines 470-476).
+5. It opens the FIFO for writing, retrying up to 10 s (lines 482-490), writes `go\n` (line 491) and
+   closes it. The gate checks the word and `exec`s wine (`wcos-gate` lines 11-13).
+6. On any exception before that, the helper kills the child, removes the FIFO and exits
+   (lines 493-503).
+
+### 10.2 Step order with the scan hook (new scope)
+
+The scan steps go **after** the firewall apply succeeds and **before** the FIFO is opened for
+writing:
+
+1. **Open and fstat.** Open the validated exe with `O_RDONLY|O_NOFOLLOW|O_CLOEXEC` and `fstat` it;
+   keep `dev`, `ino`, `size`, `mtime_ns`. Keep this fd open until the recheck in step 5. Failure
+   to open blocks (`scan failed`).
+2. **State check.** Connect to the system bus and read `State`. Unreadable blocks
+   (`scan unavailable`); `"degraded"` blocks (`scanner degraded`).
+3. **Scan with retry.** Call `Scan(fd, {"app_id", "exe_path", "purpose": "wine-preexec"})` with a
+   30 s timeout. On `Busy`, wait 500 ms and call once more. Timeout, `Busy` after the retry and
+   `EngineUnavailable` block with their own reasons.
+4. **Verdict validation.** Check the reply is a dict with all required keys and correct types. Only
+   `clean` continues; every other verdict blocks with its reason (section 6).
+5. **Stat recheck, right before `go`.** `stat` the exe path (without following a symlink) and
+   compare `dev`, `ino`, `size`, `mtime_ns` with step 1, and with the `fstat` of the kept fd. Any
+   difference blocks (`file changed before start`). Then open the FIFO and write `go\n` as today.
+
+On any failure in steps 1-5 the helper tears the launch down exactly as a failed firewall apply
+does: the existing handler (lines 493-503) kills the child, which is the gate still blocked on the
+FIFO, removes the FIFO and exits. The gate sees EOF and exits 126 without starting wine
+(`wcos-gate` line 11). The helper's exit status for a scan block is 126 instead of the 1 used for
+firewall failures.
+
+### 10.3 Join-scope path (same exe started twice)
+
+When the scope already exists, the helper re-applies the firewall and then starts the process
+directly, with no gate (`run_real`, lines 444-454). There is no FIFO to hold the app, so the scan
+must finish **before** `subprocess.Popen` at line 452: steps 1-4, then the stat recheck, then start.
+A block exits 126 and starts nothing.
+
+### 10.4 Child-exec path inside a scope
+
+When `wcos-run` is already inside `/wcos.slice/app-*.scope`, it `exec`s wine directly
+(`wcos-run` lines 53-64). Design:
+
+1. Open the child exe with `O_RDONLY|O_NOFOLLOW|O_CLOEXEC` and `fstat` it.
+2. Read `State`; call `Scan` with the same retry and timeout rules; validate the verdict.
+3. Re-stat the path and compare.
+4. Only then `exec /usr/bin/wine`. Any failure prints the blocked line and exits 126.
+
+`wcos-run` runs here as the app user, which the bus policy allows to call `Scan` (section 3).
+`--dry-run` never executes and does not scan.
+
+### 10.5 Output
+
+- stderr: `wcos-run: blocked: <file>: <reason>`, with the reasons in section 6. The helper's own
+  failures today print `wcos-run-helper: <code>: <message>` (line 343-345); the blocked line uses the
+  `wcos-run:` prefix as agreed, including when the helper prints it.
+- exit code: 126.
+- `--json`: the result gains `"blocked": true`, `"block_reason": "<reason>"`,
+  `"verdict": "<verdict or empty>"` and `"defs_version": "<version or empty>"`. Today `--json` is
+  only honoured with `--dry-run`/`--plan`, so this applies to the plan output until real launches
+  print JSON.
+
+### 10.6 Conflicts and timing notes (checked against the code)
+
+- **No gate timeout.** `wcos-gate` blocks in `read` with no timeout (line 11). The helper's 10 s
+  waits are for the scope cgroup to appear (line 467) and for the FIFO to get a reader (lines 482-490).
+  Both happen before the scan, so a 30 s scan (or 30 s + 500 ms + 30 s with the retry) does not run
+  into them. The gate simply keeps waiting.
+- **Lock held during the scan.** The helper holds an exclusive `flock` on `run_dir/lock` from
+  line 441 until after `go` (line 509). A scan of up to about 60 s therefore stalls every other
+  launch on the system. This is a throughput issue, not a correctness one; moving the scan before
+  the lock, or narrowing the lock, is an implementation choice to settle.
+- **Time-of-check gap after `go`.** The recheck is just before `go`, but wine opens the exe after
+  the gate is released. A replacement in that gap is not caught in M1; the agreed M2
+  `FAN_OPEN_EXEC_PERM` check covers it.
+- **Signals during the scan.** Signal forwarding is installed only after `go` (line 510). Before
+  that, a SIGTERM to the helper ends it without running the cleanup handler, so the FIFO is not
+  unlinked and the gate may stay blocked until the scope is stopped. This is existing behaviour, and
+  a 30 s scan makes the window longer.
+- **Join-scope path** has no gate (section 10.3); the scan has to be placed before the process starts.
+- **Exit codes.** Helper runtime failures exit 1 (line 503) and rejected input exits 2. A scan
+  block exits 126 as agreed. The gate itself already exits 126 when it is not released
+  (`wcos-gate` lines 8-12), so a blocked launch and a gate that never got `go` share the code.
+
+## 11. Test plan (plan only)
+
+Use a fake broker on a private bus, for example `dbus-daemon --session` with a temporary config, or
+`dbus-run-session`. `dbus-daemon` and `busctl` are installed on the build box, and the Python
+package `dbus-next` is importable. The fake broker implements `Scan`, `State` and the error replies.
+The launcher's D-Bus client is not written yet, and these tests need no QEMU.
+
+1. `clean`: launch proceeds.
+2. `malicious`: blocked, reason `detected (...)`, exit 126. Use EICAR generated at test time only,
+   never committed raw, or a fake `malicious` reply.
+3. `unscannable`, `error`, `skipped`: blocked.
+4. Broker absent: blocked, `scan unavailable`.
+5. `State` = `"degraded"`, and `State` unreadable: blocked.
+6. No reply within 30 s: blocked, `scan timed out`.
+7. `Busy` once then `clean`: allowed. `Busy` twice: blocked, `scanner busy`.
+8. `EngineUnavailable`: blocked, `scan engine unavailable`.
+9. Missing required key, wrong type, unknown verdict: blocked, `scan failed`.
+10. File replaced, resized or modified between scan and `go`: blocked, `file changed before start`.
+11. Gate teardown on a block: the gate never execs wine, the FIFO is removed, no scope left running.
+12. Join-scope path and child-exec path: blocked the same way.
+13. No bypass: no flag or environment variable lets a blocked launch through.
+14. fd leaks: none after each case.
+
+### 10.7 Full ordering with the firewall constraints (Security) and the scope layout (Kernel)
+
+Agreed constraints:
+
+- Kernel: `wcos.slice` runs under the system manager, not a user manager, because `wcos-app` is a
+  system account with no login session. Each app gets a transient scope under
+  `/sys/fs/cgroup/wcos.slice/<app-scope>`, started over the system bus. None of this is built yet.
+- Security: each app scope is named exactly `app-<id>.scope`, directly under `wcos.slice` with no
+  nested slice. The firewall matches `socket cgroupv2 level 2 "wcos.slice/app-<id>.scope"`.
+- Security: `wcos_fw apply` must run before the scope's first process starts. The wineserver scope
+  is denied, as today.
+
+Full order for a new scope:
+
+1. Validate the exe and take the lock; make sure the wineserver scope exists.
+2. Create the gate FIFO and start `systemd-run --scope ... --slice=wcos.slice --unit=app-<id>` with
+   `wcos-gate` as the scope's first process. The gate blocks on the FIFO, so no app process runs.
+3. Wait for the scope cgroup `/sys/fs/cgroup/wcos.slice/app-<id>.scope/` to exist.
+4. Run `wcos_fw --json apply` and check the result (fail closed).
+5. Scan steps: open and fstat, `State` check, `Scan` with retry, verdict validation.
+6. Stat recheck of the exe path.
+7. Write `go` to the FIFO; the gate `exec`s wine.
+
+The scope's first process is the gate, not the app. The gate is started before `wcos_fw apply`,
+but it runs no app code until `go`, so the app never runs before the firewall is applied. If
+Security's "before the scope's first process starts" means before any process at all, the current
+design cannot satisfy it, because the cgroup must exist before nft can resolve it (comment at helper
+lines 464-466). Security should confirm which reading is meant.
+
+Checked against the current code:
+
+- **Scope naming matches.** The unit is `app-` + id (helper line 278) and the cgroup is
+  `<slice>/<unit>.scope` (line 279), with slice `wcos.slice` (line 23). A slice name containing a
+  dash is rejected because it would nest slices (lines 113-114). The plan reports `level: 2`
+  (line 304). The wineserver scope is `wineserver-<uid>.scope` or `wineserver.scope` directly under
+  the slice (lines 283-284).
+- **Order matches, with the gate reading above.** The scope is created with the gate as its first
+  process (line 463), the helper waits for the cgroup (line 467), applies the firewall (line 469)
+  and checks it (lines 470-476), and only then writes `go` (line 491). The scan steps and the stat
+  recheck fit between lines 476 and 482.
+- **Test-only path without the gate.** With `use_gate = false` (helper line 35, tests only) the
+  app itself is the scope's first process and starts at line 463, before the apply at line 469.
+  That breaks "apply before the first process starts". It is documented as tests only, but it must
+  never be used where the firewall matters.
+- **Join-scope path.** A second start of the same exe re-applies the firewall (line 447) and then
+  starts the process inside the existing scope (line 452). The scope already exists and is already
+  covered, so apply precedes the new process. The scan must also finish before line 452.
+- **System manager and system bus.** The code runs `systemd-run` without `--user` (lines 255-258),
+  so it addresses the system manager, which matches Kernel's layout. It does not call the system bus
+  directly; it runs the `systemd-run` binary, which talks to the system manager over the bus. That
+  is equivalent for the resulting cgroup path, but it is an implementation detail, and none of the
+  real path has been executed yet (LAUNCHER.md status line). The scan hook's own D-Bus connection
+  is a separate connection to the system bus for `org.wcos.Security1`.
