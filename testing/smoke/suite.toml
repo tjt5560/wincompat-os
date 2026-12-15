@@ -269,16 +269,16 @@ tags = ["slow", "boot", "kernel"]
 timeout = 300
 
 # Phase 1 slot 3: systemd image + Security's sec3 payload via --extra-units (Kernel 995764a).
-# Passed in slot 3 run 4 on b1b9088e...abdf (HEAD 3f5d0bd, Security 05c2f4d CAP_SETUID fix):
-# testing/results/20261215-015552-box-sec3/slot3-run4-serial.log. Markers are Security's final list.
+# Strict 13/0 (Security 4a600b9): broker-restart limit 8000 ms under TCG, 2000 ms under KVM; KVM repeats
+# pending on the test mini PC. broker-restart, broker-not-ready and broker-app-id must PASS (no NOT-RUN).
 # The payload prefers a tracked security/scanner-proto/guest/sec3-units and falls back to the
 # git-ignored results copy; SKIP (77) if neither exists.
 [[test]]
 name = "boot.qemu.slot3-security"
 cmd = "test -e kernel/systemd-image/work/wcos-systemd.img || { echo 'SKIP: kernel/systemd-image/work/wcos-systemd.img missing'; exit 77; }; test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; U=security/scanner-proto/guest/sec3-units; [ -d $U ] || U=testing/results/20261215-015552-box-sec3/sec3-units; [ -d $U ] || { echo 'SKIP: sec3 payload missing'; exit 77; }; echo \"slot3 payload: $U\"; kernel/systemd-image/systemd-boot-test.sh --extra-units $U"
 requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
-expect_stdout = ["systemd-boot-test: 13 passed, 0 failed", "WCOS-BOOTCHECK: OK", "WCOS-SELFTEST: phase1-slot3", "WCOS-SYSTEMD-OK", "wcos-broker: CAPS euid=0", "CAP_SETUID=yes", "sandbox: ok unshare=netns drop=ok", "WCOS-SEC: broker-reload PASS RELOAD signal=HUP", "WCOS-SEC: hook-blocks-eicar PASS rc=126", "WCOS-SEC: launch-blocked-masked PASS rc=126 scan unavailable", "WCOS-SEC: summary 10 passed, 0 failed", "WCOS-SEC: DONE"]
-forbid_stdout = ["CAP_SETUID=no", "CAPS WARNING", "drop=setuid EPERM", "engine start failed", "WCOS-SYSTEMD-FAIL", "WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN", "WCOS-SEC: files FAIL", "WCOS-SEC: broker-activation FAIL", "WCOS-SEC: scan-clean FAIL", "WCOS-SEC: scan-eicar FAIL", "WCOS-SEC: broker-reload FAIL", "WCOS-SEC: scan-after-reload FAIL", "WCOS-SEC: hook-allows-clean FAIL", "WCOS-SEC: hook-blocks-eicar FAIL", "WCOS-SEC: broker-reactivation FAIL", "WCOS-SEC: launch-blocked-masked FAIL"]
+expect_stdout = ["systemd-boot-test: 13 passed, 0 failed", "WCOS-BOOTCHECK: OK", "WCOS-SELFTEST: phase1-slot3", "WCOS-SYSTEMD-OK", "wcos-broker: CAPS euid=0", "CAP_SETUID=yes", "sandbox: ok unshare=netns drop=ok", "WCOS-SEC: broker-reload PASS RELOAD signal=HUP", "WCOS-SEC: hook-blocks-eicar PASS rc=126", "WCOS-SEC: launch-blocked-masked PASS rc=126 scan unavailable", "WCOS-SEC: summary 13 passed, 0 failed", "WCOS-SEC: broker-restart PASS ", "limit_ms=8000", "virt=tcg", "WCOS-SEC: broker-not-ready PASS first_scan=NotReady", "WCOS-SEC: broker-app-id PASS app_id=sec3probe", "reason=scope", "outside_reason=not_app_scope", "wcos-broker: TEST-HOOK engine_delay_ms=", "wcos-broker: BUS-NAME owned ms=", "wcos-broker: ENGINE ready ms=", "wcos-broker: SCAN app_id=sec3probe reason=scope", "WCOS-SEC: DONE"]
+forbid_stdout = ["CAP_SETUID=no", "CAPS WARNING", "drop=setuid EPERM", "engine start failed", "WCOS-SYSTEMD-FAIL", "WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN", "NOT-RUN", "reason=too-slow", "answer=unknown", "VERDICT-DURING-LOAD", "BLOCKER-cgroup-unreadable", "WCOS-SEC: scan-eicar FAIL verdict=clean", "WCOS-SEC: files FAIL", "WCOS-SEC: broker-activation FAIL", "WCOS-SEC: scan-clean FAIL", "WCOS-SEC: scan-eicar FAIL", "WCOS-SEC: broker-reload FAIL", "WCOS-SEC: scan-after-reload FAIL", "WCOS-SEC: hook-allows-clean FAIL", "WCOS-SEC: hook-blocks-eicar FAIL", "WCOS-SEC: broker-reactivation FAIL", "WCOS-SEC: broker-restart FAIL", "WCOS-SEC: broker-app-id FAIL", "WCOS-SEC: broker-not-ready FAIL", "WCOS-SEC: launch-blocked-masked FAIL"]
 tags = ["slow", "boot", "security"]
 timeout = 400
 
