@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Local mirror of .github/workflows/ci.yml (no Docker/act on the reference box).
+#
+#   testing/ci_local.sh [--job build-test|boot|all] [--allow-qemu] [--rebuild-kernel] [--keep-worktree]
+#
+# Runs the workflow's jobs from a throw-away git worktree of HEAD, so uncommitted edits by other
+# people or bots on the shared box neither leak into nor break the result (and they are NOT tested:
+# the summary says how many uncommitted files were left out). Nothing is installed: missing tools
+# make a job SKIP. Output (git-ignored): testing/results/ci-local/<id>/
+#   build-test.log  boot.log  smoke-results/  ci-local-summary.json
+#
+# Jobs (see ci.yml):
+#   build-test  make -B fixtures; make test; smoke.py --tags compat
+#   boot        [make kernel, only with --rebuild-kernel]; kernel/boot/boot-test.sh <bzImage-wcos>
+# The boot job starts QEMU, so it is guarded: it reports SKIP (never PASS) unless --allow-qemu is
+# given AND no QEMU/kernel build is running AND docs/WORKBOARD.md announces no rebuild.
+#
+# Exit: 0 all selected jobs passed | 1 a job failed | 2 usage / environment error | 3 incomplete
+# (nothing failed but at least one job was skipped, so the result is NOT a full pass).
+set -uo pipefail
+
+JOB=all; ALLOW_QEMU=0; REBUILD=0; KEEP=0
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --job) [ $# -ge 2 ] || { echo "ci-local: --job needs a value" >&2; exit 2; }; JOB=$2; shift ;;
+    --job=*) JOB=${1#--job=} ;;
+    --allow-qemu) ALLOW_QEMU=1 ;;
+    --rebuild-kernel) REBUILD=1 ;;
+    --keep-worktree) KEEP=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "ci-local: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$JOB" in build-test|boot|all) ;; *) echo "ci-local: --job must be build-test, boot or all (got '$JOB')" >&2; exit 2 ;; esac
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(git -C "$HERE" rev-parse --show-toplevel)" || { echo "ci-local: not inside a git repo" >&2; exit 2; }
+ID="$(date +%Y%m%d-%H%M%S)-$(printf '%04x' $RANDOM)"
+OUT="$REPO/testing/results/ci-local/$ID"
+WT="$OUT/worktree"
+mkdir -p "$REPO/testing/results/ci-local"
+mkdir "$OUT" || { echo "ci-local: cannot create $OUT" >&2; exit 2; }
+if ! git -C "$REPO" check-ignore -q "$OUT/x"; then
+  echo "ci-local: $OUT is not git-ignored; refusing to write results there" >&2; rmdir "$OUT"; exit 2
+fi
+STEPS="$OUT/steps.tsv"; JOBS="$OUT/jobs.tsv"; : > "$STEPS"; : > "$JOBS"
+STARTED="$(date -Iseconds)"
+SHA="$(git -C "$REPO" rev-parse HEAD)"
+UNTESTED="$(git -C "$REPO" status --porcelain | wc -l)"
+
+cleanup() {
+  local rc=$?
+  if [ "$KEEP" -eq 0 ] && [ -e "$WT" ]; then
+    [ -L "$WT/kernel/boot/work" ] && rm -f "$WT/kernel/boot/work"   # never follow it into the shared tree
+    git -C "$REPO" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf --one-file-system "$WT"
+    git -C "$REPO" worktree prune
+  fi
+  return $rc
+}
+trap cleanup EXIT
+trap 'echo "ci-local: interrupted" >&2; exit 130' INT TERM
+
+echo "ci-local: run $ID, HEAD $(git -C "$REPO" rev-parse --short HEAD), $UNTESTED uncommitted path(s) in the main tree are NOT tested"
+git -C "$REPO" worktree add --detach "$WT" HEAD >/dev/null 2>&1 || { echo "ci-local: git worktree add failed" >&2; exit 2; }
+
+LOG=/dev/null
+record_job() {  # name status seconds reason   (a skip reason is also written to the job log)
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$JOBS"
+  [ "$2" = skip ] && echo "SKIP: $4" >> "$LOG"
+  return 0
+}
+missing_cmds() { local m=() c; for c in "$@"; do command -v "$c" >/dev/null 2>&1 || m+=("$c"); done; echo "${m[*]:-}"; }
+run_step() {  # run_step <job> <step name> <timeout s> <cmd...>   (runs in the worktree, appends to $LOG)
+  local job=$1 name=$2 limit=$3 s=$SECONDS rc; shift 3
+  echo "=== [$job] $name :: $*" | tee -a "$LOG"
+  ( cd "$WT" && timeout -k 10 "$limit" "$@" ) 2>&1 | tee -a "$LOG"; rc=${PIPESTATUS[0]}
+  echo "=== [$job] $name -> exit $rc ($((SECONDS - s))s)" | tee -a "$LOG"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$job" "$name" "$([ "$rc" -eq 0 ] && echo pass || echo fail)" "$((SECONDS - s))" "$rc" "$*" >> "$STEPS"
+  return "$rc"
+}
+
+job_build_test() {
+  local j=build-test t0=$SECONDS m; LOG="$OUT/build-test.log"; : > "$LOG"
+  m="$(missing_cmds git make gcc python3 x86_64-w64-mingw32-gcc i686-w64-mingw32-gcc)"
+  if [ -n "$m" ]; then
+    record_job $j skip 0 "missing dependencies: $m (nothing was installed; see tools/install-deps.sh)"; return; fi
+  ( cd "$WT/compat/peloader/fixtures/bin" && sha256sum ./*.exe ) > "$OUT/fixtures.before" 2>/dev/null
+  # -B: a fresh checkout has near-equal mtimes, so plain make may skip the rebuild ci.yml intends.
+  run_step $j "rebuild PE fixtures from source" 300 make -B fixtures \
+    || { record_job $j fail $((SECONDS - t0)) "step 'rebuild PE fixtures' failed"; return; }
+  ( cd "$WT/compat/peloader/fixtures/bin" && sha256sum ./*.exe ) > "$OUT/fixtures.after" 2>/dev/null
+  run_step $j "unit + ASan + CLI tests" 900 make test \
+    || { record_job $j fail $((SECONDS - t0)) "step 'make test' failed"; return; }
+  run_step $j "compat smoke tests" 900 python3 testing/smoke/smoke.py --tags compat
+  local rc=$?
+  [ -d "$WT/testing/results" ] && cp -a "$WT/testing/results" "$OUT/smoke-results"   # the 'upload-artifact' step
+  if [ $rc -ne 0 ]; then record_job $j fail $((SECONDS - t0)) "step 'compat smoke tests' failed"; return; fi
+  record_job $j pass $((SECONDS - t0)) ""
+}
+
+boot_guard() {  # prints the reason to skip, or nothing when it is safe to boot
+  local pids row cwd p
+  [ "$ALLOW_QEMU" -eq 1 ] || { echo "QEMU not allowed: pass --allow-qemu to run the boot job"; return; }
+  pids="$(pgrep -x 'qemu-system.*' | tr '\n' ' ')"; pids="$(echo $pids)"
+  [ -z "$pids" ] || { echo "a QEMU is already running (pid $pids); not starting another"; return; }
+  if pgrep -f 'kernel/boot/build-kernel\.sh' >/dev/null; then echo "a kernel build is running (build-kernel.sh)"; return; fi
+  for p in $(pgrep -x make); do
+    cwd="$(readlink "/proc/$p/cwd" 2>/dev/null)"
+    case "$cwd" in */kernel/boot/work/linux-*) echo "a kernel build is running (make in $cwd, pid $p)"; return ;; esac
+  done
+  row="$(grep -E '^\|' "$REPO/docs/WORKBOARD.md" 2>/dev/null | grep -viE '^\| *(Owner|-)' | grep -v '^| *TestBot' \
+         | grep -iE 'rebuild|kernel build|make kernel|build-kernel' | head -1 | cut -c1-140)"
+  [ -z "$row" ] || { echo "WORKBOARD announces a rebuild: $row"; return; }
+}
+
+job_boot() {
+  local j=boot t0=$SECONDS m why K; LOG="$OUT/boot.log"; : > "$LOG"
+  if [ "$JOB" = all ] && ! grep -q '^build-test	pass' "$JOBS"; then
+    record_job $j skip 0 "needs build-test, which did not pass"; return; fi
+  why="$(boot_guard)"
+  [ -z "$why" ] || { record_job $j skip 0 "$why"; return; }
+  m="$(missing_cmds qemu-system-x86_64 busybox cpio xz)"
+  [ "$REBUILD" -eq 0 ] || m="$m $(missing_cmds make gcc flex bison bc curl)"
+  m="$(echo $m)"
+  [ -z "$m" ] || { record_job $j skip 0 "missing dependencies: $m (nothing was installed; see tools/install-deps.sh)"; return; }
+  if [ "$REBUILD" -eq 1 ]; then
+    # Clean worktree = cold CI cache: build in the worktree (slow, large; removed afterwards).
+    mkdir -p "$WT/kernel/boot/work"
+    V=""; [ -f "$REPO/kernel/boot/work/VERSION" ] && V="$(cat "$REPO/kernel/boot/work/VERSION")"
+    [ -n "$V" ] && [ -f "$REPO/kernel/boot/work/linux-$V.tar.xz" ] && ln -s "$REPO/kernel/boot/work/linux-$V.tar.xz" "$WT/kernel/boot/work/linux-$V.tar.xz"
+    run_step $j "build WCOS kernel" 3000 kernel/boot/build-kernel.sh $V \
+      || { record_job $j fail $((SECONDS - t0)) "step 'build WCOS kernel' failed"; return; }
+  else
+    # Stand-in for the actions/cache hit: reuse the already-built images of the main tree.
+    [ -e "$REPO/kernel/boot/work/bzImage-wcos" ] \
+      || { record_job $j skip 0 "no kernel/boot/work/bzImage-wcos to reuse; pass --rebuild-kernel"; return; }
+    rm -rf "$WT/kernel/boot/work"; ln -s "$REPO/kernel/boot/work" "$WT/kernel/boot/work"
+  fi
+  K=kernel/boot/work/bzImage-wcos
+  run_step $j "QEMU boot smoke test" 900 kernel/boot/boot-test.sh $K \
+    || { record_job $j fail $((SECONDS - t0)) "step 'QEMU boot smoke test' failed"; return; }
+  record_job $j pass $((SECONDS - t0)) ""
+}
+
+case "$JOB" in
+  build-test) job_build_test ;;
+  boot) job_boot ;;
+  all) job_build_test; job_boot ;;
+esac
+
+# ---- summary ---------------------------------------------------------------------------------
+FIN="$(date -Iseconds)"
+OUT="$OUT" ID="$ID" SHA="$SHA" UNTESTED="$UNTESTED" STARTED="$STARTED" FIN="$FIN" JOBSEL="$JOB" \
+ALLOW_QEMU="$ALLOW_QEMU" REBUILD="$REBUILD" python3 - <<'PY'
+import json, os, socket, pathlib
+out = pathlib.Path(os.environ["OUT"])
+def rows(p):
+    f = out / p
+    return [l.rstrip("\n").split("\t") for l in f.read_text().splitlines() if l] if f.exists() else []
+steps = [{"job": r[0], "step": r[1], "status": r[2], "seconds": int(r[3]), "exit": int(r[4]), "cmd": r[5]} for r in rows("steps.tsv")]
+jobs = []
+for name, status, secs, reason in rows("jobs.tsv"):
+    jobs.append({"name": name, "status": status, "seconds": int(secs), "reason": reason,
+                 "log": f"{name}.log" if (out / f"{name}.log").exists() else None,
+                 "steps": [s for s in steps if s["job"] == name]})
+st = [j["status"] for j in jobs]
+overall = "fail" if "fail" in st else ("incomplete" if "skip" in st or not st else "pass")
+def read(p):
+    f = out / p
+    return dict(reversed(l.split(None, 1)) for l in f.read_text().splitlines() if l) if f.exists() else None
+before, after = read("fixtures.before"), read("fixtures.after")
+summary = {"id": os.environ["ID"], "git_full": os.environ["SHA"], "tested": "clean git worktree of HEAD",
+           "uncommitted_paths_not_tested": int(os.environ["UNTESTED"]), "host": socket.gethostname(),
+           "started": os.environ["STARTED"], "finished": os.environ["FIN"],
+           "args": {"job": os.environ["JOBSEL"], "allow_qemu": os.environ["ALLOW_QEMU"] == "1",
+                    "rebuild_kernel": os.environ["REBUILD"] == "1"},
+           "overall": overall, "jobs": jobs,
+           "fixtures_rebuilt_bit_identical": (before == after) if before and after else None}
+(out / "ci-local-summary.json").write_text(json.dumps(summary, indent=2))
+for j in jobs:
+    why = f" - {j['reason']}" if j["reason"] else ""
+    print(f"ci-local: {j['name']:<10} {j['status'].upper():<5} {j['seconds']}s{why}")
+note = {"pass": "all selected jobs passed", "fail": "a job failed",
+        "incomplete": "NOT a full pass: at least one job was skipped"}[overall]
+print(f"ci-local: overall {overall.upper()} ({note})")
+print(f"ci-local: summary -> {(out / 'ci-local-summary.json')}")
+PY
+OVERALL="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['overall'])" "$OUT/ci-local-summary.json")"
+rm -f "$OUT/steps.tsv" "$OUT/jobs.tsv" "$OUT/fixtures.before" "$OUT/fixtures.after"
+case "$OVERALL" in pass) exit 0 ;; fail) exit 1 ;; *) exit 3 ;; esac
