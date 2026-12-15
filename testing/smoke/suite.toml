@@ -61,7 +61,8 @@ tags = ["slow", "kernel"]
 name = "boot.qemu.distro-kernel"
 cmd = "kernel/boot/boot-test.sh kernel/boot/work/vmlinuz-distro"
 requires = ["qemu-system-x86_64", "busybox", "cpio"]
-expect_stdout = ["boot-test: 5 passed, 0 failed"]
+expect_stdout = ["boot-test: 5 passed, 0 failed", "binfmt_misc handler for MZ registered", "hello_min.exe exit=42 (via binfmt_misc)", "initramfs-distro.cpio.gz sha256"]
+forbid_stdout = ["calling loader directly", "initrd: (no initrd line in log)"]
 tags = ["slow", "kernel", "boot"]
 timeout = 600
 
@@ -203,3 +204,12 @@ requires = ["qemu-system-x86_64", "qemu-img", "timeout", "truncate"]
 expect_stdout = ["pstore-test: 4 passed, 0 failed"]
 tags = ["slow", "boot", "kernel"]
 timeout = 300
+
+# SecurityBot 6bda27f: guest firewall probe (security/firewall/guest/boot.sh). Exit 77 = cannot run here -> SKIP (default).
+[[test]]
+name = "boot.qemu.fwcheck"
+cmd = "security/firewall/guest/boot.sh"
+requires = ["qemu-system-x86_64", "pgrep", "python3"]
+expect_stdout = ["FWCHECK-DONE", "FWCHECK summary: 53 passed, 0 failed"]
+tags = ["slow", "security", "qemu"]
+timeout = 120
