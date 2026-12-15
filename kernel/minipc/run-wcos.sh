@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# Run the WCOS boot test or Wine boot test from the mini PC bundle on a Linux host (for example
+# WSL2 on tjt5560's mini PC, with KVM through nested virtualization), or on the shared box (TCG).
+#
+# Usage: run-wcos.sh --test boot|wine [options]
+#   --test boot|wine     boot = kernel + initramfs (as kernel/boot/boot-test.sh)
+#                        wine = kernel + Debian/Wine rootfs (as kernel/boot/wine-boot-test.sh)
+#   --accel auto|kvm|tcg default auto: kvm if /dev/kvm is readable and writable, else tcg
+#   --bundle DIR         bundle directory (default: this script's directory if it holds
+#                        bzImage-wcos, else <script dir>/work/bundle)
+#   --results DIR        where logs and extracted Wine results go
+#                        (default: <script dir>/work/results, or <bundle>/../results if the
+#                        script sits inside the bundle)
+#   --smp N              vCPUs (default 4)        --mem SIZE   RAM (default 512M boot, 3G wine)
+#   --cpu MODEL          CPU model (default max, as on the box; for kvm e.g. --cpu host)
+#   --timeout SEC        default 300 boot, 3000 wine
+#   --skip-hash          do not verify SHA256SUMS (not recommended)
+#   --wait-idle SEC      wait up to SEC seconds for any other qemu-system process on this host to
+#                        exit before starting (default 0 = refuse while another QEMU runs).
+#                        Never kills other processes.
+#   -h | --help          show this help
+#
+# Output: everything goes to stdout and is tee'd into the saved log, so the log holds the guest
+# serial lines unchanged (WCOS-INIT:, WCOS-GUEST:, WCOS-WINE:, ...), the summary line
+# ("boot-test: N passed, M failed" or "wine-boot-test: N passed, M failed (Ss)") and, as the last
+# non-empty line:   WCOS-RUN: test=<boot|wine> accel=<kvm|tcg> exit=<code> secs=<n>
+# secs = QEMU run time only (whole seconds), excluding SHA-256 verification and decompression.
+# Exit codes (same as exit=): 0 pass; 1 marker check failed; 2 setup error (bad arguments, bundle
+# or QEMU missing, SHA-256 mismatch, rootfs missing, another QEMU running); 3 QEMU timed out;
+# 4 QEMU itself failed (could not start or accelerator failed) and produced no guest output.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ORIG_ARGS=("$@")
+TEST=""; ACCEL="auto"; BUNDLE=""; RESULTS=""; SMP=4; MEM=""; CPU="max"; TIMEOUT=""; SKIP_HASH=0; WAIT_IDLE=0
+
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+need_val() { [ "$1" -ge 2 ] || { echo "run-wcos: $2 needs a value" >&2; exit 2; }; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --test) need_val $# "$1"; TEST="$2"; shift 2 ;;
+    --accel) need_val $# "$1"; ACCEL="$2"; shift 2 ;;
+    --bundle) need_val $# "$1"; BUNDLE="$2"; shift 2 ;;
+    --results) need_val $# "$1"; RESULTS="$2"; shift 2 ;;
+    --smp) need_val $# "$1"; SMP="$2"; shift 2 ;;
+    --mem) need_val $# "$1"; MEM="$2"; shift 2 ;;
+    --cpu) need_val $# "$1"; CPU="$2"; shift 2 ;;
+    --timeout) need_val $# "$1"; TIMEOUT="$2"; shift 2 ;;
+    --wait-idle) need_val $# "$1"; WAIT_IDLE="$2"; shift 2 ;;
+    --skip-hash) SKIP_HASH=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "run-wcos: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+case "$TEST" in boot|wine) ;; *) echo "run-wcos: --test boot|wine is required" >&2; exit 2 ;; esac
+case "$ACCEL" in auto|kvm|tcg) ;; *) echo "run-wcos: --accel must be auto, kvm or tcg" >&2; exit 2 ;; esac
+[[ "$SMP" =~ ^[0-9]+$ ]] || { echo "run-wcos: --smp must be a number" >&2; exit 2; }
+[[ "$WAIT_IDLE" =~ ^[0-9]+$ ]] || { echo "run-wcos: --wait-idle must be a number" >&2; exit 2; }
+[ -z "$TIMEOUT" ] || [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || { echo "run-wcos: --timeout must be a number" >&2; exit 2; }
+[ "$SMP" -ge 1 ] || { echo "run-wcos: --smp must be >= 1" >&2; exit 2; }
+
+# ---- locate bundle and results dir
+if [ -z "$BUNDLE" ]; then
+  if [ -f "$HERE/bzImage-wcos" ]; then BUNDLE="$HERE"; else BUNDLE="$HERE/work/bundle"; fi
+fi
+if [ -z "$RESULTS" ]; then
+  if [ "$HERE" = "$(cd "$BUNDLE" 2>/dev/null && pwd)" ]; then RESULTS="$(dirname "$BUNDLE")/results"
+  else RESULTS="$HERE/work/results"; fi
+fi
+
+if [ "$TEST" = boot ]; then MEM="${MEM:-512M}"; TIMEOUT="${TIMEOUT:-300}"
+else MEM="${MEM:-3G}"; TIMEOUT="${TIMEOUT:-3000}"; fi
+
+mkdir -p "$RESULTS" || { echo "run-wcos: cannot create $RESULTS" >&2; exit 2; }
+STAMP="$(date +%Y%m%d-%H%M%S)"
+LOG="$RESULTS/$TEST-$STAMP.log"
+
+# ---- tee all output (stdout+stderr) into the log; the trailer is printed last, then tee drains
+if [ -z "${WCOS_RUN_TEE:-}" ]; then
+  export WCOS_RUN_TEE=1 WCOS_RUN_LOG="$LOG"
+  "$0" "${ORIG_ARGS[@]}" > >(tee "$LOG") 2>&1
+  rc=$?
+  wait
+  cp -f "$LOG" "$RESULTS/$TEST-latest.log" 2>/dev/null
+  exit "$rc"
+fi
+LOG="$WCOS_RUN_LOG"
+
+USED_ACCEL=""
+QEMU_SECS=0
+finish() {  # finish <exit code>
+  local a="$USED_ACCEL"
+  if [ -z "$a" ]; then
+    if [ "$ACCEL" = tcg ]; then a=tcg
+    elif [ "$ACCEL" = kvm ]; then a=kvm
+    elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then a=kvm
+    else a=tcg; fi
+  fi
+  echo "run-wcos: log: $LOG"
+  echo "WCOS-RUN: test=$TEST accel=$a exit=$1 secs=$QEMU_SECS"
+  exit "$1"
+}
+fail() { echo "run-wcos: ERROR: $1"; finish "${2:-2}"; }
+
+echo "run-wcos: test=$TEST bundle=$BUNDLE results=$RESULTS host=$(hostname) started $(date '+%Y-%m-%d %H:%M:%S %Z')"
+[ -d "$BUNDLE" ] || fail "bundle directory $BUNDLE not found"
+command -v qemu-system-x86_64 >/dev/null || fail "qemu-system-x86_64 not installed"
+command -v timeout >/dev/null || fail "timeout (coreutils) not installed"
+
+# ---- accelerator
+kvm_ok=0; { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } && kvm_ok=1
+if [ "$ACCEL" = auto ]; then
+  if [ "$kvm_ok" = 1 ]; then USED_ACCEL=kvm; else USED_ACCEL=tcg; fi
+  if [ "$kvm_ok" = 1 ]; then kv="usable"; else kv="not usable"; fi
+  echo "run-wcos: accel=auto -> $USED_ACCEL (/dev/kvm $kv)"
+elif [ "$ACCEL" = kvm ] && [ "$kvm_ok" != 1 ]; then
+  fail "--accel kvm requested but /dev/kvm is not usable"
+else
+  USED_ACCEL="$ACCEL"
+fi
+
+# ---- verify bundle
+cd "$BUNDLE" || fail "cannot cd to $BUNDLE"
+if [ "$SKIP_HASH" = 0 ]; then
+  [ -f SHA256SUMS ] || fail "SHA256SUMS missing in $BUNDLE"
+  echo "run-wcos: verifying SHA256SUMS in $BUNDLE"
+  for f in bzImage-wcos initramfs.cpio.gz; do [ -f "$f" ] || fail "$f missing from bundle"; done
+  if [ "$TEST" = wine ]; then
+    if [ ! -f rootfs-wine.ext4 ]; then
+      [ -f rootfs-wine.ext4.zst ] || fail "neither rootfs-wine.ext4 nor rootfs-wine.ext4.zst in bundle"
+      command -v zstd >/dev/null || fail "rootfs-wine.ext4 not unpacked and zstd not installed (apt-get install zstd)"
+      if ! grep ' rootfs-wine.ext4.zst$' SHA256SUMS | sha256sum -c --quiet - >/dev/null 2>&1; then
+        fail "rootfs-wine.ext4.zst failed SHA-256 verification (or is not listed)"
+      fi
+      echo "run-wcos: unpacking rootfs-wine.ext4.zst"
+      zstd -d -q -f rootfs-wine.ext4.zst -o rootfs-wine.ext4 || fail "zstd decompression failed"
+    fi
+    grep -q ' rootfs-wine.ext4$' SHA256SUMS || fail "SHA256SUMS has no entry for rootfs-wine.ext4"
+  fi
+  out="$(sha256sum -c --ignore-missing SHA256SUMS 2>&1)"; hrc=$?
+  echo "$out" | sed 's/^/  /'
+  [ "$hrc" -eq 0 ] || fail "SHA-256 verification failed; not booting"
+else
+  echo "run-wcos: WARNING: --skip-hash given; bundle not verified"
+fi
+
+# ---- shared QEMU slot: never run beside another QEMU, never kill one
+if pgrep -a qemu-system >/dev/null 2>&1; then
+  if [ "$WAIT_IDLE" -gt 0 ]; then
+    echo "run-wcos: another qemu-system process is running; waiting up to ${WAIT_IDLE}s"
+    waited=0
+    while pgrep -a qemu-system >/dev/null 2>&1 && [ "$waited" -lt "$WAIT_IDLE" ]; do sleep 5; waited=$((waited+5)); done
+  fi
+  if pgrep -a qemu-system >/dev/null 2>&1; then
+    pgrep -a qemu-system | cut -c1-160 | sed 's/^/  /'
+    fail "another qemu-system process is running on this host; not starting (use --wait-idle SEC to wait)"
+  fi
+fi
+
+# ---- results disk for wine (blank 64 MiB, as wine-boot-test.sh)
+WINE_OUT="$RESULTS/wine-results-$STAMP"
+if [ "$TEST" = wine ]; then
+  { truncate -s 0 results.tar && truncate -s 64M results.tar; } || fail "cannot reset results.tar in $BUNDLE (read-only?)"
+  rm -rf "$WINE_OUT"; mkdir -p "$WINE_OUT"
+fi
+
+SERIAL="$RESULTS/$TEST-$STAMP.serial.log"
+QARGS=(-machine "q35,accel=$USED_ACCEL" -cpu "$CPU" -smp "$SMP" -m "$MEM" -nographic -no-reboot)
+if [ "$TEST" = boot ]; then
+  QARGS+=(-kernel bzImage-wcos -initrd initramfs.cpio.gz -append "console=ttyS0 panic=-1 loglevel=4")
+else
+  QARGS+=(-snapshot -kernel bzImage-wcos
+          -drive file=rootfs-wine.ext4,format=raw,if=virtio
+          -drive file=results.tar,format=raw,if=virtio,snapshot=off
+          -append "console=ttyS0 root=/dev/vda rw rootfstype=ext4 init=/sbin/wcos-guest-init panic=-1 loglevel=4")
+fi
+printf 'run-wcos: qemu: qemu-system-x86_64'; printf ' %q' "${QARGS[@]}"; printf '\n'
+echo "run-wcos: booting test=$TEST accel=$USED_ACCEL cpu=$CPU smp=$SMP mem=$MEM timeout=${TIMEOUT}s"
+
+start=$(date +%s)
+timeout "$TIMEOUT" qemu-system-x86_64 "${QARGS[@]}" < /dev/null > "$SERIAL" 2> "$SERIAL.stderr"
+qrc=$?
+QEMU_SECS=$(( $(date +%s) - start ))
+
+# guest serial console, passed through unchanged (QEMU's own stderr after it, if any)
+[ -f "$SERIAL" ] && cat "$SERIAL"
+if [ -s "$SERIAL.stderr" ]; then echo "run-wcos: ----- qemu stderr -----"; cat "$SERIAL.stderr"; fi
+
+timed_out=0; [ "$qrc" -eq 124 ] && timed_out=1
+
+pass=0; failed=0
+expect() { if grep -aq -- "$1" "$SERIAL" 2>/dev/null; then pass=$((pass+1)); echo "  ok   $2"; else failed=$((failed+1)); echo "  FAIL $2"; fi; }
+if [ "$TEST" = boot ]; then
+  echo "boot finished in ${QEMU_SECS}s (qemu exit=$qrc), serial log: $SERIAL"
+  expect "WCOS-INIT: started on kernel" "WCOS-INIT: started on kernel"
+  expect "cpus ${SMP}[[:space:]]*\$" "cpus ${SMP}"
+  expect "Hello from a Windows PE executable" "Hello from a Windows PE executable"
+  expect "hello_min.exe exit=42" "hello_min.exe exit=42"
+  expect "WCOS-BOOT-OK" "WCOS-BOOT-OK"
+  grep -a "WCOS-INIT" "$SERIAL" 2>/dev/null | sed 's/^/  | /'
+  echo "boot-test: $pass passed, $failed failed"
+else
+  tar -xf results.tar -C "$WINE_OUT" 2>/dev/null
+  echo "qemu exit=$qrc after ${QEMU_SECS}s; serial log: $SERIAL; results: $WINE_OUT"
+  expect "WCOS-GUEST: kernel 7.3.9-wcos" "WCOS-GUEST: kernel 7.3.9-wcos"
+  expect "WCOS-WINE: wine-10" "WCOS-WINE: wine-10"
+  expect "WCOS-WINE: 7zr add rc=0" "WCOS-WINE: 7zr add rc=0"
+  expect "WCOS-WINE: 7zr extract rc=0" "WCOS-WINE: 7zr extract rc=0"
+  expect "WCOS-WINE: 7zr checksum verify PASS" "WCOS-WINE: 7zr checksum verify PASS"
+  expect "WCOS-WINE: done" "WCOS-WINE: done"
+  echo "wine-boot-test: $pass passed, $failed failed (${QEMU_SECS}s)"
+  grep -aq 'WCOS-WINE: summary' "$SERIAL" 2>/dev/null || echo "run-wcos: WCOS-WINE: summary line NOT FOUND"
+fi
+[ "$timed_out" = 1 ] && echo "run-wcos: note: QEMU was killed by the ${TIMEOUT}s timeout"
+echo "run-wcos: accelerator in effect: $USED_ACCEL (cpu $CPU, smp $SMP, mem $MEM); QEMU run ${QEMU_SECS}s"
+
+code=0
+if [ "$timed_out" = 1 ]; then code=3
+elif [ "$failed" -gt 0 ]; then
+  code=1
+  if [ ! -s "$SERIAL" ] && [ "$qrc" -ne 0 ]; then code=4; fi
+fi
+finish "$code"
