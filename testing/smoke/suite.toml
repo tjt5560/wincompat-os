@@ -385,15 +385,17 @@ timeout = 2100
 # "runuser -u wcos-user -- /usr/bin/wcos-run ..." when wcos-user is in wcos-users, and echoes that argv.
 # via=sudo alone also passes for the root fallback (wcos-run as root), so the runuser argv is required too.
 # The yara detection is printed as "detected (yara:..." on the echoed "wcos-run: blocked:" line.
-# Needs Compat script output: no "user=wcos-user"/"uid=1002" marker; no "id -nG wcos-app" / wcos-users membership line.
+# Compat b093ef8: the guest prints "group check: wcos-app is not in wcos-users", and the host verdict fails on any SCAN
+# line with uid=1002. The script lets QEMU run 2400 s, so the suite timeout is 2700 s. A first-launch timeout exits 77
+# ("LAUNCHSCAN: 7zip TIMEOUT stage=first-launch"); skip_exit_code = false keeps that a FAIL on purpose.
 # The SCAN journal lines are echoed as "... reason=scope peer_pid=<n> uid=1001 outcome=...", so uid=1001 and
 # reason=scope are required as separate substrings (the script never prints "uid=1001 reason=scope").
 [[test]]
 name = "boot.qemu.launch-scan.7zip"
 cmd = "compat/launcher/tests/launch-scan-test.sh --mode 7zip --user wcos-user"
 requires = ["qemu-system-x86_64", "timeout", "sha256sum", "bash"]
-expect_stdout = ["LAUNCHSCAN: 7zip PASS", "LAUNCHSCAN-GUEST: RESULT launch-scan 7zip via=sudo PASS", "via=sudo", "runuser -u wcos-user -- /usr/bin/wcos-run", "engines=yara+sha256", "detected (yara:", "LAUNCHSCAN-GUEST: stage roundtrip: PASS", "outcome=malicious", "launch rc=126 ", "reason=scope", "uid=1001", "LAUNCHSCAN-GUEST: DONE"]
-forbid_stdout = ["LAUNCHSCAN: 7zip FAIL", "helper-direct", "LAUNCHSCAN: SKIP", "stage blocked: FAIL", "stage launch: FAIL", "stage roundtrip: FAIL", "RESULT launch-scan FAIL", "engine has no yara", "app_id=unknown"]
+expect_stdout = ["LAUNCHSCAN: 7zip PASS", "LAUNCHSCAN-GUEST: RESULT launch-scan 7zip via=sudo PASS", "via=sudo", "runuser -u wcos-user -- /usr/bin/wcos-run", "engines=yara+sha256", "detected (yara:", "LAUNCHSCAN-GUEST: stage roundtrip: PASS", "outcome=malicious", "launch rc=126 ", "reason=scope", "uid=1001", "LAUNCHSCAN-GUEST: group check: wcos-app is not in wcos-users", "LAUNCHSCAN-GUEST: DONE"]
+forbid_stdout = ["LAUNCHSCAN: 7zip FAIL", "helper-direct", "LAUNCHSCAN: SKIP", "stage blocked: FAIL", "stage launch: FAIL", "stage roundtrip: FAIL", "RESULT launch-scan FAIL", "engine has no yara", "app_id=unknown", "group check: FAIL", "LAUNCHSCAN: 7zip TIMEOUT", "WCOS-BOOTCHECK: FAIL"]
 skip_exit_code = false
 tags = ["launch-scan-7zip", "boot", "compat"]
-timeout = 2100
+timeout = 2700
