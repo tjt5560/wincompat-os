@@ -21,7 +21,7 @@ testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
                  recorded as machine.qemu_accel; default "tcg" on Linux, "unknown" elsewhere.
 
 Import mode (mini PC results): evaluates logs produced elsewhere (e.g. kernel/minipc/run-wcos.ps1 on
-tjt5560's mini PC, copied back to the box) against a suite entry's expect_exit, expect_stdout and
+the test mini PC, copied back to the box) against a suite entry's expect_exit, expect_stdout and
 skip_exit_code, exactly as if the entry's cmd had printed the log. Nothing is executed and
 'requires' is ignored. Each --import-log is paired, in order, with one --entry (exact suite entry
 name) and one --exit-code (the exit code the run reported on that machine). The log's last

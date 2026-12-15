@@ -76,7 +76,7 @@ python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set
 
 ### Import mode: recording mini PC logs (`--import-log`)
 
-smoke.py cannot reach tjt5560's mini PC. A bot runs KernelBot's `kernel/minipc/run-wcos.ps1 -Test boot|wine`
+smoke.py cannot reach the test mini PC. A bot runs KernelBot's `kernel/minipc/run-wcos.ps1 -Test boot|wine`
 there, copies the log back to the box (e.g. under `kernel/minipc/work/results/`, KernelBot's git-ignored
 folder), and smoke.py records that log **without running anything**:
 

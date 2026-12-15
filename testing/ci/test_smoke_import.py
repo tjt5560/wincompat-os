@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Unit tests for smoke.py import mode (logs produced on another machine, e.g. tjt5560's mini PC).
+"""Unit tests for smoke.py import mode (logs produced on another machine, e.g. the test mini PC).
 
 Synthetic logs mimic the console output of kernel/minipc/run-wcos.ps1 plus the WCOS-RUN trailer.
 A throw-away suite mirrors the expect_stdout of boot.qemu.wcos-kernel and boot.qemu.wine-7zip, and
