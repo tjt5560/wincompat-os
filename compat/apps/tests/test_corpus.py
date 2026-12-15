@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
-OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net"}
+OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org"}
 OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -148,6 +148,43 @@ _wt = (ROOT / "compat/apps/helpers/wcos-wintext.c").read_text()
 ok('L"--dump-all"' in _wt and 'L"--dialog"' in _wt, "wcos-wintext supports --dump-all and --dialog close|ok")
 ok(all(f'L"{o}"' in _wt for o in ("--dialog-wait", "--wait-enabled", "--close-retry")), "wcos-wintext supports --dialog-wait, --wait-enabled and --close-retry")
 ok("g_main_pid" in _wt and "pid != g_main_pid" in _wt, "wcos-wintext --dialog only acts on a window of the main window's process")
+
+# SumatraPDF contract (section 10): one check, passes only when the title matched AND the process is gone (never on a kill),
+# settings go to a writable -appdata dir with update checks off, and the test PDF is generated at test time (no committed or
+# third-party document). The generator is run here under dash and its xref table is validated byte for byte.
+_sm = [a for a in apps if a["id"].startswith("sumatrapdf-")]
+ok(len(_sm) == 1 and _sm[0]["file"] == "SumatraPDF.exe" and _sm[0].get("archive") == "zip" and _sm[0]["kind"] == "gui", "SumatraPDF is pinned once as a zip with its exe member (gui)")
+ok(len(_sm) == 1 and _sm[0]["url"].startswith("https://www.sumatrapdfreader.org/dl/rel/") and _sm[0]["version"] in _sm[0]["url"], "SumatraPDF url is the official download link for the pinned version")
+_sb = guest[guest.index("# --- 10. SumatraPDF"):guest.index("\nsummary\n")]
+_sg = _sb[:_sb.index("check sumatrapdf-open-close 0")]
+ok(_sb.count("check sumatrapdf-open-close 0") == 1 and "SGONE" in _sb[_sb.index("if [ $(( rc + tt + SGONE ))"):_sb.index("check sumatrapdf-open-close 0")], "sumatrapdf-open-close: the only PASS call is gated on rc + title + process-gone")
+ok("kill $SPID" not in _sg and "wineserver -k" not in _sg and "pkill" not in _sg, "sumatrapdf-open-close: nothing is killed before the verdict")
+ok("SumatraPDF process exited without a kill" in _sb and "smp_wait" in _sb and "smp_alive" in _sb, "sumatrapdf-open-close: waits on the SumatraPDF process itself")
+ok("-appdata 'Z:\\tmp\\sumatra\\appdata'" in _sb and "CheckForUpdates = false" in _sb, "sumatrapdf-open-close: settings in a writable -appdata dir, update check off")
+ok("--close --close-retry" in _sb and "--wait-enabled" in _sb and "sumatrapdf.png" in _sb, "sumatrapdf-open-close: WM_CLOSE with enabled-wait and one retry, screenshot kept")
+ok("SKIP" in _sb or "skip sumatrapdf-open-close" in _sb, "sumatrapdf-open-close: SKIP (not counted) when the exe is not in the rootfs")
+ok("24 passed, 0 failed" in guest, "guest header documents the expected summary 24/0 with SumatraPDF")
+ok(not list(ROOT.glob("compat/apps/**/*.pdf")) and not list(ROOT.glob("kernel/boot/guest/*.pdf")), "no PDF file is committed under compat/apps or kernel/boot/guest")
+import tempfile as _tf
+_m = re.search(r"^    mkpdf\(\) \{\n.*?^    \}\n", guest, re.S | re.M)
+ok(_m is not None, "guest script defines mkpdf()")
+if _m:
+    with _tf.TemporaryDirectory() as _d:
+        _out = pathlib.Path(_d) / "t.pdf"
+        subprocess.run([sh, "-c", _m.group(0) + 'mkpdf "$1"', "sh", str(_out)], check=True)
+        _b = _out.read_bytes()
+        _x = re.search(rb"startxref\n(\d+)\n%%EOF\n$", _b)
+        ok(_b.startswith(b"%PDF-1.4\n") and _x is not None and _b[int(_x.group(1)):].startswith(b"xref\n0 6\n"), "mkpdf: header, startxref points at the xref table")
+        _offs = [int(o) for o in re.findall(rb"(\d{10}) 00000 n \n", _b)]
+        ok(len(_offs) == 5 and all(_b[o:].startswith(f"{i + 1} 0 obj\n".encode()) for i, o in enumerate(_offs)), "mkpdf: all 5 xref offsets point at their objects")
+        _ln = re.search(rb"/Length (\d+) >>\nstream\n(.*?)\nendstream", _b, re.S)
+        ok(_ln is not None and int(_ln.group(1)) == len(_ln.group(2)) and b"WCOS PDF test page" in _ln.group(2), "mkpdf: stream /Length is exact and the text is WCOS's own")
+        _pi = shutil.which("pdfinfo")
+        if _pi:
+            _r = subprocess.run([_pi, str(_out)], capture_output=True, text=True)
+            ok(_r.returncode == 0 and "Pages:           1" in _r.stdout and not _r.stderr.strip(), "mkpdf: poppler pdfinfo reads 1 page with no warnings")
+        else:
+            print("  skip pdfinfo check (poppler not installed)")
 
 # Guest summary contract: the skip count, if any, comes after "N passed, M failed".
 ok("summary $P passed, $F failed${FAILED:+ (failed:$FAILED)}$SKS" in guest, "guest summary keeps '<n> passed, <m> failed' before the skip count")

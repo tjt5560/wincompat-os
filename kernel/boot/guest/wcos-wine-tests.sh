@@ -237,7 +237,7 @@ if command -v Xvfb >/dev/null; then
   # Runs only if the rootfs has the app folder (Kernel's build-rootfs.sh app-folder support).
   # Without it every Notepad++ check prints SKIP, is not counted, and the summary stays
   # at the count of the checks that ran (the skip count is printed after it). With Notepad++,
-  # psftp and WinSCP present, the expected summary is "23 passed, 0 failed" (19 + 4).
+  # psftp, WinSCP and SumatraPDF present, the expected summary is "24 passed, 0 failed" (19 + 4 + 1).
   NPPDIR=/opt/wcos/appdirs/notepadpp-x64; NPP="$NPPDIR/notepad++.exe"
   if [ ! -f "$NPP" ]; then
     t0; skip notepadpp-window "no $NPP in this rootfs"
@@ -413,6 +413,88 @@ if command -v Xvfb >/dev/null; then
   else
     t0; skip winscp-window "no $WSCDIR/WinSCP.exe in this rootfs"
     skip winscp-close "no $WSCDIR/WinSCP.exe in this rootfs"
+  fi
+
+  # --- 10. SumatraPDF (portable x64, single exe): open a PDF made here, check the window title, screenshot, close. ---
+  # No third-party document: the PDF is generated below (one page, Helvetica text, a valid xref table), so it is ours.
+  # Launch: -appdata <writable dir> keeps settings out of the read-only app folder (documented command-line option,
+  # https://www.sumatrapdfreader.org/docs/Command-line-arguments); the settings file is pre-seeded with CheckForUpdates = false
+  # so the test sends no update-check request. The window title is "<file name> - SumatraPDF" (the FullPathInTitle advanced
+  # setting is off by default), so the key is 'wcos-sumatra-test.pdf - SumatraPDF'; the class is logged, not gated.
+  # One check = one scenario: it passes only if the title matched AND the SumatraPDF process is really gone after WM_CLOSE
+  # (wait-enabled, one re-send). A kill is never a pass; leftovers are killed after the verdict so later checks are unaffected.
+  # Summary with Notepad++, psftp, WinSCP and SumatraPDF present: "24 passed, 0 failed".
+  SMP=$APPS/SumatraPDF.exe
+  if [ -f "$SMP" ] && [ -f $APPS/wcos-wintext.exe ]; then
+    SD=/tmp/sumatra; rm -rf $SD; mkdir -p $SD/appdata
+    printf 'CheckForUpdates = false\n' > $SD/appdata/SumatraPDF-settings.txt
+    SPDF=$SD/wcos-sumatra-test.pdf; SKEY='wcos-sumatra-test.pdf - SumatraPDF'
+    # mkpdf FILE: one-page PDF, objects 1-5, byte offsets taken from the file as it grows
+    mkpdf() {
+      f=$1; offs=""
+      printf '%%PDF-1.4\n' > "$f"
+      addobj() { offs="$offs $(wc -c < "$f" | tr -d ' ')"; printf '%s\n' "$1" >> "$f"; }
+      addobj '1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj'
+      addobj '2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj'
+      addobj '3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj'
+      cs='BT /F1 24 Tf 72 700 Td (WCOS PDF test page) Tj ET'
+      addobj "4 0 obj
+<< /Length ${#cs} >>
+stream
+$cs
+endstream
+endobj"
+      addobj '5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj'
+      xo=$(wc -c < "$f" | tr -d ' ')
+      { printf 'xref\n0 6\n0000000000 65535 f \n'
+        for o in $offs; do printf '%010d 00000 n \n' "$o"; done
+        printf 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' "$xo"; } >> "$f"
+    }
+    mkpdf "$SPDF"
+    PDFB=$(wc -c < "$SPDF" | tr -d ' ')
+    t0; wine "$SMP" -appdata 'Z:\tmp\sumatra\appdata' 'Z:\tmp\sumatra\wcos-sumatra-test.pdf' >$R/sumatrapdf-gui.log 2>&1 &
+    SPID=$!
+    run wintext-sumatra.log wine $APPS/wcos-wintext.exe --class '*' --noedit --dump --dump-all 'wcos-sumatra-test.pdf' 180; rc=$?
+    sed 's/^/  | /' $R/wintext-sumatra.log
+    ST=$(sed -n 's/^WINTEXT title=//p' $R/wintext-sumatra.log | head -1)
+    SC=$(sed -n 's/^WINTEXT class=//p' $R/wintext-sumatra.log | head -1)
+    case "$ST" in *"$SKEY"*) tt=0 ;; *) tt=1 ;; esac
+    SPRE=; [ $tt -eq 0 ] && SPRE=${ST%%"$SKEY"*}
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/sumatrapdf.png 2>/dev/null && echo "WCOS-WINE: screenshot sumatrapdf.png $(stat -c %s $R/sumatrapdf.png) bytes"
+    # smp_alive: the wine process started above (not a zombie) or any process with SumatraPDF.exe on its command line
+    smp_alive() {
+      st=$(sed 's/.*) //' /proc/$SPID/stat 2>/dev/null | cut -c1)
+      if [ -n "$st" ] && [ "$st" != Z ]; then return 0; fi
+      pgrep -f 'SumatraPDF\.exe' >/dev/null 2>&1
+    }
+    smp_wait() { n=$1; while [ "$n" -gt 0 ] && smp_alive; do sleep 1; n=$((n-1)); done; ! smp_alive; }
+    SGONE=1; SRC=skipped
+    if [ "$rc" -eq 0 ]; then
+      run wintext-sumatra-close.log wine $APPS/wcos-wintext.exe --class '*' --noedit --dump-all --wait-enabled 8 --close --close-retry 'wcos-sumatra-test.pdf' 30; SRC=$?
+      sed 's/^/  | sumatra close: /' $R/wintext-sumatra-close.log
+      if smp_wait 15; then SGONE=0; fi
+    fi
+    if [ "$SGONE" -ne 0 ]; then
+      xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/sumatrapdf-close-final.png 2>/dev/null && echo "WCOS-WINE: screenshot sumatrapdf-close-final.png $(stat -c %s $R/sumatrapdf-close-final.png) bytes"
+    fi
+    SRETRY=0; grep -q '^WINTEXT close-retry=1' $R/wintext-sumatra-close.log 2>/dev/null && SRETRY=1
+    if [ $(( rc + tt + SGONE )) -eq 0 ]; then
+      check sumatrapdf-open-close 0 "generated test PDF $PDFB bytes; wintext rc=$rc title-ok=1 class='$SC' title-path-prefix='$SPRE' title='$ST'; close rc=$SRC close-retry=$SRETRY; SumatraPDF process exited without a kill"
+    else
+      check sumatrapdf-open-close 1 "generated test PDF $PDFB bytes; wintext rc=$rc title-ok=$((1 - tt)) class='$SC' title='$ST'; close rc=$SRC close-retry=$SRETRY; process $( [ "$SGONE" -eq 0 ] && echo exited || echo 'still running (killed afterwards so later checks are unaffected)' ); windows: $(grep '^WINTEXT win ' $R/wintext-sumatra.log | sed 's/WINTEXT win //' | tr '\n' ';' | cut -c1-300); app output tail: $(tail_log sumatrapdf-gui.log)"
+    fi
+    kill $SPID 2>/dev/null
+    wineserver -k
+  else
+    t0; skip sumatrapdf-open-close "no $SMP in this rootfs"
   fi
 fi
 summary

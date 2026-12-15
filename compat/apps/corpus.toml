@@ -180,6 +180,30 @@ arch = "x64"
 guest_check = "psftp.exe -V prints 'Release 0.85' (guest check psftp-version)"
 status = "not-run"
 
+# SumatraPDF 3.6.1 portable, 64-bit: the official download page (https://www.sumatrapdfreader.org/download-free-pdf-viewer)
+# links /dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip, which redirects to files.sumatrapdfreader.org. The zip holds one
+# self-contained SumatraPDF-3.6.1-64.exe (PE32+, x64, ~20 MB). The vendor publishes no checksum file, so the pins were
+# computed by Compat from two separate downloads of that official URL (both gave the same bytes); they are a
+# trust-on-first-use pin, not a vendor-signed hash. Portable mode keeps settings next to the exe, which is read-only
+# in the guest, so the guest check passes -appdata <writable dir> (a documented option) and pre-seeds
+# CheckForUpdates = false so the test makes no update-check request.
+[[app]]
+id = "sumatrapdf-3.6.1-x64"
+name = "SumatraPDF portable PDF reader (SumatraPDF.exe, x64)"
+version = "3.6.1"
+license = "GPL-3.0 (SumatraPDF, COPYING); src/base and src/mui are BSD; the MuPDF engine is AGPL-3.0, so AGPL section 13 applies to the whole program; see AUTHORS at https://github.com/sumatrapdfreader/sumatrapdf"
+release_page = "https://www.sumatrapdfreader.org/download-free-pdf-viewer"
+url = "https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip"
+sha256 = "98b33a518d42986856d225064b0cd2d3643ecf78cbf84ab873d26cc51877a544"
+archive = "zip"
+member = "SumatraPDF-3.6.1-64.exe"
+member_sha256 = "719f689b34f47be8ca105ce8484948474dafde0e106bab599e4a89326070c3d0"
+file = "SumatraPDF.exe"
+kind = "gui"
+arch = "x64"
+guest_check = "sumatrapdf-open-close: as wcos-app, SumatraPDF.exe -appdata Z:\\tmp\\sumatra\\appdata opens a tiny PDF generated at test time (Z:\\tmp\\sumatra\\wcos-sumatra-test.pdf, one page); wcos-wintext finds a top-level window titled 'wcos-sumatra-test.pdf - SumatraPDF' (title-ok), a screenshot (sumatrapdf.png) is kept, then WM_CLOSE (enabled-wait, one retry). PASS only if the SumatraPDF process is really gone; a kill never counts and the detail line says 'SumatraPDF process exited without a kill'. Counted as 1 check (summary 23 -> 24)."
+status = "not-run"
+
 # Whole-folder apps (GUI apps that ship their own DLLs, plugins and data files). The official
 # archive is downloaded and verified, the whole folder is extracted into the app-cache
 # (<cache>/appdirs/<install_dir>/) and every file is checked against the committed file list
@@ -260,7 +284,7 @@ member = "7zz"
 id = "wcos-wintext"
 source = "compat/apps/helpers/wcos-wintext.c"
 file = "wcos-wintext.exe"
-purpose = "scriptable GUI window check (title, Edit/Scintilla text, WM_CLOSE, window list, dialog close/OK) for Notepad, PuTTY, Notepad++ and WinSCP"
+purpose = "scriptable GUI window check (title, Edit/Scintilla text, WM_CLOSE, window list, dialog close/OK) for Notepad, PuTTY, Notepad++, WinSCP and SumatraPDF"
 
 # WinSCP portable (whole folder: WinSCP.exe GUI, WinSCP.com console, license, readme). Downloaded
 # from the official winscp.net download link, which redirects to a SourceForge mirror (WinSCP's
