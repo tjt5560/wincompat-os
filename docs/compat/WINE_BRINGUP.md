@@ -240,12 +240,13 @@ processes (Notepad++ may use Scintilla's direct-pointer interface, which does no
 SendInput key sequences for Save As, and the close behaviour.
 
 
-## Round 4 (Dec 15, 2026, 02:14-02:16 America/Toronto): SumatraPDF prepared, not yet run in QEMU
+## Round 4 (Dec 15, 2026, America/Toronto): SumatraPDF pinned (02:14-02:16), then passed in the QEMU guest (02:24)
 
 ADR 0006 (decision 6) lists "a simple browser or PDF reader if feasible" after Notepad++, 7-Zip, PuTTY and WinSCP.
-SumatraPDF was picked: small (one 20 MB exe), portable, GPL, no installer, no browser engine. Nothing in this round ran under
-Wine; no QEMU was started. What was done is host-only: pinning, static PE parse, offline tests, a stubbed dry run of the
-guest block.
+SumatraPDF was picked: small (one 20 MB exe), portable, GPL, no installer, no browser engine. The first part of this round
+(02:14-02:16) was host-only: pinning, static PE parse, offline tests, a stubbed dry run of the guest block. After Kernel rebuilt
+rootfs-wine with SumatraPDF, one Compat QEMU slot (02:24:16-02:28:53, software emulation, tcg) ran the guest checks, and
+`sumatrapdf-open-close` passed. See "Guest run" at the end of this round.
 
 ### Pin (SumatraPDF 3.6.1, released 2026-04-06 per the zip's file date and the vendor's version history)
 
@@ -267,16 +268,16 @@ so the 64-bit build is the pinned one. The ARM64 and installer builds are not pi
 Static parse with `wcos-peload --coverage --json` (host, no execution): PE32+ x64 GUI, 13 imported DLLs (COMCTL32, UxTheme,
 KERNEL32, USER32, GDI32, WINSPOOL, COMDLG32, ADVAPI32, SHELL32, ole32, OLEAUT32, dwmapi, CRYPT32), 595 imports and 139 delay-load
 imports (gdiplus, MSIMG32, SHLWAPI, urlmon, UIAutomationCore, WININET), TLS present, 21,288 relocations. These are all DLLs
-Wine ships; whether Wine's versions satisfy every function is exactly what the guest run decides. Not verified: any of that in
-the guest. The `wcos-peload` "implemented" counts (0 here) only say what WCOS's own loader implements, not what Wine does.
-`PE_COVERAGE_REPORT.md` was not regenerated.
+Wine ships; whether Wine's versions satisfy every function is exactly what the guest run decides. The guest run below shows
+that the exe starts and opens a PDF under Wine 10.0 in the guest. The `wcos-peload` "implemented" counts (0 here) only say what WCOS's own loader implements, not what Wine does.
+`PE_COVERAGE_REPORT.md` has since been regenerated (Dec 15, 2026, about 03:45 ET) and now includes SumatraPDF.exe.
 
 Settings: portable mode writes `SumatraPDF-settings.txt` next to the exe, which is read-only and root-owned in the guest. The check
 passes the documented `-appdata <dir>` option with a directory under /tmp, and pre-seeds `CheckForUpdates = false` there so the test
 makes no update-check request (the guest has no network anyway). The docs also list a DisableCrashReports setting (newer docs, version not
 confirmed for 3.6.1); it is not set, and the guest has no network.
 
-### Guest check (written, not run in QEMU)
+### Guest check (written in this round, run in QEMU later the same night)
 
 `kernel/boot/guest/wcos-wine-tests.sh`, section 10, after the WinSCP block. One counted check:
 
@@ -297,10 +298,28 @@ If the process stays up, the check fails with `process still running (killed aft
 Summary expectation: with Notepad++, psftp, WinSCP and SumatraPDF all present (19 + 4 + 1), `boot.qemu.wine-7zip`
 should now see `WCOS-WINE: summary 24 passed, 0 failed` (was 23). Testing owns the expect in `testing/smoke/suite.toml`.
 
-Guesses that only the guest run can confirm: the title format `<file name> - SumatraPDF` (from the app's usual behaviour plus its
-documented FullPathInTitle=false default; not confirmed against the 3.6.1 docs or a run; the class is logged, not gated), that the first WM_CLOSE ends the process without a
-"save changes" or other dialog (a PDF viewer has nothing to save), and that the 64-bit exe starts under Wine 10.0 in the guest.
+### Guest run (Dec 15, 2026, 02:24:16-02:28:53 America/Toronto, tcg)
 
-Verified on the host without Wine: `dash -n` and `bash -n` on the script; a stubbed dry run of the block (fake `wine`, `wineserver`, `xwd`) in four
+One run, on one image: `kernel/boot/work/rootfs-wine.ext4`, SHA-256
+`07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323` (built by Kernel from HEAD `6170e48`), under QEMU software
+emulation (tcg, no KVM). Results: `testing/results/20261215-022416-box-fb69`. Guest console lines:
+
+```
+PHASE1-NONROOT: uid 1001 PASS
+WCOS-WINE: CHECK winscp-close PASS (23s) - exit-path=dialog-then-wm_close; steps: dialog-close(rc=0) wm_close(rc=0); close-retry=0; WinSCP process exited without a kill
+WCOS-WINE: CHECK sumatrapdf-open-close PASS (13s) - generated test PDF 593 bytes; wintext rc=0 title-ok=1 class='SUMATRA_PDF_FRAME' title-path-prefix='' title='wcos-sumatra-test.pdf - SumatraPDF'; close rc=0 close-retry=0; SumatraPDF process exited without a kill
+WCOS-WINE: summary 24 passed, 0 failed
+```
+
+What this confirms: the 64-bit SumatraPDF 3.6.1 exe starts under Wine 10.0 in the guest and opens the generated PDF; the window
+title is `wcos-sumatra-test.pdf - SumatraPDF` (`title-ok=1`), so the guessed `<file name> - SumatraPDF` format holds; the window
+class is `SUMATRA_PDF_FRAME` (logged, not gated); the first WM_CLOSE ended the process (`close rc=0 close-retry=0`), with no
+dialog in the way, and the process exited without a kill.
+
+Limits: this is a single run on tcg. It has not been repeated, and it has not run under KVM. The smoke harness recorded FAIL for
+this run only because its `boot.qemu.wine-7zip` expect still asked for `summary 23 passed, 0 failed` at the time; the guest
+summary line itself is 24 passed, 0 failed. Testing owns that expect in `testing/smoke/suite.toml`.
+
+Before the run, the host-only checks were: `dash -n` and `bash -n` on the script; a stubbed dry run of the block (fake `wine`, `wineserver`, `xwd`) in four
 modes: pass (check PASS, 1 s), process that never exits (FAIL after 15 s, "still running"), wrong window title (FAIL, `title-ok=0`),
 exe absent (SKIP, 0 counted); `test_corpus.py` including the end-to-end `fetch-apps.sh` run with the pinned zip in a scratch cache.

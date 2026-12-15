@@ -202,7 +202,7 @@ file = "SumatraPDF.exe"
 kind = "gui"
 arch = "x64"
 guest_check = "sumatrapdf-open-close: as wcos-app, SumatraPDF.exe -appdata Z:\\tmp\\sumatra\\appdata opens a tiny PDF generated at test time (Z:\\tmp\\sumatra\\wcos-sumatra-test.pdf, one page); wcos-wintext finds a top-level window titled 'wcos-sumatra-test.pdf - SumatraPDF' (title-ok), a screenshot (sumatrapdf.png) is kept, then WM_CLOSE (enabled-wait, one retry). PASS only if the SumatraPDF process is really gone; a kill never counts and the detail line says 'SumatraPDF process exited without a kill'. Counted as 1 check (summary 23 -> 24)."
-status = "not-run"
+status = "passes-in-guest (2026-12-15 02:24 run: sumatrapdf-open-close, title 'wcos-sumatra-test.pdf - SumatraPDF', process exited without a kill)"
 
 # Whole-folder apps (GUI apps that ship their own DLLs, plugins and data files). The official
 # archive is downloaded and verified, the whole folder is extracted into the app-cache
