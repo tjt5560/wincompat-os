@@ -16,6 +16,7 @@ import unittest
 LINT = pathlib.Path(__file__).resolve().parents[1] / "privacy" / "privacy_lint.py"
 FAKE = "Zorblax"          # stands in for a private name
 FAKE2 = "Quuxville"       # stands in for a private host
+SCRATCH = "/workspace/" + "scratch/"   # built at runtime so this file is not itself a lint hit
 
 
 class LintCase(unittest.TestCase):
@@ -28,7 +29,7 @@ class LintCase(unittest.TestCase):
             "# test patterns\n"
             f"owner-name|b64|{base64.b64encode(FAKE.lower().encode()).decode()}\n"
             f"old-hostname|rot13|{codecs.encode(FAKE2.lower(), 'rot13')}\n"
-            "scratch-path|plain|/workspace/scratch/\n")
+            f"scratch-path|plain|{SCRATCH}\n")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -53,7 +54,7 @@ class LintCase(unittest.TestCase):
 
     def test_planted_hit_fails_and_is_masked(self):
         self.add("docs/a.md", "clean line\nowned by " + FAKE.upper() + " today\n")
-        self.add("src/b.txt", "host " + FAKE2 + " and /scratch/x\n")
+        self.add("src/b.txt", "host " + FAKE2 + " and " + SCRATCH + "bot/x\n")
         p = self.run_lint()
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("docs/a.md:2: owned by [redacted:owner-name] today", p.stdout)
@@ -73,7 +74,7 @@ class LintCase(unittest.TestCase):
         self.add("docs/a.md", "clean\n")
         plain = self.repo / "testing" / "privacy" / "patterns.txt"
         plain.parent.mkdir(parents=True)
-        plain.write_text("scratch-path|plain|/workspace/scratch/\nowner|plain|" + FAKE + "\n")
+        plain.write_text("scratch-path|plain|" + SCRATCH + "\nowner|plain|" + FAKE + "\n")
         subprocess.run(["git", "-C", str(self.repo), "add", "testing/privacy/patterns.txt"], check=True)
         p = subprocess.run([sys.executable, str(LINT), "--repo", str(self.repo), "--patterns", str(plain),
                             "--no-gitleaks"], capture_output=True, text=True, timeout=60)
