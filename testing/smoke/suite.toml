@@ -76,7 +76,7 @@ timeout = 600
 name = "security.scanner-proto"
 cmd = "security/scanner-proto/tests/smoke.sh"
 requires = ["python3"]
-expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "fuzz_rules OK", "Ran 8 tests"]
+expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "scanner_unit OK", "fault_injection OK", "archive_scan OK", "fuzz_rules OK", "quarantine_hardening OK", "broker_engine OK", "fuzz_archive OK", "fuzz_ipc OK"]
 tags = ["fast", "security"]
 timeout = 120
 
@@ -95,3 +95,35 @@ requires = ["qemu-system-x86_64", "mmdebstrap", "sudo"]
 expect_stdout = ["wine-boot-test: 6 passed, 0 failed", "7zr checksum verify PASS"]
 tags = ["slow", "compat", "boot", "app-corpus"]
 timeout = 1800
+
+[[test]]
+name = "testing.ci.unit"
+cmd = "make test-ci"
+requires = ["make", "python3", "git"]
+expect_stdout = ["Ran 23 tests", "OK"]
+tags = ["fast", "testing"]
+timeout = 120
+
+[[test]]
+name = "testing.tsan"
+cmd = "make tsan"
+requires = ["make", "clang"]
+expect_stdout = ["test_pe: 29 checks, 0 failures", "cli_tests: 25 passed, 0 failed", "selftest clean: exit 0; race: exit 66", "tsan: PASS"]
+tags = ["fast", "testing", "sanitizer"]
+timeout = 300
+
+[[test]]
+name = "testing.change-gate.head~1"
+cmd = "make change-gate GATE_ARGS=--base=HEAD~1"
+requires = ["make", "python3", "git"]
+expect_stdout = ["check_change_ships_test: OK"]
+tags = ["fast", "testing"]
+timeout = 60
+
+[[test]]
+name = "peloader.fuzz.libfuzzer"
+cmd = "testing/ci/fuzz.sh 10"
+requires = ["make", "clang"]
+expect_stdout = ["fuzz.sh: libFuzzer OK"]
+tags = ["fast", "compat", "fuzz"]
+timeout = 120
