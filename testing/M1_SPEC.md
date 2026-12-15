@@ -60,13 +60,19 @@ feature lands, and none are marked passing before then.
 | Scanner fails closed | A file whose scan errors or times out, or hits a dead scanner, is blocked, not allowed. Fault injection covers scanner crash, rules that fail to load, and IPC loss | pending the fail-closed hook |
 | Security IPC on D-Bus | broker, Security Center and scan-hook calls go over D-Bus; the JSON-socket prototype tests stay until the port lands | pending the port |
 | YARA plus SHA-256 signatures, no ClamAV | scanner tests use EICAR generated at test time plus synthetic samples only; no live malware | in place |
-| Firewall denies inbound, allows outbound | guest boot asserts an unsolicited inbound connection is dropped and an outbound one succeeds | scaffold `phase1.boot-firewall` SKIPs until the boot unit and its hook land |
+| Firewall denies inbound, allows outbound | guest boot asserts an unsolicited inbound connection is dropped and an outbound one succeeds | guest-verified at a2779a2 (inbound dropped, outbound TCP banner to 10.0.2.2); `phase1.boot-firewall` strict since 8a736cb |
 | Anonymous update checks, on by default, easy opt-out | the captured update-check request carries no personal data (no user name, hostname, machine ID or account identifiers), and with opt-out on there is no request at all | pending the update client |
 | First-boot search is a neutral choice | the first-boot screen shows no preselected engine | pending the screen |
 | App corpus order | AppDB and corpus report rows for Notepad++ (done), then 7-Zip, PuTTY and WinSCP, then a simple browser or PDF reader if feasible | pending the AppDB |
 
-Phase 1 exits also have SKIP-until-feature scaffolds (testing/smoke/phase1/pending.sh, slow tag):
-`phase1.nonroot` (guest `id -u` is not 0) and `phase1.launcher-scopes` (two apps in two scopes).
+Phase 1 exit checks live in testing/smoke/phase1/pending.sh (slow tag): `phase1.nonroot` (guest
+`id -u` is not 0), `phase1.launcher-scopes` (two apps in two scopes, Compat hook) and
+`phase1.boot-firewall` (Security hook). The scopes and firewall entries are strict
+(`skip_exit_code = false`, SKIP lines forbidden) since 10ea028 and 8a736cb.
+
+Phase 1 exit 6 closed on Dec 15, 2026: `make smoke-all` at 10ea028, run
+`20261215-081157-box-0217` (08:11-08:22 ET, box, TCG), 32 passed, 0 failed, 0 skipped. Exit 1
+(KVM repeat runs on the test mini PC) is still open.
 
 ## 3b. Reliability test layers (owner priorities, Dec 14, 2026)
 
@@ -76,9 +82,9 @@ test; QEMU is used heavily; boundaries are fuzzed; failures are injected; saniti
 | Layer | What | Tooling | State |
 |---|---|---|---|
 | Unit | pure logic next to the code | C test binaries, Python `unittest` | PE loader 29 checks, scanner 17 unit + 8 fault-injection + 60 archive, shell mockup 18 |
-| Integration | components together | smoke entries (QEMU boots, Wine runs, scanner CLI) | 27 entries (20 fast, 7 slow); see section 3 |
+| Integration | components together | smoke entries (QEMU boots, Wine runs, scanner CLI) | 32 entries in the Dec 15 smoke-all; see section 3 |
 | Sanitizer builds | ASan + UBSan for every C component; TSan for threaded ones | `make test` (ASan/UBSan peloader), CI matrix | peloader done; TSan when threaded code exists |
-| Fuzzing | one target per untrusted-input boundary: PE loader (done), scanner rules and hash list (done), archive unpacker, IPC, manifests, settings and answer files (shell settings sanitiser fuzzed) | `make -C compat/peloader fuzz` (gcc, seeded, in smoke); libFuzzer via `make fuzz-libfuzzer` when clang exists; `security/scanner-proto/tests/fuzz_rules.py` | clang, hypothesis and atheris are not installed on the box; the standalone drivers need nothing extra |
+| Fuzzing | one target per untrusted-input boundary: PE loader (done), scanner rules and hash list (done), archive unpacker, IPC, manifests, settings and answer files (shell settings sanitiser fuzzed) | `make -C compat/peloader fuzz` (gcc, seeded, in smoke); libFuzzer via `make fuzz-libfuzzer` when clang exists; `security/scanner-proto/tests/fuzz_rules.py` | clang is installed and `peloader.fuzz.libfuzzer` runs in smoke; hypothesis and atheris are not installed yet (0.4); the standalone drivers need nothing extra |
 | Fault injection | disk-full, EIO, EACCES, crash, power loss at each step of stateful operations | monkeypatch tests (quarantine, done); QEMU kill-and-restart and corrupt-slot tests (planned, need the systemd guest image) | partial |
 | SMP | boots run `-smp 4` so ordering and locking bugs show up early | `QEMU_SMP` env, boot test asserts CPU count | done |
 | Resource budgets | idle RAM/CPU, start-up and latency numbers from the team specs | farm benchmarks | not yet measured |
