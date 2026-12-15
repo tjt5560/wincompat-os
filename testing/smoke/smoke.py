@@ -222,7 +222,20 @@ def run_test(t, outdir):
     secs = round(time.monotonic() - start, 2)
     (outdir / f"{name}.log").write_text(out)
     status, reason = evaluate(t, out, code, timed_out, limit)
-    return {**base, "status": status, "reason": reason, "seconds": secs, "exit": code}
+    res = {**base, "status": status, "reason": reason, "seconds": secs, "exit": code}
+    booted = booted_initrd(out)
+    if booted:
+        res["booted_initrd"] = booted
+    return res
+
+
+INITRD_RE = re.compile(r"^initrd (\S+) sha256 ([0-9a-f]{64})\s*$", re.M)
+
+
+def booted_initrd(out):
+    """Initrds a boot actually used, from the 'initrd <path> sha256 <sha>' lines run-qemu.sh writes
+    into the boot log just before QEMU starts. Only lines present in the captured output count."""
+    return [{"path": m.group(1), "sha256": m.group(2)} for m in INITRD_RE.finditer(out.replace("\r", ""))]
 
 
 # ------------------------------------------------------------------ import mode (logs from another machine)
@@ -308,6 +321,9 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
         status = "fail"
         reason = "; ".join(problems + ([reason] if reason else []))
     res.update(status=status, reason=reason, seconds=secs, exit=exit_code, warnings=warnings)
+    booted = booted_initrd(out)
+    if booted:
+        res["booted_initrd"] = booted
     return res
 
 
