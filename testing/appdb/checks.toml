@@ -1,0 +1,17 @@
+# Which guest CHECK names (kernel/boot/guest/wcos-wine-tests.sh, "WCOS-WINE: CHECK <name> <PASS|FAIL|SKIP>")
+# belong to which corpus app (compat/apps/corpus.toml id). Interim map owned by Testing; if a corpus
+# entry gains a `checks = [...]` field, that field wins over this file.
+[map]
+"7zip-7zr-26.06" = ["7zr-add-extract-verify", "binfmt-wine-direct-exec"]
+"7zip-x64-installer-26.06" = ["7z-x64-installed-add-extract-verify"]
+"7zip-7za-x64-26.06" = ["7za-x64-zip-add-extract-verify"]
+"putty-0.85" = ["putty-config-window"]
+"plink-0.85" = ["plink-version"]
+"curl-8.24.0_1" = ["curl-version-and-file-download"]
+"sqlite-tools-3.55.0" = ["sqlite3-db-file"]
+"nasm-3.02" = ["nasm-assemble"]
+"jq-1.8.2" = ["jq-add"]
+"ripgrep-16.0.0" = ["ripgrep-count"]
+"psftp-0.85" = ["psftp-version"]
+"notepadpp-x64-8.9.9.1" = ["notepadpp-window", "notepadpp-scintilla-text", "notepadpp-save-as", "notepadpp-close"]
+"winscp-portable-6.7.2" = ["winscp-console-help", "winscp-window", "winscp-close"]
