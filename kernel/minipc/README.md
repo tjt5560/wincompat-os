@@ -8,7 +8,7 @@ The shared-box TCG path stays the reference.
 > **ON HOLD: `run-wcos.ps1` and `setup-check.ps1` (Windows / WHPX).**
 > Windows Smart App Control blocks QEMU for Windows (its unsigned DLLs), see
 > docs/MINI_PC_TESTING.md (update 21:53). These two PowerShell scripts were written for that route
-> and are **on hold, untested, and not committed**. They are not part of the bundle. Do not use
+> and are **on hold and untested** (committed only so the work is not lost). They are not part of the bundle. Do not use
 > them unless the coordinator revives the Windows route. The earlier stdout contract drafted for
 > `run-wcos.ps1` is superseded by the `run-wcos.sh` contract below.
 
@@ -19,7 +19,7 @@ The shared-box TCG path stays the reference.
 | `make-bundle.sh` | builds `kernel/minipc/work/bundle/` (git-ignored) from `kernel/boot/work/` |
 | `run-wcos.sh` | Linux/WSL2 runner: `--test boot\|wine`, `--accel auto\|kvm\|tcg` (default auto) |
 | `.gitignore` | ignores `work/` (bundle, unpacked rootfs, logs in `work/results/`) |
-| `run-wcos.ps1`, `setup-check.ps1` | ON HOLD (see above), untracked |
+| `run-wcos.ps1`, `setup-check.ps1` | ON HOLD (see above), untested, not in the bundle |
 
 ## Bundle contents (`kernel/minipc/work/bundle/`)
 
