@@ -1,7 +1,7 @@
 # WCOS mini PC bundle and runner (Linux / WSL2)
 
 Transfer bundle and a bash runner so the WCOS boot test (`kernel/boot/boot-test.sh`) and the Wine
-boot test (`kernel/boot/wine-boot-test.sh`) can run on tjt5560's mini PC (`test-pc`) inside
+boot test (`kernel/boot/wine-boot-test.sh`) can run on the test mini PC (hostname `test-pc`) inside
 **WSL2**, using Linux QEMU with KVM through nested virtualization, or TCG if KVM is not available.
 The shared-box TCG path stays the reference.
 

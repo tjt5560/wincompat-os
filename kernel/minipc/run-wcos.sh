@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the WCOS boot test or Wine boot test from the mini PC bundle on a Linux host (for example
-# WSL2 on tjt5560's mini PC, with KVM through nested virtualization), or on the shared box (TCG).
+# WSL2 on the test mini PC (test-pc), with KVM through nested virtualization), or on the shared box (TCG).
 #
 # Usage: run-wcos.sh --test boot|wine [options]
 #   --test boot|wine     boot = kernel + initramfs (as kernel/boot/boot-test.sh)
