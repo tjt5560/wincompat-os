@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> Timeframes are rough targets, not promises. Last updated: 2026-12-15 09:26 ET.
+> Timeframes are rough targets, not promises. Last updated: 2026-12-15 10:15 ET.
 
 WCOS (working name) is a new operating system that runs your Windows apps, respects your privacy,
 and stays fast and quiet. It is built on a Linux kernel with a Wine-based compatibility layer and
@@ -9,7 +9,7 @@ its own original desktop. Our guiding principles are in [PRODUCT_DIRECTION.md](P
 
 ## Phases
 **Current phase: Phase 1, Reliable Guest Environment** (as of 2026-12-14, late evening ET). Phase 0 is done.
-Phase 1 progress (2026-12-15): exits 2, 3, 4 and 6 pass in emulated QEMU on the build machine. Still open: exit 1 (repeat runs on the test PC with hardware virtualization) and exit 5 (a recorded boot where the A/B update setup marks a healthy boot good; the rollback test is written but has not run yet).
+Phase 1 progress (2026-12-15 10:15 ET): exits 2 to 6 pass in emulated QEMU on the build machine. Exit 5 (A/B updates mark a healthy boot good and roll back a bad one) passes in both the boot-check and watchdog modes, with one unexplained, rare stall after a watchdog reset that the test now recovers from automatically. Still open: exit 1 (repeat runs on the test PC with hardware virtualization).
 
 The phases, in order: 0 Foundations · 1 Reliable Guest Environment · 2 Core Compatibility Expansion · 3 Desktop Shell v1 · 4 Security & Updates Hardening · 5 Installer & Dual-Boot Excellence · 6 Polish & Ecosystem.
 
@@ -126,6 +126,7 @@ The project owner settled these on 2026-12-14. Details are in
 - **Licence:** already decided earlier on 2026-12-14: MPL-2.0 with DCO sign-off.
 
 ## Changelog
+- **2026-12-15 10:15 ET:** Phase 1 exit 5 (update rollback) now passes; only exit 1 remains open.
 - **2026-12-15 09:26 ET:** added the first app list (7-Zip, PuTTY, WinSCP, SumatraPDF, Notepad++) and
   normal-user apps, boot-time firewall and separate app containers to Completed, all from
   emulated tests; Now focuses on real-PC repeat runs, update rollback and per-app identity;
