@@ -1,0 +1,148 @@
+/* WCOS M0 Win32 shim: a handful of kernel32/user32 functions implemented on
+ * POSIX, using the Microsoft x64 calling convention (ms_abi) so PE code can
+ * call them directly. Behaviour is written from the public Win32 API docs. */
+#define _GNU_SOURCE
+#include "win32.h"
+
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#define WINAPI __attribute__((ms_abi))
+typedef uint32_t DWORD;
+typedef int BOOL;
+typedef void *HANDLE;
+
+static jmp_buf g_exit_jmp;
+static int g_exit_code;
+static DWORD g_last_error;
+static const char *g_cmdline = "";
+
+#define STD_INPUT_HANDLE ((DWORD)-10)
+#define STD_OUTPUT_HANDLE ((DWORD)-11)
+#define STD_ERROR_HANDLE ((DWORD)-12)
+#define ERROR_INVALID_HANDLE 6
+/* Pseudo handles for the standard streams: fd + 0x10 (never NULL / INVALID_HANDLE_VALUE). */
+static int handle_to_fd(HANDLE h)
+{
+    uintptr_t v = (uintptr_t)h;
+    return (v >= 0x10 && v <= 0x12) ? (int)(v - 0x10) : -1;
+}
+
+static WINAPI HANDLE k32_GetStdHandle(DWORD which)
+{
+    switch (which) {
+    case STD_INPUT_HANDLE: return (HANDLE)0x10;
+    case STD_OUTPUT_HANDLE: return (HANDLE)0x11;
+    case STD_ERROR_HANDLE: return (HANDLE)0x12;
+    default: g_last_error = ERROR_INVALID_HANDLE; return (HANDLE)(intptr_t)-1;
+    }
+}
+
+static WINAPI BOOL k32_WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *written, void *overlapped)
+{
+    (void)overlapped;
+    int fd = handle_to_fd(h);
+    if (fd < 0) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    ssize_t r = write(fd, buf, n);
+    if (written) *written = r > 0 ? (DWORD)r : 0;
+    return r >= 0;
+}
+
+static WINAPI BOOL k32_WriteConsoleA(HANDLE h, const void *buf, DWORD n, DWORD *written, void *reserved)
+{
+    return k32_WriteFile(h, buf, n, written, reserved);
+}
+
+static WINAPI __attribute__((noreturn)) void k32_ExitProcess(DWORD code)
+{
+    g_exit_code = (int)code;
+    longjmp(g_exit_jmp, 1);
+}
+
+static WINAPI DWORD k32_GetLastError(void) { return g_last_error; }
+static WINAPI void k32_SetLastError(DWORD e) { g_last_error = e; }
+static WINAPI int k32_lstrlenA(const char *s) { return s ? (int)strlen(s) : 0; }
+static WINAPI const char *k32_GetCommandLineA(void) { return g_cmdline; }
+static WINAPI HANDLE k32_GetProcessHeap(void) { return (HANDLE)0x20; }
+static WINAPI void *k32_HeapAlloc(HANDLE heap, DWORD flags, size_t n)
+{
+    (void)heap;
+    return (flags & 0x8) ? calloc(1, n ? n : 1) : malloc(n ? n : 1); /* 0x8 = HEAP_ZERO_MEMORY */
+}
+static WINAPI BOOL k32_HeapFree(HANDLE heap, DWORD flags, void *p) { (void)heap; (void)flags; free(p); return 1; }
+static WINAPI DWORD k32_GetTickCount(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (DWORD)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+}
+static WINAPI void k32_Sleep(DWORD ms) { usleep((useconds_t)ms * 1000u); }
+
+/* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
+static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
+{
+    (void)hwnd; (void)type;
+    fflush(stdout);
+    dprintf(1, "[MessageBoxA] %s: %s\n", caption ? caption : "Error", text ? text : "");
+    return 1; /* IDOK */
+}
+
+static WINAPI void unimplemented(void)
+{
+    dprintf(2, "wcos-peload: program called an unimplemented import; terminating (exit 3)\n");
+    g_exit_code = 3;
+    longjmp(g_exit_jmp, 1);
+}
+
+typedef struct { const char *dll, *name; void *fn; } export_entry;
+static const export_entry exports[] = {
+    {"kernel32.dll", "GetStdHandle", (void *)k32_GetStdHandle},
+    {"kernel32.dll", "WriteFile", (void *)k32_WriteFile},
+    {"kernel32.dll", "WriteConsoleA", (void *)k32_WriteConsoleA},
+    {"kernel32.dll", "ExitProcess", (void *)k32_ExitProcess},
+    {"kernel32.dll", "GetLastError", (void *)k32_GetLastError},
+    {"kernel32.dll", "SetLastError", (void *)k32_SetLastError},
+    {"kernel32.dll", "lstrlenA", (void *)k32_lstrlenA},
+    {"kernel32.dll", "GetCommandLineA", (void *)k32_GetCommandLineA},
+    {"kernel32.dll", "GetProcessHeap", (void *)k32_GetProcessHeap},
+    {"kernel32.dll", "HeapAlloc", (void *)k32_HeapAlloc},
+    {"kernel32.dll", "HeapFree", (void *)k32_HeapFree},
+    {"kernel32.dll", "GetTickCount", (void *)k32_GetTickCount},
+    {"kernel32.dll", "Sleep", (void *)k32_Sleep},
+    {"user32.dll", "MessageBoxA", (void *)u32_MessageBoxA},
+};
+
+void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
+{
+    (void)ordinal;
+    if (by_ordinal || !name) return NULL;
+    for (size_t i = 0; i < sizeof exports / sizeof exports[0]; i++)
+        if (strcasecmp(dll, exports[i].dll) == 0 && strcmp(name, exports[i].name) == 0) return exports[i].fn;
+    return NULL;
+}
+
+void *win32_unimplemented_stub(void) { return (void *)unimplemented; }
+int win32_export_count(void) { return (int)(sizeof exports / sizeof exports[0]); }
+const char *win32_export_name(int i, const char **dll)
+{
+    if (dll) *dll = exports[i].dll;
+    return exports[i].name;
+}
+
+int win32_run_exe(void *entry, const char *cmdline)
+{
+    typedef DWORD(WINAPI * exe_entry)(void);
+    g_cmdline = cmdline ? cmdline : "";
+    fflush(NULL);
+    if (setjmp(g_exit_jmp) == 0) {
+        DWORD r = ((exe_entry)entry)();
+        g_exit_code = (int)r;
+    }
+    fflush(NULL);
+    return g_exit_code;
+}

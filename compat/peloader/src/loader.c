@@ -1,0 +1,178 @@
+/* WCOS PE image mapper: map sections, apply base relocations, bind imports,
+ * set page protections. x86-64 (PE32+, AMD64) images only for execution. */
+#define _GNU_SOURCE
+#include "pe.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+
+static int lfail(char *err, size_t n, const char *fmt, ...)
+{
+    if (err && n) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(err, n, fmt, ap);
+        va_end(ap);
+    }
+    return -1;
+}
+
+typedef struct {
+    pe_loaded *l;
+    int64_t delta;
+    char *err;
+    size_t errlen;
+    int bad;
+} reloc_ctx;
+
+static int apply_reloc(uint32_t rva, int type, void *vctx)
+{
+    reloc_ctx *c = vctx;
+    if (type == PE_REL_ABSOLUTE) return 0;
+    if (type == PE_REL_DIR64) {
+        if ((uint64_t)rva + 8 > c->l->size) goto oob;
+        uint64_t v;
+        memcpy(&v, c->l->base + rva, 8);
+        v += (uint64_t)c->delta;
+        memcpy(c->l->base + rva, &v, 8);
+    } else if (type == PE_REL_HIGHLOW) {
+        if ((uint64_t)rva + 4 > c->l->size) goto oob;
+        uint32_t v;
+        memcpy(&v, c->l->base + rva, 4);
+        v += (uint32_t)c->delta;
+        memcpy(c->l->base + rva, &v, 4);
+    } else {
+        lfail(c->err, c->errlen, "unsupported relocation type %d at rva 0x%x", type, rva);
+        c->bad = 1;
+        return 1;
+    }
+    c->l->relocs_applied++;
+    return 0;
+oob:
+    lfail(c->err, c->errlen, "relocation at rva 0x%x outside image", rva);
+    c->bad = 1;
+    return 1;
+}
+
+typedef struct {
+    pe_loaded *l;
+    const pe_load_opts *o;
+    char *err;
+    size_t errlen;
+    int bad;
+} import_ctx;
+
+static int bind_import(const pe_import *imp, void *vctx)
+{
+    import_ctx *c = vctx;
+    void *fn = c->o->resolve ? c->o->resolve(imp->dll, imp->name, imp->hint_or_ordinal, imp->by_ordinal) : NULL;
+    if (!fn) {
+        c->l->imports_unresolved++;
+        if (imp->by_ordinal)
+            fprintf(stderr, "wcos-peload: unresolved import %s!#%u\n", imp->dll, imp->hint_or_ordinal);
+        else
+            fprintf(stderr, "wcos-peload: unresolved import %s!%s\n", imp->dll, imp->name);
+        if (!c->o->lenient) { c->bad = 1; return 0; } /* keep going to list them all */
+        fn = c->o->unimplemented_stub;
+    }
+    if ((uint64_t)imp->iat_rva + 8 > c->l->size) {
+        lfail(c->err, c->errlen, "IAT slot 0x%x outside image", imp->iat_rva);
+        c->bad = 2;
+        return 1;
+    }
+    uint64_t v = (uint64_t)(uintptr_t)fn;
+    memcpy(c->l->base + imp->iat_rva, &v, 8);
+    c->l->imports_bound++;
+    return 0;
+}
+
+static int prot_for(uint32_t ch)
+{
+    int p = 0;
+    if (ch & PE_SCN_MEM_READ) p |= PROT_READ;
+    if (ch & PE_SCN_MEM_WRITE) p |= PROT_WRITE;
+    if (ch & PE_SCN_MEM_EXECUTE) p |= PROT_EXEC | PROT_READ;
+    return p;
+}
+
+int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err, size_t errlen)
+{
+    memset(l, 0, sizeof *l);
+    if (img->machine != PE_MACHINE_AMD64 || !img->is64)
+        return lfail(err, errlen, "only x86-64 PE32+ images can be executed (machine %s)", pe_machine_name(img->machine));
+    long pg = sysconf(_SC_PAGESIZE);
+    size_t size = ((size_t)img->size_of_image + pg - 1) & ~(size_t)(pg - 1);
+    void *want = (void *)(uintptr_t)img->image_base;
+    void *base = MAP_FAILED;
+    if (!o->force_relocate) {
+        base = mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (base != MAP_FAILED && base != want) { munmap(base, size); base = MAP_FAILED; }
+    }
+    if (base == MAP_FAILED) {
+        if (img->characteristics & PE_FILE_RELOCS_STRIPPED)
+            return lfail(err, errlen, "preferred base 0x%llx unavailable and relocations are stripped",
+                         (unsigned long long)img->image_base);
+        base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base == MAP_FAILED) return lfail(err, errlen, "mmap of %zu bytes failed", size);
+    }
+    l->base = base;
+    l->size = size;
+    l->delta = (int64_t)((uint64_t)(uintptr_t)base - img->image_base);
+
+    memcpy(l->base, img->data, img->size_of_headers);
+    for (unsigned i = 0; i < img->nsections; i++) {
+        const pe_section *s = &img->sections[i];
+        uint32_t n = s->raw_size;
+        if (s->virtual_size && s->virtual_size < n) n = s->virtual_size;
+        if (n) memcpy(l->base + s->virtual_address, img->data + s->raw_offset, n);
+    }
+
+    if (l->delta) {
+        reloc_ctx rc = {l, l->delta, err, errlen, 0};
+        if (pe_foreach_reloc(img, apply_reloc, &rc, err, errlen) < 0 || rc.bad) goto fail;
+    }
+
+    import_ctx ic = {l, o, err, errlen, 0};
+    if (pe_foreach_import(img, bind_import, &ic, err, errlen) < 0) goto fail;
+    if (ic.bad == 2) goto fail;
+    if (ic.bad) {
+        lfail(err, errlen, "%ld unresolved import(s); rerun with --lenient to bind them to a trap stub", l->imports_unresolved);
+        goto fail;
+    }
+
+    /* Page protections. Headers read-only; each section per its flags.
+     * Images with SectionAlignment < page size share pages between sections,
+     * so they are left RWX (documented limitation). */
+    if (img->section_alignment >= (uint32_t)pg) {
+        mprotect(l->base, ((size_t)img->size_of_headers + pg - 1) & ~(size_t)(pg - 1), PROT_READ);
+        for (unsigned i = 0; i < img->nsections; i++) {
+            const pe_section *s = &img->sections[i];
+            uint32_t vsz = s->virtual_size ? s->virtual_size : s->raw_size;
+            size_t len = ((size_t)vsz + pg - 1) & ~(size_t)(pg - 1);
+            if (len && mprotect(l->base + s->virtual_address, len, prot_for(s->characteristics)) != 0) {
+                lfail(err, errlen, "mprotect failed for section %s", s->name);
+                goto fail;
+            }
+        }
+    } else {
+        mprotect(l->base, size, PROT_READ | PROT_WRITE | PROT_EXEC);
+    }
+    l->entry = l->base + img->entry_rva;
+    return 0;
+fail:
+    pe_unload(l);
+    return -1;
+}
+
+void pe_unload(pe_loaded *l)
+{
+    if (l->base) munmap(l->base, l->size);
+    l->base = NULL;
+}

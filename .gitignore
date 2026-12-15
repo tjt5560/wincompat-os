@@ -1,0 +1,15 @@
+# Rebuildable outputs
+compat/peloader/build/
+kernel/boot/work/
+kernel/boot/initramfs/
+testing/results/
+*.o
+*.cpio
+*.cpio.gz
+__pycache__/
+*.pyc
+*.log
+# never commit secrets
+.env
+*.pem
+*.key
