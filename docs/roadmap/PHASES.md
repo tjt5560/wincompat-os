@@ -29,6 +29,68 @@ target is treated as final.
 
 ---
 
+## GPU support policy (proposal, 2026-12-15) *(Updated 2026-12-15 16:40 ET)*
+
+**Status: proposal from the tester discussion (2026-12-15), still to be validated by the teams.
+Not a commitment.** It extends the
+[proposed minimum hardware target](#proposed-minimum-hardware-target) above, which does not set a
+GPU requirement.
+
+**Why this matters:** many potential users have NVIDIA GPUs, so how WCOS handles them affects
+adoption directly.
+
+**Background (checked against public sources, 2026-12-15):**
+- **Tesla-era NVIDIA GPUs** (GeForce 8, 9, 200 and 300 series, for example the GeForce 9400M in
+  some laptops from around 2009) only ever had NVIDIA's proprietary legacy 340.xx driver.
+  NVIDIA says 340.108 added support for Linux kernels up to 5.4 and that no further 340.xx
+  releases are planned. It does not build on modern kernels, such as the WCOS kernel
+  (7.3.9-wcos), without unofficial community patches. The in-kernel open nouveau driver still
+  supports these GPUs for modesetting, the desktop and basic OpenGL. Mesa's NVK Vulkan driver
+  starts at Kepler (GeForce 600/700), so Tesla-era GPUs have no Vulkan. That means Wine's DXVK
+  route (DirectX to Vulkan) is not available, and only the slower WineD3D route (DirectX to
+  OpenGL) remains.
+- **Maxwell, Pascal and Volta** (for example the GTX 10 series, Pascal): NVIDIA states that its
+  Linux 580.xx legacy branch is the last to support these GPUs. The 580 branch still gets
+  support for new Linux kernels and critical fixes. Newer NVIDIA branches do not support them.
+- **Custom kernel:** because WCOS ships its own kernel, any NVIDIA proprietary or open kernel
+  driver has to be built and packaged by WCOS (DKMS or prebuilt modules), and later signed for
+  Secure Boot if Secure Boot is enabled.
+- **nouveau performance on newer cards:** nouveau's power-management table still lists engine
+  and memory reclocking as TODO for Pascal. GPUs then run at low boot clocks, so nouveau is slow
+  on these cards. Mesa's NVK does provide Vulkan from Kepler onward, but performance depends on
+  clock speed and is generally below the proprietary driver.
+- **Turing and newer** cards can use NVIDIA's open kernel modules.
+
+**Proposed policy:**
+1. **nouveau built in as the fallback.** Every NVIDIA GPU boots to a usable desktop with
+   nouveau, with no extra driver needed.
+2. **Optional packaged NVIDIA driver.** NVIDIA's proprietary driver (580.xx for Maxwell, Pascal
+   and Volta) or open kernel modules (Turing and newer) are offered as an optional package for
+   supported generations, through a first-boot or driver prompt. They are built against the WCOS
+   kernel. Installing it is always the user's choice.
+3. **Published list of tested GPUs, in tiers**, following the Compatibility Center's honesty
+   principle (say what is known and how it is known; never claim something works unless it was
+   tested; see [COMPATIBILITY_CENTER.md](../compat/COMPATIBILITY_CENTER.md)):
+   - **Full:** Vulkan/DXVK capable. The exact DXVK version and driver requirement are confirmed
+     during validation.
+   - **Desktop-only:** OpenGL desktop, no DXVK. Windows 3D apps fall back to WineD3D. For
+     example, Tesla-era NVIDIA GPUs.
+   - **Unsupported:** does not reach a usable desktop in testing.
+4. **Legacy 340.xx is not supported.** WCOS will not package or patch the 340.xx driver. Users
+   with Tesla-era NVIDIA GPUs still get a working nouveau desktop and are listed as
+   Desktop-only.
+5. **Validation:**
+   - Kernel owns the driver packaging design (DKMS or prebuilt modules, rebuild on kernel
+     updates, and later Secure Boot signing).
+   - Testing adds GPU tiers to the hardware test plan.
+   - Compat notes the DXVK vs WineD3D impact for Windows apps.
+   - NVIDIA cards need real-hardware testing by human testers (USB boot). Older Apple hardware
+     booting from USB is also worth testing.
+
+Tracked as a next action in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md) (after the team resumes).
+
+---
+
 ## Current Status (as of 2026-12-14, late evening ET)
 
 **WCOS is in Phase 1 (Reliable Guest Environment).** Phase 0 (Foundations) has met its exit
@@ -380,3 +442,6 @@ starting point.
   UI) and Phase 6 (reporting loop, polish).
 - **2026-12-15 13:46 ET:** added the proposed minimum hardware target (owner proposal,
   2026-12-15; pending validation by Kernel, Testing and Compat).
+- **2026-12-15 16:40 ET:** added the GPU support policy proposal (2026-12-15; pending
+  validation by Kernel, Testing and Compat), cross-referenced with the proposed minimum
+  hardware target.

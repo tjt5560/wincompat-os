@@ -103,6 +103,17 @@ Added from the owner's decisions of Dec 14, 2026 ([ADR-0006](adr/0006-owner-deci
 | U1 | Update checks: anonymous, **on by default**, easy opt-out, no personal data | Installer, Security | — |
 | U2 | First boot: **neutral search choice screen**, no default engine pre-selected; the user picks | Installer, Shell | — |
 
+## GPU driver packaging design (proposal, 2026-12-15; added 2026-12-15 16:40 ET)
+
+**After the team resumes.** Owner: **Kernel**. Supporting: **Testing**, **Compat**.
+
+Design how WCOS builds and packages NVIDIA's proprietary driver (580.xx for Maxwell, Pascal and
+Volta) and open kernel modules (Turing and newer) against the WCOS kernel (DKMS or prebuilt
+modules, rebuild on kernel updates, later Secure Boot signing), with nouveau kept as the built-in
+fallback. Legacy 340.xx is not supported. Testing adds GPU tiers (Full, Desktop-only,
+Unsupported) to the hardware test plan; Compat notes the DXVK vs WineD3D impact. Policy:
+[roadmap/PHASES.md](roadmap/PHASES.md#gpu-support-policy-proposal-2026-12-15).
+
 ## Near-term testing improvement: mini PC runner (added Dec 14, 2026)
 
 From Dec 15 a test bot on the project owner's mini PC will run WCOS tests in hardware-accelerated VMs, much faster than TCG QEMU on the box, and optionally boot WCOS on real hardware from USB with tjt5560's OK. Plan, expected gains and the ordered test list: [MINI_PC_TESTING.md](MINI_PC_TESTING.md).
