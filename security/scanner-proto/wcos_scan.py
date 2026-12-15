@@ -7,7 +7,13 @@ PE files get basic header info (machine, section count) attached to the verdict.
   wcos_scan.py scan PATH [PATH...] [--quarantine] [--store DIR] [--json] [--rules FILE] [--hashes FILE]
   wcos_scan.py quarantine list|restore|delete [--store DIR] [ID] [--to PATH] [--overwrite]
 
-Exit codes: 0 = nothing detected, 1 = detections found, 2 = usage or runtime error.
+Archives (zip, 7z, cab) are unpacked in memory under hard limits (see archive_scan.py) and every
+member is scanned, including nested archives. An archive that cannot be scanned completely gets the
+verdict "unscannable" with a reason_code; it is never reported clean.
+
+Exit codes: 0 = nothing detected and everything scanned, 1 = detections found,
+2 = usage or runtime error, 3 = nothing detected but at least one file was unscannable
+(archive over a limit, encrypted, unsupported or corrupt). The JSON format is in VERDICT_FORMAT.md.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import archive_scan as ascan  # noqa: E402
 import quarantine as qmod  # noqa: E402
 
 try:
@@ -121,7 +128,30 @@ def iter_files(paths: list, store: str):
             raise FileNotFoundError(p)
 
 
-def scan_file(path: str, rules, hashes: dict) -> dict:
+def detect_blob(data: bytes, rules, hashes: dict) -> list:
+    """Hash + rule scan of an in-memory blob (used for archive members)."""
+    out = []
+    digest = hashlib.sha256(data).hexdigest()
+    if digest in hashes:
+        out.append({"engine": "sha256", "name": hashes[digest]})
+    if rules is not None:
+        try:
+            out += [{"engine": "yara", "name": m.rule} for m in rules.match(data=data, timeout=30)]
+        except yara.Error as e:
+            raise ascan.ScanBlobError(f"rule engine: {e}") from None
+    return out
+
+
+def scan_archive_result(res: dict, data: bytes, rules, hashes: dict, limits) -> None:
+    ar = ascan.scan_archive(data, lambda b: detect_blob(b, rules, hashes), limits)
+    res["archive"] = {k: ar[k] for k in ("format", "members", "expanded_bytes", "max_depth")}
+    for d in ar["detections"]:
+        res["detections"].append({"engine": d["engine"], "name": d["name"], "member": d["member"]})
+    if ar["problems"]:
+        res["archive"]["problems"] = ar["problems"]
+
+
+def scan_file(path: str, rules, hashes: dict, limits=None) -> dict:
     t0 = time.monotonic()
     res = {"path": path, "verdict": "clean", "detections": [], "sha256": None}
     try:
@@ -156,8 +186,16 @@ def scan_file(path: str, rules, hashes: dict) -> dict:
             res["verdict"] = "error"
             res["reason"] = f"rule engine: {e}"
             return res
+    if ascan.detect_format(data) is not None:
+        scan_archive_result(res, data, rules, hashes, limits)
     if res["detections"]:
         res["verdict"] = "malicious"
+    elif res.get("archive", {}).get("problems"):
+        # fail closed: an archive we could not fully inspect is not clean
+        first = res["archive"]["problems"][0]
+        res["verdict"] = "unscannable"
+        res["reason_code"] = first["code"]
+        res["reason"] = first["reason"]
     res["ms"] = round((time.monotonic() - t0) * 1000, 2)
     return res
 
@@ -175,6 +213,12 @@ def cmd_scan(a) -> int:
               file=sys.stderr)
         return 2
     results, detected = [], 0
+    limits = ascan.Limits()
+    for opt, attr, mult in (("max_archive_depth", "max_depth", 1), ("max_archive_members", "max_members", 1),
+                            ("max_archive_expanded_mb", "max_total_expanded", 1 << 20),
+                            ("max_archive_ratio", "max_ratio", 1), ("max_archive_seconds", "max_seconds", 1)):
+        if getattr(a, opt, None) is not None:
+            setattr(limits, attr, getattr(a, opt) * mult)
     t0 = time.monotonic()
     try:
         files = list(iter_files(a.paths, a.store))
@@ -182,7 +226,7 @@ def cmd_scan(a) -> int:
         print(f"wcos-scan: no such file or directory: {e}", file=sys.stderr)
         return 2
     for fp in files:
-        r = scan_file(fp, rules, hashes)
+        r = scan_file(fp, rules, hashes, limits)
         if r["verdict"] == "malicious":
             detected += 1
             if a.quarantine:
@@ -192,24 +236,29 @@ def cmd_scan(a) -> int:
                 except qmod.QuarantineError as e:
                     r["quarantine_error"] = str(e)
         results.append(r)
-    summary = {"files_scanned": len(results), "detected": detected, "engines": engines,
+    unscannable = sum(1 for r in results if r["verdict"] == "unscannable")
+    summary = {"files_scanned": len(results), "detected": detected, "unscannable": unscannable,
+               "engines": engines,
                "yara_available": yara is not None, "seconds": round(time.monotonic() - t0, 3)}
     if a.json:
-        print(json.dumps({"summary": summary, "results": results}, indent=2))
+        print(json.dumps({"schema_version": 1, "summary": summary, "results": results}, indent=2))
     else:
         print(f"wcos-scan prototype: engines={'+'.join(engines)}")
         for r in results:
             if r["verdict"] == "malicious":
-                names = ", ".join(f"{d['name']} [{d['engine']}]" for d in r["detections"])
+                names = ", ".join(f"{d['name']} [{d['engine']}]" + (f" in {d['member']}" if "member" in d else "")
+                                 for d in r["detections"])
                 extra = f" -> quarantined as {r['quarantined_as']}" if "quarantined_as" in r else ""
                 pe = f" (PE {r['pe']['machine']}, {r['pe']['sections']} sections)" if "pe" in r else ""
                 print(f"DETECTED  {r['path']}{pe}: {names}{extra}")
-            elif r["verdict"] in ("error", "skipped"):
-                print(f"{r['verdict'].upper():9} {r['path']}: {r.get('reason', '')}")
+            elif r["verdict"] in ("error", "skipped", "unscannable"):
+                code = f" [{r['reason_code']}]" if "reason_code" in r else ""
+                print(f"{r['verdict'].upper():9} {r['path']}:{code} {r.get('reason', '')}")
             elif a.verbose:
                 print(f"clean     {r['path']}")
-        print(f"scanned {summary['files_scanned']} files, {detected} detected, {summary['seconds']} s")
-    return 1 if detected else 0
+        extra = f", {unscannable} unscannable" if unscannable else ""
+        print(f"scanned {summary['files_scanned']} files, {detected} detected{extra}, {summary['seconds']} s")
+    return 1 if detected else (3 if unscannable else 0)
 
 
 def cmd_quarantine(a) -> int:
@@ -252,6 +301,11 @@ def main(argv=None) -> int:
     s.add_argument("--hashes", help="SHA-256 block list (JSON)")
     s.add_argument("--json", action="store_true")
     s.add_argument("-v", "--verbose", action="store_true")
+    s.add_argument("--max-archive-depth", type=int, metavar="N", help="nested archive levels (default 3)")
+    s.add_argument("--max-archive-members", type=int, metavar="N", help="members per top-level archive (default 10000)")
+    s.add_argument("--max-archive-expanded-mb", type=int, metavar="MB", help="total expanded size (default 256)")
+    s.add_argument("--max-archive-ratio", type=int, metavar="N", help="expanded:compressed ratio (default 200)")
+    s.add_argument("--max-archive-seconds", type=float, metavar="S", help="time budget per file (default 60)")
     q = sub.add_parser("quarantine", help="manage quarantined files")
     q.add_argument("action", choices=["list", "restore", "delete"])
     q.add_argument("id", nargs="?")

@@ -8,15 +8,21 @@ SHA-256 engine still works.
 | File | Purpose |
 |---|---|
 | `wcos_scan.py` | CLI: `scan PATH... [--quarantine] [--store DIR] [--json]`, `quarantine list\|restore\|delete` |
+| `archive_scan.py` | bounded in-memory unpacking of zip, 7z and cab (stdlib only) with depth, member-count, expanded-size, per-member, ratio, dictionary-size and time limits; fails closed with stable reason codes |
 | `quarantine.py` | move-to-quarantine (scrambled, mode 0600, store 0700), list, restore (exact content, mode, mtime; refuses overwrite), delete |
 | `rules/wcos-test.yar` | our own YARA rules: EICAR (as hex, so the file does not contain the literal string) and a harmless synthetic marker |
 | `rules/hashes.json` | SHA-256 block list containing only the EICAR test file hash |
+| `tests/test_archive.py` | 60 tests: every format x every limit, truncation, lying sizes, overlapping zip entries, encrypted, unsupported codecs, nesting, mutation fuzz, CLI exit codes |
+| `tests/archive_fixtures.py` | test-time archive writers (zip via stdlib; minimal 7z and cab writers); nothing is committed as a binary |
+| `VERDICT_FORMAT.md` | the frozen v1 JSON verdict format, archive limits and reason codes |
 | `tests/test_scanner.py` | 17 unit/CLI tests (incl. corrupt rule/hash file regressions) |
 | `tests/test_fault_injection.py` | 8 fault-injection tests: ENOSPC/EIO/EACCES injected at every step of quarantine and restore; the user's file is never lost and the store never holds partial entries |
 | `tests/fuzz_rules.py` | seeded fuzz of the hash-list loader, the YARA rule parser, `scan_file` on mutated PE/EICAR/noise, and the CLI error contract (exit 2, no traceback) |
 | `tests/smoke.sh` | smoke entry (suite test `security.scanner-proto`) |
 
-Exit codes of `scan`: 0 nothing detected, 1 detections found, 2 error.
+Exit codes of `scan`: 0 nothing detected and everything scanned, 1 detections found, 2 error,
+3 nothing detected but something was unscannable (archive over a limit, encrypted, unsupported or
+corrupt). Unscannable is never reported as clean.
 
 ## EICAR handling
 
@@ -32,7 +38,19 @@ security/scanner-proto/tests/smoke.sh
 python3 security/scanner-proto/wcos_scan.py scan ~/Downloads
 ```
 
+## Archive reader validation
+
+The tests use writers from `tests/archive_fixtures.py`. Because those and the readers come from the
+same author, the readers were also checked once (Dec 14, 2026) against archives made by independent
+writers in a throwaway venv (`py7zr` 1.1.4 for 7z in LZMA, LZMA2, BCJ+LZMA2, delta+LZMA2, BZip2,
+Deflate and Copy, plus AES with and without header encryption; `cabarchive` for cab, stored and
+compressed): all members were read and EICAR was found. Those libraries are not repo dependencies.
+
 ## Limits (prototype)
 
-No archive/installer unpacking, no real-time scanning, no broker, no privilege separation yet.
+Archives: zip (stored, deflate, bzip2, lzma), 7z (copy, LZMA, LZMA2, deflate, bzip2, BCJ/delta
+filters, encoded headers) and cab (stored, MSZIP). Not supported, so reported "unscannable" and
+never clean: encrypted members, 7z BCJ2/PPMd/AES, cab LZX/Quantum and multi-cabinet sets, tar/rar/iso,
+and installers or self-extractors that need to be run (NSIS, Inno, MSI). No real-time scanning, no
+broker, no privilege separation yet.
 XOR scrambling is obfuscation, not encryption. Rules are test rules only, not a malware database.

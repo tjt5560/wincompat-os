@@ -319,7 +319,7 @@ can never make the machine unusable; fail-closed is an enterprise policy option 
 |---|---|---|---|
 | YARA rule files and hash list | `tests/fuzz_rules.py` (seeded, 4,500 inputs per run) | corrupt file ⇒ exit code 2, never a traceback or "detections found" (exit 1) | done; found and fixed a real bug (exit 1 on corrupt rules) |
 | PE headers (scanner and `compat/peloader`) | `make -C compat/peloader fuzz` (ASan/UBSan; 1M inputs run once with no findings) and a libFuzzer entry point | truncated and mutated images | done for the loader; the scanner's PE probe is covered through `scan_file` fuzzing |
-| Archive unpacker (M1) | to add with the unpacker: libFuzzer entry point, bomb limits (depth, size, ratio) | truncated and nested archives | planned (S3 in NEXT_ACTIONS) |
+| Archive unpacker (M1) | bomb limits (depth, size, ratio, members, time) implemented in the Python prototype with seeded mutation fuzzing in `scanner-proto/tests/test_archive.py`; libFuzzer entry point for the production unpacker still to add | truncated, nested, overlapping, lying-size and bomb archives | prototype done (S3 in NEXT_ACTIONS); production port open |
 | Broker IPC messages, definition manifests, policy files | to add with the broker skeleton | malformed and oversized messages | planned |
 | Quarantine store | n/a | `tests/test_fault_injection.py`: ENOSPC/EIO/EACCES at every step; the user's file is never lost | done (8 tests) |
 | Service crash and restart | n/a | kill each service in a systemd QEMU guest, assert restart within 2 s and no lost state | planned; needs the systemd guest image (NEXT_ACTIONS) |

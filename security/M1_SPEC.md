@@ -56,7 +56,7 @@ policy, tamper protection, cloud reputation (M4).
 | Scan engine `wcos-scan` | library + CLI; prototype in Python, production in Rust or C (decision at M1 design review; memory-safe language preferred for parsers) | input: file descriptor or path; output: JSON verdict `{path, sha256, verdict, detections[], ms}` |
 | Signature store | YARA rule files + SHA-256 list (+ ClamAV databases if chosen), with a manifest listing version and hashes | loaded read-only by the engine |
 | Scan scheduler | systemd timers for scheduled scans; on-demand via CLI | `wcos-secctl scan quick|full|<paths>` |
-| Archive/installer unpacker | bounded extraction (zip, 7z, cab; depth ≤ 5, ≤ 1 GiB expanded, time limit) | internal |
+| Archive/installer unpacker | bounded extraction (zip, 7z, cab; depth ≤ 5, ≤ 1 GiB expanded, time limit). Prototype defaults are tighter than these ceilings: depth 3, 256 MiB, ratio 200:1, 10,000 members, 60 s, all configurable | internal |
 | PE inspection | header/section parsing for PE files (format knowledge shared with `compat/peloader`) | internal; reports PE metadata in the verdict |
 | Quarantine | directory store with metadata (original path, owner, mode, time, detection, sha256); prototype stores files XOR-scrambled with mode 0600 | `wcos-secctl quarantine list|restore|delete` |
 | Firewall manager | nftables ruleset generated from a policy file; per-app rules via cgroups | `wcos-secctl firewall status|allow|block <app>` |
@@ -87,8 +87,9 @@ and synthetic corpora are used. The M0 prototype is tested only with EICAR and s
 
 ### On-demand scanner
 2. **EICAR:** detects the EICAR file in 100% of runs, plain and inside one and two levels of zip;
-   detects EICAR appended to a PE test fixture. *(M0 prototype: plain EICAR detected by YARA and by
-   SHA-256; archive scanning not yet implemented.)*
+   detects EICAR appended to a PE test fixture. *(Prototype: plain EICAR detected by YARA and by
+   SHA-256; EICAR inside zip, 7z and cab, nested up to the depth limit, is detected; EICAR appended
+   to a PE fixture not yet tested. Limits and verdicts: [scanner-proto/VERDICT_FORMAT.md](scanner-proto/VERDICT_FORMAT.md).)*
 3. **Detection rate (lab):** ≥ 90% of the ≥ 1,000-sample Windows PE malware corpus detected by
    signatures/hashes at M1 (signature-only products vary widely; the target is raised in M3 with
    heuristics). Reported per malware family.

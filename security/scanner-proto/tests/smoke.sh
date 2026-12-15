@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 python3 tests/test_scanner.py
 python3 tests/test_fault_injection.py
 python3 tests/fuzz_rules.py
+python3 tests/test_archive.py
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/wcos-sec-smoke.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/scan"
