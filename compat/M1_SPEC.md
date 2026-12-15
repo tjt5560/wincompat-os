@@ -103,3 +103,4 @@ official source by SHA-256 in `compat/apps/corpus.toml` before its guest checks 
 - The hook interface (D-Bus service name, methods, arguments, timeouts, and where in the Wine loader
   or launcher the hook runs) is **to be co-designed with Security**. This spec does not define
   Security's side of the interface.
+- Proposal for that interface: [docs/compat/SCAN_HOOK.md](../docs/compat/SCAN_HOOK.md).
