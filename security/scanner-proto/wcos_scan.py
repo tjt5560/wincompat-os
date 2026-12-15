@@ -80,19 +80,25 @@ def load_hashes(path: str, required: bool = False) -> dict:
     return out
 
 
-def compile_rules(paths: list):
-    if yara is None:
-        return None
+def compile_rules(paths: list, explicit: bool = False):
+    """Compile YARA rules. Fails closed (RuleError) instead of silently scanning with less than was
+    asked for: a missing path, a directory without rule files, or explicit --rules without YARA."""
     files = {}
     for p in paths:
         if os.path.isdir(p):
-            for n in sorted(os.listdir(p)):
-                if n.endswith((".yar", ".yara")):
-                    files[n] = os.path.join(p, n)
+            found = [n for n in sorted(os.listdir(p)) if n.endswith((".yar", ".yara"))]
+            if not found:
+                raise RuleError(f"no .yar/.yara rule files in {p}")
+            for n in found:
+                files[n] = os.path.join(p, n)
         elif os.path.isfile(p):
             files[os.path.basename(p)] = p
         else:
             raise RuleError(f"rule file or directory not found: {p}")
+    if yara is None:
+        if explicit:
+            raise RuleError("rules were requested but the yara module is not installed")
+        return None
     try:
         return yara.compile(filepaths=files) if files else None
     except (yara.Error, OSError, ValueError) as e:  # yara.SyntaxError is a subclass of yara.Error
@@ -208,9 +214,14 @@ def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=Non
 
 def cmd_scan(a) -> int:
     try:
-        rules = compile_rules(a.rules or [DEFAULT_RULES])
-        hashes = load_hashes(a.hashes or DEFAULT_HASHES, required=bool(a.hashes))
+        rules = compile_rules(a.rules or [DEFAULT_RULES], explicit=bool(a.rules))
+        hashes = load_hashes(a.hashes or DEFAULT_HASHES, required=True)
+        if a.quarantine:
+            qmod.ensure_store(a.store)   # an unusable store is a setup error (exit 2), found before any scanning
     except RuleError as e:
+        print(f"wcos-scan: {e}", file=sys.stderr)
+        return 2
+    except qmod.QuarantineError as e:
         print(f"wcos-scan: {e}", file=sys.stderr)
         return 2
     engines = (["yara"] if rules is not None else []) + (["sha256"] if hashes else [])
@@ -237,7 +248,7 @@ def cmd_scan(a) -> int:
             detected += 1
             if a.quarantine:
                 try:
-                    meta = qmod.quarantine_file(fp, a.store, r["detections"])
+                    meta = qmod.quarantine_file(fp, a.store, r["detections"], expect_sha256=r["sha256"])
                     r["quarantined_as"] = meta["id"]
                 except qmod.QuarantineError as e:
                     r["quarantine_error"] = str(e)
@@ -275,8 +286,9 @@ def cmd_quarantine(a) -> int:
                 print(json.dumps(items, indent=2))
             else:
                 for m in items:
-                    names = ", ".join(d["name"] for d in m["detections"])
-                    print(f"{m['id']}  {m['original_path']}  {m['size']} B  {names}")
+                    names = ", ".join(str(d.get("name", "?")) for d in m["detections"])
+                    flag = "  [CORRUPT RECORD]" if m.get("corrupt") else ""
+                    print(f"{m['id']}  {m['original_path']}  {m['size']} B  {names}{flag}")
                 print(f"{len(items)} item(s) in {a.store}")
         elif a.action == "restore":
             if not a.id:
@@ -289,7 +301,7 @@ def cmd_quarantine(a) -> int:
                 return 2
             qmod.delete_file(a.store, a.id)
             print("deleted", a.id)
-    except qmod.QuarantineError as e:
+    except (qmod.QuarantineError, OSError, ValueError, RecursionError) as e:
         print(f"quarantine: {e}", file=sys.stderr)
         return 2
     return 0

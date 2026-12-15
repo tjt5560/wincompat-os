@@ -93,18 +93,18 @@ class QuarantineFaults(Env):
     def test_disk_full_while_writing_blob(self):
         real = qm._scramble
         with mock.patch.object(qm, "_scramble", side_effect=lambda d: real(d)):
-            with mock.patch("builtins.open", side_effect=self._enospc_on_json()):
+            with mock.patch("os.open", side_effect=self._enospc_on_json()):
                 with self.assertRaises(qm.QuarantineError):
                     qm.quarantine_file(self.f, self.store, [])
         self.assert_safe()
 
     def _enospc_on_json(self):
-        real_open = open
+        real_open = os.open
 
-        def fake(path, mode="r", *a, **k):
-            if str(path).endswith(".tmp") and "w" in mode:
+        def fake(path, *a, **k):
+            if str(path).endswith(".tmp"):
                 raise OSError(errno.ENOSPC, "no space left on device")
-            return real_open(path, mode, *a, **k)
+            return real_open(path, *a, **k)
         return fake
 
     def test_success_path_still_consistent(self):
@@ -126,10 +126,11 @@ class QuarantineFaults(Env):
 
     def test_restore_failure_keeps_item(self):
         meta = qm.quarantine_file(self.f, self.store, [])
-        with mock.patch("os.replace", side_effect=OSError(errno.EIO, "io")):
-            with self.assertRaises(qm.QuarantineError):
-                qm.restore_file(self.store, meta["id"])
-        self.assertFalse(os.path.exists(self.f + ".wcos-restore-tmp"))
+        for target, kw in (("os.link", {}), ("os.replace", {"overwrite": True})):
+            with mock.patch(target, side_effect=OSError(errno.EIO, "io")):
+                with self.assertRaises(qm.QuarantineError):
+                    qm.restore_file(self.store, meta["id"], **kw)
+            self.assertEqual([n for n in os.listdir(self.tmp.name) if n.startswith(".wcos-restore-")], [])
         self.assertEqual(len(qm.list_quarantine(self.store)), 1)  # still quarantined, nothing lost
         self.assertEqual(qm.restore_file(self.store, meta["id"]), self.f)
 

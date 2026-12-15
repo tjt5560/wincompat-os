@@ -1,12 +1,19 @@
-"""Quarantine store for the WCOS security-suite prototype (M0).
+"""Quarantine store for the WCOS security-suite prototype.
 
-A quarantined file is *moved* (never deleted) into the store, XOR-scrambled so it
-cannot be executed or matched in place, and described by a JSON metadata record
-that allows an exact restore (original path, mode, owner, mtime, sha256).
+A quarantined file is *moved* (never deleted) into the store, XOR-scrambled so it cannot be
+executed or matched in place, and described by a JSON metadata record that allows an exact restore
+(original path, mode, owner, mtime, sha256). The store directory is mode 0700, every file in it 0600.
 
-Layout of a store directory (created mode 0700):
+Layout of a store directory:
     <id>.qbin   scrambled content
-    <id>.json   metadata
+    <id>.json   metadata (appears last, atomically: an item exists only once its record exists)
+
+Durability: the blob and its directory entry are fsynced before the metadata is written, the
+metadata and the directory are fsynced before the original is unlinked, and on restore the restored
+file and its directory are fsynced before the store entry is removed. A crash at any point leaves
+either the original or a complete quarantine item (or, at worst, both), never neither.
+
+Everything read back from the store (metadata, ids) is treated as untrusted input.
 """
 from __future__ import annotations
 
@@ -14,11 +21,15 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import secrets
-import shutil
 import stat
+import tempfile
 
 SCRAMBLE_KEY = 0x5A  # prototype only: obfuscation, not encryption
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+QID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,100}$")
+MAX_META_BYTES = 1 << 20
 
 
 class QuarantineError(Exception):
@@ -33,105 +44,212 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _ensure_store(store: str) -> None:
-    os.makedirs(store, mode=0o700, exist_ok=True)
-    os.chmod(store, 0o700)
+def _fsync_dir(path: str) -> None:
+    fd = os.open(path or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
-def quarantine_file(path: str, store: str, detections: list | None = None) -> dict:
-    """Move *path* into *store*. Returns the metadata record (including its 'id')."""
+def ensure_store(store: str) -> None:
+    try:
+        os.makedirs(store, mode=0o700, exist_ok=True)
+        os.chmod(store, 0o700)
+    except OSError as e:
+        raise QuarantineError(f"cannot use quarantine store {store}: {e}") from None
+
+
+_ensure_store = ensure_store  # old name
+
+
+def _new_id() -> str:
+    return datetime.datetime.now().strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(4)
+
+
+def _write_new(path: str, payload: bytes, created: list) -> None:
+    """Create *path* exclusively (never follows a symlink, never overwrites), mode 0600, fsynced.
+    The path is recorded in *created* the moment it exists, so a failure can clean up exactly it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    created.append(path)
+    with os.fdopen(fd, "wb") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def quarantine_file(path: str, store: str, detections: list | None = None,
+                    expect_sha256: str | None = None) -> dict:
+    """Move *path* into *store*. Returns the metadata record (including its 'id').
+
+    expect_sha256: the digest the scanner computed. If the file's content no longer matches it, the
+    file changed after it was scanned and is not quarantined (it may be a different, innocent file).
+    """
     path = os.path.abspath(path)
-    st = os.lstat(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError as e:
+        raise QuarantineError(f"cannot open {path}: {e}") from None
+    st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
         raise QuarantineError(f"not a regular file: {path}")
-    _ensure_store(store)
-    with open(path, "rb") as f:
-        data = f.read()
-    qid = datetime.datetime.now().strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(4)
-    blob = os.path.join(store, qid + ".qbin")
-    meta_path = os.path.join(store, qid + ".json")
-    meta = {
-        "id": qid,
-        "original_path": path,
-        "mode": stat.S_IMODE(st.st_mode),
-        "uid": st.st_uid,
-        "gid": st.st_gid,
-        "mtime_ns": st.st_mtime_ns,
-        "size": len(data),
-        "sha256": _sha256(data),
-        "quarantined_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "detections": detections or [],
-    }
-    # Fault-tolerant ordering: the original is removed only after blob and metadata are fully written;
-    # any failure before that leaves the original untouched and removes partial store entries.
-    # (Verified by tests/test_fault_injection.py, which injects a failure at every step.)
-    def _cleanup():
-        for p in (blob, meta_path, meta_path + ".tmp"):
+    with os.fdopen(fd, "rb") as f:
+        try:
+            data = f.read()
+        except OSError as e:
+            raise QuarantineError(f"cannot read {path}: {e}") from None
+    digest = _sha256(data)
+    if expect_sha256 is not None and digest != expect_sha256:
+        raise QuarantineError(f"{path} changed after it was scanned (sha256 differs); not quarantined")
+    ensure_store(store)
+    created: list = []     # only files THIS call created are ever removed on failure
+
+    def cleanup():
+        for p in created:
             try:
                 os.remove(p)
             except OSError:
                 pass
 
     try:
-        fd = os.open(blob, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(_scramble(data))
-            f.flush()
-            os.fsync(f.fileno())
-        with open(meta_path + ".tmp", "w") as f:
-            json.dump(meta, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(meta_path + ".tmp", meta_path)  # metadata appears atomically, last
+        for _attempt in range(20):    # ids are random; a collision must never touch the existing item
+            qid = _new_id()
+            blob = os.path.join(store, qid + ".qbin")
+            meta_path = os.path.join(store, qid + ".json")
+            if os.path.lexists(meta_path):
+                continue
+            try:
+                _write_new(blob, _scramble(data), created)
+            except FileExistsError:   # only raised by the exclusive create: nothing of ours exists
+                continue
+            break
+        else:
+            raise QuarantineError("could not allocate a unique quarantine id")
+        meta = {
+            "id": qid,
+            "original_path": path,
+            "mode": stat.S_IMODE(st.st_mode),
+            "uid": st.st_uid,
+            "gid": st.st_gid,
+            "mtime_ns": st.st_mtime_ns,
+            "size": len(data),
+            "sha256": digest,
+            "quarantined_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "detections": detections or [],
+        }
+        tmp = meta_path + ".tmp"
+        _write_new(tmp, json.dumps(meta, indent=2).encode("utf-8"), created)
+        _fsync_dir(store)                    # blob + tmp entries durable before the record appears
+        os.replace(tmp, meta_path)           # metadata appears atomically, last
+        created.remove(tmp)
+        created.append(meta_path)
+        _fsync_dir(store)                    # record durable before the original is unlinked
     except OSError as e:
-        _cleanup()
+        cleanup()
         raise QuarantineError(f"could not write quarantine entry for {path}: {e}") from e
+    except QuarantineError:
+        cleanup()
+        raise
     try:
+        now = os.lstat(path)
+        if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+            raise QuarantineError(f"{path} was replaced while it was being quarantined; left in place")
         os.remove(path)
+    except QuarantineError:
+        cleanup()
+        raise
     except OSError as e:  # keep the store consistent if the original cannot be removed
-        _cleanup()
+        cleanup()
         raise QuarantineError(f"could not remove original {path}: {e}") from e
+    try:
+        _fsync_dir(os.path.dirname(path))
+    except OSError:
+        pass  # the item is safe in the store either way
     return meta
 
 
+def _check_meta(meta, qid: str | None = None) -> dict:
+    """Validate a metadata record read from disk. Raises ValueError on any problem."""
+    if not isinstance(meta, dict):
+        raise ValueError("not an object")
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+    mid = meta.get("id")
+    if not isinstance(mid, str) or not QID_RE.match(mid) or (qid is not None and mid != qid):
+        raise ValueError("bad id")
+    op = meta.get("original_path")
+    if not isinstance(op, str) or not op or "\x00" in op or len(op) > 4096 or not os.path.isabs(op):
+        raise ValueError("bad original_path")
+    for k, hi in (("mode", 0o7777), ("uid", 2 ** 32 - 1), ("gid", 2 ** 32 - 1)):
+        if not is_int(meta.get(k)) or not 0 <= meta[k] <= hi:
+            raise ValueError(f"bad {k}")
+    if not is_int(meta.get("mtime_ns")) or not 0 <= meta["mtime_ns"] < 2 ** 63:
+        raise ValueError("bad mtime_ns")
+    if not isinstance(meta.get("sha256"), str) or not HEX64.match(meta["sha256"]):
+        raise ValueError("bad sha256")
+    if "size" in meta and (not is_int(meta["size"]) or meta["size"] < 0):
+        raise ValueError("bad size")
+    det = meta.get("detections", [])
+    if not isinstance(det, list) or not all(isinstance(d, dict) and isinstance(d.get("name", ""), str) for d in det):
+        raise ValueError("bad detections")
+    return meta
+
+
+def _read_meta(path: str):
+    with open(path, "rb") as f:
+        raw = f.read(MAX_META_BYTES + 1)
+    if len(raw) > MAX_META_BYTES:
+        raise ValueError("record too large")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("record nested too deeply") from None
+
+
 def list_quarantine(store: str) -> list:
+    """Every record is validated; invalid ones are listed as corrupt (never raises for bad content)."""
     if not os.path.isdir(store):
         return []
     out = []
     for name in sorted(os.listdir(store)):
         if name.endswith(".json"):
+            qid = name[:-5]
             try:
-                with open(os.path.join(store, name)) as f:
-                    meta = json.load(f)
-                if not isinstance(meta, dict) or "id" not in meta:
-                    raise ValueError("not a quarantine record")
+                meta = _check_meta(_read_meta(os.path.join(store, name)), qid)
+                meta.setdefault("size", 0)
+                meta.setdefault("detections", [])
                 out.append(meta)
             except (OSError, ValueError):  # one corrupt record must not hide the others
-                out.append({"id": name[:-5], "original_path": "?", "size": 0, "detections": [],
-                            "corrupt": True})
+                out.append({"id": qid, "original_path": "?", "size": 0, "detections": [], "corrupt": True})
     return out
 
 
 def _load(store: str, qid: str) -> tuple[dict, str]:
-    if not qid or "/" in qid or qid.startswith("."):
+    if not isinstance(qid, str) or not QID_RE.match(qid):
         raise QuarantineError(f"invalid quarantine id: {qid!r}")
     meta_path = os.path.join(store, qid + ".json")
     if not os.path.isfile(meta_path):
         raise QuarantineError(f"no such quarantine item: {qid}")
     try:
-        with open(meta_path) as f:
-            meta = json.load(f)
-        if not isinstance(meta, dict) or not all(k in meta for k in ("original_path", "mode", "uid", "gid", "mtime_ns", "sha256")):
-            raise ValueError("incomplete record")
+        meta = _check_meta(_read_meta(meta_path), qid)
     except (OSError, ValueError) as e:
         raise QuarantineError(f"quarantine record {qid} is unreadable or corrupt: {e}") from None
     return meta, os.path.join(store, qid + ".qbin")
 
 
 def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool = False) -> str:
-    """Restore item *qid* to its original path (or *dest*). Returns the restored path."""
+    """Restore item *qid* to its original path (or *dest*). Returns the restored path.
+
+    The record's original_path is untrusted (validated, never followed through a symlink, setuid/
+    setgid/sticky bits dropped). The temporary file is created exclusively next to the target, so a
+    pre-planted symlink at a predictable temp name cannot redirect the write.
+    """
     meta, blob = _load(store, qid)
     target = os.path.abspath(dest or meta["original_path"])
+    rstore, rdir = os.path.realpath(store), os.path.realpath(os.path.dirname(target))
+    if rdir == rstore or rdir.startswith(rstore + os.sep):
+        raise QuarantineError("refusing to restore into the quarantine store")
     if os.path.lexists(target) and not overwrite:
         raise QuarantineError(f"refusing to overwrite existing file: {target}")
     try:
@@ -141,32 +259,55 @@ def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool 
         raise QuarantineError(f"quarantined content of {qid} is unreadable: {e}") from None
     if _sha256(data) != meta["sha256"]:
         raise QuarantineError(f"quarantined content of {qid} is corrupt (sha256 mismatch)")
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    tmp = target + ".wcos-restore-tmp"
+    tmp = None
     try:
-        with open(tmp, "wb") as f:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".wcos-restore-", dir=os.path.dirname(target))  # O_EXCL, 0600
+        with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, meta["mode"])
+            f.flush()
+            os.fchmod(f.fileno(), meta["mode"] & 0o777)
+            try:
+                os.fchown(f.fileno(), meta["uid"], meta["gid"])
+            except PermissionError:
+                pass  # non-root restore keeps the restoring user as owner
+            os.utime(f.fileno(), ns=(meta["mtime_ns"], meta["mtime_ns"]))
+            os.fsync(f.fileno())
+        if overwrite:
+            os.replace(tmp, target)
+        else:
+            try:
+                os.link(tmp, target)     # atomic no-clobber: fails if the name appeared meanwhile
+            except FileExistsError:
+                raise QuarantineError(f"refusing to overwrite existing file: {target}") from None
+            os.unlink(tmp)
+        tmp = None
+        _fsync_dir(os.path.dirname(target))
+    except QuarantineError:
+        _rm(tmp)
+        raise
+    except (OSError, TypeError, ValueError, OverflowError) as e:  # the quarantined copy stays until restore succeeded
+        _rm(tmp)
+        raise QuarantineError(f"restore of {qid} failed, item kept in quarantine: {e}") from None
+    # restored file and directory are durable: only now remove the store entry (record first)
+    os.remove(os.path.join(store, qid + ".json"))
+    os.remove(blob)
+    _fsync_dir(store)
+    return target
+
+
+def _rm(p):
+    if p:
         try:
-            os.chown(tmp, meta["uid"], meta["gid"])
-        except PermissionError:
-            pass  # non-root restore keeps the restoring user as owner
-        os.utime(tmp, ns=(meta["mtime_ns"], meta["mtime_ns"]))
-        os.replace(tmp, target)
-    except (OSError, TypeError, ValueError) as e:  # the quarantined copy stays until the restore succeeded
-        try:
-            os.remove(tmp)
+            os.remove(p)
         except OSError:
             pass
-        raise QuarantineError(f"restore of {qid} failed, item kept in quarantine: {e}") from None
-    os.remove(blob)
-    os.remove(os.path.join(store, qid + ".json"))
-    return target
 
 
 def delete_file(store: str, qid: str) -> None:
     """Permanently delete a quarantined item."""
     _, blob = _load(store, qid)
-    for p in (blob, os.path.join(store, qid + ".json")):
-        if os.path.exists(p):
+    for p in (os.path.join(store, qid + ".json"), blob):
+        if os.path.lexists(p):
             os.remove(p)
+    _fsync_dir(store)

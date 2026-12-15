@@ -108,8 +108,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     sock = socket.socket(fileno=a.fd)
     try:
-        rules = ws.compile_rules(a.rules or [ws.DEFAULT_RULES])
-        hashes = ws.load_hashes(a.hashes or ws.DEFAULT_HASHES, required=bool(a.hashes))
+        rules = ws.compile_rules(a.rules or [ws.DEFAULT_RULES], explicit=bool(a.rules))
+        hashes = ws.load_hashes(a.hashes or ws.DEFAULT_HASHES, required=True)
         if rules is None and not hashes:
             raise ws.RuleError("no detection engine available")
     except ws.RuleError as e:

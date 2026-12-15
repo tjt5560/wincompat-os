@@ -274,7 +274,7 @@ class Broker:
                     (scanned.st_dev, scanned.st_ino, scanned.st_size, scanned.st_mtime_ns):
                 res["quarantine_error"] = "file changed after it was scanned; not quarantined"
                 return
-            meta = qmod.quarantine_file(path, self.store, res["detections"])
+            meta = qmod.quarantine_file(path, self.store, res["detections"], expect_sha256=res.get("sha256"))
             res["quarantined_as"] = meta["id"]
         except (OSError, qmod.QuarantineError) as e:
             res["quarantine_error"] = str(e)
