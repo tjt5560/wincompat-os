@@ -49,6 +49,15 @@ Open source only helps users if the product is easy: one ISO download, a few-cli
 sane defaults (Installer M1), Windows-like defaults (Shell M1 principles), no terminal needed for
 everyday tasks, and plain-language errors. These are tracked as acceptance criteria, not wishes.
 
+## 5b. Related architecture decisions
+
+Licensing sits alongside two accepted design decisions that shape what we ship and how:
+
+- [ADR-0004: Reliability model and fault isolation on a Linux base](adr/0004-reliability-and-fault-isolation.md)
+  (WCOS stays Linux-based, not a microkernel; three fault-isolation tiers; tests at every boundary).
+- [ADR-0005: Privacy defaults](adr/0005-privacy-defaults.md) (telemetry off by default, no ads,
+  no bundled apps, local account by default). Being open source lets users check these claims.
+
 ## 6. Decisions needed from tjt5560
 
 1. Approve the license table (especially MPL-2.0 vs LGPL-2.1+ for first-party userland).
