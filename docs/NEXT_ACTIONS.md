@@ -28,6 +28,27 @@
 | DevEx | clang-format/shellcheck/ruff configs; DCO check; ccache for kernel |
 | Legal | counsel review of LEGAL_CLEANROOM.md; trademark search |
 
+## Built-in security suite (added Dec 14, 2026)
+
+Done: architecture ([security/SECURITY_SUITE_ARCHITECTURE.md](security/SECURITY_SUITE_ARCHITECTURE.md)),
+full M1 spec and M2–M4 roadmap ([../security/M1_SPEC.md](../security/M1_SPEC.md),
+[../security/M2_M4_ROADMAP.md](../security/M2_M4_ROADMAP.md)), kernel config proposal
+([security/KERNEL_CONFIG_PROPOSAL.md](security/KERNEL_CONFIG_PROPOSAL.md)), on-demand scanner
+prototype with EICAR detection and quarantine ([../security/scanner-proto/](../security/scanner-proto/)).
+
+| # | Next action (suite) | Owner | Depends on |
+|---|---|---|---|
+| S1 | Decide the engine base: ClamAV (GPL-2.0, broad signatures), YARA (BSD-3-Clause, own rules), or both | tjt5560 | — |
+| S2 | Kernel team reviews `security-suite.proposed.config` and merges it after the Wine bring-up kernel work settles; rebuild and boot-test | Kernel | Wine bring-up |
+| S3 | Extend the prototype: bounded zip/7z/cab unpacking so EICAR inside archives is detected; JSON verdict format frozen | Security | — |
+| S4 | nftables firewall baseline prototype in a QEMU guest (inbound default deny, per-app cgroup rules) | Security | nftables in kernel config (S2) |
+| S5 | Privilege-separated skeleton: unprivileged seccomp-sandboxed engine worker + minimal broker over a Unix socket; choose D-Bus vs varlink for the UI API | Security | — |
+| S6 | Signed definition format (manifest + signature), A/B slots and rollback prototype | Security, Installer/Updates | signing decision |
+| S7 | Assemble a licence-checked clean corpus (≥ 10,000 files) for false-positive measurement | Security, Testing | — |
+| S8 | Malware-sample lab design and isolation policy (no network, snapshots, no samples in git/CI) | Testing, Security | tjt5560's budget decision |
+| S9 | Security Center UI mockup in the shell mockup style, original icons and layout | Shell, Security | — |
+| S10 | Counsel review of signature licensing and of section 13 of the clean-room guidelines | Legal | counsel engagement |
+
 ## Blockers and constraints (honest)
 | Blocker | Impact | Unblock by |
 |---|---|---|

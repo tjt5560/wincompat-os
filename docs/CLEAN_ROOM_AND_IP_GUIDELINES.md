@@ -324,6 +324,44 @@ Changes to this document need approval from the Legal/Clean-room lead and the pr
 counsel review for substantive changes. Dependent documents (LEGAL_CLEANROOM.md, CONTRIBUTING.md,
 the PR template) must be updated in the same change.
 
+## 13. Security suite (added Dec 14, 2026)
+
+The built-in security suite ([security/M1_SPEC.md](../security/M1_SPEC.md),
+[architecture](security/SECURITY_SUITE_ARCHITECTURE.md)) is held to every rule above, plus:
+
+1. **No vendor security-product material.** No code, signatures, rule sets, heuristics,
+   proprietary detection-name lists, databases, assets, icons, sounds, screenshots or UI layouts
+   from Microsoft Defender, Bitdefender or any other security vendor, whether copied directly or
+   extracted from their products or update packages.
+2. **No reverse engineering of vendor engines or clients.** Do not disassemble, decompile, debug
+   or unpack them to learn how they detect or present things. Public documentation, published
+   research papers and our own experiments are the allowed sources. Any exception follows the
+   separate analysis-team process in section 3.
+3. **Interoperability through public documentation only.** Compatibility interfaces that Windows
+   apps call, such as the AMSI scan API, are implemented from Microsoft's public API
+   documentation. Implementing a documented interface is interoperability; it does not permit
+   using Microsoft implementation code.
+4. **Familiar, not copied, UI.** Generic security concepts (protection status, quick/full scan,
+   quarantine list, firewall on/off, update status) may be used. Icons, illustrations, colours,
+   wording and layout of the Security Center are original. Do not use vendor product names
+   ("Defender", "Bitdefender", etc.) in product names, UI labels or marketing except factual
+   comparisons, subject to trademark review (section 6).
+5. **Third-party engines, rules and signature feeds only under their licences.** Record each
+   engine, rule set and feed with its source and licence in the SBOM. Current findings: the YARA
+   engine is BSD-3-Clause; the ClamAV engine is GPL-2.0; the official ClamAV signature databases
+   ship a GPL v2 `COPYING` file (verified by unpacking them). Community YARA rule sets and
+   malware-sample sources have varying terms and must be checked one by one. See
+   [security/M1_SPEC.md](../security/M1_SPEC.md) section 6.
+6. **Our own rules and signatures** are written by the project from samples we are licensed to
+   analyse, or taken from sources that permit redistribution, with provenance recorded.
+7. **Malware samples** are handled only under the Testing lab isolation policy, never committed
+   to git, and never redistributed. The harmless EICAR test file is generated at test time and
+   not stored in the repository.
+8. **Telemetry** follows the opt-in design in the architecture document; privacy review before
+   any collection.
+9. **Contributions** to `security/` follow section 7 (DCO, originality certification, taint
+   declaration, provenance), and state the licence of any rules or signatures they add.
+
 ## Appendix A. Contributor declaration and certification (template)
 
 ```text

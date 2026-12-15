@@ -17,6 +17,10 @@ flowchart LR
   KER2["1 Kernel M2<br/>object manager, handles (M12)"]
   CMP2["2 Compat M2<br/>COM, registry, installers (M14)"]
   ALPHA(["Daily-driver alpha M14-18"])
+  SS1["7 Security suite M1<br/>on-demand scanner, quarantine,<br/>nftables firewall (M10)"]
+  SS2["7 Security suite M2<br/>real-time scan, process monitor,<br/>definition updates, Security Center v1 (M18)"]
+  LAB["6 Testing<br/>isolated malware-sample lab (M8)"]
+  BETA(["Public beta M24-28"])
   BOOT(["First bootable system M6-9"])
 
   LEGAL --> CMP1 & SHL1 & DRV1
@@ -33,6 +37,16 @@ flowchart LR
   CMP1 --> CMP2
   BOOT --> ALPHA
   INS1 & CMP2 --> ALPHA
+  KER1 -->|"fanotify perms, BPF-LSM, nftables config (M8)"| SS1
+  SEC1 --> SS1
+  LAB -->|"detection-rate corpus"| SS1
+  SS1 --> SS2
+  CMP2 -->|"AMSI-compatible hook, Wine process info (M14)"| SS2
+  SHL2["4 Shell M2<br/>Settings (M15)"] --> SS2
+  INS1 -->|"signed definition update channel (M12)"| SS2
+  SHL1 -.-> SHL2
+  SS2 --> ALPHA
+  ALPHA --> BETA
 ```
 
 ## Dependency table
@@ -51,6 +65,13 @@ flowchart LR
 | Kernel M2 | NT object model requirements | Compat (wineserver profiling) | M8 | perf report of wineserver hot paths |
 | Compat M2 | in-kernel handle table / object manager | Kernel M2 | M12 | ioctl ABI (to be specified) |
 | Testing M2 (AppDB) | PE classification + import coverage | Compat (`wcos-peload --coverage`) | M8 | JSON output (to add) |
+| Security suite M1 | fanotify permission events, BPF syscall/BPF-LSM, cgroup BPF, nftables, Landlock in the kernel config | Kernel | M8 (proposal now: [security/KERNEL_CONFIG_PROPOSAL.md](security/KERNEL_CONFIG_PROPOSAL.md)) | config fragment + verify-config; `/sys/kernel/security/lsm` lists `bpf` |
+| Security suite M1 | signing keys / signed artifacts for definitions | Security M1 (Secure Boot + signing) | M10 | signing procedure, offline key |
+| Security suite M1/M2 | isolated malware-sample lab with isolation policy | Testing | M8 | lab policy (no network, snapshots, no samples in git/CI); needed to measure detection rate on real malware |
+| Security suite M2 | AMSI-compatible scan provider hook, Wine process/prefix/wineserver information | Compat M2 | M14 | provider DLL interface (public AMSI docs), process map inputs |
+| Security suite M2 | Settings app hosting the Security Center page; notifications/tray status | Shell M2 | M15 | Settings page API, notification API |
+| Security suite M2 | signed definition update channel (separate from OS images) | Installer/Updates M1 | M12 | signed manifest format, hosting/mirror |
+| Security suite M3 | sandboxing primitives | Security M2 (sandboxing) | M18 | seccomp/Landlock profiles |
 
 ## Critical path to the first bootable system (M6–M9)
 
@@ -73,3 +94,27 @@ so Graphics M1 slipping doesn't stall it; Graphics starts on QEMU virtio-gpu bef
 Kernel M2 (M12) → Compat M2 (M14) and Installer M1 (M12) after Security M1 (M10). Installer is the
 tightest: it needs signed images (Security M1, M10) and the shell OOBE hand-off (Shell M1, M9), and
 leaves 2 months of slack before M14.
+
+## Built-in security suite dependencies (added Dec 14, 2026)
+
+The suite (team 7, see [PROJECT_PLAN.md](PROJECT_PLAN.md) "Built-in security suite") depends on:
+
+| Depends on | What | When needed | Risk if late |
+|---|---|---|---|
+| **Kernel** | `CONFIG_FANOTIFY_ACCESS_PERMISSIONS`, BPF syscall + `CONFIG_BPF_LSM` with `bpf` in the LSM list, cgroup BPF, nftables, Landlock (all missing from the current WCOS kernel build except base fanotify) | M8 for M2 design work; merged before suite M2 (M18) | real-time scanning and process monitor cannot be built |
+| **Compat** | AMSI-compatible scan hook in the Wine fork; mapping Windows processes to PIDs, prefixes and wineserver | M14 | Windows apps covered only as ordinary Linux processes; no in-memory/script scanning |
+| **Shell** | Settings page for Security Center v1, notifications and tray status | M15 | protection status not visible to users |
+| **Installer/Updates** | definition update channel with signing and hosting | M12 | no automatic definition updates |
+| **Testing** | isolated malware-sample lab and isolation policy; performance benchmarks | M8 | detection rates only measurable on EICAR/synthetic corpora |
+| **Security M1 (own team)** | signing infrastructure reused for definitions | M10 | unsigned definitions |
+| **Legal** | signature/engine licence review, clean-room rules (section 13 of the guidelines) | before shipping third-party feeds | licensing risk |
+
+### Effect on the critical path
+
+- **First bootable system (M6–M9):** unchanged. The suite's M1 is due M10, after it.
+- **Daily-driver alpha (M14–M18):** the suite's M2 (M18) is now also required. Its longest chain is
+  Kernel config (M8) → suite M1 (M10) → Installer M1 definition channel (M12) / Compat M2 (M14) /
+  Shell M2 Settings (M15) → suite M2 (M18). Shell M2 Settings (M15) → suite M2 (M18) leaves
+  3 months; the tightest new dependency is the malware lab (M8) for measured detection rates.
+  If Settings slips, Security Center v1 can ship as a temporary standalone window.
+- **Public beta (M24–M28):** suite M2 must be complete; suite M3 (M30) follows shortly after.
