@@ -20,6 +20,11 @@ expect "cpus ${QEMU_SMP:-4}[[:space:]]*\$"   # SMP: every vCPU came online
 expect "Hello from a Windows PE executable"
 expect "hello_min.exe exit=42"
 expect "WCOS-BOOT-OK"
+# Console regression: a kernel module message (e.g. the old stale binfmt_misc.ko) must never appear;
+# it interleaves with guest lines under KVM. Counts only as a failure so the "5 passed" total is unchanged.
+if grep -aqE 'module binfmt_misc:|section size must match' "$LOG"; then
+  fail=$((fail+1)); echo "  FAIL console has stale-module kernel messages:"; grep -aE 'module binfmt_misc:|section size must match' "$LOG" | head -3 | sed 's/^/  | /'
+else echo "  ok   console free of stale-module messages"; fi
 grep "WCOS-INIT" "$LOG" | sed 's/^/  | /'
 echo "boot-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
