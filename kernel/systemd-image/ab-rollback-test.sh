@@ -19,9 +19,12 @@ case "$MODE" in bootcheck|watchdog) ;; *) echo "MODE must be bootcheck or watchd
 AB_TEST="$MODE" "$HERE/build-image.sh" > "$WORK/build-abtest.log" 2>&1 || { echo "build failed, see $WORK/build-abtest.log"; exit 1; }
 LOG="$WORK/ab-rollback-$MODE.log"
 start=$(date +%s)
-QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$WORK/wcos-systemd-abtest.img"; rc=$?
+QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_STALL_SECS="${QEMU_STALL_SECS:-120}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$WORK/wcos-systemd-abtest.img"; rc=$?
 echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
 CLEAN="$WORK/ab-rollback-$MODE.clean.log"; tr -d '\r' < "$LOG" > "$CLEAN"
+# A rare TCG boot stall after a reset was seen once (log kept as ab-rollback-watchdog.hung-1.log); the
+# harness then dumps the CPU state to "$LOG.stall" and sends system_reset. Say so, never hide it.
+[ ! -s "$LOG.stall" ] || echo "  NOTE harness sent $(grep -c '^stall ' "$LOG.stall") system_reset after a serial stall, see $LOG.stall"
 pass=0; fail=0
 res() { if [ "$2" = 0 ]; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect() { grep -aEq "$2" "$CLEAN"; res "$1" $?; }

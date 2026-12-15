@@ -11,6 +11,9 @@
 # Env: QEMU_LOG (default work/serial.log), QEMU_TIMEOUT (s, default 900), QEMU_SMP (default 4),
 #      QEMU_MEM (default 2G; the ramoops address assumes 2G), QEMU_REBOOT=1 keeps a guest reboot
 #      inside the same QEMU process (pstore test), QEMU_EXTRA (extra args), QEMU_ACCEL (default tcg)
+#      QEMU_STALL_SECS=N (default 0 = off): if the serial log has not grown for N s, dump the CPU
+#      state to "$QEMU_LOG.stall" via a private HMP socket and send system_reset (at most
+#      QEMU_STALL_MAX times, default 3). Added after one rare post-watchdog-reset boot stall under TCG.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 EXTRA_UNITS="${WCOS_EXTRA_UNITS:-}"
@@ -23,7 +26,9 @@ IMG="$(realpath "${1:-$WORK/wcos-systemd.img}")"
 LOG="${QEMU_LOG:-$WORK/serial.log}"
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 RUN="$WORK/run-$(date +%Y%m%d-%H%M%S)-$$"; mkdir -p "$RUN"
-[ "${KEEP_RUN:-0}" = 1 ] || trap 'rm -rf "$RUN"' EXIT
+WATCHER=""
+cleanup() { [ -z "$WATCHER" ] || kill "$WATCHER" 2>/dev/null || true; [ "${KEEP_RUN:-0}" = 1 ] || rm -rf "$RUN"; }
+trap cleanup EXIT
 cp "$VARS" "$RUN/OVMF_VARS_4M.fd"
 qemu-img create -q -f qcow2 -b "$IMG" -F raw "$RUN/overlay.qcow2"
 EXTRADRIVE=""
@@ -38,8 +43,15 @@ if [ -n "$EXTRA_UNITS" ]; then
   echo "extra units from $EXTRA_UNITS (${mb}M disk, serial wcosextra)" >&2
 fi
 NOREBOOT="-no-reboot"; [ "${QEMU_REBOOT:-0}" = 1 ] && NOREBOOT=""
+STALL="${QEMU_STALL_SECS:-0}"; MON="-monitor none"
+[ "$STALL" -gt 0 ] && MON="-monitor unix:$RUN/mon.sock,server,nowait"
 : > "$LOG"
 echo "booting $IMG (UEFI, accel=${QEMU_ACCEL:-tcg}, smp=${QEMU_SMP:-4}), serial log: $LOG" >&2
+if [ "$STALL" -gt 0 ]; then
+  rm -f "$LOG.stall"
+  python3 "$HERE/stall-watch.py" "$RUN/mon.sock" "$LOG" "$STALL" "${QEMU_STALL_MAX:-3}" "$LOG.stall" &
+  WATCHER=$!
+fi
 # shellcheck disable=SC2086
 timeout "${QEMU_TIMEOUT:-900}" qemu-system-x86_64 \
   -machine q35,accel="${QEMU_ACCEL:-tcg}" -cpu max -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-2G}" \
@@ -48,4 +60,4 @@ timeout "${QEMU_TIMEOUT:-900}" qemu-system-x86_64 \
   -drive file="$RUN/overlay.qcow2",if=virtio,format=qcow2 \
   -device i6300esb -nic none \
   $EXTRADRIVE \
-  -nographic -monitor none -serial file:"$LOG" $NOREBOOT ${QEMU_EXTRA:-} < /dev/null
+  -nographic $MON -serial file:"$LOG" $NOREBOOT ${QEMU_EXTRA:-} < /dev/null
