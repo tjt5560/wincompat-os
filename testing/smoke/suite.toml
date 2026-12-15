@@ -58,7 +58,7 @@ tags = ["slow", "kernel"]
 name = "boot.qemu.distro-kernel"
 cmd = "kernel/boot/boot-test.sh kernel/boot/work/vmlinuz-distro"
 requires = ["qemu-system-x86_64", "busybox", "cpio"]
-expect_stdout = ["boot-test: 4 passed, 0 failed"]
+expect_stdout = ["boot-test: 5 passed, 0 failed"]
 tags = ["slow", "kernel", "boot"]
 timeout = 600
 
@@ -66,7 +66,7 @@ timeout = 600
 name = "boot.qemu.wcos-kernel"
 cmd = "test -e kernel/boot/work/bzImage-wcos && kernel/boot/boot-test.sh kernel/boot/work/bzImage-wcos"
 requires = ["qemu-system-x86_64", "busybox", "cpio"]
-expect_stdout = ["boot-test: 4 passed, 0 failed", "via binfmt_misc", "/dev/ntsync present"]
+expect_stdout = ["boot-test: 5 passed, 0 failed", "via binfmt_misc", "/dev/ntsync present"]
 tags = ["slow", "kernel", "boot"]
 timeout = 600
 

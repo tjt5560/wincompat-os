@@ -16,6 +16,7 @@ echo "boot finished in $(( $(date +%s) - start ))s, log: $LOG"
 pass=0; fail=0
 expect() { if grep -q "$1" "$LOG"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "WCOS-INIT: started on kernel"
+expect "cpus ${QEMU_SMP:-4}[[:space:]]*\$"   # SMP: every vCPU came online
 expect "Hello from a Windows PE executable"
 expect "hello_min.exe exit=42"
 expect "WCOS-BOOT-OK"
