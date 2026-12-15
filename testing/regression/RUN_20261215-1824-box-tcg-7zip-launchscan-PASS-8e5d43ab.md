@@ -68,3 +68,5 @@ Coordinator decision: ship a prefix template rather than raise the budget; keep 
 - `host.out` sha256 `920d3aeb9a77dc474ce7acac429a6d1a8a9519a37fdfc3d222099e48b69a2430`
 
 The serial log and host.out contain no raw EICAR string (`EICAR-STANDARD` not found). Checked against the 9 privacy-lint patterns directly: 0 hits in serial.clean.log, host.out and boot-test.out.
+
+Follow-up: same entry PASS under KVM on the test mini PC at 18:51 (first launch 6.1 s): see `RUN_20261215-1851-minipc-kvm-7zip-launchscan-PASS-8e5d43ab.md`.
