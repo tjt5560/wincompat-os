@@ -23,10 +23,21 @@
  *                 IDM_FILE_SAVEAS 41008, from the public menuCmdID.h).
  * --dialog-file F after --cmd, find the dialog the app opened, set its file-name Edit to F, press OK.
  * --dump          list the visible top-level windows (hwnd, owner, title, class) at the end.
+ * --dump-all      list EVERY top-level window, hidden ones too, on one line each:
+ *                   WINTEXT win hwnd=<h> owner=<h> pid=<n> vis=<0|1> en=<0|1> class=<class> title=<title>
+ *                 (en=0 means the window is disabled, which is what a modal dialog does to its parent).
+ * --dialog close|ok  act on a dialog of the app, after the main window was found: wait up to 20 s for a
+ *                 visible top-level window that is not the main window and not a "TApplication"
+ *                 (Delphi/C++Builder hidden application window), then
+ *                   close: post WM_CLOSE to it (the same as its title-bar X / Esc / Close button);
+ *                   ok:    post WM_COMMAND IDOK, and if it is still there after 5 s IDYES (message boxes).
+ *                 Prints "WINTEXT dialog=<h> class=<c> title=<t>" and "WINTEXT dialog-action=<close|ok>
+ *                 gone=<0|1>". Exit 0 dialog gone, 3 dialog still open, 4 no dialog appeared.
  * --type TEXT     type TEXT as Unicode characters.
  * With --close it then posts WM_CLOSE to the window and waits up to 20 s for it to go away
  * (prints "WINTEXT closed=1" or "WINTEXT closed=0").
- * Exit: 0 found (and closed, with --close), 1 not found in time, 2 usage, 3 did not close. */
+ * Exit: 0 found (and closed, with --close), 1 not found in time, 2 usage, 3 did not close,
+ *       4 (--dialog only) no dialog appeared. */
 #define WIN32_LEAN_AND_MEAN
 #ifndef UNICODE
 #define UNICODE
@@ -52,7 +63,8 @@ static const wchar_t *g_dlgfile;
 static HWND g_dlg, g_dlg_edit;
 static const wchar_t *g_cls = L"*";
 static const wchar_t *g_saveas, *g_type;
-static int g_save, g_noedit;
+static int g_save, g_noedit, g_dump_all;
+static const wchar_t *g_dialog_act;
 static wchar_t buf_cls[128];
 
 static void put_utf8(const char *label, const wchar_t *w)
@@ -184,6 +196,72 @@ static BOOL CALLBACK dump_cb(HWND h, LPARAM lp)
     return TRUE;
 }
 
+/* --dump-all: every top-level window with its visibility and enabled state, one line each. */
+static BOOL CALLBACK dump_all_cb(HWND h, LPARAM lp)
+{
+    wchar_t cls[128], title[256];
+    char ut[1024], uc[512];
+    DWORD pid = 0;
+    (void)lp;
+    cls[0] = title[0] = 0;
+    GetClassNameW(h, cls, 128);
+    GetWindowTextW(h, title, 256);
+    GetWindowThreadProcessId(h, &pid);
+    WideCharToMultiByte(CP_UTF8, 0, title, -1, ut, sizeof ut, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, cls, -1, uc, sizeof uc, NULL, NULL);
+    printf("WINTEXT win hwnd=%p owner=%p pid=%lu vis=%d en=%d class=%s title=%s\n", (void *)h,
+           (void *)GetWindow(h, GW_OWNER), (unsigned long)pid, IsWindowVisible(h) ? 1 : 0,
+           IsWindowEnabled(h) ? 1 : 0, uc, ut);
+    return TRUE;
+}
+
+/* --dialog: a visible top-level window that is neither the main window nor the hidden
+ * "TApplication" window. EnumWindows goes top to bottom, so the first match is the topmost. */
+static HWND g_dlg2;
+static BOOL CALLBACK dialog_cb(HWND h, LPARAM lp)
+{
+    wchar_t cls[128];
+    (void)lp;
+    if (h == g_found || !IsWindowVisible(h)) return TRUE;
+    cls[0] = 0;
+    GetClassNameW(h, cls, 128);
+    if (_wcsicmp(cls, L"TApplication") == 0) return TRUE;
+    g_dlg2 = h;
+    return FALSE;
+}
+static int wait_gone(HWND h, int quarter_seconds)
+{
+    for (int t = 0; t < quarter_seconds; t++) {
+        if (!IsWindow(h) || !IsWindowVisible(h)) return 1;
+        Sleep(250);
+    }
+    return !IsWindow(h) || !IsWindowVisible(h);
+}
+static int dialog_action(const wchar_t *act)
+{
+    wchar_t buf[512];
+    for (int t = 0; t < 80 && !g_dlg2; t++) { EnumWindows(dialog_cb, 0); if (!g_dlg2) Sleep(250); }
+    if (!g_dlg2) { printf("WINTEXT dialog=none\n"); return 4; }
+    printf("WINTEXT dialog=%p enabled=%d\n", (void *)g_dlg2, IsWindowEnabled(g_dlg2) ? 1 : 0);
+    GetClassNameW(g_dlg2, buf, 512); put_utf8("dialog-class", buf);
+    GetWindowTextW(g_dlg2, buf, 512); put_utf8("dialog-title", buf);
+    fflush(stdout);
+    int gone;
+    if (wcscmp(act, L"close") == 0) {
+        PostMessageW(g_dlg2, WM_CLOSE, 0, 0);
+        gone = wait_gone(g_dlg2, 40);
+    } else {
+        PostMessageW(g_dlg2, WM_COMMAND, (WPARAM)IDOK, 0);
+        gone = wait_gone(g_dlg2, 20);
+        if (!gone) {
+            PostMessageW(g_dlg2, WM_COMMAND, (WPARAM)IDYES, 0);
+            gone = wait_gone(g_dlg2, 20);
+        }
+    }
+    printf("WINTEXT dialog-action=%ls gone=%d\n", act, gone);
+    return gone ? 0 : 3;
+}
+
 /* A dialog opened by the app (for Save As): a visible top-level window owned by the main window. */
 static BOOL CALLBACK dlg_top_cb(HWND h, LPARAM lp)
 {
@@ -226,10 +304,15 @@ int wmain(int argc, wchar_t **argv)
         else if (wcscmp(argv[i], L"--sci-type") == 0 && i + 1 < argc) g_scitype = argv[++i];
         else if (wcscmp(argv[i], L"--cmd") == 0 && i + 1 < argc) g_cmd = _wtoi(argv[++i]);
         else if (wcscmp(argv[i], L"--dump") == 0) g_dump = 1;
+        else if (wcscmp(argv[i], L"--dump-all") == 0) g_dump_all = 1;
+        else if (wcscmp(argv[i], L"--dialog") == 0 && i + 1 < argc) {
+            g_dialog_act = argv[++i];
+            if (wcscmp(g_dialog_act, L"close") != 0 && wcscmp(g_dialog_act, L"ok") != 0) { fprintf(stderr, "wcos-wintext: --dialog needs close or ok\n"); return 2; }
+        }
         else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) g_dlgfile = argv[++i];
         else { fprintf(stderr, "wcos-wintext: bad option\n"); return 2; }
     }
-    if (i >= argc) { fprintf(stderr, "usage: wcos-wintext [--class CLASS|*] [--noedit] [--type TEXT] [--saveas FILE] [--save] [--close] TITLE-SUBSTRING [TIMEOUT-SECONDS]\n"); return 2; }
+    if (i >= argc) { fprintf(stderr, "usage: wcos-wintext [--class CLASS|*] [--noedit] [--type TEXT] [--saveas FILE] [--save] [--dump] [--dump-all] [--dialog close|ok] [--close] TITLE-SUBSTRING [TIMEOUT-SECONDS]\n"); return 2; }
     g_want = argv[i++];
     int timeout = (i < argc) ? _wtoi(argv[i]) : 60;
     if (timeout <= 0) timeout = 60;
@@ -293,6 +376,13 @@ int wmain(int argc, wchar_t **argv)
         fflush(stdout);
     }
     if (g_dump) EnumWindows(dump_cb, 0);
+    if (g_dump_all) EnumWindows(dump_all_cb, 0);
+    if (g_dialog_act) {
+        int rc = dialog_action(g_dialog_act);
+        fflush(stdout);
+        if (g_dump_all) { printf("WINTEXT after-dialog:\n"); EnumWindows(dump_all_cb, 0); }
+        return rc;
+    }
     if (!do_close) return 0;
     PostMessageW(g_found, WM_CLOSE, 0, 0);
     for (int t = 0; t < 80; t++) {
@@ -300,5 +390,6 @@ int wmain(int argc, wchar_t **argv)
         Sleep(250);
     }
     printf("WINTEXT closed=0\n");
+    if (g_dump_all) { printf("WINTEXT after-close:\n"); EnumWindows(dump_all_cb, 0); }
     return 3;
 }

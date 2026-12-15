@@ -128,6 +128,19 @@ if caches and all(cached(n) for n in need) and not os.environ.get("WCOS_CORPUS_T
 else:
     print("  skip fetch-apps.sh end-to-end check (pinned downloads not cached)")
 
+
+# winscp-close contract: it passes only when the process is gone (exit-path recorded), never on a kill, and
+# keeps its self-diagnosing evidence (window list, screenshots) for the failure case.
+ok("exit-path=$EXITP" in guest and "exit-path=none" in guest, "winscp-close detail line records exit-path=<wm_close|dialog-close|dialog-ok|none>")
+ok("winscp-close.png" in guest and "--dump-all" in guest and "--dialog close" in guest and "--dialog ok" in guest, "winscp-close keeps the post-close screenshot, the window list and the dialog steps")
+_blk = guest[guest.index("# --- 9. WinSCP GUI"):guest.index("\nsummary\n")]
+_pass_lines = [l for l in _blk.splitlines() if "check winscp-close 0" in l]
+_gate = _blk[:_blk.index("check winscp-close 0")]
+ok(len(_pass_lines) == 1 and "$EXITP" in _pass_lines[0] and "kill $WPID" not in _gate and "wineserver -k" not in _gate, "winscp-close: the only PASS call is the process-gone path (no kill before the verdict)")
+ok("wsc_wait" in _blk and "wsc_alive" in _blk, "winscp-close: waits on the WinSCP process itself")
+_wt = (ROOT / "compat/apps/helpers/wcos-wintext.c").read_text()
+ok('L"--dump-all"' in _wt and 'L"--dialog"' in _wt, "wcos-wintext supports --dump-all and --dialog close|ok")
+
 # Guest summary contract: the skip count, if any, comes after "N passed, M failed".
 ok("summary $P passed, $F failed${FAILED:+ (failed:$FAILED)}$SKS" in guest, "guest summary keeps '<n> passed, <m> failed' before the skip count")
 ok("SKIP" in guest and "notepadpp-x64" in guest, "guest script has Notepad++ checks with SKIP when the app folder is absent")
