@@ -141,6 +141,15 @@ expect_stdout = ["test_corpus: OK"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 
+# wcos-wintext.exe builds reproducibly (Compat f692fe9 + test 3adb558): two builds from different
+# source paths must be byte-identical. Needs mingw-w64 so the build half actually runs.
+[[test]]
+name = "compat.wintext-repro"
+cmd = "python3 compat/apps/tests/test_wintext_repro.py"
+expect_stdout = ["test_wintext_repro: OK (2 builds identical"]
+requires = ["python3", "x86_64-w64-mingw32-gcc"]
+tags = ["fast", "compat"]
+
 # App launcher prototype unit tests (compat/launcher/, Compat 797e3ba).
 [[test]]
 name = "compat.launcher-unit"
