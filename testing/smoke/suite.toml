@@ -226,6 +226,7 @@ timeout = 60
 
 # Phase 1 exit checks (docs/roadmap/PHASES.md exits 2-4, Testing M1 section 3a). SKIP (exit 77)
 # until the owning team's hook script lands; see testing/smoke/phase1/pending.sh for the contract.
+# phase1.nonroot boots nothing: it reads the PHASE1-NONROOT line from the newest boot.qemu.wine-7zip log.
 [[test]]
 name = "phase1.nonroot"
 cmd = "testing/smoke/phase1/pending.sh nonroot"

@@ -74,8 +74,7 @@ class BuildArtifacts(unittest.TestCase):
 class Phase1Scaffolds(unittest.TestCase):
     def test_skip_until_hook_exists(self):
         script = HERE.parent / "smoke" / "phase1" / "pending.sh"
-        hooks = {"nonroot": "kernel/boot/phase1-nonroot-test.sh",
-                 "scopes": "compat/launcher/tests/two-scope-test.sh",
+        hooks = {"scopes": "compat/launcher/tests/two-scope-test.sh",
                  "firewall": "security/firewall/tests/boot-firewall-test.sh"}
         for check, hook in hooks.items():
             if (HERE.parents[1] / hook).exists():
@@ -84,6 +83,23 @@ class Phase1Scaffolds(unittest.TestCase):
             self.assertEqual(p.returncode, 77, p.stdout + p.stderr)
             self.assertIn(hook, p.stdout)
         self.assertEqual(subprocess.run([str(script), "bogus"], capture_output=True).returncode, 2)
+        # nonroot reads the newest wine-7zip log (no boot): skip without the line, print it when present
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "testing/smoke/phase1").mkdir(parents=True)
+            copy = d / "testing/smoke/phase1/pending.sh"
+            copy.write_bytes(script.read_bytes())
+            copy.chmod(0o755)
+            self.assertEqual(subprocess.run([str(copy), "nonroot"], capture_output=True).returncode, 77)
+            run = d / "testing/results/29990101-000000-box-0000"
+            run.mkdir(parents=True)
+            log = run / "boot.qemu.wine-7zip.log"
+            log.write_text("WCOS-WINE: summary 23 passed, 0 failed\n")
+            self.assertEqual(subprocess.run([str(copy), "nonroot"], capture_output=True).returncode, 77)
+            log.write_text("WCOS-WINE: PHASE1-NONROOT: uid 1000 PASS\r\n")
+            p = subprocess.run([str(copy), "nonroot"], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0)
+            self.assertIn("PHASE1-NONROOT: uid 1000 PASS", p.stdout)
 
     def test_suite_entries_are_slow(self):
         import tomllib
