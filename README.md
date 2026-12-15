@@ -1,5 +1,16 @@
 # WCOS — a Windows-compatible operating system (working name)
 
+> **Early research / alpha.** WCOS is not usable as a daily-driver OS yet. It boots in a virtual
+> machine and runs a few real Windows programs under Wine; nothing here has been run on real
+> hardware. Expect things to change quickly. Status, goals and plans are in the
+> [roadmap](docs/ROADMAP.md) and [product direction](docs/PRODUCT_DIRECTION.md).
+
+**In short:** a privacy-first, open-source operating system for people who want to leave Windows
+but still need some Windows apps. It combines a Linux kernel, a Wine-based Windows compatibility
+layer, a Windows-like desktop shell and a built-in security suite that stays quiet when healthy.
+Licence: [MPL-2.0](LICENSE) (see [Licence](#licence)). Contributions are welcome under the
+[DCO](CONTRIBUTING.md).
+
 WCOS is a long-term project to build an operating system that runs Windows applications well while
 being its own clean-room product. The architecture is a **hybrid**:
 
@@ -32,7 +43,7 @@ run on real hardware. Details: [Wine bring-up](docs/compat/WINE_BRINGUP.md),
 | Security | Built-in security suite: architecture, M1 spec, kernel config proposal; on-demand scanner prototype (YARA + SHA-256, EICAR detection, quarantine) with **bounded archive scanning for zip/7z/cab** (fails closed, frozen v1 JSON verdict) | scanner smoke: 17 unit + 8 fault-injection + 60 archive tests pass |
 | Shell | HTML/CSS/JS mockup of desktop, taskbar (4 edges), Start (removable Recommended), never-combine, search-provider choice, settings page; 150%/200% scaling, keyboard and performance checks not done | 6 baseline screenshots in `shell/mockup/baseline/` (pixel-diff checked; run output in `testing/results/shell-mockup/`), 18 behaviour cases in `shell/mockup/` |
 | Testing | Smoke runner (`testing/smoke/`) with TOML suite, JUnit + JSON results; local CI mirror `testing/ci_local.sh`. `make smoke` (fast) 8/8. Last full `make smoke-all`: **11/11** (21:12, before the slow `boot.qemu.wine-7zip` entry was added, which makes 12 entries; slow entries not re-run during the rebuild) | yes |
-| DevEx | Top-level `Makefile`, `.github/workflows/ci.yml` | Makefile yes; CI file never run (no remote) |
+| DevEx | Top-level `Makefile`, `.github/workflows/ci.yml` | Makefile yes; CI workflow is drafted but has not run on GitHub yet |
 
 ## Quick start
 
@@ -70,6 +81,14 @@ initramfs, Wine rootfs and downloaded apps) and `testing/results/`; all are git-
 ## Ground rules
 
 - Clean-room only: read [docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](docs/CLEAN_ROOM_AND_IP_GUIDELINES.md), the canonical clean-room and IP guidelines (summary: [docs/LEGAL_CLEANROOM.md](docs/LEGAL_CLEANROOM.md)), before contributing.
-- Licensing and governance proposal: [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md). Contribution workflow: [CONTRIBUTING.md](CONTRIBUTING.md); PR template: [.github/pull_request_template.md](.github/pull_request_template.md).
+- Licence and governance: [docs/OPEN_SOURCE.md](docs/OPEN_SOURCE.md). Contribution workflow: [CONTRIBUTING.md](CONTRIBUTING.md); PR template: [.github/pull_request_template.md](.github/pull_request_template.md).
 - Never claim something boots or runs unless a test in this repo shows it.
-- No git remote is configured; nothing has been pushed anywhere.
+
+## Licence
+
+WCOS's own code and documents are licensed under the **Mozilla Public License 2.0** ([LICENSE](LICENSE)).
+Third-party software keeps its own licence and is not relicensed by this repository: **Wine stays
+LGPL-2.1-or-later** (any Wine-derived files keep that licence in their headers), and the Linux kernel
+stays GPL-2.0-only. This repository holds build scripts and configuration for them, not their
+sources. Contributions need a `Signed-off-by` line (the [Developer Certificate of
+Origin](https://developercertificate.org/)); details in [CONTRIBUTING.md](CONTRIBUTING.md).

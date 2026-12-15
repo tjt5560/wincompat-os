@@ -1,6 +1,10 @@
 # Open source: licensing and governance proposal
 
-Status: proposal for tjt5560's decision, Dec 14, 2026.
+Status: **decided Dec 14, 2026:** the repository is published under **MPL-2.0** ([LICENSE](../LICENSE))
+with a **DCO** sign-off ([CONTRIBUTING.md](../CONTRIBUTING.md)). Wine stays LGPL-2.1-or-later in its own
+components, and the Linux kernel stays GPL-2.0-only; those are not relicensed. The per-component table
+below is the original proposal; where it differs, the decision above wins for first-party code. SPDX
+headers and a `LICENSES/` folder are still to be added.
 
 ## 1. Goals
 
@@ -58,8 +62,8 @@ Licensing sits alongside two accepted design decisions that shape what we ship a
 - [ADR-0005: Privacy defaults](adr/0005-privacy-defaults.md) (telemetry off by default, no ads,
   no bundled apps, local account by default). Being open source lets users check these claims.
 
-## 6. Decisions needed from tjt5560
+## 6. Decisions
 
-1. Approve the license table (especially MPL-2.0 vs LGPL-2.1+ for first-party userland).
-2. Approve DCO instead of CLA.
-3. Project/product name (WCOS is a working name) — needs a trademark search.
+1. **Decided:** MPL-2.0 for first-party code.
+2. **Decided:** DCO instead of a CLA.
+3. **Open:** Project/product name (WCOS is a working name) — needs a trademark search.

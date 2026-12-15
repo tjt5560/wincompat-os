@@ -104,4 +104,4 @@ From Dec 15 a test bot on the project owner's mini PC will run WCOS tests in har
 | **Compute limits:** 8 vCPU, 15 GB RAM, ~70 GB free disk shared with other work. | kernel build 4 min is fine; Wine + Mesa + full images will strain disk and time; parallel farm impossible | dedicated build machine |
 | **No git remote / CI host** (by instruction). | CI workflow is untested; no code review | tjt5560 picks a host (e.g. private GitHub repo) |
 | **Legal review not done.** | no external contributions should be accepted yet | counsel engagement |
-| **Licensing undecided.** | M0 files lack SPDX headers | tjt5560's decision on OPEN_SOURCE.md |
+| **SPDX headers missing.** Licence decided (MPL-2.0 + DCO, Dec 14); M0 files still lack SPDX headers | Every file is unlabelled until done | add headers and a `LICENSES/` folder |

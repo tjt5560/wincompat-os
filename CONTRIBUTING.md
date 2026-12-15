@@ -1,4 +1,4 @@
-# Contributing to WCOS (outline)
+# Contributing to WCOS
 
 Clean-room, IP, asset, trademark and contribution-certification rules:
 [docs/CLEAN_ROOM_AND_IP_GUIDELINES.md](docs/CLEAN_ROOM_AND_IP_GUIDELINES.md) (canonical). Open PRs
@@ -12,10 +12,23 @@ with the [PR template](.github/pull_request_template.md), which includes the pro
 - Read the team spec for the area (`<team>/M1_SPEC.md`) and [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 - Larger or cross-team changes: open an RFC first (`docs/rfcs/`, template TBD).
 
-## 2. Sign-off (DCO)
-Every commit carries `Signed-off-by: Name <email>` (use `git commit -s`), certifying the
-[Developer Certificate of Origin 1.1](https://developercertificate.org/). No CLA. Commits without
-sign-off fail CI (DevEx M1 adds the check).
+## 2. Licence and sign-off (DCO)
+WCOS is licensed under the [Mozilla Public License 2.0](LICENSE). By contributing you agree that your
+contribution is licensed under it (inbound = outbound), except files that carry another licence in
+their header (for example Wine-derived code stays LGPL-2.1-or-later).
+
+Every commit must carry a sign-off line:
+
+    Signed-off-by: Your Name <you@example.com>
+
+Add it with `git commit -s`. It certifies the
+[Developer Certificate of Origin 1.1](https://developercertificate.org/): you wrote the change or
+have the right to submit it under the project's licence. There is no CLA. Pull requests with unsigned
+commits will not be merged (an automated check is planned). Earlier maintainer commits predate this rule.
+
+Where to look next: the [roadmap](docs/ROADMAP.md) for what is planned, and the
+[clean-room and IP guidelines](docs/CLEAN_ROOM_AND_IP_GUIDELINES.md) before you touch compat,
+kernel or driver code.
 
 ## 3. Sources and citations
 - Cite the public document or black-box test for any Windows behaviour you implement, in the commit
