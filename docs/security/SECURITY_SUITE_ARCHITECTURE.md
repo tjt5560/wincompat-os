@@ -221,6 +221,7 @@ The scanner parses attacker-controlled files, so it is the most exposed componen
   reboot, but uses the same signing and rollback principles.
 - Delta updates (M2+) to save bandwidth.
 - Offline update from a file for air-gapped machines.
+- **Stateless and anonymous (owner priority, [ADR-0005](../adr/0005-privacy-defaults.md)):** the client fetches static signed files with plain `GET`s; the request carries no installation ID, no file hashes and no telemetry (section 12.1).
 - Each third-party feed's licence is recorded (M1 spec section 8).
 
 ## 8. Performance design
@@ -276,3 +277,60 @@ now", a quarantine list) are fine; the visual expression is original.
 3. Malware-sample handling: isolated lab design and budget (with Testing).
 4. Definition hosting: our own mirror or upstream feeds directly.
 5. Telemetry policy, and whether any cloud reputation lookup is acceptable.
+
+## 12. Privacy by default and reliability (revision of Dec 14, 2026)
+
+Input: the owner's priorities (minimal or no telemetry, strong privacy by default, stability over
+flashy features, a security suite that needs no third-party antivirus, no nag screens) and the
+reliability principles in [ADR-0004](../adr/0004-reliability-and-fault-isolation.md) and
+[ADR-0005](../adr/0005-privacy-defaults.md). Nothing in sections 1–11 is removed; this section
+tightens them.
+
+### 12.1 Privacy by default
+
+| Rule | Consequence |
+|---|---|
+| **No cloud lookups unless the user opts in.** | Detection works fully offline from local signatures/rules. The M4 "cloud reputation" feature stays opt-in, off by default, and is designed so it never sends names, paths or contents (hash lookups only; evaluate prefix-based lookups to limit exposure). |
+| **Definition updates send no user data.** | Update = download of a static signed manifest and the files it lists, by plain HTTPS GET from a mirror-able URL. No cookies, no installation or device ID, no hashes of local files, no inventory. The only information implied is the client's IP address to the host, so the channel supports user-chosen mirrors and offline update files. A test asserts the request contains only the method, path and a fixed User-Agent. |
+| **Samples never leave the machine without separate consent** (section 10), and with telemetry off the suite makes **zero** unsolicited network connections other than the update fetch (which can itself be turned off). | Enforced by an egress test in the QEMU guest (nftables counters/log on the outbound chain while the suite runs a scan, an update and a quarantine cycle). |
+| **No nag, no upsell.** | The Security Center has no advertising, trials, upgrade prompts, "your PC is at risk" scare banners, or bundled third-party products. Notifications are limited to events that need a user decision (a detection, protection turned off, an update that failed twice). A declined opt-in is never re-asked automatically; it stays available in Settings. |
+| **Local, inspectable data.** | Protection history, quarantine metadata and diagnostics are local JSON-lines files the user can read, export or delete. |
+
+### 12.2 Supervised user-mode services
+
+Every suite component runs as a supervised user-mode service (tier 1 of ADR-0004), never inside
+the kernel except for the kernel features it configures (fanotify, BPF-LSM, nftables).
+
+| Service | Privilege | Supervision (systemd unit properties) | Behaviour when it fails |
+|---|---|---|---|
+| `wcos-secd` (broker) | small capability set | `Restart=on-failure`, `RestartSec=1`, `WatchdogSec=30`, start-rate limit with a degraded state | restarted in about 1 s; state re-read from disk; status shows "restarting" |
+| `wcos-scan` worker(s) | none; seccomp + namespaces + Landlock | restarted per crash; a crashed worker's file gets verdict `error`, never `clean` | scan continues with the next file; repeated crash on the same file marks it `unscannable` (a parser-bug signal for the fuzz corpus) |
+| firewall manager | `CAP_NET_ADMIN` only | restart + watchdog | the rules already loaded in the kernel keep filtering while the manager restarts; on restart it re-applies the last known good ruleset; a ruleset that fails to load is rolled back automatically |
+| definition update client | unprivileged + broker call to activate | timer-driven, `Restart=on-failure` | a crash during download or verification leaves the active slot untouched; a crash loop after activation triggers rollback to the previous slot |
+
+Fail-open versus fail-closed (decision for M2 real-time scanning, see
+[M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md)): when the engine is unavailable, permission
+events are **allowed** with a visible "protection degraded" status by default, so a suite fault
+can never make the machine unusable; fail-closed is an enterprise policy option (M4).
+
+### 12.3 Testing the boundaries
+
+| Boundary (untrusted input) | Fuzz / property test | Fault injection | State on Dec 14, 2026 |
+|---|---|---|---|
+| YARA rule files and hash list | `tests/fuzz_rules.py` (seeded, 4,500 inputs per run) | corrupt file ⇒ exit code 2, never a traceback or "detections found" (exit 1) | done; found and fixed a real bug (exit 1 on corrupt rules) |
+| PE headers (scanner and `compat/peloader`) | `make -C compat/peloader fuzz` (ASan/UBSan; 1M inputs run once with no findings) and a libFuzzer entry point | truncated and mutated images | done for the loader; the scanner's PE probe is covered through `scan_file` fuzzing |
+| Archive unpacker (M1) | to add with the unpacker: libFuzzer entry point, bomb limits (depth, size, ratio) | truncated and nested archives | planned (S3 in NEXT_ACTIONS) |
+| Broker IPC messages, definition manifests, policy files | to add with the broker skeleton | malformed and oversized messages | planned |
+| Quarantine store | n/a | `tests/test_fault_injection.py`: ENOSPC/EIO/EACCES at every step; the user's file is never lost | done (8 tests) |
+| Service crash and restart | n/a | kill each service in a systemd QEMU guest, assert restart within 2 s and no lost state | planned; needs the systemd guest image (NEXT_ACTIONS) |
+
+C components (engine glue, unpackers) are built with ASan/UBSan in CI; parsers prefer a
+memory-safe language (M1 spec section 3). Fuzzers run on every change for a short seeded budget
+and nightly for longer with a persistent corpus.
+
+### 12.4 Honest limits
+
+The suite reduces risk; it does not make the system invulnerable. A kernel bug can still defeat
+user-mode protections (we are not a microkernel, ADR-0004). Signature-only detection misses new
+malware until M2–M3. Privacy rules limit what we can measure, so detection quality is measured
+in the isolated lab (not from users' machines) unless users opt in.
