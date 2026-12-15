@@ -42,7 +42,7 @@ run on real hardware. Details: [Wine bring-up](docs/compat/WINE_BRINGUP.md),
 | Compat (apps) | Pinned app corpus [`compat/apps/corpus.toml`](compat/apps/corpus.toml): 2 entries (7-Zip 26.06 `7zr.exe` and x64 installer), SHA-256 pinned | hashes checked by `fetch-apps.sh` |
 | Security | Built-in security suite: architecture, M1 spec, kernel config proposal; on-demand scanner prototype (YARA + SHA-256, EICAR detection, quarantine) with **bounded archive scanning for zip/7z/cab** (fails closed, frozen v1 JSON verdict) | scanner smoke: 17 unit + 8 fault-injection + 60 archive tests pass |
 | Shell | HTML/CSS/JS mockup of desktop, taskbar (4 edges), Start (removable Recommended), never-combine, search-provider choice, settings page; 150%/200% scaling, keyboard and performance checks not done | 6 baseline screenshots in `shell/mockup/baseline/` (pixel-diff checked; run output in `testing/results/shell-mockup/`), 18 behaviour cases in `shell/mockup/` |
-| Testing | Smoke runner (`testing/smoke/`) with TOML suite, JUnit + JSON results; local CI mirror `testing/ci_local.sh`. `make smoke` (fast) 8/8. Last full `make smoke-all`: **11/11** (21:12, before the slow `boot.qemu.wine-7zip` entry was added, which makes 12 entries; slow entries not re-run during the rebuild) | yes |
+| Testing | Smoke runner (`testing/smoke/`) with TOML suite, JUnit + JSON results; local CI mirror `testing/ci_local.sh`. `make smoke` runs the fast suite; `make smoke-all` adds the slow QEMU boots (kernel and Wine) | yes (run it yourself; results land in `testing/results/`) |
 | DevEx | Top-level `Makefile`, `.github/workflows/ci.yml` | Makefile yes; CI workflow is drafted but has not run on GitHub yet |
 
 ## Quick start
