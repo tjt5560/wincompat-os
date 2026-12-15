@@ -35,12 +35,19 @@ within 20 minutes. It is the first team milestone because every other team's M1 
 7. Results are reproducible: each run records git SHA, image hashes, runner ID; any run can be
    re-executed from its summary.json.
 
-## 3. Current results (M0, this box)
+## 3. Current results (this box)
 
-`make smoke-all` (Dec 14, 2026, after the owner-priorities pass) → 11 passed, 0 failed, 0 skipped: PE loader
-unit/ASan/CLI, 4 app fixtures, shell mockup render + 18 behaviour cases, kernel config check, QEMU boots
-with the distro kernel and the WCOS kernel (both now `-smp 4`, asserting all CPUs online), scanner
-prototype (17 unit + 8 fault-injection tests + seeded rule/hash/PE fuzz), PE parser/loader fuzz (ASan/UBSan).
+`make smoke` (fast suite, Dec 14, 2026 21:14 America/Toronto, HEAD `7b04ce5` plus uncommitted
+KernelBot/SecurityBot edits) → **8 passed, 0 failed, 0 skipped**: PE loader unit/ASan/CLI (29 unit
+checks in each of the normal and ASan/UBSan builds, 25 CLI checks), 4 app-fixture runs, shell mockup
+render + 18 behaviour cases, scanner prototype (**17 unit + 8 fault-injection + 60 archive-scan
+tests**, seeded rule/hash fuzz), PE parser/loader fuzz (ASan/UBSan, 30,000 mutated inputs).
+
+The suite now has **12 entries: 8 fast + 4 slow**. The slow ones are the kernel config check, the
+QEMU boots of the distro kernel and the WCOS kernel, and `boot.qemu.wine-7zip`. The slow entries
+were **not re-run by TestBot** for this update (KernelBot kernel rebuild in progress). The last
+full `make smoke-all` results on record are other workers' runs at 21:10 and 21:12 (11/11, before
+the Wine entry was added).
 
 ## 3b. Reliability test layers (owner priorities, Dec 14, 2026)
 
@@ -49,8 +56,8 @@ test; QEMU is used heavily; boundaries are fuzzed; failures are injected; saniti
 
 | Layer | What | Tooling | State |
 |---|---|---|---|
-| Unit | pure logic next to the code | C test binaries, Python `unittest` | PE loader 29 checks, scanner 17, shell mockup 18 |
-| Integration | components together | smoke entries (QEMU boots, Wine runs, scanner CLI) | 11 entries pass |
+| Unit | pure logic next to the code | C test binaries, Python `unittest` | PE loader 29 checks, scanner 17 unit + 8 fault-injection + 60 archive, shell mockup 18 |
+| Integration | components together | smoke entries (QEMU boots, Wine runs, scanner CLI) | 12 entries (8 fast pass at 21:14; 4 slow not re-run during rebuild) |
 | Sanitizer builds | ASan + UBSan for every C component; TSan for threaded ones | `make test` (ASan/UBSan peloader), CI matrix | peloader done; TSan when threaded code exists |
 | Fuzzing | one target per untrusted-input boundary: PE loader (done), scanner rules and hash list (done), archive unpacker, IPC, manifests, settings and answer files (shell settings sanitiser fuzzed) | `make -C compat/peloader fuzz` (gcc, seeded, in smoke); libFuzzer via `make fuzz-libfuzzer` when clang exists; `security/scanner-proto/tests/fuzz_rules.py` | clang, hypothesis and atheris are not installed on the box; the standalone drivers need nothing extra |
 | Fault injection | disk-full, EIO, EACCES, crash, power loss at each step of stateful operations | monkeypatch tests (quarantine, done); QEMU kill-and-restart and corrupt-slot tests (planned, need the systemd guest image) | partial |
