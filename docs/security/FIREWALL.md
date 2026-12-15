@@ -1,14 +1,12 @@
 # WCOS per-app firewall (S4 baseline)
 
-Owner: Security. Status: prototype, unit-tested and exercised in a user+net namespace on the dev box. It ran in the WCOS QEMU guest from a scratch copy of the probe (48 passed, 0 failed on Dec 14); the repo copy in security/firewall/guest/ has not been booted yet (see "Guest verification"). Code: `security/firewall/`.
+Owner: Security. Status: prototype, unit-tested and exercised in a user+net namespace on the dev box. It ran in the WCOS QEMU guest from a scratch copy of the probe (48 passed, 0 failed on Dec 14). The repo probe `security/firewall/guest/boot.sh` passed 53/0 on box TCG on Dec 14 and is the smoke entry `boot.qemu.fwcheck` (see "Guest verification"). Code: `security/firewall/`.
 
-## Interim defaults (coordinator, Dec 14, 2026; pending the project owner's decision)
+## Defaults (Dec 14, 2026)
 
-These are reversible defaults set by the coordinator on Dec 14, 2026 so the work can continue. The project owner (via the coordinator) may change any of them:
-
-1. **Outbound:** allow, with per-app blocks (`outbound.default = "allow"`). Outbound deny-with-allows waits for a prompt UI.
-2. **Denied apps:** `reject` (`outbound.deny_mode` defaults to `"reject"`; `"drop"` is still a valid explicit option).
-3. **Missing or invalid policy at boot:** load the built-in inbound-deny-only baseline (see "Boot fallback").
+1. **Inbound / outbound (project-owner decision, 2026-12-14):** deny inbound, allow outbound, with per-app blocks (`outbound.default = "allow"`). A per-app prompt or rule UI comes later and must stay quiet when healthy.
+2. **Denied apps (security-team / coordinator default, not part of the owner decision):** `reject` (`outbound.deny_mode` defaults to `"reject"`; `"drop"` is still a valid explicit option).
+3. **Missing or invalid policy at boot (security-team / coordinator default, not part of the owner decision):** load the built-in inbound-deny-only baseline (see "Boot fallback").
 
 App cgroups (coordinator, confirmed Dec 14, 2026): Kernel adds `wcos.slice` to the systemd image; Compat's Wine launch path starts each app with `systemd-run --scope --slice=wcos.slice --unit=app-<id>` and calls `wcos_fw apply` first. Whether `wcos.slice` lives under the system manager or the user manager is **not decided**; the policy key `cgroup_base` selects it (default: system manager, `wcos.slice`).
 
@@ -55,7 +53,7 @@ allow_dhcp_client = false    # DHCPv4 (67/68) and DHCPv6 (546/547), both directi
 
 [outbound]
 default = "allow"            # REQUIRED: "allow" | "deny" for apps with no rule
-deny_mode = "reject"         # optional: "reject" (fast failure; INTERIM default) | "drop" (silent)
+deny_mode = "reject"         # optional: "reject" (fast failure; default, security-team/coordinator) | "drop" (silent)
 
 [logging]                    # optional
 log_drops = true
@@ -75,7 +73,7 @@ Parsing is **fail-closed**: unknown keys, wrong types (a boolean is not an integ
 
 ### Why `drop` versus `reject`
 
-With `drop`, a denied app's TCP `connect()` hangs until its own timeout (measured in the namespace test: the connect is still pending after 0.7 s), UDP sends fail immediately with EPERM. With `reject` (`reject with icmpx type admin-prohibited`) a TCP connect fails at once (measured: errno 113 in under 10 ms). Until Dec 14, 2026 the default was `drop` (silent, nothing leaks to the app about the policy). The **interim default is now `reject`** (coordinator, Dec 14, 2026, pending the project owner's decision); `deny_mode = "drop"` still selects the silent behaviour. Note that a rejected UDP `sendto()` also fails with EPERM in the namespace test, like drop.
+With `drop`, a denied app's TCP `connect()` hangs until its own timeout (measured in the namespace test: the connect is still pending after 0.7 s), UDP sends fail immediately with EPERM. With `reject` (`reject with icmpx type admin-prohibited`) a TCP connect fails at once (measured: errno 113 in under 10 ms). Until Dec 14, 2026 the default was `drop` (silent, nothing leaks to the app about the policy). The **default is now `reject`** (coordinator default, Dec 14, 2026; not part of the project-owner decision, 2026-12-14, which covers only deny inbound / allow outbound); `deny_mode = "drop"` still selects the silent behaviour. Note that a rejected UDP `sendto()` also fails with EPERM in the namespace test, like drop.
 
 ## Generated ruleset (shape)
 
@@ -124,7 +122,7 @@ The launcher and the policy must agree on the app id. Helper: `fw_policy.app_id_
 - Every generated id passes the parser's id whitelist `[a-z0-9][a-z0-9_-]{0,47}` (tested, including unicode and spaces).
 - Output of `app-id`: text lines `id=`, `unit=`, `scope_unit=`, `cgroup=`, `level=`; `--json` before the subcommand gives JSON.
 
-## Boot fallback (interim default 3, boot-only)
+## Boot fallback (default 3, security-team/coordinator default, boot-only)
 
 `wcos_fw apply POLICY --fallback-on-error` behaves like `apply`, except that when POLICY is missing, unreadable or invalid:
 - **no `inet wcos_fw` table loaded** (boot): it loads the built-in **inbound-deny-only baseline** (inbound default deny with loopback and established/related allowed, no ND/DHCP exceptions; outbound allow, except the wineserver deny and the slice rule described below; counters and rate-limited logging), prints `wcos_fw: WARNING: FALLBACK firewall loaded (...)` on stderr and exits **3**.
@@ -173,7 +171,7 @@ Policy strings that reach nft syntax are app ids and cgroup paths. Defences, eac
 What the namespace probe really exercises (real `nft` 1.1.3, real kernel, `unshare -rn`, a veth pair to a peer namespace, real cgroup2 paths):
 - `nft -c` and `nft -f` accept the generated rulesets; the `socket cgroupv2` match is hit for this process's cgroup (deny counter increments, UDP send gets EPERM) and not hit for another cgroup;
 - loopback exemption, `ct state established` for the reply of an allowed flow, inbound default-deny with counters and the log rule's counter on a real unsolicited datagram from the peer;
-- outbound default-deny; status via `nft -j`; the rollback command; failed `nft -f` leaving the table unchanged; a forced post-apply verification failure rolled back for real; `remove` leaving a foreign table intact; drop versus reject behaviour for TCP (the reject case is the policy with `deny_mode` omitted, i.e. the interim default); the boot fallback loaded for real through `apply --fallback-on-error` for a missing and an invalid policy (exit 3), with outbound allowed and unsolicited inbound dropped under it. The namespace probe matches this process's own cgroup through an explicit `cgroup = ...`, so the `.scope` default paths and the user-manager level-5 path are unit/golden/nft -c tested only, not matched against real systemd scopes.
+- outbound default-deny; status via `nft -j`; the rollback command; failed `nft -f` leaving the table unchanged; a forced post-apply verification failure rolled back for real; `remove` leaving a foreign table intact; drop versus reject behaviour for TCP (the reject case is the policy with `deny_mode` omitted, i.e. the default); the boot fallback loaded for real through `apply --fallback-on-error` for a missing and an invalid policy (exit 3), with outbound allowed and unsolicited inbound dropped under it. The namespace probe matches this process's own cgroup through an explicit `cgroup = ...`, so the `.scope` default paths and the user-manager level-5 path are unit/golden/nft -c tested only, not matched against real systemd scopes.
 
 What it does **not** prove: the kernel log text (`WCOS-FW-...` lines) because `nf_log` only logs from the initial network namespace (the log rules' counters are checked instead); the WCOS guest kernel itself (the dev box kernel is 6.12, the guest is 7.3.9); the app-cgroup lifecycle with the real launcher; ICMPv6 ND and DHCP rules against real traffic (only syntax-checked); behaviour under real load.
 
@@ -183,18 +181,16 @@ The probe lives in `security/firewall/guest/` (`init`, `fwprobe.c`, `policies/`,
 
 Results so far (scratch copy, 7.3.9-wcos guest, TCG): the first run (Dec 14, 21:59 ET) reported 15 passed, 5 failed, all caused by the probe tooling (busybox `nc` has no `-u`, so no UDP was sent, and `nc -ul` wrote usage text that was counted as delivered data). After the tooling fixes (static `fwprobe`, scope-path cgroups, wineserver and unlisted-app section F, fallback section E) and two test-script fixes, the Dec 14 22:34 ET run printed `FWCHECK summary: 48 passed, 0 failed, 0 skipped`. That result confirms the firewall rules on the real kernel for the policies in that run; it does not cover apps started through systemd and the launcher.
 
-Since then (not booted from the repo copy): section B2 (outbound default deny, `unlisted_apps` unset, must deny an unlisted `wcos.slice` scope, counter `out:slice:unlisted:deny`) adds 5 PASS lines. **The next guest run should print `FWCHECK summary: 53 passed, 0 failed, 0 skipped`.** `deny.toml` keeps `unlisted_apps = "deny"` explicit; `denyunset.toml` tests the new default. The log-line checks are SKIP (not FAIL) when no netfilter logger is registered; the log rule counters are checked instead.
+Section B2 (outbound default deny, `unlisted_apps` unset, must deny an unlisted `wcos.slice` scope, counter `out:slice:unlisted:deny`) adds 5 PASS lines. **The repo copy has since been booted: `security/firewall/guest/boot.sh` printed `FWCHECK summary: 53 passed, 0 failed, 0 skipped` on box TCG on Dec 14, 2026 (smoke run 20261214-231425-box-7a31, `PASS boot.qemu.fwcheck`).** It is the smoke entry `boot.qemu.fwcheck`, which expects `FWCHECK summary: 53 passed, 0 failed`. `deny.toml` keeps `unlisted_apps = "deny"` explicit; `denyunset.toml` tests the new default. The log-line checks are SKIP (not FAIL) when no netfilter logger is registered; the log rule counters are checked instead.
 
 ## Kernel dependencies
 
 All already `=y` in `kernel/config/wcos.config` since fd19ecf: `NF_TABLES`, `NF_TABLES_INET`, `NF_CONNTRACK`, `NFT_CT`, `NFT_SOCKET`, `NFT_REJECT`, `NFT_REJECT_INET`, `NFT_LIMIT`, `NFT_LOG`, `NF_LOG_SYSLOG`, `CGROUPS`, `SOCK_CGROUP_DATA`. Confirmed in the 7.3.9-wcos guest (nft loaded a ruleset using ct, socket, reject, limit and log). Runtime needs `CAP_NET_ADMIN` and the cgroup2 hierarchy mounted at `/sys/fs/cgroup`.
 
-## Open decisions
+## Decisions and open items
 
-Interim defaults are in place for 1-3 (see top); the project owner decides.
-
-1. **Outbound default** for the shipped baseline: interim = allow with per-app blocks. Deny with per-app allows needs a prompt UI first. The generator supports both.
-2. **drop versus reject** for denied apps: interim = reject.
-3. **Boot behaviour** if the policy file is missing or invalid: interim = inbound-deny-only fallback.
+1. **Outbound default: decided (project-owner decision, 2026-12-14).** Deny inbound, allow outbound, with per-app blocks. A per-app prompt or rule UI comes later and must stay quiet when healthy. The generator supports both outbound defaults.
+2. **drop versus reject** for denied apps: default = reject. This is a security-team / coordinator default, not part of the owner decision; still open if the owner wants to revisit it.
+3. **Boot behaviour** if the policy file is missing or invalid: default = inbound-deny-only fallback. This is a security-team / coordinator default, not part of the owner decision; still open if the owner wants to revisit it.
 4. **System manager vs user manager** for `wcos.slice` (sets `cgroup_base`), and confirmation of the `-` separator and basename sanitising in app ids.
 5. **Prompt UX**: how a `WCOS-FW-OUT-PROMPT` event reaches the Security Center (kernel log today; the later monitor can read nflog instead).

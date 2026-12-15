@@ -282,7 +282,7 @@ class StoreAndListErrors(Env):                                # findings 7, 8, 9
 
 
 class ExitCodes(Env):
-    """Interim decision (coordinator, pending the project owner): per-file error verdicts and failed quarantines exit 2."""
+    """Project-owner decision 2026-12-14 (fail-closed): per-file error verdicts and failed quarantines exit 2."""
 
     def run_scan(self, *extra, fake=None, qerr=None):
         out, err = io.StringIO(), io.StringIO()

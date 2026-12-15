@@ -39,7 +39,7 @@ Consumers must ignore unknown fields.
 
 ## Exit codes
 
-**Interim decision (coordinator, Dec 14, 2026; pending the project owner's confirmation):** a per-file `error`
+**Decided fail-closed behaviour (project-owner decision, 2026-12-14):** a per-file `error`
 verdict (unreadable file, rule engine failure) and a failed quarantine of a detected file both exit 2,
 and 2 wins over 1: a scan that could not do what was asked must not look like a plain detection.
 Implemented in `wcos_scan.exit_code` (shared by `wcos_broker.py scan`) and covered by `ExitCodes` in

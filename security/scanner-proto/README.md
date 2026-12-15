@@ -9,7 +9,7 @@ SHA-256 engine still works.
 |---|---|
 | `wcos_scan.py` | CLI: `scan PATH... [--quarantine] [--store DIR] [--json]`, `quarantine list\|restore\|delete` |
 | `archive_scan.py` | bounded in-memory unpacking of zip, 7z and cab (stdlib only) with depth, member-count, expanded-size, per-member, ratio, dictionary-size and time limits; fails closed with stable reason codes |
-| `wcos_broker.py`, `engine_worker.py`, `ipc.py`, `sandbox.py` | privilege-separated skeleton: broker owns files and quarantine, a sandboxed unprivileged worker scans an fd; Unix-socket service with SO_PEERCRED; see [ENGINE_BROKER_IPC.md](../../docs/security/ENGINE_BROKER_IPC.md) |
+| `wcos_broker.py`, `engine_worker.py`, `ipc.py`, `sandbox.py` | privilege-separated skeleton: broker owns files and quarantine, a sandboxed unprivileged worker scans an fd; Unix-socket service with SO_PEERCRED; see [ENGINE_BROKER_IPC.md](../../docs/security/ENGINE_BROKER_IPC.md). Security IPC is D-Bus (project-owner decision, 2026-12-14); this JSON-over-Unix-socket prototype stays until the D-Bus port lands |
 | `quarantine.py` | move-to-quarantine (scrambled, mode 0600, store 0700), list, restore (exact content, mode, mtime; refuses overwrite), delete |
 | `rules/wcos-test.yar` | our own YARA rules: EICAR (as hex, so the file does not contain the literal string) and a harmless synthetic marker |
 | `rules/hashes.json` | SHA-256 block list containing only the EICAR test file hash |
@@ -26,7 +26,8 @@ SHA-256 engine still works.
 | `tests/fuzz_rules.py` | seeded fuzz of the hash-list loader, the YARA rule parser, `scan_file` on mutated PE/EICAR/noise, and the CLI error contract (exit 2, no traceback) |
 | `tests/smoke.sh` | smoke entry (suite test `security.scanner-proto`) |
 
-Exit codes of `scan`: 0 nothing detected and everything scanned, 1 detections found, 2 error,
+Exit codes of `scan`: 0 nothing detected and everything scanned, 1 detections found, 2 error
+(including any per-file `error` verdict and any failed quarantine: fail-closed, project-owner decision, 2026-12-14),
 3 nothing detected but something was unscannable (archive over a limit, encrypted, unsupported or
 corrupt). Unscannable is never reported as clean.
 

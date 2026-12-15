@@ -31,17 +31,23 @@ Status (Dec 14, 2026): a prototype in [scanner-proto/](scanner-proto/), all in t
   openssl CLI), rollback protection, A/B slots with atomic apply and automatic rollback, scanner
   integration (`--definitions`). Test key only; real signing key and update hosting are open
   (project owner).
+- Project-owner decisions, 2026-12-14, recorded in this revision: scanner **fail-closed** (block on scan
+  failure, M1 and all later milestones), security IPC **D-Bus**, detection **YARA + lightweight
+  SHA-256** (ClamAV deferred), firewall **deny inbound, allow outbound**, **no malware-lab budget**
+  (EICAR generated at test time plus synthetic tests only), and **anonymous update checks, on by
+  default, with an easy opt-out**. See section 8.
 
 Not built: firewall, real-time scanning, Secure Boot and signing, the definition downloader and real keys, the status
-CLI (`wcos-secctl`), the clean corpus and the malware lab.
+CLI (`wcos-secctl`) and the clean corpus. There is no malware lab: there is no malware-lab
+budget (project-owner decision, 2026-12-14), so tests use only EICAR generated at test time and synthetic files.
 
 ## 1. Scope
 
 In scope for M1:
 - Secure Boot chain and signing (unchanged original scope, section 2).
 - On-demand and scheduled scans of files, folders, removable media, and archives/installers.
-- Signature detection: SHA-256 block list + YARA rules; ClamAV-format databases if the engine
-  decision (section 8) picks ClamAV.
+- Signature detection: YARA rules + lightweight SHA-256 block list (project-owner decision, 2026-12-14).
+  ClamAV is deferred and kept only as a possible future option; it is not planned.
 - Quarantine, restore, delete; protection history log.
 - Firewall: nftables baseline (inbound default deny for unsolicited traffic, outbound allow),
   per-app rules by cgroup where the kernel supports it, simple profiles (home / public).
@@ -74,19 +80,19 @@ policy, tamper protection, cloud reputation (M4).
 | Component | M1 form | Interface |
 |---|---|---|
 | Scan engine `wcos-scan` | library + CLI; prototype in Python, production in Rust or C (decision at M1 design review; memory-safe language preferred for parsers) | input: file descriptor or path; output: JSON verdict `{path, sha256, verdict, detections[], ms}` |
-| Signature store | YARA rule files + SHA-256 list (+ ClamAV databases if chosen), with a manifest listing version and hashes | loaded read-only by the engine |
+| Signature store | YARA rule files + SHA-256 list, with a manifest listing version and hashes (ClamAV deferred, project-owner decision, 2026-12-14) | loaded read-only by the engine |
 | Scan scheduler | systemd timers for scheduled scans; on-demand via CLI | `wcos-secctl scan quick|full|<paths>` |
 | Archive/installer unpacker | bounded extraction (zip, 7z, cab; depth ≤ 5, ≤ 1 GiB expanded, time limit). Prototype defaults are tighter than these ceilings: depth 3, 256 MiB, ratio 200:1, 10,000 members, 60 s, all configurable | internal |
 | PE inspection | header/section parsing for PE files (format knowledge shared with `compat/peloader`) | internal; reports PE metadata in the verdict |
 | Quarantine | directory store with metadata (original path, owner, mode, time, detection, sha256); prototype stores files XOR-scrambled with mode 0600 | `wcos-secctl quarantine list|restore|delete` |
 | Firewall manager | nftables ruleset generated from a policy file; per-app rules via cgroups | `wcos-secctl firewall status|allow|block <app>` |
 | Logging | local JSON-lines protection history | read by CLI / later UI |
-| Broker `wcos-secd` | design + skeleton in M1 (needed for M2 real-time) | D-Bus or varlink (decision M1) |
+| Broker `wcos-secd` | design + skeleton in M1 (needed for M2 real-time) | D-Bus (project-owner decision, 2026-12-14); the prototype uses JSON over a Unix socket until the D-Bus port lands (see [ENGINE_BROKER_IPC.md](../docs/security/ENGINE_BROKER_IPC.md)) |
 
 Interfaces with other teams: see [docs/DEPENDENCIES.md](../docs/DEPENDENCIES.md). Kernel: config
 options (proposal). Compat: PE format knowledge now, AMSI-compatible provider in M2. Shell:
 notifications in M1 if available, Security Center in M2. Installer/Updates: definition channel.
-Testing: smoke tests and the isolated sample lab.
+Testing: smoke tests with EICAR generated at test time and synthetic files (no malware-lab budget, project-owner decision, 2026-12-14).
 
 ## 4. Test corpora
 
@@ -94,11 +100,12 @@ Testing: smoke tests and the isolated sample lab.
 |---|---|---|
 | **EICAR** | the standard, harmless anti-malware test file (68 bytes), plain, inside a zip, inside a zip-in-zip, and appended to a PE fixture | generated at test time from split pieces; never committed as a raw file |
 | **Synthetic detection corpus** | files matching our own test rules (harmless markers we define) | in repo as rules; files generated at test time |
-| **Real malware corpus (M1 target)** | ≥ 1,000 recent Windows malware samples (PE), from sources whose terms allow research use | **only** in the isolated malware lab (Testing), never on developer machines or in git; requires lab decision and budget |
+| **Real malware corpus (former M1 target)** | not used: the earlier ≥ 1,000-sample Windows malware corpus is replaced by EICAR (generated at test time) and synthetic tests | no malware-lab budget (project-owner decision, 2026-12-14); no real malware is downloaded or stored; only relevant again if a real malware lab is approved in the future |
 | **Clean corpus** | ≥ 10,000 clean files: WCOS/Debian packages, open-source Windows apps from the compat corpus (e.g. 7-Zip), installers, documents, archives | licence-checked, hashed, versioned by manifest |
 
-Until the lab exists, detection-rate criteria on real malware are **not measurable**; only EICAR
-and synthetic corpora are used. The M0 prototype is tested only with EICAR and synthetic files.
+There is no malware-lab budget (project-owner decision, 2026-12-14), so tests use **only** EICAR generated at
+test time (never committed raw) plus synthetic tests. Detection-rate criteria on real malware are
+therefore **not measurable**. The M0 prototype is tested only with EICAR and synthetic files.
 
 ## 5. Acceptance criteria (measured in CI or the lab unless noted)
 
@@ -110,9 +117,10 @@ and synthetic corpora are used. The M0 prototype is tested only with EICAR and s
    detects EICAR appended to a PE test fixture. *(Prototype: plain EICAR detected by YARA and by
    SHA-256; EICAR inside zip, 7z and cab, nested up to the depth limit, is detected; EICAR appended
    to a PE fixture not yet tested. Limits and verdicts: [scanner-proto/VERDICT_FORMAT.md](scanner-proto/VERDICT_FORMAT.md).)*
-3. **Detection rate (lab):** ≥ 90% of the ≥ 1,000-sample Windows PE malware corpus detected by
-   signatures/hashes at M1 (signature-only products vary widely; the target is raised in M3 with
-   heuristics). Reported per malware family.
+3. **Detection (EICAR + synthetic):** 100% of the synthetic detection corpus is detected, with the
+   EICAR checks of criterion 2. There is no malware-lab budget (project-owner decision, 2026-12-14), so the earlier
+   real-malware target (≥ 90% of a ≥ 1,000-sample Windows PE corpus) is not measurable and is not an
+   M1 criterion; it would only apply if a real malware lab is approved in the future.
 4. **False positives:** ≤ 0.01% of the clean corpus (≥ 10,000 files) flagged, and **zero** false
    positives on files shipped in the WCOS image. *(M0 prototype: 0 detections scanning the repo's
    own source tree.)*
@@ -134,15 +142,15 @@ and synthetic corpora are used. The M0 prototype is tested only with EICAR and s
 
 ### Performance and resource budgets (suite as installed, real-time off in M1)
 11. Idle CPU of suite services ≤ 0.5% averaged over 10 minutes.
-12. Idle memory (RSS) of suite services ≤ 150 MB with definitions loaded (engine-dependent;
-    revisit after the engine decision).
+12. Idle memory (RSS) of suite services ≤ 150 MB with definitions loaded (YARA + SHA-256,
+    project-owner decision, 2026-12-14).
 13. On-demand scan impact: interactive responsiveness unaffected — UI input latency increase
     ≤ 10 ms p95 during a scan at idle priority.
 14. For M2 real-time scanning (recorded here so the budget is fixed early): ≤ 5% overhead on a
     standard kernel/compile build workload and ≤ 10% on application launch time with real-time
     scanning on, versus off.
-15. Disk: definitions + suite ≤ 600 MB installed (ClamAV databases are large; measure after the
-    engine decision).
+15. Disk: definitions + suite ≤ 600 MB installed (YARA rules and the SHA-256 list are small;
+    ClamAV databases are large but ClamAV is deferred, project-owner decision, 2026-12-14).
 
 ### Security of the suite itself
 16. Engine runs unprivileged and seccomp-filtered (M1 skeleton); broker holds only the listed
@@ -181,8 +189,8 @@ section 12; policy: [ADR-0005](../docs/adr/0005-privacy-defaults.md); fault isol
     default rules or hash list, an empty `--rules` directory, an unusable quarantine store, corrupt or
     hostile quarantine records (`fuzz_rules.py`, `test_scanner.py`, `test_quarantine_hardening.py`);
     all exit 2 without a traceback. Not covered: manifests and policy files (no parser exists yet).
-    Per-file `error` verdicts and a failed quarantine still do not change the exit code; that is an
-    **open decision**, see VERDICT_FORMAT.md.)*
+    Per-file `error` verdicts and a failed quarantine now exit 2 (implemented in
+    `wcos_scan.exit_code`); this is decided fail-closed behaviour, see VERDICT_FORMAT.md.)*
 23. **Fuzzing of every parser boundary:** rule/hash parsers, PE probing, the archive unpacker,
     broker IPC messages and manifests each have a fuzz target; per change a short seeded run,
     nightly ≥ 1M executions per target with a persistent corpus; zero open findings to release.
@@ -234,18 +242,30 @@ Implications:
 | Users disable protection or are confused by prompts | medium | familiar Security Center, plain-language prompts, sensible defaults |
 | Staffing: team grows from Secure Boot scope to a full suite | high | see section 8 staffing; re-baseline dates |
 
-## 8. Decisions needed (owner)
+## 8. Decisions (owner)
 
-1. **Engine base:** ClamAV (GPL-2.0, broad signatures), YARA (BSD-3-Clause, own rules), or both
-   (YARA for our rules + ClamAV as a separate process for coverage). Recommendation: both, with
-   ClamAV as a separate process.
-2. **Malware-sample lab:** approve an isolated lab (separate machine or air-gapped VM host) and
-   its budget; without it, real-malware detection rates cannot be measured.
+1. **Engine base: decided (project-owner decision, 2026-12-14).** YARA plus lightweight SHA-256 signatures.
+   ClamAV is deferred and kept only as a possible future option; it is not planned.
+2. **Malware-sample lab: closed (project-owner decision, 2026-12-14).** There is no malware-lab budget. Tests use
+   only EICAR generated at test time (never committed raw) plus synthetic tests, so real-malware
+   detection rates cannot be measured.
 3. **Definition hosting:** our own signed mirror vs upstream feeds directly on clients.
 4. **Telemetry policy:** confirm opt-in only, default off; whether sample upload is offered.
-5. **Firewall defaults:** outbound allow by default (Windows-like) vs ask-on-first-connect.
-6. **Update-check default (privacy versus safety):** definition and OS update checks on by default (anonymous, stateless, see ADR-0005) with a clear off switch, or off until the user opts in at first boot. Recommendation: on by default, because unpatched machines are the larger risk, and the request carries no user data.
-7. **Fail-open or fail-closed** when the real-time engine is unavailable (M2). Recommendation: fail-open with a visible "protection degraded" status; fail-closed as an enterprise policy. **PENDING the project owner's decision, not settled.** The M2 gates in ca695df and the M2-M4 roadmap assume fail-open only as the working assumption. The M1 on-demand scanner is fail-closed (exit 2) meanwhile.
+5. **Firewall defaults: decided (project-owner decision, 2026-12-14).** Deny inbound, allow outbound, with
+   per-app blocks. A per-app prompt or rule UI comes later and must stay quiet when healthy.
+   See [FIREWALL.md](../docs/security/FIREWALL.md).
+6. **Update-check default: decided (project-owner decision, 2026-12-14).** Definition and OS update checks are
+   anonymous, on by default, with an easy opt-out, and carry no personal data.
+7. **Fail-open or fail-closed: decided (project-owner decision, 2026-12-14).** **Fail-closed**: block on scan
+   failure, for M1 and all later milestones, including the M2 real-time engine. When the engine
+   is unavailable, access is blocked and the status shows protection as degraded. The earlier
+   fail-open recommendation is superseded. For the M1 on-demand scanner this means a per-file
+   `error` verdict or a failed quarantine exits 2 (see VERDICT_FORMAT.md).
+
+Also decided (project-owner decision, 2026-12-14): **security IPC is D-Bus**. The broker, the Security Center and
+the Wine scan hook move from JSON over a Unix socket to D-Bus; the current JSON prototype stays
+until the port lands. Plan: [ENGINE_BROKER_IPC.md](../docs/security/ENGINE_BROKER_IPC.md),
+"D-Bus migration plan".
 
 ## 9. Staffing assumption (M1)
 
@@ -264,7 +284,7 @@ assistant on a shared box.
 | M3–M4 | archive/installer scanning; PE-aware checks; quarantine store hardening; smoke + fuzz tests in farm |
 | M5–M6 | nftables firewall baseline and per-app rules prototype; clean corpus assembled |
 | M7–M8 | scheduled scans; signed definition format and update client prototype; kernel proposal merged |
-| M9 | Secure Boot on reference PCs (original scope); lab corpus evaluation if lab exists |
+| M9 | Secure Boot on reference PCs (original scope); detection measured with EICAR and synthetic tests (no malware-lab budget) |
 | M10 | M1 acceptance run and sign-off |
 
 ## 11. Roadmap summary (details in [M2_M4_ROADMAP.md](M2_M4_ROADMAP.md))

@@ -86,7 +86,51 @@ The worker is recycled after 500 requests. A file that kills the engine gets no 
 - One engine, requests handled one at a time; no pool, no priorities, no per-user rate limit.
 - Quarantine still works by path with an inode/size/mtime check. Closing the remaining
   window needs a quarantine API that works on the scanned fd (open item with the quarantine fixes).
-- The client wire format is JSON over a Unix socket (varlink-shaped). **Decision needed (S5):**
-  keep that for the Security Center UI API, or expose the same operations over D-Bus. Recommendation:
-  varlink-style JSON at M1 (fd passing, no extra daemon, trivial to test), add a D-Bus facade only if
-  the shell needs it.
+- The client wire format is JSON over a Unix socket. **Decided (project-owner decision, 2026-12-14):** security IPC
+  is D-Bus. The broker, the Security Center and the Wine scan hook move to D-Bus; this JSON
+  prototype stays until the port lands. See "D-Bus migration plan" below (plan only, not done).
+
+## D-Bus migration plan
+
+Plan only: nothing here is implemented yet. Status on Dec 14, 2026: the prototype in
+`security/scanner-proto/` still speaks JSON over a Unix socket, and it stays that way until the
+D-Bus port lands.
+
+- **Scope:** the client-to-broker API used by the CLI, the Security Center and the Wine scan hook
+  (today `ping`, `scan`, `scan_path`, `quarantine_list`). The private broker-to-engine channel
+  (socketpair, inherited fd) is internal to the suite and can stay a Unix socket; it is not a
+  public security IPC.
+- **Names:** bus name `org.wcos.Security1`, interface `org.wcos.Security1`, object path
+  `/org/wcos/Security1` (working names, as in the architecture doc). One method per current op
+  (`Ping`, `Scan`, `ScanPath`, `QuarantineList`), plus the methods and signals listed in the
+  architecture doc section 3.1 as they are added.
+- **File descriptors:** files and buffers travel as the D-Bus `UNIX_FD` type (`h`), which the bus
+  passes like `SCM_RIGHTS`. `Scan` takes one read-only fd, as today; the Wine scan hook passes a
+  buffer as a sealed memfd. The receiver checks the fd count and that the fd is a regular file
+  (or memfd), and closes every fd it does not use.
+- **System bus vs dedicated bus:** default plan is the system bus, which fits systemd activation
+  and polkit for admin actions. A dedicated `wcos-security` bus is the fallback if fd passing or
+  policy isolation on the system bus turns out to be a problem (for example bus policy limits on
+  passed fds). Decide during the port, with the kernel/image owner if a bus daemon config changes.
+- **Peer-credential checks:** keep today's rule. The broker reads the caller's uid/pid from the bus
+  (`GetConnectionUnixUser` / `GetConnectionCredentials`, backed by `SO_PEERCRED`) and applies the
+  same allow-list. `ScanPath` and `QuarantineList` stay limited to the broker's own uid; other
+  callers must pass an fd, which proves they can read the file (no confused deputy).
+- **Policy file:** a D-Bus policy file for `org.wcos.Security1`: only the broker's user may own the
+  name; clients may call the scan methods; admin actions (quarantine restore/delete, firewall
+  changes, disabling protection) need polkit authorization. Default deny for anything not listed.
+- **Same fail-closed semantics:** if the broker is not on the bus, a call times out, or the reply
+  is malformed, the caller treats the result as a failed scan and blocks (project-owner decision, 2026-12-14: block on
+  scan failure). The Wine scan hook does the same. Engine crash, timeout, protocol and internal
+  errors keep the verdicts and reason codes in the "Fail closed" table above.
+- **Same fields and limits:** keep the v1 verdict fields ([VERDICT_FORMAT.md](../../security/scanner-proto/VERDICT_FORMAT.md)),
+  the request id, `ok` and `error{code,message}` semantics, the 1 MiB message limit, and the
+  fd-count rules. Oversized messages are rejected before parsing.
+- **Tests to port:** `tests/test_broker.py` (peer-credential allow-list, fd passing, crash, hang and
+  garbage replies fail closed, restart), `tests/fuzz_ipc.py` (message parsing; add a D-Bus message
+  parser target or fuzz method arguments), and the exit-code tests in
+  `tests/test_quarantine_hardening.py`. Add tests for bus policy denial, a missing broker
+  (fail closed), and fd leaks. The JSON transport tests stay until the prototype is retired.
+- **Order:** broker D-Bus service beside the JSON socket, then CLI, then Security Center, then the
+  Wine scan hook (designed with the compat layer owner); remove the JSON socket only after all
+  clients use D-Bus and the smoke suite covers it.

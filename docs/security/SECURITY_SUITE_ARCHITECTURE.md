@@ -40,7 +40,7 @@ flowchart TB
   end
 
   subgraph ENGINE["wcos-scan: unprivileged sandboxed engine pool"]
-    SIG["Signature engines<br/>YARA + SHA-256 (+ ClamAV-format, option)"]
+    SIG["Signature engines<br/>YARA + SHA-256 (ClamAV deferred)"]
     PE["PE-aware parsing<br/>(headers, sections, imports, overlays)"]
     ARC["Archive / installer unpack<br/>(bounded depth and size)"]
     HEUR["Heuristics / ML (M3)"]
@@ -64,8 +64,8 @@ flowchart TB
   UPDCH["Definition update channel<br/>(Installer/Updates, signed)"]
   CLOUD["Cloud reputation (M4, opt-in)"]
 
-  SC --> |D-Bus / varlink| POL
-  CLI --> |D-Bus / varlink| POL
+  SC --> |D-Bus| POL
+  CLI --> |D-Bus| POL
   POL --> NOTIF
   FAN --> RT
   LSM --> PROC
@@ -95,10 +95,12 @@ Design rules:
    logic, which must parse hostile files, runs in an unprivileged sandboxed engine.
 2. **Least privilege.** Only the broker holds capabilities. The engine runs as a dedicated user
    with no capabilities, seccomp-filtered, in its own namespaces. The UI holds none.
-3. **Availability vs protection is a policy choice.** If the engine dies the broker restarts it.
-   While it is down, real-time scanning defaults to *allow + log + notify* on consumer systems
-   and can be set to *deny* on managed systems (M4). Kernel-side timeouts on permission events
-   prevent hangs.
+3. **Fail closed (project-owner decision, 2026-12-14).** If the engine dies the broker restarts it.
+   While it is down, or when a scan fails or cannot finish, access is *denied* (block on scan
+   failure) and the status shows protection as degraded, on consumer and managed systems alike,
+   for M1 and all later milestones. The earlier *allow + log + notify* default is superseded.
+   Kernel-side timeouts on permission events prevent hangs; a timed-out permission event is
+   answered with deny.
 4. **One view of both worlds.** Windows apps are Linux processes running Wine; the suite treats
    them as first-class, with PE metadata and the Wine prefix attached (section 4).
 
@@ -131,7 +133,7 @@ woken for every syscall.
 | Component | Privilege | Responsibilities |
 |---|---|---|
 | `wcos-secd` (broker) | root with a minimal capability set (`CAP_SYS_ADMIN` for fanotify marks, `CAP_BPF` + `CAP_PERFMON` for BPF, `CAP_NET_ADMIN` for nftables), others dropped; systemd hardening (`NoNewPrivileges`, `ProtectSystem=strict`) | Owns kernel event sources; dispatches scan jobs; applies verdicts; manages quarantine, firewall rules, updates, policy; exposes the UI API |
-| `wcos-scan` (engine pool) | dedicated `wcos-scan` user, no capabilities, seccomp allow-list, user/mount/PID/network namespaces, Landlock; receives files **as file descriptors** and never opens paths itself | Signature matching (YARA, SHA-256, optionally ClamAV-format through libclamav), PE-aware checks, bounded archive extraction, heuristics; returns verdicts |
+| `wcos-scan` (engine pool) | dedicated `wcos-scan` user, no capabilities, seccomp allow-list, user/mount/PID/network namespaces, Landlock; receives files **as file descriptors** and never opens paths itself | Signature matching (YARA and SHA-256; ClamAV deferred, project-owner decision, 2026-12-14), PE-aware checks, bounded archive extraction, heuristics; returns verdicts |
 | Definition store | written only by the broker's update client | Two slots (A/B) of signed definition sets; the engine maps the active slot read-only |
 | Quarantine store | root-owned `/var/lib/wcos-sec/quarantine`, mode 0700 | Detected files are moved here and stored scrambled/encrypted with metadata so they cannot run by accident; restore/delete through the UI with admin authentication |
 | `wcos-secctl` | user | Scriptable CLI: `scan`, `status`, `quarantine list/restore/delete`, `firewall`, `update` |
@@ -140,8 +142,10 @@ woken for every syscall.
 
 ### 3.1 Interfaces
 
-- **Broker API (UI/CLI to broker):** D-Bus `org.wcos.Security1` on the system bus, or varlink
-  `org.wcos.security` (decide in the M1 design review). Methods: `StartScan(kind, paths)`,
+- **Broker API (UI/CLI/Security Center and the Wine scan hook to broker):** D-Bus
+  `org.wcos.Security1` (project-owner decision, 2026-12-14). The JSON-over-Unix-socket prototype stays until the
+  D-Bus port lands; see the D-Bus migration plan in [ENGINE_BROKER_IPC.md](ENGINE_BROKER_IPC.md).
+  Methods: `StartScan(kind, paths)`,
   `CancelScan(id)`, `GetStatus()`, `ListDetections()`, `QuarantineAction(id, restore|delete)`,
   `SetFirewallRule(app, direction, action)`, `CheckUpdates()`, `SetTelemetry(bool)`. Polkit
   authorizes admin actions. Signals: `DetectionFound`, `ScanProgress`, `ProtectionStateChanged`.
@@ -163,7 +167,8 @@ What is special:
 | **Recognise a Windows app** | The broker keeps a **Wine process map**: for each PID, whether it is a Wine process (loader path, or started through the binfmt_misc `MZ` handler), the PE image path (argv and `/proc/PID/maps`), the prefix (`WINEPREFIX`), the wineserver PID for that prefix, and parent/child links. Built from BPF-LSM exec events and refreshed from `/proc`. |
 | **Group processes per app** | One Windows app often means several processes (app, helpers, `winedevice.exe`, `services.exe`, wineserver). Per-app firewall rules and behavioural scoring group by prefix + root PE, not by a single PID. Wine infrastructure processes are not blocked in a way that breaks the prefix unless the whole app is quarantined. |
 | **Scan before a Windows app runs** | `FAN_OPEN_EXEC_PERM` fires on the PE file (and on the Wine loader that opens it). The engine parses the PE header (same clean-room format knowledge as `compat/peloader`), scans sections, resources and overlays, and records anomalies (writable + executable sections, high-entropy packed sections, unusual import sets) as heuristic features, never as the only reason to block in M1–M2. |
-| **In-memory and script scanning** | Windows apps and script hosts can call the public **AMSI** API (`AmsiScanBuffer`, `AmsiScanString`) to ask installed protection to scan buffers (scripts, macros, assemblies). We implement an AMSI-compatible provider DLL in the Wine fork from **Microsoft's public AMSI documentation only**, registered as documented for providers. It forwards buffers to the broker over a Unix socket. Matching the documented API is interoperability; no Microsoft code is used. Target: provider stub in M2, script hosts in M3. |
+| **In-memory and script scanning** | Windows apps and script hosts can call the public **AMSI** API (`AmsiScanBuffer`, `AmsiScanString`) to ask installed protection to scan buffers (scripts, macros, assemblies). We implement an AMSI-compatible provider DLL in the Wine fork from **Microsoft's public AMSI documentation only**, registered as documented for providers. It forwards buffers to the broker; the target IPC is D-Bus (project-owner decision, 2026-12-14), and the
+  JSON-over-Unix-socket prototype stays until the port lands. Matching the documented API is interoperability; no Microsoft code is used. Target: provider stub in M2, script hosts in M3. |
 | **Installers and archives** | Installers and archives (MSI, NSIS, Inno Setup, self-extracting 7-Zip, zip/7z/cab) are unpacked by the engine under strict limits (depth 5 or less, total expanded size 1 GiB or less, time limit) and each member is scanned. Download folders and removable media get priority. Files written by an installer are scanned on close-write. |
 | **Persistence** | Behavioural rules watch writes to autorun locations (Run keys stored in the prefix's `system.reg`/`user.reg`, Startup folders) as persistence signals (M3). |
 | **Windows kernel drivers** | Out of scope for M1–M3: WCOS does not load Windows kernel drivers (Drivers M3 plans an "initial Windows driver layer"); revisit then. |
@@ -175,8 +180,9 @@ What is special:
    from the signed image skip scanning.
 2. **Hash signatures:** exact SHA-256 matches for known malware (fast; no false positives for
    exact matches).
-3. **Signatures:** YARA rules (engine BSD-3-Clause) and optionally ClamAV-format databases
-   through libclamav (GPL-2.0). The engine choice is an owner decision (M1 spec section 8).
+3. **Signatures:** YARA rules (engine BSD-3-Clause) plus lightweight SHA-256 signatures
+   (project-owner decision, 2026-12-14). ClamAV-format databases through libclamav (GPL-2.0) are deferred and kept
+   only as a possible future option; they are not planned (M1 spec section 8).
 4. **Format-aware checks:** PE/ELF parsing, archive unpacking.
 5. **Heuristics / ML (M3):** static features scored by a model trained on licensed corpora; only
    raises `suspicious` unless other signals agree.
@@ -225,6 +231,8 @@ The scanner parses attacker-controlled files, so it is the most exposed componen
 - Delta updates (M2+) to save bandwidth.
 - Offline update from a file for air-gapped machines.
 - **Stateless and anonymous (owner priority, [ADR-0005](../adr/0005-privacy-defaults.md)):** the client fetches static signed files with plain `GET`s; the request carries no installation ID, no file hashes and no telemetry (section 12.1).
+- **Update checks (project-owner decision, 2026-12-14):** definition and OS update checks are anonymous, on by
+  default, with an easy opt-out, and carry no personal data.
 - Each third-party feed's licence is recorded (M1 spec section 8).
 
 ## 8. Performance design
@@ -274,10 +282,11 @@ now", a quarantine list) are fine; the visual expression is original.
 
 ## 11. Open questions
 
-1. Engine base: ClamAV (libclamav + ClamAV signatures, GPL-2.0), YARA (BSD-3-Clause) with
-   self-written or curated rules, or both. See M1 spec section 8.
-2. IPC: D-Bus or varlink for the broker API.
-3. Malware-sample handling: isolated lab design and budget (with Testing).
+1. Engine base: **decided (project-owner decision, 2026-12-14)**: YARA plus lightweight SHA-256 signatures.
+   ClamAV is deferred and kept only as a possible future option. See M1 spec section 8.
+2. IPC: **decided (project-owner decision, 2026-12-14)**: D-Bus for the broker API.
+3. Malware-sample handling: **closed (project-owner decision, 2026-12-14)**: no malware-lab budget; tests use only
+   EICAR generated at test time and synthetic tests.
 4. Definition hosting: our own mirror or upstream feeds directly.
 5. Telemetry policy, and whether any cloud reputation lookup is acceptable.
 
@@ -311,11 +320,12 @@ the kernel except for the kernel features it configures (fanotify, BPF-LSM, nfta
 | firewall manager | `CAP_NET_ADMIN` only | restart + watchdog | the rules already loaded in the kernel keep filtering while the manager restarts; on restart it re-applies the last known good ruleset; a ruleset that fails to load is rolled back automatically |
 | definition update client | unprivileged + broker call to activate | timer-driven, `Restart=on-failure` | a crash during download or verification leaves the active slot untouched; a crash loop after activation triggers rollback to the previous slot |
 
-Fail-open versus fail-closed (decision for M2 real-time scanning, see
-[M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md); **PENDING the project owner's decision**, M1_SPEC open
-question 7, the text below is the recommendation, not a settled design): when the engine is unavailable, permission
-events are **allowed** with a visible "protection degraded" status by default, so a suite fault
-can never make the machine unusable; fail-closed is an enterprise policy option (M4).
+Fail-closed (project-owner decision, 2026-12-14, see [M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md) and
+M1 spec section 8, item 7): when the engine is unavailable, or a scan fails or cannot finish,
+permission events are **denied** (access blocked) and the status shows protection as degraded,
+for M1 and all later milestones. The earlier fail-open recommendation is superseded. Because a
+suite fault can then block access, supervision, fast restart and a documented recovery path
+(installer media) matter more; recovery must not require turning protection into fail-open.
 
 ### 12.3 Testing the boundaries
 
@@ -338,4 +348,5 @@ and nightly for longer with a persistent corpus.
 The suite reduces risk; it does not make the system invulnerable. A kernel bug can still defeat
 user-mode protections (we are not a microkernel, ADR-0004). Signature-only detection misses new
 malware until M2–M3. Privacy rules limit what we can measure, so detection quality is measured
-in the isolated lab (not from users' machines) unless users opt in.
+with EICAR generated at test time and synthetic tests; there is no malware-lab budget
+(project-owner decision, 2026-12-14), so real-malware detection rates cannot be measured for now.

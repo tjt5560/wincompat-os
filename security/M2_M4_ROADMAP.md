@@ -11,6 +11,9 @@ Scope:
   dispatched by `wcos-secd` to the sandboxed engine; verdict cache; exclusions.
 - **Process monitor:** BPF-LSM exec/fork/exit/rename/connect events; Wine process map (PID,
   prefix, wineserver, PE path) so Windows apps and native processes appear in one view.
+- **Fail-closed real-time scanning (project-owner decision, 2026-12-14):** if a scan fails or cannot finish
+  (engine unavailable, crash, timeout, protocol error), the access is **blocked** and the status
+  shows protection as degraded. The earlier fail-open recommendation is superseded.
 - **Behavioural rules v1:** simple, explainable rules (e.g. a process rapidly rewriting many
   documents; autorun writes), producing `suspicious` alerts.
 - **Automatic definition updates:** signed manifests, A/B slots, automatic rollback, jittered
@@ -18,7 +21,8 @@ Scope:
 - **Security Center UI v1** in Settings (Shell M2, M15): protection status, scan buttons,
   protection history, quarantine, firewall, updates, telemetry toggle (off). Original design.
 - **AMSI-compatible provider stub** in the Wine fork (public AMSI docs only), forwarding buffers
-  to the broker.
+  to the broker over D-Bus (project-owner decision, 2026-12-14; see the D-Bus migration plan in
+  [ENGINE_BROKER_IPC.md](../docs/security/ENGINE_BROKER_IPC.md)).
 - Privilege separation complete: unprivileged seccomp-sandboxed engine, minimal broker.
 
 Acceptance (measurable):
@@ -33,6 +37,8 @@ Acceptance (measurable):
    use the network (seccomp test).
 6. UI: 8 of 10 new users find protection status and run a quick scan without help in ≤ 2 min.
 7. Kernel config proposal merged and verified in smoke tests.
+8. Fail-closed: with the engine stopped or failing, an open or execute that needs a scan is
+   blocked (not allowed), and the Security Center shows a visible degraded status.
 
 Dependencies: Kernel (fanotify permissions, BPF-LSM, cgroup BPF), Compat (AMSI provider hook,
 Wine process info), Shell (Settings, notifications), Installer/Updates (definition channel),
@@ -52,8 +58,10 @@ Scope:
 - **Script-host scanning** through the AMSI-compatible provider.
 
 Acceptance:
-1. Detection rate ≥ 98% on the lab corpus of recent Windows and Linux malware, with ≤ 0.01%
-   false positives on the clean corpus (corpus refreshed quarterly).
+1. Detection: 100% of EICAR (generated at test time, plain and in archives) and of the synthetic
+   detection corpus detected, with ≤ 0.01% false positives on the clean corpus (corpus refreshed
+   quarterly). The earlier ≥ 98% real-malware lab-corpus target is not measurable: there is no
+   malware-lab budget (project-owner decision, 2026-12-14).
 2. Ransomware simulation (harmless simulator written by Testing) in 20 scenarios: ≥ 18 blocked
    before more than 50 user files are modified; protected-folder rollback restores originals.
 3. Shadow stack enabled for supported native binaries on CET hardware; no regressions in the
@@ -64,7 +72,8 @@ Acceptance:
 
 Scope:
 - **Enterprise policy:** central configuration (managed settings file / MDM-style), enforced
-  exclusions, scan schedules, update sources, fail-closed option.
+  exclusions, scan schedules, update sources. Fail-closed is the default at every milestone
+  (project-owner decision, 2026-12-14); enterprise policy may not switch it to fail-open.
 - **Tamper protection:** suite services, definitions and policy protected from admin-less
   changes and from malware; IMA appraisal of suite binaries.
 - **Cloud reputation (opt-in):** hash lookup for unknown files, privacy-preserving (no paths,
@@ -87,6 +96,6 @@ while a gate is open. Rationale: [ADR-0004](../docs/adr/0004-reliability-and-fau
 
 | Milestone | Privacy gate | Reliability gate |
 |---|---|---|
-| **M2** (M18) | Automatic definition updates are stateless anonymous GETs (no ID, no inventory); telemetry toggle ships **off**; Security Center has no ads, upsell, trial or scare content; behavioural rules run locally and never upload | Every service supervised (restart ≤ 2 s, watchdog); engine unavailable ⇒ fail-open with a visible degraded status (**PENDING the project owner's decision, M1_SPEC open question 7; working assumption only**); crash loop after a definition update ⇒ automatic rollback ≤ 5 min; fuzz targets for fanotify event parsing, broker IPC, manifests and the AMSI-compatible provider; fault injection for update activation |
+| **M2** (M18) | Automatic definition updates are stateless anonymous GETs (no ID, no inventory); telemetry toggle ships **off**; Security Center has no ads, upsell, trial or scare content; behavioural rules run locally and never upload | Every service supervised (restart ≤ 2 s, watchdog); engine unavailable or scan failed ⇒ access **blocked**, with a visible degraded status (fail-closed, project-owner decision, 2026-12-14); crash loop after a definition update ⇒ automatic rollback ≤ 5 min; fuzz targets for fanotify event parsing, broker IPC, manifests and the AMSI-compatible provider; fault injection for update activation |
 | **M3** (M30) | ML/heuristic models are signed files evaluated locally; no file data is uploaded for scoring; ransomware-protection snapshots stay local | Model or rule load failure ⇒ previous model kept, scan continues with signatures; protected-folder logic cannot block the whole desktop (bounded prompts, safe default allow-list for system components) |
-| **M4** (M36) | Cloud reputation is opt-in only, off by default, separate consent from telemetry, and sends no names, paths or contents; policy files can only tighten privacy, never enable collection without a visible user-facing notice | Tamper protection cannot lock the user out (documented recovery path from the installer media); fail-closed is an explicit enterprise option |
+| **M4** (M36) | Cloud reputation is opt-in only, off by default, separate consent from telemetry, and sends no names, paths or contents; policy files can only tighten privacy, never enable collection without a visible user-facing notice | Tamper protection cannot lock the user out (documented recovery path from the installer media); fail-closed stays the default (project-owner decision, 2026-12-14), it is not only an enterprise option |

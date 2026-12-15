@@ -108,10 +108,32 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("5 files, 0 detected", out)
 
+    def _clean_corpus_paths(self):
+        """Git-tracked files under the clean-corpus dirs, so untracked build or cache files
+        (for example __pycache__/*.pyc written by a local Python run) are never scanned.
+        Without git, fall back to a directory walk that skips __pycache__ and *.pyc."""
+        dirs = [d for d in ("docs", "compat/peloader/src", "security", "testing/smoke")
+                if os.path.exists(os.path.join(REPO, d))]
+        try:
+            p = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "--", *dirs],
+                               capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            p = None
+        if p is not None and p.returncode == 0:
+            tracked = [os.path.join(REPO, f) for f in p.stdout.decode("utf-8", "surrogateescape").split("\0") if f]
+            return [f for f in tracked if os.path.isfile(f) and not f.endswith(".pyc")
+                    and "__pycache__" not in f.split(os.sep)]
+        out = []
+        for d in dirs:
+            for root, subdirs, files in os.walk(os.path.join(REPO, d)):
+                subdirs[:] = [s for s in subdirs if s != "__pycache__"]
+                out += [os.path.join(root, f) for f in files if not f.endswith(".pyc")]
+        return out
+
     def test_repo_sources_have_no_false_positives(self):
-        # Scan the project's own source/docs (excluding build outputs) as a tiny clean corpus.
-        paths = [os.path.join(REPO, d) for d in ("docs", "compat/peloader/src", "security", "testing/smoke")]
-        code, out, _ = run_scan("scan", *[p for p in paths if os.path.exists(p)], "--json", "--store", self.store)
+        # Scan the project's own tracked source/docs (excluding build outputs) as a tiny clean corpus.
+        paths = self._clean_corpus_paths()
+        code, out, _ = run_scan("scan", *paths, "--json", "--store", self.store)
         res = json.loads(out)
         flagged = [r["path"] for r in res["results"] if r["verdict"] == "malicious"]
         self.assertEqual(flagged, [])

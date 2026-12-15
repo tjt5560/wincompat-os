@@ -87,7 +87,7 @@ against the same vectors. `WCOS_ED25519_BACKEND=openssl|cryptography` forces one
    image under /etc/wcos/security/keys. Nothing real exists yet. Rotation: ship a new .pub in an OS update and sign sets with it; revocation is the .revoked file.
 2. **Update hosting:** static HTTPS hosting or a mirror (cost, domain, who operates it). The client has no downloader yet; it applies a directory.
    Download, TLS policy and the 4-hour schedule are not built.
-3. **Exit codes:** every error exits 2 (interim, pending the project owner), including per-file scan errors and failed quarantines.
+3. **Exit codes: decided (project-owner decision, 2026-12-14).** Every error exits 2, including per-file scan errors and failed quarantines (fail-closed).
 4. **Expired definitions:** warn and keep scanning (current) or refuse. The 120-day maximum validity is a guess.
 5. **Rule licensing:** which third-party rule sets may be redistributed; each file carries license and source in the manifest.
-6. **Production hardening:** root-owned store, engine maps the active slot read-only, IMA/dm-verity coverage (M3 to M4), ClamAV databases (pending decision).
+6. **Production hardening:** root-owned store, engine maps the active slot read-only, IMA/dm-verity coverage (M3 to M4). ClamAV databases are not needed: detection is YARA + lightweight SHA-256, and ClamAV is deferred (project-owner decision, 2026-12-14).
