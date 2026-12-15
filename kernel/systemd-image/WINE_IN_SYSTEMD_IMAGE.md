@@ -39,7 +39,7 @@ Debian's `/usr/share/binfmts/wine*` files are inert without binfmt-support.
 | /usr/libexec/wcos/wcos_fw.py 0755, fw_policy.py 0644 | root | security/firewall/ (existing base-image install) |
 | /etc/wcos/firewall.toml | root 0644 | existing |
 | /etc/wcos/launcher.conf | root 0644 | kernel/systemd-image/wine/launcher.conf: `run_as = "wcos-app"` only |
-| /usr/lib/tmpfiles.d/wcos-wine.conf | 0644 | `/run/wcos/launcher` 0755 root; `/var/lib/wcos-app/.wcos` 0700 wcos-app (parent of the helper's WINEPREFIX `<home>/.wcos/prefix`; Wine creates only the last component) |
+| /usr/lib/tmpfiles.d/wcos-wine.conf | 0644 | `/run/wcos/launcher` 0755 root; `/var/lib/wcos-app/.wcos` and `/var/lib/wcos-app/.wcos/prefix` 0700 wcos-app:wcos-app, both created at boot (the helper's WINEPREFIX is `<home>/.wcos/prefix`, and it starts `wineserver -p` before wine, so the prefix dir must exist). The prefix is left empty; no wineboot at build time |
 
 Note: the room asked for 0755 on wcos_scan.py and fw_policy.py; they stay 0644 as in the base image,
 because they are imported, never executed. Say so if Compat/Security want 0755 anyway.
@@ -112,11 +112,15 @@ so the engine cannot fall back to SHA-only silently. The base image still has no
 ## 9. Open questions
 
 Compat:
-1. Is the tmpfiles line for `/var/lib/wcos-app/.wcos` right, or should the helper create it?
-2. First `wineboot` of the prefix under TCG may take minutes; pre-create the prefix at build time, or let
-   the first launch do it (and raise the launch timeout)?
-4. Wine is reached through the /usr/bin/wine symlink chain; fine for the helper's checks?
 5. Other corpus apps / appdirs (only 7zr.exe now) and a display (Xvfb) for the GUI step later.
 Security:
 6. Confirm the rules layout (`/usr/lib/wcos/security/rules/wcos-test.yar` + hashes.json) is what the
    broker should load in this image.
+
+## 10. Closed questions (Compat, 2026-12-15)
+
+1. Prefix dirs: boot creates both `/var/lib/wcos-app/.wcos` and `/var/lib/wcos-app/.wcos/prefix` (tmpfiles,
+   0700 wcos-app:wcos-app); the helper creates none.
+2. No build-time prefix: the prefix dir is created empty at boot and the first Wine run initialises it.
+   Compat's 7-Zip mode gives that first wineboot a long time budget. No timeout changes on the kernel side.
+4. The `/usr/bin/wine` symlink chain is fine: the helper's symlink check covers only the exe path.

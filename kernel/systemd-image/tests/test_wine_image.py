@@ -113,6 +113,12 @@ ok("build verifies wcos-user after systemd-sysusers", 'getent passwd wcos-user' 
 tf = read(os.path.join(W, "wcos-wine.tmpfiles.conf"))
 ok("tmpfiles: /run/wcos/launcher and /var/lib/wcos-app/.wcos", "d /run/wcos/launcher 0755 root root -" in tf
    and "d /var/lib/wcos-app/.wcos 0700 wcos-app wcos-app -" in tf)
+tf_lines = [l.split() for l in tf.splitlines() if l.strip() and not l.startswith("#")]
+ok("tmpfiles: d /var/lib/wcos-app/.wcos 0700 wcos-app wcos-app", ["d", "/var/lib/wcos-app/.wcos", "0700", "wcos-app", "wcos-app", "-"] in tf_lines)
+ok("tmpfiles: d /var/lib/wcos-app/.wcos/prefix 0700 wcos-app wcos-app", ["d", "/var/lib/wcos-app/.wcos/prefix", "0700", "wcos-app", "wcos-app", "-"] in tf_lines)
+ok("prefix dir line comes after its parent .wcos line", [l[1] for l in tf_lines if len(l) > 1 and l[1].startswith("/var/lib/wcos-app/.wcos")][:2]
+   == ["/var/lib/wcos-app/.wcos", "/var/lib/wcos-app/.wcos/prefix"])
+ok("no build-time wineboot or prefix population", "wineboot" not in bi)
 ok("helper prefix is <home>/.wcos/prefix", 'os.path.join(pw.pw_dir, ".wcos", "prefix")' in helper)
 bf = [l for l in read(os.path.join(W, "wcos-wine.binfmt.conf")).splitlines() if l and not l.startswith("#")]
 ok("binfmt: only the LAUNCHER.md section 7 wcos-wine entry", bf == [":wcos-wine:M::MZ::/usr/bin/wcos-run:F"] and bf[0] in lm)
@@ -164,6 +170,9 @@ if im and os.path.isfile(im) and os.access(dbg, os.X_OK):
     ok("image: wcos-app not in wcos-users", "wcos-app" not in members and ent(pw, "wcos-app") is not None and ent(pw, "wcos-app")[3] != (wu[2] if wu else ""))
     in_priv = [n for n in ("sudo", "adm") if (ent(gr, n) and "wcos-user" in ent(gr, n)[3].split(","))]
     ok("image: wcos-user not in sudo or adm", not in_priv and u is not None and u[3] not in [ent(gr, n)[2] for n in ("sudo", "adm") if ent(gr, n)], repr(in_priv))
+    itf = [l.split() for l in dump("/usr/lib/tmpfiles.d/wcos-wine.conf").splitlines() if l.strip() and not l.startswith("#")]
+    ok("image: tmpfiles d /var/lib/wcos-app/.wcos 0700 wcos-app wcos-app", ["d", "/var/lib/wcos-app/.wcos", "0700", "wcos-app", "wcos-app", "-"] in itf, repr(itf))
+    ok("image: tmpfiles d /var/lib/wcos-app/.wcos/prefix 0700 wcos-app wcos-app", ["d", "/var/lib/wcos-app/.wcos/prefix", "0700", "wcos-app", "wcos-app", "-"] in itf, repr(itf))
     su = ent(sh, "wcos-user")
     ok("image: wcos-user password locked", su is not None and su[1][:1] in ("!", "*"), repr(su[1] if su else None))
     shutil.rmtree(T, ignore_errors=True)

@@ -163,6 +163,11 @@ confirmed, and users can see compatibility status.
   reading, export directory, delay imports and TLS directory parsing (Compat M1 criterion 7).
 - App Compatibility Center skeleton: a generated list of each app's status from the corpus
   results (Testing M1 section 3a, "App corpus order" row).
+- Graceful-alternative skeleton ([Compatibility Center: graceful alternatives](../compat/COMPATIBILITY_CENTER.md)): the status and mapping data model, the user-facing status
+  tiers (works, works with issues, unstable, not working, not tested yet), the prompt when an
+  installer is launched or an app runs for the first time, and **Try anyway**, which always goes
+  through the normal launch path and its security scan. Design only so far.
+  *(Updated 2026-12-15 12:02 ET.)*
 
 **Exit criteria:**
 1. `boot.qemu.wine-7zip` passes with `WCOS-WINE: summary 23 passed, 0 failed` or better, with
@@ -194,6 +199,10 @@ Kernel (graphics boot), Testing.
   Ridges).
 - File manager basics.
 - Smooth scrolling foundation: 60 fps momentum scrolling.
+- Compatibility Center UI in the desktop ([Compatibility Center: graceful alternatives](../compat/COMPATIBILITY_CENTER.md)): status labels and one alternative line in
+  Start search results, a quiet notification after repeated crashes or failures (default: 2
+  within 10 minutes, dismissible and mutable per app), and the first graphical Compatibility
+  Center view. Waits for the shell owner decision below. *(Updated 2026-12-15 12:02 ET.)*
 - Native toolkit spike (ADR-0003) against a wlroots compositor; GUI Windows apps under a real
   compositor (NEXT_ACTIONS 0.5 and top step 1.6). Shell work is held until the owner decides on
   a shell owner.
@@ -300,6 +309,9 @@ groundwork).
   (ADR-0006 #5). Funding stays community-based with optional donations (ADR-0006 #11).
 - A regularly updated public roadmap with timestamps.
 - UX lessons to apply: [OS UX lessons](../research/OS_UX_LESSONS.md).
+- Compatibility Center polish ([Compatibility Center: graceful alternatives](../compat/COMPATIBILITY_CENTER.md)): opt-in one-click
+  reporting loop to the public compatibility database (shows exactly what is sent), more
+  alternative mappings, copy review and UI polish. *(Updated 2026-12-15 12:02 ET.)*
 - Structural polish: findability, recovery, consistency, progressive disclosure, contextual
   help and maintainability, as research and design targets in
   [FUTURE_STRUCTURE.md](FUTURE_STRUCTURE.md).
@@ -339,3 +351,6 @@ starting point.
 - **2026-12-15 00:02 ET:** phased plan created; current phase recorded as Phase 1.
 - **2026-12-15 00:05 ET:** linked FUTURE_STRUCTURE.md from Phase 6; added a brief Phase 7+
   research horizon.
+- **2026-12-15 12:02 ET:** added the graceful-alternative flow of the App Compatibility Center
+  (docs/compat/COMPATIBILITY_CENTER.md) to Phase 2 (skeleton), Phase 3 (search and crash prompts,
+  UI) and Phase 6 (reporting loop, polish).

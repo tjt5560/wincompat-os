@@ -45,6 +45,13 @@ scope still goes through the coordinator. Clean-room rules
 ### Apps
 - **App Compatibility Center:** a friendly UI showing what works (and how well)
   for installed and popular Windows apps, with one-click reporting of results.
+- **Graceful alternatives:** when a Windows app is known to be incompatible, unstable or
+  missing important features, the Compatibility Center explains the status in plain language,
+  offers the best native or Linux-friendly alternatives with a one-click install through the
+  hybrid package manager, and keeps the original Windows app available as "Try anyway". The
+  alternative is never forced, and the prompt never bypasses the security scan. Design:
+  [compat/COMPATIBILITY_CENTER.md](compat/COMPATIBILITY_CENTER.md).
+  *(Updated 2026-12-15 12:02 ET.)*
 - **Hybrid package manager:** one place to install, update and remove both native
   Linux apps and Windows apps.
 - **Strong sandboxing for Windows apps:** each app runs isolated by default
