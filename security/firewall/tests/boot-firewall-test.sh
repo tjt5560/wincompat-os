@@ -169,7 +169,12 @@ chk "guest payload copied and started" "WCOS-EXTRA: started wcos-phase1-fw.servi
 chk "firewall state policy" "PHASE1-FW-GUEST: begin firewall-state=policy live=ok"
 chk "WCOS-BOOTCHECK OK" "WCOS-BOOTCHECK: OK firewall=policy"
 chk "guest check finished" "PHASE1-FW-GUEST: DONE"
-chk "boot test passed" "systemd-boot-test: .* passed, 0 failed"
+# the boot test prints its summary on stdout (boot-test.out), not on the guest serial console
+if grep -aqE "systemd-boot-test: [0-9]+ passed, 0 failed" "$OUTDIR/boot-test.out"; then
+  echo "PHASE1-FIREWALL: ok   boot test passed"
+else
+  echo "PHASE1-FIREWALL: FAIL boot test passed"; fails=$((fails+1))
+fi
 [ "$BOOT_RC" -eq 0 ] || { echo "PHASE1-FIREWALL: FAIL boot test exit $BOOT_RC"; fails=$((fails+1)); }
 if grep -aq "PHASE1-FW-GUEST: .*FAIL" "$CLEAN"; then echo "PHASE1-FIREWALL: FAIL guest printed a FAIL line"; fails=$((fails+1)); fi
 SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)

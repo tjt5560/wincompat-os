@@ -33,6 +33,7 @@ check "guest outbound connects to 10.0.2.2:<port> and checks the banner" "grep -
 check "guest outbound PASS requires the banner match" "grep -q '\"\$TCPR\" = \"banner=ok\"' $GUEST && ! grep -q 'icmp=reply\*|\*dns=reply' $GUEST"
 check "host outbound PASS requires the guest banner match and a served connection" "grep -q 'banner=ok\" && grep -aq ' $HOST && grep -q '\^served ' $HOST"
 check "pending.sh expects this hook path" "grep -q 'security/firewall/tests/boot-firewall-test.sh' $ROOT/testing/smoke/phase1/pending.sh"
+check "boot-test summary is checked in boot-test.out, where the boot test prints it" "grep -q 'grep -aqE \"systemd-boot-test: \[0-9\]+ passed, 0 failed\" \"\$OUTDIR/boot-test.out\"' $HOST"
 check "no raw EICAR string in the new files" "! grep -rqF 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE' $UNITS $HOST"
 
 # guest python blocks compile
