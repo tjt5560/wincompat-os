@@ -86,12 +86,12 @@ cmd.exe reports for its default Windows-version setting; no Microsoft code is in
 
 ## Problems found and fixed (in order)
 
-Compat independently diagnosed fixes 1 and 2: [WINE_NTDLL_DIAGNOSIS.md](WINE_NTDLL_DIAGNOSIS.md).
+The compatibility layer independently diagnosed fixes 1 and 2: [WINE_NTDLL_DIAGNOSIS.md](WINE_NTDLL_DIAGNOSIS.md).
 
 | # | Symptom | Root cause | Fix |
 |---|---|---|---|
 | 1 | Every Wine command printed `wine: could not load ntdll.so: (null)`; wineboot rc=1 | The minimal rootfs had **no `mount` binary** (mmdebstrap `--variant=apt` omits util-linux `mount`), so the guest init could not mount `/proc`. Wine's loader needs `/proc/self/exe` etc. Also explains the empty memory figure in the first boots. | Added `mount,util-linux` to the package list. A `wcos.diag=1` boot then showed both the 32- and 64-bit loaders working. |
-| 2 | wineboot rc=53, `wineserver: could not save registry branch to system.reg : No space left on device` (reported by Testing too) | Image sized at rootfs×1.3+512 MB (3.2 GB, ~1 GB free); prefix creation with 32-bit and 64-bit system directories plus installs ran out of space | Image now = rootfs + 6 GiB headroom, sparse (8.2 GB apparent, ~2.2 GB on host disk). Guest prints `df -h` / `df -i` before tests. |
+| 2 | wineboot rc=53, `wineserver: could not save registry branch to system.reg : No space left on device` (also reported by the test suite) | Image sized at rootfs×1.3+512 MB (3.2 GB, ~1 GB free); prefix creation with 32-bit and 64-bit system directories plus installs ran out of space | Image now = rootfs + 6 GiB headroom, sparse (8.2 GB apparent, ~2.2 GB on host disk). Guest prints `df -h` / `df -i` before tests. |
 | 3 | `error: XDG_RUNTIME_DIR is invalid or not set` from Wine | No session manager in the guest | Tests export `XDG_RUNTIME_DIR=/tmp/xdg` (mode 0700) |
 | 4 | Kernel panic "Attempted to kill init" at the end of a run | No `poweroff` binary without systemd; PID 1 exited | Falls back to `echo o > /proc/sysrq-trigger` then sleeps |
 
@@ -112,7 +112,7 @@ takes ~2 minutes.
 - TCG emulation: timings are ~10–50× slower than KVM or real hardware; wineboot (56 s) dominates.
 - The rootfs build needs sudo; image lives in `kernel/boot/work/` (git-ignored).
 
-## Smoke test proposal (for Testing, who owns `testing/smoke/suite.toml`)
+## Smoke test proposal (for the test suite, which owns `testing/smoke/suite.toml`)
 
 I did not edit `suite.toml`. Proposed entry:
 
@@ -153,7 +153,7 @@ wins. The guest test registers the peloader-style entry first and Wine second, s
 wine entry (`echo 0 > /proc/sys/fs/binfmt_misc/wine`) makes the wcos-pe entry run, which proves both coexist.
 Policy: in images with Wine, register `wcos-pe` (if at all) before `wine`. The M0 initramfs has no Wine, so its
 `wcos-pe` entry is the only one there. Today the test script does the registration. For permanent registration,
-see the Kernel ask in the Compat report (wcos-guest-init or /etc/binfmt.d).
+see the kernel-side request in the compatibility-layer report (wcos-guest-init or /etc/binfmt.d).
 
 ### Corpus
 

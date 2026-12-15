@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
-OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us"}
+OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net"}
 OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -47,7 +47,10 @@ for a in apps:
         ok(a["archive"] in ("zip", "7z"), f"{a['id']}: archive type known")
         ok(bool(a.get("member")) and bool(HEX64.match(a.get("member_sha256", ""))), f"{a['id']}: member + member_sha256 pinned")
     ok(re.match(r"^(not-run|passes-in-guest|fails-in-guest)", a["status"]) is not None, f"{a['id']}: status vocabulary")
-    ok(a["file"] in guest, f"{a['id']}: {a['file']} exercised by wcos-wine-tests.sh")
+    if a["guest_check"].startswith("none"):
+        print(f"  --   {a['id']}: no guest check yet ({a['guest_check']})")
+    else:
+        ok(a["file"] in guest, f"{a['id']}: {a['file']} exercised by wcos-wine-tests.sh")
 for t in c.get("tool", []):
     ok(bool(HEX64.match(t["sha256"])) and urlparse(t["url"]).scheme == "https", f"tool {t['id']}: pinned")
 for h in c.get("helper", []):
@@ -85,7 +88,10 @@ for b in bundles:
         plugs = [l for l in lines if l[66:].startswith("plugins/") and l[66:].endswith(".dll")]
         ok(len(plugs) == b.get("plugins"), f"{b['id']}: {len(plugs)} plugin DLLs (corpus says {b.get('plugins')})")
     rem = b.get("install_remove", [])
-    ok(rem == ["doLocalConf.xml"], f"{b['id']}: install_remove drops doLocalConf.xml (read-only install, settings go to %APPDATA%)")
+    if b["id"].startswith("notepadpp-"):
+        ok(rem == ["doLocalConf.xml"], f"{b['id']}: install_remove drops doLocalConf.xml (read-only install, settings go to %APPDATA%)")
+    else:
+        ok(rem == [], f"{b['id']}: no install_remove entries")
     if m.is_file():
         ok(all(any(l[66:] == r for l in lines) for r in rem), f"{b['id']}: install_remove entries are in the manifest")
     if not b["guest_check"].startswith("none"):

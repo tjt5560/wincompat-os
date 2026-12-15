@@ -1,6 +1,6 @@
 # WCOS app launcher (`wcos-run`)
 
-Owner: Compat. Status: **prototype, tested only through `--dry-run` / `--plan` and the gate script**. The real
+Owner: the compatibility layer. Status: **prototype, tested only through `--dry-run` / `--plan` and the gate script**. The real
 path (systemd scopes, sudo, firewall apply, wineserver scope) has **never been executed**: the box has no systemd
 and nothing here was run in QEMU or on the mini PC. Everything marked *unverified* below is a design claim, not a
 measurement.
@@ -53,7 +53,7 @@ Flow of a real launch (client = user, helper = root through sudo):
 | `/usr/libexec/wcos/wcos-run-helper` | root (sudo) | validate, derive, start |
 | `/usr/libexec/wcos/wcos-gate` | app uid, in the scope | wait for "firewall is in place" |
 | `/etc/wcos/launcher.conf` | root-owned TOML | slice, run-as account, tool paths, switches |
-| `/etc/wcos/firewall.toml` | root-owned | Security's policy |
+| `/etc/wcos/firewall.toml` | root-owned | the security policy |
 
 Both Python programs use `#!/usr/bin/python3` (not `env`) and the standard library only (Python 3.11+ for
 `tomllib`; Debian trixie has 3.13). Config keys: `run_as` (`"wcos-app"`, the default, or `"invoker"` or another account name), `min_uid`, `slice`,
@@ -64,7 +64,7 @@ rejected. In real mode the config must be root-owned and not group/world writabl
 
 ## 3. The app id
 
-**There is one definition of the id: Security's `fw_policy.app_id_for_path`, the function behind
+**There is one definition of the id: the security suite's `fw_policy.app_id_for_path`, the function behind
 `wcos_fw.py app-id`.** The launcher does not contain a copy of the rule. `wcos-run-helper` imports
 `fw_policy.py` from the directory that holds the configured `wcos_fw` (`/usr/libexec/wcos/`; in a development
 checkout, `security/firewall/` beside `compat/launcher/`) and uses its return value. `wcos-run` computes no id at
@@ -72,10 +72,10 @@ all; it passes the path to the helper. A change to the rule, including the hash 
 here. If the module is missing or the result is not a valid app id, the launch is rejected (`no-fw-policy`,
 `bad-app-id`).
 
-The rule as Security describes it (their file is authoritative): lowercase basename, every run of characters
+The rule as the security suite describes it (their file is authoritative): lowercase basename, every run of characters
 outside `[a-z0-9_-]` becomes one `-`, leading/trailing `-` removed, name cut to a limit, and a name that is empty or
 does not start with `[a-z0-9]` gets the prefix `app` and is cut to the limit again; then `-` and the first hex
-characters of SHA-256 of the path. The total id is at most 48 characters. Security is moving the hash from 8 to
+characters of SHA-256 of the path. The total id is at most 48 characters. The security suite is moving the hash from 8 to
 16 hex characters (name limit 39 to 31); see section 14.
 
 * The hashed string is the **Unix realpath of the exe**, not the Windows path, not the path as typed, not the
@@ -132,7 +132,7 @@ what makes "the wineserver" a single thing). The same set is passed twice: as `-
 **complete environment of the `systemd-run` process**. The second matters: for `--scope`, `systemd-run` execs the
 command with its own environment, so `-E` alone would let the helper's environment leak.
 
-## 6. Privilege: sudo rule (ask for Kernel)
+## 6. Privilege: sudo rule (request to the kernel side)
 
 Recommended for M1: **sudo**, no password, group-gated. `/etc/sudoers.d/wcos-launcher` (`0440 root:root`):
 
@@ -149,7 +149,7 @@ caller's environment; the client passes the allow-listed values as arguments. Po
 but needs an agent for the password prompt, sets `PKEXEC_UID` rather than `SUDO_UID` (not implemented in the helper),
 and gives no benefit for a non-interactive wrapper; not recommended for M1.
 
-Needed from Kernel (systemd image; I have not edited `kernel/`):
+Needed from the kernel side (systemd image; I have not edited `kernel/`):
 
 * `/etc/systemd/system/wcos.slice`: `[Unit] Description=WCOS Windows apps` / `[Slice]` with limits you choose
   (suggest `TasksMax=2048`, `MemoryHigh=`/`MemoryMax=` as a share of RAM, `CPUWeight=`). No `Delegate=`: delegation
@@ -164,7 +164,7 @@ Needed from Kernel (systemd image; I have not edited `kernel/`):
 * Packages: `python3` (≥3.11), `nftables`, `sudo`, `systemd`; cgroup v2 unified at `/sys/fs/cgroup` (systemd default).
 * Registration of the binfmt entry (section 7).
 
-**Decided by Coordinator (interim): apps run as the dedicated account `wcos-app`** (`run_as = "wcos-app"`, the default).
+**Decided by the coordinator (interim): apps run as the dedicated account `wcos-app`** (`run_as = "wcos-app"`, the default).
 `run_as = "invoker"` (uses `SUDO_UID`) stays available as an option. With `invoker` the app
 is the user: it can read and write everything the user can, including `~/.ssh` and browser profiles, and could call
 sudo itself if the user is allowed to. `run_as = "<account>"` (recommended) gives apps their own uid and home; they
@@ -176,14 +176,14 @@ build box without the account can preview; the placeholder is never used to run 
 
 ## 7. binfmt_misc and the recursion guard
 
-Register (Kernel, in the guest init / image) **instead of** a direct Wine entry:
+Register (kernel side, in the guest init / image) **instead of** a direct Wine entry:
 
 ```
 echo ':wcos-wine:M::MZ::/usr/bin/wcos-run:F' > /proc/sys/fs/binfmt_misc/register
 ```
 
 The kernel then runs `/usr/bin/wcos-run /path/as/exec'd/app.exe args…`; `F` opens the interpreter at registration, so
-it works from any chroot/mount namespace. **Decided by Coordinator (interim):** in the systemd image, `wcos-wine` (through `wcos-run`) is the MZ binfmt handler.
+it works from any chroot/mount namespace. **Decided by the coordinator (interim):** in the systemd image, `wcos-wine` (through `wcos-run`) is the MZ binfmt handler.
 `wcos-pe` stays in the test initramfs only, and the two are never registered in the same image. For reference, 7.3.9
 inserts new entries at the head of the list and the first match wins,
 so if the clean-room `wcos-pe` handler is also registered for MZ, whichever was registered **last** gets the file
@@ -199,7 +199,7 @@ default (a sandboxed app must not get a different, possibly looser id by spawnin
 ordinary login sessions do not match the guard. (Inside the scope, `WCOS_RUN_PROC_CGROUP` is ignored; it only exists
 for `--dry-run` tests.)
 
-## 8. Firewall ordering (for Security)
+## 8. Firewall ordering (for the security suite)
 
 * Path: `wcos.slice/app-<id>.scope`, matched as `socket cgroupv2 level 2 "wcos.slice/app-<id>.scope"` (level 1 is
   `wcos.slice`). Check: `wcos_fw app-id <realpath>` prints the same id/cgroup/level; the test compares them.
@@ -217,11 +217,11 @@ for `--dry-run` tests.)
   process in the new scope is the gate, which cannot reach the network by itself (it only reads a FIFO), and wine is
   `exec`ed only after `apply` returned. If the helper dies or refuses, the gate reads EOF/garbage and exits 126.
   **Deviation from the agreed command shape**: `-- wine <exe>` becomes `-- wcos-gate <fifo> -- wine <exe>`.
-  **Decided by Coordinator (interim):** the gate is on and fails closed; `use_gate = false` is for tests only. Set
+  **Decided by the coordinator (interim):** the gate is on and fails closed; `use_gate = false` is for tests only. Set
   `use_gate = false` for the bare shape (then apply runs a few ms after wine starts and the window is real).
 * Unverified: that `systemd-run --scope --uid` really runs the gate as the app uid before it touches the FIFO and
   that `nft` accepts the cgroup path immediately after the scope directory appears.
-* Wineserver: since Security's 75ea4da, `wcos_fw apply` denies every wineserver scope that **exists** below the
+* Wineserver: since the security suite's commit 75ea4da, `wcos_fw apply` denies every wineserver scope that **exists** below the
   slice (`wineserver.scope` and `wineserver-<uid>.scope`; policy `[wineserver] network`, default deny) and lists them
   in the apply JSON as `wineserver_scopes`. The unit is also started with `-p IPAddressDeny=any`, a second,
   independent layer (cgroup BPF), *unverified* for scopes.
@@ -236,7 +236,7 @@ for `--dry-run` tests.)
   process and applies the same checks; a failure stops the launch (exit 1). This path has no gate, so the check
   happens before the process is created. Not covered by the unit tests (they only exercise `--dry-run`);
   *unverified*.
-* Suggested hardening (Security's call): a fail-closed default for the whole slice
+* Suggested hardening (the security suite's call): a fail-closed default for the whole slice
   (`socket cgroupv2 level 1 "wcos.slice"` → drop, evaluated after the per-app rules) so a scope that exists but is
   not (yet) in the policy gets no network.
 
@@ -245,7 +245,7 @@ for `--dry-run` tests.)
 Wine clients auto-start `wineserver` if none is running **as a child of the first app**, i.e. inside that app's
 cgroup, with that app's network rights. To prevent it the helper starts it first, under a lock:
 `systemd-run --scope --uid --gid --slice=wcos.slice --unit=wineserver-<uid> -p IPAddressDeny=any -E HOME -E WINEPREFIX --
-/usr/bin/wineserver -p`. **Decided by Coordinator:** the scope is `/wcos.slice/wineserver-<uid>.scope`, where uid is the run_as account's uid (default `wineserver_scope = "wineserver-uid"`; `wineserver` gives the older `/wcos.slice/wineserver.scope`). "running" means its
+/usr/bin/wineserver -p`. **Decided by the coordinator:** the scope is `/wcos.slice/wineserver-<uid>.scope`, where uid is the run_as account's uid (default `wineserver_scope = "wineserver-uid"`; `wineserver` gives the older `/wcos.slice/wineserver.scope`). "running" means its
 `cgroup.procs` is non-empty, `-p` keeps it alive (default exit is 3 s after the last client, which would race with the
 next launch). One prefix per account in M1, so one wineserver scope. Consequence to know: **a Wine prefix is one trust
 domain**; apps in the same prefix share a wineserver and can inspect and drive each other's windows and handles.
@@ -289,11 +289,11 @@ Assume the Windows app is hostile and runs arbitrary code, as the run-as uid U, 
 * use its own uid's privileges for **files** — with `run_as=invoker` that is the user's whole home (decision A);
   even with `wcos-app`, everything that account can read or write;
 * talk to the shared wineserver and every other process in the prefix; spawn children (they stay in its scope and are
-  limited by `TasksMax`/`MemoryMax` if Kernel sets them; without limits, fork bombs and memory hogs hit the box);
+  limited by `TasksMax`/`MemoryMax` if the kernel side sets them; without limits, fork bombs and memory hogs hit the box);
 * reach any UNIX socket U may open (X11/Wayland, D-Bus, etc.). **X11 has no isolation**: an app on the shared display
   can read other windows' contents and inject keystrokes. The firewall only governs IP sockets;
 * exploit kernel bugs (no seccomp/no user-namespace restrictions are set by this launcher);
-* grind an id collision to inherit another app's firewall rule. Options for Security/Coordinator:
+* grind an id collision to inherit another app's firewall rule. Options for the security suite and the coordinator:
   longer hash (`[:16]` in both implementations, a one-line change each; the test will catch a mismatch) or pin the
   policy to the exe SHA-256 in addition to the id;
 * race the path check (TOCTOU), which does not matter for the boundary (section 4);
@@ -326,13 +326,13 @@ awkward names, exact §systemd-run§ argv with and without the gate, realpath ha
 config hygiene, the dry-run placeholder when §wcos-app§ is missing and the real-mode §no-user§ rejection, the
 fail-closed firewall result check, and the gate script with a real FIFO. Mutation-checked: restoring the old local id
 rule, disabling the symlink check, removing the dry-run placeholder and making a non-object apply result pass each
-turn it red. The cross-check reads Security's current output; while their 16-hex change is in progress in their
+turn it red. The cross-check reads the security suite's current output; while their 16-hex change is in progress in their
 working tree, that output is not final.
 
 ## 15. Open items
 
-* Real run on a systemd image (Kernel's slot): `wcos-run /opt/wcos/appdirs/…/7za.exe` end to end, then check
+* Real run on a systemd image (a kernel-side QEMU slot): `wcos-run /opt/wcos/appdirs/…/7za.exe` end to end, then check
   `cat /proc/<pid>/cgroup`, `nft list ruleset` for the app path, wineserver scope, join-scope, signal handling.
-* Decided by Coordinator (interim): `run_as = wcos-app`, gate on and fails closed, `wcos-wine` is the MZ handler in the
-  systemd image. Decided by Coordinator: the wineserver scope is `wcos.slice/wineserver-<uid>.scope` (default `wineserver_scope = "wineserver-uid"`).
-* A sudo-less path for Testing's QEMU runs: tests that call Wine directly keep working; the launcher is additive.
+* Decided by the coordinator (interim): `run_as = wcos-app`, gate on and fails closed, `wcos-wine` is the MZ handler in the
+  systemd image. Decided by the coordinator: the wineserver scope is `wcos.slice/wineserver-<uid>.scope` (default `wineserver_scope = "wineserver-uid"`).
+* A sudo-less path for the test suite's QEMU runs: tests that call Wine directly keep working; the launcher is additive.

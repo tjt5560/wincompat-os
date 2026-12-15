@@ -165,6 +165,21 @@ arch = "x64"
 guest_check = "rg -c counts the 50000 matching lines of the test text file"
 status = "passes-in-guest (2026-12-14 21:37 run)"
 
+[[app]]
+id = "psftp-0.85"
+name = "PuTTY SFTP client (psftp.exe, x64)"
+version = "0.85"
+license = "MIT"
+release_page = "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"
+checksums_url = "https://the.earth.li/~sgtatham/putty/latest/sha256sums"
+url = "https://the.earth.li/~sgtatham/putty/0.85/w64/psftp.exe"
+sha256 = "3930ec27082481ea955890202f19b4cb34310fa872888064cbed4a2dd16ffe6d"
+file = "psftp.exe"
+kind = "console"
+arch = "x64"
+guest_check = "none yet (no guest check written; guest script and rootfs rebuild pending)"
+status = "not-run"
+
 # Whole-folder apps (GUI apps that ship their own DLLs, plugins and data files). The official
 # archive is downloaded and verified, the whole folder is extracted into the app-cache
 # (<cache>/appdirs/<install_dir>/) and every file is checked against the committed file list
@@ -246,3 +261,30 @@ id = "wcos-wintext"
 source = "compat/apps/helpers/wcos-wintext.c"
 file = "wcos-wintext.exe"
 purpose = "scriptable GUI window check (title, Edit control text, WM_CLOSE) for Notepad and PuTTY"
+
+# WinSCP portable (whole folder: WinSCP.exe GUI, WinSCP.com console, license, readme). Downloaded
+# from the official winscp.net download link, which redirects to a SourceForge mirror (WinSCP's
+# official distribution). The archive SHA-256 matches the one published in the "Release notes and
+# checksums" file on winscp.net. The standard portable build is 32-bit (PE32); the x64 portable
+# build is labelled experimental by WinSCP and is not pinned here.
+[[bundle]]
+id = "winscp-portable-6.7.2"
+name = "WinSCP portable, 32-bit (whole folder)"
+version = "6.7.2"
+license = "GPL-3.0-or-later (WinSCP; license.txt in the archive)"
+release_page = "https://winscp.net/eng/downloads.php"
+checksums_url = "https://winscp.net/download/WinSCP-6.7.2-ReadMe.txt"
+url = "https://winscp.net/download/WinSCP-6.7.2-Portable.zip"
+sha256 = "003abeb70e01674b3b817e0df748f5d431950cdc05c69f93908fa6ad5a716fd9"
+archive = "zip"
+install_dir = "winscp"
+install_layout = "whole folder -> /opt/wcos/appdirs/winscp; 4 files, 20.7 MB unpacked"
+exe = "WinSCP.exe"
+exe_sha256 = "51311c0816eddc972ad67c1f713a1cf208b8d8febf8ef92c3ae0f42b65f90f6c"
+files_manifest = "compat/apps/manifests/winscp-6.7.2-portable.files.sha256"
+files = 4
+plugins = 0
+kind = "gui"
+arch = "x86"
+guest_check = "none yet (needs 32-bit Wine support in the guest, a rootfs app-folder copy and a guest check)"
+status = "not-run"

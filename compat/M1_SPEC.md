@@ -78,3 +78,28 @@ The concrete list is owned by Testing (`testing/corpus/m1.toml`, created in Test
 
 12 engineers: 1 lead, 4 core (ntdll/kernelbase/loader), 3 GUI (user32/win32u/Wayland driver),
 2 apps/installers, 1 test tooling, 1 upstream liaison. At least 4 with prior Wine contributions.
+
+## 8. Decisions recorded 2026-12-14
+
+### 8.1 App bring-up order
+
+Real Windows apps are brought up on the Wine layer in this order, and each app is pinned from its
+official source by SHA-256 in `compat/apps/corpus.toml` before its guest checks are written:
+
+1. Notepad++ 8.9.9.1 portable x64: done. The guest wine test reports `19 passed, 0 failed`.
+2. 7-Zip 26.06 (7zr, 7za, x64 installer): already working in the guest.
+3. PuTTY 0.85 x64: `putty.exe` (configuration window) and `plink.exe` (`-V`) already pass in the
+   guest; `psftp.exe` is pinned in the corpus, with no guest check yet.
+4. WinSCP 6.7.2 portable: pinned in the corpus as a whole-folder app. The standard portable build is
+   32-bit, so it also needs 32-bit Wine support in the guest. Not run yet.
+5. A simple browser or PDF reader, if feasible: not chosen or pinned yet.
+
+### 8.2 Scan hook
+
+- The Wine-side scan hook talks to the security scanner over **D-Bus**. Security IPC is moving from
+  JSON over a Unix socket to D-Bus.
+- The hook is **fail-closed**: if the scan fails, cannot be reached, or times out, the app or file
+  is blocked rather than allowed.
+- The hook interface (D-Bus service name, methods, arguments, timeouts, and where in the Wine loader
+  or launcher the hook runs) is **to be co-designed with Security**. This spec does not define
+  Security's side of the interface.
