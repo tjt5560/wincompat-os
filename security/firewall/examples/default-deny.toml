@@ -3,7 +3,7 @@
 # User-manager variant of the app slice (system vs user manager is not decided yet):
 #   cgroup_base = "user.slice/user-1000.slice/user@1000.service/wcos.slice"
 version = 1
-unlisted_apps = "allow"      # default: processes in the app slice with no per-app rule
+# unlisted_apps is unset: it follows outbound.default, so unlisted apps in the slice are denied too
 
 [inbound]
 allow_dhcp_client = true

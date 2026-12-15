@@ -8,7 +8,8 @@ either returns a fully validated Policy or raises PolicyError.
 Schema (version 1):
 
     version = 1
-    unlisted_apps = "allow"    # optional: "allow" | "deny" for processes in <cgroup_base> not matched by a per-app rule
+    unlisted_apps = "allow"    # optional: "allow" | "deny" for processes in <cgroup_base> not matched by a per-app rule;
+                               # when unset it follows outbound.default (so default "deny" also denies unlisted apps)
     cgroup_base = "wcos.slice" # optional: slice that holds the app scopes. System manager (default): "wcos.slice";
                                # user manager: "user.slice/user-1000.slice/user@1000.service/wcos.slice"
 
@@ -98,8 +99,14 @@ class Policy:
     log_rate: int = 5
     log_burst: int = 10
     apps: tuple = ()
-    unlisted_apps: str = "allow"
+    unlisted_apps: str = None   # None = follow outbound_default (resolved in __post_init__)
     wineserver_network: str = "deny"
+
+    def __post_init__(self):
+        # unlisted_apps unset -> follows outbound_default, so a "deny" default is never silently undone by a
+        # level-1 slice accept placed before it. An explicit value always wins.
+        if self.unlisted_apps is None:
+            object.__setattr__(self, "unlisted_apps", self.outbound_default)
 
 
 def validate_app_id(value: object) -> str:
@@ -256,8 +263,8 @@ def parse_policy(data: bytes) -> Policy:
         raise PolicyError("bad-version", f"unsupported policy version (this build reads version {VERSION})")
 
     cgroup_base = validate_cgroup_base(doc["cgroup_base"]) if "cgroup_base" in doc else DEFAULT_CGROUP_BASE
-    unlisted = doc.get("unlisted_apps", "allow")
-    if type(unlisted) is not str or unlisted not in ("allow", "deny"):
+    unlisted = doc.get("unlisted_apps")          # None (unset) -> follows outbound.default, resolved below
+    if "unlisted_apps" in doc and (type(unlisted) is not str or unlisted not in ("allow", "deny")):
         raise PolicyError("bad-value", 'unlisted_apps must be "allow" or "deny"')
     ws = _table(doc, "wineserver", WINESERVER_KEYS, "wineserver")
     ws_net = ws.get("network", "deny")

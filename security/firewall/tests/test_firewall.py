@@ -1049,6 +1049,84 @@ class WineserverAndUnlistedTests(unittest.TestCase):
         self.assertTrue(any(mine in str(x) or aid in str(x) for x in skipped))   # launcher blocks the start
 
 
+class UnlistedFollowsOutboundDefaultTests(unittest.TestCase):
+    """unlisted_apps unset follows outbound.default; an explicit value overrides. A deny default must never be
+    silently undone by a level-1 wcos.slice accept that precedes it."""
+
+    @staticmethod
+    def gen(default, unlisted=None, mode=None):
+        t = "version = 1\n"
+        if unlisted:
+            t += f'unlisted_apps = "{unlisted}"\n'
+        t += f'[outbound]\ndefault = "{default}"\n'
+        if mode:
+            t += f'deny_mode = "{mode}"\n'
+        t += '[[app]]\nid = "a"\naction = "allow"\n'
+        p = fp.parse_policy(t.encode())
+        s, _ = fw.generate(p)
+        return p, s.split("chain output")[1]
+
+    L1 = 'socket cgroupv2 level 1 "wcos.slice"'
+    REJECT = "reject with icmpx type admin-prohibited"
+
+    def test_unset_allow_follows_allow(self):
+        p, out = self.gen("allow")
+        self.assertEqual(p.unlisted_apps, "allow")
+        self.assertIn(self.L1 + ' counter accept comment "out:slice:unlisted:allow"', out)
+        self.assertNotIn("unlisted:deny", out)
+        self.assertLess(out.index("out:slice:unlisted:allow"), out.index("out:default-allow"))
+
+    def test_unset_deny_follows_deny_reject_and_drop(self):
+        for mode, verdict in ((None, self.REJECT), ("reject", self.REJECT), ("drop", "drop")):
+            p, out = self.gen("deny", mode=mode)
+            self.assertEqual(p.unlisted_apps, "deny")
+            self.assertIn(f'{self.L1} counter {verdict} comment "out:slice:unlisted:deny"', out)
+            self.assertNotIn("unlisted:allow", out)
+            # no level-1 wcos.slice accept anywhere, in particular none before the default deny
+            self.assertNotIn(self.L1 + " counter accept", out)
+            # order: explicit app allow, then unlisted deny, then default deny
+            self.assertLess(out.index('"out:app:a:allow"'), out.index('"out:slice:unlisted:deny"'))
+            self.assertLess(out.index('"out:slice:unlisted:deny"'), out.index('"out:default-deny"'))
+
+    def test_explicit_allow_under_deny_overrides(self):
+        p, out = self.gen("deny", "allow")
+        self.assertEqual(p.unlisted_apps, "allow")
+        i_un = out.index(self.L1 + ' counter accept comment "out:slice:unlisted:allow"')
+        self.assertLess(i_un, out.index('"out:default-deny"'))
+        self.assertNotIn("unlisted:deny", out)
+
+    def test_explicit_deny_under_allow_overrides(self):
+        for mode, verdict in ((None, self.REJECT), ("drop", "drop")):
+            p, out = self.gen("allow", "deny", mode)
+            self.assertEqual(p.unlisted_apps, "deny")
+            self.assertIn(f'{self.L1} counter {verdict} comment "out:slice:unlisted:deny"', out)
+            self.assertNotIn("unlisted:allow", out)
+            self.assertLess(out.index('"out:slice:unlisted:deny"'), out.index('"out:default-allow"'))
+
+    def test_unset_and_explicit_same_as_default_are_identical(self):
+        for d in ("allow", "deny"):
+            self.assertEqual(self.gen(d)[1], self.gen(d, d)[1])
+
+    def test_direct_policy_construction(self):
+        self.assertEqual(fp.Policy(outbound_default="deny").unlisted_apps, "deny")
+        self.assertEqual(fp.Policy(outbound_default="allow").unlisted_apps, "allow")
+        self.assertEqual(fp.Policy(outbound_default="deny", unlisted_apps="allow").unlisted_apps, "allow")
+        self.assertEqual(fw.fallback_policy().unlisted_apps, "allow")
+
+    def test_fallback_unchanged(self):
+        s, _ = fw.generate(fw.fallback_policy())
+        self.assertIn("out:slice:unlisted:allow", s)
+
+    def test_invalid_explicit_rejected_unset_accepted(self):
+        rejects(self, 'version = 1\nunlisted_apps = "maybe"\n[outbound]\ndefault = "deny"\n', "bad-value")
+        rejects(self, 'version = 1\nunlisted_apps = 0\n[outbound]\ndefault = "deny"\n', "bad-value")
+        fp.parse_policy(b'version = 1\n[outbound]\ndefault = "deny"\n')
+
+    def test_generated_deny_script_passes_lint(self):
+        s, _ = fw.generate(fp.parse_policy(b'version = 1\n[outbound]\ndefault = "deny"\n'))
+        fw.lint_script(s)
+
+
 class BootOnlyFallbackUnitTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="wcos-fw-fb2-")

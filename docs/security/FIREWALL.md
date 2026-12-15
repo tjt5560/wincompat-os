@@ -46,7 +46,7 @@ exit codes: 0 ok, 1 runtime/apply failure (state rolled back), 2 invalid policy 
 
 ```toml
 version = 1
-unlisted_apps = "allow"      # optional: "allow" | "deny" for processes in <cgroup_base> with no per-app rule
+unlisted_apps = "allow"      # optional: "allow" | "deny" for processes in <cgroup_base> with no per-app rule; unset = follows outbound.default
 cgroup_base = "wcos.slice"   # optional: slice holding the app scopes (see "App ids and cgroups")
 
 [inbound]                    # optional; inbound is always default-deny
@@ -139,7 +139,9 @@ If loading the fallback itself fails it exits 1. Without the flag, a missing or 
 
 Approach for nft's load-time path resolution: at `check`/`apply` time wcos_fw lists `<cgroup-root>/<cgroup_base>` and emits one concrete `socket cgroupv2` rule pair (rate-limited log + deny) for each wineserver scope that exists. A scope that does not exist gets no rule, and apply warns `no wineserver scope exists ...`. nft has no wildcard or set match on cgroup paths, so this is the sound option; the consequence is that **the policy must be re-applied after a wineserver scope is created**. The launcher starts wineserver before it calls `wcos_fw apply`, so the scope exists at that apply. A wineserver scope created later (for example a new per-uid scope) is not denied until the next apply; until then it falls to the slice rule / outbound default. Pure `generate` (and the golden files) shows the canonical `<cgroup_base>/wineserver.scope` rule. Apply's JSON lists the matched scopes as `wineserver_scopes`. The fallback also denies existing wineserver scopes.
 
-**Unlisted apps.** `unlisted_apps = "allow" | "deny"` (default `"allow"`, following the interim outbound-allow default) applies to processes in `<cgroup_base>` that no wineserver or per-app rule matched. It is one `socket cgroupv2 level N "<cgroup_base>"` rule placed after the per-app rules and before the outbound default, with N = depth of the base (1 for `wcos.slice`, 4 for the user-manager base). Because it matches the whole subtree, it covers app scopes that exist but are not in the policy. With `"deny"` a scope that exists but whose rule was skipped is denied instead of falling through to outbound allow. If the base directory does not exist, the rule is omitted with a warning. Note: with `outbound.default = "deny"` and the default `unlisted_apps = "allow"`, processes in the slice are still allowed; set `unlisted_apps = "deny"` for a fail-closed slice.
+**Unlisted apps.** `unlisted_apps = "allow" | "deny"` applies to processes in `<cgroup_base>` that no wineserver or per-app rule matched. **When it is not set, it follows `outbound.default`** (`"allow"` gives allow, `"deny"` gives deny); an explicit `unlisted_apps` always overrides, in either direction (deny under an outbound allow default, or allow under an outbound deny default). It is one `socket cgroupv2 level N "<cgroup_base>"` rule placed after the per-app rules and before the outbound default, with N = depth of the base (1 for `wcos.slice`, 4 for the user-manager base). Because it matches the whole subtree, it covers app scopes that exist but are not in the policy. With a deny value, a scope that exists but whose rule was skipped is denied (using the policy's `deny_mode`, with a rate-limited `WCOS-FW-OUT-DENY unlisted` log line) instead of falling through to the outbound default. If the base directory does not exist, the rule is omitted with a warning.
+
+Why it follows the default (decision 2026-12-14, approved by the coordinator): earlier, `unlisted_apps` defaulted to `"allow"` on its own. With `outbound.default = "deny"` that put a level-1 `wcos.slice` accept in front of the default deny, so every process in the slice still got online, and a deny default was silently undone by an unset key. A security setting must not be quietly cancelled by an unrelated default, so the unset value now takes the outbound default. Policies with `outbound.default = "allow"` are unchanged (unset still means allow), and the boot fallback (outbound allow) is unchanged. To keep the old behaviour under a deny default, write `unlisted_apps = "allow"` explicitly. Tests: `UnlistedFollowsOutboundDefaultTests` in `test_firewall.py` (unset+allow, unset+deny with reject and drop, explicit allow under deny, explicit deny under allow).
 
 ## Launcher contract
 
@@ -166,7 +168,7 @@ Policy strings that reach nft syntax are app ids and cgroup paths. Defences, eac
 
 ## Testing
 
-`security/firewall/tests/test_firewall.py` (86 tests, marker `firewall_unit OK` in the scanner-proto smoke) covers parser, validation, hostile strings, golden generator output, apply/rollback/state-file logic against a fake nft, status parsing, CLI exit codes, an `nft -c` syntax check, and the real-kernel namespace probe (`netns_probe.py`). `fuzz_fw_policy.py` (marker `fuzz_fw_policy OK`) fuzzes parser and generator; seeded loop by default, `--atheris` if installed.
+`security/firewall/tests/test_firewall.py` (95 tests, marker `firewall_unit OK` in the scanner-proto smoke) covers parser, validation, hostile strings, golden generator output, apply/rollback/state-file logic against a fake nft, status parsing, CLI exit codes, an `nft -c` syntax check, and the real-kernel namespace probe (`netns_probe.py`). `fuzz_fw_policy.py` (marker `fuzz_fw_policy OK`) fuzzes parser and generator; seeded loop by default, `--atheris` if installed.
 
 What the namespace probe really exercises (real `nft` 1.1.3, real kernel, `unshare -rn`, a veth pair to a peer namespace, real cgroup2 paths):
 - `nft -c` and `nft -f` accept the generated rulesets; the `socket cgroupv2` match is hit for this process's cgroup (deny counter increments, UDP send gets EPERM) and not hit for another cgroup;

@@ -23,7 +23,8 @@ table inet wcos_fw {
 		socket cgroupv2 level 2 "wcos.slice/wineserver.scope" counter reject with icmpx type admin-prohibited comment "out:wineserver:deny"
 		socket cgroupv2 level 2 "wcos.slice/app-browser.scope" counter accept comment "out:app:browser:allow"
 		socket cgroupv2 level 2 "system.slice/systemd-resolved.service" counter accept comment "out:app:resolver:allow"
-		socket cgroupv2 level 1 "wcos.slice" counter accept comment "out:slice:unlisted:allow"
+		socket cgroupv2 level 1 "wcos.slice" limit rate 5/second burst 10 packets counter log prefix "WCOS-FW-OUT-DENY unlisted " comment "out:slice:unlisted:deny:log"
+		socket cgroupv2 level 1 "wcos.slice" counter reject with icmpx type admin-prohibited comment "out:slice:unlisted:deny"
 		limit rate 5/second burst 10 packets counter log prefix "WCOS-FW-OUT-DEFAULT-DENY " comment "out:default-deny:log"
 		counter reject with icmpx type admin-prohibited comment "out:default-deny"
 	}
