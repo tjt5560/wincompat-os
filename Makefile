@@ -7,7 +7,12 @@
 #   make kernel     build the WCOS kernel from kernel.org sources (~4 min on 8 cores)
 #   make mockup     re-render the shell mockup screenshots
 #   make fixtures   rebuild PE fixtures (needs mingw-w64)
-#   make check      everything verifiable on one box (test + smoke-all)
+#   make check      everything verifiable on one box (test + test-ci + smoke-all)
+#   make fuzz       seeded ASan/UBSan fuzz of the PE loader (compat/peloader)
+#   make fuzz-libfuzzer  coverage-guided libFuzzer run (needs clang + libclang-rt-dev; FUZZ_SECONDS=60)
+#   make tsan       ThreadSanitizer job (testing/ci/tsan.sh) incl. a seeded-race self-test
+#   make test-ci    unit tests of the CI helpers (testing/ci/)
+#   make change-gate  "every change ships a test" gate; GATE_ARGS="--base origin/main --per-commit"
 
 all:
 	$(MAKE) -C compat/peloader all
@@ -25,10 +30,20 @@ mockup:
 	python3 shell/mockup/screenshot.py
 fixtures:
 	$(MAKE) -C compat/peloader/fixtures
-check: test smoke-all
+check: test test-ci smoke-all
+fuzz:
+	$(MAKE) -C compat/peloader fuzz
+fuzz-libfuzzer:
+	$(MAKE) -C compat/peloader fuzz-libfuzzer
+tsan:
+	testing/ci/tsan.sh
+test-ci:
+	python3 -m unittest discover -s testing/ci -p 'test_*.py'
+change-gate:
+	python3 testing/ci/check_change_ships_test.py $(GATE_ARGS)
 deps:
 	tools/install-deps.sh
 clean:
 	$(MAKE) -C compat/peloader clean
 	rm -rf testing/results
-.PHONY: all test smoke smoke-all boot kernel mockup fixtures check deps clean
+.PHONY: all test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate

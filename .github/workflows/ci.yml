@@ -1,5 +1,6 @@
 # WCOS CI (DevEx M1 seed). Not connected to any remote yet; this is the
-# intended pipeline once the repo is hosted. Mirrors "make test smoke boot".
+# intended pipeline once the repo is hosted. Mirrors "make test smoke boot" plus the change-gate and
+# tsan jobs (testing/ci/; run locally with testing/ci_local.sh --job change-gate|tsan).
 name: ci
 on:
   push:
@@ -33,8 +34,36 @@ jobs:
           sudo apt-get install -y build-essential qemu-system-x86 busybox-static cpio xz-utils flex bison bc libelf-dev libssl-dev
       - name: cache kernel build
         uses: actions/cache@v4
-        with: { path: kernel/boot/work, key: kernel-${{ hashFiles('kernel/config/wcos.config') }} }
+        with:
+          path: kernel/boot/work
+          key: kernel-${{ hashFiles('kernel/config/wcos.config') }}
       - name: build WCOS kernel
         run: make kernel
       - name: QEMU boot smoke test
         run: kernel/boot/boot-test.sh kernel/boot/work/bzImage-wcos
+  change-gate:
+    # CONTRIBUTING section 5.3: every change ships a test (or a written "No-Test: <reason>" line).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: unit tests of the gate itself
+        run: make test-ci
+      - name: every change ships a test
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 testing/ci/check_change_ships_test.py --base "$BASE"
+  tsan:
+    # CONTRIBUTING section 6: threaded C code also runs under ThreadSanitizer.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang python3
+      - name: lower ASLR entropy (TSan and recent kernels' mmap_rnd_bits)
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: ThreadSanitizer job (peloader tests + seeded-race self-test)
+        run: make tsan

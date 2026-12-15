@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local mirror of .github/workflows/ci.yml (no Docker/act on the reference box).
 #
-#   testing/ci_local.sh [--job build-test|boot|all] [--allow-qemu] [--rebuild-kernel] [--keep-worktree]
+#   testing/ci_local.sh [--job build-test|change-gate|tsan|boot|all] [--base REF] [--allow-qemu]
+#                       [--rebuild-kernel] [--keep-worktree]
 #
 # Runs the workflow's jobs from a throw-away git worktree of HEAD, so uncommitted edits by other
 # people or bots on the shared box neither leak into nor break the result (and they are NOT tested:
@@ -11,6 +12,9 @@
 #
 # Jobs (see ci.yml):
 #   build-test  make -B fixtures; make test; smoke.py --tags compat
+#   change-gate make test-ci; testing/ci/check_change_ships_test.py --base REF (default REF: merge-base
+#               with origin/main if it exists, else HEAD~1); needs git + python3
+#   tsan        make tsan (testing/ci/tsan.sh); SKIPs when no TSan-capable compiler is installed
 #   boot        [make kernel, only with --rebuild-kernel]; kernel/boot/boot-test.sh <bzImage-wcos>
 # The boot job starts QEMU, so it is guarded: it reports SKIP (never PASS) unless --allow-qemu is
 # given AND no QEMU/kernel build is running AND docs/WORKBOARD.md announces no rebuild.
@@ -19,12 +23,14 @@
 # (nothing failed but at least one job was skipped, so the result is NOT a full pass).
 set -uo pipefail
 
-JOB=all; ALLOW_QEMU=0; REBUILD=0; KEEP=0
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+JOB=all; ALLOW_QEMU=0; REBUILD=0; KEEP=0; BASE=""
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --job) [ $# -ge 2 ] || { echo "ci-local: --job needs a value" >&2; exit 2; }; JOB=$2; shift ;;
     --job=*) JOB=${1#--job=} ;;
+    --base) [ $# -ge 2 ] || { echo "ci-local: --base needs a value" >&2; exit 2; }; BASE=$2; shift ;;
+    --base=*) BASE=${1#--base=} ;;
     --allow-qemu) ALLOW_QEMU=1 ;;
     --rebuild-kernel) REBUILD=1 ;;
     --keep-worktree) KEEP=1 ;;
@@ -33,7 +39,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$JOB" in build-test|boot|all) ;; *) echo "ci-local: --job must be build-test, boot or all (got '$JOB')" >&2; exit 2 ;; esac
+case "$JOB" in build-test|change-gate|tsan|boot|all) ;; *) echo "ci-local: --job must be build-test, change-gate, tsan, boot or all (got '$JOB')" >&2; exit 2 ;; esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)" || { echo "ci-local: not inside a git repo" >&2; exit 2; }
@@ -100,6 +106,28 @@ job_build_test() {
   record_job $j pass $((SECONDS - t0)) ""
 }
 
+job_change_gate() {
+  local j=change-gate t0=$SECONDS m; LOG="$OUT/change-gate.log"; : > "$LOG"
+  m="$(missing_cmds git make python3)"
+  [ -z "$m" ] || { record_job $j skip 0 "missing dependencies: $m"; return; }
+  run_step $j "unit tests of the gate" 300 make test-ci \
+    || { record_job $j fail $((SECONDS - t0)) "step 'make test-ci' failed"; return; }
+  run_step $j "every change ships a test" 300 python3 testing/ci/check_change_ships_test.py --base "$BASE" \
+    || { record_job $j fail $((SECONDS - t0)) "step 'every change ships a test' failed (see $LOG)"; return; }
+  record_job $j pass $((SECONDS - t0)) ""
+}
+
+job_tsan() {
+  local j=tsan t0=$SECONDS m; LOG="$OUT/tsan.log"; : > "$LOG"
+  m="$(missing_cmds make bash)"
+  [ -z "$m" ] || { record_job $j skip 0 "missing dependencies: $m"; return; }
+  ( cd "$WT" && testing/ci/tsan.sh --probe ) >> "$LOG" 2>&1; local rc=$?
+  [ "$rc" -ne 77 ] || { record_job $j skip 0 "no compiler with a working -fsanitize=thread (nothing was installed; apt install clang)"; return; }
+  run_step $j "ThreadSanitizer job" 900 make tsan \
+    || { record_job $j fail $((SECONDS - t0)) "step 'make tsan' failed"; return; }
+  record_job $j pass $((SECONDS - t0)) ""
+}
+
 boot_guard() {  # prints the reason to skip, or nothing when it is safe to boot
   local pids row cwd p
   [ "$ALLOW_QEMU" -eq 1 ] || { echo "QEMU not allowed: pass --allow-qemu to run the boot job"; return; }
@@ -146,14 +174,16 @@ job_boot() {
 
 case "$JOB" in
   build-test) job_build_test ;;
+  change-gate) job_change_gate ;;
+  tsan) job_tsan ;;
   boot) job_boot ;;
-  all) job_build_test; job_boot ;;
+  all) job_build_test; job_change_gate; job_tsan; job_boot ;;
 esac
 
 # ---- summary ---------------------------------------------------------------------------------
 FIN="$(date -Iseconds)"
 OUT="$OUT" ID="$ID" SHA="$SHA" UNTESTED="$UNTESTED" STARTED="$STARTED" FIN="$FIN" JOBSEL="$JOB" \
-ALLOW_QEMU="$ALLOW_QEMU" REBUILD="$REBUILD" python3 - <<'PY'
+ALLOW_QEMU="$ALLOW_QEMU" REBUILD="$REBUILD" BASE="$BASE" python3 - <<'PY'
 import json, os, socket, pathlib
 out = pathlib.Path(os.environ["OUT"])
 def rows(p):
@@ -174,7 +204,7 @@ before, after = read("fixtures.before"), read("fixtures.after")
 summary = {"id": os.environ["ID"], "git_full": os.environ["SHA"], "tested": "clean git worktree of HEAD",
            "uncommitted_paths_not_tested": int(os.environ["UNTESTED"]), "host": socket.gethostname(),
            "started": os.environ["STARTED"], "finished": os.environ["FIN"],
-           "args": {"job": os.environ["JOBSEL"], "allow_qemu": os.environ["ALLOW_QEMU"] == "1",
+           "args": {"job": os.environ["JOBSEL"], "base": os.environ.get("BASE") or None, "allow_qemu": os.environ["ALLOW_QEMU"] == "1",
                     "rebuild_kernel": os.environ["REBUILD"] == "1"},
            "overall": overall, "jobs": jobs,
            "fixtures_rebuilt_bit_identical": (before == after) if before and after else None}
