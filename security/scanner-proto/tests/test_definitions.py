@@ -526,5 +526,142 @@ class ScannerAndCli(Env):
         self.assertRegex(cp.stderr, r"^wcos-defs: \w+: ")
 
 
+class TightenedFormat(Env):
+    """Regression tests for the tightened manifest format (Dec 15, 2026): fullmatch instead of '$',
+    ASCII-only digits, canonical base64, no lone surrogates or non-UTF-8 input, rule names of at most
+    100 characters, and the /usr default key folder. Keys are throwaway, generated per run."""
+
+    def manifest_with(self, change, extra_rules=None):
+        p = self.src(extra_rules=extra_rules)
+        doc = json.loads(rd(os.path.join(p, "manifest.json")))
+        change(doc)
+        return doc
+
+    def resign(self, p, mb):
+        """Rewrite manifest.json with bytes mb and sign them with the throwaway key."""
+        wr(os.path.join(p, "manifest.json"), mb)
+        sig = self.key.sign(d.DOMAIN + mb)
+        wr(os.path.join(p, "manifest.sig"),
+           f"{d.SIG_MAGIC} {self.key.key_id} {base64.b64encode(sig).decode()}\n")
+
+    def test_trailing_newline_rejected_in_every_regex_field(self):
+        fields = {
+            "version": lambda c: c.update(version=c["version"] + "\n"),
+            "key_id": lambda c: c.update(key_id=c["key_id"] + "\n"),
+            "created": lambda c: c.update(created=c["created"] + "\n"),
+            "expires": lambda c: c.update(expires=c["expires"] + "\n"),
+            "path": lambda c: c["files"][0].update(path=c["files"][0]["path"] + "\n"),
+            "sha256": lambda c: c["files"][0].update(sha256=c["files"][0]["sha256"] + "\n"),
+            "license": lambda c: c["files"][0].update(license=c["files"][0]["license"] + "\n"),
+            "source": lambda c: c["files"][0].update(source=c["files"][0]["source"] + "\n"),
+        }
+        for label, fn in fields.items():
+            with self.subTest(label):
+                doc = self.manifest_with(fn)
+                self.assertEqual(self.code(d.parse_manifest, json.dumps(doc).encode()), "bad_manifest")
+        kid = self.key.key_id
+        good = base64.b64encode(bytes(64)).decode()
+        self.assertEqual(self.code(d.parse_sig_file, f"{d.SIG_MAGIC} {kid}\n {good}\n".encode()),
+                         "bad_signature_file")
+
+    def test_timestamps_and_digit_fields_are_ascii_only(self):
+        fullwidth = "\uff12\uff10\uff12\uff16"
+        arabic = "\u0662\u0660\u0662\u0666"
+        for digits in (fullwidth, arabic):
+            for field in ("created", "expires"):
+                with self.subTest(field=field, digits=ascii(digits)):
+                    doc = self.manifest_with(lambda c: c.update({field: digits + c[field][4:]}))
+                    self.assertEqual(self.code(d.parse_manifest, json.dumps(doc).encode()), "bad_manifest")
+        doc = self.manifest_with(lambda c: None)
+        raw = json.dumps(doc).replace(f'"sequence": {doc["sequence"]}', '"sequence": \uff11', 1)
+        self.assertIn('"sequence": \uff11', raw)
+        self.assertEqual(self.code(d.parse_manifest, raw.encode()), "bad_manifest")
+        self.assertEqual(d.parse_ts("2026-12-14T12:00:00Z"), fx.T0)
+
+    def test_non_canonical_base64_rejected(self):
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+        def noncanonical(b64):
+            # change only the unused trailing bits of the last data character before the padding
+            i = len(b64.rstrip("=")) - 1
+            for ch in alphabet:
+                t = b64[:i] + ch + b64[i + 1:]
+                if t != b64 and base64.b64decode(t, validate=True) == base64.b64decode(b64, validate=True):
+                    return t
+            raise AssertionError("no non-canonical variant")
+
+        p = self.src()
+        mb = rd(os.path.join(p, "manifest.json"))
+        kid, sig = d.parse_sig_file(rd(os.path.join(p, "manifest.sig")))
+        canon = base64.b64encode(sig).decode()
+        ok = f"{d.SIG_MAGIC} {kid} {canon}\n".encode()
+        self.assertEqual(d.verify_and_parse(mb, ok, self.keys)["sequence"], 1)
+        bad = f"{d.SIG_MAGIC} {kid} {noncanonical(canon)}\n".encode()
+        self.assertEqual(self.code(d.parse_sig_file, bad), "bad_signature_file")
+        self.assertEqual(self.code(d.verify_and_parse, mb, bad, self.keys), "bad_signature_file")
+        pub = base64.b64encode(self.key.pub).decode()
+        self.assertEqual(d.parse_key_file(f"ed25519 {pub}\n".encode()), self.key.pub)
+        self.assertEqual(self.code(d.parse_key_file, f"ed25519 {noncanonical(pub)}\n".encode()), "corrupt")
+
+    def test_lone_surrogates_and_non_utf8_rejected(self):
+        doc = self.manifest_with(lambda c: None)
+        text = json.dumps(doc)
+        cases = {
+            "surrogate in source": text.replace(doc["files"][0]["source"], "\\ud800", 1),
+            "surrogate in version": text.replace(f'"version": "{doc["version"]}"', '"version": "\\udfff"', 1),
+            "surrogate key": text[:-1] + ', "\\ud800": 1}',
+            "surrogate pair half": text.replace(doc["files"][0]["source"], "x\\ud83d", 1),
+        }
+        for label, raw in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(raw, text)
+                self.assertEqual(self.code(d.parse_manifest, raw.encode()), "bad_manifest")
+        # a valid surrogate pair (an astral character) is decoded, then rejected by the field rules, not by decoding
+        pair = text.replace(doc["files"][0]["source"], "\\ud83d\\ude00", 1)
+        self.assertEqual(self.code(d.parse_manifest, pair.encode()), "bad_manifest")
+        for label, raw in {"latin-1": text.encode("latin-1") + b"\xff",
+                           "utf-16": text.encode("utf-16"),
+                           "overlong": b'{"format": \xc0\xaf}'}.items():
+            with self.subTest(label):
+                self.assertEqual(self.code(d.parse_manifest, raw), "bad_manifest")
+        # the surrogate check also runs before the signature-independent schema checks in verify_and_parse
+        p = self.src()
+        mb = rd(os.path.join(p, "manifest.json"))
+        doc2 = json.loads(mb)
+        bad = mb.replace(json.dumps(doc2["files"][0]["source"]).encode(), b'"\\ud800"', 1)
+        self.assertNotEqual(bad, mb)
+        sb = f"{d.SIG_MAGIC} {self.key.key_id} {base64.b64encode(self.key.sign(d.DOMAIN + bad)).decode()}\n".encode()
+        self.assertEqual(self.code(d.verify_and_parse, bad, sb, self.keys), "bad_manifest")
+
+    def test_rule_file_name_limit_is_100_characters(self):
+        for n, ok in ((99, True), (100, True), (101, False)):
+            for ext in (".yar", ".yara"):
+                name = "r" * n
+                with self.subTest(n=n, ext=ext):
+                    p = self.src(extra_rules={name + ext: "rule r { condition: false }\n"})
+                    path = "rules/" + name + ext
+                    self.assertIn(path, [f["path"] for f in json.loads(rd(os.path.join(p, "manifest.json")))["files"]])
+                    if ok:
+                        self.assertEqual(d.verify_set(p, self.keys)["sequence"], self.n)
+                    else:
+                        self.assertEqual(self.code(d.verify_set, p, self.keys), "bad_manifest")
+
+    def cli(self, script, *args):
+        return subprocess.run([sys.executable, os.path.join(SP, script), *args], capture_output=True,
+                              text=True, timeout=120)
+
+    def test_default_key_folder_is_usr_lib(self):
+        import wcos_defs
+        self.assertEqual(wcos_defs.DEFAULT_KEYS, "/usr/lib/wcos/security/keys")
+        # argparse does not print defaults in --help, so read the scanner's --keys default from its source
+        self.assertIn('default="/usr/lib/wcos/security/keys"', rd(os.path.join(SP, "wcos_scan.py"), "r"))
+        for script in ("wcos_defs.py", "wcos_scan.py"):
+            self.assertNotIn("/etc/wcos/security/keys", rd(os.path.join(SP, script), "r"))
+        # the --keys override still works
+        p = self.src()
+        cp = self.cli("wcos_defs.py", "verify", "--source", p, "--keys", self.keys_dir)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -50,13 +50,16 @@ CLOCK_SKEW = 86400
 MAX_SEQUENCE = 2 ** 53
 CHUNK = 1 << 20
 
-KEY_ID_RE = re.compile(r"^[0-9a-f]{16}$")
-HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
-LICENSE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$")
-SOURCE_RE = re.compile(r"^[\x20-\x7e]{1,256}$")
-TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-PATH_RE = re.compile(r"^(hashes\.json|rules/[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.(yar|yara))$")
+# Tightened format (Dec 15, 2026): every pattern is matched with fullmatch, so no value may carry a
+# trailing newline (Python's "$" would allow one); timestamps use ASCII digits only ([0-9], not \d,
+# which also matches Unicode digits); a rule-file name is at most 100 characters before the extension.
+KEY_ID_RE = re.compile(r"[0-9a-f]{16}")
+HEX64_RE = re.compile(r"[0-9a-f]{64}")
+VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
+LICENSE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]{0,63}")
+SOURCE_RE = re.compile(r"[\x20-\x7e]{1,256}")
+TS_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+PATH_RE = re.compile(r"(hashes\.json|rules/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(yar|yara))")
 TOP_KEYS = {"format", "type", "sequence", "version", "created", "expires", "key_id", "min_engine", "files"}
 FILE_KEYS = {"path", "size", "sha256", "license", "source"}
 
@@ -124,13 +127,37 @@ def key_id_of(pub: bytes) -> str:
     return hashlib.sha256(pub).digest()[:8].hex()
 
 
+def _b64_canonical(text: str) -> bytes:
+    """Strict base64 that also rejects non-canonical trailing bits: decode, re-encode, compare."""
+    raw = base64.b64decode(text, validate=True)
+    if base64.b64encode(raw).decode("ascii") != text:
+        raise ValueError("non-canonical base64")
+    return raw
+
+
+def _has_lone_surrogate(obj) -> bool:
+    """True if any decoded JSON string (key or value, at any depth) holds a lone surrogate."""
+    todo = [obj]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in x):
+                return True
+        elif isinstance(x, dict):
+            todo.extend(x.keys())
+            todo.extend(x.values())
+        elif isinstance(x, list):
+            todo.extend(x)
+    return False
+
+
 def parse_key_file(data: bytes) -> bytes:
     """'ed25519 <base64 of 32 bytes>' -> raw public key."""
     if len(data) > MAX_KEYFILE:
         raise DefinitionsError("corrupt", "key file too large")
     try:
         kind, b64 = data.decode("ascii").split()
-        raw = base64.b64decode(b64, validate=True)
+        raw = _b64_canonical(b64)
     except (UnicodeDecodeError, ValueError, binascii.Error):
         raise DefinitionsError("corrupt", "key file is not 'ed25519 <base64>'") from None
     if kind != "ed25519" or len(raw) != 32:
@@ -151,7 +178,7 @@ def load_keys(keys_dir: str) -> dict:
             continue
         kid = n[:-4]
         path = os.path.join(keys_dir, n)
-        if not KEY_ID_RE.match(kid) or not stat.S_ISREG(os.lstat(path).st_mode):
+        if not KEY_ID_RE.fullmatch(kid) or not stat.S_ISREG(os.lstat(path).st_mode):
             raise DefinitionsError("corrupt", f"bad key file name {n!r}")
         with open(path, "rb") as f:
             raw = parse_key_file(f.read(MAX_KEYFILE + 1))
@@ -173,10 +200,10 @@ def parse_sig_file(data: bytes):
         if not text.endswith("\n") or text.count("\n") != 1:
             raise ValueError
         magic, kid, b64 = text[:-1].split(" ")
-        sig = base64.b64decode(b64, validate=True)
+        sig = _b64_canonical(b64)
     except (UnicodeDecodeError, ValueError, binascii.Error):
         raise DefinitionsError("bad_signature_file", "signature file is malformed") from None
-    if magic != SIG_MAGIC or not KEY_ID_RE.match(kid) or len(sig) != 64:
+    if magic != SIG_MAGIC or not KEY_ID_RE.fullmatch(kid) or len(sig) != 64:
         raise DefinitionsError("bad_signature_file", "signature file is malformed")
     return kid, sig
 
@@ -197,7 +224,7 @@ def _reject(_):
 
 
 def parse_ts(s) -> int:
-    if not isinstance(s, str) or not TS_RE.match(s):
+    if not isinstance(s, str) or not TS_RE.fullmatch(s):
         raise ValueError("timestamp must be YYYY-MM-DDTHH:MM:SSZ")
     return int(datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp())
 
@@ -222,6 +249,8 @@ def parse_manifest(data: bytes) -> dict:
             raise ValueError("manifest too large")
         doc = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dups, parse_float=_reject,
                          parse_constant=_reject)
+        if _has_lone_surrogate(doc):
+            raise ValueError("lone surrogate in a string")
         if not isinstance(doc, dict) or set(doc) != TOP_KEYS:
             raise ValueError("unexpected or missing top-level keys")
         if _int(doc["format"], 1, 2 ** 31, "format") != FORMAT:
@@ -231,10 +260,10 @@ def parse_manifest(data: bytes) -> dict:
         out = {"format": FORMAT, "type": doc["type"],
                "sequence": _int(doc["sequence"], 1, MAX_SEQUENCE, "sequence"),
                "min_engine": _int(doc["min_engine"], 1, 1000, "min_engine")}
-        if not isinstance(doc["version"], str) or not VERSION_RE.match(doc["version"]):
+        if not isinstance(doc["version"], str) or not VERSION_RE.fullmatch(doc["version"]):
             raise ValueError("bad version string")
         out["version"] = doc["version"]
-        if not isinstance(doc["key_id"], str) or not KEY_ID_RE.match(doc["key_id"]):
+        if not isinstance(doc["key_id"], str) or not KEY_ID_RE.fullmatch(doc["key_id"]):
             raise ValueError("bad key_id")
         out["key_id"] = doc["key_id"]
         out["created_ts"], out["expires_ts"] = parse_ts(doc["created"]), parse_ts(doc["expires"])
@@ -249,7 +278,7 @@ def parse_manifest(data: bytes) -> dict:
             if not isinstance(f, dict) or set(f) != FILE_KEYS:
                 raise ValueError("unexpected or missing keys in a file entry")
             p = f["path"]
-            if not isinstance(p, str) or not PATH_RE.match(p):
+            if not isinstance(p, str) or not PATH_RE.fullmatch(p):
                 raise ValueError(f"path not allowed: {str(p)[:60]!r}")
             if p in seen:
                 raise ValueError(f"duplicate path {p}")
@@ -258,11 +287,11 @@ def parse_manifest(data: bytes) -> dict:
             total += size
             if total > MAX_TOTAL:
                 raise ValueError("total size over limit")
-            if not isinstance(f["sha256"], str) or not HEX64_RE.match(f["sha256"]):
+            if not isinstance(f["sha256"], str) or not HEX64_RE.fullmatch(f["sha256"]):
                 raise ValueError("bad sha256")
-            if not isinstance(f["license"], str) or not LICENSE_RE.match(f["license"]):
+            if not isinstance(f["license"], str) or not LICENSE_RE.fullmatch(f["license"]):
                 raise ValueError("bad license identifier")
-            if not isinstance(f["source"], str) or not SOURCE_RE.match(f["source"]):
+            if not isinstance(f["source"], str) or not SOURCE_RE.fullmatch(f["source"]):
                 raise ValueError("bad source")
             norm.append({"path": p, "size": size, "sha256": f["sha256"], "license": f["license"],
                          "source": f["source"]})

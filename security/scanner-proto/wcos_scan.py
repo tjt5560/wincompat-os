@@ -347,7 +347,7 @@ def main(argv=None) -> int:
     s.add_argument("--hashes", help="SHA-256 block list (JSON)")
     s.add_argument("--json", action="store_true")
     s.add_argument("--definitions", metavar="STORE", help="use the active signed definition set in STORE (see wcos_defs.py)")
-    s.add_argument("--keys", default="/etc/wcos/security/keys", help="trusted definition-signing keys (with --definitions)")
+    s.add_argument("--keys", default="/usr/lib/wcos/security/keys", help="trusted definition-signing keys (with --definitions)")
     s.add_argument("-v", "--verbose", action="store_true")
     s.add_argument("--max-archive-depth", type=int, metavar="N", help="nested archive levels (default 3)")
     s.add_argument("--max-archive-members", type=int, metavar="N", help="members per top-level archive (default 10000)")

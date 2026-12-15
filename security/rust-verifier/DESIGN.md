@@ -72,22 +72,22 @@ Apply-time policy in `DefinitionStore.apply` (caller supplies the inputs, see se
 gives `not_yet_valid`; `sequence <= highest_sequence` gives `rollback`. Each listed file is then
 opened without following symlinks, read bounded, and must match `size` and `sha256` (`file_mismatch`).
 
-Format quirks found in the Python code (open questions, not guessed; all checked on the box):
-- Python regex `$` also matches before a final `\n`, so `path`, `version`, `license`, `sha256`
-  and `key_id` values ending in one newline are accepted.
-- Python `\d` and `strptime` accept Unicode digits, so timestamps with e.g. full-width digits parse.
-- Python base64 `validate=True` accepts non-canonical trailing bits.
-- A UTF-8 BOM is rejected; trailing whitespace after the JSON is accepted; `1e2` is rejected as a
-  float; a lone surrogate escape such as `\ud800` decodes to a lone surrogate.
-- Rule-file names: the regex allows 1 + 100 characters before the extension, while
-  DEFINITIONS_UPDATE.md says "up to 100 chars".
+Tightened format (decided and applied to the Python verifier on Dec 15, 2026; Rust must match):
+- Every regex-checked field is matched in full, so no value may end in a newline (`path`, `version`,
+  `license`, `source`, `sha256`, `key_id`, timestamps, key-file names). Python now uses `fullmatch`.
+- Timestamps and digit fields take ASCII digits `0-9` only.
+- Base64 in `manifest.sig` and key files is canonical: strict decode, re-encode, compare.
+- Lone surrogates anywhere in decoded JSON strings or keys are rejected, as is non-UTF-8 input.
+  A UTF-8 BOM stays rejected; trailing whitespace after the JSON stays accepted.
+- A rule-file name is at most 100 characters before `.yar`/`.yara`, as DEFINITIONS_UPDATE.md says.
+`tests/test_definitions.py` (`TightenedFormat`) has a regression test for each rule.
 
 ## 3. Key handling
 
 - **Trust anchors** are public keys only, shipped in the verified read-only `/usr`
-  (`/usr/lib/wcos/security/keys/` proposed), so the signed UKI and dm-verity vouch for them
-  (M1 spec section 2). The Python default is `/etc/wcos/security/keys`, and `/etc` is writable
-  and outside the verified `/usr`; see Q3.
+  (`/usr/lib/wcos/security/keys/`), so the signed UKI and dm-verity vouch for them (M1 spec
+  section 2). Since Dec 15, 2026 this is also the Python default (was `/etc/wcos/security/keys`,
+  which is writable); `--keys DIR` still overrides it.
 - Keys load whole or not at all, as `load_keys` does; no usable key is `unknown_key`.
 - **Rotation:** ship a new `.pub` in an OS slot update, sign new sets with it, keep the old key
   until all supported releases have moved. A definition update can never add or remove anchors.
@@ -170,24 +170,28 @@ Nothing was installed.
 
 - **Unit tests:** every schema rule, limit and error code (`unwrap`/`expect` only in tests).
 - **Cross-check with Python:** a harness generates throwaway keys and definition sets at test
-  time (like `tests/defs_fixtures.py`) and mutates them (byte flips, truncation, field changes, section 2 quirks). Python `verify_set` and `wcos-verify` must agree on accept/reject and
+  time (like `tests/defs_fixtures.py`) and mutates them (byte flips, truncation, field changes, tightened-format cases). Python `verify_set` and `wcos-verify` must agree on accept/reject and
   error code for every case; any difference is a bug or a recorded Q1/Q2 decision.
 - **Fuzz target from day one:** `fuzz_manifest` over manifest, signature and key bytes, asserting
-  no panic and the invariants of `tests/fuzz_manifest.py`. `cargo-fuzz` needs nightly, which is not
-  installed; until then a stable-toolchain harness seeded from the Python corpus can run in smoke (Q8).
+  no panic and the invariants of `tests/fuzz_manifest.py`. Per Testing, it is a plain
+  `libfuzzer-sys` harness under the crate's `fuzz/` folder, built on stable Rust 1.85.1, with a
+  checked-in seed corpus. `cargo-fuzz` and nightly are not needed.
 - **No panics:** `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used, clippy::expect_used,
   clippy::panic)]` outside tests; `Result` and `?` everywhere (ADR-0004 section 5).
 - **CLI smoke test:** exit codes and the exact stdout/stderr lines in section 5.
 
 ## 8. Open questions / decisions needed
 
-1. **Q1 Parser parity:** must Rust reproduce Python `json` exactly (lone surrogate escapes, number
-   literal edge cases), or do we first tighten the format to a documented subset?
-2. **Q2 Python quirks:** keep or fix the trailing-newline regex match, Unicode digits in timestamps
-   and non-canonical base64? Recommendation: fix both to ASCII-only strict matching before any real
-   signed set exists.
-3. **Q3 Key location:** move trust anchors from `/etc/wcos/security/keys` to read-only `/usr`
-   (covered by dm-verity)? Who owns that change?
+Resolved on Dec 15, 2026:
+- **Q1/Q2 Parser parity and Python quirks:** the format is tightened (section 2): full matches, ASCII
+  digits, canonical base64, no lone surrogates, no non-UTF-8, rule names of at most 100 characters.
+  The Python verifier enforces it now; Rust must accept exactly the same inputs.
+- **Q3 Key location:** trust anchors live in `/usr/lib/wcos/security/keys`; the Python default moved
+  there, and `--keys` overrides still work.
+- **Q8 Fuzz tooling:** a plain `libfuzzer-sys` harness under `fuzz/`, on stable 1.85.1, with a
+  checked-in seed corpus (per Testing).
+
+Still open:
 4. **Q4 Division of work:** confirm the verifier only returns verdicts and the broker keeps the A/B
    store; decide whether Python later calls the CLI or stays the reference.
 5. **Q5 Exit codes:** 0/1/2 as proposed, or 0/2 to match the Python decision.
@@ -195,6 +199,5 @@ Nothing was installed.
    embedded dm-verity root hash? Needs Installer/Updates.
 7. **Q7 Licence allow-list:** which document is meant by "checked against DEPENDENCIES.md", since
    `docs/DEPENDENCIES.md` has no licence list?
-8. **Q8 Fuzz tooling:** install `cargo-fuzz` plus nightly (Testing/DevEx), or use a stable harness?
 9. **Expired definitions:** coordinator interim position is warn, do not block; the verifier reports
    `expired` only in policy mode and the caller decides.

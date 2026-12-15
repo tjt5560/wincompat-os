@@ -17,7 +17,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import definitions as d  # noqa: E402
 
-DEFAULT_KEYS = "/etc/wcos/security/keys"
+DEFAULT_KEYS = "/usr/lib/wcos/security/keys"  # read-only, verified /usr (moved from /etc, Dec 15, 2026)
 
 
 def main(argv=None) -> int:
