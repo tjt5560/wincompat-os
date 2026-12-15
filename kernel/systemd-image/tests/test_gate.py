@@ -85,7 +85,10 @@ LIVE_OK = '{"nftables": [{"chain": {"family": "inet", "table": "wcos_fw", "name"
 
 
 def run_selftest(cmdline="console=ttyS0", state="policy", live="ok", bless="good", bc_failed=False,
-                 bc_result="success", journal_fail=False):
+                 bc_result="success", journal_fail=False, kill_mode="restart", slow_wall=False, mono_off_ms=None):
+    """kill_mode: restart | none (kill succeeds, pid never changes). slow_wall: stub date so the poll sees
+    the restart 3 s after the kill. mono_off_ms: systemd reports ExecMainStartTimestampMonotonic = the
+    kill's uptime + this many ms (None: property empty, so the wall-clock fallback is used)."""
     t = tempfile.mkdtemp()
     try:
         b = os.path.join(t, "bin"); os.makedirs(b)
@@ -98,7 +101,7 @@ def run_selftest(cmdline="console=ttyS0", state="policy", live="ok", bless="good
 case "$1" in
   is-active) case "$*" in *--quiet*) exit 0;; esac; echo active; exit 0;;
   is-failed) [ "{int(bc_failed)}" = 1 ] && echo failed || echo active; exit 0;;
-  show) case "$*" in *Result*) echo "{bc_result}";; *MainPID*) cat {t}/pid;; *NRestarts*) cat {t}/nr;; *) echo "";; esac; exit 0;;
+  show) case "$*" in *Result*) echo "{bc_result}";; *ExecMainStartTimestampMonotonic*) [ -e {t}/killms ] && [ "{mono_off_ms}" != None ] && echo $(( ($(cat {t}/killms) + {mono_off_ms or 0}) * 1000 )) || echo "";; *MainPID*) cat {t}/pid;; *NRestarts*) cat {t}/nr;; *) echo "";; esac; exit 0;;
   poweroff|reboot) exit 0;;
 esac
 exit 0
@@ -106,7 +109,10 @@ exit 0
             "nft": "#!/bin/sh\n" + (f"echo '{LIVE_OK}'\n" if live == "ok" else "exit 1\n"),
             "journalctl": "#!/bin/sh\n" + ("echo 'WCOS-BOOTCHECK: FAIL firewall not loaded'\n" if journal_fail else "echo 'WCOS-BOOTCHECK: OK'\n"),
             "sleep": "#!/bin/sh\nexit 0\n",
-            "kill": f"#!/bin/sh\necho 200 > {t}/pid; echo 2 > {t}/nr; exit 0\n",
+            "kill": ("#!/bin/sh\nread -r up _ < /proc/uptime; echo $(( $(echo \"$up\" | tr -d .) * 10 )) > " + t + "/killms\n"
+                     + (f"echo 200 > {t}/pid; echo 2 > {t}/nr\n" if kill_mode == "restart" else "") + "exit 0\n"),
+            "date": ("#!/bin/sh\nif [ \"$1\" = +%s%N ]; then c=$(cat " + t + "/dc 2>/dev/null || echo 0); echo $((c+1)) > " + t + "/dc; echo $(( 1000000000000000000 + c * 3000000000 )); else exec /bin/date \"$@\"; fi\n"
+                     if slow_wall else "#!/bin/sh\nexec /bin/date \"$@\"\n"),
             "bless-boot": f"#!/bin/sh\necho {bless}\n",
         }
         with open(os.path.join(t, "pid"), "w") as fh: fh.write("100\n")
@@ -117,6 +123,7 @@ exit 0
                 fh.write(body)
             os.chmod(p, 0o755)
         src = read(SELF)
+        src = src.replace('kill -9 "$p1"', f'{b}/kill -9 "$p1"')   # dash's builtin kill would bypass the stub
         src = src.replace("/run/wcos", run).replace("/proc/cmdline", os.path.join(t, "cmdline"))
         src = src.replace("/usr/libexec/wcos/wcos-fw-live", os.path.join(G, "wcos-fw-live"))
         src = src.replace("/usr/lib/systemd/systemd-bless-boot status", "bless-boot")
@@ -159,6 +166,33 @@ for name, kw, token in [
 v = verdict(run_selftest(cmdline="console=ttyS0 wcos.abtest=observe", bc_failed=True, bc_result="exit-code",
                          journal_fail=True, state=None, bless="indeterminate"))
 ok("abtest path keeps existing behaviour (no new gating failures)", not re.search(NEW, v), v)
+
+# supervision timing (testing M1 criterion 13): stable PASS/FAIL line, 2000 ms gate, failure paths
+SUP = re.compile(r"WCOS-SELFTEST: supervision heartbeat restart_ms=(\d+|none) limit_ms=2000 (PASS|FAIL)$", re.M)
+RST = re.compile(r"WCOS-SELFTEST: heartbeat restarted pid=100->200 restarts=1->2 in \d+\.\d{3}s restart_ms=\d+ seen_ms=\d+$", re.M)
+out = run_selftest(); m = SUP.search(out)
+ok("restart in time: legacy 'heartbeat restarted' line keeps its prefix and adds restart_ms/seen_ms", bool(RST.search(out)), out[-900:])
+ok("restart in time: supervision ... PASS line and no verdict failure",
+   bool(m) and m.group(2) == "PASS" and int(m.group(1)) <= 2000 and "heartbeat" not in verdict(out), verdict(out) + " " + str(m))
+out = run_selftest(mono_off_ms=5); m = SUP.search(out)
+ok("systemd monotonic start timestamp is used when plausible", bool(m) and m.group(2) == "PASS" and 5 <= int(m.group(1)) <= 300, str(m and m.groups()))
+v = verdict(run_selftest(slow_wall=True)); m = SUP.search(run_selftest(slow_wall=True))
+ok("restart seen 3000 ms after the kill -> FAIL line (restart_ms>2000) and WCOS-SYSTEMD-FAIL heartbeat-restart-slow",
+   bool(m) and m.group(2) == "FAIL" and int(m.group(1)) > 2000 and v.startswith("WCOS-SYSTEMD-FAIL") and "heartbeat-restart-slow" in v, v + " " + str(m and m.groups()))
+out = run_selftest(slow_wall=True, mono_off_ms=2900); m = SUP.search(out)
+ok("slow restart reported by systemd's own timestamp (2900 ms) -> FAIL with that value",
+   bool(m) and m.group(2) == "FAIL" and 2900 <= int(m.group(1)) <= 3100 and "heartbeat-restart-slow" in verdict(out), str(m and m.groups()))
+out = run_selftest(kill_mode="none"); m = SUP.search(out); v = verdict(out)
+ok("no restart -> supervision restart_ms=none FAIL and WCOS-SYSTEMD-FAIL heartbeat-not-restarted",
+   bool(m) and m.group(1) == "none" and m.group(2) == "FAIL" and "heartbeat-not-restarted" in v, v + " " + str(m and m.groups()))
+st = read(SELF)
+ok("poll interval is 0.1 s with a bounded 10 s timeout and a 2000 ms limit",
+   "sleep 0.1" in st and "seq 1 100" in st and "LIMIT_MS=2000" in st)
+ok("systemd-boot-test.sh expects the supervision PASS line",
+   'supervision heartbeat restart_ms=[0-9]+ limit_ms=2000 PASS' in read(os.path.join(IMG, "systemd-boot-test.sh")))
+ok("heartbeat restart delay leaves margin under the 2 s limit (RestartSec <= 1)",
+   re.search(r"^RestartSec=(\d+)(ms|s)?$", read(os.path.join(G, "wcos-heartbeat.service")), re.M) is not None
+   and (lambda g: (int(g[0]) * (1 if g[1] == "ms" else 1000)) <= 1000)(re.search(r"^RestartSec=(\d+)(ms|s)?$", read(os.path.join(G, "wcos-heartbeat.service")), re.M).groups()))
 
 # --- 3. test-only guest-unit injection -----------------------------------------------------
 H = os.path.join(G, "wcos-extra-units")

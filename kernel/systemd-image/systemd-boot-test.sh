@@ -30,6 +30,7 @@ expect "LSM list has bpf"                  "WCOS-SELFTEST: lsm=(.*,)?bpf(,|\$)"
 expect "pstore mounted (ramoops backend)"  "WCOS-SELFTEST: pstore=mounted backend=ramoops"
 expect "watchdog present, systemd arms it" "WCOS-SELFTEST: watchdog=present .*runtime=30s"
 expect "heartbeat restarted after kill -9" "WCOS-SELFTEST: heartbeat restarted "
+expect "heartbeat restart within 2000 ms"  "WCOS-SELFTEST: supervision heartbeat restart_ms=[0-9]+ limit_ms=2000 PASS\$"
 expect "WCOS-SYSTEMD-OK"                   "(^|: )WCOS-SYSTEMD-OK$"
 expect "guest powered off cleanly"         "reboot: Power down"
 grep -a "WCOS-" "$CLEAN" | sed 's/^/  | /'

@@ -48,20 +48,45 @@ if [ -c /dev/watchdog ] && [ -c /dev/watchdog0 ]; then
   say "watchdog=present identity=$(cat /sys/class/watchdog/watchdog0/identity 2>/dev/null) state=$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null) timeout=$(cat /sys/class/watchdog/watchdog0/timeout 2>/dev/null) runtime=$wd"
 else bad watchdog-missing; fi
 
-# supervised-service restart: kill -9 the heartbeat's main process, systemd must restart it
+# supervised-service restart (testing M1 criterion 13: kill -9 restores a supervised service within 2 s).
+# Measured two ways, both in ms: restart_ms = new main process start (systemd's own
+# ExecMainStartTimestampMonotonic) minus the kill time read from /proc/uptime just before the kill
+# (the guest never suspends, so CLOCK_BOOTTIME == CLOCK_MONOTONIC); seen_ms = wall clock from just
+# before the kill until this script polled (every 0.1 s) and saw the new pid. The gate uses restart_ms
+# (the service's recovery time, not our polling latency); it falls back to seen_ms when systemd gives
+# no usable timestamp. Over 2000 ms, or no restart within 10 s, fails the verdict.
+LIMIT_MS=2000
+ms_of_uptime() { read -r up _ < /proc/uptime; f=${up#*.}000; f=${f%"${f#???}"}; f=${f#0}; f=${f#0}; echo $(( ${up%.*} * 1000 + ${f:-0} )); }
+ns_now() { n=$(date +%s%N); case $n in ""|*[!0-9]*) n=$(( $(date +%s) * 1000000000 ));; esac; echo "$n"; }
 U=wcos-heartbeat.service
 i=0; while [ "$(systemctl is-active $U)" != active ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
 p1=$(systemctl show -p MainPID --value $U); n1=$(systemctl show -p NRestarts --value $U)
 say "heartbeat before pid=$p1 restarts=$n1"
-if [ "$p1" -gt 0 ] 2>/dev/null && kill -9 "$p1"; then
-  ok=0; t0=$(date +%s)
-  for i in $(seq 1 60); do
-    sleep 1; p2=$(systemctl show -p MainPID --value $U); n2=$(systemctl show -p NRestarts --value $U)
-    if [ "$p2" -gt 0 ] && [ "$p2" != "$p1" ] && [ "$n2" -gt "$n1" ] && [ "$(systemctl is-active $U)" = active ]; then ok=1; break; fi
-  done
-  if [ $ok = 1 ]; then say "heartbeat restarted pid=$p1->$p2 restarts=$n1->$n2 in $(( $(date +%s) - t0 ))s"
-  else bad heartbeat-not-restarted; say "heartbeat after pid=$p2 restarts=$n2 state=$(systemctl is-active $U)"; fi
-else bad heartbeat-no-mainpid; fi
+if [ "$p1" -gt 0 ] 2>/dev/null; then
+  ok=0; t0=$(ns_now); k0=$(ms_of_uptime)
+  if kill -9 "$p1"; then
+    for i in $(seq 1 100); do
+      sleep 0.1; p2=$(systemctl show -p MainPID --value $U)
+      if [ "$p2" -gt 0 ] && [ "$p2" != "$p1" ]; then
+        n2=$(systemctl show -p NRestarts --value $U)
+        if [ "$n2" -gt "$n1" ] && [ "$(systemctl is-active $U)" = active ]; then ok=1; break; fi
+      fi
+    done
+    seen_ms=$(( ($(ns_now) - t0) / 1000000 ))
+  fi
+  if [ $ok = 1 ]; then
+    em=$(systemctl show -p ExecMainStartTimestampMonotonic --value $U); rms=$seen_ms
+    if [ "$em" -gt 0 ] 2>/dev/null; then
+      m=$(( em / 1000 - k0 )); [ $m -ge 0 ] && [ $m -le $((seen_ms + 100)) ] && rms=$m
+    fi
+    say "heartbeat restarted pid=$p1->$p2 restarts=$n1->$n2 in $((rms / 1000)).$(printf %03d $((rms % 1000)))s restart_ms=$rms seen_ms=$seen_ms"
+    if [ "$rms" -le $LIMIT_MS ]; then say "supervision heartbeat restart_ms=$rms limit_ms=$LIMIT_MS PASS"
+    else say "supervision heartbeat restart_ms=$rms limit_ms=$LIMIT_MS FAIL"; bad heartbeat-restart-slow; fi
+  else
+    say "supervision heartbeat restart_ms=none limit_ms=$LIMIT_MS FAIL"
+    bad heartbeat-not-restarted; say "heartbeat after pid=$(systemctl show -p MainPID --value $U) restarts=$(systemctl show -p NRestarts --value $U) state=$(systemctl is-active $U)"
+  fi
+else say "supervision heartbeat restart_ms=none limit_ms=$LIMIT_MS FAIL"; bad heartbeat-no-mainpid; fi
 
 say "loader-entries=$(ls /efi/loader/entries 2>/dev/null | tr '\n' ' ')"
 # boot assessment (A/B): which entry booted, whether boot-complete.target was reached, and what

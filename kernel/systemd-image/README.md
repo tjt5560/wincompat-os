@@ -10,7 +10,7 @@ ARCHITECTURE.md for supervision, the hardware watchdog, pstore and (later) A/B b
 |---|---|
 | `build-image.sh` | mmdebstrap (Debian trixie from deb.debian.org) + systemd, systemd-sysv, udev, systemd-boot-efi, dbus; GPT raw image `work/wcos-systemd.img` (1666 MB apparent, ~210 MB on disk): ESP (FAT32, 128 MB) + root ext4 (1.5 GB). Needs sudo. |
 | `run-uefi-qemu.sh` | q35, TCG, `-cpu max`, `-smp ${QEMU_SMP:-4}`, `-m 2G`, OVMF_CODE_4M (read-only) + per-run OVMF_VARS copy, `-device i6300esb`, serial to `$QEMU_LOG`, `-nographic`, timeout (`QEMU_TIMEOUT`, 900 s). Every run uses a fresh qcow2 overlay in `work/run-*/`, so the base image is never modified. |
-| `systemd-boot-test.sh` | Boots once and checks 12 markers; prints `systemd-boot-test: N passed, M failed`. Log: `work/systemd-boot-test.log`. |
+| `systemd-boot-test.sh` | Boots once and checks 13 markers; prints `systemd-boot-test: N passed, M failed`. Log: `work/systemd-boot-test.log`. |
 | `pstore-test.sh` | Stretch: pstore round trip (sysrq-c panic → warm reboot in the same QEMU → `dmesg-ramoops` record found). Log: `work/pstore-test.log`. |
 | `guest/` | `wcos-selftest` (+ `.service`), `wcos-heartbeat.service`, `10-wcos-watchdog.conf`; `wcos.slice`, `wcos-app.sysusers.conf` (uid/gid 1001), `wcos.tmpfiles.conf`; boot firewall `wcos-firewall.service` + `wcos-firewall-boot` + `firewall-last-resort.nft` + `network-pre.target` drop-in `10-wcos-firewall-required.network-pre.conf` + live check `wcos-fw-live`; boot assessment `wcos-boot-check` (+ `.service`). |
 | `ab-rollback-test.sh` | A/B rollback test (`MODE=bootcheck` or `watchdog`): builds `work/wcos-systemd-abtest.img` and boots it with reboots in one QEMU; expects 3 failed tries on slot A, then slot B booted and blessed. **Written, not run yet.** |
@@ -62,8 +62,28 @@ Everything it writes is under `work/` (git-ignored); `work/` totals about 430 MB
 8. `/sys/fs/pstore` mounted and ramoops registered as the pstore backend
 9. `/dev/watchdog` + `/dev/watchdog0` exist and systemd's RuntimeWatchdog is 30 s
 10. `kill -9` of wcos-heartbeat's MainPID → systemd restarts it with a new PID and NRestarts +1
-11. `WCOS-SYSTEMD-OK`
-12. the guest powered off cleanly
+    (`WCOS-SELFTEST: heartbeat restarted pid=A->B restarts=N->M in S.mmms restart_ms=<n> seen_ms=<n>`)
+11. supervision timing (testing M1 criterion 13, "SIGKILL restores a supervised service within
+    2 s"): `WCOS-SELFTEST: supervision heartbeat restart_ms=<n> limit_ms=2000 PASS`. The self-test
+    polls every 0.1 s for up to 10 s. `restart_ms` is systemd's own `ExecMainStartTimestampMonotonic`
+    of the new main process minus the kill time read from `/proc/uptime` just before the kill
+    (centisecond resolution, rounded in the unfavourable direction), so polling latency is not
+    counted. `seen_ms` is the wall-clock time from just before the kill until the poll saw the new
+    PID (an upper bound, printed for reference). If systemd gives no plausible timestamp the gate
+    falls back to `seen_ms`. `restart_ms > 2000` prints `... FAIL` and adds `heartbeat-restart-slow`
+    to `WCOS-SYSTEMD-FAIL`; no restart within 10 s prints `restart_ms=none ... FAIL` and adds
+    `heartbeat-not-restarted`. The guest shell is dash and Debian coreutils (fractional `sleep`,
+    `date +%s%N`) are present; `test_gate.py` covers the pass, slow and no-restart paths offline.
+12. `WCOS-SYSTEMD-OK`
+13. the guest powered off cleanly
+
+**Restart-delay budget for real services.** Recovery time is roughly `RestartSec` plus a few tens of
+ms of systemd work, so a service can only meet the 2 s criterion if its `RestartSec` is well under
+2 s. `wcos-heartbeat.service` uses `Restart=always RestartSec=1`. Services that must meet criterion 13
+(for example the security broker, which currently has `Restart=on-failure` and `RestartSec=2s`, so
+it would take over 2 s) need `RestartSec` of about 1 s or less, and `Restart=always` if a clean exit
+must also come back. A service that is killed repeatedly is rate-limited by `StartLimitIntervalSec` /
+`StartLimitBurst` (defaults: 5 starts in 10 s), which this test (one kill) does not reach.
 
 `pstore-test.sh` additionally verifies a sysrq-c panic is written to ramoops and found after
 the warm reboot (systemd-pstore moves it to `/var/lib/systemd/pstore/dmesg-ramoops-0`; the test
