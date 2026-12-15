@@ -372,13 +372,18 @@ with tempfile.TemporaryDirectory() as _rd:
           "diag lines all start with 'diag: ' and end with 'diag: end': %r" % _said[-3:])
     check(any(x == "diag: stdout | wine-out-line" for x in _said) and any(x == "diag: stderr | wine-err-line" for x in _said),
           "diag shows the captured stdout and stderr tails")
-    for _tag in ("begin", "ps", "prefix", "journal", "mem"):
+    for _tag in ("begin", "ps", "prefix", "winedirs", "journal", "mem"):
         check(any(x.startswith("diag: %s | " % _tag) for x in _said), "diag has a %s section" % _tag)
     check(len(_said) <= G.DIAG_MAX_LINES, "diag stays within %d lines (%d)" % (G.DIAG_MAX_LINES, len(_said)))
     _said.clear()
-    _r = G.run_first_launch(["sh", "-c", "echo ok-out; echo ok-err >&2; exit 3"], 10, "/", G.time.time())
-    check(_r.returncode == 3 and _r.stdout == "ok-out\n" and _r.stderr == "ok-err\n" and not _said,
-          "run_first_launch without a timeout returns rc/stdout/stderr like sh() and prints no diag")
+    _r = G.run_first_launch(["sh", "-c", "echo ok-out; echo ok-err >&2; exit 0"], 10, "/", G.time.time())
+    check(_r.returncode == 0 and _r.stdout == "ok-out\n" and _r.stderr == "ok-err\n" and not _said,
+          "run_first_launch: a good first launch returns rc/stdout/stderr like sh() and prints no diag")
+    _r = G.run_first_launch(["sh", "-c", "echo bad-out; echo bad-err >&2; exit 53"], 10, "/", G.time.time())
+    check(_r.returncode == 53 and _r.stdout == "bad-out\n" and _said and _said[-1] == "diag: end"
+          and any("exited rc=53" in x for x in _said) and any(x == "diag: stderr | bad-err" for x in _said)
+          and any(x.startswith("diag: winedirs | windows/system32 exists=") for x in _said),
+          "run_first_launch: a failed first launch (rc=53) gets the diag too, with the wine dirs: %r" % _said[:3])
 G.say, G.RUN_DIR, G.FIRST_OUT, G.FIRST_ERR, G.PREFIX_DIR = _orig
 _big = ["x"] * 1000
 _orig_sel = G.diag_ps_select
@@ -414,6 +419,15 @@ with tempfile.TemporaryDirectory() as _ho:
     _h = os.path.join(_ho, "o", "host.out")
     check(_r.returncode == 0 and os.path.exists(_h) and "LAUNCHSCAN: staged 7zip payload" in open(_h).read()
           and "LAUNCHSCAN: staged 7zip payload" in _r.stdout, "host.out keeps the script's own output (and stdout still has it)")
+
+with tempfile.TemporaryDirectory() as _wp:
+    os.makedirs(os.path.join(_wp, "drive_c", "windows", "system32"))
+    open(os.path.join(_wp, "drive_c", "windows", "system32", "KERNEL32.dll"), "w").close()
+    open(os.path.join(_wp, "system.reg"), "w").write("WINE REGISTRY Version 2\n;; All keys relative to \\Machine\n\n#arch=win64\n")
+    open(os.path.join(_wp, ".update-timestamp"), "w").write("1750000000\n")
+    _wd = G.diag_wine_dirs(_wp)
+    check(_wd == ["windows/system32 exists=yes entries=1 kernel32.dll=yes", "windows/syswow64 exists=no (No such file or directory)",
+                  "system.reg arch=win64", ".update-timestamp 1750000000"], "diag wine dirs: %r" % _wd)
 
 print("test_launch_scan: OK" if not failures else "test_launch_scan: FAILED (%d)" % len(failures))
 sys.exit(1 if failures else 0)

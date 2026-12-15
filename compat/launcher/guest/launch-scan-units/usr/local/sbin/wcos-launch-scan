@@ -478,12 +478,41 @@ def _cmd_text(argv, timeout=30):
         return "(%s failed: %s)" % (argv[0], e)
 
 
-def first_launch_diag(child_pid, elapsed):
+def diag_wine_dirs(prefix):
+    """The bits that tell whether wineboot finished: system32/syswow64 (entries, kernel32.dll), the prefix arch in
+    system.reg and .update-timestamp."""
+    out = []
+    for sub in ("system32", "syswow64"):
+        d = os.path.join(prefix, "drive_c", "windows", sub)
+        try:
+            names = os.listdir(d)
+            out.append("windows/%s exists=yes entries=%d kernel32.dll=%s" % (sub, len(names),
+                       "yes" if any(n.lower() == "kernel32.dll" for n in names) else "no"))
+        except OSError as e:
+            out.append("windows/%s exists=no (%s)" % (sub, e.strerror))
+    arch = "-"
+    try:
+        with open(os.path.join(prefix, "system.reg"), errors="replace") as f:
+            for _ in range(10):
+                l = f.readline()
+                if l.startswith("#arch="):
+                    arch = l.strip()[6:]
+                    break
+    except OSError:
+        pass
+    out.append("system.reg arch=%s" % arch)
+    ts = _read(os.path.join(prefix, ".update-timestamp")).strip()
+    out.append(".update-timestamp %s" % (ts[:40] if ts else "missing"))
+    return out
+
+
+def first_launch_diag(child_pid, elapsed, why="still running"):
     """All diag lines (without the marker), bounded to DIAG_MAX_LINES - 2."""
     secs = []
-    secs.append(("begin", ["first launch pid=%s still running after %ss; budget %d s" % (child_pid, elapsed, FIRST_LAUNCH_BUDGET)]))
+    secs.append(("begin", ["first launch pid=%s %s after %ss; budget %d s" % (child_pid, why, elapsed, FIRST_LAUNCH_BUDGET)]))
     secs.append(("ps", diag_ps_select(_cmd_text(["ps", "-eo", "pid,ppid,user,stat,etimes,pcpu,rss,args"]))))
     secs.append(("prefix", diag_prefix_listing(PREFIX_DIR)))
+    secs.append(("winedirs", diag_wine_dirs(PREFIX_DIR)))
     secs.append(("stdout", diag_tail(FIRST_OUT)))
     secs.append(("stderr", diag_tail(FIRST_ERR)))
     secs.append(("journal", diag_journal_select(_cmd_text(["journalctl", "-b", "--no-pager", "-o", "short-monotonic",
@@ -499,9 +528,9 @@ def first_launch_diag(child_pid, elapsed):
     return out
 
 
-def emit_first_launch_diag(child_pid, elapsed):
+def emit_first_launch_diag(child_pid, elapsed, why="still running"):
     try:
-        lines = first_launch_diag(child_pid, elapsed)
+        lines = first_launch_diag(child_pid, elapsed, why)
     except Exception as e:   # diagnostics must never turn a TIMEOUT into a FAIL
         lines = ["diag error %s: %s" % (type(e).__name__, diag_clean(str(e)))]
     for l in lines:
@@ -526,6 +555,8 @@ def run_first_launch(argv, timeout, cwd, t0):
             except subprocess.TimeoutExpired:
                 pass
             raise FirstLaunchTimeout(elapsed)
+    if rc != 0:   # a failed first launch (e.g. a half-made prefix) gets the same bounded diag, after it exited
+        emit_first_launch_diag(p.pid, "%.0f" % (time.time() - t0), "exited rc=%d" % rc)
     return subprocess.CompletedProcess(argv, rc, _read(FIRST_OUT), _read(FIRST_ERR))
 
 
