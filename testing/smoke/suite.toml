@@ -270,7 +270,10 @@ timeout = 1800
 [[test]]
 name = "phase1.launcher-scopes"
 cmd = "testing/smoke/phase1/pending.sh scopes"
+# Strict since a2a8df4 (guest-verified 04:35 EST at 84bed76): exit 77 / SKIP is a failure (Phase 1 exit 6).
+skip_exit_code = false
 expect_stdout = ["PHASE1-SCOPES: 2 apps, 2 scopes PASS"]
+forbid_stdout = ["PHASE1-SCOPES: SKIP", "phase1 scopes: SKIP", "PHASE1-SCOPES: 2 apps, 2 scopes FAIL"]
 tags = ["slow", "phase1", "boot", "compat"]
 timeout = 1800
 
