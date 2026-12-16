@@ -38,15 +38,34 @@ if command -v python3 >/dev/null 2>&1; then
   check "json PE32 machine, no coverage block" jq_py "d['format']=='PE32' and d['machine']=='i386' and d['coverage'] is None" <<<"$out"
   check "json report without --coverage has no implemented flags" bash -c '! grep -q implemented' <<<"$out"
   tmp=$(mktemp -d)
-  python3 - "$FIX/msgbox.exe" "$tmp/evil.exe" <<'PY2'
-import sys
-b = open(sys.argv[1], "rb").read()
-old = b"\x79\x01ExitProcess\0"  # hint/name entry (hint 377) in the import table
-assert b.count(old) == 1
-open(sys.argv[2], "wb").write(b.replace(old, b'\x79\x01Ex"t\\Pr\x01\xe9ss\0'))
+  # Patch the ExitProcess hint/name entry of msgbox.exe into a hostile name of the same length.
+  # CI rebuilds the fixtures with the runner's mingw-w64 ('make fixtures'), and the import *hint*
+  # (the export-table index of ExitProcess) differs between mingw-w64 releases. So the hint is read
+  # from the CLI's own report of the unpatched image instead of being hard-coded; a hard-coded
+  # b"\x79\x01ExitProcess\0" made the patch step abort on the runner, evil.exe was never written,
+  # and the JSON check then failed on empty input.
+  base_impl=$(python3 - "$BIN" "$FIX/msgbox.exe" "$tmp/evil.exe" 2>"$tmp/patch.err" <<'PY2'
+import json, struct, subprocess, sys
+bin_, src, dst = sys.argv[1:4]
+img = open(src, "rb").read()
+rep = json.loads(subprocess.run([bin_, "--coverage", "--json", src], capture_output=True, check=True).stdout)
+fns = [f for d in rep["imports"]["dlls"] for f in d["functions"] if f.get("name") == "ExitProcess"]
+assert len(fns) == 1, "expected exactly one ExitProcess import in %s, report has %r" % (src, fns)
+old = struct.pack("<H", fns[0]["hint"]) + b"ExitProcess\0"  # hint/name entry in the import table
+assert img.count(old) == 1, "hint/name entry %r found %d times in %s" % (old, img.count(old), src)
+open(dst, "wb").write(img.replace(old, struct.pack("<H", fns[0]["hint"]) + b'Ex"t\\Pr\x01\xe9ss\0'))
+print(rep["coverage"]["implemented"])
 PY2
-  out=$("$BIN" --coverage --json "$tmp/evil.exe")
-  check "json escapes hostile import name" jq_py "d['imports']['dlls'][0]['functions'][0]['name'] == 'Ex\"t\\\\Pr\\x01\\xe9ss' and d['imports']['dlls'][0]['functions'][0]['implemented'] is False and d['coverage']['implemented'] == 1" <<<"$out"
+  )
+  check "hostile-name fixture patched (ExitProcess entry located)" [ -s "$tmp/evil.exe" ]
+  out=$("$BIN" --coverage --json "$tmp/evil.exe" 2>"$tmp/evil.err")
+  # ExitProcess is implemented by the shim, so renaming it must lower the implemented count by exactly one.
+  check "json escapes hostile import name" jq_py "[f for dl in d['imports']['dlls'] for f in dl['functions'] if f.get('name') == 'Ex\"t\\\\Pr\\x01\\xe9ss'] and [f for dl in d['imports']['dlls'] for f in dl['functions'] if f.get('name') == 'Ex\"t\\\\Pr\\x01\\xe9ss'][0]['implemented'] is False and d['coverage']['implemented'] == $base_impl - 1" <<<"$out"
+  if [ "$fail" -gt 0 ]; then
+    echo "  --- diagnostics for the hostile-name checks (only shown when something failed) ---"
+    sed 's/^/  patch.err: /' "$tmp/patch.err"; sed 's/^/  evil.err: /' "$tmp/evil.err"
+    printf '%s\n' "$out" | head -c 1500 | sed 's/^/  evil.json: /'
+  fi
   check "json output is pure ASCII" bash -c '! LC_ALL=C grep -qP "[^\x00-\x7f]"' <<<"$out"
   rm -rf "$tmp"
   out=$("$BIN" --json /etc/hostname 2>/dev/null); rc=$?
