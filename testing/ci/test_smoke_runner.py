@@ -113,9 +113,15 @@ class AccelResolution(unittest.TestCase):
 
     def test_both_set_and_disagreeing(self):
         m = self.m(WCOS_QEMU_ACCEL="tcg", QEMU_ACCEL="kvm")
-        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("tcg", "WCOS_QEMU_ACCEL"))
+        # coordinator ruling: on a conflict the label follows QEMU_ACCEL (reverses 9d36da3)
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("kvm", "QEMU_ACCEL"))
         c = m["qemu_accel_conflict"]
-        self.assertEqual((c["WCOS_QEMU_ACCEL"], c["QEMU_ACCEL"], c["labelled"]), ("tcg", "kvm", "tcg"))
+        self.assertEqual((c["WCOS_QEMU_ACCEL"], c["QEMU_ACCEL"], c["labelled"]), ("tcg", "kvm", "kvm"))
+
+    def test_conflict_the_other_way_also_follows_qemu_accel(self):
+        m = self.m(WCOS_QEMU_ACCEL="kvm", QEMU_ACCEL="tcg")
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("tcg", "QEMU_ACCEL"))
+        self.assertEqual(m["qemu_accel_conflict"]["labelled"], "tcg")
 
 
 class EndToEnd(unittest.TestCase):
@@ -218,8 +224,10 @@ class AccelEndToEnd(EndToEnd):
         self.assertIn("smoke: WARNING: WCOS_QEMU_ACCEL=tcg and QEMU_ACCEL=kvm disagree", p.stderr)
         self.assertIn("run-uefi-qemu.sh) boot with QEMU_ACCEL=kvm", p.stderr)
         s = self.summary()
+        self.assertIn("labelling accel kvm from QEMU_ACCEL", p.stderr)
+        self.assertIn("[runner box, accel kvm]", p.stdout)
         self.assertEqual((s["machine"]["qemu_accel"], s["machine"]["qemu_accel_source"]),
-                         ("tcg", "WCOS_QEMU_ACCEL"))
+                         ("kvm", "QEMU_ACCEL"))
         self.assertEqual(s["machine"]["qemu_accel_conflict"]["QEMU_ACCEL"], "kvm")
         # summary.json records the conflict in the machine block (top-level "warnings" is import-only)
         self.assertEqual(s["machine"]["qemu_accel_conflict"]["WCOS_QEMU_ACCEL"], "tcg")
@@ -229,6 +237,60 @@ class AccelEndToEnd(EndToEnd):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertNotIn("WARNING", p.stderr)
         self.assertNotIn("qemu_accel_conflict", self.summary()["machine"])
+
+
+class PerTestAccel(unittest.TestCase):
+    """Each boot test records the accel it printed, or "unknown"."""
+
+    def test_parse_boot_lines(self):
+        cases = {
+            "booting kernel/boot/work/bzImage-wcos with accel=tcg\n": "tcg",
+            "booting kernel/boot/work/bzImage-wcos + /x/rootfs-wine.ext4 (accel=tcg)\n": "tcg",
+            "booting /x/wcos-systemd.img (UEFI, accel=kvm, smp=4), serial log: /x/log\n": "kvm",
+            "booting /x/wcos-systemd.img (UEFI, accel=KVM, smp=4)\r\n": "kvm",
+            "guest output\nWCOS-RUN: test=boot accel=whpx exit=0 secs=12.5\n": "whpx",
+            "run-wcos: accel=auto -> kvm (/dev/kvm usable)\nrun-wcos: booting test=boot accel=kvm cpu=max\n": "kvm",
+            "run-wcos: accel=auto -> kvm (/dev/kvm usable)\n": "unknown",
+            "qemu-system-x86_64 -machine q35,accel=kvm -cpu max\n": "unknown",  # not a boot announcement
+            "nothing about the accelerator\n": "unknown",
+            "": "unknown",
+        }
+        for out, want in cases.items():
+            with self.subTest(out=out):
+                self.assertEqual(smoke.parse_test_accel(out), want)
+
+    def test_two_different_accels_are_mixed(self):
+        out = "booting a (accel=tcg)\nbooting b (accel=kvm)\n"
+        self.assertEqual(smoke.parse_test_accel(out), "mixed")
+        self.assertEqual(smoke.parse_test_accel("booting a (accel=tcg)\nbooting b (accel=tcg)\n"), "tcg")
+
+    def test_which_tests_are_boot_tests(self):
+        self.assertTrue(smoke.is_boot_test({"name": "x", "tags": ["slow", "boot"]}))
+        self.assertTrue(smoke.is_boot_test({"name": "boot.qemu.fwcheck", "tags": ["slow", "qemu"]}))
+        self.assertFalse(smoke.is_boot_test({"name": "compat.peloader", "tags": ["fast", "compat"]}))
+
+    def test_summary_records_per_test_accel_for_boot_tests_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            suite = d / "suite.toml"
+            suite.write_text(
+                '[[test]]\nname = "boot.qemu.fake-tcg"\n'
+                '''cmd = "echo 'booting fake.img (UEFI, accel=tcg, smp=4)'"''' + '\ntags = ["slow", "boot"]\n\n'
+                '[[test]]\nname = "boot.qemu.fake-silent"\ncmd = "echo no accel here"\ntags = ["slow"]\n\n'
+                '[[test]]\nname = "boot.qemu.fake-skipped"\ncmd = "echo SKIP: nope; exit 77"\ntags = ["boot"]\n\n'
+                '''[[test]]\nname = "plain"\ncmd = "echo 'booting x with accel=kvm'"''' + '\ntags = ["fast"]\n')
+            p = subprocess.run([sys.executable, str(SMOKE), "--suite", str(suite), "--tags", "all",
+                                "--results-dir", str(d / "results")], capture_output=True, text=True,
+                               env=clean_env(), timeout=60)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            runs = [x for x in (d / "results").iterdir() if x.is_dir() and not x.is_symlink()]
+            self.assertEqual(len(runs), 1, runs)
+            res = {r["name"]: r for r in json.loads((runs[0] / "summary.json").read_text())["results"]}
+            self.assertEqual(res["boot.qemu.fake-tcg"]["accel"], "tcg")
+            self.assertEqual(res["boot.qemu.fake-silent"]["accel"], "unknown")
+            self.assertEqual(res["boot.qemu.fake-skipped"]["status"], "skip")
+            self.assertEqual(res["boot.qemu.fake-skipped"]["accel"], "unknown")
+            self.assertNotIn("accel", res["plain"])
 
 
 if __name__ == "__main__":

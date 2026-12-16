@@ -20,8 +20,12 @@ testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
                  <YYYYmmdd-HHMMSS>-<runner>-<4 hex>. $WCOS_QEMU_ACCEL (e.g. whpx, tcg, kvm) is
                  recorded as machine.qemu_accel; default "tcg" on Linux, "unknown" elsewhere.
                  If it is unset, $QEMU_ACCEL is used instead (source "QEMU_ACCEL"). If both are
-                 set and differ, a warning goes to stderr and summary.json records
-                 machine.qemu_accel_conflict.
+                 set and differ, the label follows QEMU_ACCEL (coordinator ruling), a warning goes
+                 to stderr and summary.json records machine.qemu_accel_conflict.
+                 Each boot test (tag "boot", or a name starting with "boot.") also gets a per-test
+                 "accel" field in summary.json, parsed from its own output: the accel= value on its
+                 "booting ... accel=..." / "WCOS-RUN: ... accel=..." lines ("mixed" if they differ,
+                 "unknown" if there is none).
 
 Import mode (mini PC results): evaluates logs produced elsewhere (e.g. kernel/minipc/run-wcos.ps1 on
 the test mini PC, copied back to the box) against a suite entry's expect_exit, expect_stdout and
@@ -159,16 +163,19 @@ def resolve_accel(env):
     environment. The kernel UEFI scripts (kernel/systemd-image/run-uefi-qemu.sh) boot with
     QEMU_ACCEL (default tcg) and never read WCOS_QEMU_ACCEL; kernel/boot/run-qemu.sh and
     wine-boot-test.sh pick kvm when /dev/kvm is writable, else tcg, and read neither variable.
-    So when both are set and disagree, the label follows WCOS_QEMU_ACCEL but the UEFI scripts
-    booted with QEMU_ACCEL: that is recorded as a conflict (and warned about on stderr)."""
+    So when both are set and disagree, the label follows QEMU_ACCEL, the value the UEFI scripts
+    boot with (coordinator ruling; this reverses the 9d36da3 choice of WCOS_QEMU_ACCEL), and the
+    disagreement is recorded as a conflict (and warned about on stderr)."""
     wcos = env.get("WCOS_QEMU_ACCEL", "").strip().lower()
     qemu = env.get("QEMU_ACCEL", "").strip().lower()
     default = "tcg" if sys.platform.startswith("linux") else "unknown"
     conflict = None
     if wcos and qemu and wcos != qemu:
-        conflict = {"WCOS_QEMU_ACCEL": wcos, "QEMU_ACCEL": qemu, "labelled": wcos,
+        conflict = {"WCOS_QEMU_ACCEL": wcos, "QEMU_ACCEL": qemu, "labelled": qemu,
                     "note": "kernel UEFI scripts (run-uefi-qemu.sh) boot with QEMU_ACCEL="
-                            f"{qemu}; the label follows WCOS_QEMU_ACCEL={wcos}"}
+                            f"{qemu}; the label follows QEMU_ACCEL={qemu}"}
+    if conflict:
+        return qemu, "QEMU_ACCEL", conflict
     if wcos:
         return wcos, "WCOS_QEMU_ACCEL", conflict
     if qemu:
@@ -239,12 +246,40 @@ def evaluate(t, out, code, timed_out=False, limit=None):
     return ("timeout" if timed_out else ("fail" if problems else "pass")), "; ".join(problems)
 
 
+ACCEL_LINE_RE = re.compile(r"(?:^|[\s,(])accel=([A-Za-z0-9_-]+)")
+
+
+def is_boot_test(t):
+    """A boot test: tagged "boot", or named boot.* ."""
+    return "boot" in t.get("tags", []) or str(t.get("name", "")).startswith("boot.")
+
+
+def parse_test_accel(out):
+    """Accelerator a boot test reported in its own output, or "unknown".
+
+    Reads accel=<value> from lines that announce the boot ("booting ... accel=tcg", "(UEFI, accel=kvm, ...)")
+    or end a mini PC run ("WCOS-RUN: test=boot accel=kvm ..."). Values are lower-cased; "auto" (an unresolved
+    request such as "accel=auto -> kvm") is ignored. Several different values give "mixed"."""
+    vals = []
+    for line in out.replace("\r", "").split("\n"):
+        if "booting" not in line and "WCOS-RUN:" not in line:
+            continue
+        for v in ACCEL_LINE_RE.findall(line):
+            v = v.lower()
+            if v != "auto" and v not in vals:
+                vals.append(v)
+    if not vals:
+        return "unknown"
+    return vals[0] if len(vals) == 1 else "mixed"
+
+
 def run_test(t, outdir):
     name = t["name"]
     base = {"name": name, "cmd": t["cmd"], "tags": t.get("tags", [])}
     missing = [r for r in t.get("requires", []) if not shutil.which(r)]
     if missing:
-        return {**base, "status": "skip", "reason": "missing " + ", ".join(missing), "seconds": 0.0}
+        return add_test_accel(t, {**base, "status": "skip", "reason": "missing " + ", ".join(missing),
+                                  "seconds": 0.0}, "")
     limit = t.get("timeout", 120)
     start = time.monotonic()
     p = subprocess.Popen(["bash", "-c", t["cmd"]], cwd=ROOT, stdin=subprocess.DEVNULL, text=True,
@@ -274,6 +309,13 @@ def run_test(t, outdir):
     allb = booted_images(out)
     if allb:
         res["booted_images"] = allb
+    return add_test_accel(t, res, out)
+
+
+def add_test_accel(t, res, out):
+    """Give a boot test its per-test accel field (from its output; "unknown" if missing or not run)."""
+    if is_boot_test(t):
+        res["accel"] = parse_test_accel(out or "")
     return res
 
 
@@ -344,8 +386,9 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
     try:
         data = src.read_bytes()
     except OSError as e:
-        return {**res, "status": "fail", "reason": f"cannot read log {src}: {e.strerror}", "seconds": 0.0,
-                "exit": exit_code, "source_log_sha256": None, "copied_log": None, "wcos_run": None}
+        return add_test_accel(t, {**res, "status": "fail", "reason": f"cannot read log {src}: {e.strerror}",
+                                  "seconds": 0.0,
+                "exit": exit_code, "source_log_sha256": None, "copied_log": None, "wcos_run": None}, "")
     sha = hashlib.sha256(data).hexdigest()
     stem = re.sub(r"[^A-Za-z0-9._-]", "_", name)
     copy_name, k = f"{stem}.log", 2
@@ -383,7 +426,7 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
     allb = booted_images(out)
     if allb:
         res["booted_images"] = allb
-    return res
+    return add_test_accel(t, res, out)
 
 
 def write_junit(results, path, meta):
@@ -671,7 +714,7 @@ def main():
         if conflict:
             msg = (f"smoke: WARNING: WCOS_QEMU_ACCEL={conflict['WCOS_QEMU_ACCEL']} and "
                    f"QEMU_ACCEL={conflict['QEMU_ACCEL']} disagree; labelling accel "
-                   f"{conflict['labelled']} from WCOS_QEMU_ACCEL, but the kernel UEFI scripts "
+                   f"{conflict['labelled']} from QEMU_ACCEL, because the kernel UEFI scripts "
                    f"(run-uefi-qemu.sh) boot with QEMU_ACCEL={conflict['QEMU_ACCEL']}")
             print(msg, file=sys.stderr, flush=True)
             warnings.append(msg)
