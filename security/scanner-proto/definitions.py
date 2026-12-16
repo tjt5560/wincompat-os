@@ -378,6 +378,90 @@ def verify_set(slot_dir: str, keys: dict, backend=None) -> dict:
     return m
 
 
+# ----------------------------------------------------------------------------- optional Rust verifier
+
+VERIFIER_TIMEOUT = 30.0
+VERIFIER_OUTPUT_MAX = 4096
+_VERIFY_OK_RE = re.compile(r"wcos-verify: ok sequence=([0-9]{1,16}) version=([0-9A-Za-z][0-9A-Za-z._+-]{0,63}) "
+                           r"key_id=([0-9a-f]{16}) files=([0-9]{1,4})\n")
+
+
+def _printable(raw: bytes, limit: int = 200) -> str:
+    """Child output is untrusted text: ASCII printable only, bounded, so it cannot forge log lines."""
+    return "".join(c if " " <= c <= "~" else "?" for c in raw.decode("ascii", "replace").strip())[:limit]
+
+
+class RustVerifier:
+    """Optional second opinion from the Rust `wcos-verify` binary (security/rust-verifier/).
+
+    Coordinator ruling Q4: the verifier only returns verdicts; DefinitionStore keeps the A/B store,
+    state.json and rollback. This Python module stays the reference. When a RustVerifier is configured,
+    an update is installed only if BOTH accept it and agree on sequence, version, key_id and file count.
+    Everything else rejects the update (fail closed, never fail open):
+      verifier_unavailable  path not absolute, missing, not an executable regular file, cannot start,
+                            timed out, killed by a signal, or exit 2 (usage or I/O error), or exit 0
+                            with output that is not the documented ok line
+      verifier_disagree     Python accepted but Rust rejected (exit 1), or the two report different
+                            metadata
+    The binary gets the same apply-time policy inputs Python used (highest_sequence, last_time, now)
+    and its own --keys directory, so it loads the trust store independently. Exit codes 0/1/2 (Q5)."""
+
+    def __init__(self, binary: str, keys_dir: str, timeout: float = VERIFIER_TIMEOUT):
+        self.binary, self.keys_dir, self.timeout = binary, keys_dir, float(timeout)
+
+    def _unavailable(self, why: str):
+        return DefinitionsError("verifier_unavailable", f"Rust verifier {why}; update rejected (fail closed)")
+
+    def _argv(self, slot_dir: str, highest_sequence: int, last_time: int, now: float) -> list:
+        b = self.binary
+        if not isinstance(b, str) or not os.path.isabs(b):
+            raise self._unavailable("path must be absolute")
+        try:
+            st = os.stat(b)
+        except OSError as e:
+            raise self._unavailable(f"is missing ({e.strerror or e})") from None
+        if not stat.S_ISREG(st.st_mode) or not os.access(b, os.X_OK):
+            raise self._unavailable("is not an executable regular file")
+        return [b, "defs", "--source", slot_dir, "--keys", self.keys_dir,
+                "--highest-sequence", str(int(highest_sequence)), "--last-time", str(int(last_time)),
+                "--now", str(int(now))]
+
+    def check(self, slot_dir: str, m: dict, highest_sequence: int, last_time: int, now: float) -> tuple:
+        """-> (sequence, version, key_id, files) when Rust agrees with the Python manifest m; else raises."""
+        argv = self._argv(slot_dir, highest_sequence, last_time, now)
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 close_fds=True, start_new_session=True,
+                                 env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        except OSError as e:
+            raise self._unavailable(f"could not start ({e.strerror or e})") from None
+        try:
+            out, err = p.communicate(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+            p.communicate()
+            raise self._unavailable(f"timed out after {self.timeout:g} s") from None
+        rc = p.returncode
+        if rc == 1:
+            raise DefinitionsError("verifier_disagree",
+                                   f"Python accepted the set but the Rust verifier rejected it: {_printable(err)}")
+        if rc != 0:
+            why = f"was killed by signal {-rc}" if rc < 0 else f"failed with exit {rc}"
+            raise self._unavailable(f"{why}: {_printable(err)}")
+        mo = _VERIFY_OK_RE.fullmatch(out.decode("ascii", "replace")) if len(out) <= VERIFIER_OUTPUT_MAX else None
+        if mo is None:
+            raise self._unavailable(f"exited 0 without the documented ok line: {_printable(out)!r}")
+        got = (int(mo.group(1)), mo.group(2), mo.group(3), int(mo.group(4)))
+        want = (m["sequence"], m["version"], m["key_id"], len(m["files"]))
+        if got != want:
+            raise DefinitionsError("verifier_disagree",
+                                   f"Rust verifier reports sequence/version/key_id/files {got}, Python {want}")
+        return got
+
+
 # ----------------------------------------------------------------------------- validators
 
 def default_validator(staged_dir: str) -> None:
@@ -417,9 +501,10 @@ class DefinitionStore:
     """root/state.json (commit point), root/slots/{A,B}/, root/current -> slot symlink (convenience)."""
 
     def __init__(self, root: str, keys: dict, now=time.time, validator=default_validator,
-                 health_check=None, backend: str | None = None):
+                 health_check=None, backend: str | None = None, rust_verifier: RustVerifier | None = None):
         self.root, self.keys, self.now = os.path.abspath(root), keys, now
         self.validator, self.health_check, self.backend = validator, health_check, backend
+        self.rust_verifier = rust_verifier       # optional second verdict on apply; None = Python only
         self.slots = os.path.join(self.root, "slots")
 
     # test hook: tests make this raise to simulate a crash between any two steps
@@ -562,6 +647,9 @@ class DefinitionStore:
                 _fsync_dir(dpath)
             self._step("files_staged")
             verify_set(staging, self.keys, self.backend)       # what we wrote is what was signed
+            if self.rust_verifier is not None:                  # both must accept the staged copy
+                self.rust_verifier.check(staging, m, s["highest_sequence"], s["last_time"], now)
+                self._step("rust_verified")
             self.validator(staging)
             self._step("validated")
             target = "B" if s["active"] == "A" else "A"

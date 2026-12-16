@@ -44,6 +44,9 @@ rules/NAME.yar    YARA rules (NAME: letters, digits, . _ -, up to 100 chars; .ya
 6. Copy each listed file with `O_NOFOLLOW` opens, bounded reads, exact size and SHA-256. Symlinks, missing or altered files reject the set.
 7. Test-load the staged set (rules must compile, block list must parse). Optional health check: start the sandboxed engine on it and require
    it to detect a generated EICAR file.
+   Optional second verdict (Dec 16, 2026): with `--rust-verifier BIN` the Rust `wcos-verify` CLI also checks the staged copy with
+   the same policy inputs; the set is installed only if both verifiers accept and agree, and a missing or failing binary rejects it
+   (`verifier_unavailable`, `verifier_disagree`). Python stays the reference (coordinator ruling Q4).
 8. Install into the inactive slot, then commit by atomically replacing `state.json` (the only commit point), fsyncing files and directories.
    If the health check fails after the commit the client rolls back to the previous set by itself; the failed sequence number stays burned.
 

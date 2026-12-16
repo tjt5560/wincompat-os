@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """wcos-defs: install and manage signed definition sets (prototype). Client side only: no signing.
 
-  wcos_defs.py apply  --source DIR --store DIR --keys DIR [--health-check] [--json]
+  wcos_defs.py apply  --source DIR --store DIR --keys DIR [--health-check] [--rust-verifier BIN] [--json]
   wcos_defs.py verify --source DIR --keys DIR [--json]        check signature and file hashes, install nothing
   wcos_defs.py status --store DIR --keys DIR [--json]
   wcos_defs.py rollback --store DIR --keys DIR [--json]
 
 Exit codes: 0 success; 2 any failure (fail closed, one line on stderr: "wcos-defs: <code>: <message>").
 Project-owner decision 2026-12-14 (fail-closed): every error exits 2. See docs/security/DEFINITIONS_UPDATE.md.
+
+--rust-verifier BIN (optional): also ask the Rust wcos-verify binary (absolute path) for a verdict on the staged
+set. Python stays the default and the reference; the update is installed only if both accept and agree. A missing
+or failing binary, or any disagreement, rejects the update (codes verifier_unavailable, verifier_disagree).
 """
 import argparse
 import json
@@ -35,6 +39,8 @@ def main(argv=None) -> int:
         if name == "apply":
             p.add_argument("--health-check", action="store_true",
                            help="start the sandboxed engine on the new set; roll back automatically if it fails")
+            p.add_argument("--rust-verifier", metavar="BIN",
+                           help="absolute path of wcos-verify; both verifiers must accept (fail closed)")
     a = ap.parse_args(argv)
     try:
         keys = d.load_keys(a.keys)
@@ -43,7 +49,9 @@ def main(argv=None) -> int:
             out = {"valid": True, "sequence": m["sequence"], "version": m["version"], "expires": m["expires"],
                    "files": len(m["files"])}
         else:
-            store = d.DefinitionStore(a.store, keys, health_check=d.engine_health_check if getattr(a, "health_check", False) else None)
+            rv = getattr(a, "rust_verifier", None)
+            store = d.DefinitionStore(a.store, keys, health_check=d.engine_health_check if getattr(a, "health_check", False) else None,
+                                      rust_verifier=d.RustVerifier(rv, a.keys) if rv is not None else None)
             if a.cmd == "apply":
                 out = store.apply(a.source)
             elif a.cmd == "rollback":

@@ -40,16 +40,16 @@ file's SHA-256 or the checksum recorded in \`Cargo.lock\`. Transitive dependenci
 | digest | 0.10.7 | MIT OR Apache-2.0 | 9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292 | Transitive |
 | ed25519 | 2.2.3 | Apache-2.0 OR MIT | 115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53 | Transitive |
 | ed25519-dalek | 2.2.0 | BSD-3-Clause | 70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9 | Direct (verifier, fuzz) |
-| fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | 28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d | Transitive |
+| fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | 28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d | Transitive (only with `--cfg curve25519_dalek_backend="fiat"`, which WCOS never sets); **stub**, see notes (Dec 16, 2026) |
 | find-msvc-tools | 0.1.18 | MIT OR Apache-2.0 | 4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1 | Transitive (fuzz only) |
 | generic-array | 0.14.7 | MIT | 85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a | Transitive |
-| getrandom | 0.4.4 | MIT OR Apache-2.0 | 5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f | Transitive (fuzz only) |
+| getrandom | 0.4.4 | MIT OR Apache-2.0 | 5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f | Transitive (fuzz only; jobserver needs it on Windows only); **stub**, see notes (Dec 16, 2026) |
 | jobserver | 0.1.35 | MIT OR Apache-2.0 | 1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3 | Transitive (fuzz only) |
 | libc | 0.2.191 | MIT OR Apache-2.0 | 65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a | Direct (verifier; constants only) |
 | libfuzzer-sys | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2 | Direct (fuzz only, not shipped) |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | 985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9 | Transitive |
 | quote | 1.0.47 | MIT OR Apache-2.0 | 1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001 | Transitive |
-| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4 | Transitive (fuzz only) |
+| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4 | Transitive (fuzz only; getrandom needs it on UEFI targets only); **stub**, see notes (Dec 16, 2026) |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92 | Transitive |
 | semver | 1.0.28 | MIT OR Apache-2.0 | 8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd | Transitive |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283 | Direct (verifier) |
@@ -75,6 +75,27 @@ allowed branch (fiat-crypto adds BSD-1-Clause, r-efi adds LGPL-2.1-or-later, bot
   (sha2 0.11.1 and later need rustc 1.88). libc is used for open-flag constants only.
 - "Transitive" crates include target-specific and build-time ones that \`Cargo.lock\` records for every platform
   (for example r-efi, fiat-crypto, rustc_version). "Fuzz only" crates are in \`fuzz/Cargo.lock\` and never shipped.
+
+### Trimmed vendored set (Dec 16, 2026)
+
+Cargo resolves `Cargo.lock` for every platform, so `cargo vendor` copies crates that the Linux x86-64 build never
+compiles, and a feature change cannot drop them (no feature pulls them in). Three such crates are now **stubs**,
+made offline with `security/rust-verifier/tools/stub_vendored_crate.py` (the method `cargo-vendor-filterer` uses):
+the original `Cargo.toml` and licence or attribution files stay, all other files are removed, and `src/lib.rs` is a
+single `compile_error!`, so building for a target that really needs one fails loudly instead of silently. The
+`.cargo-checksum.json` keeps the original `package` checksum, which is still the SHA-256 in the table above and
+in `Cargo.lock`, and lists the hashes of the files that remain. Licences are unchanged.
+
+| Crate | Why the WCOS build never compiles it |
+|---|---|
+| fiat-crypto 0.2.9 | curve25519-dalek uses it only under `cfg(curve25519_dalek_backend = "fiat")` |
+| getrandom 0.4.4 | jobserver (fuzz build only) uses it only under `cfg(windows)` |
+| r-efi 7.2.0 | getrandom uses it only on `target_os = "uefi"` |
+
+Size of `security/rust-verifier/vendor/`: 17,105,547 bytes before, 12,929,613 bytes after (`du -sh`: 22M before,
+17M after). The other 28 crates are compiled on Linux x86-64 (`cargo tree -e normal,build` for the crate and its
+fuzz crate) and stay complete. To re-vendor: run `cargo vendor --versioned-dirs`, then the stub script on the
+three directories, then `make rust-check`.
 
 ## 3. Existing Coordinator-OK exceptions
 

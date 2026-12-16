@@ -224,5 +224,19 @@ Still open:
   resolved through `/proc/self/fd/N`, so a swapped directory is not followed. Without `/proc` a path walk with
   the same flags is used, which leaves a small swap window between steps; the broker's re-verify of the staged
   copy still covers it.
-- **Not done here:** the broker calling the CLI (Q4), OS slot manifests (Q6), a smoke entry for `parity.py`
-  (Testing owns `suite.toml`).
+- **Not done here:** OS slot manifests (Q6). (The smoke entry for `parity.py` landed as
+  `security.rust-verifier.parity`; the broker integration is section 10.)
+
+## 10. Follow-up (Dec 16, 2026)
+
+- **Broker backend (Q4):** `definitions.RustVerifier` in `security/scanner-proto/` runs this CLI on the staged
+  copy during `DefinitionStore.apply` (`wcos_defs.py apply --rust-verifier BIN`). Optional; Python stays the
+  default and the reference and keeps the A/B store, `state.json` and rollback. The update is installed only if
+  both accept it and agree on sequence, version, key_id and file count. A missing, non-absolute or non-executable
+  binary, a timeout, a signal, exit 2 or unparseable output is `verifier_unavailable`; Rust rejecting what Python
+  accepted, or different metadata, is `verifier_disagree`. Both reject the update (fail closed). Tests:
+  `security/scanner-proto/tests/test_rust_verifier_backend.py` (fake binaries for every failure mode, plus the
+  real binary built offline when cargo is present).
+- **Vendor trim:** fiat-crypto, getrandom and r-efi are stubs (only needed for a cfg or targets WCOS never builds);
+  the vendor folder went from 17,105,547 to 12,929,613 bytes. Method and table: docs/LICENSE_ALLOWLIST.md,
+  "Trimmed vendored set"; script: `tools/stub_vendored_crate.py`.
