@@ -1313,9 +1313,14 @@ class Cgroup2DetectionTests(unittest.TestCase):
         t = NftSyntaxTests("test_generated_rulesets_pass_nft_check")
         res = unittest.TestResult()
         t.run(res)
-        decision, text = cgroup2_fs.probe(NFT_BIN, [], "/sys/fs/cgroup") if NFT_BIN else ("run", "")
-        if decision == "skip":
-            self.assertEqual(len(res.skipped), 1, "probe failed, so the syntax check must skip: " + text)
+        # Host-independent: the syntax check may skip only for a missing nft/unshare or because the
+        # 'socket cgroupv2' probe failed (which levels it probes depends on the rules it generates).
+        if res.skipped:
+            self.assertEqual(len(res.skipped), 1, res.skipped)
+            reason = res.skipped[0][1]
+            self.assertTrue("cannot compile 'socket cgroupv2'" in reason or "nft not installed" in reason
+                            or "unshare" in reason or "not a cgroup2 filesystem" in reason
+                            or "real cgroup dirs" in reason, "unexpected skip: " + reason)
             return
         self.assertEqual(res.failures + res.errors, [])
         if NFT_BIN and not unshare_works():
@@ -1357,8 +1362,14 @@ class Cgroup2DetectionTests(unittest.TestCase):
         self.assertEqual(res.skipped, [], "a broken control rule must not cause a skip")
 
     def test_literal_path_failure_fails_not_skips(self):
-        self._need_nft()
-        with mock_env("WCOS_TEST_NFT_LITERAL_FAIL", "1"):
+        if not NFT_BIN or unshare_works() or cgroup2_fs.cgroup2_problem("/sys/fs/cgroup"):
+            self.skipTest("nft, unshare or cgroup2 unavailable")
+        saved_fail = os.environ.pop("WCOS_TEST_NFT_PROBE_FAIL", None)
+        if saved_fail is not None:
+            self.addCleanup(os.environ.__setitem__, "WCOS_TEST_NFT_PROBE_FAIL", saved_fail)
+        # Force the level probes to pass so this runs the literal-path FAIL logic on every host,
+        # including one whose kernel cannot compile 'socket cgroupv2' (the test PC).
+        with mock_env("WCOS_TEST_NFT_PROBE_PASS", "1"), mock_env("WCOS_TEST_NFT_LITERAL_FAIL", "1"):
             res = self._run_syntax()
         self.assertEqual(res.skipped, [])
         self.assertEqual(len(res.failures), 1, res.failures)

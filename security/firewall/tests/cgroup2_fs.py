@@ -29,6 +29,9 @@ Test-only environment variables (not used by the product):
   WCOS_TEST_NFT_PROBE_FAIL=1   make the dynamic probe fail (skip path)
   WCOS_TEST_NFT_PROBE_FAIL=control   make the control rule fail too (must not skip)
   WCOS_TEST_NFT_LITERAL_FAIL=1 make the literal-path probes fail (must fail, not skip)
+  WCOS_TEST_NFT_PROBE_PASS=1   treat the level-1/level-2 probes as passing, so the literal-path
+                               logic is exercised even on a host without nft socket support
+                               (WCOS_TEST_NFT_PROBE_FAIL still wins)
 
 CLI for shell tests:
   cgroup2_fs.py ROOT                  exit 0 if ROOT is cgroup2, else 1 and a reason
@@ -216,6 +219,8 @@ def probe(nft: str, literals=(), root: str | None = None):
             continue
         path = dyn[lvl][0]
         rc, err = _nft_check(nft, f'socket cgroupv2 level {lvl} "{path}" accept')
+        if os.environ.get("WCOS_TEST_NFT_PROBE_PASS") == "1" and force not in ("1", "dynamic", f"level{lvl}"):
+            rc, err = 0, ""          # test-only: pretend this host compiles 'socket cgroupv2'
         if force in ("1", "dynamic", f"level{lvl}"):
             rc, err = 1, (f'/dev/stdin:3:3-25: Error: Could not process rule: No such file or directory '
                           f'(forced by WCOS_TEST_NFT_PROBE_FAIL)')
