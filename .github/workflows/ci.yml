@@ -31,7 +31,7 @@ jobs:
           cache-from: type=gha,scope=wcos-ci
           cache-to: type=gha,scope=wcos-ci,mode=max
       - name: build-test job in the image (steps in testing/ci/container/run-job.sh)
-        run: docker run --rm -v "$PWD:/work" -w /work -e WCOS_REQUIRE_DBUS wcos-ci:local testing/ci/container/run-job.sh build-test
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work -e WCOS_REQUIRE_DBUS wcos-ci:local testing/ci/container/run-job.sh build-test
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .
@@ -59,7 +59,7 @@ jobs:
           path: kernel/boot/work
           key: kernel-${{ hashFiles('kernel/config/wcos.config') }}-${{ hashFiles('testing/ci/container/Dockerfile') }}
       - name: boot job in the image (steps in testing/ci/container/run-job.sh)
-        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh boot
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh boot
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .
@@ -83,7 +83,7 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: docker run --rm -v "$PWD:/work" -w /work -e PR_BODY -e BASE wcos-ci:local testing/ci/container/run-job.sh change-gate
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work -e PR_BODY -e BASE wcos-ci:local testing/ci/container/run-job.sh change-gate
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .
@@ -105,7 +105,7 @@ jobs:
           cache-from: type=gha,scope=wcos-ci
           cache-to: type=gha,scope=wcos-ci,mode=max
       - name: fuzz job in the image (steps in testing/ci/container/run-job.sh)
-        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh fuzz
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh fuzz
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .
@@ -137,7 +137,7 @@ jobs:
       - name: lower ASLR entropy (TSan and recent kernels' mmap_rnd_bits; a host sysctl, not per container)
         run: sudo sysctl -w vm.mmap_rnd_bits=28
       - name: tsan job in the image (steps in testing/ci/container/run-job.sh)
-        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh tsan
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh tsan
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .
@@ -159,7 +159,7 @@ jobs:
           cache-from: type=gha,scope=wcos-ci
           cache-to: type=gha,scope=wcos-ci,mode=max
       - name: rust job in the image (steps in testing/ci/container/run-job.sh)
-        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh rust
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh rust
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .

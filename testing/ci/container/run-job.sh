@@ -16,6 +16,9 @@ case "$JOB" in build-test|boot|change-gate|fuzz|tsan|rust) ;; *)
   echo "run-job: usage: $0 <build-test|boot|change-gate|fuzz|tsan|rust>" >&2; exit 2 ;; esac
 [ -f Makefile ] && [ -d testing/ci ] || { echo "run-job: run from the repo root" >&2; exit 2; }
 STEPS="${WCOS_CI_STEPS:-/dev/null}"
+# docker run --user <uid> may leave HOME unset or unwritable (pip, cargo and git want one).
+if [ ! -w "${HOME:-/nonexistent}" ]; then HOME="$(mktemp -d)"; export HOME; fi
+[ "$(id -u)" -ne 0 ] || echo "run-job: WARNING: running as root; the hosted runner and ci-local run jobs unprivileged"
 
 step() {  # step <name> <cmd...>
   local name=$1 s=$SECONDS rc; shift

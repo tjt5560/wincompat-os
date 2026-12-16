@@ -77,8 +77,11 @@ cmd_run() {
     if [ "$j" = tsan ] && [ -w /proc/sys/vm/mmap_rnd_bits ]; then   # ci.yml: sudo sysctl -w vm.mmap_rnd_bits=28
       rnd_old="$(cat /proc/sys/vm/mmap_rnd_bits)"; echo 28 > /proc/sys/vm/mmap_rnd_bits
     fi
+    local useropt=(--user 1001:1001 -e HOME=/home/ci)   # unprivileged, like the runner (Dockerfile 'ci' user)
+    if [ "$(id -u)" -eq 0 ]; then chown -R 1001:1001 "$d"; [ "$j" = boot ] && chown -R 1001:1001 "$KDIR"
+    else useropt=(--user "$(id -u):$(id -g)" -e HOME=/tmp); fi
     echo "ci-local: === $j"
-    "$ENGINE" run --rm --network host -v "$d:/work" -w /work "${envs[@]}" "${extra[@]}" "$IMG" \
+    "$ENGINE" run --rm --network host "${useropt[@]}" -v "$d:/work" -w /work "${envs[@]}" "${extra[@]}" "$IMG" \
       testing/ci/container/run-job.sh "$j" > "$OUT/$j.log" 2>&1; rc=$?
     if [ -n "$rnd_old" ]; then echo "$rnd_old" > /proc/sys/vm/mmap_rnd_bits; rnd_old=""; fi
     cat "$d/.ci-steps.tsv" >> "$OUT/steps.tsv"

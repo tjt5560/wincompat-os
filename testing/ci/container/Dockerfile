@@ -94,4 +94,7 @@ RUN set -eux; { \
         python3 python3-dbus-next dbus qemu-system-x86 busybox-static libssl-dev libelf-dev flex bison make; \
       echo "--- pip freeze (system)"; python3 -m pip freeze --break-system-packages 2>/dev/null || true; \
     } > /etc/wcos-ci/versions.txt; cat /etc/wcos-ci/versions.txt
+# Jobs run as an unprivileged user, like the hosted runner's 'runner' account (uid 1001): ci.yml passes
+# --user "$(id -u):$(id -g)" and ci_local.sh uses this 'ci' user. Some tests skip as root (compat.launcher-unit).
+RUN useradd -m -u 1001 -U -s /bin/bash ci
 WORKDIR /work

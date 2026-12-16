@@ -94,6 +94,8 @@ class JobLists(unittest.TestCase):
                 self.assertIn("runs-on: ubuntu-24.04", block)
                 self.assertIn("file: testing/ci/container/Dockerfile", block)
                 self.assertRegex(block, r"testing/ci/container/run-job\.sh " + re.escape(name) + r"\b")
+                # unprivileged, like the runner account before the container (some tests skip as root)
+                self.assertIn('docker run --rm --user "$(id -u):$(id -g)" ', block)
 
     def test_no_registry_login(self):
         text = WORKFLOW.read_text()
@@ -111,6 +113,10 @@ class Scripts(unittest.TestCase):
         r = subprocess.run(["bash", str(RUN_JOB), "nope"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("usage", r.stderr)
+
+    def test_ci_local_runs_jobs_unprivileged(self):
+        self.assertIn("RUN useradd -m -u 1001 -U -s /bin/bash ci", DOCKERFILE.read_text())
+        self.assertIn('local useropt=(--user 1001:1001 -e HOME=/home/ci)', CI_LOCAL.read_text())
 
     def test_ci_local_prints_commit_verdict(self):
         text = CI_LOCAL.read_text()
