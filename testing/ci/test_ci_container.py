@@ -39,6 +39,9 @@ class ContainerPins(unittest.TestCase):
         self.assertIn("ARG CARGO_DENY_VERSION=0.18.3\n", text)
         self.assertIn("snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}", text)
         self.assertIn("/etc/wcos-ci/versions.txt", text)
+        # cargo-deny lives apart from cargo, so MissingCargoDeny can hide it without hiding cargo
+        self.assertIn("cargo install --locked --root /usr/local/cargo-deny", text)
+        self.assertRegex(text, r"PATH=/usr/local/cargo/bin:/usr/local/cargo-deny/bin:")
         # the rust job refuses to run on any other toolchain
         self.assertIn(r'grep -q "^rustc 1\.85\.1 "', RUN_JOB.read_text())
 

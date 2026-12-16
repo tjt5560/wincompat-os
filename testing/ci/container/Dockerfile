@@ -18,7 +18,7 @@ ARG RUST_VERSION=1.85.1
 ARG CARGO_DENY_VERSION=0.18.3
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 \
     RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PATH=/usr/local/cargo/bin:/usr/local/cargo-deny/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     WCOS_CI_CONTAINER=1
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -57,9 +57,11 @@ RUN set -eux; \
     sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
        --component rustfmt --component clippy; \
     rm /tmp/rustup-init.sh; \
-    cargo install --locked --version "${CARGO_DENY_VERSION}" cargo-deny; \
+    # cargo-deny gets its own bin dir, as on the runner where it is not next to cargo: the change-gate
+    # tests (test_make_test_rust_optout.MissingCargoDeny) hide it by dropping its PATH dir and must keep cargo.
+    cargo install --locked --root /usr/local/cargo-deny --version "${CARGO_DENY_VERSION}" cargo-deny; \
     rm -rf "${CARGO_HOME}/registry" "${CARGO_HOME}/git"; \
-    chmod -R a+rwX "${RUSTUP_HOME}" "${CARGO_HOME}"
+    chmod -R a+rwX "${RUSTUP_HOME}" "${CARGO_HOME}"; test -x /usr/local/cargo-deny/bin/cargo-deny; test ! -e "${CARGO_HOME}/bin/cargo-deny"
 
 # Python dependencies: the single pinned list (build-test installs from the same file).
 COPY requirements-ci.txt /etc/wcos-ci/requirements-ci.txt
