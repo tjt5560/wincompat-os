@@ -5,3 +5,14 @@ useDefault = true
 [[allowlists]]
 description = "keys_dir filename joined in a unit test (generic-api-key false positive, not a secret)"
 paths = ['''security/scanner-proto/tests/test_definitions\.py''']
+
+[[allowlists]]
+description = "cargo vendor .cargo-checksum.json files are SHA-256 file maps (generic-api-key false positive, not a secret)"
+paths = ['''security/rust-verifier/vendor/[^/]+/\.cargo-checksum\.json''']
+
+[[allowlists]]
+description = "upstream ed25519/ed25519-dalek rustdoc showing only the PKCS#8 PEM header line (private-key false positive, no key material)"
+paths = [
+  '''security/rust-verifier/vendor/ed25519-2\.2\.3/src/pkcs8\.rs''',
+  '''security/rust-verifier/vendor/ed25519-dalek-2\.2\.0/src/lib\.rs''',
+]
