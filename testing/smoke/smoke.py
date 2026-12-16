@@ -19,6 +19,9 @@ testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
                  summary.json/junit.xml and becomes part of the run directory name:
                  <YYYYmmdd-HHMMSS>-<runner>-<4 hex>. $WCOS_QEMU_ACCEL (e.g. whpx, tcg, kvm) is
                  recorded as machine.qemu_accel; default "tcg" on Linux, "unknown" elsewhere.
+                 If it is unset, $QEMU_ACCEL is used instead (source "QEMU_ACCEL"). If both are
+                 set and differ, a warning goes to stderr and summary.json records
+                 machine.qemu_accel_conflict.
 
 Import mode (mini PC results): evaluates logs produced elsewhere (e.g. kernel/minipc/run-wcos.ps1 on
 the test mini PC, copied back to the box) against a suite entry's expect_exit, expect_stdout and
@@ -132,8 +135,8 @@ def cpu_model():
 def machine_info(label, env=None):
     """Where the run happened: enough to keep mini PC (WHPX) and box (TCG) timings apart."""
     env = os.environ if env is None else env
-    accel = env.get("WCOS_QEMU_ACCEL", "").strip().lower()
-    return {"runner": label,
+    accel, source, conflict = resolve_accel(env)
+    info = {"runner": label,
             "hostname": socket.gethostname(),
             "platform": platform.platform(),
             "os": platform.system(),
@@ -141,8 +144,36 @@ def machine_info(label, env=None):
             "arch": platform.machine(),
             "cpu_model": cpu_model(),
             "cpus": os.cpu_count(),
-            "qemu_accel": accel or ("tcg" if sys.platform.startswith("linux") else "unknown"),
-            "qemu_accel_source": "WCOS_QEMU_ACCEL" if accel else "default"}
+            "qemu_accel": accel,
+            "qemu_accel_source": source}
+    if conflict:
+        info["qemu_accel_conflict"] = conflict
+    return info
+
+
+def resolve_accel(env):
+    """Label for machine.qemu_accel: (accel, source, conflict or None).
+
+    Order: $WCOS_QEMU_ACCEL (the explicit label), else $QEMU_ACCEL, else the default ("tcg" on
+    Linux, "unknown" elsewhere). smoke.py does not pass accel to the child tests; they inherit the
+    environment. The kernel UEFI scripts (kernel/systemd-image/run-uefi-qemu.sh) boot with
+    QEMU_ACCEL (default tcg) and never read WCOS_QEMU_ACCEL; kernel/boot/run-qemu.sh and
+    wine-boot-test.sh pick kvm when /dev/kvm is writable, else tcg, and read neither variable.
+    So when both are set and disagree, the label follows WCOS_QEMU_ACCEL but the UEFI scripts
+    booted with QEMU_ACCEL: that is recorded as a conflict (and warned about on stderr)."""
+    wcos = env.get("WCOS_QEMU_ACCEL", "").strip().lower()
+    qemu = env.get("QEMU_ACCEL", "").strip().lower()
+    default = "tcg" if sys.platform.startswith("linux") else "unknown"
+    conflict = None
+    if wcos and qemu and wcos != qemu:
+        conflict = {"WCOS_QEMU_ACCEL": wcos, "QEMU_ACCEL": qemu, "labelled": wcos,
+                    "note": "kernel UEFI scripts (run-uefi-qemu.sh) boot with QEMU_ACCEL="
+                            f"{qemu}; the label follows WCOS_QEMU_ACCEL={wcos}"}
+    if wcos:
+        return wcos, "WCOS_QEMU_ACCEL", conflict
+    if qemu:
+        return qemu, "QEMU_ACCEL", conflict
+    return default, "default", conflict
 
 
 IMAGE_RE = re.compile(r"kernel/boot/work/[A-Za-z0-9_./+-]+")
@@ -624,12 +655,21 @@ def main():
         m = meta["machine"]
         accels = sorted({r["wcos_run"]["accel"] for r in results
                          if r.get("wcos_run") and r["wcos_run"].get("accel")})
+        m.pop("qemu_accel_conflict", None)  # import mode labels from the logs' WCOS-RUN accel
         m.update(source="import", hostname=a.machine_host or label, platform=None, os=None, os_release=None,
                  arch=None, cpu_model=None, cpus=None, imported_on=socket.gethostname(),
                  qemu_accel=accels[0] if len(accels) == 1 else ("unknown" if not accels else "mixed"),
                  qemu_accel_source="log" if accels else "none")
     else:
         meta["machine"]["source"] = "local"
+        conflict = meta["machine"].get("qemu_accel_conflict")
+        if conflict:
+            msg = (f"smoke: WARNING: WCOS_QEMU_ACCEL={conflict['WCOS_QEMU_ACCEL']} and "
+                   f"QEMU_ACCEL={conflict['QEMU_ACCEL']} disagree; labelling accel "
+                   f"{conflict['labelled']} from WCOS_QEMU_ACCEL, but the kernel UEFI scripts "
+                   f"(run-uefi-qemu.sh) boot with QEMU_ACCEL={conflict['QEMU_ACCEL']}")
+            print(msg, file=sys.stderr, flush=True)
+            warnings.append(msg)
     suite_bytes = pathlib.Path(a.suite).read_bytes()
     rel = lambda p: os.path.relpath(p, ROOT) if str(p).startswith(str(ROOT)) else str(p)
     if importing:

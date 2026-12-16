@@ -29,7 +29,7 @@ SCHEMA2_KEYS = {"schema", "tags", "only", "run_id", "started", "git", "git_full"
 
 
 def clean_env(**extra):
-    env = {k: v for k, v in os.environ.items() if k not in ("WCOS_RUNNER", "WCOS_QEMU_ACCEL")}
+    env = {k: v for k, v in os.environ.items() if k not in ("WCOS_RUNNER", "WCOS_QEMU_ACCEL", "QEMU_ACCEL")}
     env.update(extra)
     return env
 
@@ -78,6 +78,44 @@ class MachineBlock(unittest.TestCase):
             run_id, path = smoke.new_run_dir(pathlib.Path(d), "minipc-whpx")
             self.assertTrue(path.is_dir())
             self.assertEqual(RUN_DIR.match(run_id).group("label"), "minipc-whpx")
+
+
+class AccelResolution(unittest.TestCase):
+    """machine.qemu_accel label: WCOS_QEMU_ACCEL, else QEMU_ACCEL, else default."""
+
+    def m(self, **env):
+        return smoke.machine_info("box", env)
+
+    def test_neither_set(self):
+        m = self.m()
+        self.assertEqual(m["qemu_accel"], "tcg" if sys.platform.startswith("linux") else "unknown")
+        self.assertEqual(m["qemu_accel_source"], "default")
+        self.assertNotIn("qemu_accel_conflict", m)
+
+    def test_only_wcos_set(self):
+        m = self.m(WCOS_QEMU_ACCEL="KVM")
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("kvm", "WCOS_QEMU_ACCEL"))
+        self.assertNotIn("qemu_accel_conflict", m)
+
+    def test_only_qemu_accel_set(self):
+        m = self.m(QEMU_ACCEL="kvm")
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("kvm", "QEMU_ACCEL"))
+        self.assertNotIn("qemu_accel_conflict", m)
+
+    def test_blank_wcos_falls_back_to_qemu_accel(self):
+        m = self.m(WCOS_QEMU_ACCEL="  ", QEMU_ACCEL="kvm")
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("kvm", "QEMU_ACCEL"))
+
+    def test_both_set_and_agreeing(self):
+        m = self.m(WCOS_QEMU_ACCEL="kvm", QEMU_ACCEL="KVM")
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("kvm", "WCOS_QEMU_ACCEL"))
+        self.assertNotIn("qemu_accel_conflict", m)
+
+    def test_both_set_and_disagreeing(self):
+        m = self.m(WCOS_QEMU_ACCEL="tcg", QEMU_ACCEL="kvm")
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("tcg", "WCOS_QEMU_ACCEL"))
+        c = m["qemu_accel_conflict"]
+        self.assertEqual((c["WCOS_QEMU_ACCEL"], c["QEMU_ACCEL"], c["labelled"]), ("tcg", "kvm", "tcg"))
 
 
 class EndToEnd(unittest.TestCase):
@@ -152,6 +190,45 @@ class EndToEnd(unittest.TestCase):
         p = self.run_smoke("--list", "--runner", "test-label")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertFalse(self.results.exists())
+
+
+class AccelEndToEnd(EndToEnd):
+    def summary(self):
+        return json.loads((self.only_run() / "summary.json").read_text())
+
+    def test_only_qemu_accel_is_labelled_from_it(self):
+        p = self.run_smoke(env=clean_env(QEMU_ACCEL="kvm"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[runner box, accel kvm]", p.stdout)
+        self.assertNotIn("WARNING", p.stderr)
+        m = self.summary()["machine"]
+        self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("kvm", "QEMU_ACCEL"))
+        self.assertNotIn("qemu_accel_conflict", m)
+
+    def test_neither_set_is_default(self):
+        p = self.run_smoke(env=clean_env())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        m = self.summary()["machine"]
+        self.assertEqual(m["qemu_accel_source"], "default")
+        self.assertNotIn("qemu_accel_conflict", m)
+
+    def test_disagreement_warns_and_is_recorded(self):
+        p = self.run_smoke(env=clean_env(WCOS_QEMU_ACCEL="tcg", QEMU_ACCEL="kvm"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("smoke: WARNING: WCOS_QEMU_ACCEL=tcg and QEMU_ACCEL=kvm disagree", p.stderr)
+        self.assertIn("run-uefi-qemu.sh) boot with QEMU_ACCEL=kvm", p.stderr)
+        s = self.summary()
+        self.assertEqual((s["machine"]["qemu_accel"], s["machine"]["qemu_accel_source"]),
+                         ("tcg", "WCOS_QEMU_ACCEL"))
+        self.assertEqual(s["machine"]["qemu_accel_conflict"]["QEMU_ACCEL"], "kvm")
+        # summary.json records the conflict in the machine block (top-level "warnings" is import-only)
+        self.assertEqual(s["machine"]["qemu_accel_conflict"]["WCOS_QEMU_ACCEL"], "tcg")
+
+    def test_agreement_gives_no_warning(self):
+        p = self.run_smoke(env=clean_env(WCOS_QEMU_ACCEL="kvm", QEMU_ACCEL="kvm"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("WARNING", p.stderr)
+        self.assertNotIn("qemu_accel_conflict", self.summary()["machine"])
 
 
 if __name__ == "__main__":
