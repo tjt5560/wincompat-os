@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2319  # "$?" right after [ ] is the check result passed to res
-# A/B rollback test for the systemd image (Phase 1 exit 5). Passed on TCG at e1d3a3f: bootcheck 10/0,
+# A/B rollback test for the systemd image (Phase 1 exit 5). Verified on TCG and KVM: bootcheck 10/0,
 # watchdog 9/0. It needs a QEMU slot (about 4 boots, 2-4 min on the shared box). It builds the rollback-test image variant
 # (work/wcos-systemd-abtest.img; the normal image is not touched) and boots it with guest reboots
 # kept inside one QEMU process (QEMU_REBOOT=1), so systemd-boot's boot counting on the ESP of the

@@ -77,7 +77,7 @@ for up in sorted(glob.glob(os.path.join(G, "*.service"))):
             ok(f"{os.path.basename(up)} (ProtectSystem={ps}) writes {need}: ReadWritePaths declares it",
                covers(declared, need), str(declared))
 ok("the firewall unit's two write paths were checked", checked >= 2, str(checked))
-ok("no other guest unit uses ProtectSystem (nothing else from dfb8c22 to fix)", not others, str(others))
+ok("no other guest unit uses ProtectSystem (no other hardened unit missing ReadWritePaths)", not others, str(others))
 
 # --- 2. self-test verdict gating -----------------------------------------------------------
 SELF = os.path.join(G, "wcos-selftest")
