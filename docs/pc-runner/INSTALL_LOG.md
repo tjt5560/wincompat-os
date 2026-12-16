@@ -24,6 +24,7 @@ All times are America/Toronto (EST).
 | 15:47:26 - 15:47:30 | rsync | 3.5.0+ds1-0+deb13u2 | Debian trixie (apt) | WSL Debian |
 | 15:47:58 - 15:48:43 | wine, wine64, wine32 (i386), libwine (amd64 and i386) | 10.0~repack-6 | Debian trixie (apt), exact versions pinned on the command line, `--no-install-recommends` | Compat's chosen pin. i386 architecture added first. Held with `apt-mark hold wine wine64 wine32 libwine`. `wine --version` prints `wine-10.0 (Debian 10.0~repack-6)`. Nothing taken from backports or other Wine sources. |
 | 15:49:10 | gitleaks | 8.30.1 | Official GitHub release tarball `gitleaks_8.30.1_linux_x64.tar.gz`, installed to `/usr/local/bin/gitleaks` | SHA-256 `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb` matched the release checksums file. `gitleaks version` prints `8.30.1`. |
+| 16:34:43 - 16:35:29 | podman (Testing, for `make ci-local`) | 5.4.2+ds1-2+b2 | Debian trixie (apt), `apt-get install -y -q podman` | WSL Debian, rootful (runs as root). Pulled in crun 1.21-1, conmon 2.1.12-4, netavark 1.14.0-2, aardvark-dns 1.14.0-3, buildah 1.39.3+ds1-1+b7, catatonit, fuse-overlayfs, passt, slirp4netns, uidmap, iptables 1.8.11-2, criu 4.1.1-1, gnupg 2.4.7, and upgraded login.defs and passwd to 1:4.17.5-0+deb13u1 (trixie-security). `podman info`: crun, overlay storage, netavark. Container images (the CI parity image `wcos-ci:local`, built from testing/ci/container/Dockerfile) live in root's podman storage, outside the repo. |
 
 Not installed: debootstrap. The repo's kernel and image scripts do not call it.
 
