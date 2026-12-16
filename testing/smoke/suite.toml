@@ -384,6 +384,36 @@ skip_exit_code = false
 tags = ["ab-rollback", "boot", "kernel"]
 timeout = 2100
 
+# Coordinator ruling 2026-12-16: Phase 1 exit 5 (slot-B A/B rollback) is covered by the normal full
+# suite from now on. Same commands as the boot.qemu.ab-rollback.* entries above, but tagged slow so
+# `make smoke-all` runs them (not fast `make smoke`). Each builds work/wcos-systemd-abtest.img and
+# does 4+ boots: on the box under TCG bootcheck took 123 s and watchdog 193 s (20261215-102333);
+# under KVM on the test mini PC at bbeca19, 21 s and 102 s of boots plus the image build.
+# Count-agnostic expects: the summary prefix, " 0 failed" and slot B "bless=good".
+# "  FAIL " (two leading spaces) is the script's own failure line; the guest's expected
+# "WCOS-BOOTCHECK: FAIL forced by wcos.abtest=bootcheck" lines are not matched by it.
+# A harness stall-reset (NOTE line) fails the entry, as for the entries above.
+# Exit 77 means SKIP (default). Only the OVMF guard below exits 77: ab-rollback-test.sh itself never
+# does (a failed image build prints "build failed" and exits 1), so a missing kernel or build
+# prerequisite is a FAIL, not a SKIP, until Kernel adds a 77 exit for missing prerequisites.
+[[test]]
+name = "kernel.ab-rollback.bootcheck"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; MODE=bootcheck kernel/systemd-image/ab-rollback-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["ab-rollback-test: ", " 0 failed", "bless=good"]
+forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
+tags = ["slow", "boot", "kernel", "phase1"]
+timeout = 2100
+
+[[test]]
+name = "kernel.ab-rollback.watchdog"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; MODE=watchdog kernel/systemd-image/ab-rollback-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["ab-rollback-test: ", " 0 failed", "bless=good"]
+forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
+tags = ["slow", "boot", "kernel", "phase1"]
+timeout = 2100
+
 # Compat 1b89e50: launch-scan standin, normal SHA-only image, test-time hash defs. Not in fast/slow: run with --tags launch-scan in a claimed QEMU slot. Not yet verified in a guest (blocked on Security's hash-override choice).
 # Security chose option (a): bind-mount over hashes.json, HUP, RELOAD signal=HUP defs_version=<new> state=ok, umount, HUP back.
 # Compat is updating the guest script for option (a); recheck these expects after that update. At HEAD the hash stage
