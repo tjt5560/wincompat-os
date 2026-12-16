@@ -76,7 +76,9 @@ Known differences from the hosted runner:
 - The runner image preinstalls many tools the image does not have. A test that skips when an optional tool or
   Python module is missing may skip in both, or behave differently if it relies on a runner-only tool.
 - Network-dependent steps (`make kernel` downloads kernel sources, `make fuzz-tools` installs hypothesis and
-  atheris from PyPI unpinned) can still drift; pinning the fuzz tools is a follow-up.
+  atheris from PyPI) can still drift in their downloads. `make fuzz-tools` now installs the exact pins in
+  `requirements-fuzz.txt` (hypothesis 6.177.0, sortedcontainers 2.4.0, atheris 3.1.0) and upgrades a venv
+  that has another version.
 - Kernel, CPU and sanitizer runtime come from the host (WSL kernel on the test mini PC, Azure VM kernel on
   GitHub), so timing-sensitive or ASLR-sensitive results can still differ.
 - In the fuzz job the peloader Makefile calls `clang`; the runner and the image both resolve it to clang-18,

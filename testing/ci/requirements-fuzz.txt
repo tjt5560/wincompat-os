@@ -1,0 +1,8 @@
+# Python fuzz tools for the CI fuzz job ('make fuzz-tools', testing/ci/fuzz_tools.sh).
+# Installed into the git-ignored venv .venv-fuzz/ from PyPI. Exact pins only (name==version).
+# Versions are the ones the CI parity image resolved from unpinned PyPI in the ci-local run at
+# 2d9db9d (fuzz job: hypothesis 6.177.0, atheris 3.1.0). The box venv had hypothesis 6.173.3 before.
+# sortedcontainers is hypothesis's only dependency and is pinned to the version pip resolved with it.
+hypothesis==6.177.0
+sortedcontainers==2.4.0
+atheris==3.1.0
