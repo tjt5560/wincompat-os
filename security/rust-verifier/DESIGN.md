@@ -1,6 +1,6 @@
 # Rust signed-update and definition verifier: design note
 
-Status: design only, Dec 15, 2026. tjt5560 approved this as the first Rust component (relayed by the
+Status: implemented Dec 15, 2026 (section 9); the design text below is kept as written. Originally: design only, Dec 15, 2026. tjt5560 approved this as the first Rust component (relayed by the
 coordinator). No code yet: Testing first adds the `cargo fmt --check`, `clippy -D warnings` and `cargo test`
 gates to the Makefile and CI (ADR-0004).
 
@@ -201,3 +201,28 @@ Still open:
    `docs/DEPENDENCIES.md` has no licence list?
 9. **Expired definitions:** coordinator interim position is warn, do not block; the verifier reports
    `expired` only in policy mode and the caller decides.
+
+## 9. Implementation (Dec 15, 2026)
+
+- **Layout:** `src/` (library `wcos_verify` plus the `wcos-verify` binary), `tests/` (Rust tests and
+  `parity.py`), `fuzz/` (libfuzzer-sys target `fuzz_manifest`, seed corpus in `fuzz/corpus/fuzz_manifest/`),
+  `vendor/` (every dependency, for `--offline --locked`), `.cargo/config.toml` (vendored source).
+- **Dependencies:** ed25519-dalek 2.2.0 (no default features), sha2 0.10.9, libc 0.2.191 (open-flag constants
+  only). No serde or base64 crate: a hand-written strict JSON reader and canonical base64 accept exactly what
+  the Python verifier accepts. Every vendored crate has a row in docs/LICENSE_ALLOWLIST.md section 2. Three
+  upstream example `.pem` files in `vendor/ed25519-2.2.3/tests/` are removed (the repo ignores `*.pem`), and
+  dropped from that crate's `.cargo-checksum.json` file list; the package checksum is unchanged.
+- **Parity with Python:** `PYTHONDONTWRITEBYTECODE=1 python3 security/rust-verifier/tests/parity.py` runs
+  each case through Python (`verify_set`, or `DefinitionStore.apply` for policy cases) and the CLI, with a
+  throwaway key, and requires the same verdict and error code. Differences found and fixed while building it:
+  a directory where a file is expected is `io` in Python (an `OSError` from `fdopen`), so Rust returns `io` too.
+- **Exit codes:** 0/1/2 as in section 5 (Q5 still open): `io` is 2, every other code is 1.
+- **Signature check:** `verify_strict` (canonical S, no small-order key or R). It accepts every signature the
+  publisher's normal signing makes; it can only be stricter than OpenSSL for crafted small-order keys, which a
+  trust anchor never is.
+- **Symlinks:** each directory below the set is opened with `O_DIRECTORY|O_NOFOLLOW` and the next component is
+  resolved through `/proc/self/fd/N`, so a swapped directory is not followed. Without `/proc` a path walk with
+  the same flags is used, which leaves a small swap window between steps; the broker's re-verify of the staged
+  copy still covers it.
+- **Not done here:** the broker calling the CLI (Q4), OS slot manifests (Q6), a smoke entry for `parity.py`
+  (Testing owns `suite.toml`).

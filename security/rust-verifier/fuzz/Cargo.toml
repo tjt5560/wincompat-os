@@ -1,0 +1,38 @@
+[package]
+name = "wcos-verify-fuzz"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MPL-2.0"
+publish = false
+resolver = "3"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+wcos-verify = { path = ".." }
+# Signs fuzz inputs with a per-process throwaway key (layer 3); already vendored for the verifier.
+ed25519-dalek = { version = "2.2.0", default-features = false }
+
+# Optimise dependencies (Ed25519 is very slow unoptimised); the verifier crate itself keeps
+# debug assertions and overflow checks so arithmetic bugs still crash the fuzzer.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.wcos-verify]
+opt-level = 1
+debug-assertions = true
+overflow-checks = true
+
+# Its own workspace, so the parent crate never builds libFuzzer.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "fuzz_manifest"
+path = "fuzz_targets/fuzz_manifest.rs"
+test = false
+doc = false
+bench = false

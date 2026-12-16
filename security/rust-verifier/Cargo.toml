@@ -1,0 +1,27 @@
+[package]
+name = "wcos-verify"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "WCOS definitions-bundle verifier: Ed25519 signature, strict manifest, file hashes, rollback policy"
+license = "MPL-2.0"
+publish = false
+resolver = "3"
+
+[lib]
+name = "wcos_verify"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wcos-verify"
+path = "src/main.rs"
+
+[dependencies]
+# Verification only; no rand, no std feature, no serde. Signing in tests uses SigningKey::from_bytes.
+ed25519-dalek = { version = "2.2.0", default-features = false }
+sha2 = { version = "0.10.9", default-features = false }
+# Constants only (O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK); no libc calls, no unsafe.
+libc = { version = "0.2.191", default-features = false }
+
+[profile.release]
+overflow-checks = true

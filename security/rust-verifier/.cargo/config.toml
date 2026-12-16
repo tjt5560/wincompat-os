@@ -1,0 +1,10 @@
+# Offline builds from the vendored crates only (security/rust-verifier/vendor/).
+# The fuzz crate in fuzz/ picks this file up as well, since cargo reads parent directories.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true
