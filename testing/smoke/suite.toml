@@ -107,7 +107,8 @@ timeout = 1800
 name = "testing.ci.unit"
 cmd = "make test-ci"
 requires = ["make", "python3", "git"]
-expect_stdout = ["Ran 96 tests", "OK"]
+# test-ci count is not pinned (it grows as testing/ci tests are added): require a "Ran N test(s)" summary and OK.
+expect_stdout = ["Ran ", " test", "OK"]
 tags = ["fast", "testing"]
 timeout = 120
 
