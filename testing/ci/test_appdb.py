@@ -83,11 +83,41 @@ LS_CORPUS = CORPUS.replace('id = "a"\n', 'id = "a"\n' + LS_FIELDS, 1)
 STATUS_LINE = LS_FIELDS.splitlines(True)[0]
 
 
+class FixtureRoot:
+    """Point gen_list.ROOT at a temp dir so path checks never look at git-ignored or box-only repo folders
+    (testing/evidence, testing/results, compat/launcher/work, ...). Subclasses call setUp/tearDown via super()."""
+
+    def setUp(self):
+        self._root_tmp = tempfile.TemporaryDirectory()
+        self.fixture_root = pathlib.Path(self._root_tmp.name)
+        self._saved_root = gen_list.ROOT
+        self._saved_default = gen_list.launch_scan.__defaults__
+        gen_list.ROOT = self.fixture_root
+        gen_list.launch_scan.__defaults__ = (self.fixture_root,) + tuple(self._saved_default[1:])
+
+    def tearDown(self):
+        gen_list.ROOT = self._saved_root
+        gen_list.launch_scan.__defaults__ = self._saved_default
+        self._root_tmp.cleanup()
+
+    def fixture(self, rel, kind):
+        q = self.fixture_root / rel
+        if kind == "dir":
+            q.mkdir(parents=True, exist_ok=True)
+        else:
+            q.parent.mkdir(parents=True, exist_ok=True)
+            q.write_text("x")
+
+
 def make_args(d):
     return ["--corpus", str(d / "corpus.toml"), "--map", str(d / "map.toml"), "--results-dir", str(d / "results")]
 
 
-class LaunchScan(unittest.TestCase):
+class LaunchScan(FixtureRoot, unittest.TestCase):
+    @staticmethod
+    def cells(md, app):
+        return [c.strip() for c in md.strip().strip("|").split("|")]
+
     def run_md(self, d, corpus):
         args = make_args(d) if (d / "results").is_dir() else make(d)
         (d / "corpus.toml").write_text(corpus)
@@ -103,6 +133,8 @@ class LaunchScan(unittest.TestCase):
     def test_column_separate_dir_log_and_record(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
+            self.fixture("testing/evidence/20261215-182452-box-f2f3/", "dir")
+            self.fixture("testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md", "file")
             out, rows = self.run_md(d, LS_CORPUS)
             md = out.read_text()
             self.assertIn("| App | Arch | Kind | Status | Checks | Launcher path |", md)
@@ -111,9 +143,10 @@ class LaunchScan(unittest.TestCase):
             self.assertEqual(rows["a"]["status"], "pass")
             self.assertEqual(rows["a"]["launch_scan"]["log"], {"path": "testing/evidence/20261215-182452-box-f2f3/", "kind": "dir"})
             self.assertEqual(rows["a"]["launch_scan"]["record"]["kind"], "file")
+            self.assertNotIn("(not on this box)", self.row(md, "a"))
             for app in ("b", "c", "d"):
                 self.assertIsNone(rows[app]["launch_scan"])
-                self.assertTrue(self.row(md, app).endswith("| not run |"))
+                self.assertEqual(self.cells(md, app)[-2:], ["not run", "not run"])
             self.assertEqual(gen_list.main(make_args(d) + ["--check", str(out)]), 0)
             out.write_text(md.replace("record `testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md` |", "record `other` |"))
             self.assertEqual(gen_list.main(make_args(d) + ["--check", str(out)]), 1)
@@ -123,15 +156,26 @@ class LaunchScan(unittest.TestCase):
             d = pathlib.Path(d)
             gone = LS_CORPUS.replace('"testing/evidence/20261215-182452-box-f2f3/ (git-ignored evidence copy)"',
                                      '"testing/results/no-such-run/x.log (git-ignored; serial in res/y/)"')
+            self.fixture("testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md", "file")
             out, rows = self.run_md(d, gone)
             self.assertEqual(rows["a"]["launch_scan"]["log"],
                              {"path": "testing/results/no-such-run/x.log", "kind": "missing"})
             self.assertIn("log `testing/results/no-such-run/x.log` (not on this box)", out.read_text())
             corpus = LS_CORPUS.replace('"testing/evidence/20261215-182452-box-f2f3/ (git-ignored evidence copy)"',
                                        '"testing/appdb/checks.toml (git-ignored; serial in res/y/)"')
+            self.fixture("testing/appdb/checks.toml", "file")
             out, rows = self.run_md(d, corpus)
             self.assertEqual(rows["a"]["launch_scan"]["log"]["kind"], "file")
             self.assertIn("log `testing/appdb/checks.toml`; record `testing/regression/RUN_20261215-1824-box-tcg-7zip-launchscan-PASS-8e5d43ab.md` |", out.read_text())
+            # directory log: missing branch, then present branch (fixture root only)
+            out, rows = self.run_md(d, LS_CORPUS)
+            self.assertEqual(rows["a"]["launch_scan"]["log"],
+                             {"path": "testing/evidence/20261215-182452-box-f2f3/", "kind": "missing"})
+            self.assertIn("log `testing/evidence/20261215-182452-box-f2f3/` (not on this box)", out.read_text())
+            self.fixture("testing/evidence/20261215-182452-box-f2f3/", "dir")
+            out, rows = self.run_md(d, LS_CORPUS)
+            self.assertEqual(rows["a"]["launch_scan"]["log"]["kind"], "dir")
+            self.assertNotIn("(not on this box)", self.row(out.read_text(), "a"))
 
     def test_never_pass_without_pass_status(self):
         with tempfile.TemporaryDirectory() as d:
@@ -143,7 +187,7 @@ class LaunchScan(unittest.TestCase):
                 self.assertEqual(rows["a"]["status"], "pass")  # plain-Wine column untouched
             out, rows = self.run_md(d, LS_CORPUS.replace(STATUS_LINE, ""))  # only a log, no status
             self.assertEqual(rows["a"]["launch_scan"]["status"], "not run")
-            self.assertTrue(self.row(out.read_text(), "a").endswith("| not run |"))
+            self.assertEqual(self.cells(self.row(out.read_text(), "a"), "a")[-2], "not run")
 
     def test_plain_wine_pass_does_not_imply_launcher_pass(self):
         with tempfile.TemporaryDirectory() as d:
@@ -151,7 +195,7 @@ class LaunchScan(unittest.TestCase):
             out, rows = self.run_md(d, CORPUS)
             self.assertEqual(rows["a"]["status"], "pass")
             self.assertIsNone(rows["a"]["launch_scan"])
-            self.assertTrue(self.row(out.read_text(), "a").endswith("| not run |"))
+            self.assertEqual(self.cells(self.row(out.read_text(), "a"), "a")[-2], "not run")
 
 
 KVM_FIELDS = ('launch_scan_kvm_status = "passes-in-guest under KVM on the test PC (2099-01-01)"\n'
@@ -161,7 +205,7 @@ KVM_FIELDS = ('launch_scan_kvm_status = "passes-in-guest under KVM on the test P
 KVM_STATUS_LINE = KVM_FIELDS.splitlines(True)[0]
 
 
-class LaunchScanKvm(unittest.TestCase):
+class LaunchScanKvm(FixtureRoot, unittest.TestCase):
     run_md = LaunchScan.run_md
     row = staticmethod(LaunchScan.row)
 
@@ -171,6 +215,8 @@ class LaunchScanKvm(unittest.TestCase):
     def test_kvm_pass(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
+            self.fixture("compat/launcher/work/minipc-7zip/results-v3/", "dir")
+            self.fixture("testing/regression/RUN_20261215-1851-minipc-kvm-7zip-launchscan-PASS-8e5d43ab.md", "file")
             out, rows = self.run_md(d, CORPUS.replace('id = "a"\n', 'id = "a"\n' + KVM_FIELDS, 1))
             md = out.read_text()
             self.assertIn("| Launcher path | Launcher path (KVM) |", md)
@@ -179,6 +225,7 @@ class LaunchScanKvm(unittest.TestCase):
             self.assertEqual(c[-1], "pass; first launch 6.1 s; log `compat/launcher/work/minipc-7zip/results-v3/`; "
                                     "record `testing/regression/RUN_20261215-1851-minipc-kvm-7zip-launchscan-PASS-8e5d43ab.md`")
             self.assertEqual(rows["a"]["launch_scan_kvm"]["status"], "pass")
+            self.assertEqual(rows["a"]["launch_scan_kvm"]["log"]["kind"], "dir")
             self.assertIsNone(rows["a"]["launch_scan"])
             self.assertEqual(gen_list.main(make_args(d) + ["--check", str(out)]), 0)
             out.write_text(md.replace("first launch 6.1 s", "first launch 9.9 s"))
@@ -197,6 +244,10 @@ class LaunchScanKvm(unittest.TestCase):
             self.assertEqual(self.cells(out.read_text(), "a")[-1], "not run")
             out, rows = self.run_md(d, base.replace(KVM_STATUS_LINE, 'launch_scan_kvm_status = "unclear"\n'))
             self.assertTrue(self.cells(out.read_text(), "a")[-1].startswith("unknown"))
+            # KVM directory log missing in the fixture root: marked, never dropped
+            out, rows = self.run_md(d, base)
+            self.assertEqual(rows["a"]["launch_scan_kvm"]["log"]["kind"], "missing")
+            self.assertIn("log `compat/launcher/work/minipc-7zip/results-v3/` (not on this box)", self.cells(out.read_text(), "a")[-1])
 
     def test_tcg_and_kvm_independent(self):
         with tempfile.TemporaryDirectory() as d:
