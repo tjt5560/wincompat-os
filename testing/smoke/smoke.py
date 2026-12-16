@@ -166,7 +166,7 @@ def resolve_accel(env):
     QEMU_ACCEL (default tcg) and never read WCOS_QEMU_ACCEL; kernel/boot/run-qemu.sh and
     wine-boot-test.sh pick kvm when /dev/kvm is writable, else tcg, and read neither variable.
     So when both are set and disagree, the label follows QEMU_ACCEL, the value the UEFI scripts
-    boot with (coordinator ruling; this reverses the 9d36da3 choice of WCOS_QEMU_ACCEL), and the
+    boot with (coordinator ruling; this reverses the earlier accel-label fix, which chose WCOS_QEMU_ACCEL), and the
     disagreement is recorded as a conflict (and warned about on stderr)."""
     wcos = env.get("WCOS_QEMU_ACCEL", "").strip().lower()
     qemu = env.get("QEMU_ACCEL", "").strip().lower()

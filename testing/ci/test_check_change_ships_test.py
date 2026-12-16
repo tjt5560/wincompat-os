@@ -71,8 +71,8 @@ class BaselineAndRunner(unittest.TestCase):
     def test_other_screenshot_py_is_source(self):
         self.assertEqual(g.judge([("M", "other/screenshot.py")], "")["status"], "fail")
 
-    def test_01292c9_shape(self):
-        # real shape of commit 01292c9: runner changed, baselines moved into baseline/, spec doc changed
+    def test_shell_mockup_baselines_commit_shape(self):
+        # real shape of the shell mockup baselines commit: runner changed, baselines moved into baseline/, spec doc changed
         v = g.judge([("M", "shell/M1_SPEC.md"), ("A", "shell/mockup/baseline/screenshot-desktop.png"),
                      ("M", "shell/mockup/screenshot.py")], "")
         self.assertEqual(v["status"], "pass")
@@ -91,8 +91,8 @@ class SystemdImageTests(unittest.TestCase):
     def test_build_script_alone_is_source(self):
         self.assertEqual(g.judge([("M", "kernel/systemd-image/build-image.sh")], "")["status"], "fail")
 
-    def test_2752013_shape_passes_without_escape_hatch(self):
-        # 2752013 needed a No-Test line; with the new rule its own test scripts count
+    def test_systemd_uefi_image_shape_passes_without_escape_hatch(self):
+        # Kernel's systemd UEFI guest image commit needed a No-Test line; with the new rule its own test scripts count
         files = [("A", p) for p in ("kernel/systemd-image/build-image.sh", "kernel/systemd-image/run-uefi-qemu.sh",
                                     "kernel/systemd-image/guest/wcos-selftest",
                                     "kernel/systemd-image/systemd-boot-test.sh", "kernel/systemd-image/pstore-test.sh")]

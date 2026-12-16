@@ -113,7 +113,7 @@ class AccelResolution(unittest.TestCase):
 
     def test_both_set_and_disagreeing(self):
         m = self.m(WCOS_QEMU_ACCEL="tcg", QEMU_ACCEL="kvm")
-        # coordinator ruling: on a conflict the label follows QEMU_ACCEL (reverses 9d36da3)
+        # coordinator ruling: on a conflict the label follows QEMU_ACCEL (reverses the earlier accel-label fix)
         self.assertEqual((m["qemu_accel"], m["qemu_accel_source"]), ("kvm", "QEMU_ACCEL"))
         c = m["qemu_accel_conflict"]
         self.assertEqual((c["WCOS_QEMU_ACCEL"], c["QEMU_ACCEL"], c["labelled"]), ("tcg", "kvm", "kvm"))

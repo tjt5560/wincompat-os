@@ -121,7 +121,7 @@ timeout = 120
 name = "testing.tsan"
 cmd = "make tsan"
 requires = ["make", "clang"]
-# cli_tests count is not pinned (Compat d1d5994 raised it from 25 to 26): require a cli_tests summary with 0 failed.
+# cli_tests count is not pinned (Compat's hostile-name cli_tests change raised it from 25 to 26): require a cli_tests summary with 0 failed.
 expect_stdout = ["test_pe: 29 checks, 0 failures", "cli_tests: ", " passed, 0 failed", "selftest clean: exit 0; race: exit 66", "tsan: PASS"]
 forbid_stdout = ["--- peloader cli_tests (TSan binary): FAIL", "tsan: FAIL"]
 tags = ["fast", "testing", "sanitizer"]
@@ -162,7 +162,7 @@ expect_stdout = ["test_corpus: OK"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 
-# wcos-wintext.exe builds reproducibly (Compat f692fe9 + test 3adb558): two builds from different
+# wcos-wintext.exe builds reproducibly (Compat's reproducible wcos-wintext.exe build and its reproducibility test): two builds from different
 # source paths must be byte-identical. Needs mingw-w64 so the build half actually runs.
 # Pinned to ea5e0757...62d4, the copy in rootfs-wine 07526b5a (Kernel rebuild 02:19).
 [[test]]
@@ -172,7 +172,7 @@ expect_stdout = ["test_wintext_repro: OK (2 builds identical, sha256 "]
 requires = ["python3", "x86_64-w64-mingw32-gcc"]
 tags = ["fast", "compat"]
 
-# App launcher prototype unit tests (compat/launcher/, Compat 797e3ba).
+# App launcher prototype unit tests (compat/launcher/, Compat's app launcher prototype).
 [[test]]
 name = "compat.launcher-unit"
 cmd = "python3 compat/launcher/tests/test_launcher.py"
@@ -181,7 +181,7 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
 
-# Launch scan inside the app scope (compat/launcher/wcos-scan-step, Compat 4e56554). Host-only.
+# Launch scan inside the app scope (compat/launcher/wcos-scan-step, Compat's change that moved the launch scan into the app scope). Host-only.
 [[test]]
 name = "compat.launcher-scan-step"
 cmd = "python3 compat/launcher/tests/test_scan_step.py"
@@ -190,7 +190,7 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 120
 
-# Compat aa54b80: missing-dbus-next behaviour of test_scan_step.py (exit 77 SKIP when WCOS_REQUIRE_DBUS
+# Compat's PE relocation / scan-step dbus change: missing-dbus-next behaviour of test_scan_step.py (exit 77 SKIP when WCOS_REQUIRE_DBUS
 # is unset, exit 1 when it is 1), with dbus_next hidden by a stub. 7 DBUS-CASE lines PASS when dbus_next
 # is installed (the two present-require cases); without dbus_next those two are replaced by one
 # "present-runs: SKIP" line and the test can still print OK, so the present-case lines are expected too.
@@ -211,7 +211,7 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 120
 
-# Compat 1b89e50: NotReady (Security db0cc29) is retried for at most 5 s, then the launch is blocked
+# Compat's launch-scan test commit: NotReady (Security's broker NotReady change) is retried for at most 5 s, then the launch is blocked
 # with exit 126 and "scan engine starting"; never allowed. Host only (Compat test double on a private dbus-daemon).
 [[test]]
 name = "compat.launcher-notready"
@@ -221,7 +221,7 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 120
 
-# Kernel 016671d: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
+# Kernel's stale-binfmt_misc / run-wcos.sh commit: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
 [[test]]
 name = "kernel.minipc.run-wcos-unit"
 cmd = "kernel/minipc/tests/test-run-wcos.sh"
@@ -229,7 +229,7 @@ expect_stdout = ["test-run-wcos: 25 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 120
 
-# Kernel 016671d: initramfs carries no stale binfmt_misc.ko and init never insmods.
+# Kernel's stale-binfmt_misc / run-wcos.sh commit: initramfs carries no stale binfmt_misc.ko and init never insmods.
 [[test]]
 name = "kernel.initramfs.no-stale-ko"
 cmd = "kernel/boot/tests/test-initramfs-no-stale-ko.sh"
@@ -237,7 +237,7 @@ expect_stdout = ["test-initramfs-no-stale-ko: 5 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
-# Kernel e409766: boot-test.sh fails a boot whose console has stale-module kernel messages.
+# Kernel's stale-module console check: boot-test.sh fails a boot whose console has stale-module kernel messages.
 [[test]]
 name = "kernel.boot.console-check"
 cmd = "kernel/boot/tests/test-boot-test-console.sh"
@@ -245,7 +245,7 @@ expect_stdout = ["test-boot-test-console: 7 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
-# Kernel 768e4bc: boot-test.sh echoes the booted initrd line (no QEMU).
+# Kernel's booted-initrd line change: boot-test.sh echoes the booted initrd line (no QEMU).
 [[test]]
 name = "kernel.boot.initrd-line"
 cmd = "kernel/boot/tests/test-boot-test-initrd-line.sh"
@@ -253,11 +253,11 @@ expect_stdout = ["test-boot-test-initrd-line: 5 passed, 0 failed"]
 tags = ["fast", "kernel"]
 timeout = 60
 
-# Kernel b515cfe/ce3deea: static host checks of the WCOS_WINE=1 systemd image variant (no QEMU, no root).
+# Kernel's WCOS_WINE=1 image variant and its wcos-user account: static host checks of the WCOS_WINE=1 systemd image variant (no QEMU, no root).
 # The image checks only run when WCOS_WINE_IMAGE=<img> is set (56 passed); without it the test prints
 # "skip image check" and 50 passed, whether or not work/wcos-systemd-wine.img exists. env -u keeps it
 # host-only (50) even if the caller's environment sets WCOS_WINE_IMAGE. Host: 50/0 in ~0.06 s.
-# 50/0 since Kernel's .wcos/prefix tmpfiles host checks (in 390c0d9); 62/0 against image 3be4c3d0.
+# 50/0 since Kernel's .wcos/prefix tmpfiles host checks (in the docs/compat App Compatibility Center design commit); 62/0 against image 3be4c3d0.
 [[test]]
 name = "kernel.systemd-image.wine-image-unit"
 cmd = "env -u WCOS_WINE_IMAGE python3 kernel/systemd-image/tests/test_wine_image.py"
@@ -267,17 +267,17 @@ requires = ["python3", "bash", "env"]
 tags = ["fast", "kernel"]
 timeout = 300
 
-# Security 874d76b/b006865: guest firewall probe build checks (no QEMU).
+# Security's guest firewall probe move and unlisted_apps default change: guest firewall probe build checks (no QEMU).
 [[test]]
 name = "security.firewall-guest-build"
-# On a host whose /sys/fs/cgroup is not cgroup2 (e.g. the test mini PC's WSL), Security 04c5176 skips the six nft -c
+# On a host whose /sys/fs/cgroup is not cgroup2 (e.g. the test mini PC's WSL), Security's nft-check skip change skips the six nft -c
 # cgroupv2 checks as one skip with a reason. Accept exactly the full form or that skip form, nothing else.
 cmd = "out=$(security/firewall/guest/tests/test_guest_build.sh 2>&1); rc=$?; printf '%s\\n' \"$out\"; [ $rc -eq 0 ] || exit $rc; printf '%s\\n' \"$out\" | grep -Eqx 'test_guest_build: (52 passed, 0 failed|45 passed, 0 failed, 1 skipped)' && echo 'guest-build-count: OK'"
 expect_stdout = ["guest-build-count: OK"]
 tags = ["fast", "security"]
 timeout = 120
 
-# systemd UEFI guest image (kernel/systemd-image/, Kernel 2752013). Unverified: added without a run.
+# systemd UEFI guest image (kernel/systemd-image/, Kernel's systemd UEFI guest image commit). Unverified: added without a run.
 # The scripts build the image (sudo mmdebstrap) when it is missing, so the cmd first SKIPs (exit 77)
 # if the base image or the OVMF firmware is absent instead of building or failing.
 [[test]]
@@ -287,13 +287,13 @@ requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
 # The boot check gates bless-boot, but systemd-boot-test.sh still prints WCOS-SYSTEMD-OK when it fails
 # (slot 3, 20261215-015552-box-sec3), so gate on the BOOTCHECK line here as well.
 expect_stdout = ["systemd-boot-test: 13 passed, 0 failed", "WCOS-SELFTEST: supervision heartbeat restart_ms=", "limit_ms=2000 PASS", "WCOS-SELFTEST: lsm=capability,landlock,lockdown,yama,safesetid,bpf,ima,evm\n", "WCOS-SELFTEST: watchdog=present identity=i6300ESB ", "WCOS-BOOTCHECK: OK "]
-# 13/0 with the 0.1 supervision timing check (Kernel 47b0d73); validated against 20261215-035433-box-ea33 (restart_ms=1131).
+# 13/0 with the 0.1 supervision timing check (Kernel's millisecond-precise restart test); validated against 20261215-035433-box-ea33 (restart_ms=1131).
 forbid_stdout = ["WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN", "limit_ms=2000 FAIL"]
 tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 300
 
-# Phase 1 slot 3: systemd image + Security's sec3 payload via --extra-units (Kernel 995764a).
-# Strict 13/0 (Security 4a600b9): broker-restart limit 8000 ms under TCG, 2000 ms under KVM; KVM repeats
+# Phase 1 slot 3: systemd image + Security's sec3 payload via --extra-units (Kernel's test-only unit injection change).
+# Strict 13/0 (Security's broker-restart limit change): broker-restart limit 8000 ms under TCG, 2000 ms under KVM; KVM repeats
 # pending on the test mini PC. broker-restart, broker-not-ready and broker-app-id must PASS (no NOT-RUN).
 # The payload prefers a tracked security/scanner-proto/guest/sec3-units and falls back to the
 # git-ignored results copy; SKIP (77) if neither exists.
@@ -308,7 +308,7 @@ forbid_stdout = ["CAP_SETUID=no", "CAPS WARNING", "drop=setuid EPERM", "engine s
 tags = ["slow", "boot", "security", "needs-image"]
 timeout = 400
 
-# Exit 1: KVM repeat of boot.qemu.slot3-security (Security 4a600b9: broker-restart limit 2000 ms when
+# Exit 1: KVM repeat of boot.qemu.slot3-security (Security's broker-restart limit change: broker-restart limit 2000 ms when
 # systemd-detect-virt prints kvm, 8000 ms under TCG). Same cmd/expect/forbid as the TCG entry, but
 # QEMU_ACCEL=kvm (run-uefi-qemu.sh) and expects limit_ms=2000 / virt=kvm. SKIP (exit 77) without a
 # writable /dev/kvm. Tag "kvm" only (not fast/slow), so box make smoke / smoke-all never select it.
@@ -330,7 +330,7 @@ expect_stdout = ["pstore-test: 4 passed, 0 failed"]
 tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 300
 
-# Security 6bda27f: guest firewall probe (security/firewall/guest/boot.sh). Exit 77 = cannot run here -> SKIP (default).
+# Security's counter-drift fix for the failed-apply check: guest firewall probe (security/firewall/guest/boot.sh). Exit 77 = cannot run here -> SKIP (default).
 [[test]]
 name = "boot.qemu.fwcheck"
 cmd = "security/firewall/guest/boot.sh"
@@ -362,7 +362,7 @@ timeout = 1800
 [[test]]
 name = "phase1.launcher-scopes"
 cmd = "testing/smoke/phase1/pending.sh scopes"
-# Strict since a2a8df4 (guest-verified 04:35 EST at 84bed76): exit 77 / SKIP is a failure (Phase 1 exit 6).
+# Strict since Compat's Phase 1 exit 4 two-scope test (guest-verified 04:35 EST at Security's boot-test summary check): exit 77 / SKIP is a failure (Phase 1 exit 6).
 skip_exit_code = false
 expect_stdout = ["PHASE1-SCOPES: 2 apps, 2 scopes PASS"]
 forbid_stdout = ["PHASE1-SCOPES: SKIP", "phase1 scopes: SKIP", "PHASE1-SCOPES: 2 apps, 2 scopes FAIL"]
@@ -372,7 +372,7 @@ timeout = 1800
 [[test]]
 name = "phase1.boot-firewall"
 cmd = "testing/smoke/phase1/pending.sh firewall"
-# Strict since 84bed76 (guest-verified 04:32 EST): exit 77 / SKIP is a failure (Phase 1 exit 6).
+# Strict since Security's boot-test summary check (guest-verified 04:32 EST): exit 77 / SKIP is a failure (Phase 1 exit 6).
 skip_exit_code = false
 expect_stdout = ["PHASE1-FIREWALL: inbound dropped PASS", "PHASE1-FIREWALL: outbound ok PASS", "PHASE1-FIREWALL: summary 0 failed"]
 forbid_stdout = ["PHASE1-FIREWALL: SKIP", "phase1 firewall: SKIP", "PHASE1-FIREWALL: inbound dropped FAIL", "PHASE1-FIREWALL: outbound ok FAIL"]
@@ -380,17 +380,17 @@ tags = ["slow", "phase1", "boot", "security", "needs-image"]
 timeout = 1800
 
 # Retired 2026-12-16 (coordinator decision): the old boot.qemu.ab-rollback.* entries (tag ab-rollback,
-# f391a04). The kernel.ab-rollback.* entries below are the single source for Phase 1 exit 5.
+# Testing's ab-rollback entries). The kernel.ab-rollback.* entries below are the single source for Phase 1 exit 5.
 # Coordinator ruling 2026-12-16: Phase 1 exit 5 (slot-B A/B rollback) is covered by the normal full
-# suite from now on. Same commands as the retired boot.qemu.ab-rollback.* entries (f391a04), but tagged slow so
+# suite from now on. Same commands as the retired boot.qemu.ab-rollback.* entries (Testing's ab-rollback entries commit), but tagged slow so
 # `make smoke-all` runs them (not fast `make smoke`). Each builds work/wcos-systemd-abtest.img and
 # does 4+ boots: on the box under TCG bootcheck took 123 s and watchdog 193 s (20261215-102333);
-# under KVM on the test mini PC at bbeca19, 21 s and 102 s of boots plus the image build.
+# under KVM on the test mini PC at the tree of the exit 5 KVM rerun, 21 s and 102 s of boots plus the image build.
 # Count-agnostic expects: the summary prefix, " 0 failed" and slot B "bless=good".
 # "  FAIL " (two leading spaces) is the script's own failure line; the guest's expected
 # "WCOS-BOOTCHECK: FAIL forced by wcos.abtest=bootcheck" lines are not matched by it.
 # A harness stall-reset (NOTE line) fails the entry, as for the retired entries.
-# Exit 77 means SKIP (default). Since Kernel 255f6b3, ab-rollback-test.sh exits 77 with a "SKIP:" line
+# Exit 77 means SKIP (default). Since Kernel's missing-prerequisites skip change, ab-rollback-test.sh exits 77 with a "SKIP:" line
 # when the kernel, OVMF, a host tool or passwordless sudo is missing; a failed image build still
 # prints "build failed" and exits 1.
 [[test]]
@@ -411,7 +411,7 @@ forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
 tags = ["slow", "boot", "kernel", "phase1"]
 timeout = 2100
 
-# Compat 1b89e50: launch-scan standin, normal SHA-only image, test-time hash defs. Not in fast/slow: run with --tags launch-scan in a claimed QEMU slot. Not yet verified in a guest (blocked on Security's hash-override choice).
+# Compat's launch-scan test commit: launch-scan standin, normal SHA-only image, test-time hash defs. Not in fast/slow: run with --tags launch-scan in a claimed QEMU slot. Not yet verified in a guest (blocked on Security's hash-override choice).
 # Security chose option (a): bind-mount over hashes.json, HUP, RELOAD signal=HUP defs_version=<new> state=ok, umount, HUP back.
 # Compat is updating the guest script for option (a); recheck these expects after that update. At HEAD the hash stage
 # prints "hash defs: defs_version before=<a> after=<b>" and fails if a == b, so "LAUNCHSCAN: standin PASS" implies the change.
@@ -426,14 +426,14 @@ skip_exit_code = false
 tags = ["launch-scan", "boot", "compat", "needs-image"]
 timeout = 2100
 
-# Compat 1b89e50: launch-scan 7zip mode on Kernel's WINE=1 variant (b515cfe), which must include account wcos-user.
+# Compat's launch-scan test commit: launch-scan 7zip mode on Kernel's WINE=1 variant (Kernel's WCOS_WINE=1 image variant), which must include account wcos-user.
 # Not in fast/slow: run with --tags launch-scan-7zip in a claimed QEMU slot. Not yet verified in a guest.
 # Default image for --mode 7zip is kernel/systemd-image/work/wcos-systemd-wine.img, so no --image is needed.
 # --user wcos-user stages /etc/wcos-launch-scan.user; the guest then launches with
 # "runuser -u wcos-user -- /usr/bin/wcos-run ..." when wcos-user is in wcos-users, and echoes that argv.
 # via=sudo alone also passes for the root fallback (wcos-run as root), so the runuser argv is required too.
 # The yara detection is printed as "detected (yara:..." on the echoed "wcos-run: blocked:" line.
-# Compat b093ef8: the guest prints "group check: wcos-app is not in wcos-users", and the host verdict fails on any SCAN
+# Compat's launch-scan hash block stage: the guest prints "group check: wcos-app is not in wcos-users", and the host verdict fails on any SCAN
 # line with uid=1002. The script lets QEMU run 2400 s, so the suite timeout is 2700 s. A first-launch timeout exits 77
 # ("LAUNCHSCAN: 7zip TIMEOUT stage=first-launch"); skip_exit_code = false keeps that a FAIL on purpose.
 # The SCAN journal lines are echoed as "... reason=scope peer_pid=<n> uid=1001 outcome=...", so uid=1001 and
@@ -453,7 +453,7 @@ timeout = 2700
 # stable with their checked-in corpus replayed; offline and --locked, for every crate or
 # workspace found in the tree. With no crate the check prints
 # "SKIP: rust-check: no Rust crates found" and exits 77. Since the first crate landed
-# (Security 63b5f84, wcos-verify), this entry is a required pass: skip_exit_code = false, so an
+# (Security's first Rust component, wcos-verify), this entry is a required pass: skip_exit_code = false, so an
 # exit 77 (no crate found) is a FAIL, and it must print "rust-check: PASS".
 # Tagged slow (not fast) so `make smoke` stays quick once crates exist and get compiled;
 # `make rust-check` and `make test` run the same gates on every change.
