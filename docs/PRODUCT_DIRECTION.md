@@ -108,6 +108,18 @@ private AI memory idea (idea 35 in `research/DIFFERENTIATORS.md`), would ship:
 This sets how the feature ships, not when. The research verdict still applies: build it after
 the undo and per-app activity log features.
 
+## Decision (2026-12-15): the installer recommends optional packages
+The project owner (tjt5560) decided on Dec 15, 2026 that the installer offers a short
+"Recommended for this PC" step with optional packages:
+- The base OS stays minimal. Everything on this step is optional and can be added or removed
+  later from Settings.
+- Recommendations come from a local hardware and use check (RAM, CPU, GPU, disk, whether a
+  Windows install is next door). Nothing is sent off the PC to make them.
+- Each package shows its size, what it does and why it is recommended, in plain words.
+- AI packages (AI memory, a small local assistant model) are never pre-selected. Each still needs
+  its trust notice acknowledged and stays off until the user turns it on (see the decision above).
+  A local model is offered only when the hardware check says it will run well.
+
 ## UX lessons from other OSes
 [docs/research/OS_UX_LESSONS.md](research/OS_UX_LESSONS.md) (2026-12-14) reviews what users love and
 dislike in Windows 11, macOS and Linux desktops (Mint, Zorin OS, KDE Plasma), with sources.
