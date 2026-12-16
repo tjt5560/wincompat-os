@@ -155,4 +155,6 @@ Known differences from GitHub Actions: Debian host instead of ubuntu-24.04; no `
 `actions/cache` or `upload-artifact` (copied by the script instead); `make -B fixtures` forces the
 rebuild that a fresh checkout can skip because of equal mtimes; the rebuilt fixtures are not
 bit-identical to the committed ones (`fixtures_rebuilt_bit_identical` in the summary). The workflow
-has still never run on GitHub. `ci.yml` does not run `make smoke` (the shell render test needs Playwright + Chrome).
+has run on GitHub Actions on the public GitHub mirror, run by the nightly public sync: runs 49462928740
+and 49664281901 both failed on `build-test` (Compat's peloader CLI test, being fixed). Only the new
+`rust` job hasn't run there yet; its first run comes after tonight's push (2026-12-15). `ci.yml` does not run `make smoke` (the shell render test needs Playwright + Chrome).

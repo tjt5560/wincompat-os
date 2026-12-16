@@ -49,8 +49,10 @@ plan's wave order. Wave 3's A/B pull-forward (M20 → M14) was **not approved** 
       every TCG run (keep one test that creates it from scratch).
 2. **Get KVM-capable compute, and set up CI with a remote** (CI host: resolved 2026-12-15,
    Coordinator). CI is GitHub Actions on the public GitHub mirror; the nightly public sync pushes
-   `.github/workflows/ci.yml`, so each push runs CI there, and the `rust` job runs for the first time
-   after the next nightly push. Public repos get GitHub Actions for free. The private repo stays
+   `.github/workflows/ci.yml`, so each push runs CI there. It has run there: runs 49462928740 and
+   49664281901 both failed on `build-test`, which is Compat's peloader CLI test and is being fixed.
+   Only the new `rust` job hasn't run yet; its first run comes after tonight's push (2026-12-15).
+   Public repos get GitHub Actions for free. The private repo stays
    local with no remote. Without KVM, VM tests run under TCG; acceptable for tiny initramfs boots
    (≈4 s) but not for a full desktop image or stress tests.
 3. **Licenses, DCO and name: decided** ([OPEN_SOURCE.md](OPEN_SOURCE.md) section 6: MPL-2.0 + DCO, and
@@ -128,6 +130,6 @@ From Dec 15 a test bot on the project owner's mini PC will run WCOS tests in har
 | **No real hardware.** Everything ran in QEMU on a VM. | Drivers M1, Graphics on real GPUs, Secure Boot, installer tests impossible | 2 reference PCs + remote-management kit (the project owner's mini PC could be a test machine only if he agrees; it's currently dedicated to AI work) |
 | **No KVM** on the box (`/dev/kvm` absent). | slow emulation for anything bigger than an initramfs | KVM-capable runner or cloud bare-metal |
 | **Compute limits:** 8 vCPU, 15 GB RAM, ~70 GB free disk shared with other work. | kernel build 4 min is fine; Wine + Mesa + full images will strain disk and time; parallel farm impossible | dedicated build machine |
-| **No git remote / CI host**: resolved 2026-12-15 (Coordinator). CI is GitHub Actions on the public GitHub mirror, run by the nightly public sync; the private repo stays local with no remote. | Until the first synced run, the workflow (including the new `rust` job) is unproven on GitHub Actions; no code review on the private repo | Resolved: GitHub Actions on the public mirror, free for public repos |
+| **No git remote / CI host**: resolved 2026-12-15 (Coordinator). CI is GitHub Actions on the public GitHub mirror, run by the nightly public sync; the private repo stays local with no remote. | The workflow has run on GitHub Actions, but runs 49462928740 and 49664281901 both failed on `build-test` (Compat's peloader CLI test, being fixed); only the new `rust` job is still unproven there; no code review on the private repo | Resolved: GitHub Actions on the public mirror, free for public repos |
 | **Legal review not done.** | no external contributions should be accepted yet | counsel engagement |
 | **SPDX headers missing.** Licence decided (MPL-2.0 + DCO, Dec 14); M0 files still lack SPDX headers | Every file is unlabelled until done | add headers and a `LICENSES/` folder |
