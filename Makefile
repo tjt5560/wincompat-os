@@ -59,8 +59,24 @@ fuzz-libfuzzer:
 	$(MAKE) -C compat/peloader fuzz-libfuzzer
 tsan:
 	testing/ci/tsan.sh
+# Also runs the git hook tests (testing/hooks) and the docs-consistency tests (testing/docs).
+# Both need only python3 and git, like the change-gate CI job; gitleaks is optional (the lint
+# prints "gitleaks: skipped" when the binary is absent).
 test-ci:
 	python3 -m unittest discover -s testing/ci -p 'test_*.py'
+	python3 -m unittest discover -s testing/hooks -p 'test_*.py'
+	python3 -m unittest discover -s testing/docs -p 'test_*.py'
+# Verifier CLI contract test (docs/contracts/verifier-cli.md). Needs cargo: with
+# WCOS_CONTRACT_REQUIRE_CARGO=1 a missing cargo fails instead of skipping the binary checks.
+# Run in the CI rust job, which installs the pinned toolchain. Not part of test-ci.
+test-contracts:
+	WCOS_CONTRACT_REQUIRE_CARGO=1 python3 -m unittest discover -s testing/contracts -p 'test_*.py'
+# Install the repo hooks (pre-commit privacy lint, pre-merge-commit lint, advisory commit guard) for this clone.
+# core.hooksPath is local config, so fresh clones and separate clones don't have it.
+install-hooks:
+	@test -x testing/hooks/pre-commit -a -x testing/hooks/pre-merge-commit -a -x testing/hooks/commit-msg || { echo "install-hooks: hooks missing or not executable"; exit 1; }
+	git config core.hooksPath testing/hooks
+	@echo "install-hooks: core.hooksPath=$$(git config --get core.hooksPath)"
 change-gate:
 	python3 testing/ci/check_change_ships_test.py $(GATE_ARGS)
 fuzz-tools:
@@ -72,4 +88,4 @@ deps:
 clean:
 	$(MAKE) -C compat/peloader clean
 	rm -rf testing/results
-.PHONY: all rust-check rust-fuzz test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python
+.PHONY: all rust-check rust-fuzz test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python test-contracts install-hooks

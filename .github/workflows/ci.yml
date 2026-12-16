@@ -1,5 +1,4 @@
-# WCOS CI (DevEx M1 seed). Not connected to any remote yet; this is the
-# intended pipeline once the repo is hosted. Mirrors "make test smoke boot" plus the change-gate and
+# WCOS CI (DevEx M1 seed). Runs on the public mirror on GitHub. Mirrors "make test smoke boot" plus the change-gate and
 # tsan jobs (testing/ci/; run locally with testing/ci_local.sh --job change-gate|tsan).
 name: ci
 on:
@@ -137,3 +136,6 @@ jobs:
         run: make rust-check
       - name: Rust libFuzzer run on stable (30 s per target)
         run: make rust-fuzz
+      # Verifier CLI contract test (docs/contracts/verifier-cli.md), with the pinned toolchain.
+      - name: verifier CLI contract test
+        run: make test-contracts
