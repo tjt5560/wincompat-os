@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-15 17:30 ET.**
+> **Last updated: 2026-12-15 21:00 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,10 +14,10 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-15 17:30 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-15 21:00 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
-| 1 | Reliable Guest Environment | **Nearly done**: exits 2 to 5 met; exit 6 met on the build machine; exit 1 partly recorded (see below) | finishing, est. ~Dec 16 to 17, 2026 |
+| 1 | Reliable Guest Environment | **All six exits met**: exits 2 to 5 in emulation; exit 1 under KVM on the test PC (~17:50 to 18:00 ET); exit 6 on both machines (~19:40 ET). Formal sign-off pending (see below) | exits met ~Dec 15, 2026 |
 | 2 | Core Compatibility Expansion | Started early: the 5-app list passes in emulated tests | est. mid-Dec 2026 to early Jan 2027 |
 | 3 | Desktop Shell v1 | Mockup only; design and research in progress | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
@@ -27,7 +27,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 **Tester preview path** *(estimates)*:
 1. **VM image preview** (a QEMU virtual machine image for technical testers) becomes possible once
-   Phase 1 is fully closed. Est. late Dec 2026.
+   Phase 1 is fully closed. All six Phase 1 exits are now met. Est. ~Dec 20 to 23, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -39,7 +39,7 @@ America/Toronto (ET). Completion times come from the commit time, rounded to 10 
 
 ---
 
-## Phase 1 status in detail (2026-12-15 17:30 ET)
+## Phase 1 status in detail (2026-12-15 21:00 ET)
 
 Phase 1 goal: a guest that boots the same way every time, on the test PC under KVM and in
 emulation, runs apps as a normal user, keeps apps apart and starts with the firewall defaults in
@@ -47,24 +47,20 @@ place. Exit criteria are in [PHASES.md](roadmap/PHASES.md#phase-1-reliable-guest
 
 | Exit | What it asks | Status | Evidence |
 |---|---|---|---|
-| 1 | Test PC under KVM: `boot.qemu.wcos-kernel` 10 of 10 consecutive boots, and `boot.qemu.wine-7zip` 3 of 3 runs with the current expected summary | **Partly recorded.** Today's KVM repeat runs passed, but they used the security test image, not the two tests this exit names. | `boot.qemu.slot3-security.kvm` 3 of 3 PASS (13 passed, 0 failed each), boots ~25.7 s, broker restarts 932, 936 and 928 ms against a 2000 ms limit, image 574684c1 (Testing a6fc4eb, Security f6dfb69). Older KVM runs (2026-12-14 22:08 to 22:18): kernel boot 8 of 10 (both failures were stale module messages, fixed since in a455784, 4e24c86 and 0ccb0ff) and wine-7zip 3 of 3 at the older 15/0 summary. |
+| 1 | Test PC under KVM: `boot.qemu.wcos-kernel` 10 of 10 consecutive boots, and `boot.qemu.wine-7zip` 3 of 3 runs with the current expected summary | **Met** (KVM) | `boot.qemu.wcos-kernel` 10 of 10 PASS on the rerun (1.74 to 2.55 s per boot, 17:53 to 17:54 ET); the first attempt was 0/10 before any boot ran; Kernel reports a tool was missing on the test PC, which the saved log does not show. `boot.qemu.wine-7zip` 3 of 3 PASS at `WCOS-WINE: summary 24 passed, 0 failed`, with `PHASE1-NONROOT: uid 1001 PASS` (18:02 to 18:04 ET). Recorded by Testing in 2c1b8db; the coordinator ruled exit 1 met. |
 | 2 | Wine checks run as a non-root user | **Met** (emulated) | `PHASE1-NONROOT: uid 1001 PASS` in run 20261215-081157-box-0217 (Kernel e06ceb0) |
 | 3 | Boot-time firewall: inbound dropped, outbound works, rules loaded before networking | **Met** (emulated) | `phase1.boot-firewall` PASS in the same run (Security 67e5ae6, Testing 8a736cb) |
 | 4 | Two Windows apps run in separate scopes | **Met** (emulated) | `PHASE1-SCOPES: 2 apps, 2 scopes PASS` in the same run (Compat a580c9d, Testing 10ea028) |
 | 5 | A healthy boot is marked good; a bad boot rolls back | **Met** (emulated) | A/B rollback test bootcheck mode 10/0 and watchdog mode 9/0 (Kernel fd20ab9, cd1cd29) |
-| 6 | `make smoke` 0 failed on a clean tree, on the build machine and the test PC | **Met on the build machine; test PC not recorded** | `make smoke-all` 32 passed, 0 failed, 0 skipped at 10ea028 (run 20261215-081157-box-0217, Testing 6abd752). Fast smoke has stayed green since (26 passed, 0 failed at f6dfb69). No smoke run on the test PC is recorded. |
+| 6 | `make smoke` 0 failed on a clean tree, on the build machine and the test PC | **Met** (both machines) | Test PC under KVM: full `make smoke-all` on a clean tree at e155d27, 35 passed, 0 failed, 3 skipped, rc=0 (19:31 to 19:39 ET; Kernel 4416840, Testing 6c5cd26). The three skips are capability or design skips with stated reasons (shell mockup render: Playwright not installed; launcher unit test: needs a non-root user; Rust check: no Rust crates yet at that commit). Build machine: clean worktree at e155d27, `make smoke` 24 passed, 0 failed, 2 skipped (fresh-checkout skips). Earlier test PC runs were not clean: 31/4/1/1, then 33/2/2 twice. |
 
-**What is still missing to call Phase 1 complete:**
-- A recorded KVM run on the test PC of `boot.qemu.wcos-kernel`, 10 of 10 consecutive boots with the
-  current kernel and initramfs (after the stale-module fix).
-- A recorded KVM run of `boot.qemu.wine-7zip`, 3 of 3, with the current expected summary
-  (`WCOS-WINE: summary 24 passed, 0 failed`).
-- A recorded `make smoke` run on the test PC (exit 6, second half).
+**Phase 1:** all six exits now have recorded runs, the last being exit 6 at ~19:40 ET. Closing
+Phase 1 formally, and moving on to Phase 2 as the current phase, is still to be confirmed. Owners:
+Kernel and Testing.
 
-These are repeat runs of tests that already pass in emulation, so the risk is low. Owners: Kernel
-and Testing. Est. ~Dec 16 to 17, 2026. The KVM speed-up is real: today's security image booted
-in about 26 s under KVM against about 87 s in emulation, and on 2026-12-14 the 7-Zip suite ran
-about 5.4 times faster under KVM.
+The KVM speed-up is real: the security image booted in about 26 s under KVM against about 87 s in
+emulation, and the 7-Zip launcher test's first start took about 6 s under KVM against about a minute
+in emulation.
 
 ---
 
@@ -119,8 +115,10 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   Verified in a running guest by `boot.qemu.fwcheck` 53 passed, 0 failed. (done ~2026-12-14 22:00 ET, fa85757; guest check ~23:20 ET, 24c7427)
 
 **Testing and tooling**
-- **Smoke harness and CI scripts** (TOML suite, JUnit and JSON results; the CI workflow is a draft that
-  has not run on a remote yet). (done ~2026-12-14 20:20 ET, 43083a9)
+- **Smoke harness and CI scripts** (TOML suite, JUnit and JSON results; CI runs on GitHub Actions on
+  the public mirror, triggered by the nightly public sync). CI has run there and failed twice on the
+  `build-test` job; a fix landed in 6b6fa8d, and the new `rust` CI job runs there for the first time
+  with the 2026-12-15 nightly push. (done ~2026-12-14 20:20 ET, 43083a9; CI host recorded ~19:10 ET, 42b857c)
 - **Local CI mirror, change gate, TSan and libFuzzer jobs.** "Every change ships a test" gate with 19
   unit tests. (done ~2026-12-14 21:30 ET, 59fa3fd, bd73fc5, 88652f9, 50547ef)
 - **Runner labels and log import** so test-PC runs are judged against the same suite. (done ~2026-12-14 21:50 ET, d214970, 7338e7b)
@@ -160,7 +158,8 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 **Compatibility**
 - **The first app list passes in emulation**: Notepad++, 7-Zip, PuTTY (and psftp), WinSCP and the
   SumatraPDF reader. Verified by `boot.qemu.wine-7zip` at `WCOS-WINE: summary 24 passed, 0 failed`,
-  rerun in the 32/0 smoke-all run at 08:11 ET. Not yet rerun under KVM. (WinSCP and psftp checks
+  rerun in the 32/0 smoke-all run at 08:11 ET. Also passed 3 of 3 under KVM on the test PC at 24/0
+  (18:02 to 18:04 ET, Testing 2c1b8db). (WinSCP and psftp checks
   ~2026-12-14 23:50 ET, ad31ba8; WinSCP close fix ~2026-12-15 02:00 ET, 1c08ea2; SumatraPDF 24/0 ~03:40 ET, c6e9306)
 - **PE loader coverage report**: export directory, delay imports and TLS parsing, plus coverage output.
   (done ~2026-12-15 01:00 ET, 2754e80)
@@ -170,8 +169,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (`PHASE1-SCOPES: 2 apps, 2 scopes PASS`). (done ~2026-12-15 08:10 ET, a580c9d, 10ea028)
 - **Launch scan inside the app's own scope**, so the security service knows which app is asking.
   Stand-in guest run on image 574684c1 passed 13/0 (clean file launched, test sample blocked with exit
-  126) in run launch-scan-20261215-164919; that run is in the local results only, not yet in a tracked
-  run record. (scope ~2026-12-15 10:30 ET, 7baac10; stand-in pass ~16:50 ET, 9725eca)
+  126) in run launch-scan-20261215-164919. (scope ~2026-12-15 10:30 ET, 7baac10; stand-in pass ~16:50 ET, 9725eca)
 - **Reproducible test-helper build.** Verified by `compat.wintext-repro`. (done ~2026-12-15 02:10 ET, e156c87, 6170e48)
 
 **Security**
@@ -202,36 +200,100 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (done ~2026-12-15 13:50 ET, c72e6d1; ~16:40 ET, 4f9d244)
 - **Testing references on Wine and Proton test setups.** (done ~2026-12-15 17:20 ET, 738b610)
 
+**Test PC runs and Phase 1 exits (evening)**
+- **Phase 1 exit 1 met under KVM on the test PC.** Kernel boots 10 of 10 and `boot.qemu.wine-7zip`
+  3 of 3 at 24/0. (done ~2026-12-15 18:30 ET, 2c1b8db)
+- **Smaller Wine image.** Debug info is stripped from Wine's Windows DLLs, which fixes the system disk
+  filling up that made 7-Zip fail to start. (done ~2026-12-15 18:10 ET, a451c75)
+- **PE loader page-0 fix.** A program asking to load below 64 KiB is moved elsewhere; found by the
+  test PC run as the admin user. (done ~2026-12-15 18:30 ET, 8ae14ac)
+- **7-Zip through the launch scan as a normal user passes**, in emulation and under KVM on the test
+  PC: scanned in its own scope, packed and unpacked a test file, and the EICAR test file was blocked
+  (exit 126). First start about 61 s in emulation and 6.1 s under KVM. One run each. (emulated
+  ~2026-12-15 18:40 ET, 628a519, 8f20404; KVM ~18:50 ET, 1fc65db, ae35e0e)
+- **Compatibility list shows the launcher path**, with separate emulated and KVM columns.
+  (done ~2026-12-15 19:00 ET, 056f823, 9394b52)
+- **Test PC setup fixes for the full suite**: PE loader, launcher, firewall and scanner tests made
+  independent of the host, plus smoke expectations. (done ~2026-12-15 18:30 to 19:20 ET, 8ae14ac,
+  973b7b1, ea34187, 3b8f611, 7c4f122)
+- **Phase 1 exit 6 met on both machines.** Full `make smoke-all` on the test PC at e155d27:
+  35 passed, 0 failed, 3 skipped, rc=0, KVM. (done ~2026-12-15 19:40 ET, 6c5cd26)
+- **Public CI fix for the PE loader CLI test**, which had failed on the GitHub Actions runner.
+  Not yet rerun on public CI. (done ~2026-12-15 19:10 ET, 6b6fa8d)
+
+**Rust and security**
+- **Signing design note**: signed boot images lock in the read-only system files, covering Wine and
+  the scanner. Design only. (done ~2026-12-15 17:40 ET, 549386a)
+- **Licence allow-list for third-party code.** (done ~2026-12-15 18:50 ET, 8b62a3c, 569d2a2)
+- **Rust verifier design note** and a **stricter signed-definition format** in the Python verifier.
+  (design ~2026-12-15 18:40 ET, a0bf8fd; format ~18:50 ET, d03c422)
+- **Rust gates** (formatting, clippy, tests, cargo-deny licences, stable fuzz checks).
+  (done ~2026-12-15 19:00 ET, c4a3e1a)
+- **First Rust component: the `wcos-verify` signed definitions-bundle verifier.** Passes the Rust
+  gates; parity with the Python verifier 206 of 206 cases, 0 differ. (done ~2026-12-15 19:50 ET, 8c37668)
+- **Rust check is a required pass**, with a parity smoke entry and a g++ check in the CI `rust` job.
+  (done ~2026-12-15 20:00 ET, 0684dbe)
+- **Rust toolchain on the test PC**, verified: `make rust-check` passed there on a clean clone of
+  8c37668, and parity agreed on all 206 cases. (done ~2026-12-15 20:00 ET, 210a729)
+- **Privacy lint fixed for the vendored Rust sources**: narrow allow-list (dc5e26e), then rule IDs
+  pinned and a regression test that plants fake secrets (7ad7180); the CI unit smoke entry no longer
+  pins the test count (b4f4c14). (done ~2026-12-15 20:00 to 20:20 ET)
+
+**Docs, design and research**
+- **Open-source reference write-ups** from Kernel, Security, Testing and the Coordinator (OSTree,
+  Proton, bubblewrap, ClamAV, YARA, KDE Plasma, Wine and Proton test setups).
+  (done ~2026-12-15 17:20 ET, 738b610, 5cb9611, be377fd, b4a9eb1)
+- **Shared team journal.** (done ~2026-12-15 18:20 ET, bf39029)
+- **Differentiators research**: 35 ideas, top 5 picks. (done ~2026-12-15 19:00 ET, f4b3cc5)
+- **Owner decisions on the optional local AI add-on**: separate optional package, off by default,
+  installable only after a trust notice; installer "Recommended for this PC" step; friendly built-in
+  assistant interface. (done ~2026-12-15 19:00 to 19:10 ET, c89745f, 5c9a91e, 834d62b)
+- **Research on local AI models, runtimes, install tiers and assistant UI.**
+  (done ~2026-12-15 19:30 ET, 1bbb975)
+- **CI host recorded**: GitHub Actions on the public mirror. (done ~2026-12-15 19:10 ET, 42b857c, ffb0fc2)
+
 ### Tried, not passing yet
-- **7-Zip launched through the launch scan as the normal user `wcos-user`** timed out during Wine's
-  first-run prefix setup under emulation (600 s budget, run launch-scan-20261215-165804, image
-  3be4c3d0). This is **not a pass and not a Wine failure**; a KVM rerun is planned, and the test now
-  dumps diagnostics on a first-launch timeout (fa969af).
+- Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
+  emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
 
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
-- **Close Phase 1 exit 1 on the test PC**: 10 of 10 KVM kernel boots and 3 of 3 KVM wine-7zip runs at
-  24/0, plus a smoke run there. Owners: Kernel, Testing. (est. ~Dec 16 to 17)
-- **7-Zip through the launch scan as a normal user, under KVM.** Owner: Compat, with Security. (est. ~Dec 17)
-- **Open-source reference write-ups** (what to learn from Wine, Proton, OSTree, bubblewrap, ClamAV,
-  YARA and KDE Plasma; ideas and licences only, no copied code) in `docs/research/`. Owners: all teams.
-  (est. ~Dec 16)
+- **Confirm Phase 1 closed**, now that all six exits have recorded runs, and start Phase 2 as the
+  current phase. Owners: Coordinator, Kernel, Testing. (est. ~Dec 16)
+- **VM image preview for technical testers** (QEMU image plus a short how-to). Owners: Kernel,
+  Testing, Coordinator. (est. ~Dec 20 to 23)
+- **Record the first public CI run after tonight's push**, including the new `rust` job and the
+  `build-test` fix (6b6fa8d). Owner: Testing. (est. ~Dec 16)
 - **Weekly research brief**, every Monday from Dec 21, with the two or three best opportunities or
   risks for WCOS. Owner: Coordinator.
 
 ## ⏭️ Next *(estimates are rough)*
-- **VM image preview for technical testers** (QEMU image plus a short how-to), once Phase 1 is fully
-  closed. Owners: Kernel, Testing, Coordinator. (est. ~Dec 20 to 23)
+- **Test PC becomes the main build-and-test machine with a job queue** (code stays in the main
+  repo; heavy builds and VM tests run on the test PC). (est. ~Dec 16 to 17)
+- **Team workflow safeguards**: decisions notes, one-page design notes for cross-team work,
+  versioned interface contracts, automatic checks (lint before commit, right-commit guard,
+  contradicting-docs check), small always-green changes, tried-and-dropped log, weekly review.
+  (est. ~Dec 16 to 17)
 - **Phase 2 exits**: 5 to 10 apps green 3 runs in a row on the build machine and the test PC, a 32-bit
-  GUI app and a 32-bit console app, and a Compatibility Center list that fails its test when stale.
-  Owners: Compat, Testing. (est. late Dec 2026 to early Jan 2027)
+  GUI app and a 32-bit console app, a full test PC suite run as a normal user, and a Compatibility
+  Center list that fails its test when stale. Owners: Compat, Testing. (est. late Dec 2026 to early Jan 2027)
 - **Validate the minimum hardware target and GPU policy** with measured boot time, idle RAM and disk
   use. Owners: Kernel, Testing, Compat. (est. early Jan 2027)
 - **Desktop groundwork**: owner decision on who builds the shell, then the native toolkit spike on a
   Wayland compositor. Owner: Coordinator. (est. start ~early Jan 2027)
 - **Engine load time** (about 15 s to become ready even under KVM) as a separate Security item.
   (est. Jan 2027)
+
+## 🗓️ Later
+- **Optional local AI add-on** *(design ready as research)*. A separate optional package, never in
+  the base install, off by default, and installable only after the user acknowledges a trust notice.
+  The installer offers a "Recommended for this PC" step with nothing pre-selected, and the assistant
+  gets a built-in side panel. Code starts after the undo and per-app activity log picks, once the
+  installer and shell work begins; an early version is targeted around beta. Includes a live USB
+  trial where the AI model is off by default at boot. Research:
+  [LOCAL_MODELS.md](research/LOCAL_MODELS.md). Open questions are listed under
+  "Still being decided". (est. around beta)
 
 ---
 
@@ -355,7 +417,8 @@ live previews. Design: [DESKTOP_THEMES.md](design/DESKTOP_THEMES.md).
 
 ### App list
 In order: **Notepad++, 7-Zip, PuTTY, WinSCP**, then **a browser or PDF reader** if feasible.
-All five (with SumatraPDF as the PDF reader) pass in emulated tests; KVM reruns are pending.
+All five (with SumatraPDF as the PDF reader) pass in emulated tests and, as of 2026-12-15, 3 of 3
+under KVM on the test PC.
 
 ---
 
@@ -383,7 +446,23 @@ The project owner settled these on 2026-12-14. Details are in
   commercial plans at this stage.
 - **Licence:** already decided earlier on 2026-12-14: MPL-2.0 with DCO sign-off.
 
+## Still being decided
+- **Optional local AI add-on: data partition location.**
+- **Optional local AI add-on: top-tier model choice.**
+- **Optional local AI add-on: how add-on files get onto a trial stick.**
+
 ## Changelog
+- **2026-12-15 21:00 ET:**
+  - Phase 1: exit 1 recorded as met under KVM on the test PC (kernel 10/10, wine-7zip 3/3 at 24/0)
+    and exit 6 as met on both machines (test PC `smoke-all` 35 passed, 0 failed, 3 skipped at
+    e155d27). All six exits are met; formal close still to be confirmed.
+  - Added the evening's finished work to Completed: the 7-Zip launch-scan passes, the PE loader and
+    test PC fixes, the first Rust component with its gates, parity check and test PC toolchain, the
+    privacy lint fixes, and the research and owner decisions on the optional local AI add-on.
+  - Fixed the outdated "no remote yet" line: CI runs on GitHub Actions on the public mirror.
+  - Next adds the test PC as the main build-and-test machine with a job queue, and the team workflow
+    safeguards. New Later section with the optional local AI add-on, and new "Still being decided"
+    section with its three open questions.
 - **2026-12-15 17:30 ET:** detailed rewrite: Phase 1 exit-by-exit status (exits 2 to 5 met; exit 6
   met on the build machine; exit 1 partly recorded, with the missing runs listed); a full Completed
   list by phase and area with verification, times and commit hashes; owners and rough estimates in

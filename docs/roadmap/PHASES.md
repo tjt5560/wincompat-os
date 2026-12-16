@@ -91,27 +91,29 @@ Tracked as a next action in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md) (after the tea
 
 ---
 
-## Current Status (as of 2026-12-15 17:30 ET)
+## Current Status (as of 2026-12-15 21:00 ET)
 
-**WCOS is in Phase 1 (Reliable Guest Environment), and it is nearly done.** Exits 2 to 5 are met in
-emulated QEMU, exit 6 is met on the build machine, and exit 1 is partly recorded. Phase 1 is not
-marked complete until every exit has a recorded run (see "How to read the phases").
+**WCOS is in Phase 1 (Reliable Guest Environment), and all six of its exits now have recorded
+runs.** Exits 2 to 5 are met in emulated QEMU, exit 1 is met under KVM on the test PC, and exit 6 is
+met on both machines. Phase 1 has not yet been formally closed, and Phase 2 is not yet marked as the
+current phase.
 
 | Exit | Status | Evidence |
 |---|---|---|
-| 1. KVM on the test PC: 10/10 kernel boots, 3/3 wine-7zip at the current summary | **Partly recorded** | `boot.qemu.slot3-security.kvm` 3 of 3 PASS (13/0 each, ~25.7 s per boot, broker restarts 932, 936 and 928 ms against 2000 ms, image 574684c1; Testing a6fc4eb, Security f6dfb69). Not yet recorded: 10/10 `boot.qemu.wcos-kernel` under KVM after the stale-module fix (last: 8/10 on 2026-12-14), and 3/3 `boot.qemu.wine-7zip` under KVM at 24/0 (last: 3/3 at the older 15/0). |
+| 1. KVM on the test PC: 10/10 kernel boots, 3/3 wine-7zip at the current summary | **Met** (KVM) | `boot.qemu.wcos-kernel` 10/10 PASS on the rerun, 17:53 to 17:54 ET (the first 0/10 attempt failed before any boot ran); `boot.qemu.wine-7zip` 3/3 PASS at 24/0 with `PHASE1-NONROOT: uid 1001 PASS`, 18:02 to 18:04 ET (Testing 2c1b8db). The coordinator ruled exit 1 met. |
 | 2. Non-root guest apps | **Met** (emulated) | `PHASE1-NONROOT: uid 1001 PASS`, run 20261215-081157-box-0217 (Kernel e06ceb0) |
 | 3. Boot-time firewall | **Met** (emulated) | `phase1.boot-firewall` PASS, same run (Security 67e5ae6, Testing 8a736cb) |
 | 4. Two apps in separate scopes | **Met** (emulated) | `PHASE1-SCOPES: 2 apps, 2 scopes PASS`, same run (Compat a580c9d) |
 | 5. Bless-boot and rollback | **Met** (emulated) | A/B rollback test bootcheck 10/0 and watchdog 9/0 (Kernel fd20ab9) |
-| 6. `make smoke` 0 failed on both machines | **Met on the box only** | `make smoke-all` 32/0/0 at 10ea028 (Testing 6abd752); no test-PC smoke run recorded |
+| 6. `make smoke` 0 failed on both machines | **Met** (both machines) | Test PC under KVM: `make smoke-all` 35 passed, 0 failed, 3 skipped, rc=0, clean tree at e155d27, 19:31 to 19:39 ET (Testing 6c5cd26). Box: clean worktree `make smoke` 24 passed, 0 failed, 2 skipped at e155d27 |
 
-Still missing to close Phase 1: the two KVM repeat runs named in exit 1 and one smoke run on the
-test PC. Owners: Kernel and Testing. Est. ~Dec 16 to 17, 2026 (rough).
+All six exits have recorded runs. Formally closing Phase 1 is still to be confirmed. Owners: Kernel
+and Testing. (est. ~Dec 16, rough)
 
-Also tried today, not passing yet: 7-Zip through the launch scan as `wcos-user` timed out in Wine's
-first-run prefix setup under emulation (600 s budget, image 3be4c3d0). It is not counted as a pass or
-as a Wine failure; a KVM rerun is planned (diagnostics added in fa969af).
+Earlier today, 7-Zip through the launch scan as `wcos-user` timed out in Wine's first-run prefix
+setup under emulation (600 s budget, image 3be4c3d0). It later passed on the rebuilt image 8e5d43ab,
+in emulation (18:24 ET, Testing 8f20404) and under KVM on the test PC (18:51 ET, first start 6.1 s,
+Testing ae35e0e).
 
 ## Earlier status (as of 2026-12-14, late evening ET, kept for history)
 
@@ -173,10 +175,10 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-15 17:30 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-15 21:00 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
-| 1 | Reliable Guest Environment | **Current, nearly done:** exits 2 to 5 met (emulated); exit 6 met on the box, test PC not recorded; exit 1 partly recorded (KVM slot3 3/3; the 10/10 kernel boots and 3/3 wine-7zip at 24/0 under KVM are not recorded yet) | est. ~Dec 16 to 17, 2026 |
+| 1 | Reliable Guest Environment | **Current; all six exits met:** exits 2 to 5 (emulated); exit 1 under KVM on the test PC (kernel 10/10, wine-7zip 3/3 at 24/0); exit 6 on both machines. Formal close still to be confirmed | exits met ~Dec 15, 2026 |
 | 2 | Core Compatibility Expansion | Started early: psftp and WinSCP checks now run; 5-app list passes at 24/0 (emulated) | est. mid-Dec 2026 to early Jan 2027 |
 | 3 | Desktop Shell v1 | Not started (mockup only; KDE Plasma research in progress) | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Not started as a phase (prototypes run in the test image) | est. Feb to Apr 2027 |
@@ -254,11 +256,11 @@ defaults in place.
 
 **Dependencies:** Phase 0 exit (met).
 
-**Status (2026-12-15 17:30 ET):** exits 2, 3, 4 and 5 met in emulated QEMU; exit 6 met on the box
-(32/0/0 at 10ea028), test-PC smoke not recorded; exit 1 partly recorded (KVM slot3 security image
-3/3 PASS, a6fc4eb), with the 10/10 KVM kernel boots and 3/3 KVM wine-7zip runs at 24/0 still to be
-recorded. See [Current Status](#current-status-as-of-2026-12-15-1730-et). Est. close ~Dec 16 to 17,
-2026 (rough).
+**Status (2026-12-15 21:00 ET):** all six exits met. Exits 2, 3, 4 and 5 met in emulated QEMU; exit 1
+met under KVM on the test PC (kernel 10/10, wine-7zip 3/3 at 24/0, Testing 2c1b8db); exit 6 met on
+the box and on the test PC (test PC `smoke-all` 35 passed, 0 failed, 3 skipped at e155d27, Testing
+6c5cd26). Formal close still to be confirmed. See
+[Current Status](#current-status-as-of-2026-12-15-2100-et).
 
 **Tester preview path** *(rough estimates)*: a QEMU VM image preview becomes possible once Phase 1
 is closed (est. late Dec 2026); a desktop preview after Phase 3 (est. ~Mar 2027); a USB installer
@@ -485,3 +487,6 @@ starting point.
   2026-12-14 status is kept in a note); new Current Status section with Phase 1 exit-by-exit
   evidence (exits 2 to 5 met, exit 6 met on the box only, exit 1 partly recorded); the earlier status
   section is kept as history; Phase 1 status line and tester preview path added.
+- **2026-12-15 21:00 ET:** Phase 1 exit 1 recorded as met under KVM on the test PC and exit 6 as met
+  on both machines; all six Phase 1 exits now have recorded runs, with the formal close still to be
+  confirmed. Status tables and Phase 1 status line updated.
