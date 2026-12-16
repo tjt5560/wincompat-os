@@ -105,7 +105,7 @@ class StaticChecks(unittest.TestCase):
         self.assertLessEqual(int(u["StartLimitBurst"]) * systemd_seconds(s["RestartSec"]),
                              systemd_seconds(u["StartLimitIntervalSec"]), "the limit could never be hit")
         self.assertNotIn("StartLimitAction", u, "no reboot/poweroff action: a stuck broker fails closed, it does not kill the machine")
-        self.assertNotIn("User", s, "User= makes systemd 257 drop CAP_SETUID (05c2f4d)")
+        self.assertNotIn("User", s, "User= makes systemd 257 drop CAP_SETUID (see the unit-without-User= change)")
         self.assertNotIn("RestartForceExitStatus", s)
 
     def test_unit_not_in_app_slices(self):
