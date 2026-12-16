@@ -3,7 +3,7 @@
 # tests (kernel/boot/guest/wcos-wine-tests.sh). The rootfs is used with -snapshot, so every run
 # starts from the same clean image. Results (logs, screenshots) come back on a second virtio disk
 # as a tar stream and are unpacked to kernel/boot/work/wine-results/.
-# Usage: wine-boot-test.sh [kernel]   Env: QEMU_TIMEOUT (default 3000 s), QEMU_MEM (3G), QEMU_SMP (4)
+# Usage: wine-boot-test.sh [kernel]   Env: QEMU_TIMEOUT (default 3000 s), QEMU_MEM (3G), QEMU_SMP (4), QEMU_ACCEL (default: kvm if /dev/kvm writable else tcg)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 K="${1:-$WORK/bzImage-wcos}"
@@ -13,10 +13,10 @@ IMG="$WORK/rootfs-wine.ext4"
 OUT="$WORK/wine-results"; LOG="$WORK/boot-wine.log"
 rm -rf "$OUT"; mkdir -p "$OUT"
 truncate -s 0 "$WORK/results.tar"; truncate -s 64M "$WORK/results.tar"
-ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"
+if [ -n "${QEMU_ACCEL:-}" ]; then ACCEL="$QEMU_ACCEL"; else ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"; fi
 echo "booting $K + $IMG (accel=$ACCEL)"
 start=$(date +%s)
-timeout "${QEMU_TIMEOUT:-3000}" qemu-system-x86_64 -machine q35,accel=$ACCEL -cpu "${QEMU_CPU:-max}" \
+timeout "${QEMU_TIMEOUT:-3000}" qemu-system-x86_64 -machine q35,accel="$ACCEL" -cpu "${QEMU_CPU:-max}" \
   -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-3G}" -nographic -no-reboot -snapshot \
   -kernel "$K" \
   -drive file="$IMG",format=raw,if=virtio \

@@ -39,6 +39,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 - 4:31 PM ET · Kernel — Added preflight checks to `kernel/systemd-image/ab-rollback-test.sh` so missing build or boot requirements (kernel bzImage, OVMF firmware, qemu-system-x86_64, qemu-img, mmdebstrap, or passwordless sudo) print `SKIP: ...` and exit 77 instead of failing the build with exit 1, as Testing proposed.
 - 4:35 PM ET · Testing — Fixed the smoke runner's accel label (testing/smoke/smoke.py): summary.json used to record accel tcg with source "default" whenever WCOS_QEMU_ACCEL was unset, even when the kernel UEFI scripts booted with QEMU_ACCEL=kvm. The label now uses WCOS_QEMU_ACCEL, then QEMU_ACCEL, then the default, and records the source as "WCOS_QEMU_ACCEL", "QEMU_ACCEL" or "default". When both variables are set and disagree, smoke.py warns on stderr and records machine.qemu_accel_conflict in summary.json; the label keeps WCOS_QEMU_ACCEL, and the warning says the UEFI scripts (run-uefi-qemu.sh) boot with QEMU_ACCEL. smoke.py does not pass accel to child tests, so nothing about how the scripts run changed. Unit tests in testing/ci/test_smoke_runner.py cover all five cases. make test-ci: 128, 12 and 12 tests, all OK; make smoke: 27 passed, 0 failed, 0 skipped.
+- 4:38 PM ET · Kernel — Updated `kernel/boot/run-qemu.sh` and `kernel/boot/wine-boot-test.sh` to honour `QEMU_ACCEL` when set while keeping `/dev/kvm` auto-detect as the default, so all three QEMU boot scripts now read the same variable.
 
 ## 2026-12-15 (Tuesday)
 
