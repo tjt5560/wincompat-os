@@ -18,6 +18,9 @@ Run: python3 -m unittest discover -s testing/contracts -p 'test_*.py'
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -122,6 +125,179 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(o.returncode, 2)
         self.assertEqual(o.stdout, "")
         self.assertTrue(o.stderr.startswith("wcos-verify: io: "), o.stderr)
+
+
+DOMAIN = b"WCOS-DEFS-MANIFEST-v1\0"
+SIG_MAGIC = "wcos-sig-v1"
+
+
+def snapshot(root: Path) -> list[tuple[str, bytes | None]]:
+    """Every path under root with its content, to prove the verifier wrote nothing."""
+    return sorted((str(p.relative_to(root)), p.read_bytes() if p.is_file() else None)
+                  for p in root.rglob("*"))
+
+
+class TestKey:
+    """Throwaway Ed25519 key made at test time with openssl; never committed."""
+
+    def __init__(self, d: Path, name: str):
+        pem = d / f"{name}.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(pem)],
+                       check=True, capture_output=True)
+        der = subprocess.run(["openssl", "pkey", "-in", str(pem), "-pubout", "-outform", "DER"],
+                             check=True, capture_output=True).stdout
+        self.pem = pem
+        self.public = der[-32:]
+        self.key_id = hashlib.sha256(self.public).hexdigest()[:16]
+
+    def sign(self, msg: bytes) -> bytes:
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(msg)
+            f.flush()
+            return subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(self.pem),
+                                   "-rawin", "-in", f.name], check=True, capture_output=True).stdout
+
+    def sig_file(self, manifest: bytes) -> bytes:
+        sig = base64.b64encode(self.sign(DOMAIN + manifest)).decode()
+        return f"{SIG_MAGIC} {self.key_id} {sig}\n".encode()
+
+    def write_pub(self, keys_dir: Path) -> None:
+        keys_dir.mkdir(parents=True, exist_ok=True)
+        (keys_dir / f"{self.key_id}.pub").write_text(
+            "ed25519 " + base64.b64encode(self.public).decode() + "\n")
+
+
+class BundleFixture:
+    """A definition-set directory signed with the trusted test key, plus an empty store dir.
+
+    The CLI takes no store argument (D-0032: the verifier only returns verdicts, the broker keeps
+    the A/B store), so the store dir stands in for the broker's store and must stay empty."""
+
+    def __init__(self, signer_is_trusted: bool = True):
+        self.tmp = tempfile.TemporaryDirectory(prefix="wcos-contract-bundle-")
+        self.root = Path(self.tmp.name)
+        self.key = TestKey(self.root, "trusted")
+        self.other = TestKey(self.root, "untrusted")
+        self.keys = self.root / "keys"
+        self.key.write_pub(self.keys)
+        self.store = self.root / "store"
+        self.store.mkdir()
+        self.src = self.root / "src"
+        (self.src / "rules").mkdir(parents=True)
+        files = [("rules/wcos-test.yar", b"rule wcos_test { condition: false }\n"),
+                 ("hashes.json", b'{"sha256": []}\n')]
+        entries = []
+        for rel, data in files:
+            (self.src / rel).write_bytes(data)
+            entries.append({"path": rel, "size": len(data),
+                            "sha256": hashlib.sha256(data).hexdigest(), "license": "CC0-1.0",
+                            "source": "WCOS project, original test rules"})
+        signer = self.key if signer_is_trusted else self.other
+        manifest = {"format": 1, "type": "wcos-definitions", "sequence": 1,
+                    "version": "2026.12.1", "created": "2026-12-13T12:00:00Z",
+                    "expires": "2027-01-13T12:00:00Z", "key_id": signer.key_id,
+                    "min_engine": 1, "files": entries}
+        self.manifest = json.dumps(manifest, indent=1).encode()
+        (self.src / "manifest.json").write_bytes(self.manifest)
+        (self.src / "manifest.sig").write_bytes(signer.sig_file(self.manifest))
+
+    def cleanup(self):
+        self.tmp.cleanup()
+
+
+@unittest.skipUnless(shutil.which("cargo") or os.environ.get("WCOS_CONTRACT_REQUIRE_CARGO") == "1",
+                     "cargo not installed")
+class BundleVerdictTests(BinaryTests):
+    """Rejected bundles (exit 1) and a truncated bundle, generated at test time."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("openssl"):
+            raise unittest.SkipTest("openssl not installed (needed to sign test bundles)")
+        super().setUpClass()
+
+    def defs(self, fx: BundleFixture) -> subprocess.CompletedProcess:
+        return self.run_cli("defs", "--source", str(fx.src), "--keys", str(fx.keys))
+
+    def assert_rejected(self, fx: BundleFixture, code: str) -> None:
+        before = snapshot(fx.root)
+        o = self.defs(fx)
+        self.assertEqual(o.returncode, 1, o.stderr)
+        self.assertEqual(o.stdout, "")
+        self.assertNotIn("ok", o.stdout)
+        self.assertTrue(o.stderr.startswith(f"wcos-verify: {code}: "), o.stderr)
+        self.assertEqual(list(fx.store.iterdir()), [], "store directory is not empty")
+        self.assertEqual(snapshot(fx.root), before, "the verifier changed files on disk")
+
+    def test_good_bundle_is_accepted(self):
+        fx = BundleFixture()
+        try:
+            o = self.defs(fx)
+            self.assertEqual(o.returncode, 0, o.stderr)
+            self.assertEqual(o.stdout, f"wcos-verify: ok sequence=1 version=2026.12.1 "
+                                      f"key_id={fx.key.key_id} files=2\n")
+            self.assertEqual(list(fx.store.iterdir()), [])
+        finally:
+            fx.cleanup()
+
+    def test_flipped_signature_byte_is_exit_1(self):
+        fx = BundleFixture()
+        try:
+            p = fx.src / "manifest.sig"
+            b = bytearray(p.read_bytes())
+            i = b.index(b" ", b.index(b" ") + 1) + 5  # inside the base64 signature
+            b[i] = ord("A") if b[i] != ord("A") else ord("B")
+            p.write_bytes(bytes(b))
+            self.assert_rejected(fx, "bad_signature")
+        finally:
+            fx.cleanup()
+
+    def test_manifest_changed_after_signing_is_exit_1(self):
+        fx = BundleFixture()
+        try:
+            p = fx.src / "manifest.json"
+            changed = fx.manifest.replace(b'"sequence": 1', b'"sequence": 2')
+            self.assertNotEqual(changed, fx.manifest)
+            p.write_bytes(changed)
+            self.assert_rejected(fx, "bad_signature")
+        finally:
+            fx.cleanup()
+
+    def test_key_not_in_trusted_keyring_is_exit_1(self):
+        fx = BundleFixture(signer_is_trusted=False)
+        try:
+            self.assert_rejected(fx, "unknown_key")
+        finally:
+            fx.cleanup()
+
+    def test_truncated_signature_file(self):
+        # Contract v1.0: a malformed signature file is the rejection code bad_signature_file,
+        # which is exit 1 (only "io" and usage errors are exit 2).
+        fx = BundleFixture()
+        try:
+            p = fx.src / "manifest.sig"
+            b = p.read_bytes()
+            p.write_bytes(b[: len(b) // 2])
+            self.assert_rejected(fx, "bad_signature_file")
+        finally:
+            fx.cleanup()
+
+    def test_truncated_manifest(self):
+        fx = BundleFixture()
+        try:
+            p = fx.src / "manifest.json"
+            p.write_bytes(fx.manifest[: len(fx.manifest) // 2])
+            self.assert_rejected(fx, "bad_signature")
+        finally:
+            fx.cleanup()
+
+    def test_truncated_listed_file(self):
+        fx = BundleFixture()
+        try:
+            (fx.src / "hashes.json").write_bytes(b"{")
+            self.assert_rejected(fx, "file_mismatch")
+        finally:
+            fx.cleanup()
 
 
 if __name__ == "__main__":
