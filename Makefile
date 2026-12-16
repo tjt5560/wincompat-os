@@ -19,6 +19,8 @@
 #                    against docs/LICENSE_ALLOWLIST.md, fuzz targets build + corpus replay; offline + locked;
 #                    prints "no Rust crates found" and passes while the tree has no crate
 #   make rust-fuzz   short timed libFuzzer run of the Rust fuzz targets on stable (RUST_FUZZ_SECONDS=30 per target)
+#   make ci-local    every ci.yml job in the pinned CI parity image at HEAD (podman/docker; else prints the test
+#                    mini PC route). CI_LOCAL_ARGS="local <rev> --base <ref>" etc.; see testing/ci/README.md
 
 all:
 	$(MAKE) -C compat/peloader all
@@ -77,6 +79,8 @@ install-hooks:
 	@test -x testing/hooks/pre-commit -a -x testing/hooks/pre-merge-commit -a -x testing/hooks/commit-msg || { echo "install-hooks: hooks missing or not executable"; exit 1; }
 	git config core.hooksPath testing/hooks
 	@echo "install-hooks: core.hooksPath=$$(git config --get core.hooksPath)"
+ci-local:
+	testing/ci/ci_local.sh $(CI_LOCAL_ARGS)
 change-gate:
 	python3 testing/ci/check_change_ships_test.py $(GATE_ARGS)
 fuzz-tools:
@@ -88,4 +92,4 @@ deps:
 clean:
 	$(MAKE) -C compat/peloader clean
 	rm -rf testing/results
-.PHONY: all rust-check rust-fuzz test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python test-contracts install-hooks
+.PHONY: all rust-check rust-fuzz test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python test-contracts install-hooks ci-local

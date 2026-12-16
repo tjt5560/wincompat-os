@@ -18,6 +18,7 @@ These tests check that:
 rust-check before any build.
 """
 import os
+import re
 import pathlib
 import shutil
 import subprocess
@@ -28,6 +29,7 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parents[2]
 MAKE = shutil.which("make")
 CI = REPO / ".github" / "workflows" / "ci.yml"
+RUN_JOB = REPO / "testing" / "ci" / "container" / "run-job.sh"
 SKIP_LINE = "rust-check: SKIPPED by 'make test' because WCOS_TEST_RUST=skip"
 
 
@@ -79,22 +81,33 @@ class CiAndSuiteWiring(unittest.TestCase):
             self.skipTest("PyYAML not installed")
         return yaml.safe_load(CI.read_text())
 
+    def job_sections(self):
+        """Each ci.yml job runs testing/ci/container/run-job.sh <job>; return {job: its case section}."""
+        text = RUN_JOB.read_text()
+        body = text.split('case "$JOB" in\n', 1)[1]
+        return dict(re.findall(r"^  ([a-z-]+)\)\n(.*?)^    ;;", body, re.M | re.S))
+
     def test_only_build_test_make_test_step_sets_opt_out(self):
         ci = self.load_ci()
         self.assertNotIn("WCOS_TEST_RUST", ci.get("env") or {})
-        setters = []
         for job_name, job in ci["jobs"].items():
             self.assertNotIn("WCOS_TEST_RUST", job.get("env") or {}, job_name)
             for step in job.get("steps", []):
-                if "WCOS_TEST_RUST" in (step.get("env") or {}):
-                    setters.append((job_name, step.get("run"), step["env"]["WCOS_TEST_RUST"]))
-        self.assertEqual(setters, [("build-test", "make test", "skip")])
+                self.assertNotIn("WCOS_TEST_RUST", (step.get("env") or {}), job_name)
+                self.assertNotIn("WCOS_TEST_RUST", step.get("run") or "", job_name)
+        setters = [(job, line.strip()) for job, sec in self.job_sections().items()
+                   for line in sec.splitlines() if "WCOS_TEST_RUST" in line and not line.strip().startswith("#")]
+        self.assertEqual(len(setters), 1, setters)
+        self.assertEqual(setters[0][0], "build-test")
+        self.assertTrue(setters[0][1].endswith("env WCOS_TEST_RUST=skip make test"), setters)
 
     def test_rust_job_runs_make_rust_check_without_opt_out(self):
         ci = self.load_ci()
         runs = [s.get("run", "") for s in ci["jobs"]["rust"]["steps"]]
-        self.assertTrue(any(r.strip() == "make rust-check" for r in runs), runs)
-        self.assertFalse(any("WCOS_TEST_RUST" in r for r in runs), runs)
+        self.assertTrue(any("testing/ci/container/run-job.sh rust" in r for r in runs), runs)
+        rust = self.job_sections()["rust"]
+        self.assertRegex(rust, r'(?m)^    step "[^"]+" make rust-check$')
+        self.assertNotIn("WCOS_TEST_RUST", rust)
 
     def test_smoke_rust_check_is_still_a_required_pass(self):
         suite = tomllib.loads((REPO / "testing" / "smoke" / "suite.toml").read_text())

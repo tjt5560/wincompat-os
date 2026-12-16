@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Runs ONE .github/workflows/ci.yml job's steps inside the CI parity image (testing/ci/container/).
+# This file is the single source of each job's steps: ci.yml calls it after checkout + image build,
+# and testing/ci/ci_local.sh ('make ci-local') calls it in the same image at an exact commit.
+#
+#   testing/ci/container/run-job.sh <build-test|boot|change-gate|fuzz|tsan|rust>
+#
+# Run from the repo root (the checkout is bind-mounted at the working directory).
+# Environment: BASE (change-gate base commit), PR_BODY (change-gate, optional),
+#   FUZZ_SECONDS (fuzz, default 60 as in ci.yml), WCOS_CI_STEPS (optional file; one TSV row per step
+#   is appended: job, step, exit code, seconds).
+# Like GitHub Actions, the job stops at the first failing step and exits with that step's code.
+set -uo pipefail
+JOB="${1:-}"
+case "$JOB" in build-test|boot|change-gate|fuzz|tsan|rust) ;; *)
+  echo "run-job: usage: $0 <build-test|boot|change-gate|fuzz|tsan|rust>" >&2; exit 2 ;; esac
+[ -f Makefile ] && [ -d testing/ci ] || { echo "run-job: run from the repo root" >&2; exit 2; }
+STEPS="${WCOS_CI_STEPS:-/dev/null}"
+
+step() {  # step <name> <cmd...>
+  local name=$1 s=$SECONDS rc; shift
+  echo "::group::[$JOB] $name"
+  echo "+ $*"
+  "$@"; rc=$?
+  echo "::endgroup::"
+  echo "[$JOB] step '$name' -> exit $rc ($((SECONDS - s))s)"
+  printf '%s\t%s\t%s\t%s\n' "$JOB" "$name" "$rc" "$((SECONDS - s))" >> "$STEPS"
+  if [ "$rc" -ne 0 ]; then echo "run-job: $JOB FAILED at step '$name' (exit $rc)"; exit "$rc"; fi
+}
+sh_step() { local name=$1; shift; step "$name" bash -o pipefail -c "$*"; }
+
+echo "run-job: $JOB at $(git rev-parse HEAD 2>/dev/null || echo '?') in container=${WCOS_CI_CONTAINER:-0}"
+if [ -f /etc/wcos-ci/versions.txt ]; then sed -n '1,16p' /etc/wcos-ci/versions.txt
+else echo "run-job: WARNING: not in the wcos-ci image (/etc/wcos-ci/versions.txt missing); results are not parity results"; fi
+
+case "$JOB" in
+  build-test)
+    step "rebuild PE fixtures from source" make fixtures
+    # ADR-0004: the Rust gates run in the rust job; 'make test' prints a SKIPPED line for them here.
+    step "unit + ASan + CLI tests (Rust gates run in the rust job)" env WCOS_TEST_RUST=skip make test
+    # needs-image entries boot guest disk images that a fresh checkout does not have; they are
+    # covered by the KVM runs on the test mini PC (see the suite.toml header).
+    step "compat smoke tests" python3 testing/smoke/smoke.py --tags compat --exclude-tags needs-image
+    ;;
+  boot)
+    # The kernel build is cached by ci.yml (actions/cache on kernel/boot/work) and by ci_local.sh
+    # (a host cache dir mounted there), keyed by the hash of kernel/config/wcos.config.
+    step "build WCOS kernel" make kernel
+    step "QEMU boot smoke test" kernel/boot/boot-test.sh kernel/boot/work/bzImage-wcos
+    ;;
+  change-gate)
+    step "unit tests of the gate itself" make test-ci
+    step "every change ships a test" python3 testing/ci/check_change_ships_test.py --base "${BASE:-}"
+    ;;
+  fuzz)
+    # ci.yml links clang-19 as 'clang' only if no clang exists. The runner (and this image) already
+    # has clang (clang-18), so that is the clang the peloader Makefile uses; same here.
+    sh_step "clang" 'command -v clang >/dev/null || ln -s "$(command -v clang-19)" /usr/local/bin/clang; clang --version'
+    step "libFuzzer, ${FUZZ_SECONDS:-60} s" testing/ci/fuzz.sh "${FUZZ_SECONDS:-60}"
+    step "Python fuzz tools (hypothesis, atheris) in .venv-fuzz" make fuzz-tools
+    step "hypothesis check + atheris runs of the Python fuzz targets" make fuzz-python
+    ;;
+  tsan)
+    # ci.yml sets vm.mmap_rnd_bits=28 on the host before this (a sysctl is not per-container).
+    sh_step "mmap_rnd_bits (set on the host)" 'v=$(cat /proc/sys/vm/mmap_rnd_bits 2>/dev/null || echo "?"); echo "vm.mmap_rnd_bits=$v"; [ "$v" = "?" ] || [ "$v" -le 28 ] || echo "WARNING: vm.mmap_rnd_bits=$v > 28; TSan may fail to map its shadow memory"'
+    step "ThreadSanitizer job (peloader tests + seeded-race self-test)" make tsan
+    ;;
+  rust)
+    step "C++ compiler for libfuzzer-sys" g++ --version
+    # The image already has the pinned toolchain (1.85.1 + rustfmt + clippy) and cargo-deny 0.18.3.
+    sh_step "pinned Rust toolchain with rustfmt and clippy, plus cargo-deny" \
+      'rustc --version && cargo fmt --version && cargo clippy --version && cargo-deny --version && rustc --version | grep -q "^rustc 1\.85\.1 "'
+    step "Rust gates (fmt, clippy, test, licences, fuzz corpus replay)" make rust-check
+    step "Rust libFuzzer run on stable (30 s per target)" make rust-fuzz
+    step "verifier CLI contract test" make test-contracts
+    ;;
+esac
+echo "run-job: $JOB PASSED"

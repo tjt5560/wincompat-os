@@ -1,0 +1,97 @@
+"""Contract tests for the CI parity image and ci-local (testing/ci/container/, testing/ci/ci_local.sh).
+
+They keep the pins exact and the job lists in step: every .github/workflows/ci.yml job runs its steps
+through testing/ci/container/run-job.sh inside the image built from testing/ci/container/Dockerfile,
+and ci_local.sh knows the same jobs.
+"""
+import pathlib
+import re
+import subprocess
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CI = ROOT / "testing" / "ci"
+DOCKERFILE = CI / "container" / "Dockerfile"
+RUN_JOB = CI / "container" / "run-job.sh"
+CI_LOCAL = CI / "ci_local.sh"
+REQS = CI / "requirements-ci.txt"
+WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def workflow_jobs():
+    text = WORKFLOW.read_text()
+    body = text.split("\njobs:\n", 1)[1]
+    names = re.findall(r"^  ([a-z][a-z0-9-]*):\s*$", body, re.M)
+    blocks = re.split(r"^  [a-z][a-z0-9-]*:\s*$", body, flags=re.M)[1:]
+    return dict(zip(names, blocks))
+
+
+class ContainerPins(unittest.TestCase):
+    def test_base_image_pinned_by_digest(self):
+        froms = re.findall(r"^FROM\s+(\S+)", DOCKERFILE.read_text(), re.M)
+        self.assertEqual(len(froms), 1, froms)
+        self.assertRegex(froms[0], r"^docker\.io/library/ubuntu:noble-\d{8}@sha256:[0-9a-f]{64}$")
+
+    def test_apt_snapshot_and_toolchain_pins(self):
+        text = DOCKERFILE.read_text()
+        self.assertRegex(text, r"(?m)^ARG UBUNTU_SNAPSHOT=\d{8}T\d{6}Z$")
+        self.assertIn("ARG RUST_VERSION=1.85.1\n", text)
+        self.assertIn("ARG CARGO_DENY_VERSION=0.18.3\n", text)
+        self.assertIn("snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}", text)
+        self.assertIn("/etc/wcos-ci/versions.txt", text)
+        # the rust job refuses to run on any other toolchain
+        self.assertIn(r'grep -q "^rustc 1\.85\.1 "', RUN_JOB.read_text())
+
+    def test_requirements_are_exact_pins(self):
+        active = [l.strip() for l in REQS.read_text().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        for line in active:
+            self.assertRegex(line, r"^[A-Za-z0-9][A-Za-z0-9._-]*==[0-9][A-Za-z0-9.+!-]*$", line)
+        # dbus-next stays a commented placeholder until Compat decides it is needed
+        self.assertFalse([l for l in active if l.lower().startswith(("dbus-next", "dbus_next"))])
+        self.assertRegex(REQS.read_text(), r"(?m)^# dbus-next==.*pending Compat")
+        self.assertIn("COPY requirements-ci.txt", DOCKERFILE.read_text())
+
+
+class JobLists(unittest.TestCase):
+    def run_job_jobs(self):
+        m = re.search(r'case "\$JOB" in ([a-z|-]+)\) ;;', RUN_JOB.read_text())
+        return set(m.group(1).split("|"))
+
+    def test_same_jobs_everywhere(self):
+        wf = set(workflow_jobs())
+        self.assertEqual(wf, self.run_job_jobs())
+        m = re.search(r'^ALL_JOBS="([a-z -]+)"', CI_LOCAL.read_text(), re.M)
+        self.assertEqual(wf, set(m.group(1).split()))
+
+    def test_every_workflow_job_runs_in_the_image(self):
+        for name, block in workflow_jobs().items():
+            with self.subTest(job=name):
+                self.assertIn("runs-on: ubuntu-24.04", block)
+                self.assertIn("file: testing/ci/container/Dockerfile", block)
+                self.assertRegex(block, r"testing/ci/container/run-job\.sh " + re.escape(name) + r"\b")
+
+    def test_no_registry_login(self):
+        text = WORKFLOW.read_text()
+        self.assertNotIn("docker/login-action", text)
+        self.assertNotRegex(text, r"(?m)^\s*push:\s*true")
+
+
+class Scripts(unittest.TestCase):
+    def test_shell_syntax(self):
+        for p in (RUN_JOB, CI_LOCAL):
+            with self.subTest(script=p.name):
+                subprocess.run(["bash", "-n", str(p)], check=True)
+
+    def test_run_job_rejects_unknown_job(self):
+        r = subprocess.run(["bash", str(RUN_JOB), "nope"], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("usage", r.stderr)
+
+    def test_ci_local_prints_commit_verdict(self):
+        text = CI_LOCAL.read_text()
+        self.assertIn('f"ci-local: PASS {sha}"', text)
+        self.assertIn("f\"ci-local: FAIL {sha} ({', '.join(failed)})\"", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

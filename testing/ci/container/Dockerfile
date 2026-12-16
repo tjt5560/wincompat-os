@@ -1,0 +1,91 @@
+# WCOS CI parity image (testing/ci/container/). One image for every job in .github/workflows/ci.yml.
+# GitHub builds it from this file in each job (no registry, no login; buildx GHA layer cache), and
+# 'make ci-local' / testing/ci/ci_local.sh builds the same file with podman or docker.
+#
+# Pins:
+#  - base: ubuntu:noble-20261214 (= ubuntu-24.04, the runs-on OS of every ci.yml job), pinned by its
+#    multi-arch index digest.
+#  - apt: every package comes from the Ubuntu snapshot archive at UBUNTU_SNAPSHOT, so a rebuild gets
+#    the same package versions (gcc, mingw-w64, clang, QEMU, Python) instead of "latest".
+#    The resolved versions are written to /etc/wcos-ci/versions.txt and printed by every job.
+#  - Rust 1.85.1 (rustfmt, clippy) and cargo-deny 0.18.3, the pins of the ci.yml rust job.
+#  - Python packages: testing/ci/requirements-ci.txt (exact pins), the list build-test installs from.
+# Bump a pin by editing this file; testing/ci/test_ci_container.py checks that the pins stay exact.
+FROM docker.io/library/ubuntu:noble-20261214@sha256:3522709d0341bc4a004aafa891fec36add8f47028abeef3c69bce60d028d969a
+
+ARG UBUNTU_SNAPSHOT=20261215T000000Z
+ARG RUST_VERSION=1.85.1
+ARG CARGO_DENY_VERSION=0.18.3
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+    RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    WCOS_CI_CONTAINER=1
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# Point apt at the snapshot of the Ubuntu archive (archive + security) for reproducible versions.
+# snapshot.ubuntu.com redirects to https, and the base image has no CA bundle, so ca-certificates is
+# installed first from the regular archive (the only package not taken from the snapshot).
+RUN set -eux; apt-get update --error-on=any; \
+    apt-get install -y --no-install-recommends ca-certificates; \
+    sed -i -E "s#^URIs: http://(archive|security)\.ubuntu\.com/ubuntu/?#URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#" \
+        /etc/apt/sources.list.d/ubuntu.sources; \
+    grep -n '^URIs:' /etc/apt/sources.list.d/ubuntu.sources; \
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99wcos-snapshot; \
+    rm -rf /var/lib/apt/lists/*
+
+# Union of the ci.yml apt lists, plus what those jobs take from the GitHub runner image:
+#   build-test: build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3
+#   boot:       build-essential qemu-system-x86 busybox-static cpio xz-utils flex bison bc libelf-dev libssl-dev
+#   fuzz:       build-essential clang-19 libclang-rt-19-dev make python3 python3-venv
+#   tsan:       build-essential clang python3 ('clang' on noble is clang-18, also the runner's default clang)
+#   rust:       g++ (preinstalled on the runner) + the rustup toolchain below
+#   runner baseline the scripts use: git curl wget ca-certificates rsync zstd file python3-pip sudo kmod procps
+RUN set -eux; apt-get update --error-on=any; \
+    apt-get install -y --no-install-recommends \
+      build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3 python3-pip python3-venv python3-dev \
+      qemu-system-x86 busybox-static cpio xz-utils flex bison bc libelf-dev libssl-dev \
+      clang clang-18 libclang-rt-18-dev clang-19 libclang-rt-19-dev \
+      git curl wget ca-certificates rsync zstd file sudo kmod procps; \
+    rm -rf /var/lib/apt/lists/*; \
+    git config --system --add safe.directory '*'
+
+# Pinned Rust toolchain + cargo-deny (ci.yml rust job), installed with the official rustup-init.
+RUN set -eux; \
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh; \
+    sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
+       --component rustfmt --component clippy; \
+    rm /tmp/rustup-init.sh; \
+    cargo install --locked --version "${CARGO_DENY_VERSION}" cargo-deny; \
+    rm -rf "${CARGO_HOME}/registry" "${CARGO_HOME}/git"; \
+    chmod -R a+rwX "${RUSTUP_HOME}" "${CARGO_HOME}"
+
+# Python dependencies: the single pinned list (build-test installs from the same file).
+COPY requirements-ci.txt /etc/wcos-ci/requirements-ci.txt
+RUN set -eux; \
+    if grep -qvE '^[[:space:]]*(#|$)' /etc/wcos-ci/requirements-ci.txt; then \
+      python3 -m pip install --no-cache-dir --break-system-packages -r /etc/wcos-ci/requirements-ci.txt; \
+    else echo "requirements-ci.txt: no active requirements"; fi
+
+# Record the toolchain versions (printed at the start of every job, saved with ci-local results).
+RUN set -eux; { \
+      echo "image: wcos-ci (testing/ci/container/Dockerfile)"; \
+      echo "base: ubuntu:noble-20261214@sha256:3522709d0341bc4a004aafa891fec36add8f47028abeef3c69bce60d028d969a"; \
+      echo "apt snapshot: ${UBUNTU_SNAPSHOT}"; \
+      . /etc/os-release; echo "os: ${PRETTY_NAME}"; \
+      echo "gcc: $(gcc -dumpfullversion)"; \
+      echo "x86_64-w64-mingw32-gcc: $(x86_64-w64-mingw32-gcc -dumpversion)"; \
+      echo "i686-w64-mingw32-gcc: $(i686-w64-mingw32-gcc -dumpversion)"; \
+      echo "clang: $(clang --version | head -1)"; \
+      echo "clang-19: $(clang-19 --version | head -1)"; \
+      echo "python3: $(python3 --version 2>&1)"; \
+      echo "qemu: $(qemu-system-x86_64 --version | head -1)"; \
+      echo "rustc: $(rustc --version)"; echo "cargo: $(cargo --version)"; \
+      echo "clippy: $(cargo clippy --version)"; echo "rustfmt: $(cargo fmt --version)"; \
+      echo "cargo-deny: $(cargo-deny --version)"; \
+      echo "--- dpkg (selected)"; \
+      dpkg-query -W -f '${Package} ${Version}\n' build-essential gcc g++ gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 \
+        binutils-mingw-w64-x86-64 mingw-w64-common clang clang-18 clang-19 libclang-rt-18-dev libclang-rt-19-dev \
+        python3 qemu-system-x86 busybox-static libssl-dev libelf-dev flex bison make; \
+      echo "--- pip freeze (system)"; python3 -m pip freeze --break-system-packages 2>/dev/null || true; \
+    } > /etc/wcos-ci/versions.txt; cat /etc/wcos-ci/versions.txt
+WORKDIR /work

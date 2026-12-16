@@ -1,0 +1,86 @@
+# testing/ci: CI helpers, the CI parity image and ci-local
+
+## CI parity: one pinned image for GitHub and local runs
+
+Every job in `.github/workflows/ci.yml` (build-test, boot, change-gate, fuzz, tsan, rust) runs inside one image
+built from `testing/ci/container/Dockerfile`. Each job's steps live in `testing/ci/container/run-job.sh <job>`,
+so GitHub and `make ci-local` run the same commands with the same toolchain.
+
+| Piece | What |
+|---|---|
+| `container/Dockerfile` | `ubuntu:noble-20261214` (= ubuntu-24.04, the runner OS) pinned by digest; all apt packages from the Ubuntu snapshot archive at `UBUNTU_SNAPSHOT` (`ca-certificates` alone comes from the live archive, to reach the https snapshot); Rust 1.85.1 + rustfmt + clippy, cargo-deny 0.18.3; Python pins from `requirements-ci.txt`. Versions are written to `/etc/wcos-ci/versions.txt` and printed at the start of every job. |
+| `container/run-job.sh` | the steps of each ci.yml job, stopping at the first failing step (like Actions) |
+| `requirements-ci.txt` | the single pinned Python dependency list (exact `==` pins). Empty today; `dbus-next` is a commented placeholder pending Compat's decision. |
+| `ci_local.sh` | builds the image and runs the jobs at one exact commit, printing `ci-local: PASS <sha>` or `ci-local: FAIL <sha> (<jobs>)` |
+| `test_ci_container.py` | keeps the pins exact and the job lists in ci.yml, run-job.sh and ci_local.sh identical |
+
+**GitHub:** each job checks out, builds the image with `docker/build-push-action` (`load: true`, buildx GitHub
+Actions cache `scope=wcos-ci`), then `docker run`s `run-job.sh <job>` with the checkout mounted at `/work`.
+Nothing is pushed to a registry, so no login and no account are needed. The cost is an image build per job:
+about 4 minutes cold (measured with podman on the test mini PC), much less on a cache hit.
+Not yet verified on GitHub itself: the first push after this change is the first hosted run.
+
+Host-side pieces that stay outside the image: tsan's `vm.mmap_rnd_bits=28` sysctl (a kernel setting), the
+`actions/cache` of `kernel/boot/work` for boot (key now also includes the Dockerfile hash), and artifact uploads.
+
+## make ci-local
+
+    make ci-local                                   # = testing/ci/ci_local.sh
+    testing/ci/ci_local.sh local [REV] [--base REF] [--jobs a,b] [--fuzz-seconds N] [--keep]
+
+With podman or docker on the host it clones REV (default HEAD) into
+`testing/results/ci-local/<sha12>/src` and runs every job; each job gets a fresh clone of the commit, like a
+fresh GitHub checkout, so uncommitted work in the shared tree is never tested. `--base` is the change-gate base;
+for a public push use the current public head (CI uses `github.event.before`). The default is `REV~1`.
+The shared box has no container engine, so there `make ci-local` prints the test mini PC route and exits 2.
+
+Output (git-ignored), per run: `<job>.log`, `steps.tsv`, `image.txt` (engine, image id, Dockerfile hash),
+`versions.txt`, `smoke-results/`, `summary.json` and `summary.txt`, ending with:
+
+    ci-local: build-test  PASS   123s
+    ...
+    ci-local: image sha256:...
+    ci-local: PASS <full sha>          (or)   ci-local: FAIL <full sha> (<failed jobs>)
+
+Exit 0 PASS, 1 FAIL, 2 usage or environment error.
+
+### On the test mini PC (the heavy-job route)
+
+Follow `docs/pc-runner/QUEUE.md`: one heavy job at a time, no new job after 21:15 ET, and wait while a Compat
+or Kernel job is queued.
+
+1. Claim a queue row in `docs/pc-runner/QUEUE.md`.
+2. Box: `testing/ci/ci_local.sh bundle <rev>` writes `testing/results/ci-local/<sha12>/wcos-<sha12>.bundle`.
+3. Copy the bundle and `testing/ci/ci_local.sh` to the stage folder on the test mini PC.
+4. WSL Debian (root, podman installed, see `docs/pc-runner/INSTALL_LOG.md`):
+   `bash <stage>/ci_local.sh pc-job --bundle <stage>/wcos-<sha12>.bundle --sha <sha> --stage <stage> --base <ref>`
+   It fetches the bundle into `/root/wcos-jobs/testing-<sha12>/repo`, checks out the exact commit, runs
+   `ci_local.sh run` from that commit, and writes `<stage>/ci-local-<sha12>-results.tar.gz`. The kernel build
+   cache for boot is `/root/wcos-jobs/ci-local-cache/kernel-<config hash>` (the stand-in for `actions/cache`).
+5. Copy the archive back and run `testing/ci/ci_local.sh fetch <archive>` on the box: it unpacks into
+   `testing/results/ci-local/<sha12>/pc-<stamp>/` and prints the result lines.
+6. Empty the stage folder and remove the queue row.
+
+## Coverage and known gaps
+
+| ci.yml job | In ci-local | Notes |
+|---|---|---|
+| build-test | yes | `make fixtures`, `make test` (Rust gates left to rust), `smoke.py --tags compat --exclude-tags needs-image` |
+| boot | yes | `make kernel` (cached by config hash) + `boot-test.sh` under TCG; no `/dev/kvm` is passed into the container, as on the runner |
+| change-gate | yes | `make test-ci` + `check_change_ships_test.py --base`; `PR_BODY` is empty locally (push semantics) |
+| fuzz | yes | 60 s libFuzzer (`--fuzz-seconds` to change), then `make fuzz-tools` / `make fuzz-python` |
+| tsan | yes | ci_local.sh sets `vm.mmap_rnd_bits=28` on the host for the job when it may, and restores it |
+| rust | yes | toolchain baked into the image instead of `rustup` at job time |
+
+Known differences from the hosted runner:
+- The runner image preinstalls many tools the image does not have. A test that skips when an optional tool or
+  Python module is missing may skip in both, or behave differently if it relies on a runner-only tool.
+- Network-dependent steps (`make kernel` downloads kernel sources, `make fuzz-tools` installs hypothesis and
+  atheris from PyPI unpinned) can still drift; pinning the fuzz tools is a follow-up.
+- Kernel, CPU and sanitizer runtime come from the host (WSL kernel on the test mini PC, Azure VM kernel on
+  GitHub), so timing-sensitive or ASLR-sensitive results can still differ.
+- In the fuzz job the peloader Makefile calls `clang`; the runner and the image both resolve it to clang-18,
+  even though ci.yml installs clang-19 (the clang-19 link only happens when no `clang` exists).
+
+The older `testing/ci_local.sh` runs the same jobs without a container from a worktree of HEAD (tools from the
+host, missing ones SKIP). It is not a parity result.

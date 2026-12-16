@@ -1,5 +1,11 @@
-# WCOS CI (DevEx M1 seed). Runs on the public mirror on GitHub. Mirrors "make test smoke boot" plus the change-gate and
-# tsan jobs (testing/ci/; run locally with testing/ci_local.sh --job change-gate|tsan).
+# WCOS CI (DevEx M1 seed). Runs on the public mirror on GitHub. Mirrors "make test smoke boot" plus the change-gate,
+# fuzz, tsan and rust jobs.
+# CI parity: every job runs inside ONE pinned image built from testing/ci/container/Dockerfile (ubuntu-24.04 base
+# pinned by digest, apt from a fixed Ubuntu snapshot, Rust 1.85.1 + cargo-deny 0.18.3, Python pins from
+# testing/ci/requirements-ci.txt). The image is built in each job with the buildx GitHub Actions cache; it is not
+# pushed to any registry, so no login or account is needed. Each job's steps live in
+# testing/ci/container/run-job.sh, which 'make ci-local' (testing/ci/ci_local.sh) runs in the same image at an
+# exact commit. See testing/ci/README.md.
 name: ci
 on:
   push:
@@ -9,24 +15,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3
-      - name: rebuild PE fixtures from source
-        run: make fixtures
-      # ADR-0004: Rust gates (fmt --check, clippy -D warnings, cargo test, cargo-deny licences)
-      # run in the separate rust job, which installs the pinned toolchain and cargo-deny.
-      # This job installs no Rust tools, so 'make test' is told explicitly to leave the Rust
-      # gates to that job (it prints a SKIPPED line). Everywhere else 'make test' runs them.
-      - name: unit + ASan + CLI tests (Rust gates run in the rust job)
-        env:
-          WCOS_TEST_RUST: skip
-        run: make test
-      - name: compat smoke tests
-        # needs-image entries boot guest disk images that a fresh checkout does not have; they are
-        # covered by the KVM runs on the test mini PC (see the suite.toml header).
-        run: python3 testing/smoke/smoke.py --tags compat --exclude-tags needs-image
+      - uses: docker/setup-buildx-action@v3
+      - name: CI parity image (built from testing/ci/container/Dockerfile, GHA layer cache, no registry)
+        uses: docker/build-push-action@v6
+        with:
+          context: testing/ci
+          file: testing/ci/container/Dockerfile
+          tags: wcos-ci:local
+          load: true
+          cache-from: type=gha,scope=wcos-ci
+          cache-to: type=gha,scope=wcos-ci,mode=max
+      - name: build-test job in the image (steps in testing/ci/container/run-job.sh)
+        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh build-test
+      - name: return the workspace to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: smoke-results, path: testing/results/ }
@@ -35,52 +38,72 @@ jobs:
     needs: build-test
     steps:
       - uses: actions/checkout@v4
-      - name: deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential qemu-system-x86 busybox-static cpio xz-utils flex bison bc libelf-dev libssl-dev
+      - uses: docker/setup-buildx-action@v3
+      - name: CI parity image (built from testing/ci/container/Dockerfile, GHA layer cache, no registry)
+        uses: docker/build-push-action@v6
+        with:
+          context: testing/ci
+          file: testing/ci/container/Dockerfile
+          tags: wcos-ci:local
+          load: true
+          cache-from: type=gha,scope=wcos-ci
+          cache-to: type=gha,scope=wcos-ci,mode=max
       - name: cache kernel build
         uses: actions/cache@v4
         with:
           path: kernel/boot/work
-          key: kernel-${{ hashFiles('kernel/config/wcos.config') }}
-      - name: build WCOS kernel
-        run: make kernel
-      - name: QEMU boot smoke test
-        run: kernel/boot/boot-test.sh kernel/boot/work/bzImage-wcos
+          key: kernel-${{ hashFiles('kernel/config/wcos.config') }}-${{ hashFiles('testing/ci/container/Dockerfile') }}
+      - name: boot job in the image (steps in testing/ci/container/run-job.sh)
+        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh boot
+      - name: return the workspace to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
   change-gate:
     # CONTRIBUTING section 5.3: every change ships a test (or a written "No-Test: <reason>" line).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - name: unit tests of the gate itself
-        run: make test-ci
-      - name: every change ships a test
+      - uses: docker/setup-buildx-action@v3
+      - name: CI parity image (built from testing/ci/container/Dockerfile, GHA layer cache, no registry)
+        uses: docker/build-push-action@v6
+        with:
+          context: testing/ci
+          file: testing/ci/container/Dockerfile
+          tags: wcos-ci:local
+          load: true
+          cache-from: type=gha,scope=wcos-ci
+          cache-to: type=gha,scope=wcos-ci,mode=max
+      - name: change-gate job in the image (steps in testing/ci/container/run-job.sh)
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 testing/ci/check_change_ships_test.py --base "$BASE"
+        run: docker run --rm -v "$PWD:/work" -w /work -e PR_BODY -e BASE wcos-ci:local testing/ci/container/run-job.sh change-gate
+      - name: return the workspace to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
   fuzz:
-    # Coverage-guided libFuzzer run of the PE parser/loader. testing/ci/fuzz.sh wraps
-    # 'make fuzz-libfuzzer FUZZ_SECONDS=60' and fails on a non-zero exit, on crash-*/leak-*/timeout-*/
-    # oom-* files, on sanitizer errors, or if the run did not finish.
+    # Coverage-guided libFuzzer run of the PE parser/loader (testing/ci/fuzz.sh, 60 s), which fails on a non-zero
+    # exit, on crash-*/leak-*/timeout-*/oom-* files, on sanitizer errors, or if the run did not finish; then the
+    # Python fuzz tools (hypothesis, atheris in .venv-fuzz) and their runs.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential clang-19 libclang-rt-19-dev make python3 python3-venv
-          # the peloader Makefile calls 'clang'; make sure that name resolves to clang-19
-          command -v clang >/dev/null || sudo ln -s "$(command -v clang-19)" /usr/local/bin/clang
-          clang --version
-      - name: libFuzzer, 60 s
-        run: testing/ci/fuzz.sh 60
-      - name: Python fuzz tools (hypothesis, atheris) in .venv-fuzz
-        run: make fuzz-tools
-      - name: hypothesis check + atheris runs of the Python fuzz targets
-        run: make fuzz-python
+      - uses: docker/setup-buildx-action@v3
+      - name: CI parity image (built from testing/ci/container/Dockerfile, GHA layer cache, no registry)
+        uses: docker/build-push-action@v6
+        with:
+          context: testing/ci
+          file: testing/ci/container/Dockerfile
+          tags: wcos-ci:local
+          load: true
+          cache-from: type=gha,scope=wcos-ci
+          cache-to: type=gha,scope=wcos-ci,mode=max
+      - name: fuzz job in the image (steps in testing/ci/container/run-job.sh)
+        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh fuzz
+      - name: return the workspace to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -96,48 +119,42 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential clang python3
-      - name: lower ASLR entropy (TSan and recent kernels' mmap_rnd_bits)
+      - uses: docker/setup-buildx-action@v3
+      - name: CI parity image (built from testing/ci/container/Dockerfile, GHA layer cache, no registry)
+        uses: docker/build-push-action@v6
+        with:
+          context: testing/ci
+          file: testing/ci/container/Dockerfile
+          tags: wcos-ci:local
+          load: true
+          cache-from: type=gha,scope=wcos-ci
+          cache-to: type=gha,scope=wcos-ci,mode=max
+      - name: lower ASLR entropy (TSan and recent kernels' mmap_rnd_bits; a host sysctl, not per container)
         run: sudo sysctl -w vm.mmap_rnd_bits=28
-      - name: ThreadSanitizer job (peloader tests + seeded-race self-test)
-        run: make tsan
+      - name: tsan job in the image (steps in testing/ci/container/run-job.sh)
+        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh tsan
+      - name: return the workspace to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
   rust:
-    # ADR-0004 consequences: clippy/rustfmt gates before the first Rust component lands, plus
-    # cargo test. testing/ci/rust_check.py finds crates automatically and builds offline with
-    # --locked. It also runs cargo-deny licences against docs/LICENSE_ALLOWLIST.md and builds
-    # the fuzz targets on stable and replays their checked-in corpus.
-    # With no crate it prints "no Rust crates found" and passes; with crates and a missing tool
-    # or allow-list it fails, so Rust code is never passed unchecked.
-    # Toolchain pinned to 1.85.1 (ADR-0004 names no version; this matches the Rust 1.85.1 the
-    # gates were proven with). cargo-deny pinned to 0.18.3, the newest release that builds on
-    # Rust 1.85. Tools are installed only when a crate exists, so no extra download before then.
+    # ADR-0004 consequences: clippy/rustfmt gates, cargo test, cargo-deny licences against docs/LICENSE_ALLOWLIST.md,
+    # fuzz targets built on stable with corpus replay, a short Rust libFuzzer run, and the verifier CLI contract test.
+    # Toolchain pinned to 1.85.1 and cargo-deny to 0.18.3 (the newest release that builds on Rust 1.85), both in the image.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      # libfuzzer-sys builds its C++ runtime with a C++ compiler. ubuntu-24.04 normally ships g++,
-      # but the rust job installs no packages itself, so check it explicitly.
-      - name: C++ compiler for libfuzzer-sys
-        run: g++ --version
-      - name: pinned Rust toolchain with rustfmt and clippy, plus cargo-deny (only if a crate exists)
-        run: |
-          if ! git ls-files -- '*Cargo.toml' 'Cargo.toml' | grep -v -e '/vendor/' -e '^vendor/' -e '/target/' -e '^target/' | grep -q .; then
-            echo "no tracked Cargo.toml: skipping toolchain install"
-          else
-            rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
-            rustup default 1.85.1
-            cargo install --locked --version 0.18.3 cargo-deny
-          fi
-          rustc --version || true
-          cargo fmt --version || true
-          cargo clippy --version || true
-          cargo-deny --version || true
-      - name: Rust gates (fmt, clippy, test, licences, fuzz corpus replay)
-        run: make rust-check
-      - name: Rust libFuzzer run on stable (30 s per target)
-        run: make rust-fuzz
-      # Verifier CLI contract test (docs/contracts/verifier-cli.md), with the pinned toolchain.
-      - name: verifier CLI contract test
-        run: make test-contracts
+      - uses: docker/setup-buildx-action@v3
+      - name: CI parity image (built from testing/ci/container/Dockerfile, GHA layer cache, no registry)
+        uses: docker/build-push-action@v6
+        with:
+          context: testing/ci
+          file: testing/ci/container/Dockerfile
+          tags: wcos-ci:local
+          load: true
+          cache-from: type=gha,scope=wcos-ci
+          cache-to: type=gha,scope=wcos-ci,mode=max
+      - name: rust job in the image (steps in testing/ci/container/run-job.sh)
+        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh rust
+      - name: return the workspace to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" .
