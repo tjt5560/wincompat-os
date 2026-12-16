@@ -119,6 +119,10 @@ The project owner (tjt5560) decided on Dec 15, 2026 that the installer offers a 
 - AI packages (AI memory, a small local assistant model) are never pre-selected. Each still needs
   its trust notice acknowledged and stays off until the user turns it on (see the decision above).
   A local model is offered only when the hardware check says it will run well.
+- The assistant must have a friendly, built-in interface that a non-technical user can use with no
+  setup or commands: a chat panel opened from the taskbar or a keyboard shortcut, plain-language
+  answers that show which memory notes they used, clear on, off and pause controls, and full
+  keyboard and screen-reader support. It follows the shell's design language.
 
 ## UX lessons from other OSes
 [docs/research/OS_UX_LESSONS.md](research/OS_UX_LESSONS.md) (2026-12-14) reviews what users love and
