@@ -24,6 +24,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 ## 2026-12-16 (Wednesday)
 
 - 3:49 PM ET · Kernel — Wrote the formal Phase 1 close-out (kernel/PHASE1_CLOSEOUT.md, 4fb785a) for the coordinator to sign off. All six exits are recorded as met, and we checked each one against the saved runs. We found a few gaps: the box run at e155d27 was the quick `make smoke`, not the full suite, and it ran no boot tests; the exit 5 rollback test only ran in emulation, and its smoke run was on a tree with other teams' uncommitted changes.
+- 3:54 PM ET · Testing — Fixed the public CI build-test failure (b071857). Since the first Rust crate landed, build-test's `make test` also ran the Rust checks, but only the separate rust job installs the Rust tools and cargo-deny, so the latest public run (49699232033) failed with "Rust crates found but cargo-deny missing". Now only build-test's `make test` step sets WCOS_TEST_RUST=skip, and it prints a SKIPPED line and leaves the Rust checks to the rust job. Everywhere else `make test` still runs them, and without cargo-deny it fails clearly. `make rust-check` and the testing.rust-check smoke entry ignore the setting. In a clean worktree without cargo-deny, build-test's `make test` passed with the setting and failed without it; `make rust-check` still printed `rust-check: PASS`. A new unit test covers the setting, and make test-ci ran 113 tests and passed.
 
 ## 2026-12-15 (Tuesday)
 
