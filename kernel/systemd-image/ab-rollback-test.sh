@@ -14,6 +14,7 @@
 # Prints "ab-rollback-test: N passed, M failed". Log: work/ab-rollback-<mode>.log
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+mkdir -p "$WORK"
 MODE="${MODE:-bootcheck}"
 case "$MODE" in bootcheck|watchdog) ;; *) echo "MODE must be bootcheck or watchdog"; exit 2;; esac
 AB_TEST="$MODE" "$HERE/build-image.sh" > "$WORK/build-abtest.log" 2>&1 || { echo "build failed, see $WORK/build-abtest.log"; exit 1; }
