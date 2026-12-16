@@ -13,10 +13,20 @@
 #        Same expectation: 3 failed tries on A, then B boots and is blessed.
 # Prints "ab-rollback-test: N passed, M failed". Log: work/ab-rollback-<mode>.log
 set -uo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
-mkdir -p "$WORK"
+HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; WORK="$HERE/work"
 MODE="${MODE:-bootcheck}"
 case "$MODE" in bootcheck|watchdog) ;; *) echo "MODE must be bootcheck or watchdog"; exit 2;; esac
+skip() { echo "SKIP: $1"; exit 77; }
+KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
+OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
+OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
+[ -e "$KERNEL" ] || skip "kernel missing at $KERNEL (run kernel/boot/build-kernel.sh)"
+if ! [ -r "$OVMF_CODE" ] || ! [ -r "$OVMF_VARS" ]; then skip "OVMF firmware missing ($OVMF_CODE, $OVMF_VARS)"; fi
+for tool in qemu-system-x86_64 qemu-img mmdebstrap sudo; do
+  command -v "$tool" >/dev/null 2>&1 || skip "missing host tool: $tool"
+done
+sudo -n true 2>/dev/null || skip "passwordless sudo unavailable (needed by build-image.sh)"
+mkdir -p "$WORK"
 AB_TEST="$MODE" "$HERE/build-image.sh" > "$WORK/build-abtest.log" 2>&1 || { echo "build failed, see $WORK/build-abtest.log"; exit 1; }
 LOG="$WORK/ab-rollback-$MODE.log"
 start=$(date +%s)
