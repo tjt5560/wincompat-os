@@ -98,7 +98,7 @@ requires = ["qemu-system-x86_64", "mmdebstrap", "sudo"]
 # 24/0 on rootfs-wine 07526b5a (run 20261215-022416-box-fb69; 0ccef780 gave 23/0 before SumatraPDF).
 # winscp-close and sumatrapdf-open-close must pass without a kill: any exit-path from compat/apps/corpus.toml
 # is fine, but each PASS line must say the process exited on its own.
-expect_stdout = ["wine-boot-test: 6 passed, 0 failed", "7zr checksum verify PASS", "WCOS-WINE: summary 24 passed, 0 failed", "WCOS-WINE: CHECK winscp-close PASS (", "WinSCP process exited without a kill", "WCOS-WINE: CHECK sumatrapdf-open-close PASS (", "SumatraPDF process exited without a kill"]
+expect_stdout = ["wine-boot-test: 6 passed, 0 failed", "7zr checksum verify PASS", "WCOS-WINE: summary 25 passed, 0 failed", "WCOS-WINE: CHECK winscp-close PASS (", "WinSCP process exited without a kill", "WCOS-WINE: CHECK sumatrapdf-open-close PASS (", "SumatraPDF process exited without a kill"]
 forbid_stdout = ["WCOS-WINE: CHECK winscp-close FAIL", "WCOS-WINE: CHECK sumatrapdf-open-close FAIL"]
 tags = ["slow", "compat", "boot", "app-corpus"]
 timeout = 1800
