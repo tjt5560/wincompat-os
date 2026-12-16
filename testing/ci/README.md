@@ -65,7 +65,7 @@ or Kernel job is queued.
 
 | ci.yml job | In ci-local | Notes |
 |---|---|---|
-| build-test | yes | `WCOS_REQUIRE_DBUS=1` (set in ci.yml, defaulted in run-job.sh) and a D-Bus check, `make fixtures`, `make test` (Rust gates left to rust), `smoke.py --tags compat --exclude-tags needs-image` |
+| build-test | yes | `WCOS_REQUIRE_DBUS=1` (set in ci.yml, defaulted in run-job.sh) and a D-Bus check, `make test` (Rust gates left to rust), `smoke.py --tags compat --exclude-tags needs-image` |
 | boot | yes | `make kernel` (cached by config hash) + `boot-test.sh` under TCG; no `/dev/kvm` is passed into the container, as on the runner |
 | change-gate | yes | `make test-ci` + `check_change_ships_test.py --base`; `PR_BODY` is empty locally (push semantics) |
 | fuzz | yes | 60 s libFuzzer (`--fuzz-seconds` to change), then `make fuzz-tools` / `make fuzz-python` |

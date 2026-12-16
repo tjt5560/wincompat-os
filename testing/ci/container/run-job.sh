@@ -43,7 +43,8 @@ case "$JOB" in
     export WCOS_REQUIRE_DBUS="${WCOS_REQUIRE_DBUS:-1}"
     sh_step "D-Bus for compat.launcher-scan-step (WCOS_REQUIRE_DBUS=$WCOS_REQUIRE_DBUS)" \
       'python3 -c "import importlib.metadata as m, dbus_next; print(\"dbus-next\", m.version(\"dbus-next\"))" && dbus-daemon --version | head -1'
-    step "rebuild PE fixtures from source" make fixtures
+    # Compat ruling: the committed compat/peloader/fixtures/bin/*.exe stay pinned; CI must not run
+    # `make fixtures` over the tracked bin/ (another mingw-w64 rebuilds some .exe with different bytes).
     # ADR-0004: the Rust gates run in the rust job; 'make test' prints a SKIPPED line for them here.
     step "unit + ASan + CLI tests (Rust gates run in the rust job)" env WCOS_TEST_RUST=skip make test
     # needs-image entries boot guest disk images that a fresh checkout does not have; they are

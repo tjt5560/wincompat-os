@@ -11,7 +11,7 @@
 #   build-test.log  boot.log  smoke-results/  ci-local-summary.json
 #
 # Jobs (see ci.yml):
-#   build-test  make -B fixtures; make test; smoke.py --tags compat
+#   build-test  make test; smoke.py --tags compat   (no `make fixtures`: committed .exe stay pinned)
 #   change-gate make test-ci; testing/ci/check_change_ships_test.py --base REF (default REF: merge-base
 #               with origin/main if it exists, else HEAD~1); needs git + python3
 #   tsan        make tsan (testing/ci/tsan.sh); SKIPs when no TSan-capable compiler is installed
@@ -94,11 +94,6 @@ job_build_test() {
   m="$(missing_cmds git make gcc python3 x86_64-w64-mingw32-gcc i686-w64-mingw32-gcc)"
   if [ -n "$m" ]; then
     record_job $j skip 0 "missing dependencies: $m (nothing was installed; see tools/install-deps.sh)"; return; fi
-  ( cd "$WT/compat/peloader/fixtures/bin" && sha256sum ./*.exe ) > "$OUT/fixtures.before" 2>/dev/null
-  # -B: a fresh checkout has near-equal mtimes, so plain make may skip the rebuild ci.yml intends.
-  run_step $j "rebuild PE fixtures from source" 300 make -B fixtures \
-    || { record_job $j fail $((SECONDS - t0)) "step 'rebuild PE fixtures' failed"; return; }
-  ( cd "$WT/compat/peloader/fixtures/bin" && sha256sum ./*.exe ) > "$OUT/fixtures.after" 2>/dev/null
   run_step $j "unit + ASan + CLI tests" 900 make test \
     || { record_job $j fail $((SECONDS - t0)) "step 'make test' failed"; return; }
   run_step $j "compat smoke tests" 900 python3 testing/smoke/smoke.py --tags compat
