@@ -136,3 +136,40 @@ kernel/systemd-image/run-uefi-qemu.sh --extra-units extra [image]    # or WCOS_E
 - Without `--extra-units` no disk is attached, so the production boot is unchanged apart from the
   no-op helper.
 - Not booted yet: the injection hook has only static and host-side tests so far.
+
+## 0.1 status
+Action 0.1 (docs/NEXT_ACTIONS.md) asks for a systemd-based UEFI (OVMF) QEMU guest image with
+`-smp 4`, then one supervised-service kill/restart test: SIGKILL a supervised service, and it is
+restarted within 2 s (testing M1 criterion 13).
+
+| 0.1 part | Where it is implemented | Checked by |
+|---|---|---|
+| UEFI (OVMF) boot | `run-uefi-qemu.sh`: q35 with OVMF_CODE_4M (read-only) + per-run OVMF_VARS; ESP `/EFI/BOOT/BOOTX64.EFI` = systemd-boot | marker 1: `loader=systemd-boot 257.x` read from the EFI variable `LoaderInfo` |
+| systemd as PID 1 | Debian trixie image from `build-image.sh` (systemd, systemd-sysv) | marker 3: `/proc/1/comm` = systemd |
+| `-smp 4` | `run-uefi-qemu.sh`: `-smp ${QEMU_SMP:-4}` | marker 4: `nproc` = 4 |
+| supervised service SIGKILLed | `guest/wcos-heartbeat.service` (`Restart=always`, `RestartSec=1`); `guest/wcos-selftest` sends `kill -9` to its MainPID | marker 10: new MainPID, NRestarts +1, unit active again |
+| restarted within 2 s | `guest/wcos-selftest`: `restart_ms` = systemd's `ExecMainStartTimestampMonotonic` of the new main process minus `/proc/uptime` read just before the kill (gate 2000 ms); `seen_ms` (poll-observed, upper bound) is printed too | marker 11: `supervision heartbeat restart_ms=<n> limit_ms=2000 PASS` |
+
+Verified on the shared box (TCG, no KVM), Dec 16, 2026, 4:04-4:05 PM ET, suite entry
+`boot.qemu.systemd-image` run through the harness
+(`python3 testing/smoke/smoke.py --tags slow --only boot.qemu.systemd-image`), three times:
+- run 1, 4:04 PM ET, HEAD 53326a9: `restart_ms=1319 seen_ms=1716`, `supervision heartbeat restart_ms=1319 limit_ms=2000 PASS`, `systemd-boot-test: 13 passed, 0 failed`, harness PASS (26.40 s)
+- run 2, 4:04 PM ET, HEAD ca55118: `restart_ms=1136 seen_ms=1336`, `supervision heartbeat restart_ms=1136 limit_ms=2000 PASS`, `systemd-boot-test: 13 passed, 0 failed`, harness PASS (18.94 s)
+- run 3, 4:04 PM ET, HEAD ca55118: `restart_ms=1162 seen_ms=1353`, `supervision heartbeat restart_ms=1162 limit_ms=2000 PASS`, `systemd-boot-test: 13 passed, 0 failed`, harness PASS (20.63 s)
+
+HEAD moved from 53326a9 to ca55118 during run 1 only by a journal commit; nothing under
+`kernel/systemd-image/` changed. The harness recorded the tree as dirty from other teams'
+uncommitted files (WORKBOARD, pc-runner queue, security scanner-proto); `kernel/systemd-image/`
+had no uncommitted changes. Image: `work/wcos-systemd.img` built Dec 15, 10:40 AM ET, sha256
+`574684c1...5027`; its `wcos-selftest` and `wcos-heartbeat.service` are byte-identical to `guest/`,
+and the later `build-image.sh` commits only touch the opt-in `WCOS_WINE=1` variant, so it was not
+rebuilt. Each run printed `loader=systemd-boot 257.13-1~deb13u1 entry=wcos-a.conf`, `pid1=systemd`,
+`nproc=4`, `WCOS-BOOTCHECK: OK` and `WCOS-SYSTEMD-OK`.
+Static checks (no QEMU): `test_bless.py` 41/0, `test_gate.py` 40/0, `test_units.py` 55/0 (one
+skip: systemd-analyze verify needs a rootfs and sudo), `test_wine_image.py` 50/0 (image check skipped).
+
+Limits: only `wcos-heartbeat.service` is killed here. Criterion 13 names each supervised service
+(shell panel, settings, search, security broker and workers, firewall manager); those are covered
+as they arrive (the security broker's restart is checked by `boot.qemu.slot3-security`). The kill
+is `kill -9` from the self-test; the runs show the new PID and NRestarts +1, but systemd's own
+"killed by signal" message is not printed at the default log level. Results are TCG only.
