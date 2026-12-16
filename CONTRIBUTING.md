@@ -87,3 +87,21 @@ Rationale and design: [ADR-0004](docs/adr/0004-reliability-and-fault-isolation.m
 ## 7. Reporting bugs and security issues
 - Bugs: issue template with app name/version, AppDB entry, logs (`testing/results/` format).
 - Security: private disclosure address (to be set up by Security M2); never in public issues.
+
+## 8. Team workflow safeguards
+- **Decisions:** check [docs/decisions/](docs/decisions/README.md) before starting work, and add a
+  note whenever a ruling is made.
+- **Cross-team changes:** a change that touches more than one team's area needs a one-page
+  [design note](docs/design-notes/README.md) and one objection round in the WCOS Build Room before
+  code. The Coordinator rules.
+- **Contracts:** interfaces between teams are written down as versioned
+  [contracts](docs/contracts/README.md), each with an owner, consumers and a test.
+- **Small, always-green steps:** each commit is small and holds one logical change, keeps
+  \`make smoke\` and the privacy lint (\`python3 testing/privacy/privacy_lint.py\`) green, and lands
+  behind a test (or carries a written \`No-Test: <reason>\` line).
+- **Checks before commit:** install the hooks once per clone with
+  \`git config core.hooksPath testing/hooks\`. The pre-commit hook stops a commit when the privacy
+  lint fails; the commit guard warns when code changes without a test; the
+  [contradicting-docs check](testing/docs/check_docs_consistency.py) is advisory.
+- **Dropped approaches:** record them in [docs/TRIED_AND_DROPPED.md](docs/TRIED_AND_DROPPED.md).
+- **Weekly review:** the Coordinator writes one in [docs/reviews/](docs/reviews/README.md).
