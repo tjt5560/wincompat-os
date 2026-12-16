@@ -112,6 +112,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # libfuzzer-sys builds its C++ runtime with a C++ compiler. ubuntu-24.04 normally ships g++,
+      # but the rust job installs no packages itself, so check it explicitly.
+      - name: C++ compiler for libfuzzer-sys
+        run: g++ --version
       - name: pinned Rust toolchain with rustfmt and clippy, plus cargo-deny (only if a crate exists)
         run: |
           if ! git ls-files -- '*Cargo.toml' 'Cargo.toml' | grep -v -e '/vendor/' -e '^vendor/' -e '/target/' -e '^target/' | grep -q .; then

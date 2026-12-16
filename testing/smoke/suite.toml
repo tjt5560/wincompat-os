@@ -424,12 +424,17 @@ timeout = 2700
 # cargo test, cargo-deny licences against docs/LICENSE_ALLOWLIST.md, and fuzz targets built on
 # stable with their checked-in corpus replayed; offline and --locked, for every crate or
 # workspace found in the tree. With no crate the check prints
-# "SKIP: rust-check: no Rust crates found" and exits 77, so this is a SKIP.
+# "SKIP: rust-check: no Rust crates found" and exits 77. Since the first crate landed
+# (Security 63b5f84, wcos-verify), this entry is a required pass: skip_exit_code = false, so an
+# exit 77 (no crate found) is a FAIL, and it must print "rust-check: PASS".
 # Tagged slow (not fast) so `make smoke` stays quick once crates exist and get compiled;
 # `make rust-check` and `make test` run the same gates on every change.
 [[test]]
 name = "testing.rust-check"
 cmd = "python3 testing/ci/rust_check.py --smoke"
+skip_exit_code = false
+expect_stdout = ["rust-check: PASS"]
+forbid_stdout = ["rust-check: FAIL", "SKIP: rust-check"]
 tags = ["slow", "rust"]
 timeout = 900
 
@@ -445,3 +450,15 @@ cmd = "python3 testing/ci/rust_check.py --libfuzzer --smoke"
 skip_exit_code = 77
 tags = ["rust-fuzz", "rust"]
 timeout = 1800
+
+# Differential test: the Rust wcos-verify CLI against the Python reference verifier, on generated
+# definition sets (about 8 s on the box, including an offline --locked cargo build into a temp dir).
+# Passes only when the summary says 0 differ and reports the agreeing cases.
+[[test]]
+name = "security.rust-verifier.parity"
+cmd = "PYTHONDONTWRITEBYTECODE=1 python3 security/rust-verifier/tests/parity.py"
+requires = ["python3", "cargo"]
+expect_stdout = ["parity: ", " agree ", ", 0 differ"]
+forbid_stdout = ["parity: FAIL", "Traceback"]
+tags = ["fast", "security", "rust"]
+timeout = 300
