@@ -27,7 +27,18 @@ rust-check:
 rust-fuzz:
 	python3 testing/ci/rust_check.py --libfuzzer
 # Rust gates run first (ADR-0004); a no-op until the first crate lands.
-test: rust-check
+# Opt-out: WCOS_TEST_RUST=skip makes 'make test' leave the Rust gates to the CI rust job, which
+# runs 'make rust-check' with the pinned toolchain and cargo-deny. Only the CI build-test job
+# sets it. Any other value (or unset) runs the gates, and a missing tool then fails clearly.
+# Only the 'test' target looks at it: 'make rust-check', 'make rust-fuzz' and the
+# testing.rust-check smoke entry always run the gates and still require "rust-check: PASS".
+WCOS_TEST_RUST ?= run
+test:
+ifeq ($(WCOS_TEST_RUST),skip)
+	@echo "rust-check: SKIPPED by 'make test' because WCOS_TEST_RUST=skip (Rust gates run in the CI rust job via 'make rust-check')"
+else
+	$(MAKE) rust-check
+endif
 	$(MAKE) -C compat/peloader test
 smoke: all
 	python3 testing/smoke/smoke.py --tags fast

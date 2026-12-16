@@ -16,9 +16,13 @@ jobs:
           sudo apt-get install -y build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3
       - name: rebuild PE fixtures from source
         run: make fixtures
-      # ADR-0004: Rust gates (fmt --check, clippy -D warnings, cargo test) run as part of make test.
-      # No-op while the tree has no crate. Once crates exist, a missing toolchain fails the job.
-      - name: unit + ASan + CLI tests (includes Rust gates)
+      # ADR-0004: Rust gates (fmt --check, clippy -D warnings, cargo test, cargo-deny licences)
+      # run in the separate rust job, which installs the pinned toolchain and cargo-deny.
+      # This job installs no Rust tools, so 'make test' is told explicitly to leave the Rust
+      # gates to that job (it prints a SKIPPED line). Everywhere else 'make test' runs them.
+      - name: unit + ASan + CLI tests (Rust gates run in the rust job)
+        env:
+          WCOS_TEST_RUST: skip
         run: make test
       - name: compat smoke tests
         run: python3 testing/smoke/smoke.py --tags compat
