@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Contradicting-docs check (advisory only, never blocks).
+
+Flags obvious conflicts between project documents. It is a heuristic: every finding is a hint for
+a person to look at, not a verdict.
+
+Checks
+  remote-but-ci     A doc says there is no git remote or no CI host (for example "no remote yet",
+                    "no CI host"), is not marked resolved, and a CI workflow exists under
+                    .github/workflows/. Saying the private repo "stays local with no remote" is
+                    fine and is not flagged.
+  decision-fields   A note in docs/decisions/ lacks id, date, owner or status, its id differs from
+                    its file name, or its status is not "accepted" or "superseded...".
+  decision-index    The index in docs/decisions/README.md and the note files disagree (missing
+                    entry, entry for a missing file, or a different status).
+  decision-supersede  A superseded note does not name the note that replaces it, names one that
+                    does not exist, or is named as a replacement by a note that is itself superseded.
+  decision-duplicate  Two accepted notes share the same title.
+  broken-link       A relative Markdown link in docs/decisions/, docs/design-notes/,
+                    docs/contracts/, docs/reviews/ or docs/TRIED_AND_DROPPED.md points at a file
+                    that does not exist.
+
+Usage: check_docs_consistency.py [--repo DIR] [--strict]
+Always exits 0, unless --strict is given and there are findings (then 1).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+Finding = tuple[str, str, str]  # (check, location, message)
+
+SKIP_DIRS = {".git", "vendor", "node_modules", ".venv-fuzz", "scratch"}
+NO_REMOTE = re.compile(
+    r"\bno git remote\b|\bno remote yet\b|\bno ci host\b|\bthere is no remote\b|\bno remote or ci\b",
+    re.IGNORECASE)
+RESOLVED = re.compile(r"\bresolved\b|\bno longer\b|\boutdated\b|\bfixed\b|\bused to\b", re.IGNORECASE)
+FIELD = re.compile(r"^-\s*(id|date|owner|status):\s*(.+?)\s*$", re.MULTILINE)
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s#]+)(?:#[^)]*)?\)")
+SUPERSEDED_BY = re.compile(r"superseded by\s+(D-\d{4})", re.IGNORECASE)
+
+
+def md_files(root: Path):
+    for p in root.rglob("*.md"):
+        if not any(part in SKIP_DIRS for part in p.relative_to(root).parts):
+            yield p
+
+
+def check_remote(root: Path) -> list[Finding]:
+    wf = root / ".github" / "workflows"
+    if not (wf.is_dir() and any(wf.glob("*.y*ml"))):
+        return []
+    out = []
+    for p in md_files(root):
+        if "decisions" in p.parts and p.name != "README.md":
+            continue
+        for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if NO_REMOTE.search(line) and not RESOLVED.search(line):
+                out.append(("remote-but-ci", f"{p.relative_to(root)}:{n}",
+                            "says there is no remote or CI host, but a CI workflow exists"))
+    return out
+
+
+def parse_note(p: Path) -> dict:
+    text = p.read_text(encoding="utf-8", errors="replace")
+    fields = {k: v for k, v in FIELD.findall(text)}
+    m = re.match(r"#\s*(D-\d{4}):\s*(.+)", text)
+    fields["_title"] = m.group(2).strip() if m else ""
+    fields["_text"] = text
+    return fields
+
+
+def notes(root: Path) -> dict[str, tuple[Path, dict]]:
+    d = root / "docs" / "decisions"
+    res = {}
+    if d.is_dir():
+        for p in sorted(d.glob("D-*.md")):
+            res[p.name] = (p, parse_note(p))
+    return res
+
+
+def check_decisions(root: Path) -> list[Finding]:
+    out: list[Finding] = []
+    ns = notes(root)
+    ids: dict[str, str] = {}
+    titles: dict[str, list[str]] = {}
+    for name, (p, f) in ns.items():
+        loc = f"docs/decisions/{name}"
+        for k in ("id", "date", "owner", "status"):
+            if k not in f:
+                out.append(("decision-fields", loc, f"missing field '{k}'"))
+        fid = f.get("id", "")
+        if fid and not name.startswith(fid + "-"):
+            out.append(("decision-fields", loc, f"id {fid} does not match the file name"))
+        st = f.get("status", "").lower()
+        if st and not (st.startswith("accepted") or st.startswith("superseded")):
+            out.append(("decision-fields", loc, f"status '{f['status']}' is not accepted or superseded"))
+        if fid:
+            ids[fid] = st
+        if st.startswith("accepted") and f["_title"]:
+            titles.setdefault(f["_title"].lower(), []).append(name)
+    for t, names in titles.items():
+        if len(names) > 1:
+            out.append(("decision-duplicate", "docs/decisions/",
+                        "accepted notes share a title: " + ", ".join(names)))
+    for name, (p, f) in ns.items():
+        st = f.get("status", "")
+        if st.lower().startswith("superseded"):
+            m = SUPERSEDED_BY.search(st) or SUPERSEDED_BY.search(f["_text"])
+            if not m:
+                out.append(("decision-supersede", f"docs/decisions/{name}",
+                            "superseded but does not say 'superseded by D-NNNN'"))
+            elif m.group(1) not in ids:
+                out.append(("decision-supersede", f"docs/decisions/{name}",
+                            f"superseded by {m.group(1)}, which does not exist"))
+            elif ids[m.group(1)].startswith("superseded"):
+                out.append(("decision-supersede", f"docs/decisions/{name}",
+                            f"superseded by {m.group(1)}, which is itself superseded"))
+    readme = root / "docs" / "decisions" / "README.md"
+    if ns and readme.exists():
+        idx = {}
+        for line in readme.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"\|\s*\[(D-\d{4})\]\(([^)]+)\)\s*\|.*\|\s*([^|]+?)\s*\|\s*$", line)
+            if m:
+                idx[m.group(2)] = m.group(3).lower()
+        for name, (p, f) in ns.items():
+            if name not in idx:
+                out.append(("decision-index", "docs/decisions/README.md", f"{name} is not in the index"))
+            elif idx[name] != f.get("status", "").lower():
+                out.append(("decision-index", "docs/decisions/README.md",
+                            f"{name}: index status '{idx[name]}' differs from note status '{f.get('status', '')}'"))
+        for name in idx:
+            if name not in ns:
+                out.append(("decision-index", "docs/decisions/README.md", f"index lists {name}, which does not exist"))
+    return out
+
+
+LINK_PATHS = ["docs/decisions", "docs/design-notes", "docs/contracts", "docs/reviews"]
+
+
+def check_links(root: Path) -> list[Finding]:
+    out = []
+    files = []
+    for rel in LINK_PATHS:
+        d = root / rel
+        if d.is_dir():
+            files += sorted(d.glob("*.md"))
+    t = root / "docs" / "TRIED_AND_DROPPED.md"
+    if t.exists():
+        files.append(t)
+    for p in files:
+        for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            for target in LINK.findall(line):
+                if re.match(r"[a-z]+:", target) or target.startswith("/"):
+                    continue
+                if not (p.parent / target).exists():
+                    out.append(("broken-link", f"{p.relative_to(root)}:{n}", f"link target {target} does not exist"))
+    return out
+
+
+def run(root: Path) -> list[Finding]:
+    return check_remote(root) + check_decisions(root) + check_links(root)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="advisory contradicting-docs check")
+    ap.add_argument("--repo", default=None)
+    ap.add_argument("--strict", action="store_true", help="exit 1 if there are findings")
+    a = ap.parse_args(argv)
+    root = Path(a.repo) if a.repo else Path(__file__).resolve().parents[2]
+    try:
+        found = run(root)
+    except Exception as e:
+        print(f"docs-consistency: skipped ({e})")
+        return 0
+    for check, loc, msg in found:
+        print(f"docs-consistency: {loc}: [{check}] {msg}")
+    print(f"docs-consistency: {len(found)} finding(s) (advisory)")
+    return 1 if (a.strict and found) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
