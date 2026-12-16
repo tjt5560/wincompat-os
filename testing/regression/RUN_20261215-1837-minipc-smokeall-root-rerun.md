@@ -85,3 +85,5 @@ Security's fix `973b7b1` skips the cgroup nft checks unless `/sys/fs/cgroup` is 
 Exit 6 (roadmap): "`make smoke` 0 failed on a clean tree, on the build machine and the test PC". The rerun has 2 failed, so **Exit 6 is NOT met**.
 
 Coordinator decision: Exit 6 is not recorded with failures in it. Testing waits for Security's probe-based skip. Kernel reruns after Compat's KVM 7-Zip run, if that can start by 21:15; otherwise the rerun happens first thing in tomorrow's window.
+
+Follow-up: smoke-all rerun 2 as root on the test mini PC at 18:58 (665fba1), 33 passed, 2 failed, 2 skipped; Exit 6 not met: see `RUN_20261215-1858-minipc-smokeall-root-rerun2.md`.

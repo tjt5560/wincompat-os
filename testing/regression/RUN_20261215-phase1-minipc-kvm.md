@@ -92,3 +92,5 @@ Kernel rebuilt the WINE=1 image from `a451c75` (strip Wine PE debug info, `mkfs.
 Added to `testing/M1_SPEC.md`: "PC smoke-all as a normal user (non-root)". Running as root hides the uid-zero launcher cases and the page-0 mapping cases, so both modes need covering later.
 
 Follow-up: smoke-all rerun as root on the test mini PC at 18:37 (d632c4e), 33 passed, 2 failed, 2 skipped; Exit 6 still not met: see `RUN_20261215-1837-minipc-smokeall-root-rerun.md`.
+
+Follow-up: smoke-all rerun 2 as root on the test mini PC at 18:58 (665fba1), 33 passed, 2 failed, 2 skipped; Exit 6 not met: see `RUN_20261215-1858-minipc-smokeall-root-rerun2.md`.
