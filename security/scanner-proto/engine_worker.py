@@ -10,6 +10,7 @@ It has no ability to quarantine, delete or restore: those are broker actions. It
 treated as untrusted by the broker and validated against a strict schema.
 """
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -85,6 +86,21 @@ def probe(name: str) -> dict:
         return {"r": attempt(lambda: os.unlink("/tmp/wcos-engine-probe-none"))}
     if name == "mkdir":
         return {"r": attempt(lambda: os.mkdir("/tmp/wcos-engine-probe-dir"))}
+    if name == "tiocsti":                     # on a pipe: EPERM if the filter denies it, ENOTTY if it reached the kernel
+        def inject():
+            r, w = os.pipe()
+            try:
+                fcntl.ioctl(r, sandbox.TIOCSTI, b"x")
+            finally:
+                os.close(r)
+                os.close(w)
+        return {"r": attempt(inject)}
+    if name == "kill_parent":                 # signal 0: a harmless existence check, still refused
+        return {"r": attempt(lambda: os.kill(os.getppid(), 0))}
+    if name == "kill_self":
+        return {"r": attempt(lambda: os.kill(os.getpid(), 0))}
+    if name == "pidfd_open":
+        return {"r": attempt(lambda: os.close(os.pidfd_open(os.getppid())))}
     if name == "env":
         return {"env": sorted(os.environ)}
     if name == "memory":

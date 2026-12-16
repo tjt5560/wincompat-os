@@ -63,6 +63,15 @@ io_uring, module and key syscalls, creating or changing files, identity changes,
 a warm-up scan are loaded before the filter goes on, so the worker never needs to open a file later.
 Verified by probes: the worker really gets EPERM for each of them.
 
+Added Dec 16, 2026: pidfds (`pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`), `process_madvise`, `kcmp`,
+`tkill`, inotify/fanotify marks, quotas, `syslog` and legacy privileged calls are denied, and two argument rules
+apply. **ioctl:** `TIOCSTI` and `TIOCLINUX` (terminal input injection) get EPERM; only the low 32 bits of the
+request are compared, as the kernel does, so high bits cannot bypass it. **Signals:** `kill`, `tgkill`,
+`rt_sigqueueinfo` and `rt_tgsigqueueinfo` work only on the worker's own pid (so `os.abort()` still crashes it
+cleanly); pid 0, -1 and every other process of the same uid get EPERM. Tests: `tests/test_seccomp_filter.py` runs
+the program through a BPF interpreter (every listed call, high-bit variants, pid edge cases); the live probes
+`tiocsti`, `kill_parent`, `pidfd_open` and `kill_self` in `tests/test_broker.py` check the kernel's answer.
+
 ### Order and diagnostics of the privilege drop (Dec 15, 2026)
 
 Order inside `sandbox.apply()`: (1) `unshare(CLONE_NEWNET)` while still root (it needs CAP_SYS_ADMIN, which the
@@ -119,8 +128,9 @@ The worker is recycled after 500 requests. A file that kills the engine gets no 
 
 ## What is not done (honest list)
 
-- seccomp is a deny-list, not the allow-list the architecture calls for; that needs a syscall trace
-  of the engine in the target image. x86-64 only.
+- seccomp is a deny-list (hardened Dec 16, 2026: TIOCSTI/TIOCLINUX, self-only signals, pidfds), not the
+  allow-list the architecture calls for; that needs a syscall trace of the engine in the target image. x86-64 only.
+  Path-taking calls that only read metadata (`stat`, `readlink`, `access`, `getxattr`) are still allowed.
 - Dropping to a dedicated uid needs the broker to run as root; this box has no root, so
   `uid_dropped` is false here; the drop order and failure paths are tested offline with a fake kernel
   (`tests/test_sandbox_drop.py`). In the guest the drop failed with EPERM at `setuid` on Dec 15 (slot 3);

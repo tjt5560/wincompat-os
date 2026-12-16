@@ -10,6 +10,7 @@ python3 tests/test_quarantine_hardening.py && echo "quarantine_hardening OK"
 python3 tests/test_archive.py && echo "archive_scan OK"
 python3 tests/test_broker.py && echo "broker_engine OK"
 python3 tests/test_sandbox_drop.py && echo "sandbox_drop OK"
+python3 tests/test_seccomp_filter.py && echo "seccomp_filter OK"
 python3 tests/test_guest_payload.py && echo "guest_payload OK"
 python3 tests/test_broker_caps.py && echo "broker_caps OK"
 # D-Bus front on a private dbus-daemon; skips (and still prints the marker) without dbus-daemon/python3-dbus-next.

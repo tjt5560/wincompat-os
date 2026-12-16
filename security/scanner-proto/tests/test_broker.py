@@ -129,6 +129,12 @@ class SandboxEnforcement(Shared):
             self.assertEqual(self.probe(name)["r"], "Operation_not_permitted", name)
         self.assertFalse(os.path.exists("/tmp/wcos-engine-probe"))
 
+    def test_engine_cannot_inject_terminal_input_signal_others_or_open_pidfds(self):
+        # Dec 16, 2026 filter additions, on the live kernel: EPERM from seccomp, not ENOTTY from the tty layer.
+        for name in ("tiocsti", "kill_parent", "pidfd_open"):
+            self.assertEqual(self.probe(name)["r"], "Operation_not_permitted", name)
+        self.assertEqual(self.probe("kill_self")["r"], "allowed")
+
     def test_engine_memory_is_capped(self):
         self.assertEqual(self.probe("memory")["r"], "MemoryError")
 

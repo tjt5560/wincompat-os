@@ -12,8 +12,10 @@ Security Center) can show what is actually in force:
                  worker fails (exit 4). With require_uid_drop a non-root worker without CAP_SETUID fails too
   no_new_privs   prctl(PR_SET_NO_NEW_PRIVS)
   seccomp        classic-BPF filter: DENY-LIST skeleton. Blocks opening any path, creating or changing
-                 files, sockets, exec, fork/clone, ptrace, mounts, namespaces, bpf, io_uring,
-                 module loading, and ID changes; everything else is allowed. The production design
+                 files, sockets, exec, fork/clone, ptrace, pidfds, kcmp, inotify/fanotify, mounts,
+                 namespaces, bpf, io_uring, module loading, and ID changes; denies the TIOCSTI and
+                 TIOCLINUX ioctls (terminal input injection) and signals to any process but itself;
+                 everything else is allowed. The production design
                  is an allow-list (see ENGINE_BROKER_IPC.md); that needs a syscall trace of the
                  engine inside the target image, so it is not done here.
 
@@ -68,25 +70,88 @@ DENIED = {
     "setuid": 105, "setgid": 106, "setreuid": 113, "setregid": 114, "setresuid": 117,
     "setresgid": 119, "setfsuid": 122, "setfsgid": 123, "setgroups": 116, "capset": 126,
     "personality": 135,
+    # other processes: fd theft and inspection through pidfds, kcmp, process_madvise (Dec 16, 2026)
+    "pidfd_open": 434, "pidfd_getfd": 438, "pidfd_send_signal": 424, "process_madvise": 440, "kcmp": 312,
+    "tkill": 200,
+    # file system watching and quotas, kernel log, legacy and privileged calls (Dec 16, 2026)
+    "inotify_init": 253, "inotify_init1": 294, "inotify_add_watch": 254, "fanotify_mark": 301,
+    "quotactl": 179, "quotactl_fd": 443, "syslog": 103, "acct": 163, "uselib": 134, "vhangup": 153,
+    "iopl": 172, "ioperm": 173, "modify_ldt": 154, "lookup_dcookie": 212, "settimeofday": 164,
+    "clock_settime": 227, "adjtimex": 159, "clock_adjtime": 305, "sethostname": 170, "setdomainname": 171,
 }
+
+# Argument-filtered calls (Dec 16, 2026). ioctl: the terminal input-injection requests are denied, so a
+# compromised engine that inherited a terminal cannot type commands into it (TIOCSTI, and TIOCLINUX, which can
+# paste the console selection). The kernel takes the request as a 32-bit unsigned int, so only the low 32 bits of
+# the argument are compared; setting high bits cannot slip past. Signals: kill, tgkill, rt_sigqueueinfo and
+# rt_tgsigqueueinfo only to the worker's own pid (os.abort() still works); anything else, including pid 0, -1 and
+# other processes of the same uid, gets EPERM. Same low-32-bit rule (pid_t is an int).
+IOCTL_NR = 16
+TIOCSTI = 0x5412
+TIOCLINUX = 0x541C
+DENIED_IOCTLS = (TIOCSTI, TIOCLINUX)
+SELF_SIGNAL_NRS = {"kill": 62, "tgkill": 234, "rt_sigqueueinfo": 129, "rt_tgsigqueueinfo": 297}
 
 CLONE_NEWNET = 0x40000000
 CLONE_NEWUSER = 0x10000000
 
 
-def build_filter(denied=None) -> bytes:
-    nrs = sorted(set((denied or DENIED).values()))
-    n = len(nrs)
-    ins = [struct.pack("<HBBI", 0x20, 0, 0, 4),                         # ld arch
-           struct.pack("<HBBI", 0x15, 1, 0, AUDIT_ARCH_X86_64),         # jeq x86-64, skip kill
-           struct.pack("<HBBI", 0x06, 0, 0, SECCOMP_RET_KILL_PROCESS),
-           struct.pack("<HBBI", 0x20, 0, 0, 0),                         # ld syscall nr
-           struct.pack("<HBBI", 0x45, n + 1, 0, 0x40000000)]            # jset x32 bit -> deny
-    for k, nr in enumerate(nrs):
-        ins.append(struct.pack("<HBBI", 0x15, n - k, 0, nr))            # jeq nr -> deny
-    ins.append(struct.pack("<HBBI", 0x06, 0, 0, SECCOMP_RET_ALLOW))
-    ins.append(struct.pack("<HBBI", 0x06, 0, 0, SECCOMP_RET_ERRNO | EPERM))
-    return b"".join(ins)
+def _assemble(prog) -> bytes:
+    """prog: list of (code, jt, jf, k) where jt/jf may be label names; ("label", name) entries mark targets."""
+    pos, labels = 0, {}
+    for ins in prog:
+        if ins[0] == "label":
+            labels[ins[1]] = pos
+        else:
+            pos += 1
+    out, pos = [], 0
+    for ins in prog:
+        if ins[0] == "label":
+            continue
+        code, jt, jf, k = ins
+        jt = labels[jt] - pos - 1 if isinstance(jt, str) else jt
+        jf = labels[jf] - pos - 1 if isinstance(jf, str) else jf
+        if not (0 <= jt <= 255 and 0 <= jf <= 255):
+            raise ValueError("seccomp filter jump out of range")
+        out.append(struct.pack("<HBBI", code, jt, jf, k))
+        pos += 1
+    return b"".join(out)
+
+
+# seccomp_data offsets (x86-64, little-endian): nr 0, arch 4, ip 8, args[i] at 16 + 8*i (low word first).
+_LD_ABS, _JEQ, _JSET, _RET = 0x20, 0x15, 0x45, 0x06
+
+
+def build_filter(denied=None, pid=None) -> bytes:
+    """Classic-BPF program: arch check (else kill), x32 deny, argument rules (see DENIED_IOCTLS and
+    SELF_SIGNAL_NRS), then the DENIED list -> EPERM, everything else allowed. pid: the worker's own pid for
+    the signal rule (default: os.getpid() at build time)."""
+    nrs = sorted(set((denied or DENIED).values()) - {IOCTL_NR} - set(SELF_SIGNAL_NRS.values()))
+    pid = os.getpid() if pid is None else pid
+    p = [(_LD_ABS, 0, 0, 4),
+         (_JEQ, 1, 0, AUDIT_ARCH_X86_64),
+         (_RET, 0, 0, SECCOMP_RET_KILL_PROCESS),
+         (_LD_ABS, 0, 0, 0),
+         (_JSET, "deny", 0, 0x40000000),                      # x32 ABI
+         (_JEQ, "ioctl", 0, IOCTL_NR)]
+    for nr in sorted(SELF_SIGNAL_NRS.values()):
+        p.append((_JEQ, "self_signal", 0, nr))
+    for nr in nrs:
+        p.append((_JEQ, "deny", 0, nr))
+    p += [(_RET, 0, 0, SECCOMP_RET_ALLOW),
+          ("label", "ioctl"),
+          (_LD_ABS, 0, 0, 16 + 8 * 1)]                         # args[1] low 32 bits: the request
+    for req in DENIED_IOCTLS:
+        p.append((_JEQ, "deny", 0, req))
+    p += [(_RET, 0, 0, SECCOMP_RET_ALLOW),
+          ("label", "self_signal"),
+          (_LD_ABS, 0, 0, 16),                                 # args[0] low 32 bits: the pid / tgid
+          (_JEQ, "allow", "deny", pid & 0xFFFFFFFF),
+          ("label", "allow"),
+          (_RET, 0, 0, SECCOMP_RET_ALLOW),
+          ("label", "deny"),
+          (_RET, 0, 0, SECCOMP_RET_ERRNO | EPERM)]
+    return _assemble(p)
 
 
 class _Fprog(ctypes.Structure):
