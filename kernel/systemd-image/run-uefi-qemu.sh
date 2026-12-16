@@ -24,6 +24,11 @@ fi
 IMG="$(realpath "${1:-$WORK/wcos-systemd.img}")"
 [ -e "$IMG" ] || { echo "no image at $IMG (run build-image.sh)"; exit 1; }
 LOG="${QEMU_LOG:-$WORK/serial.log}"
+mkdir -p "$(dirname "$LOG")"
+if [ "${WCOS_LOG_LOCKED:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOG.lock"
+  flock -n 9 || { echo "waiting for lock on $LOG.lock..." >&2; flock 9; }
+fi
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 RUN="$WORK/run-$(date +%Y%m%d-%H%M%S)-$$"; mkdir -p "$RUN"
 WATCHER=""

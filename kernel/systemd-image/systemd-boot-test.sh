@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # systemd UEFI guest test: boot work/wcos-systemd.img via run-uefi-qemu.sh and check the markers
-# printed by wcos-selftest.service on the serial console. Log: work/systemd-boot-test.log
+# printed by wcos-selftest.service on the serial console. Log: $QEMU_LOG (default work/systemd-boot-test.log, flocked)
 # Usage: systemd-boot-test.sh [--extra-units DIR]
 #   --extra-units DIR: test-only, passed to run-uefi-qemu.sh; DIR (laid out like the guest root) is
 #   injected into the guest for this boot only. See README.md "Test-only guest-unit injection".
@@ -13,11 +13,18 @@ if [ "${1:-}" = --extra-units ]; then
   EXTRA=(--extra-units "$2")
 elif [ $# -gt 0 ]; then echo "usage: $0 [--extra-units DIR]"; exit 2
 fi
-LOG="$WORK/systemd-boot-test.log"
+LOG="${QEMU_LOG:-$WORK/systemd-boot-test.log}"
+mkdir -p "$(dirname "$LOG")" "$WORK"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOG.lock"
+  flock -n 9 || { echo "waiting for lock on $LOG.lock..." >&2; flock 9; }
+fi
+CLEAN=$(mktemp "$WORK/systemd-boot-test.clean.XXXXXX")
+trap 'rm -f "$CLEAN"' EXIT
 start=$(date +%s)
-QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "${EXTRA[@]}"; rc=$?
+WCOS_LOG_LOCKED=1 QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "${EXTRA[@]}"; rc=$?
 echo "boot finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
-CLEAN="$WORK/systemd-boot-test.clean.log"; tr -d '\r' < "$LOG" > "$CLEAN"
+tr -d '\r' < "$LOG" > "$CLEAN"
 pass=0; fail=0
 expect() { if grep -aEq "$2" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "systemd-boot loaded the kernel"    "WCOS-SELFTEST: loader=systemd-boot "
