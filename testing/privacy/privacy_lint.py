@@ -154,7 +154,11 @@ def main():
     ap.add_argument("--no-gitleaks", action="store_true")
     ap.add_argument("--rev", default=None, metavar="REF", help="lint the committed tree REF (e.g. HEAD)")
     a = ap.parse_args()
-    repo = a.repo or git(HERE, "rev-parse", "--show-toplevel").stdout.decode().strip()
+    # The repo root is derived from this script's own location, not from git. In a linked git
+    # worktree git exports GIT_DIR as an absolute path, and with no GIT_WORK_TREE set,
+    # `git -C testing/privacy rev-parse --show-toplevel` then reports testing/privacy/ itself
+    # as the top level, so .gitleaks.toml looked missing and every commit there was blocked.
+    repo = a.repo or str(HERE.parents[1])
     pats = load_patterns(a.patterns)
     found, compiled = scan(repo, pats, rev=a.rev)
     for (f, ln) in sorted(found):

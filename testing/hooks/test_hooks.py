@@ -86,7 +86,63 @@ class PreCommitTests(HookRepo):
         self.assertEqual(self.git("rev-list", "--count", "HEAD").stdout.strip(), "1")
 
 
-class CommitGuardTests(HookRepo):
+def plant_word(repo: Path) -> str | None:
+    # Take a plain literal pattern from the lint's own pattern file, without hard-coding one here.
+    for line in (repo / "testing/privacy/patterns.txt").read_text().splitlines():
+        parts = line.split("|", 2)
+        if line.startswith("#") or len(parts) != 3 or parts[1].strip() != "plain":
+            continue
+        lit = parts[2].strip().replace("\\", "")
+        if lit and not any(c in lit for c in "()[]{}?*+|^$"):
+            return lit
+    return None
+
+
+class LinkedWorktreeTests(HookRepo):
+    """In a linked worktree git exports GIT_DIR as an absolute path; the lint must still find the
+    repo root (it used to look for .gitleaks.toml in testing/privacy/ and block every commit)."""
+
+    def make_worktree(self, name: str) -> Path:
+        wt = Path(self.tmp.name + "-worktrees") / name
+        self.addCleanup(shutil.rmtree, Path(self.tmp.name + "-worktrees"), True)
+        self.git("worktree", "add", "-q", "--detach", str(wt), "HEAD")
+        return wt
+
+    def wt_git(self, wt: Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=wt, env=ENV, capture_output=True, text=True)
+
+    def check_worktree(self, name: str) -> None:
+        wt = self.make_worktree(name)
+        # git really does export an absolute GIT_DIR here
+        env = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=wt, env=ENV,
+                             capture_output=True, text=True).stdout.strip()
+        self.assertTrue(env.endswith(f"/.git/worktrees/{wt.name}") or "/worktrees/" in env, env)
+        (wt / "docs").mkdir(exist_ok=True)
+        (wt / "docs/clean.md").write_text("plain docs\n")
+        self.wt_git(wt, "add", "docs/clean.md")
+        r = self.wt_git(wt, "commit", "-q", "-m", "docs: clean")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("privacy-lint: OK", r.stdout + r.stderr)
+        self.assertNotIn(".gitleaks.toml missing", r.stdout + r.stderr)
+
+        word = plant_word(self.repo)
+        if word is None:
+            self.skipTest("no plain literal pattern to plant")
+        (wt / "docs/bad.md").write_text(f"mentions {word}\n")
+        self.wt_git(wt, "add", "docs/bad.md")
+        r = self.wt_git(wt, "commit", "-q", "-m", "docs: bad")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("commit stopped", r.stdout + r.stderr)
+        self.assertNotIn(".gitleaks.toml missing", r.stdout + r.stderr)
+        self.assertEqual(self.wt_git(wt, "rev-list", "--count", "HEAD").stdout.strip(), "2")
+
+    def test_linked_worktree(self):
+        self.check_worktree("wt")
+
+    def test_linked_worktree_path_with_spaces(self):
+        self.check_worktree("wt with spaces")
+
+
     def guard(self, message: str) -> str:
         f = self.repo / ".git" / "MSG"
         f.write_text(message)
