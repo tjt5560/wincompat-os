@@ -71,8 +71,9 @@ cmd_run() {
   for j in $JOBS; do
     local d="$W/$j" s=$SECONDS rc extra=() envs=()
     rm -rf "$d"; git clone -q "$REPO" "$d" && git -C "$d" checkout -q --detach "$SHA" || die "clone for $j failed"
-    : > "$d/.ci-steps.tsv"
-    envs=(-e "WCOS_CI_STEPS=/work/.ci-steps.tsv" -e "FUZZ_SECONDS=$FUZZ" -e "BASE=$BASE" -e "PR_BODY=")
+    # Step records go to the results dir, not into the per-job checkout, so the checkout stays clean.
+    sf="$OUT/$j.ci-steps.tsv"; : > "$sf"; chmod a+rw "$sf"   # the job may run as another uid (1001)
+    envs=(-v "$sf:/tmp/wcos-ci-steps.tsv" -e "WCOS_CI_STEPS=/tmp/wcos-ci-steps.tsv" -e "FUZZ_SECONDS=$FUZZ" -e "BASE=$BASE" -e "PR_BODY=")
     [ "$j" = boot ] && extra=(-v "$KDIR:/work/kernel/boot/work")
     if [ "$j" = tsan ] && [ -w /proc/sys/vm/mmap_rnd_bits ]; then   # ci.yml: sudo sysctl -w vm.mmap_rnd_bits=28
       rnd_old="$(cat /proc/sys/vm/mmap_rnd_bits)"; echo 28 > /proc/sys/vm/mmap_rnd_bits
@@ -84,8 +85,8 @@ cmd_run() {
     "$ENGINE" run --rm --network host "${useropt[@]}" -v "$d:/work" -w /work "${envs[@]}" "${extra[@]}" "$IMG" \
       testing/ci/container/run-job.sh "$j" > "$OUT/$j.log" 2>&1; rc=$?
     if [ -n "$rnd_old" ]; then echo "$rnd_old" > /proc/sys/vm/mmap_rnd_bits; rnd_old=""; fi
-    cat "$d/.ci-steps.tsv" >> "$OUT/steps.tsv"
-    local failed; failed="$(awk -F'\t' '$3!=0{print $2; exit}' "$d/.ci-steps.tsv")"
+    cat "$sf" >> "$OUT/steps.tsv"
+    local failed; failed="$(awk -F'\t' '$3!=0{print $2; exit}' "$sf")"
     [ "$rc" -eq 0 ] || [ -n "$failed" ] || failed="job exited $rc"
     printf '%s\t%s\t%s\t%s\n' "$j" "$([ "$rc" -eq 0 ] && echo pass || echo fail)" "$((SECONDS - s))" "$failed" >> "$OUT/jobs.tsv"
     # the upload-artifact steps
