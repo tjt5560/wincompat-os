@@ -115,7 +115,9 @@ timeout = 120
 name = "testing.tsan"
 cmd = "make tsan"
 requires = ["make", "clang"]
-expect_stdout = ["test_pe: 29 checks, 0 failures", "cli_tests: 25 passed, 0 failed", "selftest clean: exit 0; race: exit 66", "tsan: PASS"]
+# cli_tests count is not pinned (Compat d1d5994 raised it from 25 to 26): require a cli_tests summary with 0 failed.
+expect_stdout = ["test_pe: 29 checks, 0 failures", "cli_tests: ", " passed, 0 failed", "selftest clean: exit 0; race: exit 66", "tsan: PASS"]
+forbid_stdout = ["--- peloader cli_tests (TSan binary): FAIL", "tsan: FAIL"]
 tags = ["fast", "testing", "sanitizer"]
 timeout = 300
 
