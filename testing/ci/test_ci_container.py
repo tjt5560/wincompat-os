@@ -46,10 +46,32 @@ class ContainerPins(unittest.TestCase):
         active = [l.strip() for l in REQS.read_text().splitlines() if l.strip() and not l.lstrip().startswith("#")]
         for line in active:
             self.assertRegex(line, r"^[A-Za-z0-9][A-Za-z0-9._-]*==[0-9][A-Za-z0-9.+!-]*$", line)
-        # dbus-next stays a commented placeholder until Compat decides it is needed
-        self.assertFalse([l for l in active if l.lower().startswith(("dbus-next", "dbus_next"))])
-        self.assertRegex(REQS.read_text(), r"(?m)^# dbus-next==.*pending Compat")
+        self.assertIn("dbus-next==0.2.3", active)
         self.assertIn("COPY requirements-ci.txt", DOCKERFILE.read_text())
+
+
+class BuildTestDbus(unittest.TestCase):
+    """build-test needs D-Bus (compat.launcher-scan-step) and must fail, not skip, without it."""
+
+    def test_ci_yml_build_test_requires_dbus(self):
+        block = workflow_jobs()["build-test"]
+        self.assertRegex(block, r"(?m)^    env:\n      WCOS_REQUIRE_DBUS: \"1\"$")
+        run = [l for l in block.splitlines() if "run-job.sh build-test" in l]
+        self.assertEqual(len(run), 1, run)
+        self.assertIn("-e WCOS_REQUIRE_DBUS ", run[0])  # passed into the container
+
+    def test_build_test_image_installs_dbus_next_and_dbus_daemon(self):
+        block = workflow_jobs()["build-test"]
+        self.assertIn("file: testing/ci/container/Dockerfile", block)  # deps come from the image
+        apt = " ".join(re.findall(r"apt-get install -y --no-install-recommends(.*?);", DOCKERFILE.read_text(), re.S)).split()
+        for pkg in ("python3-dbus-next", "dbus"):
+            self.assertIn(pkg, apt)
+
+    def test_run_job_defaults_require_dbus_for_ci_local(self):
+        text = RUN_JOB.read_text()
+        section = text.split("  build-test)\n", 1)[1].split("    ;;", 1)[0]
+        self.assertIn('export WCOS_REQUIRE_DBUS="${WCOS_REQUIRE_DBUS:-1}"', section)
+        self.assertIn("dbus-daemon --version", section)
 
 
 class JobLists(unittest.TestCase):

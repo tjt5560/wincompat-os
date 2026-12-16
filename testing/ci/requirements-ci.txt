@@ -2,9 +2,8 @@
 # Installed into the CI parity image (testing/ci/container/Dockerfile), which every ci.yml job,
 # including build-test, runs in, and used by 'make ci-local' through the same image.
 # Rules: exact pins only (name==version); testing/ci/test_ci_container.py enforces it.
-# The Python standard library covers build-test today, so there are no active requirements yet.
 #
-# PENDING Compat's call: compat.launcher-scan-step (step-no-bus-blocks) imports dbus_next.
-# Compat is checking whether build-test needs it or whether the import is avoidable.
-# Do not enable until Compat decides:
-# dbus-next==<version pending Compat>
+# build-test: compat.launcher-scan-step (step-no-bus-blocks) imports dbus_next and needs dbus-daemon.
+# The image also installs the distro python3-dbus-next and dbus packages; this pin matches the box
+# (dbus-next 0.2.3) and build-test runs with WCOS_REQUIRE_DBUS=1, so a missing module fails, not skips.
+dbus-next==0.2.3

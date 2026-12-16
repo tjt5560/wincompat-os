@@ -35,6 +35,7 @@ RUN set -eux; apt-get update --error-on=any; \
 
 # Union of the ci.yml apt lists, plus what those jobs take from the GitHub runner image:
 #   build-test: build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3
+#               python3-dbus-next dbus (dbus-daemon) for compat.launcher-scan-step (WCOS_REQUIRE_DBUS=1)
 #   boot:       build-essential qemu-system-x86 busybox-static cpio xz-utils flex bison bc libelf-dev libssl-dev
 #   fuzz:       build-essential clang-19 libclang-rt-19-dev make python3 python3-venv
 #   tsan:       build-essential clang python3 ('clang' on noble is clang-18, also the runner's default clang)
@@ -45,6 +46,7 @@ RUN set -eux; apt-get update --error-on=any; \
       build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3 python3-pip python3-venv python3-dev \
       qemu-system-x86 busybox-static cpio xz-utils flex bison bc libelf-dev libssl-dev \
       clang clang-18 libclang-rt-18-dev clang-19 libclang-rt-19-dev \
+      python3-dbus-next dbus \
       git curl wget ca-certificates rsync zstd file sudo kmod procps; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system --add safe.directory '*'
@@ -78,6 +80,8 @@ RUN set -eux; { \
       echo "clang: $(clang --version | head -1)"; \
       echo "clang-19: $(clang-19 --version | head -1)"; \
       echo "python3: $(python3 --version 2>&1)"; \
+      echo "dbus-next: $(python3 -c 'import importlib.metadata as m; print(m.version("dbus-next"))')"; \
+      echo "dbus-daemon: $(dbus-daemon --version | head -1)"; \
       echo "qemu: $(qemu-system-x86_64 --version | head -1)"; \
       echo "rustc: $(rustc --version)"; echo "cargo: $(cargo --version)"; \
       echo "clippy: $(cargo clippy --version)"; echo "rustfmt: $(cargo fmt --version)"; \
@@ -85,7 +89,7 @@ RUN set -eux; { \
       echo "--- dpkg (selected)"; \
       dpkg-query -W -f '${Package} ${Version}\n' build-essential gcc g++ gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 \
         binutils-mingw-w64-x86-64 mingw-w64-common clang clang-18 clang-19 libclang-rt-18-dev libclang-rt-19-dev \
-        python3 qemu-system-x86 busybox-static libssl-dev libelf-dev flex bison make; \
+        python3 python3-dbus-next dbus qemu-system-x86 busybox-static libssl-dev libelf-dev flex bison make; \
       echo "--- pip freeze (system)"; python3 -m pip freeze --break-system-packages 2>/dev/null || true; \
     } > /etc/wcos-ci/versions.txt; cat /etc/wcos-ci/versions.txt
 WORKDIR /work

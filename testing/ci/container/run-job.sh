@@ -35,6 +35,11 @@ else echo "run-job: WARNING: not in the wcos-ci image (/etc/wcos-ci/versions.txt
 
 case "$JOB" in
   build-test)
+    # Coordinator's ruling: build-test requires D-Bus, so compat.launcher-scan-step fails instead of skipping
+    # when dbus_next or dbus-daemon is missing. ci.yml sets it too; default it here for ci-local.
+    export WCOS_REQUIRE_DBUS="${WCOS_REQUIRE_DBUS:-1}"
+    sh_step "D-Bus for compat.launcher-scan-step (WCOS_REQUIRE_DBUS=$WCOS_REQUIRE_DBUS)" \
+      'python3 -c "import importlib.metadata as m, dbus_next; print(\"dbus-next\", m.version(\"dbus-next\"))" && dbus-daemon --version | head -1'
     step "rebuild PE fixtures from source" make fixtures
     # ADR-0004: the Rust gates run in the rust job; 'make test' prints a SKIPPED line for them here.
     step "unit + ASan + CLI tests (Rust gates run in the rust job)" env WCOS_TEST_RUST=skip make test

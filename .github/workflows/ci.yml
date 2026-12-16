@@ -12,7 +12,12 @@ on:
   pull_request:
 jobs:
   build-test:
+    # D-Bus is required here (Coordinator's ruling): the image installs python3-dbus-next and dbus (dbus-daemon),
+    # requirements-ci.txt pins dbus-next==0.2.3, and WCOS_REQUIRE_DBUS=1 makes compat.launcher-scan-step
+    # fail instead of skip when either is missing.
     runs-on: ubuntu-24.04
+    env:
+      WCOS_REQUIRE_DBUS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -26,7 +31,7 @@ jobs:
           cache-from: type=gha,scope=wcos-ci
           cache-to: type=gha,scope=wcos-ci,mode=max
       - name: build-test job in the image (steps in testing/ci/container/run-job.sh)
-        run: docker run --rm -v "$PWD:/work" -w /work wcos-ci:local testing/ci/container/run-job.sh build-test
+        run: docker run --rm -v "$PWD:/work" -w /work -e WCOS_REQUIRE_DBUS wcos-ci:local testing/ci/container/run-job.sh build-test
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .

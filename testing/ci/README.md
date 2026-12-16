@@ -10,7 +10,7 @@ so GitHub and `make ci-local` run the same commands with the same toolchain.
 |---|---|
 | `container/Dockerfile` | `ubuntu:noble-20261214` (= ubuntu-24.04, the runner OS) pinned by digest; all apt packages from the Ubuntu snapshot archive at `UBUNTU_SNAPSHOT` (`ca-certificates` alone comes from the live archive, to reach the https snapshot); Rust 1.85.1 + rustfmt + clippy, cargo-deny 0.18.3; Python pins from `requirements-ci.txt`. Versions are written to `/etc/wcos-ci/versions.txt` and printed at the start of every job. |
 | `container/run-job.sh` | the steps of each ci.yml job, stopping at the first failing step (like Actions) |
-| `requirements-ci.txt` | the single pinned Python dependency list (exact `==` pins). Empty today; `dbus-next` is a commented placeholder pending Compat's decision. |
+| `requirements-ci.txt` | the single pinned Python dependency list (exact `==` pins): `dbus-next==0.2.3` for build-test. The image also installs the distro `python3-dbus-next` and `dbus` (dbus-daemon). |
 | `ci_local.sh` | builds the image and runs the jobs at one exact commit, printing `ci-local: PASS <sha>` or `ci-local: FAIL <sha> (<jobs>)` |
 | `test_ci_container.py` | keeps the pins exact and the job lists in ci.yml, run-job.sh and ci_local.sh identical |
 
@@ -65,7 +65,7 @@ or Kernel job is queued.
 
 | ci.yml job | In ci-local | Notes |
 |---|---|---|
-| build-test | yes | `make fixtures`, `make test` (Rust gates left to rust), `smoke.py --tags compat --exclude-tags needs-image` |
+| build-test | yes | `WCOS_REQUIRE_DBUS=1` (set in ci.yml, defaulted in run-job.sh) and a D-Bus check, `make fixtures`, `make test` (Rust gates left to rust), `smoke.py --tags compat --exclude-tags needs-image` |
 | boot | yes | `make kernel` (cached by config hash) + `boot-test.sh` under TCG; no `/dev/kvm` is passed into the container, as on the runner |
 | change-gate | yes | `make test-ci` + `check_change_ships_test.py --base`; `PR_BODY` is empty locally (push semantics) |
 | fuzz | yes | 60 s libFuzzer (`--fuzz-seconds` to change), then `make fuzz-tools` / `make fuzz-python` |
