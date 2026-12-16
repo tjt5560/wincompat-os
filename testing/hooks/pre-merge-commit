@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# WCOS pre-merge-commit hook: a merge commit (for example 'git merge --no-ff') must pass the same
+# privacy lint as pre-commit, on the staged merge result. Fast-forward merges create no commit and
+# run no hook; rebase and cherry-pick are deliberately not gated (coordinator decision 2026-12-16).
+# Installed together with the other hooks: make install-hooks
+exec "$(dirname "$0")/pre-commit" "$@"
