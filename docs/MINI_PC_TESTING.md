@@ -15,7 +15,7 @@ the team through the coordinator.
 Limits, stated honestly:
 - A VM on the mini PC is still a VM: no real GPU acceleration for Wine/DXVK unless we boot bare metal.
 - Bare-metal boot interrupts the machine's other workload while it runs, so it needs the owner's OK each time.
-- No remote CI: results are local until the git-remote decision is made. Images/logs move between the box and the PC as files.
+- CI is GitHub Actions on the public GitHub mirror, run by the nightly public sync; it has not run there yet, and the first run comes after tonight's push (2026-12-15). The private repo stays local with no remote. Images/logs move between the box and the PC as files.
 - Timings from the mini PC are not comparable to TCG timings on the box; keep them in separate result sets.
 
 ## Highest-value tests once it is available (in order)
