@@ -95,7 +95,7 @@ i=0; while [ $i -lt 30 ] && [ "$(bj | grep -ac '^RELOAD signal=HUP')" = "$n0" ];
 pid2=$(systemctl show -p MainPID --value $U)
 rl=$(bj | grep -a '^RELOAD signal=HUP' | tail -n1)
 say "(b) systemctl reload rc=$rc $out; waited $i s; MainPID $pid -> $pid2; line: $rl"
-if [ $rc = 0 ] && [ "$pid2" = "$pid" ] && echo "$rl" | grep -aEq '^RELOAD signal=HUP defs_version=[^ ]+ state=ok( config=(reloaded|rejected|unchanged)( .*)?)?$'; then res broker-reload PASS "$rl"; else res broker-reload FAIL "rc=$rc pid=$pid->$pid2 line=$rl"; fi
+if [ $rc = 0 ] && [ "$pid2" = "$pid" ] && echo "$rl" | grep -aEq '^RELOAD signal=HUP defs_version=[^ ]+ state=ok config=(reloaded|rejected|unchanged)( .*)?$'; then res broker-reload PASS "$rl"; else res broker-reload FAIL "rc=$rc pid=$pid->$pid2 line=$rl"; fi
 out=$(scan $D/eicar.com)
 case "$out" in verdict=malicious\ *) res scan-after-reload PASS "$out" ;; *) res scan-after-reload FAIL "$out" ;; esac
 
@@ -210,19 +210,19 @@ PY
   fi
 fi
 
-# --- 4c. broker-side app_id lookup (commit 497fa01): the broker derives the caller's app_id from the D-Bus peer pid
+# --- 4c. broker-side app_id lookup (the Scan app_id-from-peer-pid change): the broker derives the caller's app_id from the D-Bus peer pid
 #         (/proc/<pid>/cgroup, which must stay readable under the unit's ProtectControlGroups=yes) and logs one
 #         "wcos-broker: SCAN app_id=<id> reason=<why> peer_pid=<pid> ..." line per Scan (the format Compat reuses).
 #         Scan 1 runs inside a transient scope named like wcos-run-helper does (systemd-run --scope --uid=.. --gid=..
 #         --slice=wcos.slice --unit=app-<id>) and must log app_id=<id> reason=scope. Scan 2 runs from this service
 #         (cgroup /system.slice/...) and must log app_id=unknown reason=not_app_scope. Both scans send the client
 #         claim app_id=sec3, which the broker must ignore (logged as client_app_id_ignored=mismatch).
-#         The lookup code is baked into the image (wcos_dbus.py). An image built before 497fa01 has none, so there it
+#         The lookup code is baked into the image (wcos_dbus.py). An image built before that change has none, so there it
 #         prints one labelled NOT-RUN line and counts nothing (no PASS, FAIL or SKIP in the label). If /proc/<pid>/cgroup
 #         turns out unreadable for the broker, that is a FAIL that says BLOCKER; the unit is never relaxed here.
 : "${DBUSPY:=/usr/lib/wcos/security/wcos_dbus.py}"
 if ! grep -aq 'def lookup_app_id' "$DBUSPY" 2>/dev/null; then
-  say "broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild from 497fa01 or later)"
+  say "broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild with the broker-side app_id lookup)"
 else
   TID=sec3probe
   pcg=$(systemctl show -p ProtectControlGroups --value $U 2>/dev/null)

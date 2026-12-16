@@ -569,7 +569,7 @@ class AppIdCheck(unittest.TestCase):
         rc, out, err = run_appid_block(gate=False)
         self.assertEqual((rc, err), (0, ""), out)
         self.assertEqual(out.splitlines(),
-                         ["WCOS-SEC: broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild from 497fa01 or later)",
+                         ["WCOS-SEC: broker-app-id NOT-RUN (image broker has no app_id lookup, needs rebuild with the broker-side app_id lookup)",
                           "COUNTS P=0 F=0"])
         for word in ("SKIP", "FAIL", "PASS"):
             self.assertNotIn(word, out)
@@ -657,7 +657,14 @@ class AppIdCheck(unittest.TestCase):
     def test_gate_string_is_in_the_current_broker_and_not_in_the_old_one(self):
         with open(os.path.join(os.path.dirname(HERE), "wcos_dbus.py")) as f:
             self.assertIn("def lookup_app_id", f.read())
-        r = subprocess.run(["git", "show", "497fa01^:security/scanner-proto/wcos_dbus.py"], capture_output=True, text=True,
+        # Find the lookup commit by its subject, not its hash, so this works on any replay of the history.
+        c = subprocess.run(["git", "log", "-1", "--format=%H", "--fixed-strings",
+                            "--grep=security/scanner-proto: broker-side app_id lookup for Scan"],
+                           capture_output=True, text=True, cwd=os.path.dirname(HERE))
+        sha = c.stdout.strip() if c.returncode == 0 else ""
+        if not sha:
+            self.skipTest("git history not available")
+        r = subprocess.run(["git", "show", sha + "^:security/scanner-proto/wcos_dbus.py"], capture_output=True, text=True,
                            cwd=os.path.dirname(HERE))
         if r.returncode != 0:
             self.skipTest("git history not available")
