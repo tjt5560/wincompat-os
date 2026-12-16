@@ -458,6 +458,55 @@ static void test_low_base(void)
     }
 }
 
+/* ---- loader: a preferred base at or above 2^47 (4-level user limit) is never mapped there ----
+ * Public CI (runner kernel with 5-level paging) mapped a fuzzed image at ImageBase 0x1000140000000
+ * and ASan reported "unknown-crash: WRITE of size 512" in the header memcpy of pe_load, because its
+ * shadow memory does not cover addresses >= 2^47. Such images must be relocated, or rejected when
+ * relocations are stripped. The check is on the mapped address, so it holds on 4-level kernels too
+ * (there the old code fell back only because mmap refused the address). */
+static void test_high_base(void)
+{
+    /* 0x7ffffffff000 is below 2^47, but the page-rounded image (0x2000) crosses it. */
+    const uint64_t highs[] = {0x1000140000000ull, 0x800000000000ull, 0x7ffffffff000ull, 0xffffffffff0000ull};
+    for (unsigned i = 0; i < sizeof highs / sizeof *highs; i++) {
+        for (int stripped = 0; stripped < 2; stripped++) {
+            synth s;
+            synth_init(&s, 1);
+            w64(s.buf + s.opt_off + 24, highs[i]);
+            if (stripped) w16(s.buf + 0x56, 0x0023); /* + IMAGE_FILE_RELOCS_STRIPPED */
+            pe_image img;
+            pe_loaded l;
+            char err[256];
+            pe_load_opts o = {.lenient = 1};
+            CHECK(parse(&s, &img) == 0 && img.image_base == highs[i]);
+            int rc = pe_load(&img, &o, &l, err, sizeof err);
+            if (stripped) {
+                CHECK(rc != 0 && strstr(err, "relocations are stripped") != NULL);
+                if (rc == 0) pe_unload(&l);
+            } else {
+                CHECK(rc == 0 && l.base != NULL && (uint64_t)(uintptr_t)l.base < 0x800000000000ull &&
+                      (uintptr_t)l.base >= 0x10000 && l.delta != 0);
+                if (rc == 0) pe_unload(&l);
+            }
+        }
+    }
+    /* Just below the limit, with the whole image below 2^47: still usable as a preferred base
+     * unless something else occupies it (then it is relocated, never mapped high). */
+    {
+        synth s;
+        synth_init(&s, 1);
+        w64(s.buf + s.opt_off + 24, 0x7fffff000000ull);
+        pe_image img;
+        pe_loaded l;
+        char err[256];
+        pe_load_opts o = {.lenient = 1};
+        CHECK(parse(&s, &img) == 0);
+        int rc = pe_load(&img, &o, &l, err, sizeof err);
+        CHECK(rc == 0 && (uint64_t)(uintptr_t)l.base < 0x800000000000ull);
+        if (rc == 0) pe_unload(&l);
+    }
+}
+
 /* ---------------- --emit ---------------- */
 static void emit(const char *dir)
 {
@@ -492,6 +541,7 @@ int main(int argc, char **argv)
     test_tls_bad();
     sweeps();
     test_low_base();
+    test_high_base();
     (void)sink;
     printf("test_pe_dirs: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

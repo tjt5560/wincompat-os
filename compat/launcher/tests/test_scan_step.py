@@ -4,6 +4,10 @@
 
 Host only: no QEMU, no systemd, no root, no Wine. Uses Security's fake broker on a private dbus-daemon (the cases that
 need it SKIP with a reason when dbus-daemon, dbus-next or the fake is missing; no case is faked as a pass).
+step-no-bus-blocks needs the dbus-next client too (without it the step still blocks, but with reason scan failed),
+so it SKIPs when dbus-next is missing. If any case skipped, the test exits 77 (smoke SKIP) instead of 0.
+With WCOS_REQUIRE_DBUS=1 (set where dbus-next must be installed) a missing dbus-next FAILs those cases instead,
+and the test exits 1.
 The "scope" is faked in two ways: the step takes the cgroup file as a parameter (in-process cases), and a stub
 systemd-run creates a fake cgroup tree (helper chain cases). What this CANNOT show: that the broker derives the app id
 from a real /proc/<pid>/cgroup; that is the guest check (compat/launcher/tests/launch-scan-test.sh).
@@ -189,7 +193,12 @@ NAMES = ["step-clean-execs", "step-context-no-app-id", "step-malicious-no-exec",
          "step-swap-during-scan-blocks", "step-real-exec-closes-fds"]
 exe = mkexe("clean.exe")
 cmd = ["/usr/bin/wine", exe, "x"]
-if why:
+REQUIRE_DBUS = os.environ.get("WCOS_REQUIRE_DBUS") == "1"
+NO_DBUS_NEXT = "python3 dbus-next not importable"
+if why and REQUIRE_DBUS and why == NO_DBUS_NEXT:
+    for n in NAMES:
+        case(n, False, "WCOS_REQUIRE_DBUS=1 but " + why)
+elif why:
     for n in NAMES:
         skip(n, why)
 else:
@@ -257,8 +266,18 @@ else:
              "rc=%d fds=%s err=%r" % (p.returncode, fds, p.stderr[-200:]))
     finally:
         fk.stop()
-rc, calls, err = run_step("unix:path=" + os.path.join(tmp, "no-such-bus"), ["abc123", exe, "--"] + cmd, cgfile("abc123"), bus_timeout=2)
-case("step-no-bus-blocks", rc == 126 and calls == [] and "scan unavailable" in err, "rc=%s %r" % (rc, err))
+try:
+    import dbus_next  # noqa: F401
+    have_dbus_next = True
+except ImportError:
+    have_dbus_next = False
+if not have_dbus_next and REQUIRE_DBUS:
+    case("step-no-bus-blocks", False, "WCOS_REQUIRE_DBUS=1 but " + NO_DBUS_NEXT)
+elif not have_dbus_next:
+    skip("step-no-bus-blocks", NO_DBUS_NEXT + " (the step still blocks with exit 126, reason scan failed)")
+else:
+    rc, calls, err = run_step("unix:path=" + os.path.join(tmp, "no-such-bus"), ["abc123", exe, "--"] + cmd, cgfile("abc123"), bus_timeout=2)
+    case("step-no-bus-blocks", rc == 126 and calls == [] and "scan unavailable" in err, "rc=%s %r" % (rc, err))
 
 # ---- 4. the helper chain with stubs: helper -> systemd-run (stub) -> gate -> step -> app ---------------------------------
 # A stub systemd-run builds a fake cgroup tree and runs the command, so this is the helper's real run_real code
@@ -328,5 +347,11 @@ print("test_scan_step cases: %d passed, %d skipped, %d failed" % (sum(1 for c in
 for s in skips:
     print("SKIP: " + s)
 shutil.rmtree(tmp, ignore_errors=True)
-print("test_scan_step: OK" if not failures else "test_scan_step: FAILED (%d)" % len(failures))
-sys.exit(1 if failures else 0)
+if failures:
+    print("test_scan_step: FAILED (%d)" % len(failures))
+    sys.exit(1)
+if skips:
+    print("test_scan_step: SKIP (%d case(s) skipped)" % len(skips))
+    sys.exit(77)
+print("test_scan_step: OK")
+sys.exit(0)

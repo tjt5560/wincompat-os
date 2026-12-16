@@ -10,6 +10,11 @@
 #include <unistd.h>
 
 #define PE_MIN_PREFERRED_BASE 0x10000ULL
+/* Highest address a preferred base may use: the top of the 4-level paging user half (2^47). ASan's
+ * shadow memory only covers 4-level user addresses, so an image mapped at or above 2^47 makes the
+ * header memcpy look like a wild write (unknown-crash, seen on a public CI runner with 5-level
+ * paging for ImageBase 0x1000140000000). Windows x64 user space also ends below 2^47. */
+#define PE_MAX_PREFERRED_END 0x800000000000ULL
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
@@ -116,7 +121,9 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
     /* A preferred base in the first 64 KiB (0 included) is never used: page 0 must stay unmapped so a
      * NULL dereference faults, and a root runner whose kernel allows low mappings (seen under WSL2)
      * would otherwise really map the image at address 0. Such images are relocated like a taken base. */
-    if (!o->force_relocate && img->image_base >= PE_MIN_PREFERRED_BASE) {
+    /* Only try the preferred base when the whole page-rounded image fits in [64 KiB, 2^47). */
+    if (!o->force_relocate && img->image_base >= PE_MIN_PREFERRED_BASE &&
+        img->image_base < PE_MAX_PREFERRED_END && size <= PE_MAX_PREFERRED_END - img->image_base) {
         base = mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (base != MAP_FAILED && base != want) { munmap(base, size); base = MAP_FAILED; }
     }
