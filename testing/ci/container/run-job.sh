@@ -62,9 +62,14 @@ case "$JOB" in
     step "every change ships a test" python3 testing/ci/check_change_ships_test.py --base "${BASE:-}"
     ;;
   fuzz)
-    # ci.yml links clang-19 as 'clang' only if no clang exists. The runner (and this image) already
-    # has clang (clang-18), so that is the clang the peloader Makefile uses; same here.
-    sh_step "clang" 'command -v clang >/dev/null || ln -s "$(command -v clang-19)" /usr/local/bin/clang; clang --version'
+    # The peloader Makefile calls 'clang'. ci.yml installs clang-19, but the image (like the runner)
+    # also has the distro 'clang' package, which is clang-18, and the old step linked clang-19 as
+    # 'clang' only when no clang existed. Put a private clang -> clang-19 link first on PATH for this
+    # job, so the fuzz build uses clang-19 as ci.yml intends. Without clang-19, clang is left as is.
+    if command -v clang-19 >/dev/null 2>&1; then
+      clang19_bin="$(mktemp -d)" && ln -s "$(command -v clang-19)" "$clang19_bin/clang" && export PATH="$clang19_bin:$PATH"
+    else echo "run-job: WARNING: clang-19 not found; fuzz uses $(command -v clang || echo 'no clang')"; fi
+    sh_step "clang (clang-19 preferred)" 'clang --version; echo "clang path: $(command -v clang)"'
     step "libFuzzer, ${FUZZ_SECONDS:-60} s" testing/ci/fuzz.sh "${FUZZ_SECONDS:-60}"
     step "Python fuzz tools (hypothesis, atheris) in .venv-fuzz" make fuzz-tools
     step "hypothesis check + atheris runs of the Python fuzz targets" make fuzz-python

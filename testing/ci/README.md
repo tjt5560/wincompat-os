@@ -81,8 +81,10 @@ Known differences from the hosted runner:
   that has another version.
 - Kernel, CPU and sanitizer runtime come from the host (WSL kernel on the test mini PC, Azure VM kernel on
   GitHub), so timing-sensitive or ASLR-sensitive results can still differ.
-- In the fuzz job the peloader Makefile calls `clang`; the runner and the image both resolve it to clang-18,
-  even though ci.yml installs clang-19 (the clang-19 link only happens when no `clang` exists).
+- In the fuzz job the peloader Makefile calls `clang`. The image (like the runner) has the distro `clang`
+  package, which is clang-18, next to clang-19. The fuzz job in `run-job.sh` now puts a private
+  `clang` -> `clang-19` link first on `PATH`, so the libFuzzer build uses clang-19 (checked on the box only;
+  not yet run in the image).
 
 The older `testing/ci_local.sh` runs the same jobs without a container from a worktree of HEAD (tools from the
 host, missing ones SKIP). It is not a parity result.
