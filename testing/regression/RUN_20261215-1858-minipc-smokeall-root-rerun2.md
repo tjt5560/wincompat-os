@@ -72,3 +72,5 @@ All checked claims match the saved files, with these notes:
 ## Exit 6
 
 Exit 6 (roadmap): "`make smoke` 0 failed on a clean tree, on the build machine and the test PC". Rerun 2 has 2 failed, so **Exit 6 is not met**. Of the two failures, **one is Testing's own** (`testing.ci.unit`, fixed in `7c4f122`) and **one is Security's** (`security.scanner-proto`, `test_literal_path_failure_fails_not_skips`).
+
+Follow-up: smoke-all rerun 3 as root on the test mini PC at 19:31 (e155d27), 35 passed, 0 failed, 3 skipped; Exit 6 met: see `RUN_20261215-1931-minipc-smokeall-root-rerun3.md`.

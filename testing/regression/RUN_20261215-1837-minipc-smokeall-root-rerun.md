@@ -87,3 +87,5 @@ Exit 6 (roadmap): "`make smoke` 0 failed on a clean tree, on the build machine a
 Coordinator decision: Exit 6 is not recorded with failures in it. Testing waits for Security's probe-based skip. Kernel reruns after Compat's KVM 7-Zip run, if that can start by 21:15; otherwise the rerun happens first thing in tomorrow's window.
 
 Follow-up: smoke-all rerun 2 as root on the test mini PC at 18:58 (665fba1), 33 passed, 2 failed, 2 skipped; Exit 6 not met: see `RUN_20261215-1858-minipc-smokeall-root-rerun2.md`.
+
+Follow-up: smoke-all rerun 3 as root on the test mini PC at 19:31 (e155d27), 35 passed, 0 failed, 3 skipped; Exit 6 met: see `RUN_20261215-1931-minipc-smokeall-root-rerun3.md`.
