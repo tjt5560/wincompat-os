@@ -4,7 +4,7 @@
 Runs the [[test]] entries of suite.toml, prints a table, and writes
 testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
 
-  smoke.py [--tags fast,slow|all] [--only NAME_SUBSTRING] [--suite FILE]
+  smoke.py [--tags fast,slow|all] [--exclude-tags TAG,...] [--only NAME_SUBSTRING] [--suite FILE]
            [--results-dir DIR] [--list] [--runner NAME]
            --import-log PATH --entry NAME --exit-code N [--import-log PATH --entry NAME --exit-code N ...]
            [--runner minipc-whpx|minipc-tcg] [--machine-host NAME]
@@ -533,7 +533,7 @@ def build_artifacts(results_root):
     return out
 
 
-def select(suite_path, tags, only):
+def select(suite_path, tags, only, exclude=frozenset()):
     doc = tomllib.loads(pathlib.Path(suite_path).read_text())
     tests = doc.get("test", [])
     seen = set()
@@ -549,7 +549,8 @@ def select(suite_path, tags, only):
         except ValueError as e:
             sys.exit(f"smoke: {suite_path}: {e}")
     want = None if "all" in tags else set(tags)
-    return tests, [t for t in tests if (want is None or want & set(t.get("tags", []))) and only in t["name"]]
+    return tests, [t for t in tests if (want is None or want & set(t.get("tags", []))) and only in t["name"]
+            and not (exclude & set(t.get("tags", [])))]
 
 
 def list_tests(all_tests, selected):
@@ -588,6 +589,9 @@ def set_latest(root, run_id, link="latest"):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tags", default="fast")
+    ap.add_argument("--exclude-tags", default="", metavar="TAG,...",
+                    help="drop tests that have any of these tags, after --tags selection "
+                         "(e.g. --tags compat --exclude-tags needs-image, used by CI build-test)")
     ap.add_argument("--only", default="")
     ap.add_argument("--suite", default=str(ROOT / "testing/smoke/suite.toml"))
     ap.add_argument("--results-dir", default=str(ROOT / "testing/results"))
@@ -618,7 +622,8 @@ def main():
     except ValueError as e:
         ap.error(str(e))  # exit 2
     tags = set(a.tags.split(","))
-    all_tests, tests = select(a.suite, tags, a.only)
+    exclude = {t for t in a.exclude_tags.split(",") if t}
+    all_tests, tests = select(a.suite, tags, a.only, exclude)
     if a.list:
         list_tests(all_tests, tests)
         return 0

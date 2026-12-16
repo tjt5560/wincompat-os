@@ -24,7 +24,9 @@ jobs:
           WCOS_TEST_RUST: skip
         run: make test
       - name: compat smoke tests
-        run: python3 testing/smoke/smoke.py --tags compat
+        # needs-image entries boot guest disk images that a fresh checkout does not have; they are
+        # covered by the KVM runs on the test mini PC (see the suite.toml header).
+        run: python3 testing/smoke/smoke.py --tags compat --exclude-tags needs-image
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: smoke-results, path: testing/results/ }

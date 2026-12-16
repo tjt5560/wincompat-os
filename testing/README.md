@@ -27,6 +27,14 @@ python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set
   the test's whole process tree is killed (no orphaned QEMU). JUnit reports it as `<error type="timeout">`.
 - **Tags:** `--tags a,b` selects tests having any of the tags; `--tags all` selects everything.
   `fast` runs on every change; `slow` (QEMU, kernel) on demand or nightly.
+  `needs-image` marks entries that need a guest disk image built separately and absent from a fresh
+  checkout (`kernel/systemd-image/work/wcos-systemd.img`, `wcos-systemd-wine.img`,
+  `kernel/boot/work/rootfs-wine.ext4`): `boot.qemu.wine-7zip`, `boot.qemu.systemd-image`,
+  `boot.qemu.slot3-security`, `boot.qemu.slot3-security.kvm`, `boot.qemu.pstore`,
+  `phase1.launcher-scopes`, `phase1.boot-firewall`, `boot.qemu.launch-scan.standin` and
+  `boot.qemu.launch-scan.7zip`. The public CI `build-test` job deselects them with
+  `--exclude-tags needs-image`, because those checks are covered by the KVM runs on the test mini PC.
+  Local runs (`make smoke-all`, `--tags slow`, `--tags compat`, ...) still select them.
 - **Run id:** `YYYYmmdd-HHMMSS-<runner>-<4 hex>`, created with an exclusive `mkdir`; concurrent runs never
   collide. `testing/results/latest` is switched atomically (local runs only; imports use
   `testing/results/latest-import`).

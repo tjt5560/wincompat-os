@@ -9,6 +9,11 @@
 #   timeout        seconds (default 120)
 #   skip_exit_code exit code that means SKIP (default 77; false disables). The reason is the first
 #                  output line starting with "SKIP:". Ignored if expect_exit equals this code.
+#   needs-image  tag: the entry needs a guest disk image that is built separately and is not in a
+#                  fresh checkout (kernel/systemd-image/work/wcos-systemd.img, wcos-systemd-wine.img,
+#                  kernel/boot/work/rootfs-wine.ext4). The public CI build-test job deselects it
+#                  (--exclude-tags needs-image); those checks are covered by the KVM runs on the
+#                  test mini PC. Local runs (make smoke-all, --tags slow, ...) still select them.
 
 [[test]]
 name = "peloader.unit+asan+cli"
@@ -100,7 +105,7 @@ requires = ["qemu-system-x86_64", "mmdebstrap", "sudo"]
 # is fine, but each PASS line must say the process exited on its own.
 expect_stdout = ["wine-boot-test: 6 passed, 0 failed", "7zr checksum verify PASS", "WCOS-WINE: summary 25 passed, 0 failed", "WCOS-WINE: CHECK winscp-close PASS (", "WinSCP process exited without a kill", "WCOS-WINE: CHECK sumatrapdf-open-close PASS (", "SumatraPDF process exited without a kill"]
 forbid_stdout = ["WCOS-WINE: CHECK winscp-close FAIL", "WCOS-WINE: CHECK sumatrapdf-open-close FAIL"]
-tags = ["slow", "compat", "boot", "app-corpus"]
+tags = ["slow", "compat", "boot", "app-corpus", "needs-image"]
 timeout = 1800
 
 [[test]]
@@ -271,7 +276,7 @@ requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
 expect_stdout = ["systemd-boot-test: 13 passed, 0 failed", "WCOS-SELFTEST: supervision heartbeat restart_ms=", "limit_ms=2000 PASS", "WCOS-SELFTEST: lsm=capability,landlock,lockdown,yama,safesetid,bpf,ima,evm\n", "WCOS-SELFTEST: watchdog=present identity=i6300ESB ", "WCOS-BOOTCHECK: OK "]
 # 13/0 with the 0.1 supervision timing check (Kernel 47b0d73); validated against 20261215-035433-box-ea33 (restart_ms=1131).
 forbid_stdout = ["WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN", "limit_ms=2000 FAIL"]
-tags = ["slow", "boot", "kernel"]
+tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 300
 
 # Phase 1 slot 3: systemd image + Security's sec3 payload via --extra-units (Kernel 995764a).
@@ -287,7 +292,7 @@ cmd = "test -e kernel/systemd-image/work/wcos-systemd.img || { echo 'SKIP: kerne
 requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
 expect_stdout = ["systemd-boot-test: 13 passed, 0 failed", "WCOS-BOOTCHECK: OK", "WCOS-SELFTEST: phase1-slot3", "WCOS-SYSTEMD-OK", "wcos-broker: CAPS euid=0", "CAP_SETUID=yes", "sandbox: ok unshare=netns drop=ok", "WCOS-SEC: broker-reload PASS RELOAD signal=HUP", "WCOS-SEC: hook-blocks-eicar PASS rc=126", "WCOS-SEC: launch-blocked-masked PASS rc=126 scan unavailable", "WCOS-SEC: summary 13 passed, 0 failed", "WCOS-SEC: broker-restart PASS ", "limit_ms=8000", "virt=tcg", "WCOS-SEC: broker-not-ready PASS first_scan=NotReady", "WCOS-SEC: broker-app-id PASS app_id=sec3probe", "reason=scope", "outside_reason=not_app_scope", "wcos-broker: TEST-HOOK engine_delay_ms=", "wcos-broker: BUS-NAME owned ms=", "wcos-broker: ENGINE ready ms=", "wcos-broker: SCAN app_id=sec3probe reason=scope", "WCOS-SEC: DONE"]
 forbid_stdout = ["CAP_SETUID=no", "CAPS WARNING", "drop=setuid EPERM", "engine start failed", "WCOS-SYSTEMD-FAIL", "WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN", "NOT-RUN", "reason=too-slow", "answer=unknown", "VERDICT-DURING-LOAD", "BLOCKER-cgroup-unreadable", "WCOS-SEC: scan-eicar FAIL verdict=clean", "WCOS-SEC: files FAIL", "WCOS-SEC: broker-activation FAIL", "WCOS-SEC: scan-clean FAIL", "WCOS-SEC: scan-eicar FAIL", "WCOS-SEC: broker-reload FAIL", "WCOS-SEC: scan-after-reload FAIL", "WCOS-SEC: hook-allows-clean FAIL", "WCOS-SEC: hook-blocks-eicar FAIL", "WCOS-SEC: broker-reactivation FAIL", "WCOS-SEC: broker-restart FAIL", "WCOS-SEC: broker-app-id FAIL", "WCOS-SEC: broker-not-ready FAIL", "WCOS-SEC: launch-blocked-masked FAIL"]
-tags = ["slow", "boot", "security"]
+tags = ["slow", "boot", "security", "needs-image"]
 timeout = 400
 
 # Exit 1: KVM repeat of boot.qemu.slot3-security (Security 4a600b9: broker-restart limit 2000 ms when
@@ -301,7 +306,7 @@ cmd = "test -w /dev/kvm || { echo 'SKIP: /dev/kvm not available'; exit 77; }; te
 requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
 expect_stdout = ["systemd-boot-test: 13 passed, 0 failed", "WCOS-BOOTCHECK: OK", "WCOS-SELFTEST: phase1-slot3", "WCOS-SYSTEMD-OK", "wcos-broker: CAPS euid=0", "CAP_SETUID=yes", "sandbox: ok unshare=netns drop=ok", "WCOS-SEC: broker-reload PASS RELOAD signal=HUP", "WCOS-SEC: hook-blocks-eicar PASS rc=126", "WCOS-SEC: launch-blocked-masked PASS rc=126 scan unavailable", "WCOS-SEC: summary 13 passed, 0 failed", "WCOS-SEC: broker-restart PASS ", "limit_ms=2000", "virt=kvm", "WCOS-SEC: broker-not-ready PASS first_scan=NotReady", "WCOS-SEC: broker-app-id PASS app_id=sec3probe", "reason=scope", "outside_reason=not_app_scope", "wcos-broker: TEST-HOOK engine_delay_ms=", "wcos-broker: BUS-NAME owned ms=", "wcos-broker: ENGINE ready ms=", "wcos-broker: SCAN app_id=sec3probe reason=scope", "WCOS-SEC: DONE"]
 forbid_stdout = ["CAP_SETUID=no", "CAPS WARNING", "drop=setuid EPERM", "engine start failed", "WCOS-SYSTEMD-FAIL", "WCOS-BOOTCHECK: FAIL", "WCOS-BOOTCHECK: WARN", "NOT-RUN", "reason=too-slow", "answer=unknown", "VERDICT-DURING-LOAD", "BLOCKER-cgroup-unreadable", "WCOS-SEC: scan-eicar FAIL verdict=clean", "WCOS-SEC: files FAIL", "WCOS-SEC: broker-activation FAIL", "WCOS-SEC: scan-clean FAIL", "WCOS-SEC: scan-eicar FAIL", "WCOS-SEC: broker-reload FAIL", "WCOS-SEC: scan-after-reload FAIL", "WCOS-SEC: hook-allows-clean FAIL", "WCOS-SEC: hook-blocks-eicar FAIL", "WCOS-SEC: broker-reactivation FAIL", "WCOS-SEC: broker-restart FAIL", "WCOS-SEC: broker-app-id FAIL", "WCOS-SEC: broker-not-ready FAIL", "WCOS-SEC: launch-blocked-masked FAIL"]
-tags = ["kvm", "boot", "security"]
+tags = ["kvm", "boot", "security", "needs-image"]
 timeout = 400
 
 [[test]]
@@ -309,7 +314,7 @@ name = "boot.qemu.pstore"
 cmd = "test -e kernel/systemd-image/work/wcos-systemd.img || { echo 'SKIP: kernel/systemd-image/work/wcos-systemd.img missing (run kernel/systemd-image/build-image.sh)'; exit 77; }; test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing (/usr/share/OVMF/OVMF_{CODE,VARS}_4M.fd)'; exit 77; }; kernel/systemd-image/pstore-test.sh"
 requires = ["qemu-system-x86_64", "qemu-img", "timeout", "truncate"]
 expect_stdout = ["pstore-test: 4 passed, 0 failed"]
-tags = ["slow", "boot", "kernel"]
+tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 300
 
 # Security 6bda27f: guest firewall probe (security/firewall/guest/boot.sh). Exit 77 = cannot run here -> SKIP (default).
@@ -348,7 +353,7 @@ cmd = "testing/smoke/phase1/pending.sh scopes"
 skip_exit_code = false
 expect_stdout = ["PHASE1-SCOPES: 2 apps, 2 scopes PASS"]
 forbid_stdout = ["PHASE1-SCOPES: SKIP", "phase1 scopes: SKIP", "PHASE1-SCOPES: 2 apps, 2 scopes FAIL"]
-tags = ["slow", "phase1", "boot", "compat"]
+tags = ["slow", "phase1", "boot", "compat", "needs-image"]
 timeout = 1800
 
 [[test]]
@@ -358,7 +363,7 @@ cmd = "testing/smoke/phase1/pending.sh firewall"
 skip_exit_code = false
 expect_stdout = ["PHASE1-FIREWALL: inbound dropped PASS", "PHASE1-FIREWALL: outbound ok PASS", "PHASE1-FIREWALL: summary 0 failed"]
 forbid_stdout = ["PHASE1-FIREWALL: SKIP", "phase1 firewall: SKIP", "PHASE1-FIREWALL: inbound dropped FAIL", "PHASE1-FIREWALL: outbound ok FAIL"]
-tags = ["slow", "phase1", "boot", "security"]
+tags = ["slow", "phase1", "boot", "security", "needs-image"]
 timeout = 1800
 
 # Kernel e1d3a3f/a74786f: A/B rollback (Phase 1 exit 5). Not in fast/slow: run with --tags ab-rollback.
@@ -426,7 +431,7 @@ requires = ["qemu-system-x86_64", "timeout", "sha256sum", "bash"]
 expect_stdout = ["LAUNCHSCAN: standin PASS", "LAUNCHSCAN-GUEST: RESULT launch-scan standin ", "outcome=malicious", "launch rc=126 ", "reason=scope", "LAUNCHSCAN-GUEST: hash defs: defs_version before=", "LAUNCHSCAN-GUEST: stage blocked: PASS", "LAUNCHSCAN-GUEST: DONE"]
 forbid_stdout = ["LAUNCHSCAN: standin FAIL", "LAUNCHSCAN: SKIP", "stage blocked: FAIL", "stage launch: FAIL", "RESULT launch-scan FAIL", "app_id=unknown", "WCOS-BOOTCHECK: FAIL"]
 skip_exit_code = false
-tags = ["launch-scan", "boot", "compat"]
+tags = ["launch-scan", "boot", "compat", "needs-image"]
 timeout = 2100
 
 # Compat 1b89e50: launch-scan 7zip mode on Kernel's WINE=1 variant (b515cfe), which must include account wcos-user.
@@ -448,7 +453,7 @@ requires = ["qemu-system-x86_64", "timeout", "sha256sum", "bash"]
 expect_stdout = ["LAUNCHSCAN: 7zip PASS", "LAUNCHSCAN-GUEST: RESULT launch-scan 7zip via=sudo PASS", "via=sudo", "runuser -u wcos-user -- /usr/bin/wcos-run", "engines=yara+sha256", "detected (yara:", "LAUNCHSCAN-GUEST: stage roundtrip: PASS", "outcome=malicious", "launch rc=126 ", "reason=scope", "uid=1001", "LAUNCHSCAN-GUEST: group check: wcos-app is not in wcos-users", "LAUNCHSCAN-GUEST: DONE"]
 forbid_stdout = ["LAUNCHSCAN: 7zip FAIL", "helper-direct", "LAUNCHSCAN: SKIP", "stage blocked: FAIL", "stage launch: FAIL", "stage roundtrip: FAIL", "RESULT launch-scan FAIL", "engine has no yara", "app_id=unknown", "group check: FAIL", "LAUNCHSCAN: 7zip TIMEOUT", "WCOS-BOOTCHECK: FAIL"]
 skip_exit_code = false
-tags = ["launch-scan-7zip", "boot", "compat"]
+tags = ["launch-scan-7zip", "boot", "compat", "needs-image"]
 timeout = 2700
 
 # Rust gates (ADR-0004): cargo fmt --check, clippy --all-targets --all-features -D warnings,
