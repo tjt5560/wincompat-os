@@ -143,6 +143,49 @@ class LinkedWorktreeTests(HookRepo):
         self.check_worktree("wt with spaces")
 
 
+class PreMergeCommitTests(HookRepo):
+    """pre-merge-commit gates merge commits with the same privacy lint as pre-commit."""
+
+    def branch_with(self, branch: str, rel: str, text: str) -> None:
+        # Build the side branch without hooks so a violation can reach the merge.
+        self.git("checkout", "-q", "-b", branch)
+        self.write(rel, text)
+        self.git("add", rel)
+        self.git("commit", "-q", "-m", f"docs: {branch}", "--no-verify")
+        self.git("checkout", "-q", "main")
+        self.write("docs/main.md", "main side\n")
+        self.git("add", "docs/main.md")
+        self.git("commit", "-q", "-m", "docs: main")
+
+    def test_hook_is_executable(self):
+        hook = ROOT / "testing/hooks/pre-merge-commit"
+        self.assertTrue(hook.is_file())
+        self.assertTrue(os.access(hook, os.X_OK))
+
+    def test_clean_no_ff_merge_passes(self):
+        self.branch_with("side", "docs/side.md", "side docs\n")
+        r = self.git("merge", "--no-ff", "-m", "merge side", "side", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("privacy-lint: OK", r.stdout + r.stderr)
+        self.assertEqual(self.git("rev-list", "--count", "HEAD").stdout.strip(), "4")
+        self.assertEqual(len(self.git("rev-list", "--parents", "-n", "1", "HEAD").stdout.split()), 3)
+
+    def test_no_ff_merge_bringing_violation_is_blocked(self):
+        word = plant_word(self.repo)
+        if word is None:
+            self.skipTest("no plain literal pattern to plant")
+        self.branch_with("side", "docs/side.md", f"mentions {word}\n")
+        r = self.git("merge", "--no-ff", "-m", "merge side", "side", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("privacy lint did not pass", r.stdout + r.stderr)
+        # no merge commit was created: HEAD is still the main-side commit
+        self.assertEqual(self.git("log", "-1", "--format=%s").stdout.strip(), "docs: main")
+        self.assertEqual(self.git("rev-list", "--count", "HEAD").stdout.strip(), "2")
+        self.git("merge", "--abort", check=False)
+
+
+class CommitGuardTests(HookRepo):
+
     def guard(self, message: str) -> str:
         f = self.repo / ".git" / "MSG"
         f.write_text(message)
