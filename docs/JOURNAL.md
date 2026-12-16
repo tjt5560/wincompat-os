@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-16 (Wednesday)
+
+- 3:49 PM ET · Kernel — Wrote the formal Phase 1 close-out (kernel/PHASE1_CLOSEOUT.md, 4fb785a) for the coordinator to sign off. All six exits are recorded as met, and we checked each one against the saved runs. We found a few gaps: the box run at e155d27 was the quick `make smoke`, not the full suite, and it ran no boot tests; the exit 5 rollback test only ran in emulation, and its smoke run was on a tree with other teams' uncommitted changes.
+
 ## 2026-12-15 (Tuesday)
 
 - 4:45 PM ET · Testing — Updated the Wine image host check to expect 50/0. Kernel's new checks had moved it from 46/0, so the old expectation would have turned the quick test suite red. After the change it passed 26/0/0.
@@ -77,7 +81,3 @@ For the big picture, see the [roadmap](ROADMAP.md).
 - 8:24 PM ET · Testing — The new secret-scanner regression test (7ad7180) raised the testing/ci unit test count from 96 to 103, so the smoke entry for those tests failed on the main tree with a missing "Ran 96 tests". We stopped pinning that count (b4f4c14), the same way the thread-sanitizer entry was handled earlier: the entry now requires a "Ran N tests" summary, "OK" and exit code 0. Main-tree make smoke is now 27 passed, 0 failed, 0 skipped.
 
 Next up: confirm Phase 1 closed now that all six exits have recorded runs, record the first public CI run with the new rust job, set up the test PC as the main build-and-test machine with a job queue, and add the team workflow safeguards.
-
-## 2026-12-16 (Wednesday)
-
-- 3:49 PM ET · Kernel — Wrote the formal Phase 1 close-out (kernel/PHASE1_CLOSEOUT.md, 4fb785a) for the coordinator to sign off. All six exits are recorded as met, and we checked each one against the saved runs. We found a few gaps: the box run at e155d27 was the quick `make smoke`, not the full suite, and it ran no boot tests; the exit 5 rollback test only ran in emulation, and its smoke run was on a tree with other teams' uncommitted changes.
