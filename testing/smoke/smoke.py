@@ -25,7 +25,9 @@ testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
                  Each boot test (tag "boot", or a name starting with "boot.") also gets a per-test
                  "accel" field in summary.json, parsed from its own output: the accel= value on its
                  "booting ... accel=..." / "WCOS-RUN: ... accel=..." lines ("mixed" if they differ,
-                 "unknown" if there is none).
+                 "unknown" if there is none). summary.json also has a top-level
+                 "accel_mixed_tests" list naming every test whose accel is "mixed" (empty if none),
+                 and the console summary then prints a warning line naming those tests.
 
 Import mode (mini PC results): evaluates logs produced elsewhere (e.g. kernel/minipc/run-wcos.ps1 on
 the test mini PC, copied back to the box) against a suite entry's expect_exit, expect_stdout and
@@ -735,7 +737,8 @@ def main():
                "suite": rel(pathlib.Path(a.suite).resolve()), "suite_sha256": hashlib.sha256(suite_bytes).hexdigest(),
                "images": image_hashes(executed, results_root),
                "build_artifacts": {} if importing else build_artifacts(results_root), "rerun": " ".join(rerun),
-               "counts": counts, "results": results}
+               "counts": counts, "results": results,
+               "accel_mixed_tests": [r["name"] for r in results if r.get("accel") == "mixed"]}
     if importing:
         summary["warnings"] = warnings
         summary["imports"] = [{"entry": r["name"], "source_log": r["source_log"],
@@ -748,6 +751,9 @@ def main():
     extra = f", {c['timeout']} timed out" if c["timeout"] else ""
     print(f"smoke: {c['pass']} passed, {c['fail']} failed, {c['skip']} skipped{extra}  -> {rel(outdir)}"
           f"  [runner {label}, accel {meta['machine']['qemu_accel']}]")
+    if summary["accel_mixed_tests"]:
+        print("smoke: WARNING: mixed accel (more than one accel= value in one test's output) in: "
+              + ", ".join(summary["accel_mixed_tests"]))
     return 1 if (c["fail"] or c["timeout"]) else 0
 
 

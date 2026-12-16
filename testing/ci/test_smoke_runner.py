@@ -293,5 +293,50 @@ class PerTestAccel(unittest.TestCase):
             self.assertNotIn("accel", res["plain"])
 
 
+class MixedAccelList(unittest.TestCase):
+    """summary.json lists tests whose per-test accel is mixed, and the console summary warns."""
+
+    def run_suite(self, body):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = pathlib.Path(tmp.name)
+        suite = d / "suite.toml"
+        suite.write_text(body)
+        p = subprocess.run([sys.executable, str(SMOKE), "--suite", str(suite), "--tags", "all",
+                            "--results-dir", str(d / "results")], capture_output=True, text=True,
+                           env=clean_env(), timeout=60)
+        runs = [x for x in (d / "results").iterdir() if x.is_dir() and not x.is_symlink()]
+        self.assertEqual(len(runs), 1, runs)
+        return p, json.loads((runs[0] / "summary.json").read_text())
+
+    def test_mixed_tests_are_listed_and_warned(self):
+        p, s = self.run_suite(
+            '[[test]]\nname = "boot.qemu.fake-mixed"\n'
+            '''cmd = "echo 'booting a (accel=tcg)'; echo 'booting b (accel=kvm)'"''' + '\ntags = ["boot"]\n\n'
+            '[[test]]\nname = "kernel.fake-mixed"\n'
+            '''cmd = "echo 'booting a (accel=tcg)'; echo 'booting b (accel=whpx)'"''' + '\ntags = ["slow", "boot"]\n\n'
+            '[[test]]\nname = "boot.qemu.fake-tcg"\n'
+            '''cmd = "echo 'booting a (accel=tcg)'"''' + '\ntags = ["boot"]\n')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        res = {r["name"]: r for r in s["results"]}
+        self.assertEqual(res["boot.qemu.fake-mixed"]["accel"], "mixed")   # mixed value kept
+        self.assertEqual(res["boot.qemu.fake-tcg"]["accel"], "tcg")
+        self.assertEqual(s["accel_mixed_tests"], ["boot.qemu.fake-mixed", "kernel.fake-mixed"])
+        warn = [l for l in p.stdout.splitlines() if "mixed accel" in l]
+        self.assertEqual(len(warn), 1, p.stdout)
+        self.assertTrue(warn[0].startswith("smoke: WARNING:"), warn)
+        self.assertIn("boot.qemu.fake-mixed, kernel.fake-mixed", warn[0])
+        self.assertNotIn("boot.qemu.fake-tcg", warn[0])
+
+    def test_no_mixed_gives_empty_list_and_no_warning(self):
+        p, s = self.run_suite(
+            '[[test]]\nname = "boot.qemu.fake-tcg"\n'
+            '''cmd = "echo 'booting a (accel=tcg)'"''' + '\ntags = ["boot"]\n\n'
+            '[[test]]\nname = "plain"\ncmd = "echo hello"\ntags = ["fast"]\n')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(s["accel_mixed_tests"], [])
+        self.assertNotIn("mixed accel", p.stdout + p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
