@@ -188,6 +188,56 @@ t0; run rg.log wine $APPS/rg.exe -c "WCOS says" "$WZ\data\text.txt"; rc=$?
 last rg.log 50000; v=$?
 check ripgrep-count $(( rc + v )) "rc=$rc count=$(tail -n1 $R/rg.log)"
 
+# age (file encryption tool, Go, x64): the sixth corpus app. SKIP if the exe is not in this rootfs.
+# A throwaway classic X25519 identity is made at test time with the guest's openssl (PKCS#8 DER, last
+# 32 bytes = the scalar) and bech32-encoded by a small inline Python helper (standard library only).
+# Then age.exe --version, encrypt the test text file to that identity (age --encrypt -i), decrypt it
+# again (age -d -i) and compare with the original. No network, no stored keys.
+AGE=$APPS/age.exe; AGED=/tmp/agetest
+if [ -f "$AGE" ]; then
+  mkdir -p $AGED; rm -f $AGED/*
+  t0
+  run age-version.log wine "$AGE" --version; vr=$?
+  has age-version.log 'v1.4.0'; vh=$?
+  openssl genpkey -algorithm X25519 -out $AGED/k.pem 2>$R/age-keygen.log; kr=$?
+  openssl pkey -in $AGED/k.pem -outform DER -out $AGED/k.der 2>>$R/age-keygen.log; kr=$((kr + $?))
+  python3 - $AGED/k.der > $AGED/id.txt 2>>$R/age-keygen.log <<'PY'
+import sys
+raw = open(sys.argv[1], "rb").read()[-32:]
+cs = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+def polymod(v):
+    g = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]; c = 1
+    for x in v:
+        b = c >> 25; c = (c & 0x1ffffff) << 5 ^ x
+        for i in range(5):
+            c ^= g[i] if (b >> i) & 1 else 0
+    return c
+acc = bits = 0; d = []
+for b in raw:
+    acc = (acc << 8) | b; bits += 8
+    while bits >= 5:
+        bits -= 5; d.append((acc >> bits) & 31)
+if bits:
+    d.append((acc << (5 - bits)) & 31)
+hrp = "age-secret-key-"
+pm = polymod([ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp] + d + [0] * 6) ^ 1
+chk = [(pm >> 5 * (5 - i)) & 31 for i in range(6)]
+print((hrp + "1" + "".join(cs[x] for x in d + chk)).upper())
+PY
+  kr=$((kr + $?))
+  grep -q '^AGE-SECRET-KEY-1' $AGED/id.txt 2>/dev/null || kr=$((kr + 1))
+  cp $W/data/text.txt $AGED/plain.txt
+  run age-encrypt.log wine "$AGE" --encrypt -i 'Z:\tmp\agetest\id.txt' -o 'Z:\tmp\agetest\enc.age' 'Z:\tmp\agetest\plain.txt'; er=$?
+  hdr=1; head -c 21 $AGED/enc.age 2>/dev/null | grep -q '^age-encryption.org/v1' && hdr=0
+  differs=1; [ -f $AGED/enc.age ] && ! cmp -s $AGED/enc.age $AGED/plain.txt && differs=0
+  run age-decrypt.log wine "$AGE" -d -i 'Z:\tmp\agetest\id.txt' -o 'Z:\tmp\agetest\dec.txt' 'Z:\tmp\agetest\enc.age'; dr=$?
+  cmp -s $AGED/plain.txt $AGED/dec.txt; cr=$?
+  check age-encrypt-decrypt-verify $(( (vr != 0) + vh + (kr != 0) + (er != 0) + hdr + differs + (dr != 0) + cr )) "version rc=$vr version-ok=$((1 - vh)) ($(head -n1 $R/age-version.log)); arch=$(pe_arch "$AGE"); identity rc=$kr; encrypt rc=$er header-ok=$((1 - hdr)) ciphertext-differs=$((1 - differs)) ($(stat -c %s $AGED/enc.age 2>/dev/null) bytes); decrypt rc=$dr cmp=$cr; sha256 plain=$(sha256sum < $AGED/plain.txt | cut -c1-16) dec=$(sha256sum < $AGED/dec.txt 2>/dev/null | cut -c1-16); output tail: $(tail_log age-decrypt.log)"
+  rm -f $AGED/k.pem $AGED/k.der $AGED/id.txt
+else
+  t0; skip age-encrypt-decrypt-verify "no $AGE in this rootfs"
+fi
+
 # --- 6. Wine's own Win32 programs ----------------------------------------------------------
 t0; out=$(wine cmd /c ver 2>&1 | tr -d '\r' | grep -v '^$'); t1 "cmd /c ver -> $out"
 t0; wine reg add 'HKCU\Software\WCOS' /v Hello /d World /f >/dev/null 2>&1

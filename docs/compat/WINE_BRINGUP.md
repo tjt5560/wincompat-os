@@ -323,3 +323,22 @@ summary line itself is 24 passed, 0 failed. Testing owns that expect in `testing
 Before the run, the host-only checks were: `dash -n` and `bash -n` on the script; a stubbed dry run of the block (fake `wine`, `wineserver`, `xwd`) in four
 modes: pass (check PASS, 1 s), process that never exits (FAIL after 15 s, "still running"), wrong window title (FAIL, `title-ok=0`),
 exe absent (SKIP, 0 counted); `test_corpus.py` including the end-to-end `fetch-apps.sh` run with the pinned zip in a scratch cache.
+
+## Round 5 (Dec 16, 2026, 15:46-16:05 America/Toronto): age 1.4.0 pinned as the sixth corpus app and passed in the QEMU guest
+
+- App: age 1.4.0, `age.exe` (x64 console), from the official release
+  https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip. Zip SHA-256
+  `127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f` matches the digest GitHub publishes for the asset;
+  member `age/age.exe` SHA-256 `9524968f96e3295ff5366c722aa60270e6833f3e4f6886660558fba34fc377a7`.
+- Why: it is a Go binary (go1.27.0, CGO_ENABLED=0), the first Go runtime in the corpus, and it has a scriptable
+  encrypt/decrypt round trip. Licence BSD-3-Clause.
+- Guest check `age-encrypt-decrypt-verify` in `kernel/boot/guest/wcos-wine-tests.sh`: version banner, a throwaway X25519
+  identity made at test time, encrypt, decrypt, `cmp`. It prints SKIP when `age.exe` is not in the rootfs.
+- Run: because the box has no sudo, a copy of rootfs-wine 07526b5a was modified with `debugfs -w` (age.exe added, guest
+  script replaced). Copy SHA-256 `26a909d379b54d5fda375c3f81c1aa640a2fc5e0c66074b30fb3558a8c59b1b1`. tcg, 15:50-15:57 ET.
+  Result: `WCOS-WINE: CHECK age-encrypt-decrypt-verify PASS (13s)`, `WCOS-WINE: summary 25 passed, 0 failed`.
+  Details: [AGE_GUEST_RUN_20261216.md](AGE_GUEST_RUN_20261216.md).
+- Not yet done: a rootfs built by `kernel/boot/build-rootfs.sh` that includes age.exe (needs sudo, Kernel-owned script;
+  `fetch-apps.sh` already puts age.exe in `kernel/boot/work/apps/`, and `install-guest.sh` copies every `*.exe` there,
+  so no script change should be needed). After that rebuild the summary is 25 passed, and Testing's
+  `boot.qemu.wine-7zip` expect (`summary 24 passed, 0 failed`) needs updating.

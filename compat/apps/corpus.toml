@@ -322,6 +322,34 @@ arch = "x86"
 guest_check = "none yet (32-bit item)"
 status = "not-run"
 
+# age 1.4.0 (Go file encryption tool), the sixth corpus app added by Compat on 2026-12-16. Official
+# release: https://github.com/FiloSottile/age/releases/tag/v1.4.0 (the project's own GitHub org). The
+# release asset listing publishes a SHA-256 digest for the zip (sha256:127128b0...), and two separate
+# downloads of the official URL matched it. The zip also carries a Sigsum transparency-log proof
+# (.proof), which Compat did not verify. age.exe is a Go binary (go1.27.0, CGO_ENABLED=0), the first
+# Go runtime in the corpus. Licence: BSD-3-Clause (LICENSE in the zip; it also carries the Go
+# Authors' BSD-3-Clause notice for the Go runtime and standard library).
+[[app]]
+id = "age-1.4.0-x64"
+name = "age file encryption tool (age.exe, x64, Go)"
+version = "1.4.0"
+license = "BSD-3-Clause (age; LICENSE in the zip, which also includes the Go Authors' BSD-3-Clause notice)"
+release_page = "https://github.com/FiloSottile/age/releases/tag/v1.4.0"
+url = "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip"
+sha256 = "127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f"
+archive = "zip"
+member = "age/age.exe"
+member_sha256 = "9524968f96e3295ff5366c722aa60270e6833f3e4f6886660558fba34fc377a7"
+file = "age.exe"
+kind = "console"
+arch = "x64"
+guest_check = "age-encrypt-decrypt-verify: as wcos-app, age.exe --version prints 'v1.4.0'; a throwaway X25519 identity is generated at test time (guest openssl + inline bech32 helper, not stored); age.exe --encrypt -i <identity> encrypts the 7-Zip test text file (output starts with 'age-encryption.org/v1' and differs from the plain text), age.exe -d -i <identity> decrypts it, and cmp with the original must match. SKIP if age.exe is not in the rootfs"
+status = "passes-in-guest (2026-12-16 15:50 box TCG, modified copy 26a909d3 of rootfs-wine 07526b5a, summary 25 passed 0 failed: age-encrypt-decrypt-verify PASS)"
+guest_rootfs_sha256 = "26a909d379b54d5fda375c3f81c1aa640a2fc5e0c66074b30fb3558a8c59b1b1"
+guest_rootfs_base_sha256 = "07526b5aea2ccf776ee0ad84093723e347040e8e32b3a87724e4b8f4ef380323"
+guest_log = "testing/evidence/20261216-155041-box-compat-age/boot.qemu.wine-age.log"
+guest_record = "docs/compat/AGE_GUEST_RUN_20261216.md"
+
 # Host-side tool (Linux), used only by fetch-apps.sh to unpack .7z archives. Not a corpus app.
 [[tool]]
 id = "7zip-linux-x64-26.06"
