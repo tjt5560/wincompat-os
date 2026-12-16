@@ -321,6 +321,14 @@ never appears on any bus.
   admin methods; definition updates (`wcos_defs.py apply`) do not signal the broker yet (SIGHUP does);
   the systemd unit and bus activation file are in "Service unit and bus activation" (not yet run in the guest).
 
+**SIGHUP re-reads `broker.json` (Dec 16, 2026).** `systemctl reload` (SIGHUP) now re-reads the `--config` file
+before restarting the engine, so a changed allow-list, limit, rules path or cache size takes effect without a
+restart. The file is read strictly: a regular file only, at most 64 KiB, UTF-8, no
+duplicate keys, and the usual unknown-key and type checks. If it is missing, unreadable or invalid, the reload
+is rejected and the previous config stays exactly as it was (fail closed), and the definitions are still
+reloaded. Without `--config` there is nothing to re-read. The log line gains `config=reloaded changed=<keys>`,
+`config=rejected kept=previous reason=<why>` or `config=unchanged`. Tests: `tests/test_config_reload.py`.
+
 ## Broker-side app_id lookup (Dec 15, 2026)
 
 Design agreed in the build room. The broker does **not** trust an `app_id` sent by a client. For every

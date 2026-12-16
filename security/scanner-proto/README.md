@@ -23,6 +23,7 @@ SHA-256 engine still works.
 | `VERDICT_FORMAT.md` | the frozen v1 JSON verdict format, archive limits and reason codes |
 | `tests/test_broker.py` | 31 tests: sandbox probes (EPERM for open/socket/exec/fork/write), scrubbed env, crash/hang/garbage replies fail closed, framing, service, CLI |
 | `definitions.py`, `wcos_defs.py` | signed definition updates (S6): strict manifest parser, Ed25519 verification, rollback counter, A/B slots, atomic apply, automatic rollback; format and open decisions in docs/security/DEFINITIONS_UPDATE.md |
+| `tests/test_config_reload.py` | 8 tests: SIGHUP re-reads `broker.json`; valid file applied (allow-list, limits, engine timeout, cache size), invalid/missing/FIFO/oversized/duplicate-key file rejected with the previous config kept; real broker process on a private bus |
 | `tests/test_seccomp_filter.py` | 9 tests: the engine's seccomp program through a classic-BPF interpreter: every denied call, x32 and wrong arch, TIOCSTI/TIOCLINUX denied with any high bits, other ioctls allowed, signals only to the worker itself |
 | `tests/test_rust_verifier_backend.py` | 13 tests: the optional Rust `wcos-verify` second verdict on apply (`--rust-verifier BIN`): agreement, Rust rejects, metadata mismatch, exit 2, signal, timeout (process group killed), bad output, missing/relative/non-executable binary; every failure leaves the store unchanged. The real-binary cases build the crate offline and skip without cargo |
 | `tests/test_definitions.py`, `tests/defs_fixtures.py` | 35 tests: manifest/signature/key parsers, tampering, replay and clock rollback, crash at each apply step, ENOSPC/EIO, tampering at rest, health-check rollback, scanner and CLI integration. Keys are generated per run |
@@ -79,7 +80,7 @@ broker into an allow.
 |---|---|
 | `READY state=ok defs_version=...` | the broker owns the bus name; `state=degraded` adds `reason=...` |
 | `STATE degraded reason=...` / `STATE ok` | every change of the `State` property, with the reason |
-| `RELOAD signal=HUP defs_version=... state=ok` | a SIGHUP (`systemctl reload`) was handled: engine restarted, cache dropped, `DefinitionsChanged` sent. `RELOAD signal=HUP failed: ...` if the reload itself failed |
+| `RELOAD signal=HUP defs_version=... state=ok config=...` | a SIGHUP (`systemctl reload`) was handled: `broker.json` re-read (`config=reloaded changed=...`, or `config=rejected kept=previous reason=...` when the file is bad and the old config stays, or `config=unchanged` without `--config`), engine restarted, cache dropped, `DefinitionsChanged` sent. `RELOAD signal=HUP failed: ...` if the reload itself failed |
 | `wcos-broker: engine start failed: <reason>; worker <exit status N / killed by signal N / still running>; stderr: <last lines>` | the engine did not come up (one line per failure) |
 | `wcos-broker: engine[<pid>] stderr: <line>` | each line the engine wrote to stderr, as it arrives (ASCII only, 300 characters, at most 50 lines per engine process) |
 

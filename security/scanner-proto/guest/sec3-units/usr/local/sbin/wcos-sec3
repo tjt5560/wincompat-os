@@ -95,7 +95,7 @@ i=0; while [ $i -lt 30 ] && [ "$(bj | grep -ac '^RELOAD signal=HUP')" = "$n0" ];
 pid2=$(systemctl show -p MainPID --value $U)
 rl=$(bj | grep -a '^RELOAD signal=HUP' | tail -n1)
 say "(b) systemctl reload rc=$rc $out; waited $i s; MainPID $pid -> $pid2; line: $rl"
-if [ $rc = 0 ] && [ "$pid2" = "$pid" ] && echo "$rl" | grep -aEq '^RELOAD signal=HUP defs_version=[^ ]+ state=ok$'; then res broker-reload PASS "$rl"; else res broker-reload FAIL "rc=$rc pid=$pid->$pid2 line=$rl"; fi
+if [ $rc = 0 ] && [ "$pid2" = "$pid" ] && echo "$rl" | grep -aEq '^RELOAD signal=HUP defs_version=[^ ]+ state=ok( config=(reloaded|rejected|unchanged)( .*)?)?$'; then res broker-reload PASS "$rl"; else res broker-reload FAIL "rc=$rc pid=$pid->$pid2 line=$rl"; fi
 out=$(scan $D/eicar.com)
 case "$out" in verdict=malicious\ *) res scan-after-reload PASS "$out" ;; *) res scan-after-reload FAIL "$out" ;; esac
 

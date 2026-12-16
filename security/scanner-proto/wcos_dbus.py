@@ -18,7 +18,9 @@ copies the caller's file into a sealed memfd while hashing it, so the engine see
 that were hashed and never touches the caller's fd or its file offset. Every failure is fail-closed:
 an engine crash, hang or protocol error gives "unscannable", never "clean".
 
-SIGHUP reloads the definitions (new engine, cache dropped, DefinitionsChanged emitted).
+SIGHUP re-reads the --config file (broker.json) and reloads the definitions (new engine, cache dropped,
+DefinitionsChanged emitted). A config that is missing, unreadable or invalid is rejected and the previous
+config stays in force; one line "RELOAD signal=HUP ... config=reloaded|rejected|unchanged ..." is printed.
 Library: python3-dbus-next (Debian package), asyncio API.
 """
 from __future__ import annotations
@@ -172,12 +174,50 @@ class Config:
         setattr(self, k, float(v) if want is float else v)
 
     @classmethod
-    def load(cls, path: str) -> "Config":
-        with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
+    def parse(cls, data: bytes) -> "Config":
+        doc = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dup_keys)
         if not isinstance(doc, dict):
             raise ValueError("config must be a JSON object")
         return cls(**doc)
+
+    @classmethod
+    def load(cls, path: str) -> "Config":
+        with open(path, "rb") as f:
+            return cls.parse(f.read())
+
+
+CONFIG_MAX = 64 << 10
+
+
+def _no_dup_keys(pairs):
+    doc = {}
+    for k, v in pairs:
+        if k in doc:
+            raise ValueError(f"duplicate config key {k!r}")
+        doc[k] = v
+    return doc
+
+
+def read_config(path: str) -> "Config":
+    """Read and validate a broker config for a SIGHUP reload (Dec 16, 2026). Stricter than a plain open:
+    regular file only (a FIFO or device is refused, never waited on), at most CONFIG_MAX bytes, UTF-8,
+    no duplicate keys. Any problem raises; the caller then keeps the running config."""
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("config is not a regular file")
+        data = b""
+        while len(data) <= CONFIG_MAX:
+            b = os.read(fd, CONFIG_MAX + 1 - len(data))
+            if not b:
+                break
+            data += b
+    finally:
+        os.close(fd)
+    if len(data) > CONFIG_MAX:
+        raise ValueError(f"config is larger than {CONFIG_MAX} bytes")
+    return Config.parse(data)
 
 
 def compute_defs_version(rules, hashes) -> str:
@@ -496,6 +536,8 @@ class SecurityService:
         self.test_engine_delay_ms = 0              # test-only (see _serve): sleep before the engine load
         self.name_ms = self.engine_ms = None       # ms since the process clock, for the timing log lines
         self.stats: collections.Counter = collections.Counter()
+        self.config_path: str | None = None         # --config FILE, re-read on SIGHUP (None: built-in defaults)
+        self.ready_wait_override = None             # test hook (WCOS_BROKER_TEST_READY_WAIT_MS), kept across reloads
 
     # -- lifecycle
     async def start(self, address: str | None = None, system: bool = False, background_engine: bool = False) -> None:
@@ -660,12 +702,44 @@ class SecurityService:
         self._signal("DefinitionsChanged", "s", [v])
         return v
 
+    def reload_config(self) -> tuple:
+        """-> (status, detail). "unchanged" without --config; "reloaded" with the changed key names;
+        "rejected" when the file cannot be read or is invalid, in which case the running config stays
+        exactly as it was (fail closed: a broken file never opens access or loosens a limit)."""
+        if not self.config_path:
+            return "unchanged", ""
+        try:
+            new = read_config(self.config_path)
+        except (OSError, ValueError, RecursionError) as e:     # ValueError covers JSON and UTF-8 errors
+            why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+            return "rejected", f"{type(e).__name__}: {why}"[:200]
+        if self.ready_wait_override is not None:
+            new.ready_wait = self.ready_wait_override
+        old = self.cfg
+        changed = sorted(k for k in Config.FIELDS if getattr(old, k) != getattr(new, k))
+        self.cfg = new
+        eng = self.engine
+        if hasattr(eng, "rules"):
+            eng.rules = list(new.rules)
+        if hasattr(eng, "hashes"):
+            eng.hashes = new.hashes
+        if hasattr(eng, "timeout"):
+            eng.timeout = new.engine_timeout
+        if hasattr(eng, "max_file_mb"):
+            eng.max_file_mb = max(1, (new.max_file_size + (1 << 20) - 1) >> 20)
+        if new.cache_entries != old.cache_entries:
+            self.cache = VerdictCache(new.cache_entries)
+        return "reloaded", ",".join(changed) or "none"
+
     async def reload_on_signal(self, name: str = "HUP") -> None:
         """SIGHUP handler body: reload the definitions and log one line, so the journal shows the
         reload was received and what it ended as (the new defs_version, and the state afterwards)."""
         try:
+            status, detail = self.reload_config()
             v = await self.reload_definitions()
-            print(f"RELOAD signal={name} defs_version={v} state={self.state}", flush=True)
+            cfg = f" config={status}" + (f" changed={detail}" if status == "reloaded" else "") \
+                + (f" kept=previous reason={wb.printable(detail, 160)}" if status == "rejected" else "")
+            print(f"RELOAD signal={name} defs_version={v} state={self.state}{cfg}", flush=True)
         except Exception as e:                      # never let a failed reload take the broker down
             print(f"RELOAD signal={name} failed: {type(e).__name__}: {wb.printable(e)}", flush=True)
 
@@ -908,12 +982,13 @@ def _test_hook(name: str, cap_ms: int = 60000):
     return int(raw)
 
 
-async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool) -> int:
+async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool, config_path: str | None = None) -> int:
     eng = wb.Engine(rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout, strict=not allow_unsandboxed,
                     max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20),
                     require_uid_drop=system and not allow_unsandboxed)   # system service: the engine must drop its uid
     wb.log_startup_caps()            # CAPS line: shows in the journal what the unit really left this process
     svc = SecurityService(cfg, engine=eng)
+    svc.config_path = config_path
     # Test-only knobs, read from the environment of a transient systemd drop-in written by the slot-3 check
     # (guest/sec3-units); nothing sets them in the installed unit. They make the "scan while the engine is
     # loading" case deterministic. Capped, and always announced in the journal.
@@ -921,7 +996,7 @@ async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool) ->
     if delay_ms is not None or wait_ms is not None:
         svc.test_engine_delay_ms = delay_ms or 0
         if wait_ms is not None:
-            cfg.ready_wait = wait_ms / 1000.0
+            cfg.ready_wait = svc.ready_wait_override = wait_ms / 1000.0
         wb.log(f"TEST-HOOK engine_delay_ms={svc.test_engine_delay_ms} ready_wait_ms={int(cfg.ready_wait * 1000)}")
     await svc.start(address=address, system=system, background_engine=True)
     stop = asyncio.Event()
@@ -961,7 +1036,7 @@ def main(argv=None) -> int:
         print(f"wcos-dbus: bad config: {e}", file=sys.stderr)
         return 2
     try:
-        return asyncio.run(_serve(cfg, a.address, not a.address, a.allow_unsandboxed))
+        return asyncio.run(_serve(cfg, a.address, not a.address, a.allow_unsandboxed, a.config))
     except (RuntimeError, OSError) as e:
         print(f"wcos-dbus: {e}", file=sys.stderr)
         return 2

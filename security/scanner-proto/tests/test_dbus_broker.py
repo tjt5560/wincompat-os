@@ -404,7 +404,7 @@ class Cli(Base):
         p.send_signal(signal.SIGHUP)
         self.assertIsNotNone(c.wait_signal("DefinitionsChanged", timeout=10, start=start))
         reload_line = p.stdout.readline().decode().strip()       # one journal line per reload
-        self.assertRegex(reload_line, r"^RELOAD signal=HUP defs_version=\S+ state=ok$")
+        self.assertRegex(reload_line, r"^RELOAD signal=HUP defs_version=\S+ state=ok config=reloaded changed=none$")
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(10), 0)
         p.stdout.close()

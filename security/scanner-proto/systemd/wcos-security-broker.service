@@ -25,7 +25,8 @@ BusName=org.wcos.Security1
 # (wcos_broker.py, wcos_scan.py, engine_worker.py, ipc.py, sandbox.py, archive_scan.py, quarantine.py)
 # plus rules/. -B: never write .pyc files into the read-only install prefix.
 ExecStart=/usr/bin/python3 -B /usr/lib/wcos/security/wcos_dbus.py serve --system --config /etc/wcos/security/broker.json
-# SIGHUP reloads the definitions (new engine, cache dropped, DefinitionsChanged sent).
+# SIGHUP re-reads broker.json (a bad file keeps the previous config) and reloads the definitions
+# (new engine, cache dropped, DefinitionsChanged sent).
 ExecReload=/bin/kill -HUP $MAINPID
 # SIGTERM is handled by the broker and stops it cleanly.
 KillSignal=SIGTERM
