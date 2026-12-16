@@ -1,0 +1,26 @@
+# cargo-deny configuration for the WCOS Rust licence gate (testing/ci/rust_check.py, make rust-check).
+# The [licenses] allow list mirrors the "Allowed:" line of docs/LICENSE_ALLOWLIST.md section 1.
+# rust_check.py compares the two on every run and fails if they differ, so they cannot drift.
+# A crate whose licence needs a Coordinator OK fails unless an exception is recorded for it here
+# and the OK is recorded in docs/LICENSE_ALLOWLIST.md section 3.
+# Advisories are not checked here: that check needs the advisory database (network). It stays a
+# separate, opt-in check.
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "NCSA",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# Workspace crates are our own code, not third-party dependencies.
+ignore = true

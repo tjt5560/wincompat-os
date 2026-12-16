@@ -15,10 +15,19 @@
 #   make change-gate  "every change ships a test" gate; GATE_ARGS="--base origin/main --per-commit"
 #   make fuzz-tools  hypothesis + atheris in the git-ignored venv .venv-fuzz/ (no sudo; PyPI)
 #   make fuzz-python  hypothesis check + atheris runs of the Python fuzz targets (SKIP, exit 77, if absent)
+#   make rust-check  Rust gates (ADR-0004): cargo fmt --check, clippy -D warnings, cargo test, cargo-deny licences
+#                    against docs/LICENSE_ALLOWLIST.md, fuzz targets build + corpus replay; offline + locked;
+#                    prints "no Rust crates found" and passes while the tree has no crate
+#   make rust-fuzz   short timed libFuzzer run of the Rust fuzz targets on stable (RUST_FUZZ_SECONDS=30 per target)
 
 all:
 	$(MAKE) -C compat/peloader all
-test:
+rust-check:
+	python3 testing/ci/rust_check.py
+rust-fuzz:
+	python3 testing/ci/rust_check.py --libfuzzer
+# Rust gates run first (ADR-0004); a no-op until the first crate lands.
+test: rust-check
 	$(MAKE) -C compat/peloader test
 smoke: all
 	python3 testing/smoke/smoke.py --tags fast
@@ -52,4 +61,4 @@ deps:
 clean:
 	$(MAKE) -C compat/peloader clean
 	rm -rf testing/results
-.PHONY: all test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python
+.PHONY: all rust-check rust-fuzz test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python

@@ -16,7 +16,9 @@ jobs:
           sudo apt-get install -y build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3
       - name: rebuild PE fixtures from source
         run: make fixtures
-      - name: unit + ASan + CLI tests
+      # ADR-0004: Rust gates (fmt --check, clippy -D warnings, cargo test) run as part of make test.
+      # No-op while the tree has no crate. Once crates exist, a missing toolchain fails the job.
+      - name: unit + ASan + CLI tests (includes Rust gates)
         run: make test
       - name: compat smoke tests
         run: python3 testing/smoke/smoke.py --tags compat
@@ -97,3 +99,33 @@ jobs:
         run: sudo sysctl -w vm.mmap_rnd_bits=28
       - name: ThreadSanitizer job (peloader tests + seeded-race self-test)
         run: make tsan
+  rust:
+    # ADR-0004 consequences: clippy/rustfmt gates before the first Rust component lands, plus
+    # cargo test. testing/ci/rust_check.py finds crates automatically and builds offline with
+    # --locked. It also runs cargo-deny licences against docs/LICENSE_ALLOWLIST.md and builds
+    # the fuzz targets on stable and replays their checked-in corpus.
+    # With no crate it prints "no Rust crates found" and passes; with crates and a missing tool
+    # or allow-list it fails, so Rust code is never passed unchecked.
+    # Toolchain pinned to 1.85.1 (ADR-0004 names no version; this matches the Rust 1.85.1 the
+    # gates were proven with). cargo-deny pinned to 0.18.3, the newest release that builds on
+    # Rust 1.85. Tools are installed only when a crate exists, so no extra download before then.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: pinned Rust toolchain with rustfmt and clippy, plus cargo-deny (only if a crate exists)
+        run: |
+          if ! git ls-files -- '*Cargo.toml' 'Cargo.toml' | grep -v -e '/vendor/' -e '^vendor/' -e '/target/' -e '^target/' | grep -q .; then
+            echo "no tracked Cargo.toml: skipping toolchain install"
+          else
+            rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
+            rustup default 1.85.1
+            cargo install --locked --version 0.18.3 cargo-deny
+          fi
+          rustc --version || true
+          cargo fmt --version || true
+          cargo clippy --version || true
+          cargo-deny --version || true
+      - name: Rust gates (fmt, clippy, test, licences, fuzz corpus replay)
+        run: make rust-check
+      - name: Rust libFuzzer run on stable (30 s per target)
+        run: make rust-fuzz

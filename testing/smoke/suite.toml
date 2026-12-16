@@ -417,3 +417,29 @@ forbid_stdout = ["LAUNCHSCAN: 7zip FAIL", "helper-direct", "LAUNCHSCAN: SKIP", "
 skip_exit_code = false
 tags = ["launch-scan-7zip", "boot", "compat"]
 timeout = 2700
+
+# Rust gates (ADR-0004): cargo fmt --check, clippy --all-targets --all-features -D warnings,
+# cargo test, cargo-deny licences against docs/LICENSE_ALLOWLIST.md, and fuzz targets built on
+# stable with their checked-in corpus replayed; offline and --locked, for every crate or
+# workspace found in the tree. With no crate the check prints
+# "SKIP: rust-check: no Rust crates found" and exits 77, so this is a SKIP.
+# Tagged slow (not fast) so `make smoke` stays quick once crates exist and get compiled;
+# `make rust-check` and `make test` run the same gates on every change.
+[[test]]
+name = "testing.rust-check"
+cmd = "python3 testing/ci/rust_check.py --smoke"
+tags = ["slow", "rust"]
+timeout = 900
+
+# Short timed libFuzzer run of every Rust fuzz target on stable (libfuzzer-sys, coverage
+# RUSTFLAGS, no ASan, no nightly), 30 s per target from the checked-in corpus. Any crash, panic
+# or artifact fails. libFuzzer itself exits 77 on a crash, but rust_check.py turns any crash
+# into exit 1, so exit 77 from this entry only ever means SKIP: no crate or no <crate>/fuzz/.
+# Tagged rust-fuzz, not fast or slow, so neither `make smoke` nor `make smoke-all` runs it;
+# run it with `make rust-fuzz` or smoke.py --tags rust-fuzz. The CI rust job runs it too.
+[[test]]
+name = "testing.rust-fuzz.libfuzzer"
+cmd = "python3 testing/ci/rust_check.py --libfuzzer --smoke"
+skip_exit_code = 77
+tags = ["rust-fuzz", "rust"]
+timeout = 1800

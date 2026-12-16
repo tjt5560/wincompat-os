@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Rust gates required by ADR-0004 (consequences: clippy/rustfmt gates before the first Rust
+component lands) and CONTRIBUTING.md section 4 (rustfmt defaults, clippy -D warnings), plus the
+licence gate (cargo-deny against docs/LICENSE_ALLOWLIST.md) and the stable-toolchain fuzz gates.
+
+    rust_check.py [--smoke] [--root DIR] [--gate fmt|clippy|test|license|fuzz]...
+    rust_check.py --libfuzzer [--smoke] [--root DIR]      short timed libFuzzer run (stable)
+
+Discovers crates automatically:
+  * the repository root Cargo.toml, if present;
+  * every other Cargo.toml in the tree, except files under a directory named target/ or
+    vendor/, under .git/, or under a directory that is git-ignored (scratch/, build outputs,
+    downloaded sources).
+Crates that are members of a discovered [workspace] are checked through that workspace
+(cargo --workspace); every other crate is checked on its own (--manifest-path). A cargo-fuzz
+crate in <crate>/fuzz/ is its own workspace and is checked like any other crate.
+
+Gates, per crate or workspace, always offline (no network, vendored or cached deps only):
+  fmt      cargo fmt --all --check
+  clippy   cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+  test     cargo test   --workspace --all-targets --all-features --locked --offline
+  license  cargo-deny --frozen check licenses, with testing/rust/deny.toml whose [licenses]
+           allow list must equal the "Allowed:" line of docs/LICENSE_ALLOWLIST.md; plus a check
+           that every third-party crate in Cargo.lock is vendored and has a row in the
+           allow-list's vendored-crate table with the same version, licence and SHA-256.
+  fuzz     (a) every target in <crate>/fuzz/fuzz_targets/ builds on stable, and its checked-in
+           corpus <crate>/fuzz/corpus/<target>/ replays without a crash (libFuzzer -runs=0).
+--locked refuses a missing or stale Cargo.lock, so dependencies stay pinned. Build output goes
+to a temporary directory, never into the tree.
+
+--libfuzzer (b): builds each fuzz target on stable with libfuzzer-sys and the coverage
+RUSTFLAGS (-Cpasses=sancov-module, sanitizer-coverage level=4, inline-8bit-counters, pc-table,
+trace-compares, --cfg fuzzing), applied to target code only so build scripts still link, with
+no ASan and no nightly; then runs it for RUST_FUZZ_SECONDS (default 30) per target from the
+checked-in corpus. Any crash, panic or leak fails. libFuzzer exits 77 on a crash, so that exit
+code is reported as a failure here, never as a SKIP.
+
+No crates found:
+  default mode: prints "rust-check: no Rust crates found" and exits 0. If cargo, rustfmt,
+                clippy or cargo-deny is also missing it adds "SKIP: rust-check: ..." but still
+                exits 0, because there is nothing to check.
+  --smoke:      prints "SKIP: rust-check: no Rust crates found" and exits 77 (smoke SKIP).
+Crates found but a needed tool missing or broken, or docs/LICENSE_ALLOWLIST.md missing: prints
+"FAIL: rust-check: ..." and exits 1, in both modes, so Rust code is never reported as checked
+when it was not.
+Exit: 0 pass | 1 gate failure / missing tool or allow-list with crates | 77 SKIP (smoke only).
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+SKIP_DIRS = {"target", "vendor", ".git", "__pycache__", "node_modules"}
+TOOLS = [("cargo", ["cargo", "--version"]),
+         ("rustfmt", ["cargo", "fmt", "--version"]),
+         ("clippy", ["cargo", "clippy", "--version"])]
+GATES = ["fmt", "clippy", "test", "license", "fuzz"]
+ALLOWLIST = "docs/LICENSE_ALLOWLIST.md"
+DENY_CONFIG = "testing/rust/deny.toml"
+COVERAGE_FLAGS = ["--cfg", "fuzzing", "-Cpasses=sancov-module",
+                  "-Cllvm-args=-sanitizer-coverage-level=4",
+                  "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters",
+                  "-Cllvm-args=-sanitizer-coverage-pc-table",
+                  "-Cllvm-args=-sanitizer-coverage-trace-compares"]
+
+
+def git_ignored(root, rel_dirs):
+    """Return the subset of rel_dirs that git ignores (empty set outside a git repo)."""
+    if not rel_dirs or not shutil.which("git"):
+        return set()
+    try:
+        p = subprocess.run(["git", "-C", str(root), "check-ignore", "-z", "--stdin"],
+                           input="\0".join(rel_dirs) + "\0", capture_output=True, text=True)
+    except OSError:
+        return set()
+    if p.returncode not in (0, 1):
+        return set()
+    return {x for x in p.stdout.split("\0") if x}
+
+
+def find_manifests(root):
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = pathlib.Path(dirpath).relative_to(root)
+        dirnames[:] = sorted(d for d in dirnames
+                             if d not in SKIP_DIRS and not (pathlib.Path(dirpath) / d).is_symlink())
+        if dirnames:
+            ignored = git_ignored(root, [str(rel / d) if str(rel) != "." else d for d in dirnames])
+            dirnames[:] = [d for d in dirnames
+                           if (str(rel / d) if str(rel) != "." else d) not in ignored]
+        if "Cargo.toml" in filenames:
+            found.append(pathlib.Path(dirpath) / "Cargo.toml")
+    return found
+
+
+def load(manifest):
+    try:
+        with open(manifest, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        print(f"FAIL: rust-check: cannot read {manifest}: {e}")
+        sys.exit(1)
+
+
+def workspace_units(manifests):
+    """Split manifests into check units: (manifest, is_workspace)."""
+    data = {m: load(m) for m in manifests}
+    covered = set()
+    for m in manifests:
+        ws = data[m].get("workspace")
+        if ws is None:
+            continue
+        members = ws.get("members", [])
+        exclude = ws.get("exclude", [])
+        wdir = m.parent
+        for other in manifests:
+            if other == m or other in covered:
+                continue
+            rel = os.path.relpath(other.parent, wdir)
+            if rel.startswith(".."):
+                continue
+            hit = any(pathlib.PurePath(rel).full_match(pat.rstrip("/")) for pat in members)
+            ex = any(pathlib.PurePath(rel).full_match(pat.rstrip("/")) or
+                     rel == pat.rstrip("/") or rel.startswith(pat.rstrip("/") + "/")
+                     for pat in exclude)
+            if hit and not ex:
+                covered.add(other)
+    return [(m, "workspace" in data[m]) for m in manifests if m not in covered]
+
+
+def tool_works(cmd):
+    if not shutil.which(cmd[0]):
+        return False
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def missing_tools():
+    return [name for name, cmd in TOOLS if not tool_works(cmd)]
+
+
+def find_cargo_deny():
+    exe = shutil.which("cargo-deny")
+    if exe:
+        return exe
+    home = pathlib.Path(os.environ.get("CARGO_HOME", pathlib.Path.home() / ".cargo"))
+    cand = home / "bin" / "cargo-deny"
+    return str(cand) if cand.is_file() and os.access(cand, os.X_OK) else None
+
+
+def clean_env(**extra):
+    """Environment without inherited RUSTFLAGS, so builds match CI."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
+           and not (k.startswith("CARGO_TARGET_") and k.endswith("_RUSTFLAGS"))}
+    env["CARGO_NET_OFFLINE"] = "true"
+    env.update(extra)
+    return env
+
+
+def host_triple():
+    try:
+        out = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"^host:\s*(\S+)", out, re.M)
+    return m.group(1) if m else None
+
+
+def run_gate(manifest, is_ws, gate, target_dir):
+    m = str(manifest)
+    if gate == "fmt":
+        cmd = ["cargo", "fmt", "--all", "--check"] if is_ws else \
+              ["cargo", "fmt", "--manifest-path", m, "--all", "--check"]
+    else:
+        cmd = ["cargo", gate, "--manifest-path", m, "--all-targets", "--all-features",
+               "--locked", "--offline"]
+        if is_ws:
+            cmd.append("--workspace")
+        if gate == "clippy":
+            cmd += ["--", "-D", "warnings"]
+    env = clean_env(CARGO_TARGET_DIR=target_dir)
+    print(f"rust-check: [{gate}] {' '.join(cmd)}", flush=True)
+    p = subprocess.run(cmd, cwd=manifest.parent, env=env)
+    return p.returncode == 0
+
+
+# ---------------------------------------------------------------- licences
+
+def norm_license(s):
+    s = s.replace("`", "").strip()
+    s = re.sub(r"\s*/\s*", " OR ", s)  # old cargo "MIT/Apache-2.0" syntax
+    return re.sub(r"\s+", " ", s)
+
+
+def parse_allowlist(path):
+    """Return (allowed SPDX ids, vendored rows) from docs/LICENSE_ALLOWLIST.md."""
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"^- \*\*Allowed:\*\*\s*(.+)$", text, re.M)
+    if not m:
+        raise ValueError("no '- **Allowed:**' line in section 1")
+    allowed = [x.strip().strip("`").rstrip(".") for x in m.group(1).split(",")]
+    allowed = [x for x in allowed if x]
+    rows = []
+    sec = re.search(r"^## 2\. Vendored crates\s*$(.*?)(?=^### |^## |\Z)", text, re.M | re.S)
+    if sec:
+        for line in sec.group(1).splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 4 or cells[0] in ("Crate",) or set(cells[0]) <= set("-: "):
+                continue
+            name = cells[0].strip("`*")
+            if not name or name.startswith("("):
+                continue  # placeholder row such as "(none yet)"
+            rows.append({"name": name, "version": cells[1].strip("`"),
+                         "license": norm_license(cells[2]),
+                         "sha": cells[3].strip("`").lower()})
+    return allowed, rows
+
+
+def deny_allow_list(path):
+    with open(path, "rb") as f:
+        return list(tomllib.load(f).get("licenses", {}).get("allow", []))
+
+
+def lock_packages(lock):
+    with open(lock, "rb") as f:
+        return tomllib.load(f).get("package", [])
+
+
+def vendor_dirs_for(manifest):
+    """Vendored sources configured for this manifest (.cargo/config.toml), else vendor/ nearby."""
+    dirs = []
+    d = manifest.parent
+    for anc in [d, *d.parents]:
+        for name in ("config.toml", "config"):
+            cfg = anc / ".cargo" / name
+            if cfg.is_file():
+                try:
+                    data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+                except tomllib.TOMLDecodeError:
+                    continue
+                src = data.get("source", {})
+                for key, val in src.items():
+                    if isinstance(val, dict) and "directory" in val:
+                        vd = pathlib.Path(val["directory"])
+                        dirs.append(vd if vd.is_absolute() else anc / vd)
+        if (anc / ".git").exists():
+            break
+    if (manifest.parent / "vendor").is_dir():
+        dirs.append(manifest.parent / "vendor")
+    return dirs
+
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def license_gate(root, manifest, is_ws, deny_exe, target_dir):
+    label = os.path.relpath(manifest, root)
+    ok = True
+    allow_path = root / ALLOWLIST
+    deny_path = root / DENY_CONFIG
+    try:
+        allowed, rows = parse_allowlist(allow_path)
+    except (OSError, ValueError) as e:
+        print(f"FAIL: rust-check: cannot read {ALLOWLIST}: {e}")
+        return False
+    if not deny_path.is_file():
+        print(f"FAIL: rust-check: {DENY_CONFIG} missing")
+        return False
+    configured = deny_allow_list(deny_path)
+    if sorted(configured) != sorted(allowed):
+        print(f"FAIL: rust-check: {DENY_CONFIG} [licenses] allow {sorted(configured)} differs from "
+              f"{ALLOWLIST} Allowed list {sorted(allowed)}")
+        ok = False
+    else:
+        print(f"rust-check: {DENY_CONFIG} allow list matches {ALLOWLIST}: {', '.join(allowed)}")
+
+    lock = manifest.parent / "Cargo.lock"
+    if not lock.is_file():
+        print(f"FAIL: rust-check: {label}: Cargo.lock missing (dependencies must be pinned)")
+        return False
+    third = [p for p in lock_packages(lock) if p.get("source")]
+    vdirs = vendor_dirs_for(manifest)
+    vendored = {}
+    for vd in vdirs:
+        if not vd.is_dir():
+            continue
+        for sub in sorted(vd.iterdir()):
+            ct = sub / "Cargo.toml"
+            if ct.is_file():
+                data = load(ct)
+                pkg = data.get("package", {})
+                vendored[(pkg.get("name"), pkg.get("version"))] = (sub, pkg)
+    by_key = {(r["name"], r["version"]): r for r in rows}
+    for p in third:
+        key = (p["name"], p["version"])
+        problems = []
+        lic = None
+        if key not in vendored:
+            problems.append("not found in a vendored source directory")
+        else:
+            sub, pkg = vendored[key]
+            lic = pkg.get("license")
+            if not lic and pkg.get("license-file"):
+                problems.append(f"only license-file ({pkg['license-file']}), no SPDX license field")
+            elif not lic:
+                problems.append("no license field")
+        row = by_key.get(key)
+        if row is None:
+            problems.append(f"no row in {ALLOWLIST} section 2 vendored-crate table")
+        else:
+            if lic and norm_license(lic) != row["license"]:
+                problems.append(f"licence {norm_license(lic)!r} differs from allow-list row {row['license']!r}")
+            sums = {p.get("checksum", "").lower()}
+            if key in vendored:
+                ck = vendored[key][0] / ".cargo-checksum.json"
+                if ck.is_file():
+                    try:
+                        sums.add((json.loads(ck.read_text()).get("package") or "").lower())
+                    except ValueError:
+                        pass
+            sums.discard("")
+            if not row["sha"]:
+                problems.append("allow-list row has no SHA-256")
+            elif row["sha"] not in sums:
+                problems.append(f"SHA-256 {row['sha']} matches neither the Cargo.lock checksum "
+                                f"nor the vendored .cargo-checksum.json ({', '.join(sorted(sums)) or 'none'})")
+        if problems:
+            ok = False
+            print(f"FAIL: rust-check: {label}: {p['name']} {p['version']}: " + "; ".join(problems))
+    if third:
+        print(f"rust-check: {label}: {len(third)} third-party crate(s) in Cargo.lock checked "
+              f"against vendored sources and {ALLOWLIST}")
+    else:
+        print(f"rust-check: {label}: no third-party crates in Cargo.lock")
+
+    cmd = [deny_exe, "--manifest-path", str(manifest), "--frozen", "check", "licenses",
+           "--config", str(deny_path)]
+    if is_ws:
+        cmd.insert(1, "--workspace")
+    env = clean_env(CARGO_TARGET_DIR=target_dir)
+    print(f"rust-check: [license] {' '.join(os.path.basename(c) if c == deny_exe else c for c in cmd)}",
+          flush=True)
+    p = subprocess.run(cmd, cwd=manifest.parent, env=env)
+    if p.returncode != 0:
+        ok = False
+    return ok
+
+
+# ---------------------------------------------------------------- fuzzing
+
+def fuzz_targets(fuzz_dir):
+    tdir = fuzz_dir / "fuzz_targets"
+    if not tdir.is_dir():
+        return []
+    return sorted(p.stem for p in tdir.glob("*.rs"))
+
+
+def find_fuzz_dirs(manifests):
+    return sorted({m.parent for m in manifests if m.parent.name == "fuzz"})
+
+
+def build_fuzz(fuzz_dir, target_dir, triple, coverage):
+    env = clean_env(CARGO_TARGET_DIR=str(target_dir))
+    cmd = ["cargo", "build", "--manifest-path", str(fuzz_dir / "Cargo.toml"), "--bins",
+           "--locked", "--offline"]
+    if coverage:
+        # Target-specific flags: plain RUSTFLAGS would also instrument build scripts, which then
+        # fail to link with undefined __sanitizer_cov_* references.
+        key = "CARGO_TARGET_" + triple.replace("-", "_").upper() + "_RUSTFLAGS"
+        env[key] = "\x1f".join(COVERAGE_FLAGS)
+        env["CARGO_ENCODED_RUSTFLAGS"] = ""
+        cmd += ["--target", triple]
+        out = pathlib.Path(target_dir) / triple / "debug"
+    else:
+        out = pathlib.Path(target_dir) / "debug"
+    print(f"rust-check: [fuzz] {' '.join(cmd)}", flush=True)
+    p = subprocess.run(cmd, cwd=fuzz_dir, env=env)
+    return p.returncode == 0, out
+
+
+def fuzz_gate(root, fuzz_dir, target_dir, triple):
+    label = os.path.relpath(fuzz_dir, root)
+    targets = fuzz_targets(fuzz_dir)
+    if not targets:
+        print(f"FAIL: rust-check: {label}: fuzz crate without fuzz_targets/*.rs")
+        return False
+    ok, out = build_fuzz(fuzz_dir, target_dir, triple, coverage=False)
+    if not ok:
+        print(f"rust-check: {label} fuzz build on stable: FAIL")
+        return False
+    print(f"rust-check: {label} fuzz build on stable: PASS ({len(targets)} target(s))")
+    good = True
+    for t in targets:
+        binary = out / t
+        corpus = fuzz_dir / "corpus" / t
+        seeds = [p for p in corpus.rglob("*") if p.is_file()] if corpus.is_dir() else []
+        if not binary.is_file():
+            print(f"FAIL: rust-check: {label}: fuzz binary for target {t} not built")
+            good = False
+            continue
+        if not seeds:
+            print(f"FAIL: rust-check: {label}: target {t} has no checked-in corpus in corpus/{t}/")
+            good = False
+            continue
+        with tempfile.TemporaryDirectory(prefix="wcos-fuzz-replay-") as art:
+            cmd = [str(binary), str(corpus), "-runs=0", f"-artifact_prefix={art}/"]
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            crashes = list(pathlib.Path(art).iterdir())
+        if p.returncode != 0 or crashes:
+            print((p.stdout + p.stderr)[-4000:])
+            print(f"rust-check: {label} corpus replay {t}: FAIL (exit {p.returncode}, "
+                  f"{len(crashes)} artifact(s))")
+            good = False
+        else:
+            print(f"rust-check: {label} corpus replay {t}: PASS ({len(seeds)} input(s))")
+    return good
+
+
+def libfuzzer_run(root, fuzz_dirs, triple, seconds):
+    failed = []
+    with tempfile.TemporaryDirectory(prefix="wcos-rust-fuzz-") as td:
+        for fuzz_dir in fuzz_dirs:
+            label = os.path.relpath(fuzz_dir, root)
+            ok, out = build_fuzz(fuzz_dir, os.path.join(td, "target"), triple, coverage=True)
+            if not ok:
+                print(f"rust-fuzz: {label} instrumented build on stable: FAIL")
+                failed.append(label)
+                continue
+            for t in fuzz_targets(fuzz_dir):
+                binary = out / t
+                corpus = fuzz_dir / "corpus" / t
+                work = pathlib.Path(td) / "corpus" / label.replace(os.sep, "_") / t
+                art = pathlib.Path(td) / "artifacts" / t
+                work.mkdir(parents=True, exist_ok=True)
+                art.mkdir(parents=True, exist_ok=True)
+                if corpus.is_dir():
+                    for s in corpus.rglob("*"):
+                        if s.is_file():
+                            shutil.copy(s, work / s.name)
+                cmd = [str(binary), str(work), f"-max_total_time={seconds}",
+                       f"-artifact_prefix={art}/", "-print_final_stats=1"]
+                print(f"rust-fuzz: [libfuzzer] {label} target {t}, {seconds} s", flush=True)
+                try:
+                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 300)
+                    rc, log = p.returncode, p.stdout + p.stderr
+                except subprocess.TimeoutExpired as e:
+                    rc, log = 124, (e.stdout or "") if isinstance(e.stdout, str) else ""
+                arts = sorted(x.name for x in art.iterdir())
+                bad = rc != 0 or arts or "panicked at" in log or "ERROR: libFuzzer" in log
+                tail = [l for l in log.splitlines() if re.search(
+                    r"panicked|ERROR|SUMMARY|stat::number_of_executed_units|Test unit written|^Done", l)]
+                print("\n".join(tail[-12:]))
+                if bad:
+                    print(f"rust-fuzz: {label} {t}: FAIL (exit {rc}, artifacts: {', '.join(arts) or 'none'})")
+                    failed.append(f"{label} {t}")
+                else:
+                    print(f"rust-fuzz: {label} {t}: PASS")
+    return failed
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Rust fmt/clippy/test/license/fuzz gates (ADR-0004).")
+    ap.add_argument("--smoke", action="store_true", help="SKIP (exit 77) when no crates exist")
+    ap.add_argument("--root", default=None, help="tree to scan (default: repository root)")
+    ap.add_argument("--gate", action="append", choices=GATES,
+                    help="run only this gate (repeatable); default: all")
+    ap.add_argument("--libfuzzer", action="store_true", help="short timed libFuzzer run on stable")
+    ap.add_argument("--list", action="store_true", help="list discovered crates and exit")
+    a = ap.parse_args()
+    root = pathlib.Path(a.root).resolve() if a.root else \
+        pathlib.Path(__file__).resolve().parents[2]
+    gates = a.gate or GATES
+    tag = "rust-fuzz" if a.libfuzzer else "rust-check"
+
+    manifests = find_manifests(root)
+    if a.list:
+        for m in manifests:
+            print(os.path.relpath(m, root))
+        return 0
+    if not manifests:
+        if a.smoke:
+            print(f"SKIP: {tag}: no Rust crates found")
+            return 77
+        print(f"{tag}: no Rust crates found")
+        missing = missing_tools()
+        if not a.libfuzzer and not find_cargo_deny():
+            missing.append("cargo-deny")
+        if not a.libfuzzer and not (root / ALLOWLIST).is_file():
+            missing.append(ALLOWLIST)
+        if missing:
+            print(f"SKIP: {tag}: {', '.join(missing)} not available, "
+                  "but no Rust crates found, so nothing to check")
+        return 0
+
+    units = workspace_units(manifests)
+    print(f"{tag}: {len(manifests)} Cargo.toml found, {len(units)} crate/workspace unit(s): " +
+          ", ".join(os.path.relpath(m, root) for m, _ in units))
+    missing = missing_tools()
+    deny_exe = None
+    if not a.libfuzzer and "license" in gates:
+        deny_exe = find_cargo_deny()
+        if not deny_exe:
+            missing.append("cargo-deny")
+        if not (root / ALLOWLIST).is_file():
+            print(f"FAIL: rust-check: Rust crates found but {ALLOWLIST} is missing; "
+                  "licences cannot be checked")
+            return 1
+    if missing:
+        print(f"FAIL: {tag}: Rust crates found but {', '.join(missing)} missing or not "
+              "working; Rust code cannot be checked")
+        return 1
+    triple = host_triple()
+
+    if a.libfuzzer:
+        fuzz_dirs = find_fuzz_dirs(manifests)
+        if not fuzz_dirs:
+            if a.smoke:
+                print("SKIP: rust-fuzz: no Rust fuzz targets found (no <crate>/fuzz/ crate)")
+                return 77
+            print("rust-fuzz: no Rust fuzz targets found (no <crate>/fuzz/ crate)")
+            return 0
+        seconds = int(os.environ.get("RUST_FUZZ_SECONDS", "30"))
+        failed = libfuzzer_run(root, fuzz_dirs, triple, seconds)
+        if failed:
+            print("rust-fuzz: FAIL (" + "; ".join(failed) + ")")
+            return 1
+        print(f"rust-fuzz: PASS ({len(fuzz_dirs)} fuzz crate(s), {seconds} s per target)")
+        return 0
+
+    failed = []
+    with tempfile.TemporaryDirectory(prefix="wcos-rust-target-") as td:
+        for manifest, is_ws in units:
+            label = os.path.relpath(manifest, root)
+            kind = "workspace" if is_ws else "crate"
+            tdir = os.path.join(td, label.replace(os.sep, "_"))
+            for gate in gates:
+                if gate in ("fmt", "clippy", "test"):
+                    if manifest.parent.name == "fuzz" and gate == "test":
+                        # fuzz crates are binaries driven by libFuzzer; gate fuzz replays them.
+                        print(f"rust-check: {label} test: skipped for fuzz crate (see fuzz gate)")
+                        continue
+                    ok = run_gate(manifest, is_ws, gate, tdir)
+                elif gate == "license":
+                    ok = license_gate(root, manifest, is_ws, deny_exe, tdir)
+                elif gate == "fuzz":
+                    if manifest.parent.name != "fuzz":
+                        continue
+                    ok = fuzz_gate(root, manifest.parent, tdir, triple)
+                if ok:
+                    if not (gate == "fuzz" and manifest.parent.name != "fuzz"):
+                        print(f"rust-check: {label} ({kind}) {gate}: PASS", flush=True)
+                else:
+                    print(f"rust-check: {label} ({kind}) {gate}: FAIL", flush=True)
+                    failed.append(f"{label} {gate}")
+    if failed:
+        print("rust-check: FAIL (" + "; ".join(failed) + ")")
+        return 1
+    print(f"rust-check: PASS ({len(units)} unit(s), gates: {', '.join(gates)})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
