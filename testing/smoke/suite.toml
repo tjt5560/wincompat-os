@@ -190,6 +190,19 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 120
 
+# Compat aa54b80: missing-dbus-next behaviour of test_scan_step.py (exit 77 SKIP when WCOS_REQUIRE_DBUS
+# is unset, exit 1 when it is 1), with dbus_next hidden by a stub. 7 DBUS-CASE lines PASS when dbus_next
+# is installed (the two present-require cases); without dbus_next those two are replaced by one
+# "present-runs: SKIP" line and the test can still print OK, so the present-case lines are expected too.
+[[test]]
+name = "compat.launcher-scan-step-dbus"
+cmd = "python3 compat/launcher/tests/test_scan_step_dbus.py"
+expect_stdout = ["DBUS-CASE hidden-unset-exit-77: PASS", "DBUS-CASE hidden-require-exit-1: PASS", "DBUS-CASE present-require-0-passes: PASS", "DBUS-CASE present-require-1-passes: PASS", "test_scan_step_dbus: OK"]
+forbid_stdout = [": FAIL", "test_scan_step_dbus: FAILED", "present-runs: SKIP"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 300
+
 [[test]]
 name = "compat.launcher-launch-scan"
 cmd = "python3 compat/launcher/tests/test_launch_scan.py"
