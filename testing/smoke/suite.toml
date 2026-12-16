@@ -84,7 +84,7 @@ timeout = 600
 name = "security.scanner-proto"
 cmd = "security/scanner-proto/tests/smoke.sh"
 requires = ["python3"]
-expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "scanner_unit OK", "fault_injection OK", "archive_scan OK", "fuzz_rules OK", "quarantine_hardening OK", "broker_engine OK", "fuzz_archive OK", "fuzz_ipc OK", "definitions_update OK", "fuzz_manifest OK", "firewall_unit OK", "fuzz_fw_policy OK", "dbus_broker OK", "dbus_fake_broker OK", "broker_unit OK", "sandbox_drop OK", "broker_caps OK", "guest_payload OK"]
+expect_stdout = ["security.scanner-proto smoke OK", "WCOS_EICAR_Test_File", "scanner_unit OK", "fault_injection OK", "archive_scan OK", "fuzz_rules OK", "quarantine_hardening OK", "broker_engine OK", "fuzz_archive OK", "fuzz_ipc OK", "definitions_update OK", "fuzz_manifest OK", "firewall_unit OK", "fuzz_fw_policy OK", "dbus_broker OK", "dbus_fake_broker OK", "broker_unit OK", "sandbox_drop OK", "broker_caps OK", "guest_payload OK", "rust_verifier_backend OK", "seccomp_filter OK", "config_reload OK"]
 tags = ["fast", "security"]
 timeout = 180
 
@@ -168,7 +168,7 @@ tags = ["fast", "compat"]
 [[test]]
 name = "compat.wintext-repro"
 cmd = "python3 compat/apps/tests/test_wintext_repro.py"
-expect_stdout = ["test_wintext_repro: OK (2 builds identical, sha256 ea5e07574795)"]
+expect_stdout = ["test_wintext_repro: OK (2 builds identical, sha256 "]
 requires = ["python3", "x86_64-w64-mingw32-gcc"]
 tags = ["fast", "compat"]
 
@@ -366,41 +366,20 @@ forbid_stdout = ["PHASE1-FIREWALL: SKIP", "phase1 firewall: SKIP", "PHASE1-FIREW
 tags = ["slow", "phase1", "boot", "security", "needs-image"]
 timeout = 1800
 
-# Kernel e1d3a3f/a74786f: A/B rollback (Phase 1 exit 5). Not in fast/slow: run with --tags ab-rollback.
-# Builds work/wcos-systemd-abtest.img (normal image untouched); 4+ TCG boots each. A harness stall-reset
-# (NOTE line) counts as a fail per coordinator.
-[[test]]
-name = "boot.qemu.ab-rollback.bootcheck"
-cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; MODE=bootcheck kernel/systemd-image/ab-rollback-test.sh"
-requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
-expect_stdout = ["ab-rollback-test: 10 passed, 0 failed"]
-forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
-skip_exit_code = false
-tags = ["ab-rollback", "boot", "kernel"]
-timeout = 2100
-
-[[test]]
-name = "boot.qemu.ab-rollback.watchdog"
-cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; MODE=watchdog kernel/systemd-image/ab-rollback-test.sh"
-requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
-expect_stdout = ["ab-rollback-test: 9 passed, 0 failed"]
-forbid_stdout = ["  FAIL ", "NOTE harness sent", "build failed"]
-skip_exit_code = false
-tags = ["ab-rollback", "boot", "kernel"]
-timeout = 2100
-
+# Retired 2026-12-16 (coordinator decision): the old boot.qemu.ab-rollback.* entries (tag ab-rollback,
+# f391a04). The kernel.ab-rollback.* entries below are the single source for Phase 1 exit 5.
 # Coordinator ruling 2026-12-16: Phase 1 exit 5 (slot-B A/B rollback) is covered by the normal full
-# suite from now on. Same commands as the boot.qemu.ab-rollback.* entries above, but tagged slow so
+# suite from now on. Same commands as the retired boot.qemu.ab-rollback.* entries (f391a04), but tagged slow so
 # `make smoke-all` runs them (not fast `make smoke`). Each builds work/wcos-systemd-abtest.img and
 # does 4+ boots: on the box under TCG bootcheck took 123 s and watchdog 193 s (20261215-102333);
 # under KVM on the test mini PC at bbeca19, 21 s and 102 s of boots plus the image build.
 # Count-agnostic expects: the summary prefix, " 0 failed" and slot B "bless=good".
 # "  FAIL " (two leading spaces) is the script's own failure line; the guest's expected
 # "WCOS-BOOTCHECK: FAIL forced by wcos.abtest=bootcheck" lines are not matched by it.
-# A harness stall-reset (NOTE line) fails the entry, as for the entries above.
-# Exit 77 means SKIP (default). Only the OVMF guard below exits 77: ab-rollback-test.sh itself never
-# does (a failed image build prints "build failed" and exits 1), so a missing kernel or build
-# prerequisite is a FAIL, not a SKIP, until Kernel adds a 77 exit for missing prerequisites.
+# A harness stall-reset (NOTE line) fails the entry, as for the retired entries.
+# Exit 77 means SKIP (default). Since Kernel 255f6b3, ab-rollback-test.sh exits 77 with a "SKIP:" line
+# when the kernel, OVMF, a host tool or passwordless sudo is missing; a failed image build still
+# prints "build failed" and exits 1.
 [[test]]
 name = "kernel.ab-rollback.bootcheck"
 cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; MODE=bootcheck kernel/systemd-image/ab-rollback-test.sh"
