@@ -97,6 +97,17 @@ The project owner made these decisions on Dec 14, 2026. They are recorded in ful
 11. **Funding: open source and community**, with optional future donations or sponsorships. No
     commercial plans at this stage.
 
+## Decision (2026-12-15): local AI memory is an optional package
+The project owner (tjt5560) decided on Dec 15, 2026 how any local AI integration, such as the
+private AI memory idea (idea 35 in `research/DIFFERENTIATORS.md`), would ship:
+- It is not part of the base install. It ships as a separate, optional package, so the base OS
+  stays as light as possible for anyone who opts out.
+- It can be installed only after the user reads and acknowledges a plain-language trust notice
+  that says what it stores, where it stores it and who can read it.
+- Once installed it is still off by default until the user turns it on.
+This sets how the feature ships, not when. The research verdict still applies: build it after
+the undo and per-app activity log features.
+
 ## UX lessons from other OSes
 [docs/research/OS_UX_LESSONS.md](research/OS_UX_LESSONS.md) (2026-12-14) reviews what users love and
 dislike in Windows 11, macOS and Linux desktops (Mint, Zorin OS, KDE Plasma), with sources.
