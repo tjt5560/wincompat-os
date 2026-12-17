@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""wcos-wintext.exe must build byte-identically (f692fe9): signed images and sha pins need stable bytes.
+"""wcos-wintext.exe must build byte-identically (reproducible wintext build): signed images and sha pins need stable bytes.
 
 Checks that fetch-apps.sh passes the reproducibility flags, then (if mingw-w64 is installed) builds the
 helper twice from two different source paths with those flags and compares the bytes.

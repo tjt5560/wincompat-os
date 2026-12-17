@@ -28,7 +28,7 @@ SYSTEM_BUS = "unix:path=/run/dbus/system_bus_socket"
 PURPOSE = "wine-preexec"
 SCAN_TIMEOUT = 30.0          # SCAN_HOOK section 5
 BUSY_DELAY = 0.5             # one retry after 500 ms on Busy
-# NotReady (org.wcos.Security1.Error.NotReady, Security db0cc29): the engine is still loading. Wait and retry,
+# NotReady (org.wcos.Security1.Error.NotReady, Security's startup-not-ready error): the engine is still loading. Wait and retry,
 # at most NOTREADY_BUDGET seconds in total, then block with "scan engine starting". Never a verdict, never allow.
 NOTREADY_BUDGET = 5.0
 NOTREADY_DELAY = 0.25

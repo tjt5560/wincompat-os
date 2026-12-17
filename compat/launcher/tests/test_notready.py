@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Host tests for the NotReady retry of the scan-hook client (compat/launcher/wcos_scan.py, used by wcos-scan-step).
 
-NotReady (org.wcos.Security1.Error.NotReady, Security db0cc29) means the engine is still loading. The client waits and
+NotReady (org.wcos.Security1.Error.NotReady, Security's startup-not-ready error) means the engine is still loading. The client waits and
 retries for at most 5 s in total, then blocks with "scan engine starting". It never allows.
 Uses the Compat test double notready_broker.py (Security's fake broker plus a not-ready mode) on a private dbus-daemon.
 Cases SKIP with a reason if dbus-daemon or dbus-next is missing. Ends with "test_notready: OK" or "FAILED (n)".

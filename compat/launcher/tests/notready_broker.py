@@ -3,7 +3,7 @@
 """Test double for Security's fake broker that can also answer org.wcos.Security1.Error.NotReady (Compat, test only).
 
 Security's security/scanner-proto/tests/fake_broker.py has no NotReady mode and is not edited here. This wrapper imports
-it, adds the mode "not-ready" (the Scan call gets the NotReady error, exactly like the broker in db0cc29 while its engine
+it, adds the mode "not-ready" (the Scan call gets the NotReady error, matching the broker's NotReady startup behavior while its engine
 loads) and otherwise behaves like the fake. Same command line as fake_broker.py:
   notready_broker.py --spawn-bus --mode not-ready,not-ready,clean
 """

@@ -508,7 +508,7 @@ else:
 
 
 # --- 9. scan hook (SCAN_HOOK sections 6, 10, 11) against Security's fake broker ---------------
-# The fake (security/scanner-proto/tests/fake_broker.py, Security 03feba5) runs on a throwaway
+# The fake (security/scanner-proto/tests/fake_broker.py, Security's scan-hook fake broker) runs on a throwaway
 # private dbus-daemon. The helper only talks to it under the test switch: WCOS_TEST_MODE=1 +
 # --plan + a test --config + WCOS_SECURITY_BUS_ADDRESS. Each case prints one SCAN-CASE line.
 import queue as _queue, threading as _threading, time as _time
