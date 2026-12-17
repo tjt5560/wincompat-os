@@ -20,6 +20,7 @@ if [ ! -f "$DIR/.complete" ]; then
 fi
 "$HERE/ensure-pkgs.sh" "$DIR" "$PKGS"   # packages added since the cached tree was made
 WORK="$WORK" "$HERE/install-guest.sh" "$DIR"   # guest init, tests, apps, wcos-app account (uid 1001)
+[ "${WCOS_SKIP_WINE_TEMPLATE:-0}" = 1 ] || "$HERE/build-wine-prefix-template.sh" "$DIR"
 # sparse image: fixed headroom for the Wine prefix, installs and test data
 SIZE_MB=$(( $(sudo du -sm "$DIR" | cut -f1) + ${ROOTFS_HEADROOM_MB:-6144} ))
 rm -f "$IMG"

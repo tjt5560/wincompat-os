@@ -52,7 +52,27 @@ if [ "${AVAIL_MB:-0}" -lt "$MIN_MB" ]; then
 fi
 check disk-space 0 "${AVAIL_MB} MB free on /, need >= $MIN_MB MB"
 
-t0; wineboot -i >$R/wineboot.log 2>&1; rc=$?; wineserver -w; t1 "wineboot rc=$rc"
+TPL="${WCOS_WINE_TEMPLATE:-/usr/share/wcos/wine-prefix-template}"
+WINE_VER="$(wine --version)"
+t0
+if [ "${WCOS_NO_WINE_TEMPLATE:-0}" != 1 ] \
+  && [ -f "$TPL/.wcos-template-version" ] \
+  && [ "$(cat "$TPL/.wcos-template-version")" = "$WINE_VER" ] \
+  && [ -f "$TPL/system.reg" ] \
+  && [ ! -f "$WINEPREFIX/system.reg" ]; then
+  mkdir -p "$WINEPREFIX" && chmod 0700 "$WINEPREFIX"
+  if cp -a "$TPL/." "$WINEPREFIX/" \
+    && find "$WINEPREFIX" ! -type l -exec chmod u+w {} + \
+    && chmod 0700 "$WINEPREFIX"; then
+    rc=0
+    t1 "wineboot rc=0 (template copy, $WINE_VER)"
+  else
+    rm -rf "$WINEPREFIX"; mkdir -p "$WINEPREFIX" && chmod 0700 "$WINEPREFIX"
+    wineboot -i >$R/wineboot.log 2>&1; rc=$?; wineserver -w; t1 "wineboot rc=$rc (template fallback)"
+  fi
+else
+  wineboot -i >$R/wineboot.log 2>&1; rc=$?; wineserver -w; t1 "wineboot rc=$rc"
+fi
 if [ "$rc" -ne 0 ]; then
   tail -n 15 $R/wineboot.log | sed "s/^/  | /"
   check wineboot 1 "rc=$rc; later checks would only repeat this failure"
