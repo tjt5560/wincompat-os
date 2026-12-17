@@ -88,3 +88,32 @@ Known differences from the hosted runner:
 
 The older `testing/ci_local.sh` runs the same jobs without a container from a worktree of HEAD (tools from the
 host, missing ones SKIP). It is not a parity result.
+
+## Test mini PC job queue helper (`testing/ci/pc_queue.py`)
+
+`testing/ci/pc_queue.py` enforces the rules in `docs/pc-runner/QUEUE.md` (single heavy-job slot, 21:15 ET cutoff, git-bundle snapshots, commit-recorded results, and 7-day pruning):
+
+1. **Check & claim the slot** (box):
+   ```sh
+   python3 testing/ci/pc_queue.py check
+   python3 testing/ci/pc_queue.py claim --team Testing --job "full suite non-root" --est-min 25
+   ```
+2. **Prepare the bundle + manifest** (box; writes to git-ignored `testing/results/pc-jobs/<sha12>/`):
+   ```sh
+   python3 testing/ci/pc_queue.py prepare --team Testing --job "full suite non-root" --rev HEAD
+   ```
+3. **Run on the test mini PC** (WSL Debian, as a normal user or root — `ci_local.sh pc-job` defaults to `${WCOS_JOBS_DIR:-$HOME/wcos-jobs}`, or pass `--jobs-dir`):
+   - Copy `wcos-<sha12>.bundle` and `testing/ci/ci_local.sh` to the stage folder.
+   - Run the printed `bash ci_local.sh pc-job ...` command (or for direct smoke runs as a normal user: `QEMU_ACCEL=kvm python3 testing/smoke/smoke.py --tags all --runner minipc-kvm --require-non-root`).
+4. **Fetch, record, clean stage, release** (box):
+   ```sh
+   testing/ci/ci_local.sh fetch <stage>/ci-local-<sha12>-results.tar.gz
+   python3 testing/ci/pc_queue.py record --manifest testing/results/pc-jobs/<sha12>/job-manifest.json --status pass --results-dir testing/results/ci-local/<sha12>
+   python3 testing/ci/pc_queue.py release --team Testing
+   ```
+   Empty the stage folder after copying results back.
+5. **Prune old job folders (>7 days)** on the test mini PC (keeps `ci-local-cache`):
+   ```sh
+   python3 testing/ci/pc_queue.py prune-cmd --jobs-dir "$HOME/wcos-jobs"          # dry-run
+   python3 testing/ci/pc_queue.py prune-cmd --jobs-dir "$HOME/wcos-jobs" --apply  # delete
+   ```

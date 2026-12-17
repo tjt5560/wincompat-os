@@ -8,9 +8,10 @@
 #       clone REV (default HEAD) into testing/results/ci-local/<sha12>/src and 'run' there
 #   testing/ci/ci_local.sh bundle [REV]
 #       write testing/results/ci-local/<sha12>/wcos-<sha12>.bundle for the test mini PC queue
-#   testing/ci/ci_local.sh pc-job --bundle FILE --sha SHA [--stage DIR] [run options]
-#       on the test mini PC (WSL Debian, root): clone the bundle into /root/wcos-jobs/testing-<sha12>,
-#       check out SHA, 'run', and write <stage>/ci-local-<sha12>-results.tar.gz
+#   testing/ci/ci_local.sh pc-job --bundle FILE --sha SHA [--stage DIR] [--jobs-dir DIR] [run options]
+#       on the test mini PC (WSL Debian, normal user or root): clone the bundle into
+#       ${WCOS_JOBS_DIR:-$HOME/wcos-jobs}/testing-<sha12>, check out SHA, 'run', and write
+#       <stage>/ci-local-<sha12>-results.tar.gz
 #   testing/ci/ci_local.sh fetch RESULTS.tar.gz
 #       on the box: unpack into testing/results/ci-local/<sha12>/ and print the result
 #   testing/ci/ci_local.sh run [--engine podman|docker] [--jobs a,b] [--base REF] [--out DIR]
@@ -70,7 +71,8 @@ cmd_run() {
   mkdir -p "$W"
   for j in $JOBS; do
     local d="$W/$j" s=$SECONDS rc extra=() envs=()
-    rm -rf "$d"; git clone -q "$REPO" "$d" && git -C "$d" checkout -q --detach "$SHA" || die "clone for $j failed"
+    rm -rf "$d"
+    if ! git clone -q "$REPO" "$d" || ! git -C "$d" checkout -q --detach "$SHA"; then die "clone for $j failed"; fi
     # Step records go to the results dir, not into the per-job checkout, so the checkout stays clean.
     sf="$OUT/$j.ci-steps.tsv"; : > "$sf"; chmod a+rw "$sf"   # the job may run as another uid (1001)
     envs=(-v "$sf:/tmp/wcos-ci-steps.tsv" -e "WCOS_CI_STEPS=/tmp/wcos-ci-steps.tsv" -e "FUZZ_SECONDS=$FUZZ" -e "BASE=$BASE" -e "PR_BODY=")
@@ -143,20 +145,22 @@ cmd_bundle() {
 }
 
 cmd_pc_job() {
-  local BUNDLE="" SHA="" STAGE="" rest=()
+  local BUNDLE="" SHA="" STAGE="" JOBS_DIR="${WCOS_JOBS_DIR:-$HOME/wcos-jobs}" rest=()
   while [ $# -gt 0 ]; do case "$1" in
     --bundle) BUNDLE=$2; shift ;; --sha) SHA=$2; shift ;; --stage) STAGE=$2; shift ;;
+    --jobs-dir) JOBS_DIR=$2; shift ;;
     *) rest+=("$1") ;; esac; shift; done
-  [ -f "$BUNDLE" ] && [ -n "$SHA" ] || die "pc-job: need --bundle FILE --sha SHA"
+  if [ ! -f "$BUNDLE" ] || [ -z "$SHA" ]; then die "pc-job: need --bundle FILE --sha SHA"; fi
   BUNDLE="$(cd "$(dirname "$BUNDLE")" && pwd)/$(basename "$BUNDLE")"
-  local S12="${SHA:0:12}" J; J="/root/wcos-jobs/testing-$S12"
+  local S12="${SHA:0:12}" J; J="$JOBS_DIR/testing-$S12"
   mkdir -p "$J"; rm -rf "$J/repo"
-  git init -q "$J/repo" && git -C "$J/repo" fetch -q "$BUNDLE" '+refs/ci-local/*:refs/ci-local/*' \
-    || die "pc-job: fetch from the bundle failed"
+  if ! git init -q "$J/repo" || ! git -C "$J/repo" fetch -q "$BUNDLE" '+refs/ci-local/*:refs/ci-local/*'; then
+    die "pc-job: fetch from the bundle failed"
+  fi
   git -C "$J/repo" checkout -q --detach "$SHA" || die "pc-job: $SHA not in the bundle"
   [ "$(git -C "$J/repo" rev-parse HEAD)" = "$(git -C "$J/repo" rev-parse "$SHA^{commit}")" ] || die "pc-job: HEAD mismatch"
   local OUT rc; OUT="$J/results-$(date +%Y%m%d-%H%M%S)"
-  (cd "$J/repo" && bash testing/ci/ci_local.sh run --out "$OUT" --kernel-cache /root/wcos-jobs/ci-local-cache "${rest[@]}"); rc=$?
+  (cd "$J/repo" && bash testing/ci/ci_local.sh run --out "$OUT" --kernel-cache "$JOBS_DIR/ci-local-cache" "${rest[@]}"); rc=$?
   if [ -n "$STAGE" ]; then
     tar -C "$(dirname "$OUT")" -czf "$STAGE/ci-local-$S12-results.tar.gz" --transform "s#^$(basename "$OUT")#ci-local-$S12#" "$(basename "$OUT")"
     echo "ci-local: results archive $STAGE/ci-local-$S12-results.tar.gz"
@@ -181,7 +185,8 @@ cmd_local() {
   local REPO SHA S12 SRC; REPO="$(git rev-parse --show-toplevel)" || die "not in a git repo"
   engine_detect >/dev/null || die "local: no podman or docker here; use the test mini PC route (testing/ci/README.md)"
   SHA="$(resolve "$REV")"; S12="${SHA:0:12}"; SRC="$REPO/testing/results/ci-local/$S12/src"
-  rm -rf "$SRC"; git clone -q "$REPO" "$SRC" && git -C "$SRC" checkout -q --detach "$SHA" || die "clone failed"
+  rm -rf "$SRC"
+  if ! git clone -q "$REPO" "$SRC" || ! git -C "$SRC" checkout -q --detach "$SHA"; then die "clone failed"; fi
   (cd "$SRC" && bash testing/ci/ci_local.sh run --out "$REPO/testing/results/ci-local/$S12/run-$(date +%Y%m%d-%H%M%S)" "$@")
 }
 
