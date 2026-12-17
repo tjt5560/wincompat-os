@@ -96,5 +96,5 @@ the failure with the lines above).
 Archives: zip (stored, deflate, bzip2, lzma), 7z (copy, LZMA, LZMA2, deflate, bzip2, BCJ/delta
 filters, encoded headers) and cab (stored, MSZIP). Not supported, so reported "unscannable" and
 never clean: encrypted members, 7z BCJ2/PPMd/AES, cab LZX/Quantum and multi-cabinet sets, tar/rar/iso,
-and installers or self-extractors that need to be run (NSIS, Inno, MSI). No real-time scanning. Broker/engine split is a skeleton (deny-list seccomp, no uid drop here). The D-Bus broker has a systemd unit and bus activation file, not yet installed in the guest.
+and installers or self-extractors that need to be run (NSIS, Inno, MSI). No real-time scanning. Broker/engine split is a skeleton (allow-list seccomp, no uid drop here). The D-Bus broker has a systemd unit and bus activation file, not yet installed in the guest.
 XOR scrambling is obfuscation, not encryption. Rules are test rules only, not a malware database.

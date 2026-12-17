@@ -57,20 +57,26 @@ Client to broker (`wcos_broker.py serve`):
 `rlimits` (address space 4 GiB, CPU, 32 fds, file size 0, no core), `net_ns` (empty network
 namespace: `unshare(CLONE_NEWNET)` first while still root, else the user-namespace fallback after the uid drop),
 `uid_dropped` (started as root, or with CAP_SETUID),
-`no_new_privs`, `seccomp` (BPF with an architecture check; x86-64 only). The seccomp policy is a
-**deny-list**: opening any path, sockets, exec, fork/clone, ptrace, mounts, namespaces, bpf,
-io_uring, module and key syscalls, creating or changing files, identity changes, memfd. Rules and
-a warm-up scan are loaded before the filter goes on, so the worker never needs to open a file later.
-Verified by probes: the worker really gets EPERM for each of them.
+`no_new_privs`, `seccomp` (BPF with an architecture check; x86-64 only). Converted to an
+**allow-list** (default `EPERM`) on Dec 17, 2026: only the small set of syscalls the warmed-up worker
+needs (`sandbox.ALLOWED`: I/O on already-open fds, memory management, signal handlers, clocks/sleep,
+pid/uid queries, `futex`, `getrandom`, `exit`/`exit_group`) plus two argument-filtered rules are
+permitted. Every other syscall — including all path-taking calls (even metadata-only ones like `stat`,
+`lstat`, `newfstatat`, `statx`, `access`, `readlink`, `getxattr`), socket creation, `exec`, `fork`/`clone`,
+`ptrace`, pidfds, mounts, namespaces, `bpf`, `io_uring`, module/key calls, identity changes, `memfd`,
+and any unknown or future syscall — returns `EPERM`. Rules and a warm-up scan are loaded before the
+filter goes on, so the worker never needs to open a file later.
 
-Added Dec 16, 2026: pidfds (`pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`), `process_madvise`, `kcmp`,
-`tkill`, inotify/fanotify marks, quotas, `syslog` and legacy privileged calls are denied, and two argument rules
-apply. **ioctl:** `TIOCSTI` and `TIOCLINUX` (terminal input injection) get EPERM; only the low 32 bits of the
-request are compared, as the kernel does, so high bits cannot bypass it. **Signals:** `kill`, `tgkill`,
-`rt_sigqueueinfo` and `rt_tgsigqueueinfo` work only on the worker's own pid (so `os.abort()` still crashes it
-cleanly); pid 0, -1 and every other process of the same uid get EPERM. Tests: `tests/test_seccomp_filter.py` runs
-the program through a BPF interpreter (every listed call, high-bit variants, pid edge cases); the live probes
-`tiocsti`, `kill_parent`, `pidfd_open` and `kill_self` in `tests/test_broker.py` check the kernel's answer.
+Argument rules: **ioctl** allows only a small set of read-only tty/queue queries and fd flags
+(`sandbox.ALLOWED_IOCTLS`: `TCGETS`, `TIOCOUTQ`, `TIOCGWINSZ`, `FIONREAD`, `FIONBIO`, `FIOCLEX`,
+`FIONCLEX`); every other ioctl, including `TIOCSTI`, `TIOCLINUX` and `TCSETS`, gets `EPERM` (low 32
+bits of `args[1]` compared, as the kernel does). **Signals:** `kill`, `tgkill`, `rt_sigqueueinfo` and
+`rt_tgsigqueueinfo` work only on the worker's own pid (so `os.abort()` still crashes it cleanly); pid 0,
+-1 and every other process of the same uid get `EPERM`. Tests: `tests/test_seccomp_filter.py` runs the
+program through a BPF interpreter across the entire 0..512 syscall table plus high-bit ioctl and pid
+edge cases; the live probes (`open_read`, `open_write`, `socket`, `exec`, `fork`, `unlink`, `mkdir`,
+`stat`, `readlink`, `tiocsti`, `tcsets`, `kill_parent`, `pidfd_open`, `kill_self`) in
+`tests/test_broker.py` verify the kernel's answer.
 
 ### Order and diagnostics of the privilege drop (Dec 15, 2026)
 
@@ -128,9 +134,9 @@ The worker is recycled after 500 requests. A file that kills the engine gets no 
 
 ## What is not done (honest list)
 
-- seccomp is a deny-list (hardened Dec 16, 2026: TIOCSTI/TIOCLINUX, self-only signals, pidfds), not the
-  allow-list the architecture calls for; that needs a syscall trace of the engine in the target image. x86-64 only.
-  Path-taking calls that only read metadata (`stat`, `readlink`, `access`, `getxattr`) are still allowed.
+- seccomp is now an x86-64 allow-list (default `EPERM`, converted Dec 17, 2026) and verified live on the
+  Debian trixie (glibc 2.41) box; live guest-image verification waits for the next `wcos-systemd.img`
+  rebuild. x86-64 only.
 - Dropping to a dedicated uid needs the broker to run as root; this box has no root, so
   `uid_dropped` is false here; the drop order and failure paths are tested offline with a fake kernel
   (`tests/test_sandbox_drop.py`). In the guest the drop failed with EPERM at `setuid` on Dec 15 (slot 3);

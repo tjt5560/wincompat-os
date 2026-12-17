@@ -101,6 +101,21 @@ def probe(name: str) -> dict:
         return {"r": attempt(lambda: os.kill(os.getpid(), 0))}
     if name == "pidfd_open":
         return {"r": attempt(lambda: os.close(os.pidfd_open(os.getppid())))}
+    if name == "stat":
+        return {"r": attempt(lambda: os.stat("/etc/passwd"))}
+    if name == "readlink":
+        return {"r": attempt(lambda: os.readlink("/proc/self/exe"))}
+    if name == "access":
+        return {"r": attempt(lambda: os.access("/etc/passwd", os.R_OK))}
+    if name == "tcsets":                      # unlisted ioctl: EPERM from allow-list, not ENOTTY from the kernel
+        def set_tty():
+            r, w = os.pipe()
+            try:
+                fcntl.ioctl(r, 0x5402, b"\x00" * 64)
+            finally:
+                os.close(r)
+                os.close(w)
+        return {"r": attempt(set_tty)}
     if name == "env":
         return {"env": sorted(os.environ)}
     if name == "memory":

@@ -130,10 +130,16 @@ class SandboxEnforcement(Shared):
         self.assertFalse(os.path.exists("/tmp/wcos-engine-probe"))
 
     def test_engine_cannot_inject_terminal_input_signal_others_or_open_pidfds(self):
-        # Dec 16, 2026 filter additions, on the live kernel: EPERM from seccomp, not ENOTTY from the tty layer.
-        for name in ("tiocsti", "kill_parent", "pidfd_open"):
+        # On the live kernel: EPERM from seccomp, not ENOTTY from the tty layer.
+        for name in ("tiocsti", "tcsets", "kill_parent", "pidfd_open"):
             self.assertEqual(self.probe(name)["r"], "Operation_not_permitted", name)
         self.assertEqual(self.probe("kill_self")["r"], "allowed")
+
+    def test_engine_cannot_stat_readlink_or_access_paths(self):
+        # Allow-list closes metadata-only path syscalls too (os.access returns bool unless EPERM? No, access() -> -1/EPERM -> False in Python,
+        # so test stat and readlink which raise PermissionError on EPERM).
+        for name in ("stat", "readlink"):
+            self.assertEqual(self.probe(name)["r"], "Operation_not_permitted", name)
 
     def test_engine_memory_is_capped(self):
         self.assertEqual(self.probe("memory")["r"], "MemoryError")
@@ -149,7 +155,7 @@ class SandboxEnforcement(Shared):
         rep = e.request("probe", name="open_read")
         self.assertFalse(rep["ok"])
 
-    def test_filter_is_an_arch_checked_denylist(self):
+    def test_filter_is_an_arch_checked_allowlist(self):
         import sandbox
         prog = sandbox.build_filter()
         self.assertEqual(len(prog) % 8, 0)

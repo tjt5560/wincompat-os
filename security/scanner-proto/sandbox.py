@@ -11,13 +11,13 @@ Security Center) can show what is actually in force:
                  before any user-namespace fallback; proven (ids, setuid(0) refused, no caps left) or the
                  worker fails (exit 4). With require_uid_drop a non-root worker without CAP_SETUID fails too
   no_new_privs   prctl(PR_SET_NO_NEW_PRIVS)
-  seccomp        classic-BPF filter: DENY-LIST skeleton. Blocks opening any path, creating or changing
-                 files, sockets, exec, fork/clone, ptrace, pidfds, kcmp, inotify/fanotify, mounts,
-                 namespaces, bpf, io_uring, module loading, and ID changes; denies the TIOCSTI and
-                 TIOCLINUX ioctls (terminal input injection) and signals to any process but itself;
-                 everything else is allowed. The production design
-                 is an allow-list (see ENGINE_BROKER_IPC.md); that needs a syscall trace of the
-                 engine inside the target image, so it is not done here.
+  seccomp        classic-BPF filter: ALLOW-LIST (default EPERM). Allows only the small set of x86-64
+                 syscalls the warmed-up engine worker needs (I/O on already-open fds, memory, signal
+                 handlers, clocks/sleep, pid/uid queries, futex, getrandom, exit), a small allow-list
+                 of read-only/fd-flag ioctls (blocking TIOCSTI, TIOCLINUX and every other ioctl), and
+                 signals only to the worker's own pid. Every other syscall — including all path-taking
+                 calls (even stat/access/readlink), sockets, exec, fork/clone, ptrace, pidfds, mounts,
+                 namespaces, bpf, io_uring, and any unknown or future syscall — fails closed with EPERM.
 
 Because the filter denies every open(), the worker must have imported and initialised everything
 it needs beforehand (rule compilation and a warm-up scan do that). A missed lazy import fails
@@ -40,56 +40,54 @@ SECCOMP_RET_ERRNO = 0x00050000
 EPERM = 1
 
 # x86-64 syscall numbers (Linux ABI is stable).
-DENIED = {
-    # open any path (the engine receives fds; it never opens anything)
-    "open": 2, "creat": 85, "openat": 257, "openat2": 437, "open_by_handle_at": 304,
-    "name_to_handle_at": 303,
-    # network
-    "socket": 41, "connect": 42, "accept": 43, "bind": 49, "listen": 50, "accept4": 288, "socketpair": 53,
-    # processes
-    "execve": 59, "execveat": 322, "fork": 57, "vfork": 58, "clone": 56, "clone3": 435,
-    "ptrace": 101, "process_vm_readv": 310, "process_vm_writev": 311,
-    # mounts, namespaces
-    "mount": 165, "umount2": 166, "pivot_root": 155, "chroot": 161, "setns": 308, "unshare": 272,
-    "move_mount": 429, "open_tree": 428, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433,
-    "mount_setattr": 442,
-    # kernel attack surface
-    "bpf": 321, "perf_event_open": 298, "keyctl": 250, "add_key": 248, "request_key": 249,
-    "kexec_load": 246, "kexec_file_load": 320, "init_module": 175, "finit_module": 313,
-    "delete_module": 176, "reboot": 169, "swapon": 167, "swapoff": 168, "userfaultfd": 323,
-    "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "fanotify_init": 300,
-    "memfd_create": 319,
-    # change the file system
-    "mknod": 133, "mknodat": 259, "unlink": 87, "unlinkat": 263, "rmdir": 84, "rename": 82,
-    "renameat": 264, "renameat2": 316, "mkdir": 83, "mkdirat": 258, "link": 86, "linkat": 265,
-    "symlink": 88, "symlinkat": 266, "chmod": 90, "fchmod": 91, "fchmodat": 268, "fchmodat2": 452,
-    "chown": 92, "fchown": 93, "lchown": 94, "fchownat": 260, "truncate": 76, "ftruncate": 77,
-    "utime": 132, "utimes": 235, "futimesat": 261, "utimensat": 280, "setxattr": 188,
-    "lsetxattr": 189, "fsetxattr": 190, "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199,
-    # identity and capabilities
-    "setuid": 105, "setgid": 106, "setreuid": 113, "setregid": 114, "setresuid": 117,
-    "setresgid": 119, "setfsuid": 122, "setfsgid": 123, "setgroups": 116, "capset": 126,
-    "personality": 135,
-    # other processes: fd theft and inspection through pidfds, kcmp, process_madvise (Dec 16, 2026)
-    "pidfd_open": 434, "pidfd_getfd": 438, "pidfd_send_signal": 424, "process_madvise": 440, "kcmp": 312,
-    "tkill": 200,
-    # file system watching and quotas, kernel log, legacy and privileged calls (Dec 16, 2026)
-    "inotify_init": 253, "inotify_init1": 294, "inotify_add_watch": 254, "fanotify_mark": 301,
-    "quotactl": 179, "quotactl_fd": 443, "syslog": 103, "acct": 163, "uselib": 134, "vhangup": 153,
-    "iopl": 172, "ioperm": 173, "modify_ldt": 154, "lookup_dcookie": 212, "settimeofday": 164,
-    "clock_settime": 227, "adjtimex": 159, "clock_adjtime": 305, "sethostname": 170, "setdomainname": 171,
+# Allow-list of syscalls the warmed-up engine worker needs after sandbox.apply(). Everything not listed
+# here (or in the two argument-filtered rules below) returns EPERM, including all path-taking calls
+# (open, openat, stat, lstat, newfstatat, statx, access, readlink, unlink, mkdir, ...), socket creation,
+# exec, fork/clone, ptrace, pidfds, mounts, namespaces, bpf, io_uring, and any unknown/future syscall.
+ALLOWED = {
+    # I/O on already-open fds (inherited IPC socket, passed read-only scan fd, stderr, pipes)
+    "read": 0, "write": 1, "close": 3, "fstat": 5, "poll": 7, "lseek": 8,
+    "pread64": 17, "readv": 19, "writev": 20, "pipe": 22, "select": 23,
+    "dup": 32, "dup2": 33, "dup3": 292,
+    "sendto": 44, "recvfrom": 45, "sendmsg": 46, "recvmsg": 47, "shutdown": 48,
+    "getsockname": 51, "getpeername": 52, "getsockopt": 55,
+    "fcntl": 72,
+    "epoll_wait": 232, "epoll_pwait": 281, "pselect6": 270, "ppoll": 271,
+    "pipe2": 293, "close_range": 436,
+    # memory management (Python allocator, YARA, archive decompression)
+    "mmap": 9, "mprotect": 10, "munmap": 11, "brk": 12, "mremap": 25, "madvise": 28,
+    # signal handlers (sending signals is restricted to self below)
+    "rt_sigaction": 13, "rt_sigprocmask": 14, "rt_sigreturn": 15, "sigaltstack": 131,
+    # clocks and sleep
+    "nanosleep": 35, "gettimeofday": 96, "clock_gettime": 228, "clock_getres": 229, "clock_nanosleep": 230,
+    # process identity, threading, randomness, exit
+    "sched_yield": 24, "getpid": 39, "exit": 60,
+    "getuid": 102, "getgid": 104, "geteuid": 107, "getegid": 108, "getppid": 110,
+    "gettid": 186, "futex": 202, "sched_getaffinity": 204, "restart_syscall": 219,
+    "exit_group": 231, "set_robust_list": 273, "get_robust_list": 274,
+    "getrandom": 318, "rseq": 334,
 }
 
-# Argument-filtered calls (Dec 16, 2026). ioctl: the terminal input-injection requests are denied, so a
-# compromised engine that inherited a terminal cannot type commands into it (TIOCSTI, and TIOCLINUX, which can
-# paste the console selection). The kernel takes the request as a 32-bit unsigned int, so only the low 32 bits of
-# the argument are compared; setting high bits cannot slip past. Signals: kill, tgkill, rt_sigqueueinfo and
-# rt_tgsigqueueinfo only to the worker's own pid (os.abort() still works); anything else, including pid 0, -1 and
-# other processes of the same uid, gets EPERM. Same low-32-bit rule (pid_t is an int).
+# Argument-filtered calls.
+# ioctl: only a small allow-list of read-only tty/queue queries and fd flags is permitted. Every other
+# request — including TIOCSTI and TIOCLINUX (terminal input injection) — gets EPERM. The kernel takes
+# the request as a 32-bit unsigned int, so only the low 32 bits of args[1] are compared; setting high
+# bits cannot slip past or trick the check.
+# Signals: kill, tgkill, rt_sigqueueinfo and rt_tgsigqueueinfo are allowed only for the worker's own pid
+# (so os.abort() still works); anything else, including pid 0, -1 and other processes of the same uid,
+# gets EPERM. Same low-32-bit rule (pid_t is an int).
 IOCTL_NR = 16
 TIOCSTI = 0x5412
 TIOCLINUX = 0x541C
-DENIED_IOCTLS = (TIOCSTI, TIOCLINUX)
+ALLOWED_IOCTLS = {
+    "TCGETS": 0x5401,
+    "TIOCOUTQ": 0x5411,
+    "TIOCGWINSZ": 0x5413,
+    "FIONREAD": 0x541B,
+    "FIONBIO": 0x5421,
+    "FIONCLEX": 0x5450,
+    "FIOCLEX": 0x5451,
+}
 SELF_SIGNAL_NRS = {"kill": 62, "tgkill": 234, "rt_sigqueueinfo": 129, "rt_tgsigqueueinfo": 297}
 
 CLONE_NEWNET = 0x40000000
@@ -122,11 +120,12 @@ def _assemble(prog) -> bytes:
 _LD_ABS, _JEQ, _JSET, _RET = 0x20, 0x15, 0x45, 0x06
 
 
-def build_filter(denied=None, pid=None) -> bytes:
-    """Classic-BPF program: arch check (else kill), x32 deny, argument rules (see DENIED_IOCTLS and
-    SELF_SIGNAL_NRS), then the DENIED list -> EPERM, everything else allowed. pid: the worker's own pid for
-    the signal rule (default: os.getpid() at build time)."""
-    nrs = sorted(set((denied or DENIED).values()) - {IOCTL_NR} - set(SELF_SIGNAL_NRS.values()))
+def build_filter(allowed=None, pid=None) -> bytes:
+    """Classic-BPF allow-list: arch check (else kill), x32 deny, argument rules (ALLOWED_IOCTLS and
+    SELF_SIGNAL_NRS), then the ALLOWED list -> ALLOW, everything else -> EPERM. pid: the worker's own
+    pid for the signal rule (default: os.getpid() at build time)."""
+    nrs = sorted(set((ALLOWED if allowed is None else allowed).values())
+                 - {IOCTL_NR} - set(SELF_SIGNAL_NRS.values()))
     pid = os.getpid() if pid is None else pid
     p = [(_LD_ABS, 0, 0, 4),
          (_JEQ, 1, 0, AUDIT_ARCH_X86_64),
@@ -137,13 +136,13 @@ def build_filter(denied=None, pid=None) -> bytes:
     for nr in sorted(SELF_SIGNAL_NRS.values()):
         p.append((_JEQ, "self_signal", 0, nr))
     for nr in nrs:
-        p.append((_JEQ, "deny", 0, nr))
-    p += [(_RET, 0, 0, SECCOMP_RET_ALLOW),
+        p.append((_JEQ, "allow", 0, nr))
+    p += [(_RET, 0, 0, SECCOMP_RET_ERRNO | EPERM),            # default deny
           ("label", "ioctl"),
           (_LD_ABS, 0, 0, 16 + 8 * 1)]                         # args[1] low 32 bits: the request
-    for req in DENIED_IOCTLS:
-        p.append((_JEQ, "deny", 0, req))
-    p += [(_RET, 0, 0, SECCOMP_RET_ALLOW),
+    for req in sorted(ALLOWED_IOCTLS.values()):
+        p.append((_JEQ, "allow", 0, req))
+    p += [(_RET, 0, 0, SECCOMP_RET_ERRNO | EPERM),
           ("label", "self_signal"),
           (_LD_ABS, 0, 0, 16),                                 # args[0] low 32 bits: the pid / tgid
           (_JEQ, "allow", "deny", pid & 0xFFFFFFFF),
