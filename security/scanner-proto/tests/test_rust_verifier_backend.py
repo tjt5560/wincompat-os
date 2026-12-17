@@ -250,10 +250,157 @@ class RealVerifier(Base):
         s1, _ = self.src()
         self.assert_rejected_unchanged(self.store(d.RustVerifier(self.bin, other)), s1, "verifier_disagree")
 
+    def _rust_rejects(self, src_dir, expected_code, *, keys_dir=None, highest_sequence=0, last_time=0, now=NOW):
+        argv = [self.bin, "defs", "--source", src_dir, "--keys", keys_dir or self.keys_dir,
+                "--highest-sequence", str(int(highest_sequence)), "--last-time", str(int(last_time)),
+                "--now", str(int(now))]
+        p = subprocess.run(argv, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        self.assertEqual(p.returncode, 1, f"expected Rust exit 1 ({expected_code}), got {p.returncode}: {p.stderr!r}")
+        self.assertIn(f"wcos-verify: {expected_code}:", p.stderr, f"unexpected Rust stderr: {p.stderr!r}")
+
+    def _src_with_key(self, key, **kw):
+        self.n += 1
+        p = os.path.join(self._t, f"src{self.n}")
+        m = fx.make_set(p, key, **kw)
+        return p, m
+
+    def _store_with(self, *, keys=None, now=None, health_check=None):
+        return d.DefinitionStore(
+            self.root,
+            self.keys if keys is None else keys,
+            now=(lambda: NOW) if now is None else now,
+            health_check=health_check,
+            rust_verifier=d.RustVerifier(self.bin, self.keys_dir),
+        )
+
     def test_real_binary_policy_matches_python_at_the_expiry_edge(self):
         # Valid until NOW + 1 s: Python accepts at NOW, so Rust must accept with the same --now.
         s1, _ = self.src(created=NOW - 10, expires=NOW + 1)
         self.assertTrue(self.store(d.RustVerifier(self.bin, self.keys_dir)).apply(s1)["applied"])
+
+    def test_real_binary_key_rotation_and_revocation(self):
+        # 1. Install seq 1 signed by Key A.
+        s1, _ = self.src(sequence=1)
+        st = self._store_with()
+        self.assertTrue(st.apply(s1)["applied"])
+        self.assertEqual(st.active()["manifest"]["key_id"], self.key.key_id)
+
+        # 2. Add Key B to the trust store and rotate to seq 2 signed by Key B.
+        key_b = fx.TestKey(use_openssl=not HAVE_CRYPTO)
+        self.addCleanup(key_b.cleanup)
+        key_b.write_pub(self.keys_dir)
+        st = self._store_with(keys=d.load_keys(self.keys_dir))
+        s2, _ = self._src_with_key(key_b, sequence=2)
+        self.assertTrue(st.apply(s2)["applied"])
+        self.assertEqual(st.active()["manifest"]["sequence"], 2)
+        self.assertEqual(st.active()["manifest"]["key_id"], key_b.key_id)
+
+        # 3. Revoke Key A: seq 2 (signed by Key B) stays active; seq 3 signed by revoked Key A is
+        #    rejected by BOTH Python and direct Rust wcos-verify; seq 3 signed by Key B succeeds.
+        open(os.path.join(self.keys_dir, self.key.key_id + ".revoked"), "w").close()
+        st = self._store_with(keys=d.load_keys(self.keys_dir))
+        self.assertEqual(st.active()["manifest"]["sequence"], 2)
+        s3_old, _ = self._src_with_key(self.key, sequence=3)
+        self.assert_rejected_unchanged(st, s3_old, "unknown_key")
+        self._rust_rejects(s3_old, "unknown_key", highest_sequence=2, last_time=NOW, now=NOW)
+        s3_new, _ = self._src_with_key(key_b, sequence=3)
+        self.assertTrue(st.apply(s3_new)["applied"])
+        self.assertEqual(st.active()["manifest"]["sequence"], 3)
+
+        # 4. Revoking Key B too leaves 0 usable keys (load_keys fails closed).
+        open(os.path.join(self.keys_dir, key_b.key_id + ".revoked"), "w").close()
+        with self.assertRaises(d.DefinitionsError) as cm:
+            d.load_keys(self.keys_dir)
+        self.assertEqual(cm.exception.code, "unknown_key")
+
+        # 5. Adding Key C while Keys A and B are revoked: existing slots are invalid (no_definitions),
+        #    and seq 4 signed by Key C recovers cleanly across both Python and Rust.
+        key_c = fx.TestKey(use_openssl=not HAVE_CRYPTO)
+        self.addCleanup(key_c.cleanup)
+        key_c.write_pub(self.keys_dir)
+        st = self._store_with(keys=d.load_keys(self.keys_dir))
+        with self.assertRaises(d.DefinitionsError) as cm:
+            st.active()
+        self.assertEqual(cm.exception.code, "no_definitions")
+        s4, _ = self._src_with_key(key_c, sequence=4)
+        self.assertTrue(st.apply(s4)["applied"])
+        self.assertEqual(st.active()["manifest"]["sequence"], 4)
+        self.assertEqual(st.active()["manifest"]["key_id"], key_c.key_id)
+
+    def test_real_binary_rollback_keeps_replay_and_downgrade_protection(self):
+        st = self._store_with()
+        s1, _ = self.src(sequence=1)
+        s2, _ = self.src(sequence=2)
+        self.assertTrue(st.apply(s1)["applied"])
+        self.assertTrue(st.apply(s2)["applied"])
+        st.rollback()
+        self.assertEqual(st.active()["manifest"]["sequence"], 1)
+        self.assertEqual(st.load_state()["highest_sequence"], 2)
+
+        # Replay of seq 2 and downgrade to seq 1 are rejected by BOTH Python and direct Rust.
+        for bad in (s2, s1):
+            self.assert_rejected_unchanged(st, bad, "rollback")
+            self._rust_rejects(bad, "rollback", highest_sequence=2, last_time=NOW, now=NOW)
+        self.assertEqual(st.active()["manifest"]["sequence"], 1)
+
+        # seq 3 advances cleanly across both verifiers.
+        s3, _ = self.src(sequence=3)
+        self.assertTrue(st.apply(s3)["applied"])
+        self.assertEqual(st.active()["manifest"]["sequence"], 3)
+
+    def test_real_binary_failed_health_check_rolls_back_and_blocks_replay(self):
+        st_ok = self._store_with(health_check=lambda _slot: None)
+        s1, _ = self.src(sequence=1)
+        self.assertTrue(st_ok.apply(s1)["applied"])
+
+        def fail_hc(_slot):
+            raise RuntimeError("simulated engine health failure")
+
+        st_fail = self._store_with(health_check=fail_hc)
+        s2, _ = self.src(sequence=2)
+        with self.assertRaises(d.DefinitionsError) as cm:
+            st_fail.apply(s2)
+        self.assertEqual(cm.exception.code, "health_check_failed")
+        self.assertEqual(st_ok.active()["manifest"]["sequence"], 1)
+        self.assertEqual(st_ok.load_state()["highest_sequence"], 2)
+
+        # Replaying seq 2 after auto-rollback is rejected by both Python and direct Rust.
+        self.assert_rejected_unchanged(st_ok, s2, "rollback")
+        self._rust_rejects(s2, "rollback", highest_sequence=2, last_time=NOW, now=NOW)
+
+        # seq 3 with a passing health check succeeds.
+        s3, _ = self.src(sequence=3)
+        self.assertTrue(st_ok.apply(s3)["applied"])
+        self.assertEqual(st_ok.active()["manifest"]["sequence"], 3)
+
+    def test_real_binary_expiry_future_and_clock_rollback_parity(self):
+        clock = [NOW]
+        st = self._store_with(now=lambda: clock[0])
+
+        # Exact expiry boundary: expires == NOW rejected by both; expires == NOW + 1 accepted by both.
+        s_exp, _ = self.src(sequence=1, created=NOW - 10, expires=NOW)
+        self.assert_rejected_unchanged(st, s_exp, "expired")
+        self._rust_rejects(s_exp, "expired", highest_sequence=0, last_time=0, now=NOW)
+
+        # Exact future-dated boundary: created == NOW + CLOCK_SKEW + 1 rejected by both.
+        s_fut, _ = self.src(sequence=1, created=NOW + d.CLOCK_SKEW + 1, expires=NOW + 10 * 86400)
+        self.assert_rejected_unchanged(st, s_fut, "not_yet_valid")
+        self._rust_rejects(s_fut, "not_yet_valid", highest_sequence=0, last_time=0, now=NOW)
+
+        # created == NOW + CLOCK_SKEW accepted by both (installs seq 1 at last_time = NOW).
+        s1, _ = self.src(sequence=1, created=NOW + d.CLOCK_SKEW, expires=NOW + 10 * 86400)
+        self.assertTrue(st.apply(s1)["applied"])
+
+        # Clock rollback: now == NOW - CLOCK_SKEW - 1 rejected by both Python and direct Rust.
+        s2, _ = self.src(sequence=2, created=NOW - 10 * 86400, expires=NOW + 10 * 86400)
+        clock[0] = NOW - d.CLOCK_SKEW - 1
+        self.assert_rejected_unchanged(st, s2, "clock")
+        self._rust_rejects(s2, "clock", highest_sequence=1, last_time=NOW, now=clock[0])
+
+        # Exact skew edge: now == NOW - CLOCK_SKEW accepted by both.
+        clock[0] = NOW - d.CLOCK_SKEW
+        self.assertTrue(st.apply(s2)["applied"])
+        self.assertEqual(st.active()["manifest"]["sequence"], 2)
 
 
 if __name__ == "__main__":

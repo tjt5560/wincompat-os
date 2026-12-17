@@ -326,6 +326,9 @@ def build_cases(c):
     c.keys_case("keys: revoked", lambda kd: (k.write_pub(kd), open(os.path.join(kd, kid + ".revoked"), "w").close()))
     c.keys_case("keys: revoked other key, ours fine", lambda kd: (k.write_pub(kd), c.other.write_pub(kd),
                                                                   open(os.path.join(kd, c.other.key_id + ".revoked"), "w").close()))
+    c.keys_case("keys: rotation (two active keys, ours signs)", lambda kd: (k.write_pub(kd), c.other.write_pub(kd)))
+    c.keys_case("keys: rotation (ours revoked, other active)", lambda kd: (k.write_pub(kd), c.other.write_pub(kd),
+                                                                           open(os.path.join(kd, kid + ".revoked"), "w").close()))
     c.keys_case("keys: id does not match key", lambda kd: (k.write_pub(kd), open(os.path.join(kd, "0123456789abcdef.pub"), "w")
                                                            .write("ed25519 " + base64.b64encode(bytes(32)).decode() + "\n")))
     c.keys_case("keys: rsa key file", lambda kd: open(os.path.join(kd, kid + ".pub"), "w").write("rsa AAAA"))
@@ -520,7 +523,17 @@ def main():
                     print(f"DIFFER  python={py} rust={rs}  {label}")
             print(f"parity: {len(c.cases)} cases, {agree} agree ({accepted} accepted, {agree - accepted} rejected), "
                   f"{len(differ)} differ")
-            return 1 if differ else 0
+            if differ:
+                return 1
+            rvb = os.path.join(SP, "tests", "test_rust_verifier_backend.py")
+            env = dict(os.environ, WCOS_VERIFY_BIN=os.path.abspath(binary), PYTHONDONTWRITEBYTECODE="1")
+            env.pop("WCOS_VERIFY_NO_BUILD", None)
+            cp = subprocess.run([sys.executable, rvb], env=env, capture_output=True, text=True)
+            if cp.returncode != 0:
+                print(cp.stdout)
+                print(cp.stderr)
+                return 1
+            return 0
         finally:
             c.key.cleanup()
             c.other.cleanup()
