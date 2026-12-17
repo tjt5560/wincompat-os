@@ -50,6 +50,27 @@ python3 testing/smoke/smoke.py --tags fast --require-non-root   # refuse to run 
   line and exit 77, which smoke.py records as SKIP. On the box (uid 1000, TCG) all three passed with
   `--require-non-root` on 2026-12-17 (results `20261217-172145-box-570e`, `20261217-172501-box-e0b8`,
   `20261217-172648-box-e3b9`).
+- **Expected failures (`expected_failure`):** a `[[test]]` entry may set `expected_failure = "reason"`
+  (non-empty string) or `expected_failure = true` to track a known quirk, for example a Phase 2 app
+  compatibility issue. Omitted, `false` or `""` means a normal test; any other type or a blank string
+  is a suite error (smoke.py exits before running). For a marked entry:
+  - a result that would be `fail` or `timeout` becomes `xfail`; the result keeps the underlying
+    reason in `reason` (prefixed `XFAIL (<reason>):`) and records `underlying_status`;
+  - a result that would be `pass` becomes `xpass` (unexpected pass), and smoke.py prints a
+    `smoke: WARNING: XPASS ...` line naming the tests, so the marker can be reviewed and removed;
+  - a result that would be `skip` (missing `requires`, skip exit code) stays `skip`.
+
+  Neither `xfail` nor `xpass` changes the exit code, so a fix landing before `suite.toml` is updated
+  does not turn CI red. `--strict-xpass` makes any `xpass` exit 1 (and a `<failure type="xpass">` in
+  JUnit). The console prints `XFAIL` / `XPASS` in the status column. The summary line stays
+  `smoke: N passed, M failed, K skipped` when there are no xfails or xpasses, and appends
+  `, X xfail` / `, Y xpass` (after `, T timed out`, if any) when they are non-zero. `summary.json`
+  `counts` always includes `xfail` and `xpass` (0 when none); each marked result carries
+  `expected_failure` (the reason, or `"expected failure"` for `true`), and unmarked results do not.
+  In `junit.xml`, an `xfail` is `<skipped type="xfail" message="XFAIL ..."/>` and is counted in the
+  suite's `skipped` attribute; an `xpass` is a passing `<testcase>` with `<system-out>XPASS: ...`.
+  Suite `<property>` entries `xfail` and `xpass` give the counts. `--list` notes marked entries.
+  Import mode applies the same rule to the judged log.
 - **Run id:** `YYYYmmdd-HHMMSS-<runner>-<4 hex>`, created with an exclusive `mkdir`; concurrent runs never
   collide. `testing/results/latest` is switched atomically (local runs only; imports use
   `testing/results/latest-import`).

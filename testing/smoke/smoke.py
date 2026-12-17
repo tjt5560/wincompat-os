@@ -52,11 +52,19 @@ the automake convention; per-entry `skip_exit_code = N`, or `skip_exit_code = fa
 recorded as "skip", with the reason taken from the first output line starting with "SKIP:" (else
 "exit N (skip exit code)"). An entry whose expect_exit equals its skip exit code is not skipped.
 
-Statuses: pass | fail | skip | timeout.  A timeout is its own status (exit recorded as 124, the
+Expected failure: an entry may set expected_failure = "reason" (non-empty string) or
+expected_failure = true to track a known quirk. If such a test would fail or time out it is
+recorded as "xfail" (the underlying reason is kept); if it would pass it is recorded as "xpass"
+(unexpected pass: the marker can probably be removed); if it would skip it stays "skip". Neither
+xfail nor xpass fails the suite, unless --strict-xpass is given (then xpass exits 1). Import mode
+applies the same rule to the judged log.
+
+Statuses: pass | fail | skip | timeout | xfail | xpass.  A timeout is its own status (exit recorded as 124, the
 GNU timeout convention, never null) and counts as a failure for the process exit code; the whole
 process tree of the test is killed so no orphans (e.g. a QEMU) keep running.
 
-Exit code: 0 if no test failed or timed out (skips are allowed), 1 otherwise.
+Exit code: 0 if no test failed or timed out (skips, xfails and xpasses are allowed), 1 otherwise
+(also 1 on xpass with --strict-xpass).
 
 Run ids are <YYYYmmdd-HHMMSS>-<runner>-<4 hex>, created with an exclusive mkdir, so concurrent runs in the
 same second never collide. summary.json (schema 3) records what is needed to reproduce a run: git
@@ -94,6 +102,45 @@ def skip_reason(out, code):
         if line.lstrip().startswith("SKIP:"):
             return line.strip()
     return f"exit {code} (skip exit code)"
+
+
+def expected_failure(t):
+    """The expected_failure reason for this entry, or None if it is a normal test.
+
+    expected_failure = "reason" (non-empty) or true marks the entry; omitted, false or "" means a
+    normal test. Any other type or a blank string is a suite error."""
+    if "expected_failure" not in t:
+        return None
+    v = t["expected_failure"]
+    if v is False:
+        return None
+    if v is True:
+        return "expected failure"
+    if isinstance(v, str):
+        if v == "":
+            return None
+        if v.strip():
+            return v.strip()
+    raise ValueError(f"{t['name']}: expected_failure must be a non-empty reason string, true, false "
+                     f"or omitted, got {v!r}")
+
+
+def apply_expected_failure(t, res):
+    """Turn a judged result into xfail/xpass when the entry sets expected_failure."""
+    ef = expected_failure(t)
+    if ef is None:
+        return res
+    res["expected_failure"] = ef
+    if res["status"] in ("fail", "timeout"):
+        res["underlying_status"] = res["status"]
+        res["status"] = "xfail"
+        res["reason"] = f"XFAIL ({ef}): {res['reason']}" if res["reason"] else f"XFAIL ({ef})"
+    elif res["status"] == "pass":
+        res["underlying_status"] = "pass"
+        res["status"] = "xpass"
+        res["reason"] = (f"XPASS: unexpected pass, expected failure ({ef}) no longer fails; "
+                         "remove the expected_failure marker")
+    return res  # skip stays skip: the test did not run
 
 
 RUNNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
@@ -295,8 +342,8 @@ def run_test(t, outdir):
     base = {"name": name, "cmd": t["cmd"], "tags": t.get("tags", [])}
     missing = [r for r in t.get("requires", []) if not shutil.which(r)]
     if missing:
-        return add_test_accel(t, {**base, "status": "skip", "reason": "missing " + ", ".join(missing),
-                                  "seconds": 0.0}, "")
+        return apply_expected_failure(t, add_test_accel(
+            t, {**base, "status": "skip", "reason": "missing " + ", ".join(missing), "seconds": 0.0}, ""))
     limit = t.get("timeout", 120)
     start = time.monotonic()
     p = subprocess.Popen(["bash", "-c", t["cmd"]], cwd=ROOT, stdin=subprocess.DEVNULL, text=True,
@@ -326,7 +373,7 @@ def run_test(t, outdir):
     allb = booted_images(out)
     if allb:
         res["booted_images"] = allb
-    return add_test_accel(t, res, out)
+    return apply_expected_failure(t, add_test_accel(t, res, out))
 
 
 def add_test_accel(t, res, out):
@@ -403,9 +450,10 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
     try:
         data = src.read_bytes()
     except OSError as e:
-        return add_test_accel(t, {**res, "status": "fail", "reason": f"cannot read log {src}: {e.strerror}",
-                                  "seconds": 0.0,
-                "exit": exit_code, "source_log_sha256": None, "copied_log": None, "wcos_run": None}, "")
+        return apply_expected_failure(t, add_test_accel(
+            t, {**res, "status": "fail", "reason": f"cannot read log {src}: {e.strerror}",
+                "seconds": 0.0,
+                "exit": exit_code, "source_log_sha256": None, "copied_log": None, "wcos_run": None}, ""))
     sha = hashlib.sha256(data).hexdigest()
     stem = re.sub(r"[^A-Za-z0-9._-]", "_", name)
     copy_name, k = f"{stem}.log", 2
@@ -443,13 +491,20 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
     allb = booted_images(out)
     if allb:
         res["booted_images"] = allb
-    return add_test_accel(t, res, out)
+    return apply_expected_failure(t, add_test_accel(t, res, out))
 
 
-def write_junit(results, path, meta):
+def write_junit(results, path, meta, strict_xpass=False):
     n = lambda s: str(sum(r["status"] == s for r in results))
-    suite = ET.Element("testsuite", name="wcos-smoke", tests=str(len(results)), failures=n("fail"),
-                       errors=n("timeout"), skipped=n("skip"), timestamp=meta["started"],
+    # xfail is reported as <skipped type="xfail"> and counted in the suite's skipped attribute, so
+    # dashboards do not treat a tracked expected failure as red. xpass stays a plain passing testcase
+    # (with an XPASS system-out) unless --strict-xpass, when it becomes <failure type="xpass">.
+    suite = ET.Element("testsuite", name="wcos-smoke", tests=str(len(results)),
+                       failures=str(sum(r["status"] == "fail" for r in results)
+                                    + (sum(r["status"] == "xpass" for r in results) if strict_xpass else 0)),
+                       errors=n("timeout"),
+                       skipped=str(sum(r["status"] in ("skip", "xfail") for r in results)),
+                       timestamp=meta["started"],
                        time=str(round(sum(r["seconds"] for r in results), 2)))
     props = ET.SubElement(suite, "properties")
     for k in ("git_full", "dirty", "runner_id", "run_id", "runner_label", "mode"):
@@ -458,6 +513,8 @@ def write_junit(results, path, meta):
     m = meta["machine"]
     for k in ("hostname", "os", "platform", "cpu_model", "qemu_accel"):
         ET.SubElement(props, "property", name=f"machine.{k}", value="" if m[k] is None else str(m[k]))
+    for k in ("xfail", "xpass"):
+        ET.SubElement(props, "property", name=k, value=n(k))
     for r in results:
         tc = ET.SubElement(suite, "testcase", classname="smoke", name=r["name"], time=str(r["seconds"]))
         if r["status"] == "fail":
@@ -466,9 +523,16 @@ def write_junit(results, path, meta):
             ET.SubElement(tc, "error", type="timeout", message=r["reason"])
         elif r["status"] == "skip":
             ET.SubElement(tc, "skipped", message=r["reason"])
-        if r.get("warnings"):
+        elif r["status"] == "xfail":
+            ET.SubElement(tc, "skipped", type="xfail", message=r["reason"])
+        elif r["status"] == "xpass" and strict_xpass:
+            ET.SubElement(tc, "failure", type="xpass", message=r["reason"])
+        notes = (["WARNING: " + w for w in r["warnings"]] if r.get("warnings") else [])
+        if r["status"] == "xpass":
+            notes.append(r["reason"])
+        if notes:
             so = ET.SubElement(tc, "system-out")
-            so.text = "\n".join("WARNING: " + w for w in r["warnings"])
+            so.text = "\n".join(notes)
     ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)
 
 
@@ -606,6 +670,7 @@ def select(suite_path, tags, only, exclude=frozenset()):
         seen.add(t["name"])
         try:
             skip_exit_code(t)
+            expected_failure(t)
         except ValueError as e:
             sys.exit(f"smoke: {suite_path}: {e}")
     want = None if "all" in tags else set(tags)
@@ -621,6 +686,9 @@ def list_tests(all_tests, selected):
         notes = ("would SKIP: missing " + ", ".join(missing)) if missing else ""
         if t.get("requires"):
             notes = (notes + "; " if notes else "") + "requires " + ",".join(t["requires"])
+        ef = expected_failure(t)
+        if ef is not None:
+            notes = (notes + "; " if notes else "") + "expected failure: " + ef
         print(f"{t['name']:<36} {','.join(t.get('tags', [])):<26} {str(t.get('timeout', 120)) + 's':>7}  {notes}")
     print(f"smoke: {len(sel)} of {len(all_tests)} tests selected")
 
@@ -660,6 +728,8 @@ def main():
                     help="runner/machine label (default: $WCOS_RUNNER, else 'box' on Linux)")
     ap.add_argument("--require-non-root", action="store_true",
                     help="refuse to run as uid 0 or euid 0 (exit 2 before creating a run directory)")
+    ap.add_argument("--strict-xpass", action="store_true",
+                    help="exit 1 if a test marked expected_failure passes (XPASS); by default XPASS only warns")
     ap.add_argument("--import-log", action="append", default=[], metavar="PATH",
                     help="import mode: log produced on another machine (repeatable)")
     ap.add_argument("--entry", action="append", default=[], metavar="NAME",
@@ -675,8 +745,8 @@ def main():
         if not (len(a.import_log) == len(a.entry) == len(a.exit_code)) or not a.import_log:
             ap.error("import mode needs the same number of --import-log, --entry and --exit-code "
                      f"(got {len(a.import_log)}, {len(a.entry)}, {len(a.exit_code)})")
-        if a.list or a.only or a.require_non_root or a.tags != "fast" and "--tags" in " ".join(sys.argv[1:]):
-            ap.error("--tags/--only/--list/--require-non-root cannot be combined with import mode")
+        if a.list or a.only or a.require_non_root or a.strict_xpass or a.tags != "fast" and "--tags" in " ".join(sys.argv[1:]):
+            ap.error("--tags/--only/--list/--require-non-root/--strict-xpass cannot be combined with import mode")
     elif a.machine_host is not None:
         ap.error("--machine-host is only valid with --import-log")
     try:
@@ -721,7 +791,8 @@ def main():
             results.append(r)
             print(f"{r['status'].upper():5} {r['name']:<36} {r['seconds']:7.2f}s  {r['reason']}", flush=True)
         executed = [t for t, r in zip(tests, results) if r["status"] != "skip"]
-    counts = {s: sum(r["status"] == s for r in results) for s in ("pass", "fail", "skip", "timeout")}
+    counts = {s: sum(r["status"] == s for r in results)
+              for s in ("pass", "fail", "skip", "timeout", "xfail", "xpass")}
     meta = {"run_id": run_id, "started": started.isoformat(timespec="seconds"), **git_state(), **runner_info(),
             "runner_label": label, "machine": machine_info(label), "mode": "import" if importing else "run"}
     if importing:
@@ -769,16 +840,24 @@ def main():
                                "source_log_sha256": r["source_log_sha256"], "copied_log": r["copied_log"],
                                "exit_code_arg": r["exit"], "wcos_run": r["wcos_run"]} for r in results]
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
-    write_junit(results, outdir / "junit.xml", meta)
+    write_junit(results, outdir / "junit.xml", meta, strict_xpass=a.strict_xpass)
     set_latest(results_root, run_id, "latest-import" if importing else "latest")
     c = counts
     extra = f", {c['timeout']} timed out" if c["timeout"] else ""
+    # unchanged line when no entry uses expected_failure; xfail/xpass counts only appear when non-zero
+    extra += f", {c['xfail']} xfail" if c["xfail"] else ""
+    extra += f", {c['xpass']} xpass" if c["xpass"] else ""
     print(f"smoke: {c['pass']} passed, {c['fail']} failed, {c['skip']} skipped{extra}  -> {rel(outdir)}"
           f"  [runner {label}, accel {meta['machine']['qemu_accel']}]")
+    xp = [r["name"] for r in results if r["status"] == "xpass"]
+    if xp:
+        print("smoke: " + ("ERROR" if a.strict_xpass else "WARNING")
+              + ": XPASS (marked expected_failure but passed; check whether the marker can be removed): "
+              + ", ".join(xp))
     if summary["accel_mixed_tests"]:
         print("smoke: WARNING: mixed accel (more than one accel= value in one test's output) in: "
               + ", ".join(summary["accel_mixed_tests"]))
-    return 1 if (c["fail"] or c["timeout"]) else 0
+    return 1 if (c["fail"] or c["timeout"] or (a.strict_xpass and c["xpass"])) else 0
 
 
 if __name__ == "__main__":
