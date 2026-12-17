@@ -295,6 +295,32 @@ forbid_stdout = ["  FAIL "]
 tags = ["fast", "kernel"]
 timeout = 60
 
+# Kernel's tester VM image preview packager: offline unit tests of kernel/preview/package-vm-preview.sh and
+# run-wcos-vm.sh (synthetic 4 MB image, fake qemu-system-x86_64, no sudo, no KVM, no network). Needs qemu-img,
+# python3, tar, gzip and sha256sum. The count depends on the host: 20 passed with shellcheck installed (the
+# box), 18 without it, so the expect is count-agnostic. "  FAIL " is the script's own failure line.
+# About 0.65 s on the box.
+[[test]]
+name = "kernel.preview.package-vm"
+cmd = "kernel/preview/tests/test_package_vm_preview.sh"
+expect_stdout = ["test_package_vm_preview: ", " passed, 0 failed"]
+forbid_stdout = ["  FAIL "]
+requires = ["bash", "qemu-img", "python3", "tar", "gzip", "sha256sum"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's hardware-baseline measurement script: offline unit tests of kernel/baseline/measure-hardware-baseline.py
+# (serial log parsing, no QEMU). unittest output plus the summary line below. Count-agnostic expect.
+# About 0.1 s on the box.
+[[test]]
+name = "kernel.baseline.hardware"
+cmd = "python3 kernel/baseline/tests/test_hardware_baseline.py"
+expect_stdout = ["test_hardware_baseline: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
 # Kernel's WCOS_WINE=1 image variant and its wcos-user account: static host checks of the WCOS_WINE=1 systemd image variant (no QEMU, no root).
 # The image checks only run when WCOS_WINE_IMAGE=<img> is set (56 passed); without it the test prints
 # "skip image check" and 50 passed, whether or not work/wcos-systemd-wine.img exists. env -u keeps it
