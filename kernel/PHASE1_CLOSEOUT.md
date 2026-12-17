@@ -182,7 +182,7 @@ exit 5 counts (10/0, 9/0).
 
 Coordinator decision (Phase 1 closed / not closed), date and time (ET):
 
-______________________________________________
+**Coordinator, 2026-12-16, Phase 1 closed.** (Signed 2026-12-16 20:45 EST; see decision note D-0038 in docs/decisions/.)
 
 ## Next steps / decisions needed
 

@@ -1,5 +1,21 @@
 # Next actions and blockers (as of Dec 14, 2026)
 
+## Phase 2 plan for Thu Dec 17, 2026 (late afternoon and evening) *(Updated 2026-12-16 20:45 EST)*
+
+Phase 1 was closed on 2026-12-16 (Coordinator sign-off; decision note
+[D-0038](decisions/D-0038-phase1-closed.md)), and **Phase 2 is now the current phase**. Plan for
+Thu Dec 17, late afternoon and evening:
+
+| Team | Plan for Thu Dec 17 |
+|---|---|
+| Compat | App list in order: Notepad++, 7-Zip, PuTTY, WinSCP, 3 consecutive passes each, plus one 32-bit GUI app and one 32-bit console app |
+| Testing | Make the test PC the primary build-and-test machine with a job queue, and run the full suite as a non-admin (normal) user |
+| Kernel | A/B rollback under KVM, the ab-rollback smoke entries, and cutting the ~56 s Wine setup |
+| Security | fwcheck under KVM on the test PC |
+| Coordinator | Push leftover cleanup, keep CI green, and plan the tester VM image preview for Dec 20 to 23 |
+
+Carry-overs from Phase 1 are listed in D-0038. The older lists below are kept as they are.
+
 ## Ordered next steps (re-sequenced order of [PROJECT_PLAN.md](PROJECT_PLAN.md), b2d872f; added Dec 14, 2026, 21:15)
 
 The lists further down are kept as they are; this section only puts the current work in the

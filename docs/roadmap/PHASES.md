@@ -91,12 +91,16 @@ Tracked as a next action in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md) (after the tea
 
 ---
 
-## Current Status (as of 2026-12-15 21:00 ET)
+## Current Status (as of 2026-12-16 20:45 EST)
 
-**WCOS is in Phase 1 (Reliable Guest Environment), and all six of its exits now have recorded
-runs.** Exits 2 to 5 are met in emulated QEMU, exit 1 is met under KVM on the test PC, and exit 6 is
-met on both machines. Phase 1 has not yet been formally closed, and Phase 2 is not yet marked as the
-current phase.
+**WCOS is in Phase 2 (Core Compatibility Expansion). Phase 1 (Reliable Guest Environment) was
+closed on 2026-12-16** with the Coordinator's sign-off ([decision note D-0038](../decisions/D-0038-phase1-closed.md)).
+All six Phase 1 exits are met: exits 2 to 5 in emulated QEMU, exit 1 under KVM on the test PC, and
+exit 6 on both machines. On 2026-12-16, exit 5 was also rerun on a clean tree under KVM on the test
+PC (bootcheck 10/0, watchdog 9/0) and signed off, and the slot-B rollback checks were added to
+`make smoke-all`. *(Updated 2026-12-16 20:45 EST)*
+
+The Phase 1 exit table below is kept from 2026-12-15 21:00 ET.
 
 | Exit | Status | Evidence |
 |---|---|---|
@@ -107,8 +111,14 @@ current phase.
 | 5. Bless-boot and rollback | **Met** (emulated) | A/B rollback test bootcheck 10/0 and watchdog 9/0 (Kernel fd20ab9) |
 | 6. `make smoke` 0 failed on both machines | **Met** (both machines) | Test PC under KVM: `make smoke-all` 35 passed, 0 failed, 3 skipped, rc=0, clean tree at e155d27, 19:31 to 19:39 ET (Testing 6c5cd26). Box: clean worktree `make smoke` 24 passed, 0 failed, 2 skipped at e155d27 |
 
-All six exits have recorded runs. Formally closing Phase 1 is still to be confirmed. Owners: Kernel
-and Testing. (est. ~Dec 16, rough)
+All six exits have recorded runs. Phase 1 was formally closed by the Coordinator on 2026-12-16
+(see [kernel/PHASE1_CLOSEOUT.md](../../kernel/PHASE1_CLOSEOUT.md)). *(Updated 2026-12-16 20:45 EST)*
+
+**Action 0.1 sign-off (2026-12-16):** action 0.1 (systemd-based UEFI guest image with `-smp 4` and
+a supervised-service kill/restart within 2 s) is signed off. `boot.qemu.systemd-image` passed 13/0
+in three emulated runs on the build machine, with heartbeat restarts of 1319, 1136 and 1162 ms
+against the 2000 ms limit, and in a KVM rerun on the test PC (13/0, restart 1086 ms). Details:
+`kernel/systemd-image/README.md`, section "0.1 status". *(Updated 2026-12-16 20:45 EST)*
 
 Earlier today, 7-Zip through the launch scan as `wcos-user` timed out in Wine's first-run prefix
 setup under emulation (600 s budget, image 3be4c3d0). It later passed on the rebuilt image 8e5d43ab,
@@ -175,11 +185,11 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-15 21:00 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-16 20:45 EST) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
-| 1 | Reliable Guest Environment | **Current; all six exits met:** exits 2 to 5 (emulated); exit 1 under KVM on the test PC (kernel 10/10, wine-7zip 3/3 at 24/0); exit 6 on both machines. Formal close still to be confirmed | exits met ~Dec 15, 2026 |
-| 2 | Core Compatibility Expansion | Started early: psftp and WinSCP checks now run; 5-app list passes at 24/0 (emulated) | est. mid-Dec 2026 to early Jan 2027 |
+| 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
+| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: psftp and WinSCP checks now run; 5-app list passes at 24/0 (emulated) | est. mid-Dec 2026 to early Jan 2027 |
 | 3 | Desktop Shell v1 | Not started (mockup only; KDE Plasma research in progress) | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Not started as a phase (prototypes run in the test image) | est. Feb to Apr 2027 |
 | 5 | Installer & Dual-Boot Excellence | Not started (spec only) | est. Apr to Jun 2027 |
@@ -218,7 +228,7 @@ real Windows GUI app.
 
 ---
 
-## Phase 1: Reliable Guest Environment (current)
+## Phase 1: Reliable Guest Environment (closed)
 
 **Goal:** a guest that boots the same way every time, on the test PC under KVM and in TCG,
 runs apps as a normal user, isolates apps from each other, and starts with the firewall
@@ -260,7 +270,10 @@ defaults in place.
 met under KVM on the test PC (kernel 10/10, wine-7zip 3/3 at 24/0, Testing 2c1b8db); exit 6 met on
 the box and on the test PC (test PC `smoke-all` 35 passed, 0 failed, 3 skipped at e155d27, Testing
 6c5cd26). Formal close still to be confirmed. See
-[Current Status](#current-status-as-of-2026-12-15-2100-et).
+[Current Status](#current-status-as-of-2026-12-16-2045-est).
+
+**Closed 2026-12-16:** the Coordinator signed off Phase 1 ("Coordinator, 2026-12-16, Phase 1
+closed"). *(Updated 2026-12-16 20:45 EST)*
 
 **Tester preview path** *(rough estimates)*: a QEMU VM image preview becomes possible once Phase 1
 is closed (est. late Dec 2026); a desktop preview after Phase 3 (est. ~Mar 2027); a USB installer
@@ -268,7 +281,7 @@ for outside testers after Phase 5 (est. ~mid 2027).
 
 ---
 
-## Phase 2: Core Compatibility Expansion
+## Phase 2: Core Compatibility Expansion (current)
 
 **Goal:** the everyday Windows apps in the decided order run reliably, 32-bit support is
 confirmed, and users can see compatibility status.
@@ -472,6 +485,9 @@ starting point.
 ---
 
 ## Changelog
+- **2026-12-16 20:45 EST:** Phase 1 closed with the Coordinator's sign-off (decision note D-0038);
+  action 0.1 sign-off recorded; Phase 2 marked as the current phase; Current Status and overview
+  table updated.
 - **2026-12-15 00:02 ET:** phased plan created; current phase recorded as Phase 1.
 - **2026-12-15 00:05 ET:** linked FUTURE_STRUCTURE.md from Phase 6; added a brief Phase 7+
   research horizon.

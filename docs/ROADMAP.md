@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-15 21:00 ET.**
+> **Last updated: 2026-12-16 20:45 EST.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -17,8 +17,8 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 | Phase | Name | Status (2026-12-15 21:00 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
-| 1 | Reliable Guest Environment | **All six exits met**: exits 2 to 5 in emulation; exit 1 under KVM on the test PC (~17:50 to 18:00 ET); exit 6 on both machines (~19:40 ET). Formal sign-off pending (see below) | exits met ~Dec 15, 2026 |
-| 2 | Core Compatibility Expansion | Started early: the 5-app list passes in emulated tests | est. mid-Dec 2026 to early Jan 2027 |
+| 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). *Updated 2026-12-16 20:45 EST* | closed 2026-12-16 |
+| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: the 5-app list passes in emulated tests. *Updated 2026-12-16 20:45 EST* | est. mid-Dec 2026 to early Jan 2027 |
 | 3 | Desktop Shell v1 | Mockup only; design and research in progress | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
 | 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
@@ -27,7 +27,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 **Tester preview path** *(estimates)*:
 1. **VM image preview** (a QEMU virtual machine image for technical testers) becomes possible once
-   Phase 1 is fully closed. All six Phase 1 exits are now met. Est. ~Dec 20 to 23, 2026.
+   Phase 1 is fully closed. Phase 1 was closed on 2026-12-16. Est. ~Dec 20 to 23, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -39,11 +39,11 @@ America/Toronto (ET). Completion times come from the commit time, rounded to 10 
 
 ---
 
-## Phase 1 status in detail (2026-12-15 21:00 ET)
+## Phase 1 status in detail (2026-12-15 21:00 ET; closed 2026-12-16, *Updated 2026-12-16 20:45 EST*)
 
 Phase 1 goal: a guest that boots the same way every time, on the test PC under KVM and in
 emulation, runs apps as a normal user, keeps apps apart and starts with the firewall defaults in
-place. Exit criteria are in [PHASES.md](roadmap/PHASES.md#phase-1-reliable-guest-environment-current).
+place. Exit criteria are in [PHASES.md](roadmap/PHASES.md#phase-1-reliable-guest-environment-closed).
 
 | Exit | What it asks | Status | Evidence |
 |---|---|---|---|
@@ -57,6 +57,15 @@ place. Exit criteria are in [PHASES.md](roadmap/PHASES.md#phase-1-reliable-guest
 **Phase 1:** all six exits now have recorded runs, the last being exit 6 at ~19:40 ET. Closing
 Phase 1 formally, and moving on to Phase 2 as the current phase, is still to be confirmed. Owners:
 Kernel and Testing.
+
+**Phase 1 closed (2026-12-16, *Updated 2026-12-16 20:45 EST*):** the Coordinator signed off the
+Phase 1 close-out ([kernel/PHASE1_CLOSEOUT.md](../kernel/PHASE1_CLOSEOUT.md)): Phase 1 closed. On
+2026-12-16, exit 5 was also rerun on a clean tree under KVM on the test PC (bootcheck 10/0,
+watchdog 9/0) and signed off, and the slot-B rollback checks were added to `make smoke-all`.
+Action 0.1 (systemd UEFI guest image and supervised-service restart within 2 s) is signed off:
+`boot.qemu.systemd-image` passed 13/0 in three emulated runs on the build machine and in a KVM
+rerun on the test PC. Phase 2 is now the current phase. Decision note:
+[D-0038](decisions/D-0038-phase1-closed.md).
 
 The KVM speed-up is real: the security image booted in about 26 s under KVM against about 87 s in
 emulation, and the 7-Zip launcher test's first start took about 6 s under KVM against about a minute
@@ -259,8 +268,9 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
-- **Confirm Phase 1 closed**, now that all six exits have recorded runs, and start Phase 2 as the
-  current phase. Owners: Coordinator, Kernel, Testing. (est. ~Dec 16)
+- **Phase 2 (current since 2026-12-16):** the Phase 2 plan for Thu Dec 17 is in
+  [NEXT_ACTIONS.md](NEXT_ACTIONS.md). Owners: Compat, Testing, Kernel, Security, Coordinator.
+  (*Updated 2026-12-16 20:45 EST*)
 - **VM image preview for technical testers** (QEMU image plus a short how-to). Owners: Kernel,
   Testing, Coordinator. (est. ~Dec 20 to 23)
 - **Record the first public CI run after tonight's push**, including the new `rust` job and the
@@ -452,6 +462,9 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-16 20:45 EST:** Phase 1 closed with the Coordinator's sign-off (decision note D-0038);
+  action 0.1 signed off; Phase 2 marked as the current phase; tester VM image preview path notes
+  the close.
 - **2026-12-15 21:00 ET:**
   - Phase 1: exit 1 recorded as met under KVM on the test PC (kernel 10/10, wine-7zip 3/3 at 24/0)
     and exit 6 as met on both machines (test PC `smoke-all` 35 passed, 0 failed, 3 skipped at

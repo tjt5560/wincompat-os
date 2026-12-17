@@ -64,3 +64,4 @@ index below in step, and commit with the trailer "No-Test: docs only".
 | [D-0035](D-0035-gitleaks-config-owner.md) | Testing owns .gitleaks.toml | 2026-12-15 | Coordinator | accepted |
 | [D-0036](D-0036-licence-allowlist.md) | Licence allow-list for third-party code | 2026-12-15 | Coordinator | accepted |
 | [D-0037](D-0037-test-pc-build-runner.md) | The test PC is the heavy build and test runner | 2026-12-15 | tjt5560 | accepted |
+| [D-0038](D-0038-phase1-closed.md) | Phase 1 closed | 2026-12-16 | Coordinator | accepted |
