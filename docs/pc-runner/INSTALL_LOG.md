@@ -51,3 +51,12 @@ WSL was then shut down and Debian restarted (15:49 ET). After the restart:
 | `/dev/kvm` | present | present (`crw-rw---- root kvm`); a QEMU guest started with `-accel kvm` ran |
 
 Still working after the restart: rustc 1.85.1, cargo 1.85.1, clippy 0.1.85, cargo-deny 0.18.3, QEMU 10.0.13, wine-10.0 (Debian 10.0~repack-6), gitleaks 8.30.1. The existing WSL working directories were left as they were.
+
+## Non-root runner user setup (2026-12-17 16:56 - 17:02 ET)
+
+Set up a normal (non-root) user `wcos` inside WSL Debian on the test mini PC so the smoke suite and `ci_local.sh` can run without root:
+
+- Created user `wcos` (`useradd -m -s /bin/bash wcos`, `uid=1000`, `gid=1000`) with job directory `/home/wcos/wcos-jobs`.
+- Added `wcos` to the `kvm` group (`usermod -aG kvm wcos`); verified `/dev/kvm` is writable by `wcos`.
+- Verified `/etc/subuid` and `/etc/subgid` contain `wcos:100000:65536`; `podman info --format "{{.Host.Security.Rootless}}"` reports `true` and a rootless `podman run --rm` container ran cleanly as `wcos`.
+- Copied the existing pinned Rust 1.85.1 toolchain (`rustc`, `cargo`, `rustfmt`, `clippy`) and `cargo-deny` 0.18.3 from root's toolchain directories into `/home/wcos/.cargo` and `/home/wcos/.rustup` (owned by `wcos:wcos`) and added `$HOME/.cargo/bin` to `/home/wcos/.profile` and `/home/wcos/.bashrc`. No new packages were downloaded from the network.

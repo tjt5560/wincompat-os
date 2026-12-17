@@ -126,8 +126,29 @@ class MissingCargoDeny(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="wcos-no-deny-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep)
-                if d and not os.path.exists(os.path.join(d, "cargo-deny"))]
+        # Keep cargo/rustfmt/clippy on PATH when they share a directory (e.g. ~/.cargo/bin)
+        # with cargo-deny by mirroring that directory without cargo-deny.
+        dirs = []
+        for idx, d in enumerate(os.environ.get("PATH", "").split(os.pathsep)):
+            if not d:
+                continue
+            if os.path.exists(os.path.join(d, "cargo-deny")):
+                mirror = os.path.join(self.tmp, f"bin-{idx}")
+                os.makedirs(mirror, exist_ok=True)
+                try:
+                    entries = os.listdir(d)
+                except OSError:
+                    entries = []
+                for name in entries:
+                    if name == "cargo-deny":
+                        continue
+                    try:
+                        os.symlink(os.path.join(d, name), os.path.join(mirror, name))
+                    except OSError:
+                        pass
+                dirs.append(mirror)
+            else:
+                dirs.append(d)
         self.env = {k: v for k, v in os.environ.items() if k != "WCOS_TEST_RUST"}
         self.env["PATH"] = os.pathsep.join(dirs)
         self.env["CARGO_HOME"] = os.path.join(self.tmp, "cargo-home")
