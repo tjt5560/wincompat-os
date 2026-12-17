@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# Boot a packaged WCOS UEFI preview VM image in QEMU without root/sudo.
+# Never modifies the base image: each run uses a per-run qcow2 overlay and a
+# private copy of OVMF_VARS (unless --persist DIR is passed).
+#
+# Usage:
+#   ./run-wcos-vm.sh [options] [image.qcow2|image.img]
+#
+# Options:
+#   --check              Verify SHA256SUMS (if present), QEMU, and OVMF, then exit 0
+#   --skip-verify        Skip SHA256SUMS verification on startup
+#   --persist DIR        Keep overlay.qcow2 and OVMF_VARS in DIR across runs
+#   --serial-log FILE    Write serial console to FILE instead of the terminal
+#   --mem SIZE           Guest RAM (default: 2G; ramoops assumes >= 2G)
+#   --smp N              Guest vCPUs (default: 4)
+#   --timeout SECS       Optional timeout in seconds (0 = no timeout, default: 0)
+#   --accel kvm|tcg      Force accelerator (default: kvm if /dev/kvm is writable else tcg)
+#   --keep-reboot        Allow guest reboots inside the same QEMU process
+#   --help               Show this help
+#
+# Env overrides: OVMF_CODE, OVMF_VARS, QEMU_ACCEL, QEMU_MEM, QEMU_SMP, QEMU_EXTRA
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+CHECK_ONLY=0
+SKIP_VERIFY=0
+PERSIST_DIR=""
+SERIAL_LOG=""
+MEM="${QEMU_MEM:-2G}"
+SMP="${QEMU_SMP:-4}"
+TIMEOUT_SECS=0
+ACCEL="${QEMU_ACCEL:-}"
+KEEP_REBOOT=0
+IMG=""
+
+usage() {
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) CHECK_ONLY=1; shift ;;
+    --skip-verify) SKIP_VERIFY=1; shift ;;
+    --persist) [ $# -ge 2 ] || { echo "error: --persist needs a directory" >&2; exit 2; }; PERSIST_DIR="$2"; shift 2 ;;
+    --serial-log) [ $# -ge 2 ] || { echo "error: --serial-log needs a file path" >&2; exit 2; }; SERIAL_LOG="$2"; shift 2 ;;
+    --mem) [ $# -ge 2 ] || { echo "error: --mem needs a value" >&2; exit 2; }; MEM="$2"; shift 2 ;;
+    --smp) [ $# -ge 2 ] || { echo "error: --smp needs a value" >&2; exit 2; }; SMP="$2"; shift 2 ;;
+    --timeout) [ $# -ge 2 ] || { echo "error: --timeout needs seconds" >&2; exit 2; }; TIMEOUT_SECS="$2"; shift 2 ;;
+    --accel) [ $# -ge 2 ] || { echo "error: --accel needs kvm or tcg" >&2; exit 2; }; ACCEL="$2"; shift 2 ;;
+    --keep-reboot) KEEP_REBOOT=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "error: unknown option: $1" >&2; exit 2 ;;
+    *) IMG="$1"; shift ;;
+  esac
+done
+if [ $# -gt 0 ] && [ -z "$IMG" ]; then
+  IMG="$1"
+fi
+
+# Auto-detect packaged image next to this script when none was passed
+if [ -z "$IMG" ]; then
+  for cand in "$HERE"/wcos-*.qcow2 "$HERE"/wcos-*.img; do
+    if [ -r "$cand" ]; then
+      IMG="$cand"
+      break
+    fi
+  done
+fi
+if [ -z "$IMG" ] || [ ! -r "$IMG" ]; then
+  echo "error: no readable VM image found (pass path or place wcos-*.qcow2 next to run-wcos-vm.sh)" >&2
+  exit 1
+fi
+IMG="$(realpath "$IMG")"
+
+# Verify SHA256SUMS if present next to this script
+if [ "$SKIP_VERIFY" = 0 ] && [ -f "$HERE/SHA256SUMS" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$HERE" && sha256sum -c --quiet SHA256SUMS) || {
+      echo "error: SHA256SUMS verification failed in $HERE" >&2
+      exit 1
+    }
+  fi
+fi
+
+# Required host tools
+for tool in qemu-system-x86_64 qemu-img; do
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "error: missing required tool '$tool' (install QEMU for x86_64)" >&2
+    exit 1
+  }
+done
+
+# Locate OVMF firmware across common Linux distro paths
+find_first() {
+  for p in "$@"; do
+    if [ -r "$p" ]; then printf '%s' "$p"; return 0; fi
+  done
+  return 1
+}
+
+CODE="${OVMF_CODE:-$(find_first \
+  /usr/share/OVMF/OVMF_CODE_4M.fd \
+  /usr/share/OVMF/OVMF_CODE.fd \
+  /usr/share/edk2/ovmf/OVMF_CODE.fd \
+  /usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd \
+  /usr/share/edk2-ovmf/x64/OVMF_CODE.fd \
+  /usr/share/qemu/ovmf-x86_64-code.bin || true)}"
+
+VARS="${OVMF_VARS:-$(find_first \
+  /usr/share/OVMF/OVMF_VARS_4M.fd \
+  /usr/share/OVMF/OVMF_VARS.fd \
+  /usr/share/edk2/ovmf/OVMF_VARS.fd \
+  /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd \
+  /usr/share/edk2-ovmf/x64/OVMF_VARS.fd \
+  /usr/share/qemu/ovmf-x86_64-vars.bin || true)}"
+
+if [ -z "$CODE" ] || [ ! -r "$CODE" ] || [ -z "$VARS" ] || [ ! -r "$VARS" ]; then
+  echo "error: OVMF UEFI firmware not found (install 'ovmf' / 'edk2-ovmf', or set OVMF_CODE and OVMF_VARS)" >&2
+  exit 1
+fi
+
+if [ -z "$ACCEL" ]; then
+  if [ -w /dev/kvm ]; then ACCEL="kvm"; else ACCEL="tcg"; fi
+fi
+case "$ACCEL" in
+  kvm|tcg) ;;
+  *) echo "error: --accel must be kvm or tcg (got '$ACCEL')" >&2; exit 2 ;;
+esac
+
+# Detect base image format by extension (overrideable by qemu-img)
+BASE_FMT="raw"
+case "$IMG" in
+  *.qcow2) BASE_FMT="qcow2" ;;
+esac
+
+if [ "$CHECK_ONLY" = 1 ]; then
+  echo "wcos-vm-check: OK"
+  echo "  image: $IMG ($BASE_FMT)"
+  echo "  accel: $ACCEL"
+  echo "  ovmf:  $CODE + $VARS"
+  echo "  mem:   $MEM  smp: $SMP"
+  exit 0
+fi
+
+# Prepare per-run overlay (ephemeral temp dir unless --persist DIR is set)
+CLEANUP_RUN=0
+if [ -n "$PERSIST_DIR" ]; then
+  RUN="$PERSIST_DIR"
+  mkdir -p "$RUN"
+else
+  RUN="$(mktemp -d "${TMPDIR:-/tmp}/wcos-vm-run.XXXXXX")"
+  CLEANUP_RUN=1
+fi
+cleanup() {
+  if [ "$CLEANUP_RUN" = 1 ]; then rm -rf "$RUN"; fi
+}
+trap cleanup EXIT
+
+if [ ! -f "$RUN/OVMF_VARS.fd" ]; then
+  cp "$VARS" "$RUN/OVMF_VARS.fd"
+fi
+if [ ! -f "$RUN/overlay.qcow2" ]; then
+  qemu-img create -q -f qcow2 -b "$IMG" -F "$BASE_FMT" "$RUN/overlay.qcow2"
+fi
+
+QEMU_ARGS=(
+  -machine "q35,accel=$ACCEL"
+  -cpu max
+  -smp "$SMP"
+  -m "$MEM"
+  -drive "if=pflash,format=raw,unit=0,readonly=on,file=$CODE"
+  -drive "if=pflash,format=raw,unit=1,file=$RUN/OVMF_VARS.fd"
+  -drive "file=$RUN/overlay.qcow2,if=virtio,format=qcow2"
+  -device i6300esb
+  -nic none
+  -nographic
+)
+
+if [ "$KEEP_REBOOT" = 0 ]; then
+  QEMU_ARGS+=(-no-reboot)
+fi
+
+if [ -n "$SERIAL_LOG" ]; then
+  mkdir -p "$(dirname "$SERIAL_LOG")"
+  : > "$SERIAL_LOG"
+  QEMU_ARGS+=(-monitor none -serial "file:$SERIAL_LOG")
+fi
+
+if [ -n "${QEMU_EXTRA:-}" ]; then
+  # shellcheck disable=SC2206
+  EXTRA_ARR=($QEMU_EXTRA)
+  QEMU_ARGS+=("${EXTRA_ARR[@]}")
+fi
+
+echo "booting $IMG (UEFI, accel=$ACCEL, smp=$SMP, mem=$MEM)" >&2
+if [ "$TIMEOUT_SECS" -gt 0 ]; then
+  if [ -n "$SERIAL_LOG" ]; then
+    timeout "$TIMEOUT_SECS" qemu-system-x86_64 "${QEMU_ARGS[@]}" < /dev/null
+  else
+    timeout "$TIMEOUT_SECS" qemu-system-x86_64 "${QEMU_ARGS[@]}"
+  fi
+else
+  if [ -n "$SERIAL_LOG" ]; then
+    qemu-system-x86_64 "${QEMU_ARGS[@]}" < /dev/null
+  else
+    qemu-system-x86_64 "${QEMU_ARGS[@]}"
+  fi
+fi
