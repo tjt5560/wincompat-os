@@ -52,11 +52,14 @@ or Kernel job is queued.
 1. Claim a queue row in `docs/pc-runner/QUEUE.md`.
 2. Box: `testing/ci/ci_local.sh bundle <rev>` writes `testing/results/ci-local/<sha12>/wcos-<sha12>.bundle`.
 3. Copy the bundle and `testing/ci/ci_local.sh` to the stage folder on the test mini PC.
-4. WSL Debian (root, podman installed, see `docs/pc-runner/INSTALL_LOG.md`):
+4. WSL Debian (podman installed, see `docs/pc-runner/INSTALL_LOG.md`), preferably as the non-root `wcos`
+   user (uid 1000, in the `kvm` group, rootless podman, job directory `/home/wcos/wcos-jobs`):
    `bash <stage>/ci_local.sh pc-job --bundle <stage>/wcos-<sha12>.bundle --sha <sha> --stage <stage> --base <ref>`
-   It fetches the bundle into `/root/wcos-jobs/testing-<sha12>/repo`, checks out the exact commit, runs
-   `ci_local.sh run` from that commit, and writes `<stage>/ci-local-<sha12>-results.tar.gz`. The kernel build
-   cache for boot is `/root/wcos-jobs/ci-local-cache/kernel-<config hash>` (the stand-in for `actions/cache`).
+   It fetches the bundle into `${WCOS_JOBS_DIR:-$HOME/wcos-jobs}/testing-<sha12>/repo` (`--jobs-dir DIR`
+   overrides it), checks out the exact commit, runs `ci_local.sh run` from that commit, and writes
+   `<stage>/ci-local-<sha12>-results.tar.gz`. The kernel build cache for boot is
+   `<jobs dir>/ci-local-cache/kernel-<config hash>` (the stand-in for `actions/cache`). As `wcos` the default
+   is `/home/wcos/wcos-jobs`; as root it is `/root/wcos-jobs`.
 5. Copy the archive back and run `testing/ci/ci_local.sh fetch <archive>` on the box: it unpacks into
    `testing/results/ci-local/<sha12>/pc-<stamp>/` and prints the result lines.
 6. Empty the stage folder and remove the queue row.

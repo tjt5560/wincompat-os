@@ -20,6 +20,7 @@ python3 testing/smoke/smoke.py --tags all --list
 python3 testing/smoke/smoke.py --tags compat --only hello
 python3 testing/smoke/smoke.py --suite other.toml --results-dir /tmp/results
 python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set WCOS_RUNNER)
+python3 testing/smoke/smoke.py --tags fast --require-non-root   # refuse to run as root
 ```
 
 - **Statuses:** `pass`, `fail`, `skip` (a `requires` tool is missing) and `timeout`. A timeout is
@@ -35,6 +36,20 @@ python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set
   `boot.qemu.launch-scan.7zip`. The public CI `build-test` job deselects them with
   `--exclude-tags needs-image`, because those checks are covered by the KVM runs on the test mini PC.
   Local runs (`make smoke-all`, `--tags slow`, `--tags compat`, ...) still select them.
+- **Current size (2026-12-17):** the suite has 49 entries, 31 of them `fast`. The newest fast entries
+  are `compat.compat-center` (Compat's App Compatibility Center freshness test),
+  `kernel.boot.wine-prefix-template` and `kernel.systemd-image.nonroot-prebuilt`. The CI `build-test`
+  compat step (`--tags compat --exclude-tags needs-image`) selects 15 entries. CI does not run
+  `make fixtures`; the committed `compat/peloader/fixtures/bin/*.exe` stay pinned.
+- **Non-root runs with prebuilt images:** since Kernel's non-root prebuilt-image change,
+  `boot.qemu.wine-7zip` requires only `qemu-system-x86_64`, and `kernel.ab-rollback.bootcheck` and
+  `kernel.ab-rollback.watchdog` require `qemu-system-x86_64`, `qemu-img` and `timeout`. When the
+  prebuilt image (`kernel/boot/work/rootfs-wine.ext4`, or
+  `kernel/systemd-image/work/wcos-systemd-abtest-<mode>.img`) is present, the scripts boot it without
+  `sudo` or `mmdebstrap`. When it is missing and cannot be built without root, they print a `SKIP:`
+  line and exit 77, which smoke.py records as SKIP. On the box (uid 1000, TCG) all three passed with
+  `--require-non-root` on 2026-12-17 (results `20261217-172145-box-570e`, `20261217-172501-box-e0b8`,
+  `20261217-172648-box-e3b9`).
 - **Run id:** `YYYYmmdd-HHMMSS-<runner>-<4 hex>`, created with an exclusive `mkdir`; concurrent runs never
   collide. `testing/results/latest` is switched atomically (local runs only; imports use
   `testing/results/latest-import`).
@@ -52,14 +67,32 @@ python3 testing/smoke/smoke.py --runner minipc-whpx   # label the runner (or set
   | `runner` | the runner label (same as `runner_label`) |
   | `hostname`, `platform`, `os`, `os_release`, `arch` | host identity |
   | `cpu_model`, `cpus` | CPU model string (`/proc/cpuinfo`, or `PROCESSOR_IDENTIFIER` on Windows) and CPU count |
-  | `qemu_accel`, `qemu_accel_source` | `$WCOS_QEMU_ACCEL` (e.g. `whpx`, `tcg`, `kvm`), else `tcg` on Linux / `unknown` elsewhere; source is `WCOS_QEMU_ACCEL` or `default` |
+  | `qemu_accel`, `qemu_accel_source` | `$WCOS_QEMU_ACCEL` (e.g. `whpx`, `tcg`, `kvm`), else `$QEMU_ACCEL`, else `tcg` on Linux / `unknown` elsewhere; source is `WCOS_QEMU_ACCEL`, `QEMU_ACCEL` or `default` |
+  | `qemu_accel_conflict` | only when `$WCOS_QEMU_ACCEL` and `$QEMU_ACCEL` are both set and differ (see below) |
+  | `uid`, `euid`, `non_root` | the real and effective user ids of the run; `non_root` is `true` only when both are non-zero (`null` on platforms without `getuid`) |
 
   JUnit `junit.xml` gets the same as `<property>` entries `runner_label`, `machine.hostname`,
   `machine.os`, `machine.platform`, `machine.cpu_model`, `machine.qemu_accel`. The final summary line
   gains `  [runner NAME, accel ACCEL]` after the results path. On the mini PC set e.g.
   `WCOS_RUNNER=minipc-whpx WCOS_QEMU_ACCEL=whpx` (or `minipc-tcg` / `tcg` for its fallback). The
-  accelerator is whatever the caller declares; smoke.py does not detect it. Unit tests:
+  run-level accelerator label is whatever the environment declares; smoke.py does not detect it
+  itself, but each boot test also gets its own `accel` from its output (next item). Unit tests:
   `testing/ci/test_smoke_runner.py` (run by `make test-ci`).
+- **Accelerator label when both variables are set:** `$WCOS_QEMU_ACCEL` is used when it is the only
+  one set. If `$WCOS_QEMU_ACCEL` and `$QEMU_ACCEL` are both set and differ, `QEMU_ACCEL` wins, because
+  the kernel UEFI scripts boot with `QEMU_ACCEL`. smoke.py then prints a warning on stderr and records
+  both values and the chosen label in `machine.qemu_accel_conflict`.
+- **Per-test `accel` (boot tests):** each result for a boot test (tagged `boot`, or named `boot.*`)
+  has an `accel` field in `summary.json`, parsed from that test's own output: the `accel=` value on
+  lines that announce the boot (`booting ... accel=tcg`, `(UEFI, accel=kvm, ...)`) or end a mini PC
+  run (`WCOS-RUN: ... accel=kvm ...`). Values are lower-cased and `auto` is ignored. It is `unknown`
+  when no such line exists (including skipped tests) and `mixed` when the lines disagree. The
+  top-level `accel_mixed_tests` list names every test whose `accel` is `mixed` (empty if none), and
+  the console then prints a warning naming them. Non-boot tests have no `accel` field.
+- **Non-root runs:** `--require-non-root` refuses to run when uid or euid is 0 (or cannot be read):
+  it prints `smoke: refusing to run as root ...` and exits 2 before creating a run directory. Every
+  run records `machine.uid`, `machine.euid` and `machine.non_root`, so a normal-user run can be
+  checked afterwards.
 - **`summary.json` (schema 3; schema 2 keys unchanged)** keeps the old keys (`run_id`, `tags`, `git`, `counts`, `results`);
   `counts` gains `timeout`. New fields, for reproducibility (M1 AC7):
 
