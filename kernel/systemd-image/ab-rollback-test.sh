@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2319  # "$?" right after [ ] is the check result passed to res
 # A/B rollback test for the systemd image (Phase 1 exit 5). Verified on TCG and KVM: bootcheck 10/0,
-# watchdog 9/0. It needs a QEMU slot (about 4 boots, 2-4 min on the shared box). It builds the rollback-test image variant
-# (work/wcos-systemd-abtest.img; the normal image is not touched) and boots it with guest reboots
-# kept inside one QEMU process (QEMU_REBOOT=1), so systemd-boot's boot counting on the ESP of the
-# run's qcow2 overlay carries over from boot to boot.
+# watchdog 9/0. It needs a QEMU slot (about 4 boots, 2-4 min on the shared box).
+# When a prebuilt mode-specific image already exists at work/wcos-systemd-abtest-<mode>.img (or
+# ABTEST_IMG, e.g. work/wcos-systemd-abtest.img) and AB_REBUILD!=1, it boots that image directly
+# without sudo or mmdebstrap (normal-user safe). Otherwise it builds the rollback-test image variant
+# via build-image.sh (the normal image is not touched) and boots it with guest reboots kept inside
+# one QEMU process (QEMU_REBOOT=1), so systemd-boot's boot counting on the ESP of the run's qcow2
+# overlay carries over from boot to boot.
 #   MODE=bootcheck (default): slot A's wcos-boot-check fails -> boot-complete.target fails ->
 #        systemd-bless-boot does not run -> wcos-selftest reboots. After 3 tries slot A is marked
 #        bad (wcos-a+0-3.conf) and systemd-boot boots slot B, which completes and is blessed.
@@ -20,17 +23,25 @@ skip() { echo "SKIP: $1"; exit 77; }
 KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
 OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
 OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
-[ -e "$KERNEL" ] || skip "kernel missing at $KERNEL (run kernel/boot/build-kernel.sh)"
+IMG="${ABTEST_IMG:-$WORK/wcos-systemd-abtest-$MODE.img}"
 if ! [ -r "$OVMF_CODE" ] || ! [ -r "$OVMF_VARS" ]; then skip "OVMF firmware missing ($OVMF_CODE, $OVMF_VARS)"; fi
-for tool in qemu-system-x86_64 qemu-img mmdebstrap sudo; do
+for tool in qemu-system-x86_64 qemu-img; do
   command -v "$tool" >/dev/null 2>&1 || skip "missing host tool: $tool"
 done
-sudo -n true 2>/dev/null || skip "passwordless sudo unavailable (needed by build-image.sh)"
 mkdir -p "$WORK"
-AB_TEST="$MODE" "$HERE/build-image.sh" > "$WORK/build-abtest.log" 2>&1 || { echo "build failed, see $WORK/build-abtest.log"; exit 1; }
+if [ "${AB_REBUILD:-0}" != 1 ] && [ -r "$IMG" ]; then
+  echo "ab-rollback-test: using prebuilt image $IMG (no sudo needed)"
+else
+  [ -e "$KERNEL" ] || skip "kernel missing at $KERNEL (run kernel/boot/build-kernel.sh)"
+  for tool in mmdebstrap sudo; do
+    command -v "$tool" >/dev/null 2>&1 || skip "missing host tool: $tool (and no prebuilt $IMG)"
+  done
+  sudo -n true 2>/dev/null || skip "passwordless sudo unavailable (needed by build-image.sh; or supply prebuilt $IMG)"
+  AB_TEST="$MODE" IMG_OUT="$IMG" "$HERE/build-image.sh" > "$WORK/build-abtest.log" 2>&1 || { echo "build failed, see $WORK/build-abtest.log"; exit 1; }
+fi
 LOG="$WORK/ab-rollback-$MODE.log"
 start=$(date +%s)
-QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_STALL_SECS="${QEMU_STALL_SECS:-120}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$WORK/wcos-systemd-abtest.img"; rc=$?
+QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_STALL_SECS="${QEMU_STALL_SECS:-120}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$IMG"; rc=$?
 echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
 CLEAN="$WORK/ab-rollback-$MODE.clean.log"; tr -d '\r' < "$LOG" > "$CLEAN"
 # A rare TCG boot stall after a reset was seen once (log kept as ab-rollback-watchdog.hung-1.log); the

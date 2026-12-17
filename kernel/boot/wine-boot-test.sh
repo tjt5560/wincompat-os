@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
 # Boot the WCOS kernel with the Debian+Wine root filesystem in QEMU and run the Wine bring-up
 # tests (kernel/boot/guest/wcos-wine-tests.sh). The rootfs is used with -snapshot, so every run
-# starts from the same clean image. Results (logs, screenshots) come back on a second virtio disk
-# as a tar stream and are unpacked to kernel/boot/work/wine-results/.
-# Usage: wine-boot-test.sh [kernel]   Env: QEMU_TIMEOUT (default 3000 s), QEMU_MEM (3G), QEMU_SMP (4), QEMU_ACCEL (default: kvm if /dev/kvm writable else tcg)
+# starts from the same clean image. When rootfs-wine.ext4 (or WINE_IMG) is already present, this
+# script needs no sudo or mmdebstrap (normal-user safe). Results (logs, screenshots) come back on
+# a second virtio disk as a tar stream and are unpacked to kernel/boot/work/wine-results/.
+# Usage: wine-boot-test.sh [kernel]
+# Env:   WINE_IMG (default work/rootfs-wine.ext4), QEMU_TIMEOUT (default 3000 s), QEMU_MEM (3G),
+#        QEMU_SMP (4), QEMU_ACCEL (default: kvm if /dev/kvm writable else tcg)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 K="${1:-$WORK/bzImage-wcos}"
-IMG="$WORK/rootfs-wine.ext4"
+IMG="${WINE_IMG:-$WORK/rootfs-wine.ext4}"
+skip() { echo "SKIP: $1"; exit 77; }
 [ -e "$K" ] || { echo "no kernel at $K (make kernel)"; exit 1; }
-[ -f "$IMG" ] || "$HERE/build-rootfs.sh" || exit 1
+command -v qemu-system-x86_64 >/dev/null 2>&1 || skip "missing host tool: qemu-system-x86_64"
+if [ ! -f "$IMG" ]; then
+  for tool in mmdebstrap sudo; do
+    command -v "$tool" >/dev/null 2>&1 || skip "missing $IMG and host tool $tool (cannot build rootfs non-root)"
+  done
+  sudo -n true 2>/dev/null || skip "missing $IMG and passwordless sudo unavailable (supply prebuilt rootfs-wine.ext4)"
+  "$HERE/build-rootfs.sh" || exit 1
+fi
 OUT="$WORK/wine-results"; LOG="$WORK/boot-wine.log"
 rm -rf "$OUT"; mkdir -p "$OUT"
 truncate -s 0 "$WORK/results.tar"; truncate -s 64M "$WORK/results.tar"
