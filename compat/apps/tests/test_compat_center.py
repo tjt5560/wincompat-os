@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Freshness and honesty checks for the App Compatibility Center skeleton (Phase 2 exit 4).
+
+- gen_compat_center.py --check passes on the committed docs/compat/COMPATIBILITY_STATUS.md
+- a modified copy (and a copy generated from a changed corpus) makes --check fail with a diff
+- every [[app]] and [[bundle]] in corpus.toml appears in the generated list
+- status tiers: passes-in-guest -> Works, not-run -> Not tested yet, unknown -> Not tested yet,
+  and unknown is never shown as Works
+Run: python3 compat/apps/tests/test_compat_center.py
+"""
+import importlib.util, pathlib, shutil, subprocess, sys, tempfile, tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+GEN = ROOT / "compat/apps/gen_compat_center.py"
+CORPUS = ROOT / "compat/apps/corpus.toml"
+STATUS = ROOT / "docs/compat/COMPATIBILITY_STATUS.md"
+fails = 0
+
+
+def ok(cond, msg):
+    global fails
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    fails += not cond
+
+
+def run(*args):
+    p = subprocess.run([sys.executable, str(GEN), *map(str, args)], capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+spec = importlib.util.spec_from_file_location("gen_compat_center", GEN)
+gen = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gen)
+
+ok(GEN.read_text().splitlines()[1] == "# SPDX-License-Identifier: MPL-2.0", "generator carries SPDX MPL-2.0")
+
+# 1. committed file is fresh
+rc, out = run("--check")
+ok(rc == 0 and "is up to date" in out, f"--check passes on committed docs/compat/COMPATIBILITY_STATUS.md (rc={rc})")
+
+corpus = tomllib.loads(CORPUS.read_text())
+entries = corpus.get("app", []) + corpus.get("bundle", [])
+text = STATUS.read_text() if STATUS.is_file() else ""
+
+# 3a. every entry appears
+for e in entries:
+    ok(f"| `{e['id']}` |" in text, f"{e['id']}: listed in COMPATIBILITY_STATUS.md")
+rows = [l for l in text.splitlines() if l.startswith("| `")]
+ok(len(rows) == len(entries), f"one row per [[app]]/[[bundle]] ({len(rows)} rows, {len(entries)} entries)")
+for tool in corpus.get("tool", []) + corpus.get("helper", []):
+    ok(f"| `{tool['id']}` |" not in text, f"{tool['id']}: [[tool]]/[[helper]] not listed as an app")
+
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    # 2a. modified copy of the status file is stale
+    mod = td / "COMPATIBILITY_STATUS.md"
+    shutil.copy(STATUS, mod)
+    mod.write_text(mod.read_text().replace("| Works |", "| Not working |", 1))
+    rc, out = run("--check", "--out", mod)
+    ok(rc != 0 and "STALE" in out and "---" in out and "-|" in out.replace(" ", ""),
+       f"--check fails on a hand-edited copy with a diff and STALE message (rc={rc})")
+
+    # 2b. corpus changed but list not regenerated is stale
+    c2 = td / "corpus.toml"
+    c2.write_text(CORPUS.read_text() + '\n[[app]]\nid = "example-new-app"\nname = "Example"\nversion = "1"\n'
+                  'kind = "console"\narch = "x64"\nstatus = "not-run"\n')
+    rc, out = run("--check", "--corpus", c2)
+    ok(rc != 0 and "STALE" in out and "example-new-app" in out,
+       f"--check fails when corpus.toml gains an app that the list lacks (rc={rc})")
+
+    # missing file is stale, not a crash
+    rc, out = run("--check", "--out", td / "missing.md")
+    ok(rc == 1 and "STALE" in out, f"--check fails clearly when the status file is missing (rc={rc})")
+
+    # --write into a temp path then --check it
+    w = td / "written.md"
+    rc, _ = run("--write", "--out", w)
+    rc2, _ = run("--check", "--out", w)
+    ok(rc == 0 and rc2 == 0 and w.read_text() == text, "--write output matches the committed list")
+
+    # 3b. tier mapping on a synthetic corpus
+    c3 = td / "tiers.toml"
+    c3.write_text(
+        '[[app]]\nid = "t-pass"\nname = "P"\nversion = "1"\narch = "x64"\nkind = "console"\n'
+        'status = "passes-in-guest (x: a PASS)"\nguest_rootfs_sha256 = "' + "a" * 64 + '"\n'
+        '[[app]]\nid = "t-notrun"\nname = "N"\nversion = "1"\narch = "x86"\nkind = "gui"\nstatus = "not-run"\n'
+        '[[app]]\nid = "t-unknown"\nname = "U"\nversion = "1"\narch = "x64"\nkind = "gui"\nstatus = "mostly fine?"\n'
+        '[[app]]\nid = "t-fail"\nname = "F"\nversion = "1"\narch = "x86"\nkind = "console"\nstatus = "fails-in-guest (crash)"\n'
+        '[[bundle]]\nid = "t-bundle"\nname = "B"\nversion = "1"\narch = "x86"\nkind = "gui"\nstatus = "not-run"\n')
+    o3 = td / "tiers.md"
+    run("--write", "--corpus", c3, "--out", o3)
+    t3 = o3.read_text()
+
+    def row(i):
+        return next((l for l in t3.splitlines() if l.startswith(f"| `{i}` |")), "")
+
+    ok("| Works |" in row("t-pass"), "passes-in-guest maps to Works")
+    ok("| Not tested yet |" in row("t-notrun"), "not-run maps to Not tested yet")
+    ok("| Not tested yet (unrecognised status) |" in row("t-unknown") and "mostly fine?" in row("t-unknown"),
+       "unknown status maps to Not tested yet (unrecognised status) and shows the raw status")
+    ok("| Works |" not in row("t-unknown"), "unknown status is never shown as Works")
+    ok("| Not working |" in row("t-fail"), "fails-in-guest maps to Not working")
+    ok("| Not tested yet |" in row("t-bundle"), "[[bundle]] rows are listed and mapped")
+    ok("- Works: 1" in t3 and "- Not tested yet: 3" in t3 and "- Not working: 1" in t3, "summary counts by tier")
+
+# tier function directly
+ok(gen.tier_for("passes-in-guest (x)")[0] == "works", "tier_for passes-in-guest")
+ok(gen.tier_for("not-run")[0] == "unknown", "tier_for not-run")
+ok(gen.tier_for("")[0] == "unknown" and gen.tier_for(None)[0] == "unknown", "tier_for empty/missing")
+ok(gen.tier_for("PASS")[0] == "unknown" and gen.tier_for("works?")[0] == "unknown", "tier_for unknown words")
+
+# honesty on the real corpus: Works only where the corpus status starts with passes-in-guest
+for e in entries:
+    line = next((l for l in rows if l.startswith(f"| `{e['id']}` |")), "")
+    if "| Works |" in line:
+        ok(str(e.get("status", "")).startswith("passes-in-guest"), f"{e['id']}: Works only with a passes-in-guest status")
+    if e.get("status") == "not-run":
+        ok("| Not tested yet |" in line, f"{e['id']}: not-run shown as Not tested yet")
+
+print(f"test_compat_center: {'OK' if not fails else str(fails) + ' failed'}")
+sys.exit(1 if fails else 0)

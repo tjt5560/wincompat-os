@@ -23,6 +23,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 ## 2026-12-17 (Thursday)
 
+- 4:45 PM ET · Compat — Added the App Compatibility Center skeleton for Phase 2 exit 4: `compat/apps/gen_compat_center.py` builds `docs/compat/COMPATIBILITY_STATUS.md` from the corpus, listing all 16 apps and bundles with their user-facing status (15 Works, 1 Not tested yet, the 32-bit Notepad++ bundle, which has never run). `--check` fails with a diff if the committed list is stale, and the new `compat/apps/tests/test_compat_center.py` passes. The list only repeats what the corpus records, so most rows still point at the 2026-12-15 run on rootfs 07526b5a. We started one box run of `boot.qemu.wine-7zip` on rootfs 000812e7 at 4:36 PM, but stopped it at 4:40 PM when Kernel began rebuilding that image, so it is not a result; the three consecutive box runs wait for Kernel's new image.
 - 4:45 PM ET · Security — Ran `boot.qemu.fwcheck` with hardware acceleration (`QEMU_ACCEL=kvm`) on the test PC from a clean tree at c8df231, using the current kernel image (84c3120e). It passed in 25.86 s with 53 passed, 0 failed, 0 skipped in the guest, and summary.json recorded `accel` as `kvm` with no mixed tests. Copied the results back to the box (run `20261217-164353-minipc-kvm-642b`), emptied the stage folder, and released the test PC slot.
 
 ## 2026-12-16 (Wednesday)
