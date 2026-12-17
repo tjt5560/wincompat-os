@@ -66,6 +66,7 @@ test: $(B)/test_pe $(B)/test_pe_asan $(B)/test_pe_dirs $(B)/test_pe_dirs_asan $(
 	$(B)/test_pe_dirs
 	ASAN_OPTIONS=detect_leaks=0 $(B)/test_pe_dirs_asan
 	./tests/cli_tests.sh $(B)/wcos-peload fixtures/bin $(B)/synth
+	python3 tests/test_corpus_coverage.py
 
 static: $(B)/wcos-peload.static
 fixtures:

@@ -2,20 +2,27 @@
 """Per-app PE coverage report for the pinned app corpus (compat/apps/corpus.toml).
 
 Runs 'wcos-peload --coverage --json' on every corpus executable that is present in the (git-ignored)
-fetch locations and summarises imports, delay imports, exports and TLS. Apps whose files are absent
-are listed as skipped, never failed. Binaries are never modified or committed.
+fetch locations and summarises imports, delay imports, exports, TLS, imported DLLs, and top Win32
+APIs. Apps whose files are absent are listed as skipped, never failed. Binaries are never modified
+or committed.
 
-  corpus_coverage.py [--peload BIN] [--work DIR] [--json] [--out FILE] [--all-images]
+  corpus_coverage.py [--peload BIN] [--work DIR] [--corpus TOML] [--json] [--report]
+                     [--all-images] [--out FILE] [--write] [--check]
 
---all-images also walks every .exe/.dll inside bundle folders (plugins, helper DLLs) and adds the
-union of their imports to the bundle row. Output: Markdown table (default) or JSON with
-schema "wcos-peload/corpus-coverage-v1".
+--all-images also walks every .exe/.dll inside bundle folders (plugins, helper DLLs) and records
+their parse status on the bundle row.
+--report renders the full deterministic Markdown report (docs/compat/PE_COVERAGE_REPORT.md).
+--write writes --report --all-images to docs/compat/PE_COVERAGE_REPORT.md (or --out).
+--check compares docs/compat/PE_COVERAGE_REPORT.md (or --out) against the generated report and
+exits 1 with a unified diff if stale (returns 77 SKIP if no corpus binaries are fetched).
 """
-import argparse, hashlib, json, os, subprocess, sys
+import argparse, difflib, hashlib, json, os, subprocess, sys
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+DEFAULT_REPORT = os.path.join(ROOT, "docs/compat/PE_COVERAGE_REPORT.md")
+DEFAULT_CORPUS = os.path.join(ROOT, "compat/apps/corpus.toml")
 
 
 def run(peload, path):
@@ -38,12 +45,22 @@ def sha256(path):
 
 def summarise(rep):
     dlls = {}
-    miss = {}
+    delay_dlls = {}
+    apis = {}
     for d in rep["imports"]["dlls"]:
-        dlls[d["name"].lower()] = len(d["functions"])
+        dname = d["name"].lower()
+        dlls[dname] = dlls.get(dname, 0) + len(d["functions"])
         for fn in d["functions"]:
-            if not fn.get("implemented"):
-                miss["%s!%s" % (d["name"].lower(), fn.get("name", "#%d" % fn.get("ordinal", 0)))] = 1
+            fname = fn.get("name") or ("#%d" % fn.get("ordinal", 0))
+            key = "%s!%s" % (dname, fname)
+            apis[key] = bool(fn.get("implemented"))
+    for d in rep.get("delay_imports", {}).get("dlls", []):
+        dname = d["name"].lower()
+        delay_dlls[dname] = delay_dlls.get(dname, 0) + len(d["functions"])
+        for fn in d["functions"]:
+            fname = fn.get("name") or ("#%d" % fn.get("ordinal", 0))
+            key = "%s!%s" % (dname, fname)
+            apis.setdefault(key, bool(fn.get("implemented")))
     c = rep["coverage"]
     errs = [k for k in ("imports", "delay_imports", "exports", "tls") if rep[k].get("error")]
     return {
@@ -52,67 +69,234 @@ def summarise(rep):
         "delay_imports": rep["delay_imports"]["total"], "delay_implemented": c["delay_implemented"],
         "exports": rep["exports"]["total"], "forwarders": sum(1 for f in rep["exports"]["functions"] if f["forwarder"]),
         "tls_callbacks": len(rep["tls"].get("callbacks", [])) if rep["tls"]["present"] else None,
-        "dlls": dlls, "errors": errs,
-    }, miss
+        "dlls": dlls, "delay_dlls": delay_dlls, "errors": errs,
+    }, apis
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--peload", default=os.path.join(ROOT, "compat/peloader/build/wcos-peload"))
-    ap.add_argument("--work", default=os.path.join(ROOT, "kernel/boot/work"))
-    ap.add_argument("--json", action="store_true")
-    ap.add_argument("--out")
-    ap.add_argument("--all-images", action="store_true")
-    a = ap.parse_args()
-    if not os.access(a.peload, os.X_OK):
-        print("SKIP: %s not built (run make -C compat/peloader)" % a.peload, file=sys.stderr)
-        return 77
-    with open(os.path.join(ROOT, "compat/apps/corpus.toml"), "rb") as f:
+def collect(peload, work_dir, corpus_path, all_images=False):
+    with open(corpus_path, "rb") as f:
         corpus = tomllib.load(f)
     rows = []
-    entries = [(e["name"], os.path.join(a.work, "apps", e["file"]), e["file"], None) for e in corpus.get("app", [])]
-    entries += [(e["name"], os.path.join(a.work, "app-cache", "appdirs", e["install_dir"], e["exe"]), e["exe"],
-                 os.path.join(a.work, "app-cache", "appdirs", e["install_dir"])) for e in corpus.get("bundle", [])]
-    entries += [(e.get("name", e["file"]), os.path.join(a.work, "apps", e["file"]), e["file"], None) for e in corpus.get("helper", [])]
-    for name, path, fname, folder in entries:
-        row = {"app": name, "file": fname}
+    dll_stats = {}  # dll -> {apps: set, imports: int, delay_imports: int}
+    api_stats = {}  # dll!fn -> {apps: set, implemented: bool}
+
+    entries = [(e["id"], e["name"], os.path.join(work_dir, "apps", e["file"]), e["file"], None) for e in corpus.get("app", [])]
+    entries += [(e["id"], e["name"], os.path.join(work_dir, "app-cache", "appdirs", e["install_dir"], e["exe"]), e["exe"],
+                 os.path.join(work_dir, "app-cache", "appdirs", e["install_dir"])) for e in corpus.get("bundle", [])]
+    entries += [(e.get("id", e["file"]), e.get("name", e["file"]), os.path.join(work_dir, "apps", e["file"]), e["file"], None)
+                for e in corpus.get("helper", [])]
+
+    for eid, name, path, fname, folder in entries:
+        row = {"id": eid, "app": name, "file": fname}
         if not os.path.isfile(path):
             row["status"] = "skipped (file not fetched)"
             rows.append(row)
             continue
-        rep, err = run(a.peload, path)
+        rep, err = run(peload, path)
         row["sha256"] = sha256(path)
         if rep is None:
             row["status"] = "parse error: " + err
             rows.append(row)
             continue
         row["status"] = "ok"
-        s, _missing = summarise(rep)
+        s, apis = summarise(rep)
         row.update(s)
-        if folder and a.all_images:
+        for dname, cnt in s["dlls"].items():
+            st = dll_stats.setdefault(dname, {"apps": set(), "imports": 0, "delay_imports": 0})
+            st["apps"].add(eid)
+            st["imports"] += cnt
+        for dname, cnt in s["delay_dlls"].items():
+            st = dll_stats.setdefault(dname, {"apps": set(), "imports": 0, "delay_imports": 0})
+            st["apps"].add(eid)
+            st["delay_imports"] += cnt
+        for key, impl in apis.items():
+            st = api_stats.setdefault(key, {"apps": set(), "implemented": impl})
+            st["apps"].add(eid)
+            st["implemented"] = st["implemented"] or impl
+        if folder and all_images:
             extra = []
             for dp, _, fs in os.walk(folder):
                 for fn in sorted(fs):
                     if fn.lower().endswith((".dll", ".exe")) and os.path.join(dp, fn) != path:
-                        r2, e2 = run(a.peload, os.path.join(dp, fn))
+                        r2, e2 = run(peload, os.path.join(dp, fn))
                         extra.append({"file": os.path.relpath(os.path.join(dp, fn), folder), "error": e2,
-                                      **({} if r2 is None else {k: v for k, v in summarise(r2)[0].items() if k != "dlls"})})
+                                      **({} if r2 is None else {k: v for k, v in summarise(r2)[0].items()
+                                                                if k not in ("dlls", "delay_dlls")})})
             row["other_images"] = extra
         rows.append(row)
+
+    ok_rows = [r for r in rows if r["status"] == "ok"]
+    top_dlls = sorted(
+        [{"dll": d, "apps": len(v["apps"]), "imports": v["imports"], "delay_imports": v["delay_imports"]}
+         for d, v in dll_stats.items()],
+        key=lambda x: (-x["apps"], -(x["imports"] + x["delay_imports"]), x["dll"]),
+    )
+    top_apis = sorted(
+        [{"api": k, "apps": len(v["apps"]), "implemented": v["implemented"]}
+         for k, v in api_stats.items()],
+        key=lambda x: (-x["apps"], x["api"]),
+    )
+    summary = {
+        "total_entries": len(rows),
+        "parsed": len(ok_rows),
+        "skipped": sum(1 for r in rows if r["status"].startswith("skipped")),
+        "parse_errors": sum(1 for r in rows if r["status"].startswith("parse error")),
+        "total_imports": sum(r["imports"] for r in ok_rows),
+        "total_implemented": sum(r["implemented"] for r in ok_rows),
+        "total_delay_imports": sum(r["delay_imports"] for r in ok_rows),
+        "unique_dlls": len(dll_stats),
+        "unique_apis": len(api_stats),
+        "unique_apis_implemented": sum(1 for v in api_stats.values() if v["implemented"]),
+        "dlls": top_dlls,
+        "top_apis": top_apis[:30],
+    }
+    return rows, summary
+
+
+def render_table(rows):
+    lines = ["| id | app | file | fmt | imports impl/total | delay | exports | tls cb | errors |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        if r["status"] != "ok":
+            lines.append("| `%s` | %s | %s | - | %s | | | | |" % (r["id"], r["app"], r["file"], r["status"]))
+            continue
+        lines.append("| `%s` | %s | %s | %s | %d/%d (%s%%) | %d | %d | %s | %s |" % (
+            r["id"], r["app"], r["file"], r["format"], r["implemented"], r["imports"], r["percent"],
+            r["delay_imports"], r["exports"],
+            "-" if r["tls_callbacks"] is None else r["tls_callbacks"], ",".join(r["errors"]) or "none"))
+    return "\n".join(lines) + "\n"
+
+
+def render_report(rows, summary):
+    lines = [
+        "# PE coverage report for the pinned app corpus",
+        "",
+        "Generated by `compat/peloader/tools/corpus_coverage.py` (clean-room parser `wcos-peload`, see",
+        "`compat/peloader/README.md`) from the binaries pinned in `compat/apps/corpus.toml`. Regenerate with:",
+        "",
+        "```sh",
+        "make -C compat/peloader && python3 compat/peloader/tools/corpus_coverage.py --write",
+        "```",
+        "",
+        "This is a static report of what each binary asks of the platform. \"implemented\" counts imports",
+        "that the 14-function M0 shim in `wcos-peload` resolves; it is not a measure of what runs under Wine.",
+        "The apps themselves are verified by the Wine guest checks (`kernel/boot/guest/wcos-wine-tests.sh`",
+        "and `docs/compat/COMPATIBILITY_STATUS.md`).",
+        "",
+        "## Summary",
+        "",
+        "- Entries parsed: %d/%d (skipped: %d, parse errors: %d)" % (
+            summary["parsed"], summary["total_entries"], summary["skipped"], summary["parse_errors"]),
+        "- Total ordinary imports: %d (%d resolved by M0 shim); total delay imports: %d" % (
+            summary["total_imports"], summary["total_implemented"], summary["total_delay_imports"]),
+        "- Unique imported DLLs: %d" % summary["unique_dlls"],
+        "- Unique imported Win32 APIs: %d (%d resolved by M0 shim)" % (
+            summary["unique_apis"], summary["unique_apis_implemented"]),
+        "",
+        "## Per-binary import and directory summary",
+        "",
+        render_table(rows).rstrip("\n"),
+        "",
+        "## Imported DLLs across the corpus",
+        "",
+        "| DLL | binaries | ordinary imports | delay imports |",
+        "|---|---:|---:|---:|",
+    ]
+    for d in summary["dlls"]:
+        lines.append("| `%s` | %d | %d | %d |" % (d["dll"], d["apps"], d["imports"], d["delay_imports"]))
+
+    lines += [
+        "",
+        "## Most frequently imported Win32 APIs (top 30)",
+        "",
+        "| API (`dll!symbol`) | binaries | M0 shim |",
+        "|---|---:|---|",
+    ]
+    for api in summary["top_apis"]:
+        lines.append("| `%s` | %d | %s |" % (api["api"], api["apps"], "yes" if api["implemented"] else "Wine"))
+
+    bundles = [r for r in rows if r.get("other_images")]
+    if bundles:
+        lines += ["", "## Bundle helper/plugin images (`--all-images`)", ""]
+        for b in bundles:
+            total = len(b["other_images"])
+            clean = sum(1 for x in b["other_images"] if not x.get("error") and not x.get("errors"))
+            lines.append("- `%s` (%s): %d extra images (%d parsed cleanly)" % (b["id"], b["file"], total, clean))
+
+    lines += [
+        "",
+        "Re-run with `--json` for the machine-readable form (schema `wcos-peload/corpus-coverage-v1`,",
+        "includes per-DLL import counts, corpus summary, and SHA-256 of each main executable).",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--peload", default=os.path.join(ROOT, "compat/peloader/build/wcos-peload"))
+    ap.add_argument("--work", default=os.path.join(ROOT, "kernel/boot/work"))
+    ap.add_argument("--corpus", default=DEFAULT_CORPUS)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--report", action="store_true")
+    ap.add_argument("--write", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--out")
+    ap.add_argument("--all-images", action="store_true")
+    a = ap.parse_args()
+
+    if not os.access(a.peload, os.X_OK):
+        print("SKIP: %s not built (run make -C compat/peloader)" % a.peload, file=sys.stderr)
+        return 77
+
+    all_images = a.all_images or a.write or a.check
+    rows, summary = collect(a.peload, a.work, a.corpus, all_images=all_images)
+
+    if a.check:
+        if summary["parsed"] == 0:
+            print("SKIP: no fetched corpus binaries found under %s" % a.work, file=sys.stderr)
+            return 77
+        target = a.out or DEFAULT_REPORT
+        want = render_report(rows, summary)
+        if not os.path.isfile(target):
+            print("corpus_coverage: missing report %s" % target, file=sys.stderr)
+            return 1
+        got = open(target, encoding="utf-8").read()
+        if got != want:
+            diff = "".join(difflib.unified_diff(
+                got.splitlines(True), want.splitlines(True),
+                fromfile=target, tofile="generated",
+            ))
+            sys.stderr.write(diff)
+            print("corpus_coverage: %s is stale (run python3 compat/peloader/tools/corpus_coverage.py --write)" % target, file=sys.stderr)
+            return 1
+        print("corpus_coverage: %s is up to date (%d/%d binaries, %d unique DLLs, %d unique APIs)" % (
+            target, summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
+        return 0
+
+    if a.write:
+        target = a.out or DEFAULT_REPORT
+        out = render_report(rows, summary)
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(out)
+        print("corpus_coverage: wrote %s (%d/%d binaries, %d unique DLLs, %d unique APIs)" % (
+            target, summary["parsed"], summary["total_entries"], summary["unique_dlls"], summary["unique_apis"]))
+        return 0
+
     if a.json:
-        out = json.dumps({"schema": "wcos-peload/corpus-coverage-v1", "resolver": "wcos-m0-shim", "apps": rows}, indent=2) + "\n"
+        out = json.dumps({
+            "schema": "wcos-peload/corpus-coverage-v1",
+            "resolver": "wcos-m0-shim",
+            "summary": summary,
+            "apps": rows,
+        }, indent=2) + "\n"
+    elif a.report:
+        out = render_report(rows, summary)
     else:
-        lines = ["| app | file | fmt | imports impl/total | delay | exports | tls cb | errors |", "|---|---|---|---|---|---|---|---|"]
-        for r in rows:
-            if r["status"] != "ok":
-                lines.append("| %s | %s | - | %s | | | | |" % (r["app"], r["file"], r["status"]))
-                continue
-            lines.append("| %s | %s | %s | %d/%d (%s%%) | %d | %d | %s | %s |" % (
-                r["app"], r["file"], r["format"], r["implemented"], r["imports"], r["percent"], r["delay_imports"], r["exports"],
-                "-" if r["tls_callbacks"] is None else r["tls_callbacks"], ",".join(r["errors"]) or "none"))
-        out = "\n".join(lines) + "\n"
+        out = render_table(rows)
+
     if a.out:
-        with open(a.out, "w") as f:
+        with open(a.out, "w", encoding="utf-8") as f:
             f.write(out)
     else:
         sys.stdout.write(out)
