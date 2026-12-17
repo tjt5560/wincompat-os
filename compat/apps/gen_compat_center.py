@@ -138,7 +138,7 @@ def generate(corpus, out_path=OUT):
         "- Scope: each row shows the last verified guest result recorded in the corpus, with the rootfs image it",
         "  passed on. Both the box 3/3 consecutive TCG runs (`RUN_20261217-box-tcg-wine-3x-PASS-ccb315dc.md`) and",
         "  the test PC 3/3 consecutive non-root KVM runs (`RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md`) on",
-        "  rootfs `ccb315dc` are complete for all 15 passing entries.",
+        "  rootfs `ccb315dc` are complete for 15 entries; `notepadpp-x86-8.9.9.1` also passed on rootfs `ccb315dc` (box TCG 29/0).",
         "",
         "## Apps",
         "",

@@ -201,5 +201,6 @@ if _m:
 # Guest summary contract: the skip count, if any, comes after "N passed, M failed".
 ok("summary $P passed, $F failed${FAILED:+ (failed:$FAILED)}$SKS" in guest, "guest summary keeps '<n> passed, <m> failed' before the skip count")
 ok("SKIP" in guest and "notepadpp-x64" in guest, "guest script has Notepad++ checks with SKIP when the app folder is absent")
+ok("SKIP" in guest and "notepadpp-x86" in guest and "notepadpp-x86-save-as" in guest, "guest script has 32-bit Notepad++ checks with SKIP when the app folder is absent")
 print(f"test_corpus: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

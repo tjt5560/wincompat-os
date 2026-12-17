@@ -319,8 +319,11 @@ plugins_list = ["plugins/Config/nppPluginList.dll", "plugins/NppConverter/NppCon
 editor_component = "Scintilla/Lexilla are linked into notepad++.exe in 8.9.9.1: the archive has no SciLexer.dll, Scintilla.dll or Lexilla.dll"
 kind = "gui"
 arch = "x86"
-guest_check = "none yet (32-bit item)"
-status = "not-run"
+guest_check = "launch with a file; window '<file> - Notepad++'; Scintilla text == file; save as (IDM_FILE_SAVEAS 41008, or IDM_FILE_SAVE 41006 fallback); clean close"
+status = "passes-in-guest (2026-12-17 18:38-18:44 box TCG, summary 29 passed 0 failed, 0 skipped: notepadpp-x86-window, notepadpp-x86-scintilla-text, notepadpp-x86-save-as, notepadpp-x86-close PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261217-183857-box-notepadpp-x86-ccb315dc/"
+guest_record = "testing/regression/RUN_20261217-box-tcg-notepadpp-x86-PASS-ccb315dc.md"
 
 # age 1.4.0 (Go file encryption tool), the sixth corpus app added by Compat on 2026-12-16. Official
 # release: https://github.com/FiloSottile/age/releases/tag/v1.4.0 (the project's own GitHub org). The

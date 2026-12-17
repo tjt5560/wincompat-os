@@ -367,6 +367,55 @@ if command -v Xvfb >/dev/null; then
     wineserver -k
   fi
 
+  # --- 8b. Notepad++ 32-bit portable (notepadpp-x86-8.9.9.1, WoW64): same four checks as x64.
+  NPP86DIR=/opt/wcos/appdirs/notepadpp-x86; NPP86="$NPP86DIR/notepad++.exe"
+  if [ ! -f "$NPP86" ]; then
+    t0; skip notepadpp-x86-window "no $NPP86 in this rootfs"
+    skip notepadpp-x86-scintilla-text "no $NPP86 in this rootfs"
+    skip notepadpp-x86-save-as "no $NPP86 in this rootfs"
+    skip notepadpp-x86-close "no $NPP86 in this rootfs"
+  else
+    NP86=/tmp/npp86; rm -rf $NP86; mkdir -p $NP86
+    printf 'Hello from Notepad++ 32-bit under Wine on the WCOS kernel.\r\nSecond line of npp86-hello.txt.\r\n' > $NP86/npp86-hello.txt
+    NPLUG86=$(find "$NPP86DIR/plugins" -name '*.dll' 2>/dev/null | wc -l)
+    t0; wine "$NPP86" -multiInst -nosession 'Z:\tmp\npp86\npp86-hello.txt' >$R/notepadpp-x86.log 2>&1 &
+    run wintext-npp86.log wine $APPS/wcos-wintext.exe --class 'Notepad++' 'npp86-hello.txt - Notepad++' 180; rc=$?
+    sed 's/^/  | /' $R/wintext-npp86.log
+    NPP86TITLE=$(sed -n 's/^WINTEXT title=//p' $R/wintext-npp86.log | head -1)
+    NPP86KEY='npp86-hello.txt - Notepad++'
+    case "$NPP86TITLE" in *"$NPP86KEY"*) tt=0 ;; *) tt=1 ;; esac
+    NPP86PRE=; NPP86SUF=
+    if [ $tt -eq 0 ]; then NPP86PRE=${NPP86TITLE%%"$NPP86KEY"*}; NPP86SUF=${NPP86TITLE#*"$NPP86KEY"}; fi
+    has wintext-npp86.log 'class=Notepad++'; cl=$?
+    check notepadpp-x86-window $(( rc + tt + cl )) "wintext rc=$rc title-ok=$((1 - tt)) class-ok=$((1 - cl)) title-path-prefix='$NPP86PRE' title-suffix='$NPP86SUF'; $NPLUG86 plugin DLLs in $NPP86DIR/plugins"
+    sed -n 's/^WINTEXT scintilla=//p' $R/wintext-npp86.log > $NP86/sci.txt
+    tr -d '\r' < $NP86/npp86-hello.txt | sed 's/$/\\n/' | tr -d '\n' > $NP86/want.txt
+    if [ -s $NP86/sci.txt ] && [ "$(cat $NP86/sci.txt)" = "$(cat $NP86/want.txt)" ]; then sc=0; else sc=1; fi
+    check notepadpp-x86-scintilla-text $sc "$(grep -E '^WINTEXT (sci_class|sci_count|sci_encoding|scintilla_len_wm)=' $R/wintext-npp86.log | sed 's/^WINTEXT //' | tr '\n' ' '); got: $(head -c 90 $NP86/sci.txt)"
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/notepadpp-x86.png 2>/dev/null && echo "WCOS-WINE: screenshot notepadpp-x86.png $(stat -c %s $R/notepadpp-x86.png) bytes"
+    t0; run wintext-npp86-save.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --sci-type 'WCOS-SAVEAS-MARKER ' --cmd 41008 --dialog-file 'Z:\tmp\npp86\npp86-saveas.txt' --dump 'npp86-hello.txt - Notepad++' 30
+    sed 's/^/  | save-as: /' $R/wintext-npp86-save.log
+    how="save-as"
+    if ! grep -q WCOS-SAVEAS-MARKER $NP86/npp86-saveas.txt 2>/dev/null; then
+      run wintext-npp86-save2.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --cmd 41006 --dump 'Notepad++' 30
+      sed 's/^/  | save: /' $R/wintext-npp86-save2.log
+      how="File>Save fallback"
+    fi
+    if grep -q WCOS-SAVEAS-MARKER $NP86/npp86-saveas.txt 2>/dev/null; then sv=0; elif [ "$how" != "save-as" ] && grep -q WCOS-SAVEAS-MARKER $NP86/npp86-hello.txt; then sv=0; else sv=1; fi
+    check notepadpp-x86-save-as $sv "$how; saveas file $( [ -f $NP86/npp86-saveas.txt ] && echo present || echo absent); marker in saveas=$(grep -c WCOS-SAVEAS-MARKER $NP86/npp86-saveas.txt 2>/dev/null || echo 0) in original=$(grep -c WCOS-SAVEAS-MARKER $NP86/npp86-hello.txt); $(grep -E '^WINTEXT (sci-type|cmd|dialog|dialog-file)' $R/wintext-npp86-save.log | sed 's/^WINTEXT //' | tr '\n' ' ')"
+    if [ $sv -ne 0 ]; then
+      run wintext-npp86-dump.log wine $APPS/wcos-wintext.exe --class '*' --dump 'Notepad++' 10
+      sed 's/^/  | save-as FAIL windows: /' $R/wintext-npp86-dump.log
+      xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/notepadpp-x86-saveas-fail.png 2>/dev/null && echo "WCOS-WINE: screenshot notepadpp-x86-saveas-fail.png $(stat -c %s $R/notepadpp-x86-saveas-fail.png) bytes"
+    fi
+    t0; run wintext-npp86-save3.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --cmd 41006 'Notepad++' 30
+    run wintext-npp86-close.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --close 'Notepad++' 30; rc=$?
+    for i in $(seq 1 30); do pgrep -f 'notepad++' >/dev/null || break; sleep 1; done
+    pgrep -f 'notepad++' >/dev/null; gone=$(( $? == 0 ))
+    check notepadpp-x86-close $gone "WM_CLOSE rc=$rc, process $( [ $gone -eq 0 ] && echo exited || echo 'still running')"
+    wineserver -k
+  fi
+
   # --- 9. WinSCP GUI (32-bit): the main window appears, then WinSCP must exit on a polite close. No network, no credentials.
   # The expected title is not known in advance, so wcos-wintext looks for a visible top-level window whose
   # title contains 'WinSCP' and lists all top-level windows (--dump, --dump-all); the full title and class are logged.
