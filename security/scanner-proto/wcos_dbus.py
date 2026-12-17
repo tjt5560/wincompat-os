@@ -33,6 +33,7 @@ import fcntl
 import hashlib
 import re
 import json
+import math
 import os
 import signal
 import stat
@@ -166,16 +167,33 @@ class Config:
             if not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 2**32 for x in v):
                 raise ValueError(f"config key {k!r} must be a list of ids")
             v = set(v)
+        elif k == "broker_uid":
+            if not (0 <= v < 2**32):
+                raise ValueError("config key 'broker_uid' must be a valid uid")
         elif k == "rules":
-            if not all(isinstance(x, str) for x in v):
+            if not all(isinstance(x, str) and "\x00" not in x for x in v):
                 raise ValueError("config key 'rules' must be a list of paths")
-        elif want in (int, float) and v < 0:
+        elif want is str:
+            if "\x00" in v:
+                raise ValueError(f"config key {k!r} must not contain NUL bytes")
+        elif want is float:
+            try:
+                v = float(v)
+            except OverflowError as e:
+                raise ValueError(f"config key {k!r} is out of range") from e
+            if not math.isfinite(v) or v < 0:
+                raise ValueError(f"config key {k!r} must be a finite non-negative number")
+        elif want is int and v < 0:
             raise ValueError(f"config key {k!r} must not be negative")
-        setattr(self, k, float(v) if want is float else v)
+        setattr(self, k, v)
 
     @classmethod
     def parse(cls, data: bytes) -> "Config":
-        doc = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dup_keys)
+        try:
+            doc = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dup_keys,
+                             parse_constant=_reject_constant)
+        except RecursionError as e:
+            raise ValueError("config JSON is too deeply nested") from e
         if not isinstance(doc, dict):
             raise ValueError("config must be a JSON object")
         return cls(**doc)
@@ -187,6 +205,10 @@ class Config:
 
 
 CONFIG_MAX = 64 << 10
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant {token!r} is not allowed")
 
 
 def _no_dup_keys(pairs):

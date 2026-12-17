@@ -65,6 +65,15 @@ class Reader(Tmp):
             "not utf8": b'{"defs_version": "\xff"}',
             "too large": b'{"allow_uids": [' + b" " * wd.CONFIG_MAX + b"]}",
             "empty": b"",
+            "nan": b'{"queue_timeout": NaN}',
+            "inf": b'{"ready_wait": Infinity}',
+            "neg inf": b'{"engine_timeout": -Infinity}',
+            "float overflow": b'{"queue_timeout": ' + b"9" * 400 + b"}",
+            "broker_uid overflow": b'{"broker_uid": 4294967296}',
+            "nul in rules": rb'{"rules": ["/tmp/a\u0000b.yar"]}',
+            "nul in hashes": rb'{"hashes": "/tmp/h\u0000.json"}',
+            "nul in defs_version": rb'{"defs_version": "v1\u0000"}',
+            "deeply nested": b'{"allow_uids": ' + b"[" * 2000 + b"]" * 2000 + b"}",
         }
         for label, data in bad.items():
             with self.subTest(label), self.assertRaises((ValueError, OSError)):
