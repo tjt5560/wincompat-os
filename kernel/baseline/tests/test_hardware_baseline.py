@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Fast offline unit tests for kernel/baseline/measure-hardware-baseline.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "measure-hardware-baseline.py"
+
+SPEC = importlib.util.spec_from_file_location("measure_hardware_baseline", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
+
+
+SAMPLE_LOG_WITH_MEM = """\
+[\x1b[0;32m  OK  \x1b[0m] Reached target multi-user.target - Multi-User System.\r
+[    4.812000] wcos-selftest[260]: WCOS-SELFTEST: loader=systemd-boot 257.13 entry=wcos-a.conf
+[    4.835000] wcos-selftest[260]: WCOS-SELFTEST: kernel=7.3.9-wcos cmdline=console=ttyS0
+[    5.120400] wcos-selftest[260]: WCOS-SELFTEST: multi-user.target=active
+[    5.400000] wcos-selftest[260]: WCOS-BASELINE: mem_total_kb=4096000 mem_available_kb=3788800 mem_used_kb=307200
+[    6.200100] wcos-selftest[260]: WCOS-SELFTEST: boot-assessment entry=wcos-a.conf boot-complete=active bless=good
+[    6.500000] wcos-selftest[260]: WCOS-SELFTEST: phase1-slot3 firewall=active bless=good
+[    7.900000] reboot: Power down
+"""
+
+SAMPLE_LOG_NO_MEM = """\
+[   22.854321] wcos-selftest[260]: WCOS-SELFTEST: kernel=7.3.9-wcos cmdline=console=ttyS0
+[   22.995113] wcos-selftest[260]: WCOS-SELFTEST: multi-user.target=active
+[   25.304676] wcos-selftest[260]: WCOS-SELFTEST: boot-assessment entry=wcos-a.conf boot-complete=active bless=good
+[   29.091834] reboot: Power down
+"""
+
+
+class HardwareBaselineTests(unittest.TestCase):
+    def test_parse_serial_log_with_mem_and_ansi(self) -> None:
+        parsed = MOD.parse_serial_log(SAMPLE_LOG_WITH_MEM)
+        self.assertEqual(parsed["kernel_version"], "7.3.9-wcos")
+        self.assertEqual(parsed["loader"], "systemd-boot 257.13")
+        self.assertEqual(parsed["boot_entry"], "wcos-a.conf")
+        self.assertEqual(parsed["bless_state"], "good")
+        self.assertAlmostEqual(parsed["multi_user_guest_s"], 5.12, places=2)
+        self.assertAlmostEqual(parsed["boot_complete_guest_s"], 6.2, places=2)
+        self.assertAlmostEqual(parsed["power_down_guest_s"], 7.9, places=2)
+        self.assertEqual(parsed["guest_mem_used_mib"], 300.0)
+        self.assertEqual(parsed["guest_mem_source"], "guest_proc_meminfo")
+        self.assertTrue(parsed["selftest_ok"])
+
+    def test_parse_serial_log_without_guest_mem(self) -> None:
+        parsed = MOD.parse_serial_log(SAMPLE_LOG_NO_MEM)
+        self.assertAlmostEqual(parsed["multi_user_guest_s"], 22.995, places=3)
+        self.assertIsNone(parsed["guest_mem_used_mib"])
+        self.assertIsNone(parsed["guest_mem_source"])
+
+    def test_evaluate_kvm_pass(self) -> None:
+        parsed = MOD.parse_serial_log(SAMPLE_LOG_WITH_MEM)
+        disk = {
+            "path": "wcos-systemd.qcow2",
+            "format": "qcow2",
+            "file_apparent_bytes": 120 * 1024**2,
+            "file_allocated_bytes": 120 * 1024**2,
+            "virtual_size_bytes": 2 * 1024**3,
+            "footprint_gib": 2.0,
+            "allocated_mib": 120.0,
+        }
+        report = MOD.evaluate_baseline(
+            parsed_log=parsed,
+            disk=disk,
+            accel="kvm",
+            mem_mb=4096,
+            smp=4,
+            runner="minipc-kvm",
+        )
+        self.assertEqual(report["schema_version"], "wcos.hardware_baseline.v1")
+        self.assertEqual(report["overall_status"], "pass")
+        self.assertEqual(report["checks"]["boot_time"]["status"], "pass")
+        self.assertEqual(report["checks"]["idle_ram"]["status"], "pass")
+        self.assertEqual(report["checks"]["disk_footprint"]["status"], "pass")
+        self.assertEqual(report["target"]["ram_min_mib"], 4096)
+        self.assertEqual(report["target"]["storage_min_gib"], 64)
+
+    def test_evaluate_tcg_boot_is_informational_and_uses_host_rss_fallback(self) -> None:
+        parsed = MOD.parse_serial_log(SAMPLE_LOG_NO_MEM)
+        disk = {
+            "path": "wcos-systemd.img",
+            "format": "raw",
+            "file_apparent_bytes": 1700 * 1024**2,
+            "file_allocated_bytes": 274 * 1024**2,
+            "virtual_size_bytes": 1700 * 1024**2,
+            "footprint_gib": 1.66,
+            "allocated_mib": 274.0,
+        }
+        report = MOD.evaluate_baseline(
+            parsed_log=parsed,
+            disk=disk,
+            accel="tcg",
+            mem_mb=2048,
+            smp=4,
+            runner="box",
+            live_stats={"wall_total_s": 31.2, "qemu_last_rss_mib": 412.5, "qemu_peak_rss_mib": 450.0},
+        )
+        self.assertEqual(report["checks"]["boot_time"]["status"], "info")
+        self.assertEqual(report["checks"]["idle_ram"]["status"], "pass")
+        self.assertEqual(report["checks"]["idle_ram"]["source"], "host_qemu_rss")
+        self.assertEqual(report["overall_status"], "pass")
+
+    def test_evaluate_fails_over_budget(self) -> None:
+        parsed = MOD.parse_serial_log(SAMPLE_LOG_WITH_MEM)
+        parsed["multi_user_guest_s"] = 45.0
+        parsed["guest_mem_used_mib"] = 2048.0
+        disk = {
+            "path": "huge.img",
+            "format": "raw",
+            "file_apparent_bytes": 25 * 1024**3,
+            "file_allocated_bytes": 25 * 1024**3,
+            "virtual_size_bytes": 25 * 1024**3,
+            "footprint_gib": 25.0,
+            "allocated_mib": 25600.0,
+        }
+        report = MOD.evaluate_baseline(
+            parsed_log=parsed,
+            disk=disk,
+            accel="kvm",
+            mem_mb=4096,
+            smp=4,
+            runner="minipc-kvm",
+        )
+        self.assertEqual(report["overall_status"], "fail")
+        self.assertEqual(report["checks"]["boot_time"]["status"], "fail")
+        self.assertEqual(report["checks"]["idle_ram"]["status"], "fail")
+        self.assertEqual(report["checks"]["disk_footprint"]["status"], "fail")
+
+    def test_inspect_sparse_file_and_cli_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-baseline-test-") as td:
+            td_path = Path(td)
+            log_path = td_path / "serial.log"
+            log_path.write_text(SAMPLE_LOG_WITH_MEM, encoding="utf-8")
+
+            img_path = td_path / "sparse.img"
+            with open(img_path, "wb") as f:
+                f.truncate(16 * 1024 * 1024)  # 16 MiB sparse raw image
+
+            json_out = td_path / "report.json"
+            summary_out = td_path / "summary.txt"
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--from-log",
+                    str(log_path),
+                    "--disk-image",
+                    str(img_path),
+                    "--accel",
+                    "kvm",
+                    "--runner",
+                    "unit-test",
+                    "--json-out",
+                    str(json_out),
+                    "--summary-out",
+                    str(summary_out),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            data = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertEqual(data["overall_status"], "pass")
+            self.assertEqual(data["metrics"]["disk_footprint"]["file_apparent_bytes"], 16 * 1024 * 1024)
+            summary_text = summary_out.read_text(encoding="utf-8")
+            self.assertIn("WCOS Hardware Baseline Summary (PASS)", summary_text)
+            self.assertIn("4096 MiB RAM min / 64 GiB storage min", summary_text)
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(HardwareBaselineTests)
+    runner = unittest.TextTestRunner(verbosity=1)
+    res = runner.run(suite)
+    passed = res.testsRun - len(res.failures) - len(res.errors)
+    failed = len(res.failures) + len(res.errors)
+    print(f"test_hardware_baseline: {passed} passed, {failed} failed")
+    raise SystemExit(0 if res.wasSuccessful() else 1)
