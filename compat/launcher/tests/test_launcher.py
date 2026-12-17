@@ -989,9 +989,116 @@ with tempfile.TemporaryDirectory() as _sk:
     finally:
         H.subprocess.run = _orig_run
     check(_went_on and _seen == [False], "ensure_wineserver: a failed skeleton warns but does not stop the launch")
+    # pre-baked Wine prefix template copy: version-stamp check, mode 0700, symlinks preserved, u+w, fallback
+    _tpl = os.path.join(_sk, "tpl")
+    os.makedirs(os.path.join(_tpl, "drive_c", "windows", "system32"), exist_ok=True)
+    os.makedirs(os.path.join(_tpl, "dosdevices"), exist_ok=True)
+    open(os.path.join(_tpl, ".wcos-template-version"), "w").write("wine-10.0\n")
+    open(os.path.join(_tpl, "system.reg"), "w").write("WINE REGISTRY Version 2\n")
+    os.symlink("../drive_c", os.path.join(_tpl, "dosdevices", "c:"))
+    os.symlink("/usr/lib/wine/kernel32.dll", os.path.join(_tpl, "drive_c", "windows", "system32", "kernel32.dll"))
+    # mimic root-owned read-only template permissions (a+rX, go-w)
+    os.chmod(os.path.join(_tpl, "system.reg"), 0o444)
+    os.chmod(os.path.join(_tpl, "drive_c", "windows", "system32"), 0o555)
+    _fake_wine = os.path.join(_sk, "fake-wine")
+    open(_fake_wine, "w").write("#!/bin/sh\necho wine-10.0\n")
+    os.chmod(_fake_wine, 0o755)
+    _fake_wine_old = os.path.join(_sk, "fake-wine-old")
+    open(_fake_wine_old, "w").write("#!/bin/sh\necho wine-9.0\n")
+    os.chmod(_fake_wine_old, 0o755)
+
+    try:
+        # 1) matching template into an empty dir (even if created 0755) -> copied, mode 0700, symlinks kept, u+w
+        _tp1 = os.path.join(_sk, "tp1"); os.mkdir(_tp1, 0o755)
+        check(H.prepare_prefix(_tp1, _tpl, _fake_wine) == "template", "matching template copies into empty prefix")
+        check(stat.S_IMODE(os.stat(_tp1).st_mode) == 0o700, "template copy enforces mode 0700 on prefix dir")
+        check(os.path.isfile(os.path.join(_tp1, "system.reg"))
+              and bool(os.stat(os.path.join(_tp1, "system.reg")).st_mode & stat.S_IWUSR),
+              "copied template files are user-writable (u+w)")
+        _dll = os.path.join(_tp1, "drive_c", "windows", "system32", "kernel32.dll")
+        check(os.path.islink(_dll) and os.readlink(_dll) == "/usr/lib/wine/kernel32.dll",
+              "template copy preserves builtin DLL symlinks without dereferencing")
+        check(bool(os.stat(os.path.join(_tp1, "drive_c", "windows", "system32")).st_mode & stat.S_IWUSR),
+              "copied template subdirs are user-writable (u+w)")
+
+        # 2) matching template into a non-existent dir -> created 0700
+        _tp2 = os.path.join(_sk, "tp2")
+        check(H.prepare_prefix(_tp2, _tpl, _fake_wine) == "template"
+              and stat.S_IMODE(os.stat(_tp2).st_mode) == 0o700,
+              "matching template creates absent prefix with mode 0700")
+
+        # 3) already-initialised prefix (system.reg present) is never overwritten
+        open(os.path.join(_tp1, "system.reg"), "w").write("CUSTOM\n")
+        check(H.prepare_prefix(_tp1, _tpl, _fake_wine) == "existing"
+              and open(os.path.join(_tp1, "system.reg")).read() == "CUSTOM\n",
+              "existing prefix with system.reg is untouched")
+
+        # 4) version mismatch -> fallback to skeleton (so Wine runs wineboot -i)
+        _tp3 = os.path.join(_sk, "tp3"); os.mkdir(_tp3, 0o755)
+        check(H.prepare_prefix(_tp3, _tpl, _fake_wine_old) == "skeleton"
+              and not os.path.exists(os.path.join(_tp3, "system.reg"))
+              and os.path.isdir(os.path.join(_tp3, "drive_c"))
+              and stat.S_IMODE(os.stat(_tp3).st_mode) == 0o700,
+              "version mismatch falls back to skeleton (mode 0700) for wineboot -i")
+
+        # 5) missing template dir -> fallback to skeleton
+        _tp4 = os.path.join(_sk, "tp4")
+        check(H.prepare_prefix(_tp4, os.path.join(_sk, "no-such-tpl"), _fake_wine) == "skeleton"
+              and not os.path.exists(os.path.join(_tp4, "system.reg"))
+              and stat.S_IMODE(os.stat(_tp4).st_mode) == 0o700,
+              "missing template falls back to skeleton (mode 0700)")
+
+        # 6) WCOS_NO_WINE_TEMPLATE=1 forces fallback
+        _tp5 = os.path.join(_sk, "tp5")
+        os.environ["WCOS_NO_WINE_TEMPLATE"] = "1"
+        try:
+            check(H.prepare_prefix(_tp5, _tpl, _fake_wine) == "skeleton"
+                  and not os.path.exists(os.path.join(_tp5, "system.reg")),
+                  "WCOS_NO_WINE_TEMPLATE=1 skips template and falls back to skeleton")
+        finally:
+            os.environ.pop("WCOS_NO_WINE_TEMPLATE", None)
+
+        # 7) mid-copy OSError cleans up partial copy and falls back to skeleton
+        _tp6 = os.path.join(_sk, "tp6"); os.mkdir(_tp6, 0o700)
+        _orig_copytree = H.shutil.copytree
+        def _boom_copytree(src, dst, **kw):
+            open(os.path.join(dst, "partial.reg"), "w").write("partial")
+            raise OSError(H.errno.ENOSPC, "No space left on device")
+        H.shutil.copytree = _boom_copytree
+        try:
+            check(H.prepare_prefix(_tp6, _tpl, _fake_wine) == "skeleton"
+                  and not os.path.exists(os.path.join(_tp6, "partial.reg"))
+                  and os.path.isdir(os.path.join(_tp6, "drive_c")),
+                  "failed template copy cleans up partial files and falls back to skeleton")
+        finally:
+            H.shutil.copytree = _orig_copytree
+
+        # 8) ensure_wineserver uses matching template from conf BEFORE starting wineserver
+        _cgr2 = os.path.join(_sk, "cg2"); _tp7 = os.path.join(_sk, "tp7"); os.mkdir(_tp7, 0o700)
+        _seen_reg = []
+        def _fake_run_tpl(argv, **kw):
+            if argv and argv[0] == _fake_wine:
+                return _orig_run(argv, **kw)
+            _seen_reg.append(os.path.isfile(os.path.join(_tp7, "system.reg")))
+            os.makedirs(os.path.join(_cgr2, "wcos.slice", "wineserver-1.scope"), exist_ok=True)
+            open(os.path.join(_cgr2, "wcos.slice", "wineserver-1.scope", "cgroup.procs"), "w").write("42\n")
+            return subprocess.CompletedProcess(argv, 0)
+        H.subprocess.run = _fake_run_tpl
+        try:
+            H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/wineserver-1.scope",
+                                 "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk, "prefix": _tp7},
+                                {"cgroup_root": _cgr2, "wine_prefix_template": _tpl, "wine": _fake_wine})
+        finally:
+            H.subprocess.run = _orig_run
+        check(_seen_reg == [True], "ensure_wineserver copies matching template before starting wineserver: %r" % _seen_reg)
+    finally:
+        # restore write bits so TemporaryDirectory cleanup succeeds cleanly
+        os.chmod(os.path.join(_tpl, "drive_c", "windows", "system32"), 0o755)
+        os.chmod(os.path.join(_tpl, "system.reg"), 0o644)
+
 _hsrc = open(HELPER).read()
-check(_hsrc.index("os.setuid(plan[\"uid\"])\n            os.umask") < _hsrc.index("prefix_skeleton(plan[\"prefix\"])\n            code = 0"),
-      "as root the skeleton is made only after dropping to the app user")
+check(_hsrc.index("os.setuid(plan[\"uid\"])\n            os.umask") < _hsrc.index("prepare_prefix(plan[\"prefix\"], tpl, wine_bin)\n            code = 0"),
+      "as root the prefix template/skeleton is made only after dropping to the app user")
 
 if failures:
     print("test_launcher: FAILED (%d)" % len(failures))

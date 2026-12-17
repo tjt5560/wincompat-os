@@ -17,7 +17,7 @@ missing = launch blocked). See docs/compat/SCAN_HOOK.md section 10.
 
 Python 3.11+ (tomllib); standard library only, except dbus-next for the scan hook.
 """
-import argparse, errno, fcntl, importlib.util, json, os, pwd, re, shlex, signal, sys
+import argparse, errno, fcntl, importlib.util, json, os, pwd, re, shlex, shutil, signal
 import stat, subprocess, sys, time, tomllib
 
 CONF_PATH = "/etc/wcos/launcher.conf"
@@ -30,6 +30,7 @@ DEFAULTS = {
     "wcos_fw": "/usr/libexec/wcos/wcos_fw.py",
     "wine": "/usr/bin/wine",
     "wineserver": "/usr/bin/wineserver",
+    "wine_prefix_template": "/usr/share/wcos/wine-prefix-template",
     "systemd_run": "/usr/bin/systemd-run",
     "gate": "/usr/libexec/wcos/wcos-gate",
     "scan_step": "/usr/libexec/wcos/wcos-scan-step",   # the launch scan, run inside the app scope (needs use_gate = true)
@@ -448,13 +449,125 @@ def prefix_skeleton(prefix):
     return made
 
 
-def ensure_prefix_skeleton(plan):
-    """prefix_skeleton() in a child that has dropped to the app user (the prefix is the user's, so root never
+def wine_version(wine_bin):
+    """Return stripped `wine --version` output, or None on error."""
+    if not wine_bin:
+        return None
+    try:
+        r = subprocess.run([wine_bin, "--version"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    ver = r.stdout.strip()
+    return ver or None
+
+
+def template_matches(template_dir, wine_bin):
+    """True iff template_dir is a valid pre-baked Wine prefix whose .wcos-template-version matches wine --version."""
+    if not template_dir or not os.path.isdir(template_dir):
+        return False
+    stamp = os.path.join(template_dir, ".wcos-template-version")
+    reg = os.path.join(template_dir, "system.reg")
+    if not os.path.isfile(stamp) or not os.path.isfile(reg):
+        return False
+    try:
+        stamped = open(stamp, encoding="utf-8", errors="replace").read().strip()
+    except OSError:
+        return False
+    if not stamped:
+        return False
+    ver = wine_version(wine_bin)
+    return bool(ver and stamped == ver)
+
+
+def _make_tree_user_writable(root):
+    """Make non-symlink dirs and files under root writable by the app user (template is root-owned a+rX,go-w)."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        try:
+            st = os.lstat(dirpath)
+            if not stat.S_ISLNK(st.st_mode):
+                os.chmod(dirpath, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
+        except OSError:
+            raise
+        for name in filenames:
+            p = os.path.join(dirpath, name)
+            st = os.lstat(p)
+            if not stat.S_ISLNK(st.st_mode):
+                os.chmod(p, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
+
+
+def _clear_dir_contents(path):
+    for entry in os.listdir(path):
+        p = os.path.join(path, entry)
+        try:
+            if os.path.islink(p) or not os.path.isdir(p):
+                os.unlink(p)
+            else:
+                _make_tree_user_writable(p)
+                shutil.rmtree(p)
+        except OSError:
+            pass
+
+
+def copy_prefix_template(prefix, template_dir, wine_bin):
+    """Copy a version-matched read-only Wine prefix template into an uninitialised prefix (mode 0700,
+    symlinks preserved, non-symlink entries u+w). Must run AS THE APP USER. Returns True on copy."""
+    if os.environ.get("WCOS_NO_WINE_TEMPLATE") == "1":
+        return False
+    if os.path.lexists(os.path.join(prefix, "system.reg")) or os.path.lexists(os.path.join(prefix, "dosdevices")):
+        return False
+    if not template_matches(template_dir, wine_bin):
+        return False
+    created = False
+    if not os.path.isdir(prefix):
+        os.mkdir(prefix, 0o700)
+        created = True
+    else:
+        os.chmod(prefix, 0o700)
+    try:
+        shutil.copytree(template_dir, prefix, symlinks=True, dirs_exist_ok=True)
+        _make_tree_user_writable(prefix)
+        os.chmod(prefix, 0o700)
+        return True
+    except OSError:
+        if created:
+            try:
+                _make_tree_user_writable(prefix)
+            except OSError:
+                pass
+            shutil.rmtree(prefix, ignore_errors=True)
+        else:
+            _clear_dir_contents(prefix)
+        return False
+
+
+def prepare_prefix(prefix, template_dir=None, wine_bin=None):
+    """Prepare the user's Wine prefix (mode 0700): leave an already-initialised prefix alone; otherwise copy
+    the version-matched read-only template if available, falling back to prefix_skeleton() so Wine's own
+    wineboot -i initialises it on first launch. Must run AS THE APP USER."""
+    if os.path.lexists(os.path.join(prefix, "system.reg")):
+        return "existing"
+    if template_dir and copy_prefix_template(prefix, template_dir, wine_bin):
+        return "template"
+    prefix_skeleton(prefix)
+    if os.path.isdir(prefix):
+        try:
+            os.chmod(prefix, 0o700)
+        except OSError:
+            pass
+    return "skeleton"
+
+
+def ensure_prefix_skeleton(plan, conf=None):
+    """prepare_prefix() in a child that has dropped to the app user (the prefix is the user's, so root never
     creates or follows anything in it). Without root (tests) it runs only if the plan's uid is our own."""
+    tpl = (conf or {}).get("wine_prefix_template", DEFAULTS["wine_prefix_template"])
+    wine_bin = (conf or {}).get("wine", DEFAULTS["wine"])
     if os.getuid() != 0:
         if plan["uid"] != os.getuid():
             return None
-        return prefix_skeleton(plan["prefix"])
+        return prepare_prefix(plan["prefix"], tpl, wine_bin)
     pid = os.fork()
     if pid == 0:
         code = 1
@@ -463,7 +576,7 @@ def ensure_prefix_skeleton(plan):
             os.setgid(plan["gid"])
             os.setuid(plan["uid"])
             os.umask(0o022)
-            prefix_skeleton(plan["prefix"])
+            prepare_prefix(plan["prefix"], tpl, wine_bin)
             code = 0
         except BaseException:
             pass
@@ -479,10 +592,11 @@ def ensure_wineserver(plan, conf):
         return os.path.exists(procs) and bool(open(procs).read().strip())
     if up():
         return
-    # before the server starts: it creates C:\windows only at startup and only if drive_c is already there
+    # before the server starts: copy the pre-baked Wine prefix template if it matches `wine --version`,
+    # otherwise lay out the prefix skeleton so wineserver + wineboot -i can initialise it cleanly.
     # Best effort, never fatal: if it cannot be done, Wine reports its own error on the launch.
     try:
-        ok = ensure_prefix_skeleton(plan)
+        ok = ensure_prefix_skeleton(plan, conf)
     except OSError:
         ok = False
     if ok is False:
