@@ -99,7 +99,11 @@ timeout = 300
 [[test]]
 name = "boot.qemu.wine-7zip"
 cmd = "test -e kernel/boot/work/bzImage-wcos && kernel/boot/wine-boot-test.sh kernel/boot/work/bzImage-wcos"
-requires = ["qemu-system-x86_64", "mmdebstrap", "sudo"]
+# Since Kernel's non-root prebuilt-image change, wine-boot-test.sh needs no sudo or mmdebstrap when
+# rootfs-wine.ext4 (or WINE_IMG) is present, so only QEMU is required here. A missing image without
+# sudo/mmdebstrap makes the script print "SKIP:" and exit 77, which smoke.py records as SKIP (default
+# skip_exit_code 77; this entry does not override it).
+requires = ["qemu-system-x86_64"]
 # 24/0 on rootfs-wine 07526b5a (run 20261215-022416-box-fb69; 0ccef780 gave 23/0 before SumatraPDF).
 # winscp-close and sumatrapdf-open-close must pass without a kill: any exit-path from compat/apps/corpus.toml
 # is fine, but each PASS line must say the process exited on its own.
@@ -274,6 +278,19 @@ timeout = 60
 name = "kernel.boot.wine-prefix-template"
 cmd = "kernel/boot/tests/test-wine-prefix-template.sh"
 expect_stdout = ["test-wine-prefix-template: ", " passed, 0 failed"]
+forbid_stdout = ["  FAIL "]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's non-root prebuilt-image change: offline unit tests that ab-rollback-test.sh and
+# wine-boot-test.sh run without sudo or mmdebstrap when prebuilt images exist, and exit 77 with a
+# "SKIP:" line when the image is missing (or AB_REBUILD=1) and sudo is unavailable. Fake qemu, no QEMU.
+# The count depends on the host: 17 passed with shellcheck installed (the box), 15 without it, so the
+# expect is count-agnostic. "  FAIL " is the script's own failure line. About 0.25 s on the box.
+[[test]]
+name = "kernel.systemd-image.nonroot-prebuilt"
+cmd = "kernel/systemd-image/tests/test_nonroot_prebuilt.sh"
+expect_stdout = ["test_nonroot_prebuilt: ", " passed, 0 failed"]
 forbid_stdout = ["  FAIL "]
 tags = ["fast", "kernel"]
 timeout = 60
