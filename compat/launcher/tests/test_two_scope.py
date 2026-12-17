@@ -47,6 +47,17 @@ def mode(p):
     return stat.S_IMODE(os.stat(p).st_mode)
 
 
+def is_exec_mode(m):
+    # Git preserves only the executable bit and applies the checkout umask
+    # (0022 -> 0755, 0002 -> 0775); reject missing exec or world-writable bits.
+    return m in (0o755, 0o775)
+
+
+def is_file_mode(m):
+    # Non-executable tracked file under umask 0022 (0644) or 0002 (0664).
+    return m in (0o644, 0o664)
+
+
 def qemu_pids():
     return run(["pgrep", "-f", "qemu-system"]).stdout.split()
 
@@ -54,14 +65,22 @@ def qemu_pids():
 qemu_before = qemu_pids()
 
 # ---- layout and syntax
+check("mode helpers accept 0022/0002 umasks and reject world-write or wrong exec",
+      is_exec_mode(0o755) and is_exec_mode(0o775)
+      and not is_exec_mode(0o777) and not is_exec_mode(0o644) and not is_exec_mode(0o664)
+      and is_file_mode(0o644) and is_file_mode(0o664)
+      and not is_file_mode(0o666) and not is_file_mode(0o755) and not is_file_mode(0o775))
 check("host script is executable", os.access(HOST, os.X_OK))
 check("host script parses (bash -n)", run(["bash", "-n", HOST]).returncode == 0)
-check("guest checker is executable (0755)", mode(GUEST) == 0o755)
+check("guest checker is executable (0755/0775)", is_exec_mode(mode(GUEST)), oct(mode(GUEST)))
 check("guest checker compiles", run([sys.executable, "-B", "-c", "import sys; compile(open(sys.argv[1]).read(), 'g', 'exec')", GUEST]).returncode == 0)
 unit_text = open(UNIT).read()
-check("guest unit is 0644 and runs the checker before the selftest",
-      mode(UNIT) == 0o644 and "ExecStart=/usr/local/sbin/wcos-phase1-scopes\n" in unit_text and "Before=wcos-selftest.service" in unit_text)
-check("stand-in wine is 0755 and parses (sh -n)", mode(STANDIN) == 0o755 and run(["sh", "-n", STANDIN]).returncode == 0)
+check("guest unit is 0644/0664 and runs the checker before the selftest",
+      is_file_mode(mode(UNIT)) and "ExecStart=/usr/local/sbin/wcos-phase1-scopes\n" in unit_text and "Before=wcos-selftest.service" in unit_text,
+      oct(mode(UNIT)))
+check("stand-in wine is 0755/0775 and parses (sh -n)",
+      is_exec_mode(mode(STANDIN)) and run(["sh", "-n", STANDIN]).returncode == 0,
+      oct(mode(STANDIN)))
 check("stand-in only sleeps", "exec /bin/sleep" in open(STANDIN).read())
 hs = open(HOST).read()
 check("host script boots through systemd-boot-test.sh --extra-units with the staged payload",
