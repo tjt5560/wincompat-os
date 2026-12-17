@@ -60,7 +60,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
 DMESG_TS_RE = re.compile(r"\[\s*(\d+\.\d+)\]\s*(.*)$")
 MEM_BASELINE_RE = re.compile(
     r"WCOS-BASELINE:.*mem_total_kb=(\d+).*mem_available_kb=(\d+)"
-    r"(?:.*mem_used_kb=(\d+))?"
+    r"(?:.*mem_used_kb=(\d+))?(?:.*mem_free_kb=(\d+))?"
 )
 GUEST_MEM_TOTAL_RE = re.compile(r"WCOS-GUEST:.*,\s*(\d+)\s*MB")
 
@@ -83,6 +83,7 @@ def parse_serial_log(log_text: str) -> dict[str, Any]:
         "guest_mem_total_mib": None,
         "guest_mem_available_mib": None,
         "guest_mem_used_mib": None,
+        "guest_mem_free_mib": None,
         "guest_mem_source": None,
         "selftest_ok": False,
     }
@@ -137,6 +138,8 @@ def parse_serial_log(log_text: str) -> dict[str, Any]:
             result["guest_mem_total_mib"] = round(tot_kb / 1024.0, 1)
             result["guest_mem_available_mib"] = round(avail_kb / 1024.0, 1)
             result["guest_mem_used_mib"] = round(used_kb / 1024.0, 1)
+            if m_base.group(4):
+                result["guest_mem_free_mib"] = round(int(m_base.group(4)) / 1024.0, 1)
             result["guest_mem_source"] = "guest_proc_meminfo"
 
         if result["guest_mem_total_mib"] is None:
@@ -488,6 +491,7 @@ def evaluate_baseline(
                 "source": idle_ram_source,
                 "guest_mem_total_mib": parsed_log.get("guest_mem_total_mib"),
                 "guest_mem_available_mib": parsed_log.get("guest_mem_available_mib"),
+                "guest_mem_free_mib": parsed_log.get("guest_mem_free_mib"),
                 "qemu_last_rss_mib": live_stats.get("qemu_last_rss_mib") if live_stats else None,
                 "qemu_peak_rss_mib": live_stats.get("qemu_peak_rss_mib") if live_stats else None,
             },

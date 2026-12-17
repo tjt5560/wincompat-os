@@ -179,6 +179,69 @@ class HardwareBaselineTests(unittest.TestCase):
             self.assertIn("4096 MiB RAM min / 64 GiB storage min", summary_text)
 
 
+    def test_wcos_selftest_meminfo_emitter_matches_parser(self) -> None:
+        selftest = Path(__file__).resolve().parents[2] / "systemd-image" / "guest" / "wcos-selftest"
+        self.assertTrue(selftest.is_file(), f"missing {selftest}")
+        # Syntax-check wcos-selftest with POSIX sh
+        chk = subprocess.run(["sh", "-n", str(selftest)], capture_output=True, text=True, check=False)
+        self.assertEqual(chk.returncode, 0, msg=chk.stderr)
+
+        text = selftest.read_text(encoding="utf-8")
+        self.assertIn("WCOS-BASELINE:", text)
+
+        # Extract the exact awk program from wcos-selftest and run it on a synthetic /proc/meminfo
+        import re as _re
+        m = _re.search(r"awk\s+'([^']*WCOS-BASELINE:[^']*)'\s+/proc/meminfo", text, _re.S)
+        self.assertIsNotNone(m, "could not locate WCOS-BASELINE awk snippet in wcos-selftest")
+        awk_prog = m.group(1)
+
+        fake_meminfo = (
+            "MemTotal:        4096000 kB\n"
+            "MemFree:         3584000 kB\n"
+            "MemAvailable:    3840000 kB\n"
+            "Buffers:           65536 kB\n"
+        )
+        proc = subprocess.run(
+            ["awk", awk_prog],
+            input=fake_meminfo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        emitted_line = proc.stdout.strip()
+        self.assertTrue(emitted_line.startswith("WCOS-BASELINE:"), msg=emitted_line)
+
+        # Feed the emitted line inside a realistic dmesg-prefixed serial log into parse_serial_log
+        log = (
+            "[    5.000000] wcos-selftest[260]: WCOS-SELFTEST: multi-user.target=active\n"
+            f"[    5.050000] wcos-selftest[260]: {emitted_line}\n"
+            "[    6.100000] wcos-selftest[260]: WCOS-SELFTEST: boot-assessment entry=wcos-a.conf boot-complete=active bless=good\n"
+        )
+        parsed = MOD.parse_serial_log(log)
+        self.assertEqual(parsed["guest_mem_source"], "guest_proc_meminfo")
+        self.assertEqual(parsed["guest_mem_total_mib"], 4000.0)
+        self.assertEqual(parsed["guest_mem_available_mib"], 3750.0)
+        self.assertEqual(parsed["guest_mem_used_mib"], 250.0)
+        self.assertEqual(parsed["guest_mem_free_mib"], 3500.0)
+
+        # Verify guest /proc/meminfo takes precedence over host QEMU RSS fallback
+        report = MOD.evaluate_baseline(
+            parsed_log=parsed,
+            disk={"path": "x.qcow2", "format": "qcow2", "file_apparent_bytes": 100, "file_allocated_bytes": 100,
+                  "virtual_size_bytes": 2 * 1024**3, "footprint_gib": 2.0, "allocated_mib": 120.0},
+            accel="kvm",
+            mem_mb=4096,
+            smp=4,
+            runner="unit-test",
+            live_stats={"wall_total_s": 8.0, "qemu_last_rss_mib": 600.0, "qemu_peak_rss_mib": 650.0},
+        )
+        self.assertEqual(report["metrics"]["idle_ram"]["source"], "guest_proc_meminfo")
+        self.assertEqual(report["metrics"]["idle_ram"]["measured_mib"], 250.0)
+        self.assertEqual(report["metrics"]["idle_ram"]["guest_mem_free_mib"], 3500.0)
+        self.assertEqual(report["checks"]["idle_ram"]["status"], "pass")
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(HardwareBaselineTests)
     runner = unittest.TextTestRunner(verbosity=1)

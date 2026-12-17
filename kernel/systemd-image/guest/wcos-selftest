@@ -33,6 +33,19 @@ i=0; while [ "$(systemctl is-active multi-user.target)" != active ] && [ $i -lt 
 mu=$(systemctl is-active multi-user.target); say "multi-user.target=$mu"; [ "$mu" = active ] || bad multi-user
 failed=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' '); say "failed-units=[$failed]"
 
+# hardware-baseline idle RAM snapshot (read directly from /proc/meminfo at multi-user.target)
+awk '
+  /^MemTotal:/     { tot = $2 }
+  /^MemAvailable:/ { avail = $2 }
+  /^MemFree:/      { free = $2 }
+  END {
+    if (tot > 0 && avail > 0) {
+      used = (tot > avail) ? (tot - avail) : 0
+      printf "WCOS-BASELINE: mem_total_kb=%d mem_available_kb=%d mem_used_kb=%d mem_free_kb=%d\n", tot, avail, used, free
+    }
+  }
+' /proc/meminfo
+
 lsm=$(cat /sys/kernel/security/lsm 2>/dev/null); say "lsm=$lsm"
 case ",$lsm," in *,landlock,*) ;; *) bad lsm-landlock ;; esac
 case ",$lsm," in *,bpf,*) ;; *) bad lsm-bpf ;; esac
