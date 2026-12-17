@@ -2,7 +2,8 @@
 # Package a WCOS UEFI VM image into a reproducible, self-contained tester preview bundle.
 # Produces a directory containing:
 #   - wcos-<variant>.qcow2  (compressed qcow2 converted from the raw image, or raw with --raw)
-#   - run-wcos-vm.sh        (zero-sudo QEMU/OVMF launcher using a non-destructive overlay)
+#   - run-wcos-vm.sh        (zero-sudo Linux/WSL2 QEMU/OVMF launcher using a non-destructive overlay)
+#   - run-wcos-vm.ps1       (non-admin Windows PowerShell QEMU/OVMF launcher using a non-destructive overlay)
 #   - README.md             (tester quickstart, expectations, and troubleshooting)
 #   - MANIFEST.json         (build provenance, file sizes, and SHA-256 digests)
 #   - SHA256SUMS            (standard sha256sum -c manifest for all bundle files)
@@ -58,7 +59,7 @@ done
 verify_bundle() {
   local dir="$1"
   [ -d "$dir" ] || { echo "verify: not a directory: $dir" >&2; return 1; }
-  for req in SHA256SUMS MANIFEST.json README.md run-wcos-vm.sh; do
+  for req in SHA256SUMS MANIFEST.json README.md run-wcos-vm.sh run-wcos-vm.ps1; do
     [ -f "$dir/$req" ] || { echo "verify: missing $req in $dir" >&2; return 1; }
   done
   (cd "$dir" && sha256sum -c --quiet SHA256SUMS) || {
@@ -66,6 +67,10 @@ verify_bundle() {
     return 1
   }
   bash -n "$dir/run-wcos-vm.sh" || { echo "verify: run-wcos-vm.sh syntax error" >&2; return 1; }
+  if command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -Command "[System.Management.Automation.Language.Parser]::ParseFile('$dir/run-wcos-vm.ps1', [ref]\$null, [ref]\$e) | Out-Null; if (\$e.Count -gt 0) { exit 1 }" \
+      || { echo "verify: run-wcos-vm.ps1 syntax error" >&2; return 1; }
+  fi
   python3 - "$dir" <<'PYEOF'
 import hashlib, json, os, sys
 d = sys.argv[1]
@@ -167,8 +172,9 @@ else
   qemu-img convert -f "$SRC_FMT" -O qcow2 -c "$SRC_IMG" "$BUNDLE_DIR/$IMG_NAME"
 fi
 
-# 2. Copy launcher script
+# 2. Copy launcher scripts (Linux/WSL2 bash + Windows PowerShell)
 install -m 0755 "$HERE/run-wcos-vm.sh" "$BUNDLE_DIR/run-wcos-vm.sh"
+install -m 0644 "$HERE/run-wcos-vm.ps1" "$BUNDLE_DIR/run-wcos-vm.ps1"
 
 # 3. Generate tester README.md inside the bundle
 cat <<READMEEOF > "$BUNDLE_DIR/README.md"
@@ -217,6 +223,31 @@ emulation (\`accel=tcg\`).
    To keep changes across runs in a folder:
    \`\`\`bash
    ./run-wcos-vm.sh --persist ./vm-state
+   \`\`\`
+
+## Host prerequisites (Windows PowerShell)
+Install QEMU for Windows (includes OVMF UEFI firmware under \`share\`):
+- \`winget install SoftwareFreedomConservancy.QEMU\`
+
+No administrator rights are needed to boot. Enable **Windows Hypervisor Platform**
+for fast \`whpx\` acceleration; otherwise \`run-wcos-vm.ps1\` automatically falls
+back to software emulation (\`tcg\`).
+
+1. Check host prerequisites and \`SHA256SUMS\` without booting:
+   \`\`\`powershell
+   .\\run-wcos-vm.ps1 -Check
+   \`\`\`
+2. Boot the VM (writes go to a temporary overlay; \`${IMG_NAME}\` is never modified):
+   \`\`\`powershell
+   .\\run-wcos-vm.ps1
+   \`\`\`
+   To capture the serial console to a file:
+   \`\`\`powershell
+   .\\run-wcos-vm.ps1 -SerialLog .\\boot.log -Timeout 300
+   \`\`\`
+   To keep changes across runs in a folder:
+   \`\`\`powershell
+   .\\run-wcos-vm.ps1 -Persist .\\vm-state
    \`\`\`
 
 ## Expected boot output

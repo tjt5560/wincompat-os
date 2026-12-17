@@ -6,6 +6,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PREV="$(cd "$HERE/.." && pwd)"
 PKG="$PREV/package-vm-preview.sh"
 RUN="$PREV/run-wcos-vm.sh"
+RUN_PS1="$PREV/run-wcos-vm.ps1"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -47,7 +48,7 @@ A1="$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
 A2="$OUT2/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
 
 check "bundle contains qcow2, launcher, README, MANIFEST, SHA256SUMS" \
-  test -f "$B1/wcos-systemd.qcow2" -a -x "$B1/run-wcos-vm.sh" -a -f "$B1/README.md" -a -f "$B1/MANIFEST.json" -a -f "$B1/SHA256SUMS"
+  test -f "$B1/wcos-systemd.qcow2" -a -x "$B1/run-wcos-vm.sh" -a -f "$B1/run-wcos-vm.ps1" -a -f "$B1/README.md" -a -f "$B1/MANIFEST.json" -a -f "$B1/SHA256SUMS"
 check "SHA256SUMS verifies cleanly" bash -c "cd '$B1' && sha256sum -c --quiet SHA256SUMS"
 check "archive .sha256 verifies cleanly" bash -c "cd '$OUT1' && sha256sum -c --quiet '$(basename "$A1").sha256'"
 check "reproducible SHA256SUMS across runs" cmp -s "$B1/SHA256SUMS" "$B2/SHA256SUMS"
@@ -97,6 +98,40 @@ if env -i PATH="$SAFEBIN" OVMF_CODE="$TMP/ovmf/code.fd" OVMF_VARS="$TMP/ovmf/var
   check "run-wcos-vm.sh rejects tampered SHA256SUMS" false
 else
   check "run-wcos-vm.sh rejects tampered SHA256SUMS" true
+fi
+
+
+# 5. Windows PowerShell launcher (run-wcos-vm.ps1) static & bundle checks
+check "run-wcos-vm.ps1 exists" test -f "$RUN_PS1"
+check "run-wcos-vm.ps1 listed in SHA256SUMS" grep -q "  run-wcos-vm.ps1$" "$B1/SHA256SUMS"
+check "run-wcos-vm.ps1 listed in MANIFEST.json" grep -q '"run-wcos-vm.ps1"' "$B1/MANIFEST.json"
+check "tester README documents run-wcos-vm.ps1" grep -q 'run-wcos-vm.ps1' "$B1/README.md"
+check "run-wcos-vm.ps1 has balanced braces and required flags" python3 - "$RUN_PS1" <<'PYEOF'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+# Balanced curly braces outside comments
+depth = 0
+for line in text.splitlines():
+    stripped = line.lstrip()
+    if stripped.startswith("#"):
+        continue
+    depth += line.count("{") - line.count("}")
+    assert depth >= 0, f"negative brace depth on line: {line}"
+assert depth == 0, f"unbalanced braces: final depth={depth}"
+for required in (
+    "param(", "-Check", "Accel", "whpx", "tcg", "SHA256SUMS",
+    "Get-FileHash", "overlay.qcow2", "OVMF_VARS.fd", "qemu-system-x86_64.exe",
+    "qemu-img.exe", "edk2-x86_64-code.fd", "wcos-vm-check: OK",
+):
+    assert required in text, f"missing required token: {required}"
+PYEOF
+# Tampering with run-wcos-vm.ps1 inside bundle must fail --verify
+cp -a "$B1" "$TMP/bundle-ps1-tamper"
+printf '# tampered\n' >> "$TMP/bundle-ps1-tamper/run-wcos-vm.ps1"
+if "$PKG" --verify "$TMP/bundle-ps1-tamper" >/dev/null 2>&1; then
+  check "verify rejects tampered run-wcos-vm.ps1" false
+else
+  check "verify rejects tampered run-wcos-vm.ps1" true
 fi
 
 echo "test_package_vm_preview: $pass passed, $fail failed"

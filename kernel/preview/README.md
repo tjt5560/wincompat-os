@@ -1,16 +1,19 @@
 # WCOS Tester VM Image Preview Packaging
 
 This directory contains the reproducible packaging and non-root launcher scripts
-for the **WCOS VM Image Preview** (targeted for technical testers on Linux and
-WSL2; see `docs/ROADMAP.md`).
+for the **WCOS VM Image Preview** (targeted for technical testers on Linux,
+WSL2, and Windows; see `docs/ROADMAP.md`).
 
 ## Files
 - `package-vm-preview.sh` — converts a built UEFI image (`wcos-systemd.img` or
   `wcos-systemd-wine.img`) into a self-contained preview bundle under
   `kernel/preview/work/` (git-ignored) with a compressed `.qcow2`,
-  `run-wcos-vm.sh`, tester `README.md`, `MANIFEST.json`, `SHA256SUMS`, and an
+  `run-wcos-vm.sh`, `run-wcos-vm.ps1`, tester `README.md`, `MANIFEST.json`, `SHA256SUMS`, and an
   optional deterministic `.tar.zst` / `.tar.gz` archive + `.sha256`.
-- `run-wcos-vm.sh` — standalone, zero-`sudo` QEMU/OVMF launcher. Auto-detects
+- `run-wcos-vm.ps1` — standalone, non-admin Windows PowerShell QEMU/OVMF launcher
+  (auto-detects QEMU, OVMF, and `whpx`/`tcg`, verifies `SHA256SUMS`, and boots
+  on a per-run qcow2 overlay).
+- `run-wcos-vm.sh` — standalone, zero-`sudo` Linux/WSL2 QEMU/OVMF launcher. Auto-detects
   `/dev/kvm` (`accel=kvm`, falling back to `accel=tcg`) and distro OVMF paths,
   verifies `SHA256SUMS`, and boots on a per-run qcow2 overlay so the base image
   is never modified.
