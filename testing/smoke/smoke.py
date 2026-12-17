@@ -5,7 +5,7 @@ Runs the [[test]] entries of suite.toml, prints a table, and writes
 testing/results/<run-id>/{summary.json,junit.xml,<test>.log}.
 
   smoke.py [--tags fast,slow|all] [--exclude-tags TAG,...] [--only NAME_SUBSTRING] [--suite FILE]
-           [--results-dir DIR] [--list] [--runner NAME]
+           [--results-dir DIR] [--list] [--runner NAME] [--require-non-root]
            --import-log PATH --entry NAME --exit-code N [--import-log PATH --entry NAME --exit-code N ...]
            [--runner minipc-whpx|minipc-tcg] [--machine-host NAME]
 
@@ -138,10 +138,22 @@ def cpu_model():
     return platform.processor() or None
 
 
+def user_privs(uid=None, euid=None):
+    """Return (uid, euid, non_root). On platforms without getuid/geteuid, all three are None."""
+    if uid is None and hasattr(os, "getuid"):
+        uid = os.getuid()
+    if euid is None and hasattr(os, "geteuid"):
+        euid = os.geteuid()
+    if uid is None or euid is None:
+        return uid, euid, None
+    return uid, euid, (uid != 0 and euid != 0)
+
+
 def machine_info(label, env=None):
     """Where the run happened: enough to keep mini PC (WHPX) and box (TCG) timings apart."""
     env = os.environ if env is None else env
     accel, source, conflict = resolve_accel(env)
+    uid, euid, non_root = user_privs()
     info = {"runner": label,
             "hostname": socket.gethostname(),
             "platform": platform.platform(),
@@ -150,6 +162,9 @@ def machine_info(label, env=None):
             "arch": platform.machine(),
             "cpu_model": cpu_model(),
             "cpus": os.cpu_count(),
+            "uid": uid,
+            "euid": euid,
+            "non_root": non_root,
             "qemu_accel": accel,
             "qemu_accel_source": source}
     if conflict:
@@ -643,6 +658,8 @@ def main():
     ap.add_argument("--list", action="store_true", help="list selected tests and exit")
     ap.add_argument("--runner", default=None, metavar="NAME",
                     help="runner/machine label (default: $WCOS_RUNNER, else 'box' on Linux)")
+    ap.add_argument("--require-non-root", action="store_true",
+                    help="refuse to run as uid 0 or euid 0 (exit 2 before creating a run directory)")
     ap.add_argument("--import-log", action="append", default=[], metavar="PATH",
                     help="import mode: log produced on another machine (repeatable)")
     ap.add_argument("--entry", action="append", default=[], metavar="NAME",
@@ -658,8 +675,8 @@ def main():
         if not (len(a.import_log) == len(a.entry) == len(a.exit_code)) or not a.import_log:
             ap.error("import mode needs the same number of --import-log, --entry and --exit-code "
                      f"(got {len(a.import_log)}, {len(a.entry)}, {len(a.exit_code)})")
-        if a.list or a.only or a.tags != "fast" and "--tags" in " ".join(sys.argv[1:]):
-            ap.error("--tags/--only/--list cannot be combined with import mode")
+        if a.list or a.only or a.require_non_root or a.tags != "fast" and "--tags" in " ".join(sys.argv[1:]):
+            ap.error("--tags/--only/--list/--require-non-root cannot be combined with import mode")
     elif a.machine_host is not None:
         ap.error("--machine-host is only valid with --import-log")
     try:
@@ -672,6 +689,12 @@ def main():
     if a.list:
         list_tests(all_tests, tests)
         return 0
+    if a.require_non_root:
+        uid, euid, non_root = user_privs()
+        if non_root is not True:
+            print(f"smoke: refusing to run as root (uid={uid}, euid={euid}) with --require-non-root",
+                  file=sys.stderr)
+            return 2
     results_root = pathlib.Path(a.results_dir).resolve()
     run_id, outdir = new_run_dir(results_root, label)
     started = datetime.datetime.now().astimezone()
@@ -707,7 +730,8 @@ def main():
                          if r.get("wcos_run") and r["wcos_run"].get("accel")})
         m.pop("qemu_accel_conflict", None)  # import mode labels from the logs' WCOS-RUN accel
         m.update(source="import", hostname=a.machine_host or label, platform=None, os=None, os_release=None,
-                 arch=None, cpu_model=None, cpus=None, imported_on=socket.gethostname(),
+                 arch=None, cpu_model=None, cpus=None, uid=None, euid=None, non_root=None,
+                 imported_on=socket.gethostname(),
                  qemu_accel=accels[0] if len(accels) == 1 else ("unknown" if not accels else "mixed"),
                  qemu_accel_source="log" if accels else "none")
     else:
@@ -729,7 +753,7 @@ def main():
         rerun += ["--runner", label] + (["--machine-host", a.machine_host] if a.machine_host else [])
     else:
         rerun = ["python3", "testing/smoke/smoke.py", "--tags", a.tags] + (["--only", a.only] if a.only else []) \
-            + ["--runner", label] \
+            + ["--runner", label] + (["--require-non-root"] if a.require_non_root else []) \
         + ([] if pathlib.Path(a.suite).resolve() == ROOT / "testing/smoke/suite.toml" else ["--suite", rel(a.suite)])
     summary = {"schema": 3, "tags": sorted({tg for t in tests for tg in t.get("tags", [])}) if importing
                else sorted(tags), "only": a.only, **meta,

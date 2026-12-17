@@ -338,5 +338,76 @@ class MixedAccelList(unittest.TestCase):
         self.assertNotIn("mixed accel", p.stdout + p.stderr)
 
 
+class NonRootExecution(unittest.TestCase):
+    def test_user_privs_helper(self):
+        self.assertEqual(smoke.user_privs(1000, 1000), (1000, 1000, True))
+        self.assertEqual(smoke.user_privs(0, 0), (0, 0, False))
+        self.assertEqual(smoke.user_privs(1000, 0), (1000, 0, False))
+        self.assertEqual(smoke.user_privs(0, 1000), (0, 1000, False))
+
+    def test_machine_info_records_uid_euid_and_non_root(self):
+        m = smoke.machine_info("box", env={})
+        self.assertEqual(m["uid"], os.getuid())
+        self.assertEqual(m["euid"], os.geteuid())
+        self.assertEqual(m["non_root"], (os.getuid() != 0 and os.geteuid() != 0))
+
+    def test_require_non_root_passes_for_normal_user(self):
+        if os.getuid() == 0 or os.geteuid() == 0:
+            self.skipTest("test host is running as root")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = pathlib.Path(tmp.name)
+        suite = d / "suite.toml"
+        suite.write_text('[[test]]\nname = "ok"\ncmd = "echo hi"\ntags = ["fast"]\n')
+        p = subprocess.run(
+            [sys.executable, str(SMOKE), "--suite", str(suite), "--tags", "fast",
+             "--results-dir", str(d / "results"), "--require-non-root"],
+            capture_output=True, text=True, env=clean_env(), timeout=60,
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        runs = [x for x in (d / "results").iterdir() if x.is_dir() and not x.is_symlink()]
+        self.assertEqual(len(runs), 1)
+        s = json.loads((runs[0] / "summary.json").read_text())
+        self.assertTrue(s["machine"]["non_root"])
+        self.assertEqual(s["machine"]["uid"], os.getuid())
+        self.assertEqual(s["machine"]["euid"], os.geteuid())
+        self.assertIn("--require-non-root", s["rerun"])
+
+    def test_require_non_root_refuses_root_and_writes_nothing(self):
+        import io
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = pathlib.Path(tmp.name)
+        suite = d / "suite.toml"
+        suite.write_text('[[test]]\nname = "ok"\ncmd = "echo hi"\ntags = ["fast"]\n')
+        results_dir = d / "results"
+        err = io.StringIO()
+        argv = ["smoke.py", "--suite", str(suite), "--tags", "fast",
+                "--results-dir", str(results_dir), "--require-non-root"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(smoke, "user_privs", return_value=(0, 0, False)), \
+             mock.patch.object(sys, "stderr", err):
+            rc = smoke.main()
+        self.assertEqual(rc, 2)
+        self.assertIn("refusing to run as root", err.getvalue())
+        self.assertFalse(results_dir.exists())
+
+    def test_require_non_root_rejected_in_import_mode(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = pathlib.Path(tmp.name)
+        log = d / "a.log"
+        log.write_text("hi\n")
+        p = subprocess.run(
+            [sys.executable, str(SMOKE), "--import-log", str(log), "--entry", "ok",
+             "--exit-code", "0", "--require-non-root"],
+            capture_output=True, text=True, env=clean_env(), timeout=60,
+        )
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("--require-non-root", p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
