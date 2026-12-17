@@ -201,7 +201,14 @@ class FakeVerifier(Base):
 
     def test_default_is_python_only(self):
         s1, _ = self.src()
-        with mock.patch.object(d.subprocess, "Popen", side_effect=AssertionError("no subprocess expected")):
+        real_popen = d.subprocess.Popen
+        def guard_popen(args, *a, **kw):
+            # Hosts without python3-cryptography legitimately fall back to openssl CLI for Ed25519;
+            # the default store must never spawn a Rust verifier subprocess.
+            if not (isinstance(args, (list, tuple)) and args and os.path.basename(str(args[0])) == "openssl"):
+                raise AssertionError(f"unexpected verifier subprocess: {args!r}")
+            return real_popen(args, *a, **kw)
+        with mock.patch.object(d.subprocess, "Popen", side_effect=guard_popen):
             self.assertTrue(self.store().apply(s1)["applied"])
 
     def test_cli_flag(self):

@@ -121,16 +121,35 @@ def level1_dirs(root: str | None = None):
 
 
 def level2_dirs(root: str | None = None):
+    return level_dirs(2, root)
+
+
+def level_dirs(level: int, root: str | None = None, limit: int | None = None):
+    """Sorted relative cgroup directories at the given depth (>= 1) under root."""
     root = root or cgroup_root()
-    out = []
-    for d1 in level1_dirs(root):
-        try:
-            kids = sorted(os.listdir(os.path.join(root, d1)))
-        except OSError:
-            continue
-        out += [d1 + "/" + d2 for d2 in kids
-                if os.path.isdir(os.path.join(root, d1, d2)) and NAME_RE.fullmatch(d2)]
-    return out
+    if level < 1:
+        return []
+    if level == 1:
+        dirs = level1_dirs(root)
+        return dirs[:limit] if limit is not None else dirs
+    cur = level1_dirs(root)
+    for depth in range(2, level + 1):
+        nxt = []
+        for rel in cur:
+            full = os.path.join(root, rel)
+            try:
+                kids = sorted(os.listdir(full))
+            except OSError:
+                continue
+            for k in kids:
+                if NAME_RE.fullmatch(k) and os.path.isdir(os.path.join(full, k)):
+                    nxt.append(rel + "/" + k)
+                    if depth == level and limit is not None and len(nxt) >= limit:
+                        return nxt
+        cur = nxt
+        if not cur:
+            return []
+    return cur
 
 
 def literal_paths(rulesets):
@@ -210,14 +229,14 @@ def probe(nft: str, literals=(), root: str | None = None):
                        + "); not skipping; " + diagnostic(literals, root))
     literals = list(literals)
     levels = sorted({lvl for lvl, _ in literals}) or [1, 2]
-    dyn = {1: level1_dirs(root), 2: level2_dirs(root)}
     level_ok, level_err, unprobed = {}, {}, []
     for lvl in levels:
-        if lvl not in dyn or not dyn[lvl]:
+        candidates = level_dirs(lvl, root, limit=1)
+        if not candidates:
             unprobed.append(lvl)
             level_ok[lvl] = True          # cannot probe this level: let the real checks judge
             continue
-        path = dyn[lvl][0]
+        path = candidates[0]
         rc, err = _nft_check(nft, f'socket cgroupv2 level {lvl} "{path}" accept')
         if os.environ.get("WCOS_TEST_NFT_PROBE_PASS") == "1" and force not in ("1", "dynamic", f"level{lvl}"):
             rc, err = 0, ""          # test-only: pretend this host compiles 'socket cgroupv2'
@@ -226,8 +245,9 @@ def probe(nft: str, literals=(), root: str | None = None):
                           f'(forced by WCOS_TEST_NFT_PROBE_FAIL)')
         level_ok[lvl] = rc == 0
         level_err[lvl] = (path, _first_error(err))
-    probed_failed = [lvl for lvl in levels if not level_ok[lvl]]
-    if probed_failed and all(not level_ok[lvl] for lvl in levels):
+    probed = [lvl for lvl in levels if lvl not in unprobed]
+    probed_failed = [lvl for lvl in probed if not level_ok[lvl]]
+    if probed_failed and len(probed_failed) == len(probed):
         errs = "; ".join(f'level {lvl} "{level_err[lvl][0]}": {level_err[lvl][1]}' for lvl in probed_failed)
         return "skip", (f"host nft/kernel cannot compile 'socket cgroupv2' (probe: {errs}); {NFT_SOCKET_NOTE}; "
                         + diagnostic([(l, level_err[l][0]) for l in probed_failed] + literals, root))

@@ -1352,6 +1352,27 @@ class Cgroup2DetectionTests(unittest.TestCase):
         self.assertEqual(res2.failures + res2.errors, [])
         self.assertEqual(len(res2.skipped), 1, res2.skipped)
 
+    def test_level3_and_unprobed_levels_skip_when_probe_fails(self):
+        self._need_nft()
+        l1 = cgroup2_fs.level1_dirs("/sys/fs/cgroup")
+        self.assertTrue(l1)
+        with mock_env("WCOS_TEST_NFT_PROBE_FAIL", "1"):
+            # Even when a literal is at depth 3 (e.g. su - user session scope) or an unprobed depth,
+            # every probed level failing must return "skip", never a false "fail".
+            dec, text = cgroup2_fs.probe(NFT_BIN, [(1, l1[0]), (3, "user.slice/user-1000.slice/session-c1.scope")],
+                                         "/sys/fs/cgroup")
+            self.assertEqual(dec, "skip", text)
+            dec2, text2 = cgroup2_fs.probe(NFT_BIN, [(1, l1[0]), (9, "a/b/c/d/e/f/g/h/i")], "/sys/fs/cgroup")
+            self.assertEqual(dec2, "skip", text2)
+
+    def test_level_dirs_finds_arbitrary_depth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "user.slice", "user-1000.slice", "session-c13.scope"))
+            self.assertEqual(cgroup2_fs.level_dirs(1, tmp), ["user.slice"])
+            self.assertEqual(cgroup2_fs.level_dirs(2, tmp), ["user.slice/user-1000.slice"])
+            self.assertEqual(cgroup2_fs.level_dirs(3, tmp), ["user.slice/user-1000.slice/session-c13.scope"])
+            self.assertEqual(cgroup2_fs.level_dirs(4, tmp), [])
+
     def test_forced_control_failure_does_not_skip(self):
         self._need_nft()
         with mock_env("WCOS_TEST_NFT_PROBE_FAIL", "control"):
