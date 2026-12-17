@@ -221,6 +221,18 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 120
 
+# Compat's App Compatibility Center skeleton commit: freshness and honesty checks for the generated
+# docs/compat/COMPATIBILITY_STATUS.md (Phase 2 exit 4). Host only, no QEMU. The test prints
+# "test_compat_center: OK" on success, or "test_compat_center: N failed" and exits 1.
+[[test]]
+name = "compat.compat-center"
+cmd = "python3 compat/apps/tests/test_compat_center.py"
+expect_stdout = ["test_compat_center: OK"]
+forbid_stdout = ["  FAIL ", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
 # Kernel's stale-binfmt_misc / run-wcos.sh commit: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
 [[test]]
 name = "kernel.minipc.run-wcos-unit"
@@ -250,6 +262,19 @@ timeout = 60
 name = "kernel.boot.initrd-line"
 cmd = "kernel/boot/tests/test-boot-test-initrd-line.sh"
 expect_stdout = ["test-boot-test-initrd-line: 5 passed, 0 failed"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's read-only Wine prefix template commit: unit tests of the template build script wiring and the
+# guest runtime copy/fallback logic (no sudo, no QEMU). The count depends on the host: 11 passed when
+# shellcheck is installed (the box), 10 passed when it is not (the CI container image has no shellcheck),
+# so the expect is count-agnostic: the summary prefix and " 0 failed". "  FAIL " is the script's own
+# failure line.
+[[test]]
+name = "kernel.boot.wine-prefix-template"
+cmd = "kernel/boot/tests/test-wine-prefix-template.sh"
+expect_stdout = ["test-wine-prefix-template: ", " passed, 0 failed"]
+forbid_stdout = ["  FAIL "]
 tags = ["fast", "kernel"]
 timeout = 60
 
