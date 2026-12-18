@@ -1,0 +1,414 @@
+#!/usr/bin/env bash
+# Zero-sudo headless virtio-gpu / DRM / KMS / evdev probe for WCOS systemd UEFI images.
+#
+# Boots a throwaway qcow2 overlay of wcos-systemd.img in QEMU with
+#   -display none -vga none -device virtio-gpu-pci
+#   -device virtio-keyboard-pci -device virtio-tablet-pci
+# and injects wcos-graphics-probe.service via wcos-extra-units (a temporary
+# read-only ext4 disk with serial "wcosextra"). Never modifies the base image
+# and requires zero sudo.
+#
+# Inside the guest, wcos-graphics-probe.service verifies Phase 3 graphics-boot
+# kernel readiness:
+#   1. /dev/dri/card0 character device (major 226)
+#   2. DRM / KMS sysfs under /sys/class/drm/card0 (virtio-gpu driver, connected
+#      Virtual-* connector, non-empty KMS mode list)
+#   3. evdev input nodes (/dev/input/event*, major 13) with QEMU Virtio input
+#      devices (keyboard + tablet)
+#   4. Running kernel /proc/config.gz has DRM, DRM_VIRTIO_GPU, DRM_VIRTIO_GPU_KMS,
+#      INPUT_EVDEV, and VIRTIO_INPUT built in (=y)
+# Then wcos-selftest.service runs and verifies multi-user.target=active,
+# failed-units=[], and WCOS-SYSTEMD-OK before powering off cleanly.
+#
+# Offline log verification mode (used by unit tests):
+#   virtio-gpu-test.sh --check-logs SERIAL.log
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+IMG="${IMG:-$HERE/work/wcos-systemd.img}"
+ACCEL="${QEMU_ACCEL:-${WCOS_QEMU_ACCEL:-auto}}"
+MEM="${QEMU_MEM:-2048}"
+SMP="${QEMU_SMP:-4}"
+TIMEOUT_S="${GRAPHICS_TIMEOUT:-180}"
+LOG_DIR=""
+FAIL_DIR="${GRAPHICS_FAIL_DIR:-$HERE/work/virtio-gpu-failures}"
+CHECK_LOG=""
+
+usage() {
+  cat <<'USAGE'
+Usage: virtio-gpu-test.sh [options]
+
+Options:
+  --image PATH              Base UEFI image (default: work/wcos-systemd.img)
+  --accel auto|kvm|tcg      QEMU acceleration (default: auto)
+  --mem MB                  Guest RAM in MiB (default: 2048)
+  --smp N                   Guest vCPUs (default: 4; matches wcos-selftest nproc=4)
+  --timeout SEC             Boot timeout in seconds (default: 180)
+  --log-dir DIR             Copy serial.log and qemu.err into DIR
+  --check-logs SERIAL.log   Offline mode: evaluate an existing serial log
+  -h, --help                Show this help
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --image)      IMG="$2"; shift 2 ;;
+    --accel)      ACCEL="$2"; shift 2 ;;
+    --mem)        MEM="$2"; shift 2 ;;
+    --smp)        SMP="$2"; shift 2 ;;
+    --timeout)    TIMEOUT_S="$2"; shift 2 ;;
+    --log-dir)    LOG_DIR="$2"; shift 2 ;;
+    --check-logs) CHECK_LOG="$2"; shift 2 ;;
+    -h|--help)    usage; exit 0 ;;
+    *)            echo "virtio-gpu-test: unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+PASS=0
+FAIL=0
+expect() {
+  local desc="$1" pat="$2" file="$3"
+  if grep -Eq "$pat" "$file"; then
+    printf '  ok   %s\n' "$desc"
+    PASS=$((PASS + 1))
+  else
+    printf '  FAIL %s (missing: %s)\n' "$desc" "$pat" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+dump_failure_diagnostics() {
+  local log="$1" err="$2"
+  echo "--- virtio-gpu-test failure diagnostics ---" >&2
+  if [ -f "$log" ]; then
+    local bytes lines
+    bytes="$(wc -c < "$log" | tr -d ' ')"
+    lines="$(wc -l < "$log" | tr -d ' ')"
+    echo "serial.log: ${bytes} bytes, ${lines} lines" >&2
+    echo "WCOS-GRAPHICS / WCOS-SELFTEST lines:" >&2
+    grep -E 'WCOS-(EXTRA|GRAPHICS|SELFTEST|SYSTEMD)' "$log" | tail -n 30 >&2 || true
+    echo "Last 30 lines of serial.log:" >&2
+    tail -n 30 "$log" >&2 || true
+  else
+    echo "serial.log: missing" >&2
+  fi
+  if [ -f "$err" ] && [ -s "$err" ]; then
+    echo "qemu.err:" >&2
+    tail -n 20 "$err" >&2 || true
+  fi
+  echo "--- end diagnostics ---" >&2
+}
+
+check_logs() {
+  local raw="$1"
+  local clean
+  clean="$(mktemp "${TMPDIR:-/tmp}/wcos-virtio-gpu-clean.XXXXXX")"
+  tr -d '\r' < "$raw" > "$clean"
+
+  expect "extra-units started graphics probe" \
+    "WCOS-EXTRA: started wcos-graphics-probe\.service" "$clean"
+  expect "DRM /dev/dri/card0 char device (major 226)" \
+    "WCOS-GRAPHICS: drm_card=/dev/dri/card0 major=226 PASS" "$clean"
+  expect "DRM card0 driver bound to virtio" \
+    "WCOS-GRAPHICS: drm_driver=virtio" "$clean"
+  expect "DRM KMS connector connected with modes" \
+    "WCOS-GRAPHICS: drm_connector=card0-[^ ]+ status=connected modes=[1-9][0-9]* first_mode=[0-9]+x[0-9]+ PASS" "$clean"
+  expect "evdev input devices present (major 13)" \
+    "WCOS-GRAPHICS: evdev_nodes=[1-9][0-9]* virtio_input=[1-9][0-9]* PASS" "$clean"
+  expect "kernel /proc/config.gz graphics+evdev options =y" \
+    "WCOS-GRAPHICS: kconfig drm=y virtio_gpu=y virtio_gpu_kms=y evdev=y virtio_input=y PASS" "$clean"
+  expect "graphics probe overall PASS" \
+    "WCOS-GRAPHICS: verdict=PASS" "$clean"
+  expect "multi-user.target active" \
+    "WCOS-SELFTEST: multi-user\.target=active" "$clean"
+  expect "zero failed systemd units" \
+    "WCOS-SELFTEST: failed-units=\[\]" "$clean"
+  expect "WCOS-SYSTEMD-OK marker" \
+    "(^|: )WCOS-SYSTEMD-OK$" "$clean"
+  expect "clean guest poweroff" \
+    "reboot: Power down" "$clean"
+
+  rm -f "$clean"
+}
+
+if [ -n "$CHECK_LOG" ]; then
+  if [ ! -f "$CHECK_LOG" ]; then
+    echo "virtio-gpu-test: --check-logs file not found: $CHECK_LOG" >&2
+    exit 2
+  fi
+  check_logs "$CHECK_LOG"
+  if [ "$FAIL" -ne 0 ]; then
+    dump_failure_diagnostics "$CHECK_LOG" ""
+  fi
+  echo "virtio-gpu-test: $PASS passed, $FAIL failed (offline log check)"
+  [ "$FAIL" -eq 0 ]
+  exit $?
+fi
+
+if [ ! -f "$IMG" ]; then
+  echo "SKIP: systemd UEFI image not found at $IMG (build with kernel/systemd-image/build-image.sh)"
+  exit 77
+fi
+
+for cmd in qemu-system-x86_64 qemu-img; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "virtio-gpu-test: missing required host tool: $cmd" >&2
+    exit 1
+  fi
+done
+MKFS_EXT4="$(command -v mkfs.ext4 || echo /sbin/mkfs.ext4)"
+if [ ! -x "$MKFS_EXT4" ]; then
+  echo "virtio-gpu-test: missing mkfs.ext4" >&2
+  exit 1
+fi
+
+OVMF_CODE=""
+OVMF_VARS=""
+for pair in \
+  "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
+  "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
+  "/usr/share/edk2/ovmf/OVMF_CODE.fd:/usr/share/edk2/ovmf/OVMF_VARS.fd"; do
+  c="${pair%%:*}"
+  v="${pair##*:}"
+  if [ -r "$c" ] && [ -r "$v" ]; then
+    OVMF_CODE="$c"
+    OVMF_VARS="$v"
+    break
+  fi
+done
+if [ -z "$OVMF_CODE" ]; then
+  echo "virtio-gpu-test: OVMF firmware not found" >&2
+  exit 1
+fi
+
+if [ "$ACCEL" = "auto" ]; then
+  if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    ACCEL="kvm"
+  else
+    ACCEL="tcg"
+  fi
+fi
+
+IMG_ABS="$(realpath "$IMG")"
+BASE_FMT="raw"
+case "$IMG_ABS" in
+  *.qcow2) BASE_FMT="qcow2" ;;
+esac
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/wcos-virtio-gpu.XXXXXX")"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
+
+STAGE="$TMP/extra-units"
+mkdir -p \
+  "$STAGE/usr/local/sbin" \
+  "$STAGE/etc/systemd/system" \
+  "$STAGE/etc/systemd/system/wcos-selftest.service.d"
+
+cat <<'PROBE' > "$STAGE/usr/local/sbin/wcos-graphics-probe"
+#!/usr/bin/env bash
+set -euo pipefail
+
+say() { echo "WCOS-GRAPHICS: $*"; }
+FAILS=0
+
+# 1. /dev/dri/card0 character device (major 226)
+if [ -c /dev/dri/card0 ]; then
+  major="$(stat -c '%t' /dev/dri/card0)"
+  major_dec=$((16#$major))
+  if [ "$major_dec" -eq 226 ]; then
+    say "drm_card=/dev/dri/card0 major=${major_dec} PASS"
+  else
+    say "drm_card=/dev/dri/card0 major=${major_dec} FAIL"
+    FAILS=$((FAILS + 1))
+  fi
+else
+  say "drm_card=missing FAIL"
+  FAILS=$((FAILS + 1))
+fi
+
+# 2. /sys/class/drm/card0 driver & PCI/virtio binding
+drv="unknown"
+if [ -L /sys/class/drm/card0/device/driver ]; then
+  drv="$(basename "$(readlink -f /sys/class/drm/card0/device/driver)")"
+elif [ -r /sys/class/drm/card0/device/uevent ]; then
+  drv="$(sed -n 's/^DRIVER=//p' /sys/class/drm/card0/device/uevent | head -n 1)"
+fi
+say "drm_driver=${drv}"
+case "$drv" in
+  virtio*) ;;
+  *) FAILS=$((FAILS + 1)) ;;
+esac
+
+# 3. KMS connector & mode list under /sys/class/drm/card0-*
+found_conn=""
+found_modes=0
+found_first=""
+for cdir in /sys/class/drm/card0-*; do
+  [ -d "$cdir" ] || continue
+  # With CONFIG_DRM_FBDEV_EMULATION unset, trigger an explicit KMS connector
+  # probe so the kernel populates status + modes via virtio-gpu display info.
+  if [ -w "$cdir/status" ]; then
+    echo detect > "$cdir/status" 2>/dev/null || true
+  fi
+  st="$(cat "$cdir/status" 2>/dev/null || echo unknown)"
+  if [ "$st" = "connected" ] && [ -r "$cdir/modes" ]; then
+    mcount="$(grep -cE '^[0-9]+x[0-9]+' "$cdir/modes" || true)"
+    if [ "$mcount" -gt 0 ]; then
+      found_conn="$(basename "$cdir")"
+      found_modes="$mcount"
+      found_first="$(grep -E '^[0-9]+x[0-9]+' "$cdir/modes" | head -n 1)"
+      break
+    fi
+  fi
+done
+if [ -n "$found_conn" ]; then
+  say "drm_connector=${found_conn} status=connected modes=${found_modes} first_mode=${found_first} PASS"
+else
+  say "drm_connector=none status=disconnected modes=0 sysfs=$(ls -1 /sys/class/drm 2>/dev/null | tr '
+' ',') FAIL"
+  FAILS=$((FAILS + 1))
+fi
+
+# 4. evdev input nodes (/dev/input/event*, major 13) & virtio-input devices
+ev_count=0
+virtio_in=0
+for ev in /dev/input/event*; do
+  [ -c "$ev" ] || continue
+  mhex="$(stat -c '%t' "$ev")"
+  if [ "$((16#$mhex))" -eq 13 ]; then
+    ev_count=$((ev_count + 1))
+  fi
+done
+for nd in /sys/class/input/event*/device/name; do
+  [ -r "$nd" ] || continue
+  nm="$(cat "$nd" 2>/dev/null || true)"
+  if printf '%s' "$nm" | grep -qi 'virtio'; then
+    virtio_in=$((virtio_in + 1))
+  fi
+done
+if [ "$ev_count" -gt 0 ] && [ "$virtio_in" -gt 0 ]; then
+  say "evdev_nodes=${ev_count} virtio_input=${virtio_in} PASS"
+else
+  say "evdev_nodes=${ev_count} virtio_input=${virtio_in} FAIL"
+  FAILS=$((FAILS + 1))
+fi
+
+# 5. Kernel /proc/config.gz check
+kcfg_val() {
+  local sym="$1"
+  if [ -r /proc/config.gz ] && zgrep -q "^${sym}=y$" /proc/config.gz 2>/dev/null; then
+    echo "y"
+  else
+    echo "n"
+  fi
+}
+k_drm="$(kcfg_val CONFIG_DRM)"
+k_vgpu="$(kcfg_val CONFIG_DRM_VIRTIO_GPU)"
+k_vkms="$(kcfg_val CONFIG_DRM_VIRTIO_GPU_KMS)"
+k_ev="$(kcfg_val CONFIG_INPUT_EVDEV)"
+k_vin="$(kcfg_val CONFIG_VIRTIO_INPUT)"
+if [ "$k_drm" = "y" ] && [ "$k_vgpu" = "y" ] && [ "$k_vkms" = "y" ] && [ "$k_ev" = "y" ] && [ "$k_vin" = "y" ]; then
+  say "kconfig drm=${k_drm} virtio_gpu=${k_vgpu} virtio_gpu_kms=${k_vkms} evdev=${k_ev} virtio_input=${k_vin} PASS"
+else
+  say "kconfig drm=${k_drm} virtio_gpu=${k_vgpu} virtio_gpu_kms=${k_vkms} evdev=${k_ev} virtio_input=${k_vin} FAIL"
+  FAILS=$((FAILS + 1))
+fi
+
+if [ "$FAILS" -eq 0 ]; then
+  say "verdict=PASS"
+else
+  say "verdict=FAIL fails=${FAILS}"
+  exit 1
+fi
+PROBE
+chmod 0755 "$STAGE/usr/local/sbin/wcos-graphics-probe"
+
+cat <<'PUNIT' > "$STAGE/etc/systemd/system/wcos-graphics-probe.service"
+[Unit]
+Description=WCOS headless virtio-gpu / DRM / KMS / evdev probe (Phase 3 exit #1)
+After=multi-user.target
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wcos-graphics-probe
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=30
+PUNIT
+
+cat <<'DROPIN' > "$STAGE/etc/systemd/system/wcos-selftest.service.d/10-after-graphics.conf"
+[Unit]
+After=wcos-graphics-probe.service
+DROPIN
+
+EXTRA_IMG="$TMP/extra-units.img"
+truncate -s 8M "$EXTRA_IMG"
+"$MKFS_EXT4" -q -F -L WCOSEXTRA -d "$STAGE" "$EXTRA_IMG"
+
+OVERLAY="$TMP/overlay.qcow2"
+VARS_COPY="$TMP/OVMF_VARS.fd"
+SERIAL_LOG="$TMP/serial.log"
+QEMU_ERR="$TMP/qemu.err"
+
+qemu-img create -q -f qcow2 -F "$BASE_FMT" -b "$IMG_ABS" "$OVERLAY"
+cp "$OVMF_VARS" "$VARS_COPY"
+
+QEMU_CMD=(
+  qemu-system-x86_64
+  -machine q35
+  -m "$MEM"
+  -smp "$SMP"
+  -display none
+  -vga none
+  -monitor none
+  -no-reboot
+  -nic none
+  -device virtio-gpu-pci
+  -device virtio-keyboard-pci
+  -device virtio-tablet-pci
+  -device "i6300esb,id=wdt0"
+  -watchdog-action reset
+  -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
+  -drive "if=pflash,format=raw,file=$VARS_COPY"
+  -drive "if=virtio,format=qcow2,cache=writethrough,file=$OVERLAY"
+  -drive "file=$EXTRA_IMG,if=none,id=wcosextra,format=raw,readonly=on"
+  -device "virtio-blk-pci,drive=wcosextra,serial=wcosextra"
+)
+if [ "$ACCEL" = "kvm" ]; then
+  QEMU_CMD+=(-accel kvm -cpu host)
+else
+  QEMU_CMD+=(-accel tcg -cpu max)
+fi
+
+: > "$SERIAL_LOG"
+: > "$QEMU_ERR"
+QEMU_RC=0
+timeout -k 5 "$TIMEOUT_S" "${QEMU_CMD[@]}" -serial "file:$SERIAL_LOG" </dev/null >/dev/null 2>"$QEMU_ERR" || QEMU_RC=$?
+if [ "$QEMU_RC" -eq 124 ]; then
+  echo "virtio-gpu-test: boot timed out after ${TIMEOUT_S}s (accel=$ACCEL, smp=$SMP)" >&2
+fi
+
+if [ -n "$LOG_DIR" ]; then
+  mkdir -p "$LOG_DIR"
+  cp "$SERIAL_LOG" "$LOG_DIR/serial.log"
+  cp "$QEMU_ERR" "$LOG_DIR/qemu.err"
+fi
+
+check_logs "$SERIAL_LOG"
+
+if [ "$FAIL" -ne 0 ]; then
+  dump_failure_diagnostics "$SERIAL_LOG" "$QEMU_ERR"
+  if [ -z "$LOG_DIR" ] && [ -n "$FAIL_DIR" ]; then
+    SAVE_DIR="$FAIL_DIR/$(date +%Y%m%d-%H%M%S)-$$"
+    if mkdir -p "$SAVE_DIR" 2>/dev/null; then
+      cp "$SERIAL_LOG" "$SAVE_DIR/serial.log" 2>/dev/null || true
+      cp "$QEMU_ERR" "$SAVE_DIR/qemu.err" 2>/dev/null || true
+      echo "virtio-gpu-test: saved failure logs to $SAVE_DIR" >&2
+    fi
+  fi
+fi
+
+echo "virtio-gpu-test: $PASS passed, $FAIL failed (accel=$ACCEL, smp=$SMP)"
+[ "$FAIL" -eq 0 ]

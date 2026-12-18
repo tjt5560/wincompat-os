@@ -173,3 +173,14 @@ Limits: only `wcos-heartbeat.service` is killed here. Criterion 13 names each su
 as they arrive (the security broker's restart is checked by `boot.qemu.slot3-security`). The kill
 is `kill -9` from the self-test; the runs show the new PID and NRestarts +1, but systemd's own
 "killed by signal" message is not printed at the default log level. Results are TCG only.
+
+## Headless virtio-gpu / DRM / evdev probe (Phase 3 exit #1)
+`virtio-gpu-test.sh` boots a throwaway `qcow2` overlay of `work/wcos-systemd.img`
+with zero `sudo` under QEMU `-display none -vga none -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci`
+and injects `wcos-graphics-probe.service` via `wcos-extra-units`. It verifies:
+- `/dev/dri/card0` character device (major 226) bound to `virtio-pci`
+- KMS connector probe (`echo detect > /sys/class/drm/card0-*/status`, needed when `CONFIG_DRM_FBDEV_EMULATION` is unset) reporting `status=connected` with non-empty modes (e.g. `card0-Virtual-1`, 26 modes, `1280x800`)
+- `evdev` input nodes (`/dev/input/event*`, major 13) with QEMU Virtio input devices
+- `/proc/config.gz` confirming `CONFIG_DRM=y`, `CONFIG_DRM_VIRTIO_GPU=y`, `CONFIG_DRM_VIRTIO_GPU_KMS=y`, `CONFIG_INPUT_EVDEV=y`, and `CONFIG_VIRTIO_INPUT=y`
+
+Offline unit tests: `python3 kernel/systemd-image/tests/test_virtio_gpu.py`.
