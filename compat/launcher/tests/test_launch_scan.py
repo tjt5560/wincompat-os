@@ -231,6 +231,33 @@ check(G.reload_broker() == "local-bbbb" and _state["sent"] == [(4242, G.signal.S
       "reload_broker sends SIGHUP and returns the defs_version of the NEW reload line")
 
 
+def _kill_ok_cfg_unchanged(pid, sig):
+    _state["lines"].append("RELOAD signal=HUP defs_version=local-cccc state=ok config=unchanged")
+
+
+G.os.kill = _kill_ok_cfg_unchanged
+check(G.reload_broker() == "local-cccc",
+      "reload_broker accepts trailing 'config=unchanged' after state=ok")
+
+
+def _kill_ok_cfg_reloaded(pid, sig):
+    _state["lines"].append("RELOAD signal=HUP defs_version=local-dddd state=ok config=reloaded")
+
+
+G.os.kill = _kill_ok_cfg_reloaded
+check(G.reload_broker() == "local-dddd",
+      "reload_broker accepts trailing 'config=reloaded' after state=ok")
+
+
+def _kill_bad_state(pid, sig):
+    _state["lines"].append("RELOAD signal=HUP defs_version=local-eeee state=okx config=unchanged")
+
+
+G.os.kill = _kill_bad_state
+check(G.reload_broker() is None,
+      "reload_broker rejects non-whitespace suffix on state=ok")
+
+
 def _kill_failed(pid, sig):
     _state["lines"].append("RELOAD signal=HUP failed: RuleError: bad")
 

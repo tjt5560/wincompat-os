@@ -618,7 +618,7 @@ def reload_broker(wait=60):
     while True:
         lines = reload_lines()
         if len(lines) > before:
-            m = re.match(r"RELOAD signal=HUP defs_version=(\S+) state=ok$", lines[-1])
+            m = re.match(r"RELOAD signal=HUP defs_version=(\S+) state=ok(?:\s|$)", lines[-1])
             return m.group(1) if m else None
         if time.time() > end:
             return None
