@@ -168,5 +168,8 @@ t = open(sys.argv[1], encoding="utf-8").read()
 assert "*wine*" in t and "3072" in t and "2048" in t
 PYEOF
 
+check "run-wcos-vm.ps1 supports code-only OVMF fallback for official Windows QEMU" grep -q "code-only" "$RUN_PS1"
+check "run-wcos-vm.ps1 quotes Start-Process ArgumentList for paths with spaces" grep -q "quotedArgs" "$RUN_PS1"
+
 echo "test_package_vm_preview: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

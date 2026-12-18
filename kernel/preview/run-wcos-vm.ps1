@@ -106,6 +106,23 @@ function Find-OvmfPair {
             }
         }
     }
+
+    # Official Windows QEMU installers often ship edk2-x86_64-code.fd without edk2-i386-vars.fd.
+    # Fall back to read-only code pflash when no matching NVRAM template is present.
+    foreach ($dir in $shareDirs) {
+        if ([string]::IsNullOrWhiteSpace($dir) -or -not (Test-Path -LiteralPath $dir -PathType Container)) {
+            continue
+        }
+        foreach ($pair in $pairs) {
+            $c = Join-Path $dir $pair[0]
+            if (Test-Path -LiteralPath $c -PathType Leaf) {
+                return @{
+                    Code = (Resolve-Path -LiteralPath $c).Path
+                    Vars = $null
+                }
+            }
+        }
+    }
     return $null
 }
 
@@ -215,8 +232,8 @@ $SelectedAccel = Resolve-Accel -Requested $Accel -QemuBin $QemuBin
 
 if ($Check) {
     $codeName = Split-Path -Leaf $Ovmf.Code
-    $varsName = Split-Path -Leaf $Ovmf.Vars
-    Write-Output "wcos-vm-check: OK ($BaseFmt, accel: $SelectedAccel, $codeName + $varsName)"
+    $fwLabel = if ($null -ne $Ovmf.Vars) { "$codeName + $(Split-Path -Leaf $Ovmf.Vars)" } else { "$codeName (code-only)" }
+    Write-Output "wcos-vm-check: OK ($BaseFmt, accel: $SelectedAccel, $fwLabel)"
     exit 0
 }
 
@@ -241,10 +258,6 @@ try {
             Fail "qemu-img create overlay failed (exit $LASTEXITCODE)"
         }
     }
-    if (-not (Test-Path -LiteralPath $VarsCopy -PathType Leaf)) {
-        Copy-Item -LiteralPath $Ovmf.Vars -Destination $VarsCopy -Force
-    }
-
     $QemuArgs = @(
         "-machine", "q35",
         "-m", "$Mem",
@@ -252,10 +265,15 @@ try {
         "-nographic",
         "-device", "i6300esb,id=wdt0",
         "-watchdog-action", "reset",
-        "-drive", "if=pflash,format=raw,readonly=on,file=$($Ovmf.Code)",
-        "-drive", "if=pflash,format=raw,file=$VarsCopy",
-        "-drive", "if=virtio,format=qcow2,file=$OverlayPath"
+        "-drive", "if=pflash,format=raw,readonly=on,file=$($Ovmf.Code)"
     )
+    if ($null -ne $Ovmf.Vars) {
+        if (-not (Test-Path -LiteralPath $VarsCopy -PathType Leaf)) {
+            Copy-Item -LiteralPath $Ovmf.Vars -Destination $VarsCopy -Force
+        }
+        $QemuArgs += @("-drive", "if=pflash,format=raw,file=$VarsCopy")
+    }
+    $QemuArgs += @("-drive", "if=virtio,format=qcow2,file=$OverlayPath")
 
     if ($SelectedAccel -eq "whpx") {
         $QemuArgs += @("-accel", "whpx,kernel-irqchip=off", "-cpu", "max")
@@ -280,7 +298,10 @@ try {
     Write-Output "run-wcos-vm.ps1: booting $ImageAbs (accel=$SelectedAccel, mem=${Mem}M, smp=$Smp, overlay=$OverlayPath)"
 
     if ($Timeout -gt 0) {
-        $proc = Start-Process -FilePath $QemuBin -ArgumentList $QemuArgs -NoNewWindow -PassThru
+        $quotedArgs = ($QemuArgs | ForEach-Object {
+            if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+        }) -join ' '
+        $proc = Start-Process -FilePath $QemuBin -ArgumentList $quotedArgs -NoNewWindow -PassThru
         if (-not $proc.WaitForExit($Timeout * 1000)) {
             try { $proc.Kill() } catch {}
             Fail "VM timed out after ${Timeout}s"
