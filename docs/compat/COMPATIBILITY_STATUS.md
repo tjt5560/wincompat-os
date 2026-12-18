@@ -9,8 +9,8 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 
 ## Summary
 
-- Entries: 18 (14 `[[app]]`, 4 `[[bundle]]`)
-- Works: 18
+- Entries: 19 (14 `[[app]]`, 5 `[[bundle]]`)
+- Works: 19
 - Works with issues: 0
 - Unstable: 0
 - Not working: 0
@@ -44,3 +44,4 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 | `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | 8.9.9.1 | x86 | gui | Works | 2026-12-17 18:38-18:44 box TCG, summary 29 passed 0 failed, 0 skipped: notepadpp-x86-window, notepadpp-x86-scintilla-text, notepadpp-x86-save-as, notepadpp-x86-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-notepadpp-x86-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-notepadpp-x86-PASS-ccb315dc.md) |
 | `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | 6.7.2 | x86 | gui | Works | 2026-12-17 16:58-17:09 box TCG 3/3 consecutive, summary 25 passed 0 failed, 0 skipped: winscp-window, winscp-console-help, winscp-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md) |
 | `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | 2.7.12 | x64 | gui | Works | 2026-12-17 19:18 box TCG -snapshot overlay, summary 32 passed 0 failed, 0 skipped: keepassxc-cli-roundtrip, keepassxc-window, keepassxc-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-keepassxc-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-keepassxc-PASS-ccb315dc.md) |
+| `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | 11.5.0 | x64 | gui | Works | 2026-12-17 19:51 box TCG -snapshot overlay, summary 37 passed 0 failed, 0 skipped: peazip-archive-roundtrip, peazip-window, peazip-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md) |

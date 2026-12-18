@@ -451,3 +451,31 @@ status = "passes-in-guest (2026-12-17 19:18 box TCG -snapshot overlay, summary 3
 guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
 guest_log = "testing/evidence/20261217-191836-box-keepassxc-ccb315dc/"
 guest_record = "testing/regression/RUN_20261217-box-tcg-keepassxc-PASS-ccb315dc.md"
+
+# PeaZip portable (x64, Lazarus LCL GUI file archiver + bundled 7z/pea backends, whole folder).
+# Downloaded from the official GitHub release (https://github.com/peazip/PeaZip/releases/tag/11.5.0);
+# archive SHA-256 matches the official SHA256.txt file. Licence: LGPL-3.0-or-later.
+[[bundle]]
+id = "peazip-portable-11.5.0"
+name = "PeaZip portable, 64-bit (whole folder, LCL)"
+version = "11.5.0"
+license = "LGPL-3.0-or-later (PeaZip)"
+release_page = "https://github.com/peazip/PeaZip/releases/tag/11.5.0"
+checksums_url = "https://github.com/peazip/PeaZip/releases/download/11.5.0/SHA256.txt"
+url = "https://github.com/peazip/PeaZip/releases/download/11.5.0/peazip_portable-11.5.0.WIN64.zip"
+sha256 = "b9e438e3c1b252a57407fce4abc08d3b398b25c4ad8825fd09867ba9967d5c20"
+archive = "zip"
+install_dir = "peazip"
+install_layout = "whole folder -> /opt/wcos/appdirs/peazip (peazip_portable-11.5.0.WIN64/); 494 files, 40.7 MB unpacked"
+exe = "peazip_portable-11.5.0.WIN64/peazip.exe"
+exe_sha256 = "707797f41c667a4c1a16077452d8a381c627a367989e4f66d3232253f698107c"
+files_manifest = "compat/apps/manifests/peazip-11.5.0-win64.files.sha256"
+files = 494
+plugins = 0
+kind = "gui"
+arch = "x64"
+guest_check = "as wcos-app: bundled res/bin/7z/7z.exe creates and extracts a test zip archive with byte-identical cmp (peazip-archive-roundtrip); peazip.exe opens sample.zip in a Lazarus LCL main window found by wcos-wintext and renders screenshot peazip.png (peazip-window); WM_CLOSE exits peazip.exe cleanly without a kill (peazip-close). SKIP cleanly if absent"
+status = "passes-in-guest (2026-12-17 19:51 box TCG -snapshot overlay, summary 37 passed 0 failed, 0 skipped: peazip-archive-roundtrip, peazip-window, peazip-close PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261217-195102-box-peazip-ccb315dc/"
+guest_record = "testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md"

@@ -1,0 +1,494 @@
+e4acd142d36a3a16532c85c9a7ccd50f9abc25721fa35706b16f6ceec565b44c  peazip_portable-11.5.0.WIN64/dragdropfilesdll.dll
+6760f3d76018b924e73bb9c6f69bc667de677e230602c15f7f9ddafac37631cc  peazip_portable-11.5.0.WIN64/pea.exe
+707797f41c667a4c1a16077452d8a381c627a367989e4f66d3232253f698107c  peazip_portable-11.5.0.WIN64/peazip.exe
+500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e  peazip_portable-11.5.0.WIN64/res/bin/7z/7z.dll
+dc0493429fe28136fcb177a0e77c9875cbb3b0bff5f2f8eeba4df302e98cef76  peazip_portable-11.5.0.WIN64/res/bin/7z/7z.exe
+711c41754b12e60d8e9dcf403c3d747173a07493abafffe97e60d99dc598fbba  peazip_portable-11.5.0.WIN64/res/bin/7z/7z.sfx
+c29701887677adc82aaf3f2c55432007b3228f5d05ec3b932e08bfc3ed1a7159  peazip_portable-11.5.0.WIN64/res/bin/7z/7zCon.linux.sfx
+f865a94f39ab3151725a45d8a291e6994c084994833fb7fcf7d911fb19934d44  peazip_portable-11.5.0.WIN64/res/bin/7z/7zCon.sfx
+c4090697ab8b617a45b9a6140785d01ce580433bfe6684d7f0254726595b592c  peazip_portable-11.5.0.WIN64/res/bin/7z/Codecs/brotli.dll
+9f838af6414f4bdd22d99243923d57fe28c60f70f9de093201197538035456f7  peazip_portable-11.5.0.WIN64/res/bin/7z/Codecs/flzma2.dll
+b593d237003631e0f3ae4d6e9cc26c45587066939ef8ccc2ff7615ba91e4909c  peazip_portable-11.5.0.WIN64/res/bin/7z/Codecs/lizard.dll
+946e6f6294181be5862b3ae3bcf2721dfb931741b93bbb4329c047eb4e934d73  peazip_portable-11.5.0.WIN64/res/bin/7z/Codecs/lz4.dll
+da6f36bc433fa5c08f5e208f7b0fa0912a6116d6a2cc5a7ee0fba6a2055aace1  peazip_portable-11.5.0.WIN64/res/bin/7z/Codecs/lz5.dll
+0f57ff652e1cf302c5eed37b82a91d229b61e3f35f068fa8bdd250ebfda29b31  peazip_portable-11.5.0.WIN64/res/bin/7z/Codecs/zstd.dll
+e6f7d8aca8e1d4b967502e815223ca82b14bbd076a0ef18571d247cbfcbe2407  peazip_portable-11.5.0.WIN64/res/bin/Configure PeaZip.exe
+b36b1be0a3c329675af4eece3193f08cf343ede57a6933033bf6004a50ab2a65  peazip_portable-11.5.0.WIN64/res/bin/arc/Arc.exe
+4f00384cfc55bbe91c3e2ea9a2a94f63de5ccbb8360141df0e4c4aef30fbd383  peazip_portable-11.5.0.WIN64/res/bin/arc/arc-tiny.linux.sfx
+1229a21e326612de63cb6f7b5b871da2913b9c3e52475763af5fee7ac785022a  peazip_portable-11.5.0.WIN64/res/bin/arc/arc-tiny.sfx
+83c0e531baa84679e9b299be5dbc3fa8ea7860d755edbd767d09c97251a6250e  peazip_portable-11.5.0.WIN64/res/bin/arc/arc.groups
+05959c54642276184242f4a559d13a59d025b395d7bb75249a0f23a69e8940d9  peazip_portable-11.5.0.WIN64/res/bin/arc/arc.ini
+7a415a80cd7a99bf233b5a6318c3892e677b850c47d2a6c1f626d41cfe14bb0a  peazip_portable-11.5.0.WIN64/res/bin/arc/empty.arc
+17a9ffdf381f7a9f6cdfc85b157fc6cf80cd4b45ed8ad43edac73008923501a0  peazip_portable-11.5.0.WIN64/res/bin/arc/facompress.dll
+7eeb2c50920e30544e2f180b0c39488501372a8f8bd8393bcb095353e9114cde  peazip_portable-11.5.0.WIN64/res/bin/arc/facompress_mt.dll
+2143076c94fc6838e2c705e4ac8cfa7f1b9e8b30c247a3ab44707744d2e3209b  peazip_portable-11.5.0.WIN64/res/bin/arc/freearc-installer.sfx
+38b6fb72a5bc35b62d89ca835d0a9a719734fbd9f79683c8773156a4a43fe34b  peazip_portable-11.5.0.WIN64/res/bin/arc/freearc-tiny.sfx
+df9ef81163ff5c9390f2680aff22148e623af6ac8713612625ed3d2168d2f56b  peazip_portable-11.5.0.WIN64/res/bin/arc/freearc.sfx
+3a4dc67822e9bd5182b31180f762f014540408adeb8a149939649b5af1c0408c  peazip_portable-11.5.0.WIN64/res/bin/brotli/brotli.exe
+52674de2e06ecc07ae9c4101de73203bb04a916b42ef2a4b71f403294441b227  peazip_portable-11.5.0.WIN64/res/bin/lpaq/lpaq8.exe
+586cad02bdec4e7278a8c797fec0a6275499086497ca12461dc85caaf83bd15a  peazip_portable-11.5.0.WIN64/res/bin/quad/bcm.exe
+17dbeaa8c773b672dbcc60332cbed5a98e94b8156026b2001b108afffe30d602  peazip_portable-11.5.0.WIN64/res/bin/zpaq/zpaq.exe
+e86912b9dbcd3385d6e52f744a36dbde5bd0a5e94851e39eb87023506fba1521  peazip_portable-11.5.0.WIN64/res/bin/zstd/zstd.exe
+44571687af3142ebf9e1da99015eaf4e1337295a28c7f156c8a75a49a5316fab  peazip_portable-11.5.0.WIN64/res/conf/conf.txt
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  peazip_portable-11.5.0.WIN64/res/portable
+92770c85229c4dda129ac3bfaf8d7bc3fe51f6765fe2a26161d25314e91e407e  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Open with helpers/Add to 7Z.bat
+e83c56eec52303fdf6a9e2b3b9d73fec6b4aba6f7e9cee0ddd13e2349a832a29  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Open with helpers/Add to ZIP.bat
+2c60706eb3ba5cab0fe8aebcb16ac51014ba0550bc887797623ad9c97edd9b5a  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Open with helpers/Add to archive with PeaZip.bat
+16552638b29ba98680e4e6f3708c302eb54ffcbf79f26f3f8210734e506ad2fe  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Open with helpers/Extract here.bat
+cedbd915efaf971fbef170e370e5c19a1957eaaf265ddcb120410f70d5ae5b24  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Open with helpers/Extract with PeaZip.bat
+19aec172a9ba2f9164797b20a95b289af3f4fb9df13ac8a17f37e1d051c9b60b  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Open with helpers/readme Open with helpers.txt
+c7b58007ba0265e01c0214b29682e569c40b3b6e6f6dd3f6992355ea9f7ab558  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to 7Z and send by mail.lnk
+7a966d62270af688f5dd27977d1055e566b299809bbcac4d61bf6714997e028f  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to 7Z.lnk
+83ac1fcd0dba64ad6cbed5b912cbbf90863d3c369ec2f8e92372f8d7a0729663  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to BZip2.lnk
+298f3b9721e8c1d6c3635af5735899d94aae2d1185600f9264ab62daa2b6602f  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to Brotli.lnk
+7d7cd1a81177c3cc3c46a4310556c38a05a013029b55b50a1c95bb249131b9e3  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to GZip.lnk
+0fbcb8a4e0fd4b0adcd989953ce2e3b3d1fdd41948bfa02eb6d271d569c08d34  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to PEA.lnk
+874682517ff8329baea528a17315590f2f8e7c937804add038adfb2d95401b52  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to TAR.lnk
+c26b4fbb1548d8a7b885af869c05a7bbe22f8f6ee4c479114556867738216df2  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to WIM.lnk
+c7f643afa4991244ffb0cb2be338d265916c823b4fe5c715f2bf7ef37a0c0473  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to XZ.lnk
+85b39eb154e6a0b05c8283cf04abf855bb43bdf6ef827efb1d06b47d716f3099  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to ZIP and send by mail.lnk
+539c1e7992b7c99989359005f412f3891ccdf294d80b054b06199e3cb6507867  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to ZIP.lnk
+129c12f6fa1e0c0f570e0d6d7ecf36f97e0fbb3894ec3adc6c45f05fb7a9c3ca  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to Zpaq.lnk
+ccd25b4964eb5ac49ffe7ecdc110ac48381022f86d0b31e45861211230a01b07  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to Zstd.lnk
+56c5652a00db7e9162f112ff660acf81cb83c1d9d877935bf910a1e51b1eaa3d  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to archive....lnk
+11e6359ea72febbe039f3de95b0d93dc67b8e68cac7db6999558046884fcaeae  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to self-extracting archive.lnk
+876ec15b673db6d56385243ae133f0c0c11b765ef1a1bbd62020edb676259360  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to separate 7Z.lnk
+ad12fee3e96b44ed8765ec769f8066614cfa18a7d45aad27b32527c4f7d30590  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to separate ZIP.lnk
+d87a30b11b51805560195e36a9e0ac7b3091ee03356a03f7ed8a0a4c6ad7532a  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Add to sfx and send by mail.lnk
+e92c7e75074253425c68631b78314ba660c680feb583a9135506ba88af236cff  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Browse path with PeaZip.lnk
+f1639ca0d426e43362eb85fa3181f6678842cf78b622243cec8ceda976b23f79  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Convert.lnk
+6a652bba39201d390ebd01c25100aa98ec0d1817acb18c805ba1285b4c3e7540  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Encrypt (PEA).lnk
+dc8013f7a996fa5f7fc0c88864f26074d811e6f8d96be342838e1fb8bc26c15b  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Extract here (smart new folder).lnk
+e7c61719dda05b1fb5b98606aa98f94a33e9ee0aae1cc8bc638d2e93faf57bed  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Extract here.lnk
+272b2f18392bc78bff49bea814c0e87498dc5868c9985896741bfbe391c87089  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Extract to Desktop.lnk
+35a109b46a2e4e0ba3ba98caf2d4d7210ac7bb6fb7957e98ec64cf69573f21c7  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Extract to Documents.lnk
+2f2d19783e8258b87e4e63f4d58b61770ff19682e70d1e2ae39599b526887e4d  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Extract to Downloads.lnk
+e6a69ba774937806896094f9727c694af2873cff8c4a5daffff9624758393e0d  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Extract....lnk
+87b78c1b01e84a57424ad305d3915e6f10d5f50efcf65b8d50f2ab02b0b4cdb9  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Open as archive.lnk
+ab37939bed31b67d1ab5e28ddc88ded5eb3040587265f39dfd8da3f62961fb2a  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Open command prompt here.lnk
+99c02470b980e9f3dffca6ed760362872a45526318179a7b960d9988b1ee73b8  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Secure delete.lnk
+14699a9b744ee194bc5f39706a3be80ca3e596d093b4ac5177234dad0c5e51ba  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Split file.lnk
+01ad3af22f6a5a51fc58ab2e4c397a52113b68df237c3163aa5017eee99385a7  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files (x86)/Test archive(s).lnk
+c0ce19d865fbca39a48a20d85b230e6fe18317c02740d7bda645cd036538c582  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to 7Z and send by mail.lnk
+c23f0a3c64049bb2f31e0f012ed2e711e19bea17b7c371414fc7afb845fcd82b  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to 7Z.lnk
+07400f6af068db2eef3cf486bb02f2e0b4f119be3b46534bc1d82bceac583bf1  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to BZip2.lnk
+a69d1221326bf843a81906f7c93da99589fce0df649d681af5c862052dcf9226  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to Brotli.lnk
+f9ffdabfe7c4db3337ad4b7af0bedfa6fad4011684a8b49138f2547dafe66bd3  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to GZip.lnk
+bb4587a7484dcf0f26afb85d2f1d11384b8aa9196a08836e8b4413451b1b1ab9  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to PEA.lnk
+8f8b41e3eca88e6b8eb28074f93016e2407f839f8bde81eeff18a2b7c0f369ec  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to TAR.lnk
+7cc0b0f2efd58c2daea40b43a1f84d242b67aa0bce0d0f14dd1c1d0b35d979a4  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to WIM.lnk
+6e46a63b2576c4766735ee63d1483b1645bf0fac3ec91900ca463886c42a8a75  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to XZ.lnk
+8e49c291959e0f2b94739034e7b498ae969731e860fd9b5a07db8531696087df  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to ZIP and send by mail.lnk
+e497f3c05dc04e29993f3997751a908d4c9b69f7a01976477cb4eb2582f49613  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to ZIP.lnk
+c94ff7c07937ae2eea0b4b73040020e2a829013c6283a2a4f2d3347b30e3e8a2  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to Zpaq.lnk
+a840f6e0d1866326541f3f111f0dd9068beeac6ac8f47cc6e9584e90a5c06596  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to Zstd.lnk
+511cdab2d1e433ed29cc7cd4dc8f7e0a1008d73b24dbc99501d96dd7623a155c  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to archive....lnk
+da8f51ca69110101e8ead604ea4f10aa2bc7b8f5b3308d48c5f3a20fb2aa0d37  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to self-extracting archive.lnk
+463c878b599da3af33bbda292d81313536669e2686f47b5888ab08fdae47a98a  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to separate .7Z.lnk
+071f6a1d083eb4d778cc0142ea85400ef48afc371370600b6c2f01df5b5fe460  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to separate .ZIP.lnk
+83c3e7e2a441a1b8087537137923422849426d91074bdd469244b1097f31695e  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Add to sfx and send by mail.lnk
+c88b5ff88c7ba859d0f1c5c56c5865c811ce5f8121c4ac8a5260c3c4600e57a2  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Browse path with PeaZip.lnk
+48facbddc8b393bda97af3f7543dd1a58b1a49572619e1fc3ff47ecbe3ec3ada  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Convert.lnk
+bfe16d6838ebbe092363df704a1c3cb8346d4cd0c7512bba8ce51e5c1022419b  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Encrypt (PEA).lnk
+70d4a0aec498bb931262eff623b1adc08fa0ba692f652984c864b02db95a87af  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Extract here (smart new folder).lnk
+b5759a2e3f333f0a5b256598a3936b892a5d9342fdb2a3e19b3b68caafced65e  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Extract here.lnk
+13b61617527ab4eb0dd5c5d0bd9f7febdf9b3311cb5e057bd0217186f897564c  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Extract to Desktop.lnk
+4b4110645de3beb049d264924b12afa5a69dd8034c85fdf9be4b53ca427085df  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Extract to Documents.lnk
+c71e80b37736b5bb5fdce24c45121fe3dcea1e4106d3e30f51288ab28deba7f3  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Extract to Downloads.lnk
+92363152f6219a895aeb7cc2354a30813e36c38552b1e26e1f61d121313136f6  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Extract....lnk
+a6cb31533b68ab426cc866341dd9d8b0c6191752012d002da70183755f9201f7  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Open as archive.lnk
+0f4c6c0b51a2134919a31f07d1ef4994733f34caf1970b1bad0a8a0e3c66754b  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Open command prompt here.lnk
+8d1cf357e6b03c9f888312ecbe6ca11636e676058a6b554128165012d0ea868d  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Secure delete.lnk
+e74f2fad290845684b370e2cbb9dc6dfcde7925b856a571a9d9414e006dbb324  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Split file.lnk
+81036ede74e67764592ab2851bd0da428343e27839411e0ae6daaa0fc56375cd  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/SendTo_Program Files/Test archive(s).lnk
+757a11a183ac0b97cb932cb2d771af26085eb80ea40273118dfc957268cd5152  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/SendTo/readme-SendTo.txt
+e34efba3c68719ddd48b0718826a97cae565b4b3b937d82802abef305f56c621  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to 7Z.reg
+c38e281d4dbf7a3fc1d9f18c458913b446f344fc7773162849e57386dec5e8fb  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to BZip2.reg
+ffe445f98b1b5c79f4f5b401aacdd4de0ac1c919b2a0901581e971713dc9c5ab  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to Brotli.reg
+75c6ea74ce0d4dd5cd5b0587613c44aa07afc1680b98ca3884b3112b3c2ad180  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to GZip.reg
+18469e63befdc958020757f77d9c25b467abfdb1e9318f65963a629774f3c9ca  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to PEA.reg
+0f35f383848a4599ca75d5e7ab4ff4b7316dec0d65f5ed8c937070841c4219fe  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to TAR.reg
+48ed9f332b40113af2b03e32032f93e12f551fa9efbfa268599c17cd8af5c252  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to WIM.reg
+c57397004e956fe0efc36d3aa6e68ed6b1eaad6779cffb69b24d4f128ffd8b42  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to XZ.reg
+4889fb08116ce41f1788d53459facc61078be0cd0bc0395f24c0cc55ce58e23b  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to ZIP.reg
+d1dda74376badbc603d6dde64b474a6919eebde73960b13f17eef7568facab5e  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to Zpaq.reg
+eac6ebdd052976dcba630dbdee29551b6d147b095f4a2d50db8b33021d7e889a  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to Zstd.reg
+5dc991365fab44a608a3808b30a6731df407912b339508d2fbb0816e385b7fc3  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, add to archive.reg
+e579a9bd0f52ab9b9c04cb785ad85b666237ded4c1e632735b6eec032818b05e  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, convert archives.reg
+48be1bc2b10f2eb778a21ae87cb306e917cd7f81da1ffd55e617fd4aac95144a  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, extract here (smart new folder).reg
+402ed5f80376f1250b76828f1cb20c40e2c7558d02d34da6286fee049c841bed  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, extract here.reg
+2eb135a8ac07edb68789cf046ccd664e51e190c27409b79534b55a58e5407bc9  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, extract to Desktop.reg
+23330b3523bf0cec29fe3bf4aef5c0b11b8f133635e7f38eb811c868eb37daf1  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, extract to Documents.reg
+757147ba0cc170e57bf37f7d076e88f990e8d5b961e42548ecb67d02b249749e  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, extract to Downloads.reg
+38a45de508474da241f4507f3d8b5690dc4958ddbe40bfbc9c724a5705a061ea  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, extract....reg
+e887d41134f5a772e39282dba97ab485edf62b1ce71ea440ab4a01767dc10f6f  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/add PeaZip, open file or folder.reg
+f29b999ca33d6ca8a23d568d5fe566d6847bc1bd88628be3a6e23fc34f4883e1  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/readme mini context menu.txt
+30e2a55a6a3472863577c22780fa190f40b67e94eacf78aa600c3353f63643e8  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/Windows 11 mini context menu/remove PeaZip entries.reg
+b7b627bd639335673232edf18fe3a4c3f62df735eea1c51115f449f43ace8720  peazip_portable-11.5.0.WIN64/res/share/batch/Windows/windows-system-wide-hotkey.txt
+7ed27e0a30127c8a0c4b779e6bfc48ab4202babfa3740c979cf0a3133a5d364d  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to 7z.bat
+aaf7bd40f319c876cfc1c9f578f1d8c615cfbda92d62b35ad85c53ce1f2207c5  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to archive....bat
+bba78e2752030b85064ece0401e4c05e536ae59cfefc876a6454d36f80e3326a  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to brotli.bat
+68bf4de888a2bb89b7995f1f7378145d05e070e018bd34bf4aad55cd7a16f352  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to bzip2.bat
+5b9071f6a64acaf6a7b7a1fd1879ef779b130d08e466d1c3152c02b444653764  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to gzip.bat
+0325466b6e0a27607d5074611e0a581c87b63237e3637bda52b7f4d9c33e4e33  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to pea.bat
+e6e617341038a99a41f1d34bfca09f06f83537ad2fc934ece405e6ddbdb38c50  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to tar.bat
+75629b32dddea5cad28d841182cf86642c4ba405d774c105dac824d2b6848473  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to wim.bat
+116388b8d83fae52a7617532a0db09ff8547f1990b249525f9d014e57665babf  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to xz.bat
+29af0d2551bffbe08e3bcf51db2fa5bdc06660f6856b30253d0bd6cde33e26ba  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to zip.bat
+c7455d594690dc0a6b675028fb11a3bf4abd16a0c07f596a602ba03a8cbe0d05  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to zpaq.bat
+14c420c54c636321548df23606702d5f2799ea15ea4d05de78a002184224dda8  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Add to zstd.bat
+99a02c882d5db208dff8870d63c7853ea08100f5b1704c1e7e77734147c0b689  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Convert.bat
+3e7c03cd927d1f21feb9944de3b9dbe89bf35da4fbb96c404fd1eadf783be9db  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Extract here (smart new folder).bat
+4d81061e38e2cbeeb6cf54a3027c5e92d02f724c7c995fdef3e26954e9c0a399  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Extract to Desktop.bat
+120d42412ca8a8fdf224f0deca342c6f903155df477c4e18ade1df1b27168851  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Extract to Documents.bat
+d6090a366a9d1ce8275cc695ee69a8983fcbb532b2bc7412ca3e2bf881963207  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Extract to Downloads.bat
+62507b5575709fe49dcb30d15b7c7bff16fccb5b47ede56dc130d18fe09eb848  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Extract....bat
+ebe220d8b678a9fd615e68bacbfe998d859a9f38a4b3a2813a092c3b370ede7e  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Open as archive.bat
+65744e0959066f899173daa4487bff0b3bf6b1d95d6507deac1b2ea601254baa  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Remove comment.bat
+eaf211bdd13f58c5ce57e1a75daeddbdc614725bae4e0d2e4b20601478d2db28  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Set comment from file.bat
+f6edf372a2accfc4911ec2da84c2695e7c2fd82f819b453d5b90ae5192221f87  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Set comment.bat
+2684eadf6dc3cc46a3ed781ad825a79f7f7af6c5cedb68b293e618a37be54fb2  peazip_portable-11.5.0.WIN64/res/share/batch/bat/Test.bat
+443befca948aaee53e39908fdcb1676a791d4ac42c834bd939bf5854fcce6a40  peazip_portable-11.5.0.WIN64/res/share/batch/bat/peazip-reset.bat
+2adbea95afe1e53d5221360d99d064741348c7ddee8d44c7d5e2309145f85c42  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE3-konqueror/peazipadd.desktop
+39687d50956eb960363c96972febfd265b0663b55d38d7fb5d1f705a3e344626  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE3-konqueror/peazipconvert.desktop
+d76f4366de71a60fc0259d4efad5383266020e0510d816920b422844b9bb93ab  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE3-konqueror/peazipext.desktop
+f62ec87c417306d6428337be87876965373d9fa40392f99d67c2e36e45d8f439  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE3-konqueror/peazipextfolder.desktop
+7724ea9865d092227de879e8645665e1ce6c5e6ece74aceff37183ad4283808c  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE3-konqueror/peazipexthere.desktop
+caccefd5ff6826c28a7cf52293907157666ca3b7eae3b9c985471c62b9215625  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE3-konqueror/peazipopen.desktop
+e28e376159243dda6f59acbc9d5b2405533ec55c8ba14f5944f54d2e0be627c4  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE4-dolphin/peazipadd.desktop
+4a87674c5c28538ab81f1a3a25ba76ddf3d1dc8d2720172c14bfb89e2938201a  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE4-dolphin/peazipconvert.desktop
+4bc8ad01abb76484d50671cdb97dacba952cb890db3baea0ada7f4a0f617b6e6  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE4-dolphin/peazipext.desktop
+17105662d73d769857175fe675fbcd03abe97aec1849a990b74337967c282304  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE4-dolphin/peazipextfolder.desktop
+42c09f4e6e874f8fc5120a3b6f93e7d60154649fd7f9cc5689bcdad5b39fb917  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE4-dolphin/peazipexthere.desktop
+ddd4d89f37dcfd081d6384aa28145b23400d66db1d7da9cbda36f018e34085e4  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE4-dolphin/peazipopen.desktop
+a1078b2ddf7cc8c2d5d56ed572bd2eabd10daa89d77eaff414b1ec51abfe39a6  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE5-dolphin/peazipadd.desktop
+aac283011184bbd0587a26f5138eb0779c115ecb6f446cdcb06ba185e4ec5a5d  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE5-dolphin/peazipconvert.desktop
+96dc85ac384a554b5c17028c41a5137f6efbb402224efc5dbc57cecc6c3f3d94  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE5-dolphin/peazipext.desktop
+7f00a34ab602269e1b1a7c480b816bc9579f6aa8b5d132deaf03327ed4b20782  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE5-dolphin/peazipextfolder.desktop
+9897d610cbe5cb74b5e6281b659e680ea09d04ad6e255930f8b9c6f4bb1499a9  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE5-dolphin/peazipexthere.desktop
+642fe4af06981a41ae13342a6485c803992f2d11a032f224d94e453c83d81d2b  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE5-dolphin/peazipopen.desktop
+78c21ed8666338bdeb8c8931f6f3bf30ce9f03da85a021c35a847a3225a7d33c  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE5-dolphin/peaziptest.desktop
+687220760b0264d9bb15b2337fb8fca4c67b9e6da55332a4520fef49140faf2b  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE6-dolphin/peazip-kde6-minimal.desktop
+892f3fffc0adebef89dc5706d5041fb84ea72343dd4503525795ef1c39ef4f8d  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/KDE6-dolphin/peazip-kde6.desktop
+44362a63c22e70f7afcd6997a82b42c611d1147b420a8e74ad686ae7d4da5ce1  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/add_peazip_to_kde_context_menu.sh
+b53cfbbca8fc47a4936eeb643bb4429cc118f166720ae90c3d0d0f138e758fc3  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/KDE-servicemenus/readme_add_peazip_to_kde_context_menu.txt
+8476d912b3971cab5d0acf22b91cdeee835f385bdacedb5cfec8283b325abb20  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/PeaZip/Add to Archive
+d3f9db4dd7c9f82631259893d16df9e863a4881a0703f0d841b017cfbbab4424  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/PeaZip/Convert
+260eeb182787deafae12227e4f1eaad91fabc482818c07511571ec9314b94fe2  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/PeaZip/Extract Archive
+947c354e4a67595630a1daf5fd7a5b2682f318d476bef4ad70a32d8d6391965c  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/PeaZip/Extract Here
+966007e9a1df02ec780020b2b0e74a72514cdff55bfab46fb22c03b76644cad9  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/PeaZip/Extract to New Folder
+a8986dec7fe8c2fd18d557db129112b4b8fd6124255b974d34000bc7e45929bd  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/PeaZip/Open Archive
+6970b7a21885175566af56b5b7292ea9ef0935083ac4b03e4768bb3b114e3bf4  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/PeaZip/Test
+e72ad5086fa69a92948a6bb625df1dd38205b82e12b20288c755a79c27985f19  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/add_peazip_to_gnome_context_menu.sh
+5622e28e40068e4bc2ee50684af41276c4ddfde2cf369e80ec25c198fc732cf7  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nautilus-scripts/readme_add_peazip_to_gnome_context_menu.txt
+f85491c0a03496c5a801ab0a6cb9bfb176d1fe23cc1cde1d58b1d4f7fa091a86  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nemo-actions/PeaZip, add to archive.nemo_action
+f4cdc426e825a32abf37bf34a033abf6bcf70c4afc30304c3276fb5163d4854a  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nemo-actions/PeaZip, extract archive .nemo_action
+72f2566fd9cd05d89a323bed96e5f471d4ae75e464402d446fbd0db276f3a7bb  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nemo-actions/PeaZip, extract here.nemo_action
+510816665e8342049e68c87497ecabaf8ef7dd07875779ae4be906fa90cb14e5  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nemo-actions/PeaZip, open as archive.nemo_action
+3cd99158bdab826dddac52ebe4e17478c6ed333287c1cb40ad0b0d2d9c144f97  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nemo-actions/PeaZip, test.nemo_action
+bd9f0c5a875820178dcc3610b8a377201a70f0fa06644cda033e191e8ff5a118  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nemo-actions/add_peazip_to_cinnamon_context_menu.sh
+b1d74fb265056c45ad8bfb5d904230d1f7418aa9d5d7f81aed27dea639d5a589  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/Nemo-actions/readme_add_peazip_to_cinnamon_context_menu.txt
+909afec95e52eb5e81bc03b8f23228821dbc9dbc8557b02a97d355d4760baf72  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-7z.desktop
+e33260d8d3e55e95fb72e9026febd9d336760147021c15db6d8c9c79b279b3a0  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-archive.desktop
+c68667a9088433b3f22148004566c8840819bcb0b4bb2bb887dc6b0361920dc4  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-brotli.desktop
+e051de4e0101200b054ef67a07410b744de5ba22ecc6da257eea04d22d333439  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-bzip2.desktop
+e767390a6f76dbcf12eed0b73d92495cee0425c8709dc47ef1f8339bb46c6a58  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-gzip.desktop
+e4de920b104aff4ce8eb7cdccc928b8521d7a187e2665fff6d66c28ee614e47f  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-pea.desktop
+1d552ab7ef3ffd7664b0dc6b6a1311835e371759e1fc1dd1e14e3cdc2d0b33cd  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-tar.desktop
+aa0d919520af1c558b648799f09f21dd860b7f95d8fb7eab60fa9cb4788839ea  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-wim.desktop
+3e5ab729f3f0bb25db9b9042c3f84dca29e1f65b2a3916de818348e17d5215ce  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-xz.desktop
+82eefa760621b00199f59a79b06360209e8e36697c61ee2f7112a7613632f259  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-zip.desktop
+c10d56a4a247295dd2e0b872fc37151b928c9f2ea8e3b7c8e4781585f9b82a8c  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-zpaq.desktop
+685b6c36ee32ce1751d1fa43477cb45e4f343cdc6838e420ff968334fd003a17  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-add-to-zstd.desktop
+6e66565e5d17cd7a45de2966b0ea4138dfe5f1101cd59ee7ae6d0f9b02f874e3  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-convert.desktop
+cd94597db7bb0efd29e84b0542baa9ee893fa387fca2829a4a77645a25802826  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-extract-desktop.desktop
+0ad2471ba74d4797cab3525603e3b3fac10ac5250885aa8d631ead9ed3847362  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-extract-documents.desktop
+61ee4f590f0728bf14f6af97dc6c5c41cabd7ea041819f5fe913ba3940eb9a35  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-extract-downloads.desktop
+0ac793ce662207aa7fc7653c5be31c0862835d2c734ab1addfc9970d12888c05  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-extract-here.desktop
+e281a15b19277fd65ddd6fcb0b16222d7203c08a29638ff7d8f8a888c6da7d2c  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-extract-smart.desktop
+751ece363bac782af7181b7dfbc2e5e6e63973308694d19c57b1150295299d97  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-extract.desktop
+0f02b7c0e9c95dbcd86f0e9aef7b9b01c441147120a5cf4bb81eb6a315b68896  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-open.desktop
+34d7594042f974ca5febd094b325942ef1064f4334de8589cf44159a9fbe30fb  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip-test.desktop
+4dc98c153b4b49f1135e4dd48b7eadcc0c6b1994676830f05e4edef001cae1c4  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip_7z.png
+e995334de54eb1a206235ede2494fc20fbc6f1da8999dde987e465ab7ef96f82  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip_add.png
+fc2d7abe5d96ab03479d69845eb5e4b33641b78e4d4173405f89259436a491ed  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip_cd.png
+9b08ed46279b2792ef2260eb56103dc9f242e04b858b60384e16d347712cfde5  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip_convert.png
+00982bbbac0fb9fa537e24c08cc33781afc84c85bf058a85830b439d3a9079f5  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip_extract.png
+a9e375dac304185bdf060907e3fc1b03f35b0da9c668d9b1e5e416a1fc06671d  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/additional-desktop-files/peazip_zip.png
+f5e341e3d7229f06cf700512b9e044689d822f731a8b93aee9bdb874edb860e5  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/alternative-icons/48px/peazip.png
+83397e487c959091fbe9697f0cd851773e84aeef294fe0dca140760551bb40b5  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/alternative-icons/48px/peazip_add.png
+88b22039afe5b8608272a8700f51882898dc249914ff81885df8ff74c2d65723  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/alternative-icons/48px/peazip_extract.png
+d23795e0a4e1b8a751c009b115a2bd315a260d59c80614ef6902144b4b089712  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/alternative-icons/svg/peazip.svg
+9e73a88e76ffb0b5626060b3f35cb5b841a2f6e9fe4316a2e15e65c7be721846  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/alternative-icons/svg/peazip_add.svg
+73938de8649041223cee5624b4ebaf4b7d16672fea3780ae84741e9c3c835df9  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/alternative-icons/svg/peazip_extract.svg
+97f18530bcd9116e4febdc47c22a28c1a7a147dbdc1769f21179afb42c48d4e2  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/multi-desktop/add_peazip_context_menu.sh
+a837ad70938ba8bb08c10bef48b0fd0acd2fefcccacf80cfcef06d7613a2c71b  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/multi-desktop/delete_peazip_context_menu.sh
+b0c8c71bbd5820f775ea1b6c22fbb257afdd075603a97c19b3db6ec5daa3c85e  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/multi-desktop/readme-multi-desktop.txt
+e33260d8d3e55e95fb72e9026febd9d336760147021c15db6d8c9c79b279b3a0  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/peazip-add-to-archive.desktop
+751ece363bac782af7181b7dfbc2e5e6e63973308694d19c57b1150295299d97  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/peazip-extract.desktop
+b5fd652f38de94a1d2301ac62437107726f2ca5c2e006404c6d80ee880f924e4  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/peazip.desktop
+c6f90a87b96b1d4171041a93e62e2aef9b65fda22a7f84869a1376479d0f67b3  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/peazip.png
+e995334de54eb1a206235ede2494fc20fbc6f1da8999dde987e465ab7ef96f82  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/peazip_add.png
+00982bbbac0fb9fa537e24c08cc33781afc84c85bf058a85830b439d3a9079f5  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/peazip_extract.png
+c4ce50cf1b09c0cc0aa3c62150f07597aa79e8abb138f86644fe463e6ee8b7f1  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/readme_freedesktop_integration.txt
+30116e36db3e40c118b68f56f32834ecac60403038f7ed3d1c9d8c220e405997  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/thunar-archive-plugin/README.md
+8f014f843cde842323136418bfd342e62cc6c9ff6ecec1647570b6adbd1f54f9  peazip_portable-11.5.0.WIN64/res/share/batch/freedesktop_integration/thunar-archive-plugin/peazip.tap
+1e2780ed7609c930c8fccea460846818e5ce079200cf8bd268dd3e94c0ec6568  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to 7Z.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to 7Z.workflow/Contents/QuickLook/Thumbnail.png
+a3e5be5d2a8418182caed8fa7d30146eaf01b8f9539247991c065ed61aefc14e  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to 7Z.workflow/Contents/document.wflow
+e991b662566704a272a0890ad69f6fcd441f0f090ad7b1e74b739699a69b2ff3  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to BZ2.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to BZ2.workflow/Contents/QuickLook/Thumbnail.png
+be7a062e7fea0fede0f8c511759e9c36113c19d9236a9785ff09ea80ba5f3f93  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to BZ2.workflow/Contents/document.wflow
+57938a40cec39bb5fa18efe21c0462d92b3da7d8f9df68f103edfc75bb7b1a83  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Brotli.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Brotli.workflow/Contents/QuickLook/Thumbnail.png
+2937a5f9eed393f9b4ea48dd47d83574e562581f963e0d8704ddc1036ea1a4c0  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Brotli.workflow/Contents/document.wflow
+5b89f223e3a0e2e1cf7f02da80528ccbad7033742cc9f8929f0b7a5f1fc5b80a  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to GZ.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to GZ.workflow/Contents/QuickLook/Thumbnail.png
+2832d252fff267f9f6d4120a107c89617de025ba9f836bf5c491be19d0d50f85  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to GZ.workflow/Contents/document.wflow
+691983391f4b87afc33221606c4e7d7c2fac211bce24b3a6466bf4d16dae54ee  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to TAR.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to TAR.workflow/Contents/QuickLook/Thumbnail.png
+a88f607d4ead4f08499ea5080548ceea6aefce61558dd06888afe7121677a529  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to TAR.workflow/Contents/document.wflow
+f8ac2d36f71016dbc53853a1e4bc16f9978abce54e53277574f40c732a54096b  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to XZ.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to XZ.workflow/Contents/QuickLook/Thumbnail.png
+87b9a4dfc1b6c732cd38468d30baeab2a251578d3937b8ba9adb6d35a068df35  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to XZ.workflow/Contents/document.wflow
+9d8098a928ee0fd781e560eb7408af38a56ba1ce00105bda859cbab3c1ea4ad1  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to ZIP.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to ZIP.workflow/Contents/QuickLook/Thumbnail.png
+5c568c6dc3f5382711979f4d26660c96dc08208047579cd985c57094604b6b62  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to ZIP.workflow/Contents/document.wflow
+4af8c1896af1ebad2c8c165bed958ad433e10c6799b622c5a07e7ba178ec2439  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Zpaq.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Zpaq.workflow/Contents/QuickLook/Thumbnail.png
+e37e6a123cb65530b8d5e90f78054d42d58e9090fd4fb51db53f1fcc2b6bce49  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Zpaq.workflow/Contents/document.wflow
+b1650cdb213bd9107642582a374686d2286b41996c29dd42b92725001e197c88  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Zstd.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Zstd.workflow/Contents/QuickLook/Thumbnail.png
+cc5750250383cb6c0d818080f440d6f96d92879bef7f3927d157cca17e4ec4e3  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to Zstd.workflow/Contents/document.wflow
+8d96a9609fff3806f13df484aa20e641784b71571f3ad8a567b512c6165e42af  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to archive.workflow/Contents/Info.plist
+08f9b5ff0ea1731263b0bd7ba5c5ce5f107af2e744a59ebc16f6e1b3088e4ce7  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to archive.workflow/Contents/QuickLook/Thumbnail.png
+22a81a2daefa5a2abc1bc474cff054355c11f067ae7c4f6302c8cd871d2265b9  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, add to archive.workflow/Contents/document.wflow
+01f2f65caab3f6c26577ab09e8baa055cd3be7b155eb8db04495ebb03df4a0a3  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, convert.workflow/Contents/Info.plist
+b5b1cdbb9799386de0913b0de7db874a76bf9f6926f7129e632987bdb611311a  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, convert.workflow/Contents/QuickLook/Thumbnail.png
+d3e9ff6adbfbcae94d2d8742d4be96b3a7773aac46ad78fefddc087b9985336b  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, convert.workflow/Contents/document.wflow
+9b10687bd2aa8ed0157ba7d78f575c900d7ec46f3d87d40984b651dbf9cbcd2b  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract here (smart new folder).workflow/Contents/Info.plist
+640afb855f59953dff4dd2974741f898300b4f94cb00cd9ce7ed02506feb1494  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract here (smart new folder).workflow/Contents/QuickLook/Thumbnail.png
+b45c18c8ddae0f9f5255f5b28bbf508b72f7079403b5471832c2bb66a0dd860a  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract here (smart new folder).workflow/Contents/document.wflow
+1f6520cc83b7949b9b330391724c17efcf412daa8c8ad5cb6e9463277f49bf03  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Desktop.workflow/Contents/Info.plist
+5a54c84ce9a78faf08674807ed412544dbb7f404436905d3b0e1ee8900db3c32  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Desktop.workflow/Contents/QuickLook/Thumbnail.png
+dd49891487e28a56415d550ca6ff12e5faf36f49af81d48bb160a1d10e46f5ef  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Desktop.workflow/Contents/document.wflow
+990bc05b8d71426f98feaac8b2fc75cf5a8f1fd69f2800fe7a13c436840875f5  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Documents.workflow/Contents/Info.plist
+b5b1cdbb9799386de0913b0de7db874a76bf9f6926f7129e632987bdb611311a  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Documents.workflow/Contents/QuickLook/Thumbnail.png
+31e7695a10f5a676f34772d65b8a4513fdbb0c12dbe6d5a4ade19a2830a7f56a  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Documents.workflow/Contents/document.wflow
+dd534685a117585961dd8469be17209df81d97abc6cc074186f9ef863693e5f6  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Downloads.workflow/Contents/Info.plist
+0bdcec842e0d2f67b6eac44a406b05570760fda9c04f9edab4e82d0b5204bb73  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Downloads.workflow/Contents/QuickLook/Thumbnail.png
+bf7de1f5abbc1205e3ab673af0cdc5d81ca0e30a626fb0b6fe2a601dd791490f  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract to Downloads.workflow/Contents/document.wflow
+c26e28ee49001ac9342498e422fa4755854e2be07d97e366622c3819864f0abe  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract.workflow/Contents/Info.plist
+640afb855f59953dff4dd2974741f898300b4f94cb00cd9ce7ed02506feb1494  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract.workflow/Contents/QuickLook/Thumbnail.png
+f8a018c51bc6198d171a0f15ac5847cd0df6d17a598c7b26de632c73150c84a8  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, extract.workflow/Contents/document.wflow
+6e2c2236b34796edf94b0bb247ad102c1e5d08b4f304867c74d039ddc6e2d351  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, open file or folder.workflow/Contents/Info.plist
+47ce833d7ee8d83cffb255189f76c9422985aac3d1513a549dc1142f5f151ec0  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, open file or folder.workflow/Contents/QuickLook/Thumbnail.png
+b0874d25ca8eb65120da30dfe9d4e82ff89e817d5b0692b73e3b5fc793e8546c  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/PeaZip, open file or folder.workflow/Contents/document.wflow
+f5d3474e5cf5e072e9a2e93746def6e5a64303f2bfefb6c92f10b4256f716b45  peazip_portable-11.5.0.WIN64/res/share/batch/macOS service menus/readme_macos_service_menus.txt
+d46dc002c166d6684463d94a02636b701899ab3affd11a8463ba79e4d4a97a2e  peazip_portable-11.5.0.WIN64/res/share/batch/readme-batch.txt
+11d6202e690ee4aa634e147ba390aef05c43b00c8e4bd8c4163d80f8c41a9af7  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to 7z.sh
+fe698a3fad231c564e6c48c4b798a639ceca1b504936d354ca8b6c0ec0d0cdb6  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to archive....sh
+10393edc373f91b65883f3a5f19cb7e4b57e00a799f5f5bd08ffa215201fa889  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to brotli.sh
+ecb0b98b9bd656fa96b564d1127365b455ebb48c1de451f989916e17bcc0fea6  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to bzip2.sh
+50f0bf6e59aa2c771c111e3a527788af404b2f88ac46a78944d259c5e39bb927  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to gzip.sh
+035f165c6061cf8c9918670ed0748cbaca879dc3c6cc113f4e79659a7f831ef4  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to pea.sh
+9dfba4adba849a0bdae3e573428f9bec9b66394734414d9a46b9e8c1189ef106  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to tar.sh
+5ea8521e04b99dababad8af28a97469087ba07b8c4215445233c9e8bc39cb6f4  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to wim.sh
+cf960d048bf6dddc5e5a582039280cbd0b70c7112eba079ca5fe0d1aee2e0152  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to xz.sh
+c0c90cbc505076dada01c75cb3d1a594faa14e8e1a1658a96bbafe5a66bac40c  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to zip.sh
+12f552f032c79fb10d1d307793b537ef9398c515b32d34e5ea1adb823f630d1f  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to zpaq.sh
+92cab87ff87caee9eff33941899a93d2538866a1a777f5dd11cd691574846db2  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Add to zstd.sh
+45d7a2aceb805d27be95ce1e6acd88dc6a5b62d51cefa93d14496713ece3deeb  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Convert.sh
+f8540fa7b4114f357d99c309b407b67c8d0aa604f287741960e704dea753c296  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Extract here (smart new folder).sh
+2ac7903953f470dbd08a9c5ceeb335f0dccf965bd448b1a8fc808b5fd13af305  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Extract to Desktop.sh
+19d62217794e9313b2ffc1536bac92f11bcf49c83dd60a2d4b0510f0698b6f25  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Extract to Documents.sh
+0aaaea1a329c834ab330c735af020a3aace372b4bb5831887b42b73fd809d599  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Extract to Downloads.sh
+42f7372b5679f7d539d82868349961d793b15648b8050c9b36c0f39192dcd004  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Extract....sh
+bbe7b00b1009595ec8d20a4906c28da6531411579c8496f4ea3b2cf3e84f8b66  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Open as archive.sh
+fcad5f68eace22e3922fc89c273175564eb49558a0804d853aa616aac6cb86df  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Remove comment.sh
+46a988642b71e5866b3cec7aa70774b3b6a2294004f87be0ef92e9a541bc5417  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Set comment from file.sh
+d39df576f43d644fa5cdcf5fbbcd328ef6dcf10b8322eff35ac221c1c95db944  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Set comment.sh
+875a2fef94b14ff1a01aa7f8c130a56c4ad978422d4bba8e1a7bf7b22b3c728c  peazip_portable-11.5.0.WIN64/res/share/batch/sh/Test.sh
+e97a45f454d877739453f32e8d12fe3b7b21152693c589dd3724cc5bef85be16  peazip_portable-11.5.0.WIN64/res/share/batch/sh/peazip-reset.sh
+a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c  peazip_portable-11.5.0.WIN64/res/share/copying/copying.txt
+20343526e04ce61eed2675282462e7080d305246f7807386621149c2025765d9  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/7z License.txt
+5b5871cbe2e6d3217d519252e86e3810185e48ba4ac3ef5d7b06e3b6e4cd9b3b  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/7z codecs LICENSE.txt
+9a5bd971e1cc5996f8bcb1695a0d6ac28c275e7dfa3663cee385e48d7098212b  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/7z note.txt
+2734a5851255ac20e17922a93bbea9a72f5a670ee1a3e6798cdd9d80e6cc95ad  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/arc license.txt
+c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/bcm LICENSE.txt
+170d0991cb084c4a790433b397b729b813c1b94c3f7e48ede727cbfc49085293  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/bcm note.txt
+13955b431c01274836bd1e7ed85c302627d101d33a4c1d11eab46db8484cba29  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/brotli note.txt
+da0eca0fb517ac939d167924c9d4b3f8750a6b7191932ef2cb145acfa624ac7e  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/lpaq COPYING.txt
+435ce8b72ea2305231c32bc143102668d7ab07ca0a4ed9cdfbdd2653c43acb95  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/lpaq note.txt
+da0eca0fb517ac939d167924c9d4b3f8750a6b7191932ef2cb145acfa624ac7e  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/paq COPYING.txt
+77c7cacbdf0037a3120ff6989096941048d96238e18c4002ffe82510f88861fc  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/paq note.txt
+62c8cb3777908337881eb08af17435dfc722c7113d8db74528fc9dceb700ee0c  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/upx note.txt
+a0c1db3d540b4a4a824b18cfcc2d5148588d6e4fcfff28459ec6bf20a4bcf14c  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/zpaq note.txt
+70ee9081fee48ee02e6d042c0c2be619aba3beef8f87d677280bf003ad5ce09a  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/zpaqfranz-license.txt
+674949b2f0e103db166073bbddf04810ef657c517da089773dbb731313658c3e  peazip_portable-11.5.0.WIN64/res/share/copying/third-parties/zstd note.txt
+4156e08a12fb14a7c6428435cc4672ea181ab9d10c3f158950342e29aa11208c  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_7z.icns
+6a783cf2139f1d6201673c7f3b067e6ee561950a64a2b1dd2fb62204703d3a5c  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_7z.ico
+b10d3c901eaa48e8980678a8ce4d2d3417b801bc277b8f2ac1a002c238bf98d1  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_archive.icns
+80d89a3fe70fc9d7d66e7dc49241414f51a2b0542929c595515f7b1543282251  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_archive.ico
+47e4f861d86dad64b53be28b31f2f1929069a89263b0c054f1d1f313b7703495  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_block.icns
+2ce15d7acc98f629331abcc47735209ca657cc05be2dd092606f989386745f4c  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_block.ico
+513e79e881d13f5beeb6985da1c033ba7ff36370dd268cea61947be491d4a1eb  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_cd.icns
+1de3379467eccb07aa5de062c52a08548e8dc0c67fbc97d643b66845eeb029f3  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_cd.ico
+07f14bcfc238b5472e51afb13b67e56a969876f41fd17014c760ce1238e563d8  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_package.icns
+00b0bcd47bc2b3893ece394a80a7b85d43f2fde6acd9c17e266f62b6d1fd895c  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_package.ico
+3569f1a39a7613718f5ffb267adc0b5fdb75c13038dbdd8539fc98878a3d8d00  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_rar.icns
+5a646c34293db43ad4520d2185ed3377105a920ee7f14f7a9aec9840afc53793  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_rar.ico
+5c65a7183dd09c8d0282b6352aaeb6f5cd5cbe0703d2082139ffb155bad40da7  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_zip.icns
+b2c5c0f342cca9341f5936d9f71a82c63dc567f7043958b2bce60145474082df  peazip_portable-11.5.0.WIN64/res/share/icons/PeaZip_zip.ico
+b4587ebbb22593b5bef08e2fc700ae3fe1240f1efade1a58ffc29247a23357d9  peazip_portable-11.5.0.WIN64/res/share/icons/peazip.icns
+ddc74140e832b59f62e7ce3d5e01606c620e26d46a2933eb340d5ad1cde0f388  peazip_portable-11.5.0.WIN64/res/share/icons/peazip.ico
+c6f90a87b96b1d4171041a93e62e2aef9b65fda22a7f84869a1376479d0f67b3  peazip_portable-11.5.0.WIN64/res/share/icons/peazip.png
+9c3435c2922c6760a25f9213b6c3feac5ca3cfe60117f9d940fdbfd1134d7895  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_7z.png
+e995334de54eb1a206235ede2494fc20fbc6f1da8999dde987e465ab7ef96f82  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_add.png
+4dfa17e003e2c4aaca14064b1d4afbc2fe59e4a3b450bdced68ae1a16561a8a7  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_add_alt.png
+e995334de54eb1a206235ede2494fc20fbc6f1da8999dde987e465ab7ef96f82  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_archive.png
+dc850f9eea3d5f14ea456878453f32c2caaad2d32eaa7da771ed5d65a7f37ec7  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_block.png
+256cb0c559ac4ebf85512534f19012b740ab8fce4368a4fffef85788eb29e785  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_browse.png
+fc2d7abe5d96ab03479d69845eb5e4b33641b78e4d4173405f89259436a491ed  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_cd.png
+f305767a128ae3c5b7b2844addc02fcef07e5cbc9368b87ec8e4f65f8e119cc4  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_classic.icns
+01f1518b7954685460e806cd072496c24039c04b7852a47058b86130b89f8859  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_classic.ico
+8b1b358dca23956337b981a97473374434085c3fb6cca6f284b7bff00211cfa1  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_classic.png
+9b08ed46279b2792ef2260eb56103dc9f242e04b858b60384e16d347712cfde5  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_convert.png
+00982bbbac0fb9fa537e24c08cc33781afc84c85bf058a85830b439d3a9079f5  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_extract.png
+b2f4bba81e929bbb0c21cad8c3abad5150e19d48d254706216489e382fabb717  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_extract_alt.png
+54a8e80a7f76cab45a02f1a27588894716c95b9e583c28e3d8624e49045dc81c  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_package.png
+3b5616a73808f2e13214b65eed0a8f3ee4922076042475f5881103e948dcf807  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_rar.png
+c33ace4f7046c171bc809301661ee3cd2d64e81eedb97ee25907f50a8d382bb4  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_seven.icl
+45a24cc87881db5cc9273917e46529a8e1896e63dbecf6ce8b72662bfa706428  peazip_portable-11.5.0.WIN64/res/share/icons/peazip_zip.png
+43fcd2aa4a8e81a3bd919f701a35c6773fbbc1939df99913c6f212591e74105e  peazip_portable-11.5.0.WIN64/res/share/icons/readme-icons.txt
+7960cab567b06fdec7efa1f5d220222e9c0854bfcc94628a253af0f61b6ca309  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/bg.reg
+a0992ad534c44a7646c8252307c0f1a8fcaf8e9d3079011c76a38522b62d0446  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/by-cr.reg
+2fc1ba6c80cc8fe3797089da9e038e41d0a089e0f9340fe9990cf9cb7d4605c0  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/by-lt.reg
+db0550fd173681ef639ec8cc7eeb213a77e23bfc078b1ec9c28f3521393c77f9  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/ca.reg
+9a6c45c661ebf84dde4d28dc5d0417a91efff2016eb28a9a65037353e5a4b702  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/cz.reg
+e6fd974454945b834a73cb21e4b47d6a42a7392ffc7d98f2d9f03aa8244d9766  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/de-uml.reg
+79e61ffdcbca1c3f30a9ed245bf68cd2505e447e18555fa8dac9eef18fd4d461  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/default.reg
+79e61ffdcbca1c3f30a9ed245bf68cd2505e447e18555fa8dac9eef18fd4d461  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/en-gb.reg
+79e61ffdcbca1c3f30a9ed245bf68cd2505e447e18555fa8dac9eef18fd4d461  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/en.reg
+14905495b29f3659967966b88865f9276061ffc777a709b07ef60c229b392c6a  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/es-es.reg
+14905495b29f3659967966b88865f9276061ffc777a709b07ef60c229b392c6a  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/es-la.reg
+aab91e8327e3390cb06b71137aff4a950c09168990f632aa19663abde1782509  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/eu.reg
+86037306f04386942618f21badddc464c72b10624c661c23d81c31626d4eea68  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/fa.reg
+d29bc2dfc22068b733ee4b0c0970d73c1cddb8bd4a02a3628eba3881947c35a9  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/fi.reg
+e76c4aaa4cf3117e366f9226c3d5faacd1c9be69abfaadaff704c942f31651f5  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/fr.reg
+b9eff8bef4d63b41a479f8c8aecc334c53838e07cc691590643b6a1998c8a651  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/fr_alt.reg
+282e15285c96910bfe2f112231eb58ab8d4a6453d960f2a79258eec895e6c545  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/gr.reg
+f58054b39f99ed84724d34566160dabdad71a8e21930d923cb938223788a385a  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/hu.reg
+4f81d3a4fda19dfe95bf876d07d5eac03f8a16e98e28dea3eb46fca189af399f  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/id.reg
+81112c0312a7674e40ba65072131f8238ab1936c222aba35472e7e069c698d11  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/it.reg
+3df84c994ef61430c9f30e519f8187a4fbcbeb2854a11af9e5a95e7681b02ca0  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/ja.reg
+9af9899887dd7d47035a7d2d2acf8b8e1061e940917318ae57f81d95b5c47813  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/ko.reg
+59b930bd52c33ecb1bb8e2a99d9825d9e2dfcce32c2fae22725c793fdabc950c  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/lv.reg
+bbd63d0df45434d886aa09fa556831e07ab027799a64dc0e84ce8e959569499d  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/nl.reg
+86db28b725fb8a61009c5db44a148b1b576855ee8227d012e6fe5257c22e9bb1  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/pl.reg
+ea3051839e539006b1c0365066bb96fb601f9c1929301a8722125ec8f9e5706b  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/pt-br.reg
+a567a4f7a0b899c188b27e761ed30bf997d41dd80d4e11a0ff223588d919ef4a  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/pt-pt.reg
+5fb8ce4e00af101be1e5316812e9114ad873f31b198d4f85891acac5084caa98  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/ru.reg
+6531a142498cbe3697f417ac5789c270c56cfd82aa05a81a2d9aabffd16857ad  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/sl.reg
+49cdde94b9f9bbae0fafe0f9d2903384836384c4830f1b44ff92ba09800e7b69  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/sv.reg
+2b54a96d0558b5618150fdad62ffa5fcfa4cb732ddf86bdad3d0e335cc4af279  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/tr.reg
+c4d4d785b69f509c3e10341fc3473729caedd33346c60959efd40c9b61c4826a  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/tt.reg
+c2417e9e28c974b6a7d5fafaf6bff7332cfd8d442347be63cae7413122708215  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/uk.reg
+c42b877f3e7904f24560f5295202303da37d82ab504c7e66250cc2d71190e267  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/zh-cn.reg
+c15ca21707594b9c82fae8a3940722bb8e214aa27f1aee7b5c496bcc3b60fd01  peazip_portable-11.5.0.WIN64/res/share/lang-wincontext/zh-hant.reg
+342a73f55003e4891be7885750d3949147620954904e4dea35cc5aa0ccb5812e  peazip_portable-11.5.0.WIN64/res/share/lang/ar.txt
+1fcc85e372f19f8a15725f29caaeb68677438259fba20a66b4273f77a05f891a  peazip_portable-11.5.0.WIN64/res/share/lang/az.txt
+2921e4f9d74865a86e7c3494c4ead277b69ab383a8b860ef57ee95556c389652  peazip_portable-11.5.0.WIN64/res/share/lang/bg.txt
+39b7c6b4f46dbc0cd463b699ec09181602dc02a2d76bbffa62f1d5c2fe1c2314  peazip_portable-11.5.0.WIN64/res/share/lang/by-cr.txt
+80007fa61748bd87d491369a67b395ba0d028081d296668b5d21993b458ee8fd  peazip_portable-11.5.0.WIN64/res/share/lang/by-lt.txt
+1aaf82207022a5c6958ac041e364fd96aa6e00d0c54408f32a0bbc6216c6bc96  peazip_portable-11.5.0.WIN64/res/share/lang/ca.txt
+d624b9c07f568c52cc9b33c32210ddccf9afde7aea5c908e796383129fa7e388  peazip_portable-11.5.0.WIN64/res/share/lang/cz.txt
+2624f7f0ebfadefddfa0c2ddbefa12efdfd7e7ff1e337521952dac5e417c340e  peazip_portable-11.5.0.WIN64/res/share/lang/de-uml.txt
+9b336171eb4735acca2468abba960afb1984a4c7f56a8f61aed7a32ee9efb745  peazip_portable-11.5.0.WIN64/res/share/lang/default.txt
+6e0585e0a79bb9bea448d4a9e1e4be2f022ab54ba36dabcd61f5c292918cb989  peazip_portable-11.5.0.WIN64/res/share/lang/en-gb.txt
+9b336171eb4735acca2468abba960afb1984a4c7f56a8f61aed7a32ee9efb745  peazip_portable-11.5.0.WIN64/res/share/lang/en.txt
+3531834c7a3bb65a3cf19320c08f48cd70580bd3076673d1cae6ea120514a1c1  peazip_portable-11.5.0.WIN64/res/share/lang/es-es.txt
+f02de33e8b5362eb7f2c5678f47c895813cc2a13b7d1cf30c11e0a50ee7feec5  peazip_portable-11.5.0.WIN64/res/share/lang/es-la.txt
+a47e07502aaa28d793a5631554c9495754c35e49eb6b2179769596d5f07fecfa  peazip_portable-11.5.0.WIN64/res/share/lang/et.txt
+ad1a933378824efbb5af2446bff0c3fa3eab8a06aa57f30aa7263dad2f345472  peazip_portable-11.5.0.WIN64/res/share/lang/eu.txt
+1553e000450b624b58ad33d7d2bf562458b890953d97ce7bdd4e1b720d78c39d  peazip_portable-11.5.0.WIN64/res/share/lang/fa.txt
+2b57464a4954c6c78ffd8efd80c78f33789abed991eb8f3c4c1726d07264c608  peazip_portable-11.5.0.WIN64/res/share/lang/fi.txt
+9835138aac22bb62aafe25748eacfd82747ad01cd188d260b2efa062484b5074  peazip_portable-11.5.0.WIN64/res/share/lang/fr.txt
+5b7de229f601dc46b32b972f185974cccce2a7db34520be86e21a14aa91e84b6  peazip_portable-11.5.0.WIN64/res/share/lang/fr_alt.txt
+bdb2440ff9c8a325c9cea9fe20710e5fd7528cac58c9bdaf702b4e0c35c2bd2f  peazip_portable-11.5.0.WIN64/res/share/lang/gl.txt
+329534da7ea6bc082a15eba0e37343388e7df4134e08ef4f8df8e3f88d887477  peazip_portable-11.5.0.WIN64/res/share/lang/gr.txt
+a36dab51aaabafa873e39a3e44120fbfeec03c694c7fd8f0d416d121b0e882d3  peazip_portable-11.5.0.WIN64/res/share/lang/he.txt
+d2437eeb679488f37a281dd7cb9d5904d04535772ebf695b460ef8a5d05ae621  peazip_portable-11.5.0.WIN64/res/share/lang/hi.txt
+2dd6e03bd9c505bc69a0853bda6d5beb571e907c1bc0e90879b55da7f4e9ac65  peazip_portable-11.5.0.WIN64/res/share/lang/hu.txt
+f0abfafd9674c377101bc8b27b4c32e387d105ca5e3cc74cd330e7688a7fde85  peazip_portable-11.5.0.WIN64/res/share/lang/hy.txt
+b78475e656767bdf2793271dce185671642262bd7e06b7f79fdebf922d23464d  peazip_portable-11.5.0.WIN64/res/share/lang/id.txt
+b6efee72b2bec7bc28277891238aadbf00cc62b0acb475b9eafcbf5cd42446ef  peazip_portable-11.5.0.WIN64/res/share/lang/is.txt
+1f8401f647a95023e4837d33a41c7c0fdcd17773412108c4506d63b41aee5347  peazip_portable-11.5.0.WIN64/res/share/lang/it.txt
+ce35b00f6991a4278d3186e8acbb95b81edc8e61bd4ede7e845745cb0f21d0f1  peazip_portable-11.5.0.WIN64/res/share/lang/ja.txt
+05a587889f82209fb1ddd5215214b3d26cb055841baadeae433c8b6b210394ed  peazip_portable-11.5.0.WIN64/res/share/lang/kab.txt
+e5462a78485ebed3dec1812c2d2771094b66c00005d6a9e7cd0c8a037154f63c  peazip_portable-11.5.0.WIN64/res/share/lang/ko.txt
+ecea9e3aed6aeb3a51496d8f4c12d1d721c5f1885f17b22f3a1e06f329fb086b  peazip_portable-11.5.0.WIN64/res/share/lang/lv.txt
+c45d6e464cce21cd461e8d527d337c033023d2629ec2ccd6e4df5e6626f9c644  peazip_portable-11.5.0.WIN64/res/share/lang/nl.txt
+4e1d64246c83e843b61a1b0fbc49e249b72d8e6a8fd5548b04c29f3096d4d16c  peazip_portable-11.5.0.WIN64/res/share/lang/no.txt
+127dd12d07c9d66bca4035c9a62cfcda19b2f1e690f156e4feb9ab11fb794aa4  peazip_portable-11.5.0.WIN64/res/share/lang/pl.txt
+9b629ffea09e8ced65e971933460fd9c5b43be4d9bab9a46a04446f8afcd2c54  peazip_portable-11.5.0.WIN64/res/share/lang/pt-br.txt
+109598a986dd567f96c6e81c7221364bcb4340f1e4459e857800c2f462bbf8c1  peazip_portable-11.5.0.WIN64/res/share/lang/pt-pt.txt
+6fab222c7cab5727b512bc6d95df1d13089a7c600083af235a6d90caa9fc9c71  peazip_portable-11.5.0.WIN64/res/share/lang/ro.txt
+bdfe6a145b289e7899c03a2011207551a2bbff86fd4e2035727c67f9d7e9a104  peazip_portable-11.5.0.WIN64/res/share/lang/ru.txt
+9c6b497566e355a7ec3e90a607b90b403f56445bbe6788de95426c65e8bfd950  peazip_portable-11.5.0.WIN64/res/share/lang/si.txt
+d6aaed568b366d8aa2a89e2bdda26d66164915cc19c59f9e0b0e7522894dc805  peazip_portable-11.5.0.WIN64/res/share/lang/sk.txt
+13446d6d12b6058a485aa72f590751d0ee968740c253ed52ad71da64a64562e5  peazip_portable-11.5.0.WIN64/res/share/lang/sl.txt
+75d82b79d0fe86b1dd8440aa3083848e9997cfb6c235fce6691d20e3e9bca56a  peazip_portable-11.5.0.WIN64/res/share/lang/sv.txt
+b6bf964911dd0c1e4facda19cba83728e496c3699ef25ea90393e62b738f3301  peazip_portable-11.5.0.WIN64/res/share/lang/sw.txt
+49a3f9d6fe340ce3ff018fc2f35caed17d9734de7f5882f713c404dcada5a285  peazip_portable-11.5.0.WIN64/res/share/lang/ta.txt
+b165350c7c7934a672cb964f2f201eb59dc1d3edcfef2f332998e3c4e185044d  peazip_portable-11.5.0.WIN64/res/share/lang/th.txt
+e615ac5083ef310d9f2437c2d0182060473db8c696bcd62b8ed16d880c443644  peazip_portable-11.5.0.WIN64/res/share/lang/tj.txt
+7b261ab0963296bfbdaf95cf649fb1b1b560796f0982d0a2d3e1aea05a6ef214  peazip_portable-11.5.0.WIN64/res/share/lang/tr.txt
+c921e5e4db166683c457f953652bb393e386c1a5ae2d7d36dcaba4ef2a918598  peazip_portable-11.5.0.WIN64/res/share/lang/tt.txt
+2a551a760ebe405099784de588d416dfce425b27a3a50f806319a91b48d8262f  peazip_portable-11.5.0.WIN64/res/share/lang/uk.txt
+030e62d156346efbda8fc61e0465bb55a37d99bf0dd81e459576df3b5969c341  peazip_portable-11.5.0.WIN64/res/share/lang/ur.txt
+4fd5e186d10467f44d91e144587c52a06fc8a130ff61c762c595710dd63b02cd  peazip_portable-11.5.0.WIN64/res/share/lang/uz.txt
+a5974cd2ab36dbffde5fd6527cf5e14e255c71f5d2a9ce6ab1b2daf68d55f1de  peazip_portable-11.5.0.WIN64/res/share/lang/vn.txt
+7e05136a0f09f20064fb7055ae0e6e1283f92f4e3afff04840f6ea533bc5958f  peazip_portable-11.5.0.WIN64/res/share/lang/zh-cn.txt
+d2e58d7ad96261b707871751a6256d424fad6b3822c8abaf1e9c5b20bf641d03  peazip_portable-11.5.0.WIN64/res/share/lang/zh-hant.txt
+6e2398ddfb2096082e9104fa2852ab5660ed3e14d5fa2814d919eec523f3df4e  peazip_portable-11.5.0.WIN64/res/share/peazip_help.pdf
+fc952944c3711eb022f3dad57aaee0114d461c421ad980296d0aee24b94f2953  peazip_portable-11.5.0.WIN64/res/share/presets/1.txt
+0134b4345c2e2591f390d3d694bec40c218c4dc87a5958f8c4206956c1a9c373  peazip_portable-11.5.0.WIN64/res/share/presets/10.txt
+1572f8dabda09fa890bc126cc573ec47381085327174eda0e92f16cd24bad9ab  peazip_portable-11.5.0.WIN64/res/share/presets/11.txt
+ea68f79916070f12286e5bb21c713b6bf08090099403058cde3178390a9ab06f  peazip_portable-11.5.0.WIN64/res/share/presets/12.txt
+9861ba4d571a180cd025e59f1e1af20ec6a05edf829472fed93c554fad3df9ea  peazip_portable-11.5.0.WIN64/res/share/presets/13.txt
+c511da19c1c9bb667300476887ec7f0a192ed3ad8b38fcf2a8064e66afdf1aa7  peazip_portable-11.5.0.WIN64/res/share/presets/14.txt
+905ed33a72dd7ecb43163323a8d6098fe26a4daeaa64a32afa0d4c221419eaf8  peazip_portable-11.5.0.WIN64/res/share/presets/15.txt
+75042ec39629dd4571ad8ad4b7b59da1c93bf2ea46c8165e2589af4133360120  peazip_portable-11.5.0.WIN64/res/share/presets/16.txt
+60462d298f68cbd357a3b8edc6e7b1ad4af3f8cc9a899383086611c537f9d65c  peazip_portable-11.5.0.WIN64/res/share/presets/2.txt
+faa21c9344b00cd362e22967c22e347c986b13cb3ca40cd3bbf6e26d5ace34fe  peazip_portable-11.5.0.WIN64/res/share/presets/3.txt
+990dda0309a418eb5e78a278680225d384ae08b53eac11ee61f3c19116efff0f  peazip_portable-11.5.0.WIN64/res/share/presets/4.txt
+4e334b9ad0a8ae46dc7a15ab32199f518c51aca3d22415731d7b5a0e2b9926ce  peazip_portable-11.5.0.WIN64/res/share/presets/5.txt
+c8e816ddada411dadad7f8300c3bc1841f75b7b39294076fa86f42253528a01c  peazip_portable-11.5.0.WIN64/res/share/presets/6.txt
+17be78e9fdabe66919ea9c5ce7539d4f943525fae14c1f0473206fa2bf19c300  peazip_portable-11.5.0.WIN64/res/share/presets/7.txt
+b7e8684e3333b80ecd0d4110058b55b10f2e059000220aca85d766861013ee98  peazip_portable-11.5.0.WIN64/res/share/presets/8.txt
+b0ec2fd82aec6ed9b323ebe96f9a4b7dcf562591a0674555c5cfd93ed9f01e22  peazip_portable-11.5.0.WIN64/res/share/presets/9.txt
+b88cabe4279446d1b30782cf863c8591f1e7588aa9e8c71c1f6a30e5dfdbaf19  peazip_portable-11.5.0.WIN64/res/share/presets/alt/11-brotli.txt
+b95da473a180deb4510b67e2ba5328228f0ecbf0985c7356632fc272c70b93ae  peazip_portable-11.5.0.WIN64/res/share/presets/alt/12-brotli.txt
+dc7cb26034bf7327c2664b0fb0855f54b3661f55281fd92bd8b72823b28b3f0d  peazip_portable-11.5.0.WIN64/res/share/presets/alt/arc.txt
+ba851fab7527a0ba431d4325429fb03d1b2dbb231d4a1de82042bde7c9c875e0  peazip_portable-11.5.0.WIN64/res/share/presets/alt/cb7.txt
+24f2872321e9b27ac72ab7864e56b2b26fa53569ad2593091fb04241e38d3855  peazip_portable-11.5.0.WIN64/res/share/presets/alt/cbr.txt
+94264553a93c1cd8c2841eacff76052baadd766f40f8d3221d0af007d83a499e  peazip_portable-11.5.0.WIN64/res/share/presets/alt/cbt.txt
+14f8df009c0b7f4bb68c5499fbfea55e15fb5b40d32ad937ab29875ab344fb2e  peazip_portable-11.5.0.WIN64/res/share/presets/alt/cbz.txt
+7ab629f7c1239248a3a2e907089f986951119b06ce4217f36768f2861481ad9c  peazip_portable-11.5.0.WIN64/res/share/presets/alt/zip-bzip2.txt
+394c8c26da49bbafcb749a8d451bbb1523a8a9536dd390d066df64859ac5e273  peazip_portable-11.5.0.WIN64/res/share/presets/alt/zpaq.txt
+309d1d3e64f3259c9309834f99c8ac8b3d314b3679d35aac176fb5c0cdb2d7d0  peazip_portable-11.5.0.WIN64/res/share/readme/readme_Linux.txt
+1ca63147d6aa67a7cafec43c22b3649ba3c8cdb75991f971a8bf8ec93a68da40  peazip_portable-11.5.0.WIN64/res/share/readme/readme_Windows.txt
+089ef0f8c18be36e3f01f4c1a0ae1ba4c1113b07b7eb2bcc2f821cc991784f2f  peazip_portable-11.5.0.WIN64/res/share/readme/readme_macOS.txt
+a67e2f88437a85713719e0dbb4ffccd90c8f470a73e49605d693627158f9333e  peazip_portable-11.5.0.WIN64/res/share/themes/blue-dark.theme.7z
+01059dc18f6e42e0b433ab27b33976626b32640a1629a354dc0195b770371cce  peazip_portable-11.5.0.WIN64/res/share/themes/blue.theme.7z
+be3dede0c0417b559649b930350bcad39ac41aab4cd9e1b892e1a32a7b5b087a  peazip_portable-11.5.0.WIN64/res/share/themes/mac-dark.theme.7z
+dac5bb0b4f1073149149ea84d8ecd59373d1bf773d0b1b94568abc861189bd98  peazip_portable-11.5.0.WIN64/res/share/themes/mac.theme.7z
+126c77688c29b44f2f38352e1dd2ff035b87c82234f4a9cb139703d6cac11a40  peazip_portable-11.5.0.WIN64/res/share/themes/main-dark.theme.7z
+3958ecc97b63508f01dee5636b247820b812aa933b75725db30e9f4eaf58f703  peazip_portable-11.5.0.WIN64/res/share/themes/main-embedded/fm-theme.bmp
+40520529b36b974ba7b67b359fc6ff180ffbab1ad384d8051e30ced256b2fabd  peazip_portable-11.5.0.WIN64/res/share/themes/main-embedded/readme.txt
+6d9a3c70b325bd58d0e8a82c6d1840f34898935eaa47977ed0fca6ffe22554e1  peazip_portable-11.5.0.WIN64/res/share/themes/main.theme.7z
+cd54319f6efbe7ff83499361a53181fd88959495224897de1a2db8cfa58ef2e2  peazip_portable-11.5.0.WIN64/res/share/themes/ten-dark.theme.7z
+bfa4dbcd4e9fa4d1656e44dd1a919ff2ed0066e2d8c40b5277d9e775136bf447  peazip_portable-11.5.0.WIN64/res/share/themes/ten.theme.7z
+dc019c2d72c9c9fbf760deb6eb1f98c68266a2a73cf75d68b03d9e775617bb28  peazip_portable-11.5.0.WIN64/res/share/themes/tux-dark.theme.7z
+a677837c1b011bb6961ab0fee1c65d3108881c4f83f4d1ed96fd6a583e27ecf3  peazip_portable-11.5.0.WIN64/res/share/themes/tux.theme.7z

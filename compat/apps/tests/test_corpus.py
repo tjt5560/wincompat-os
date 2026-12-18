@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
 OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org"}
-OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat"}
+OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 fails = 0
@@ -91,7 +91,7 @@ for b in bundles:
     if m.is_file():
         lines = m.read_text().splitlines()
         ok(len(lines) == b.get("files"), f"{b['id']}: manifest lists {len(lines)} files (corpus says {b.get('files')})")
-        ok(all(HEX64.match(l[:64]) and l[64:66] == "  " and ".." not in l[66:] and not l[66:].startswith("/") for l in lines), f"{b['id']}: manifest lines well formed")
+        ok(all(HEX64.match(l[:64]) and l[64:66] == "  " and ".." not in pathlib.PurePosixPath(l[66:]).parts and not l[66:].startswith("/") for l in lines), f"{b['id']}: manifest lines well formed")
         exe = [l for l in lines if l[66:] == b["exe"]]
         ok(bool(exe) and exe[0][:64] == b["exe_sha256"], f"{b['id']}: manifest agrees with exe_sha256")
         plugs = [l for l in lines if l[66:].startswith("plugins/") and l[66:].endswith(".dll")]
@@ -216,6 +216,14 @@ for _cname in ("windirstat-scan", "windirstat-close"):
     ok(f"check {_cname} 0" in _wblk and f"skip {_cname}" in _wblk, f"{_cname}: has PASS and SKIP paths in wcos-wine-tests.sh")
 _wgate = _wblk[:_wblk.index("check windirstat-close 0")]
 ok('kill "$WDSPID"' not in _wgate and "wineserver -k" not in _wgate, "windirstat-close: no kill before the PASS verdict")
+
+
+# peazip contract: bundled 7z round-trip, LCL GUI window, clean close (no kill before verdict), and clean skip when absent.
+_pblk = guest[guest.index("# --- 13. PeaZip"):guest.index("\nsummary\n")]
+for _cname in ("peazip-archive-roundtrip", "peazip-window", "peazip-close"):
+    ok(f"check {_cname} 0" in _pblk and f"skip {_cname}" in _pblk, f"{_cname}: has PASS and SKIP paths in wcos-wine-tests.sh")
+_pgate = _pblk[:_pblk.index("check peazip-close 0")]
+ok('kill "$PZPID"' not in _pgate and "wineserver -k" not in _pgate, "peazip-close: no kill before the PASS verdict")
 
 print(f"test_corpus: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

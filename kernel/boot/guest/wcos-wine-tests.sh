@@ -734,6 +734,63 @@ KPXCINI
     t0; skip windirstat-scan "no $WDS in this rootfs"
     t0; skip windirstat-close "no $WDS in this rootfs"
   fi
+  # --- 13. PeaZip portable (x64, LCL): bundled 7z round-trip + LCL GUI archive view + clean WM_CLOSE ---
+  PZDIR=/opt/wcos/appdirs/peazip/peazip_portable-11.5.0.WIN64
+  PZ="$PZDIR/peazip.exe"
+  PZ7Z="$PZDIR/res/bin/7z/7z.exe"
+  if [ -f "$PZ" ] && [ -f "$PZ7Z" ] && [ -f $APPS/wcos-wintext.exe ]; then
+    t0; PZD=/tmp/pztest; rm -rf "$PZD"; mkdir -p "$PZD/in" "$PZD/out"
+    printf 'hello from PeaZip on WCOS\n' > "$PZD/in/hello.txt"
+    wineserver -p 30
+    run peazip-7z-add.log wine "$PZ7Z" a -tzip 'Z:\tmp\pztest\sample.zip' 'Z:\tmp\pztest\in\hello.txt'; PZA=$?
+    run peazip-7z-x.log wine "$PZ7Z" x -y '-oZ:\tmp\pztest\out' 'Z:\tmp\pztest\sample.zip'; PZX=$?
+    cmp "$PZD/in/hello.txt" "$PZD/out/hello.txt" >/dev/null 2>&1; PZC=$?
+    if [ $(( PZA + PZX + PZC )) -eq 0 ]; then
+      check peazip-archive-roundtrip 0 "bundled 7z.exe zip create + extract + cmp matched ($(wc -c < "$PZD/sample.zip" | tr -d ' ') byte archive)"
+    else
+      check peazip-archive-roundtrip 1 "add rc=$PZA extract rc=$PZX cmp rc=$PZC; add tail: $(tail_log peazip-7z-add.log)"
+    fi
+
+    t0; wine "$PZ" 'Z:\tmp\pztest\sample.zip' >"$R/peazip-gui.log" 2>&1 &
+    PZPID=$!
+    run wintext-peazip.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all 'sample.zip |' 90; PZWRC=$?
+    sed 's/^/  | /' "$R/wintext-peazip.log"
+    PZT=$(sed -n 's/^WINTEXT title=//p' "$R/wintext-peazip.log" | head -1)
+    PZC_CLS=$(sed -n 's/^WINTEXT class=//p' "$R/wintext-peazip.log" | head -1)
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > "$R/peazip.png" 2>/dev/null && echo "WCOS-WINE: screenshot peazip.png $(stat -c %s "$R/peazip.png") bytes"
+    case "$PZT" in *sample.zip*'1 file(s)'*) PZTOK=0 ;; *) PZTOK=1 ;; esac
+    if [ $(( PZWRC + PZTOK )) -eq 0 ]; then
+      check peazip-window 0 "PeaZip LCL window opened sample.zip: class='$PZC_CLS' title='$PZT'"
+    else
+      check peazip-window 1 "wintext rc=$PZWRC title='$PZT' class='$PZC_CLS'; gui tail: $(tail_log peazip-gui.log)"
+    fi
+
+    t0
+    pz_alive() {
+      st=$(sed 's/.*) //' /proc/$PZPID/stat 2>/dev/null | cut -c1)
+      if [ -n "$st" ] && [ "$st" != Z ]; then return 0; fi
+      pgrep -f 'peazip\.exe' >/dev/null 2>&1
+    }
+    pz_wait() { n=$1; while [ "$n" -gt 0 ] && pz_alive; do sleep 1; n=$((n-1)); done; ! pz_alive; }
+    PZGONE=1; PZCLRC=skipped
+    if [ "$PZWRC" -eq 0 ]; then
+      run wintext-peazip-close.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --wait-enabled 8 --close --close-retry 'sample.zip |' 30; PZCLRC=$?
+      sed 's/^/  | peazip close: /' "$R/wintext-peazip-close.log"
+      if pz_wait 15; then PZGONE=0; fi
+    fi
+    PZRETRY=0; grep -q '^WINTEXT close-retry=1' "$R/wintext-peazip-close.log" 2>/dev/null && PZRETRY=1
+    if [ $(( PZWRC + PZGONE )) -eq 0 ]; then
+      check peazip-close 0 "close rc=$PZCLRC close-retry=$PZRETRY; PeaZip process exited without a kill"
+    else
+      check peazip-close 1 "close rc=$PZCLRC close-retry=$PZRETRY; process $( [ "$PZGONE" -eq 0 ] && echo exited || echo 'still running (killed afterwards)' ); gui tail: $(tail_log peazip-gui.log)"
+    fi
+    kill "$PZPID" 2>/dev/null
+    wineserver -k
+  else
+    t0; skip peazip-archive-roundtrip "no $PZ7Z in this rootfs"
+    t0; skip peazip-window "no $PZ in this rootfs"
+    t0; skip peazip-close "no $PZ in this rootfs"
+  fi
 fi
 summary
 echo "WCOS-WINE: done"
