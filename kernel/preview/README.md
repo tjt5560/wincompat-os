@@ -46,6 +46,14 @@ kernel/preview/work/wcos-vm-preview-systemd-0.1.0-preview/run-wcos-vm.sh --seria
 
 ## Release Preflight Verification
 
+Cut both variants from a clean temporary `git worktree` (so concurrent edits in the shared repo never dirty `MANIFEST.json`), then run `verify-preview-release.sh --strict-release`:
+
+```bash
+REF="$(git rev-parse HEAD)"
+kernel/preview/package-vm-preview.sh --from-git-ref "$REF" --variant systemd --version 0.1.0-preview
+kernel/preview/package-vm-preview.sh --from-git-ref "$REF" --variant wine --version 0.1.0-preview
+```
+
 Before cutting a tester preview, run `verify-preview-release.sh` against both archives (or bundle directories) to verify `.sha256` sidecars, safe tar member layout, bundle cleanliness (no stray overlays/logs), `SHA256SUMS`, `MANIFEST.json` schema, and both Linux/Windows launchers in one command:
 
 ```bash

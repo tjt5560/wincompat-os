@@ -23,6 +23,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 ## 2026-12-18 (Friday)
 
+- 4:59 PM ET · Kernel — Added `--from-git-ref <ref>` (detached temporary `git worktree` with `EXIT` cleanup trap) and `zstd -f` overwrite to `kernel/preview/package-vm-preview.sh` with 6 new unit tests (`test_package_vm_preview: 55 passed, 0 failed`), so clean release previews can be cut at an exact commit even while other teams edit the shared repo.
 - 4:52 PM ET · Kernel — Staged `wcos-systemd-wine.img` (2.9 GB apparent, 75/75 offline contract checks green) as a sparse `zstd` transfer archive (`wcos-systemd-wine.img.tar.zst`, 359 MB, bit-for-bit round-trip SHA-256 verified) so it can copy straight to the test PC as soon as it comes back online. Made the tester VM image preview publish-ready by excluding the uncommitted workboard from `MANIFEST.json` `git_dirty`, adding `--strict-release` to `verify-preview-release.sh`, and adding `generate-release-notes.sh` with unit tests (`49 passed, 0 failed`).
 - 4:55 PM ET · Testing — `trend_report.py --phase2-check` (and `make phase2-check`) now checks Phase 2 exits 2 and 3 per app. Per-app PASS/FAIL/SKIP comes from each run's `boot.qemu.wine-7zip.log` CHECK lines, or from the new `per_app` field that `smoke.py` records in `summary.json`; apps, `arch` and `kind` come from `compat/apps/corpus.toml`. Live on `testing/results/`: 10/10 PASS, with 15 corpus apps passing 3/3 on both box and minipc-kvm, and 32-bit GUI WinSCP plus 32-bit console 7zr passing on both.
 

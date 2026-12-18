@@ -21,6 +21,7 @@
 #   --compress zstd|gz|none  Archive compression (default: zstd if available else gz; 'none' skips archive)
 #   --no-tar                 Same as --compress none
 #   --raw                    Copy raw image instead of converting to compressed qcow2
+#   --from-git-ref REF       Package launchers & metadata from a clean temporary git worktree at REF
 #   --verify DIR             Verify an existing unpacked bundle (SHA256SUMS, MANIFEST.json, qcow2 check)
 #   --help                   Show this help
 #
@@ -36,9 +37,10 @@ VERSION="0.1.0-preview"
 COMPRESS=""
 RAW_COPY=0
 VERIFY_DIR=""
+FROM_GIT_REF=""
 
 usage() {
-  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -50,6 +52,7 @@ while [ $# -gt 0 ]; do
     --compress) [ $# -ge 2 ] || { echo "error: --compress needs zstd, gz, or none" >&2; exit 2; }; COMPRESS="$2"; shift 2 ;;
     --no-tar) COMPRESS="none"; shift ;;
     --raw) RAW_COPY=1; shift ;;
+    --from-git-ref) [ $# -ge 2 ] || { echo "error: --from-git-ref needs a git ref" >&2; exit 2; }; FROM_GIT_REF="$2"; shift 2 ;;
     --verify) [ $# -ge 2 ] || { echo "error: --verify needs a bundle directory" >&2; exit 2; }; VERIFY_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
@@ -122,6 +125,34 @@ if [ -z "$SRC_IMG" ]; then
   fi
 fi
 [ -r "$SRC_IMG" ] || { echo "error: source image not readable: $SRC_IMG" >&2; exit 1; }
+SRC_IMG="$(realpath "$SRC_IMG")"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+
+ORIG_ROOT="$ROOT"
+WT_DIR=""
+cleanup_worktree() {
+  if [ -n "$WT_DIR" ]; then
+    git -C "$ORIG_ROOT" worktree remove --force "$WT_DIR" >/dev/null 2>&1 || rm -rf "$WT_DIR"
+  fi
+}
+if [ -n "$FROM_GIT_REF" ]; then
+  git -C "$ORIG_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+    echo "error: --from-git-ref requires a git repository" >&2; exit 1
+  }
+  RESOLVED_REF="$(git -C "$ORIG_ROOT" rev-parse --verify "${FROM_GIT_REF}^{commit}" 2>/dev/null)" || {
+    echo "error: --from-git-ref could not resolve commit: $FROM_GIT_REF" >&2; exit 1
+  }
+  WT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/wcos-preview-wt.XXXXXX")"
+  trap cleanup_worktree EXIT
+  git -C "$ORIG_ROOT" worktree add --detach --quiet "$WT_DIR" "$RESOLVED_REF"
+  ROOT="$WT_DIR"
+  HERE="$WT_DIR/kernel/preview"
+  if [ ! -f "$HERE/run-wcos-vm.sh" ] || [ ! -f "$HERE/run-wcos-vm.ps1" ]; then
+    echo "error: ref $FROM_GIT_REF does not contain kernel/preview/ launchers" >&2
+    exit 1
+  fi
+fi
 
 if [ -z "$COMPRESS" ]; then
   if command -v zstd >/dev/null 2>&1; then COMPRESS="zstd"; else COMPRESS="gz"; fi
@@ -153,7 +184,7 @@ if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     GIT_DIRTY="true"
   fi
 fi
-KVER="$(cat "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo "7.3.9")"
+KVER="$(cat "$ORIG_ROOT/kernel/boot/work/VERSION" 2>/dev/null || cat "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo "7.3.9")"
 
 BUNDLE_NAME="wcos-vm-preview-${VARIANT}-${VERSION}"
 BUNDLE_DIR="$OUT_DIR/$BUNDLE_NAME"
@@ -359,7 +390,7 @@ if [ "$COMPRESS" != "none" ]; then
   if [ "$COMPRESS" = "zstd" ]; then
     ARCHIVE="$OUT_DIR/${BUNDLE_NAME}.tar.zst"
     tar --sort=name --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner -C "$OUT_DIR" -cf - "$BUNDLE_NAME" \
-      | zstd -q -19 --no-progress -o "$ARCHIVE"
+      | zstd -q -f -19 --no-progress -o "$ARCHIVE"
   else
     ARCHIVE="$OUT_DIR/${BUNDLE_NAME}.tar.gz"
     tar --sort=name --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner -C "$OUT_DIR" -cf - "$BUNDLE_NAME" \

@@ -239,5 +239,23 @@ for needle in ("wcos-vm-preview-systemd-0.0.1-test.tar.gz", sha, "./run-wcos-vm.
 PY
 check "generate-release-notes.sh rejects tampered .sha256 sidecar" bash -c '! bash "$1" --allow-dirty "$2" >/dev/null 2>&1' _ "$GEN_NOTES" "$BAD_ARC/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
 
+
+# --from-git-ref clean-worktree packaging tests
+OUT_WT="$TMP/out-wt"
+REPO_ROOT="$(cd "$PREV/../.." && pwd)"
+HEAD_SHORT="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)"
+check "--from-git-ref HEAD packages cleanly" "$PKG" --from-git-ref HEAD --image "$IMG" --out-dir "$OUT_WT" --version 0.0.2-rel --compress gz
+WT_ARC="$OUT_WT/wcos-vm-preview-systemd-0.0.2-rel.tar.gz"
+check "--from-git-ref archive passes verify-preview-release --strict-release" bash "$VERIFY_REL" --strict-release --skip-launcher-check "$WT_ARC"
+check "--from-git-ref MANIFEST has git_dirty=false and exact HEAD commit" python3 - "$OUT_WT/wcos-vm-preview-systemd-0.0.2-rel/MANIFEST.json" "$HEAD_SHORT" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+assert m.get("git_dirty") is False, f"expected git_dirty=False, got {m.get('git_dirty')!r}"
+assert m.get("git_commit") == sys.argv[2], f"expected {sys.argv[2]!r}, got {m.get('git_commit')!r}"
+PY
+check "generate-release-notes.sh passes WITHOUT --allow-dirty on --from-git-ref archive" bash "$GEN_NOTES" --output "$TMP/REL_STRICT.md" "$WT_ARC"
+check "--from-git-ref rejects invalid git ref" bash -c '! "$1" --from-git-ref nonexistent-ref-0000000 --image "$2" --out-dir "$3" --compress none --raw >/dev/null 2>&1' _ "$PKG" "$IMG" "$OUT_WT"
+check "--from-git-ref leaves no temporary worktrees behind" bash -c '! git -C "$1" worktree list | grep -q "wcos-preview-wt\."' _ "$REPO_ROOT"
+
 echo "test_package_vm_preview: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
