@@ -3,9 +3,9 @@
 
 Reads the smoke runner's results and the test PC job records, and reports per-test trends:
 
-  testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--runner NAME]
+  testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--window N] [--runner NAME]
                                 [--format md|json|both] [--json-out PATH] [--md-out PATH]
-                                [--fail-on-flaky]
+                                [--fail-on-flaky] [--fail-on-active-flaky]
 
 Inputs
   <results-dir>/*/summary.json          one smoke run each (schemas 2, 3 and the oldest schema-less form).
@@ -153,18 +153,20 @@ def is_fail(status):
     return status in ("fail", "timeout")
 
 
-def per_test(runs, recent):
+def per_test(runs, recent, flake_window=5):
     window_start = max(0, len(runs) - recent) if recent else 0
     stats = {}
     for i, run in enumerate(runs):
         for name, status, secs in run["results"]:
-            s = stats.setdefault(name, {"runs": 0, "counts": {}, "seconds": [], "recent": []})
+            s = stats.setdefault(name, {"runs": 0, "counts": {}, "seconds": [], "recent": [], "all_pf_raw": []})
             s["runs"] += 1
             s["counts"][status] = s["counts"].get(status, 0) + 1
             if secs is not None:
                 s["seconds"].append(secs)
             if i >= window_start:
                 s["recent"].append(status)
+            if status == "pass" or is_fail(status):
+                s["all_pf_raw"].append(status)
     out = []
     for name in sorted(stats):
         s = stats[name]
@@ -186,6 +188,29 @@ def per_test(runs, recent):
         row["recent_fail"] = rf
         row["transitions"] = sum(1 for a, b in zip(pf, pf[1:]) if a != b)
         row["flaky"] = rp > 0 and rf > 0
+        all_raw = s["all_pf_raw"]
+        all_pf = ["pass" if x == "pass" else "fail" for x in all_raw]
+        ever_flaky = ("pass" in all_pf) and ("fail" in all_pf)
+        win_raw = all_raw[-flake_window:] if flake_window else all_raw
+        win_pf = ["pass" if x == "pass" else "fail" for x in win_raw]
+        wp, wf = win_pf.count("pass"), win_pf.count("fail")
+        trailing_passes = 0
+        for outcome in reversed(all_pf):
+            if outcome == "pass":
+                trailing_passes += 1
+            else:
+                break
+        if not ever_flaky:
+            flake_status = "none"
+        elif wf == 0 and wp > 0:
+            flake_status = "resolved"
+        else:
+            flake_status = "active"
+        row["flake_status"] = flake_status
+        row["window_sequence"] = "".join(LETTERS.get(x, "?") for x in win_raw)
+        row["window_pass"] = wp
+        row["window_fail"] = wf
+        row["trailing_passes"] = trailing_passes
         out.append(row)
     return out
 
@@ -223,10 +248,10 @@ def scan_pc_jobs(results_dir, warnings):
     return jobs
 
 
-def build_report(results_dir, recent, runner):
+def build_report(results_dir, recent, runner, flake_window=5):
     warnings = []
     runs, no_summary = scan_runs(results_dir, runner, warnings)
-    tests = per_test(runs, recent)
+    tests = per_test(runs, recent, flake_window=flake_window)
     jobs = scan_pc_jobs(results_dir, warnings)
     job_counts = {}
     for j in jobs:
@@ -237,6 +262,7 @@ def build_report(results_dir, recent, runner):
         "results_dir": str(results_dir),
         "runner_filter": runner or None,
         "recent_window": recent,
+        "flake_window": flake_window,
         "runs_scanned": len(runs),
         "run_dirs_without_summary": no_summary,
         "first_run": runs[0]["dir"] if runs else None,
@@ -245,6 +271,8 @@ def build_report(results_dir, recent, runner):
         "last_run_time": fmt(runs[-1]["time"]) if runs else None,
         "tests_tracked": len(tests),
         "flaky_tests": [t["name"] for t in tests if t["flaky"]],
+        "active_flaky_tests": [t["name"] for t in tests if t["flake_status"] == "active"],
+        "resolved_flaky_tests": [t["name"] for t in tests if t["flake_status"] == "resolved"],
         "tests": tests,
         "pc_jobs": {"scanned": len(jobs), "status_counts": dict(sorted(job_counts.items())), "jobs": jobs},
         "warnings": warnings,
@@ -719,7 +747,9 @@ def render_md(rep):
     L.append(f"- Tests tracked: {rep['tests_tracked']}")
     L.append(f"- Recent window: last {rep['recent_window']} scanned runs" if rep["recent_window"]
              else "- Recent window: all scanned runs")
+    fw_desc = f"last {rep['flake_window']} non-skipped runs per test" if rep["flake_window"] else "all non-skipped runs per test"
     L.append(f"- Flaky tests: {len(rep['flaky_tests'])}")
+    L.append(f"- Flake status ({fw_desc}): {len(rep['active_flaky_tests'])} active, {len(rep['resolved_flaky_tests'])} resolved historical")
     pc = rep["pc_jobs"]
     counts = " (" + ", ".join(f"{k} {v}" for k, v in pc["status_counts"].items()) + ")" if pc["scanned"] else ""
     L.append(f"- PC jobs scanned: {pc['scanned']}{counts}")
@@ -731,11 +761,24 @@ def render_md(rep):
     L.append("")
     flaky = [t for t in rep["tests"] if t["flaky"]]
     if flaky:
-        L.append("| Test | Recent sequence | Recent pass | Recent fail | Transitions |")
-        L.append("|---|---|---:|---:|---:|")
+        L.append("| Test | Flake status | Window seq | Trailing P | Recent sequence | Recent pass | Recent fail | Transitions |")
+        L.append("|---|---|---|---:|---|---:|---:|---:|")
         for t in flaky:
-            L.append(f"| {md_escape(t['name'])} | {q(t['recent_sequence'])} | {t['recent_pass']} | "
+            L.append(f"| {md_escape(t['name'])} | {t['flake_status']} | {q(t['window_sequence'])} | "
+                     f"{t['trailing_passes']} | {q(t['recent_sequence'])} | {t['recent_pass']} | "
                      f"{t['recent_fail']} | {t['transitions']} |")
+    else:
+        L.append("None.")
+    active_only = [t for t in rep["tests"] if t["flake_status"] == "active"]
+    resolved_only = [t for t in rep["tests"] if t["flake_status"] == "resolved"]
+    L += ["", "### Active vs Resolved Historical Flakes", ""]
+    if active_only or resolved_only:
+        L.append("| Test | Status | Window seq | Trailing P | All-time P/F |")
+        L.append("|---|---|---|---:|---|")
+        for t in active_only + resolved_only:
+            all_f = t["fail"] + t["other"]
+            L.append(f"| {md_escape(t['name'])} | {t['flake_status']} | {q(t['window_sequence'])} | "
+                     f"{t['trailing_passes']} | {t['pass']}/{all_f} |")
     else:
         L.append("None.")
     L += ["", "## Per-Test Summary", ""]
@@ -780,6 +823,8 @@ def main(argv=None):
     ap.add_argument("--results-dir", default="testing/results")
     ap.add_argument("--recent", type=non_negative_int, default=20,
                     help="recent window in scanned runs for flakiness (default 20; 0 = all runs)")
+    ap.add_argument("--window", type=non_negative_int, default=5,
+                    help="per-test window of non-skipped pass/fail/timeout runs for active vs resolved flake status (default 5; 0 = all runs)")
     ap.add_argument("--runner", default=None, help="only runs with this runner_label (e.g. box, minipc-kvm)")
     ap.add_argument("--format", choices=("md", "json", "both", "text"), default=None,
                     help="default md; text is only for --phase2-check")
@@ -790,6 +835,8 @@ def main(argv=None):
     ap.add_argument("--json-out", default=None)
     ap.add_argument("--md-out", default=None)
     ap.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any test is flaky")
+    ap.add_argument("--fail-on-active-flaky", action="store_true",
+                    help="exit 1 if any historical flake is still active in the last --window non-skipped runs")
     args = ap.parse_args(argv)
 
     results_dir = pathlib.Path(args.results_dir)
@@ -814,7 +861,7 @@ def main(argv=None):
         else:
             sys.stdout.write(out)
         return 0 if rep["overall"] == "PASS" else 1
-    rep = build_report(results_dir, args.recent, args.runner)
+    rep = build_report(results_dir, args.recent, args.runner, flake_window=args.window)
     for w in rep["warnings"]:
         print(f"trend_report: warning: {w}", file=sys.stderr)
     js = json.dumps(rep, indent=2, sort_keys=True) + "\n"
@@ -829,7 +876,11 @@ def main(argv=None):
         sys.stdout.write(md)
     if fmt == "both" and not args.json_out and not args.md_out:
         sys.stdout.write("\n")
-    return 1 if args.fail_on_flaky and rep["flaky_tests"] else 0
+    if args.fail_on_flaky and rep["flaky_tests"]:
+        return 1
+    if args.fail_on_active_flaky and rep["active_flaky_tests"]:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

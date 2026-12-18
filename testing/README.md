@@ -185,8 +185,8 @@ python3 testing/smoke/smoke.py \
 
 ### Trend and flake report (`smoke/trend_report.py`)
 
-`python3 testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--runner NAME]
-[--format md|json|both] [--json-out PATH] [--md-out PATH] [--fail-on-flaky]` reads
+`python3 testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--window N] [--runner NAME]
+[--format md|json|both] [--json-out PATH] [--md-out PATH] [--fail-on-flaky] [--fail-on-active-flaky]` reads
 `<results-dir>/*/summary.json` and `<results-dir>/pc-jobs/*/result.json` offline (stdlib only) and prints a
 Markdown report (JSON with `--format json`) with a Flaky Tests section, a Per-Test Summary table and a
 PC Jobs Summary table.
@@ -200,6 +200,10 @@ PC Jobs Summary table.
 - Flaky rule: a test is flaky when its recent sequence has at least one pass and at least one fail
   (timeout counts as fail; skip, xfail and xpass are ignored). The report gives the transition count and
   the recent pass/fail counts. `--fail-on-flaky` exits 1 when any test is flaky.
+- **Post-fix flake status (`--window N`, default 5):** for any test that has both passed and failed
+  historically, checks its last `N` non-skipped pass/fail/timeout runs (`0` = all runs). If all `N`
+  are `pass`, `flake_status` is `resolved` (`resolved_flaky_tests`); otherwise it is `active`
+  (`active_flaky_tests`). `--fail-on-active-flaky` exits 1 only when `active_flaky_tests` is non-empty.
 - Malformed, truncated or wrongly shaped JSON files are skipped with a warning on stderr. Exit codes:
   0 ok, 1 flaky with `--fail-on-flaky`, 2 usage error or missing results dir.
 - Unit tests: `testing/ci/test_smoke_trend.py` (run by `make test-ci` and the `testing.smoke.trend-report`

@@ -734,3 +734,120 @@ class Phase2(TrendCase):
         self.assertEqual(self.exit3(rep)["status"], "FAIL")
         self.assertIn("corpus not found", self.exit2(rep)["detail"])
         self.assertEqual(len(rep["criteria"]), 10)
+
+
+class FlakeWindowTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.results = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tool(self, *args):
+        return subprocess.run(
+            [sys.executable, str(TOOL), "--results-dir", str(self.results), *args],
+            text=True,
+            capture_output=True,
+        )
+
+    def add_run(self, idx, outcomes):
+        stamp = f"20261218-12{idx:02d}00"
+        d = self.results / f"{stamp}-box-{idx:04x}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "summary.json").write_text(
+            json.dumps({
+                "schema_version": 3,
+                "started": f"2026-12-18T12:{idx:02d}:00-05:00",
+                "runner_label": "box",
+                "results": [{"name": k, "status": v, "seconds": 1.0} for k, v in outcomes.items()],
+            }),
+            encoding="utf-8",
+        )
+
+    def by_name(self, rep):
+        return {t["name"]: t for t in rep["tests"]}
+
+    def test_resolved_vs_active_and_steady_classification(self):
+        # resolved_t: F then 5 P -> resolved at window=5
+        # active_t:   P F P P -> active at window=5 (only 2 trailing P)
+        # regressed:  P F F F -> active (previously passed, now failing — never resolved)
+        # steady_p:   P P P P -> none
+        # steady_f:   F F F F -> none
+        seq = {
+            "resolved_t": ["fail", "pass", "pass", "pass", "pass", "pass"],
+            "active_t": ["pass", "fail", "pass", "pass"],
+            "regressed": ["pass", "fail", "fail", "fail"],
+            "steady_p": ["pass", "pass", "pass", "pass"],
+            "steady_f": ["fail", "fail", "fail", "fail"],
+        }
+        for i in range(6):
+            row = {k: v[i] for k, v in seq.items() if i < len(v)}
+            self.add_run(i, row)
+
+        r = self.tool("--window", "5", "--format", "json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rep = json.loads(r.stdout)
+        self.assertEqual(rep["flake_window"], 5)
+        self.assertEqual(rep["resolved_flaky_tests"], ["resolved_t"])
+        self.assertEqual(rep["active_flaky_tests"], ["active_t", "regressed"])
+
+        t = self.by_name(rep)
+        self.assertEqual(t["resolved_t"]["flake_status"], "resolved")
+        self.assertEqual(t["resolved_t"]["window_sequence"], "PPPPP")
+        self.assertEqual(t["resolved_t"]["trailing_passes"], 5)
+        self.assertEqual(t["active_t"]["flake_status"], "active")
+        self.assertEqual(t["active_t"]["window_sequence"], "PFPP")
+        self.assertEqual(t["active_t"]["trailing_passes"], 2)
+        self.assertEqual(t["regressed"]["flake_status"], "active")
+        self.assertEqual(t["regressed"]["trailing_passes"], 0)
+        self.assertEqual(t["steady_p"]["flake_status"], "none")
+        self.assertEqual(t["steady_f"]["flake_status"], "none")
+
+    def test_window_size_and_zero_all_runs(self):
+        for i, st in enumerate(["fail", "pass", "pass", "pass"]):
+            self.add_run(i, {"t": st})
+        r3 = json.loads(self.tool("--window", "3", "--format", "json").stdout)
+        self.assertEqual(r3["resolved_flaky_tests"], ["t"])
+        self.assertEqual(r3["active_flaky_tests"], [])
+
+        r4 = json.loads(self.tool("--window", "4", "--format", "json").stdout)
+        self.assertEqual(r4["resolved_flaky_tests"], [])
+        self.assertEqual(r4["active_flaky_tests"], ["t"])
+
+        r0 = json.loads(self.tool("--window", "0", "--format", "json").stdout)
+        self.assertEqual(r0["resolved_flaky_tests"], [])
+        self.assertEqual(r0["active_flaky_tests"], ["t"])
+
+    def test_skips_ignored_and_timeouts_count_as_fail(self):
+        # F, S, S, S, P, P, P -> non-skipped window of 3 is PPP (resolved)
+        for i, st in enumerate(["fail", "skip", "skip", "skip", "pass", "pass", "pass"]):
+            self.add_run(i, {"skip_resolved": st})
+        # T, P, P -> non-skipped window of 3 is TPP (active)
+        for i, st in enumerate(["timeout", "pass", "pass"]):
+            self.add_run(10 + i, {"timeout_active": st})
+        rep = json.loads(self.tool("--window", "3", "--format", "json").stdout)
+        t = self.by_name(rep)
+        self.assertEqual(t["skip_resolved"]["flake_status"], "resolved")
+        self.assertEqual(t["skip_resolved"]["window_sequence"], "PPP")
+        self.assertEqual(t["timeout_active"]["flake_status"], "active")
+        self.assertEqual(t["timeout_active"]["window_sequence"], "TPP")
+
+    def test_fail_on_active_flaky_ignores_resolved_historical(self):
+        for i, st in enumerate(["fail", "pass", "pass", "pass"]):
+            self.add_run(i, {"fixed": st})
+        # --fail-on-flaky still sees FPPP in recent window -> exit 1
+        self.assertEqual(self.tool("--window", "3", "--fail-on-flaky").returncode, 1)
+        # --fail-on-active-flaky sees 3 trailing passes -> resolved -> exit 0
+        self.assertEqual(self.tool("--window", "3", "--fail-on-active-flaky").returncode, 0)
+        # With window=4, the failure is inside the window -> active -> exit 1
+        self.assertEqual(self.tool("--window", "4", "--fail-on-active-flaky").returncode, 1)
+
+    def test_markdown_includes_active_vs_resolved_section(self):
+        for i, st in enumerate(["fail", "pass", "pass", "pass"]):
+            self.add_run(i, {"fixed": st})
+        r = self.tool("--window", "3", "--format", "md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("### Active vs Resolved Historical Flakes", r.stdout)
+        self.assertIn("0 active, 1 resolved historical", r.stdout)
+        self.assertIn("| fixed | resolved | `PPP` | 3 |", r.stdout)
