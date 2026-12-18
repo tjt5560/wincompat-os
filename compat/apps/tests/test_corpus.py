@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
-OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org"}
+OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org", "www.python.org"}
 OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip", "syncthing"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -229,6 +229,11 @@ ok('kill "$PZPID"' not in _pgate and "wineserver -k" not in _pgate, "peazip-clos
 _sblk = guest[guest.index("# --- 14. Syncthing"):guest.index("\nsummary\n")]
 ok("check syncthing-generate-device-id 0" in _sblk and "skip syncthing-generate-device-id" in _sblk, "syncthing-generate-device-id: has PASS and SKIP paths in wcos-wine-tests.sh")
 ok("--version" in _sblk and "generate --home" in _sblk and "device-id --home" in _sblk, "syncthing-generate-device-id: exercises --version, generate, and device-id offline")
+
+# cpython contract: offline --version + ctypes + sqlite3 + zipfile/json + OpenSSL round-trip, and clean skip when absent.
+_pyblk = guest[guest.index("# --- 15. CPython"):guest.index("\nsummary\n")]
+ok("check cpython-stdlib-ctypes-roundtrip 0" in _pyblk and "skip cpython-stdlib-ctypes-roundtrip" in _pyblk, "cpython-stdlib-ctypes-roundtrip: has PASS and SKIP paths in wcos-wine-tests.sh")
+ok("--version" in _pyblk and "GetCurrentProcessId" in _pyblk and "sqlite3.connect" in _pyblk and "ssl.OPENSSL_VERSION" in _pyblk, "cpython-stdlib-ctypes-roundtrip: exercises --version, ctypes kernel32, sqlite3, and OpenSSL offline")
 
 print(f"test_corpus: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

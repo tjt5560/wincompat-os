@@ -503,3 +503,30 @@ status = "passes-in-guest (2026-12-17 19:51 box TCG -snapshot overlay, summary 3
 guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
 guest_log = "testing/evidence/20261217-195102-box-peazip-ccb315dc/"
 guest_record = "testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md"
+
+# CPython 3.13 embeddable package (x64, official Windows runtime + stdlib + ctypes + sqlite3 + OpenSSL, whole folder).
+# Downloaded from the official python.org release page (https://www.python.org/downloads/release/python-31317/);
+# archive SHA-256 matches the official checksum published on the release page. Licence: PSF-2.0.
+[[bundle]]
+id = "cpython-3.13.17-x64"
+name = "CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL)"
+version = "3.13.17"
+license = "PSF-2.0 (CPython)"
+release_page = "https://www.python.org/downloads/release/python-31317/"
+url = "https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip"
+sha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
+archive = "zip"
+install_dir = "python-3.13"
+install_layout = "whole folder -> /opt/wcos/appdirs/python-3.13 (python.exe + python313.dll + python313.zip + stdlib .pyd/DLLs); 34 files, 22.6 MB unpacked"
+exe = "python.exe"
+exe_sha256 = "7c2fc2b303a4ee3cc14cc17b47bc6e8bca98c78792edd123b846a560da44b203"
+files_manifest = "compat/apps/manifests/python-3.13.17-embed-amd64.files.sha256"
+files = 34
+plugins = 0
+kind = "cli"
+arch = "x64"
+guest_check = "as wcos-app: python.exe --version prints Python 3.13.17 and offline script verifies ctypes.windll.kernel32.GetCurrentProcessId(), sqlite3.dll DB round-trip, zipfile+json round-trip, and hashlib+ssl OpenSSL DLL load (cpython-stdlib-ctypes-roundtrip). SKIP cleanly if absent"
+status = "passes-in-guest (2026-12-18 16:50 box TCG -snapshot overlay, summary 39 passed 0 failed, 0 skipped: cpython-stdlib-ctypes-roundtrip PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261218-165020-box-cpython-ccb315dc/"
+guest_record = "testing/regression/RUN_20261218-box-tcg-cpython-PASS-ccb315dc.md"

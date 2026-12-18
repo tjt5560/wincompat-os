@@ -813,5 +813,44 @@ if [ -f "$STEXE" ]; then
 else
   t0; skip syncthing-generate-device-id "no $STEXE in this rootfs"
 fi
+# --- 15. CPython (x64, embeddable): offline stdlib + ctypes + sqlite3 + OpenSSL ---
+PYEXE=/opt/wcos/appdirs/python-3.13/python.exe
+if [ -f "$PYEXE" ]; then
+  t0; PYWORK=/tmp/pywork; rm -rf "$PYWORK"; mkdir -p "$PYWORK"
+  run cpython-version.log wine "$PYEXE" --version; PYVRC=$?
+  run cpython-roundtrip.log wine "$PYEXE" -c 'import ctypes, hashlib, json, os, platform, sqlite3, ssl, sys, zipfile
+pid = ctypes.windll.kernel32.GetCurrentProcessId()
+assert pid > 0
+db = r"Z:\tmp\pywork\test.db"
+con = sqlite3.connect(db)
+con.execute("CREATE TABLE kv(k TEXT, v INT)")
+con.execute("INSERT INTO kv VALUES (?, ?)", ("wcos", 2026))
+con.commit()
+row = con.execute("SELECT k, v FROM kv").fetchone()
+con.close()
+assert row == ("wcos", 2026)
+z = r"Z:\tmp\pywork\a.zip"
+with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("hello.json", json.dumps({"pid": pid, "row": list(row)}))
+with zipfile.ZipFile(z, "r") as zf:
+    data = json.loads(zf.read("hello.json").decode())
+assert data["pid"] == pid and data["row"] == ["wcos", 2026]
+h = hashlib.sha256(b"wcos-cpython-check").hexdigest()
+assert h == "cbf744768f0ff1c2de5c9e9c4cffa9ed69819563be3d4a2f53b11db0b091e865"
+print("PY_OK", sys.version.split()[0], platform.machine(), "pid=" + str(pid), "sqlite=" + sqlite3.sqlite_version, "openssl=" + ssl.OPENSSL_VERSION, "sha256=" + h[:16])'; PYRRC=$?
+  PYVER=$(tr -d '\r' < "$R/cpython-version.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -m1 'Python 3\.' || true)
+  PYOUT=$(tr -d '\r' < "$R/cpython-roundtrip.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -m1 'PY_OK ' || true)
+  PYOK=0
+  case "$PYVER" in *'Python 3.13.17'*) ;; *) PYOK=1 ;; esac
+  case "$PYOUT" in *'PY_OK 3.13.17 AMD64'*'sqlite='*'openssl=OpenSSL '*'sha256=cbf744768f0ff1c2'*) ;; *) PYOK=1 ;; esac
+  [ -s "$PYWORK/test.db" ] && [ -s "$PYWORK/a.zip" ] || PYOK=1
+  if [ $(( PYVRC + PYRRC + PYOK )) -eq 0 ]; then
+    check cpython-stdlib-ctypes-roundtrip 0 "ver rc=0 ('$PYVER'); roundtrip rc=0 ($PYOUT; test.db=$(wc -c < "$PYWORK/test.db" | tr -d ' ')B a.zip=$(wc -c < "$PYWORK/a.zip" | tr -d ' ')B)"
+  else
+    check cpython-stdlib-ctypes-roundtrip 1 "ver rc=$PYVRC ('$PYVER') rt rc=$PYRRC ok=$PYOK out='$PYOUT'; rt tail: $(tail_log cpython-roundtrip.log)"
+  fi
+else
+  t0; skip cpython-stdlib-ctypes-roundtrip "no $PYEXE in this rootfs"
+fi
 summary
 echo "WCOS-WINE: done"
