@@ -33,3 +33,17 @@ python3 kernel/baseline/measure-hardware-baseline.py \
   when emitted by the guest, and falls back to host QEMU RSS (`/proc/<pid>/status`) in live mode.
 - **Outputs:** keep generated reports under git-ignored `kernel/baseline/work/`.
 - **Unit test:** `python3 kernel/baseline/tests/test_hardware_baseline.py` (offline, < 1 s).
+
+## Comparison Report
+
+Compare multiple `wcos.hardware_baseline.v1` JSON runs (e.g. `systemd` vs `wine`, TCG vs KVM) into a
+Markdown report with `PHASES.md` pass/fail gates and base-vs-Wine deltas:
+
+```bash
+python3 kernel/baseline/compare-baselines.py \
+  kernel/baseline/work/baseline-box-guest-meminfo.json \
+  kernel/baseline/work/baseline-box-wine-guest-meminfo.json \
+  --out kernel/baseline/work/baseline-report.md
+```
+
+Use `--check <report.md>` to verify a checked-in report matches its JSON inputs without drift.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -242,8 +243,111 @@ class HardwareBaselineTests(unittest.TestCase):
         self.assertEqual(report["checks"]["idle_ram"]["status"], "pass")
 
 
+
+
+class CompareBaselinesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cmp_path = os.path.join(os.path.dirname(__file__), "..", "compare-baselines.py")
+        spec = importlib.util.spec_from_file_location("compare_baselines", cmp_path)
+        cls.CMP = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.CMP)
+
+    def _make_baseline(self, variant="systemd", runner="minipc-kvm", accel="kvm",
+                       boot_s=6.5, ram_mib=110.0, disk_gib=1.627, alloc_mib=118.0):
+        img = "wcos-wine.qcow2" if variant == "wine" else "wcos-systemd.qcow2"
+        parsed = {
+            "multi_user_guest_s": boot_s,
+            "boot_complete_guest_s": boot_s + 1.5,
+            "power_down_guest_s": boot_s + 3.0,
+            "kernel_version": "7.3.9-wcos",
+            "loader": "systemd-boot",
+            "boot_entry": "wcos-a.conf",
+            "bless_state": "good",
+            "selftest_ok": True,
+            "guest_mem_source": "guest_proc_meminfo",
+            "guest_mem_total_mib": 2048.0,
+            "guest_mem_available_mib": 2048.0 - ram_mib,
+            "guest_mem_used_mib": ram_mib,
+            "guest_mem_free_mib": 1800.0,
+        }
+        disk = {
+            "path": f"/tmp/{img}",
+            "format": "qcow2",
+            "file_apparent_bytes": int(alloc_mib * 1024**2),
+            "file_allocated_bytes": int(alloc_mib * 1024**2),
+            "virtual_size_bytes": int(disk_gib * 1024**3),
+            "footprint_gib": disk_gib,
+            "allocated_mib": alloc_mib,
+        }
+        return MOD.evaluate_baseline(
+            parsed_log=parsed,
+            disk=disk,
+            accel=accel,
+            mem_mb=2048,
+            smp=4,
+            runner=runner,
+            live_stats={"wall_total_s": boot_s + 2.0, "qemu_last_rss_mib": 300.0, "qemu_peak_rss_mib": 320.0},
+        )
+
+    def test_compare_renders_table_and_deltas(self):
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "sys.json")
+            p2 = os.path.join(td, "wine.json")
+            with open(p1, "w") as f:
+                json.dump(self._make_baseline("systemd", "minipc-kvm", "kvm", 5.0, 105.0, 1.627, 118.0), f)
+            with open(p2, "w") as f:
+                json.dump(self._make_baseline("wine", "minipc-kvm", "kvm", 6.25, 108.5, 2.877, 447.0), f)
+            entries = [self.CMP.load_entry(p1), self.CMP.load_entry(p2)]
+            md = self.CMP.render_report(entries)
+            self.assertIn("| systemd (minipc-kvm/kvm) |", md)
+            self.assertIn("| wine (minipc-kvm/kvm) |", md)
+            self.assertIn("5.000 s (6.500 s complete) [PASS]", md)
+            self.assertIn("boot `+1.250 s`, idle RAM `+3.5 MiB`, disk `+1.250 GiB` virtual (`+329.0 MiB` allocated)", md)
+
+    def test_compare_tcg_info_vs_kvm_fail_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            p_tcg = os.path.join(td, "tcg.json")
+            p_kvm = os.path.join(td, "kvm.json")
+            with open(p_tcg, "w") as f:
+                json.dump(self._make_baseline("systemd", "box", "tcg", 45.0, 104.0), f)
+            with open(p_kvm, "w") as f:
+                json.dump(self._make_baseline("systemd", "minipc-kvm", "kvm", 35.0, 104.0), f)
+            entries = [self.CMP.load_entry(p_tcg), self.CMP.load_entry(p_kvm)]
+            md = self.CMP.render_report(entries)
+            self.assertIn("45.000 s (46.500 s complete) [INFO]", md)
+            self.assertIn("35.000 s (36.500 s complete) [FAIL]", md)
+            self.assertIn("| **FAIL** |", md)
+
+    def test_compare_out_and_check_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "sys.json")
+            out = os.path.join(td, "report.md")
+            with open(p1, "w") as f:
+                json.dump(self._make_baseline("systemd", "box", "tcg", 11.4, 103.7), f)
+            rc = self.CMP.main([f"Box Base={p1}", "--out", out])
+            self.assertEqual(rc, 0)
+            self.assertIn("| Box Base |", open(out).read())
+            self.assertEqual(self.CMP.main([f"Box Base={p1}", "--check", out]), 0)
+            # Mutate report -> --check must fail with exit 1
+            with open(out, "a") as f:
+                f.write("\nstale line\n")
+            self.assertEqual(self.CMP.main([f"Box Base={p1}", "--check", out]), 1)
+
+    def test_compare_rejects_bad_schema(self):
+        with tempfile.TemporaryDirectory() as td:
+            bad = os.path.join(td, "bad.json")
+            with open(bad, "w") as f:
+                json.dump({"schema_version": "wrong.v0"}, f)
+            with self.assertRaises(ValueError):
+                self.CMP.load_entry(bad)
+
+
 if __name__ == "__main__":
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(HardwareBaselineTests)
+    suite = unittest.TestSuite([
+        unittest.defaultTestLoader.loadTestsFromTestCase(HardwareBaselineTests),
+        unittest.defaultTestLoader.loadTestsFromTestCase(CompareBaselinesTests),
+    ])
     runner = unittest.TextTestRunner(verbosity=1)
     res = runner.run(suite)
     passed = res.testsRun - len(res.failures) - len(res.errors)
