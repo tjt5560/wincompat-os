@@ -3,12 +3,16 @@
 #
 # 1. Creates a temporary persistent qcow2 overlay + private OVMF_VARS copy on top
 #    of wcos-systemd.img (so the base image is never modified).
-# 2. Boot 1: boots the overlay, waits for wcos-firewall.service to finish (ext4
-#    mounted rw and state written, before systemd-bless-boot completes), and
-#    abruptly kills QEMU with SIGKILL (kill -9) to simulate sudden power loss.
-# 3. Boot 2: reboots the exact same overlay and verifies ext4 journal recovery
-#    (EXT4-fs ... recovery complete), zero ext4/JBD2/panic errors,
-#    multi-user.target=active, bless=good, firewall=active, and WCOS-SYSTEMD-OK.
+# 2. Boot 1: boots the overlay with cache=writethrough, waits for
+#    wcos-firewall.service to finish (ext4 mounted rw and state written, before
+#    systemd-bless-boot completes), and abruptly kills QEMU with SIGKILL
+#    (kill -9) to simulate sudden power loss.
+# 3. Repairs any host-side qcow2 cluster leaks from SIGKILL (keeping guest ext4
+#    dirty) and reboots the exact same overlay in Boot 2 to verify ext4 journal
+#    recovery, zero ext4/JBD2/panic errors, multi-user.target=active, bless=good,
+#    firewall=active, and WCOS-SYSTEMD-OK.
+# 4. On any failure, automatically prints boot1/boot2 serial & QEMU stderr tails
+#    and persists logs to --log-dir (or POWER_LOSS_FAIL_DIR) for diagnosis.
 #
 # Offline log verification mode (used by unit tests):
 #   power-loss-test.sh --check-logs BOOT1.log BOOT2.log
@@ -21,6 +25,7 @@ MEM="${QEMU_MEM:-2048}"
 SMP="${QEMU_SMP:-4}"
 TIMEOUT_S="${POWER_LOSS_TIMEOUT:-180}"
 LOG_DIR=""
+FAIL_DIR="${POWER_LOSS_FAIL_DIR:-$HERE/work/power-loss-failures}"
 CHECK_BOOT1=""
 CHECK_BOOT2=""
 
@@ -32,9 +37,9 @@ Options:
   --image PATH              Base UEFI image (default: work/wcos-systemd.img)
   --accel auto|kvm|tcg      QEMU acceleration (default: auto)
   --mem MB                  Guest RAM in MiB (default: 2048)
-  --smp N                   Guest vCPUs (default: 4)
+  --smp N                   Guest vCPUs (default: 4; matches wcos-selftest nproc=4)
   --timeout SEC             Per-boot timeout in seconds (default: 180)
-  --log-dir DIR             Copy boot1.log and boot2.log into DIR
+  --log-dir DIR             Copy boot1/boot2 logs into DIR
   --check-logs B1 B2        Offline mode: evaluate existing boot1/boot2 logs
   -h, --help                Show this help
 USAGE
@@ -77,6 +82,31 @@ forbid() {
   fi
 }
 
+dump_failure_diagnostics() {
+  local b1="$1" b2="$2" e1="${3:-}" e2="${4:-}"
+  local b1_bytes b2_bytes b1_lines b2_lines
+  b1_bytes="$(wc -c < "$b1" 2>/dev/null || echo 0)"
+  b2_bytes="$(wc -c < "$b2" 2>/dev/null || echo 0)"
+  b1_lines="$(wc -l < "$b1" 2>/dev/null || echo 0)"
+  b2_lines="$(wc -l < "$b2" 2>/dev/null || echo 0)"
+  {
+    echo "--- power-loss-test failure diagnostics ---"
+    echo "boot1.log: ${b1_bytes} bytes, ${b1_lines} lines (tail 20):"
+    tail -n 20 "$b1" 2>/dev/null || true
+    echo "boot2.log: ${b2_bytes} bytes, ${b2_lines} lines (tail 40):"
+    tail -n 40 "$b2" 2>/dev/null || true
+    if [ -n "$e1" ] && [ -s "$e1" ]; then
+      echo "boot1.err (tail 20):"
+      tail -n 20 "$e1" 2>/dev/null || true
+    fi
+    if [ -n "$e2" ] && [ -s "$e2" ]; then
+      echo "boot2.err (tail 20):"
+      tail -n 20 "$e2" 2>/dev/null || true
+    fi
+    echo "--- end power-loss-test diagnostics ---"
+  } >&2
+}
+
 check_logs() {
   local b1="$1" b2="$2"
   expect "boot1 reached userspace rw (wcos-firewall) before SIGKILL" "Finished .*wcos-firewall\.service|WCOS-SELFTEST: multi-user\.target=active" "$b1"
@@ -96,6 +126,9 @@ if [ -n "$CHECK_BOOT1" ]; then
   [ -r "$CHECK_BOOT1" ] || { echo "power-loss-test: unreadable boot1 log: $CHECK_BOOT1" >&2; exit 2; }
   [ -r "$CHECK_BOOT2" ] || { echo "power-loss-test: unreadable boot2 log: $CHECK_BOOT2" >&2; exit 2; }
   check_logs "$CHECK_BOOT1" "$CHECK_BOOT2"
+  if [ "$FAIL" -ne 0 ]; then
+    dump_failure_diagnostics "$CHECK_BOOT1" "$CHECK_BOOT2"
+  fi
   echo "power-loss-test: $PASS passed, $FAIL failed"
   [ "$FAIL" -eq 0 ]
   exit $?
@@ -153,6 +186,8 @@ OVERLAY="$TMP/overlay.qcow2"
 VARS_COPY="$TMP/OVMF_VARS.fd"
 BOOT1_LOG="$TMP/boot1.log"
 BOOT2_LOG="$TMP/boot2.log"
+BOOT1_ERR="$TMP/boot1.err"
+BOOT2_ERR="$TMP/boot2.err"
 
 qemu-img create -q -f qcow2 -F "$BASE_FMT" -b "$IMG_ABS" "$OVERLAY"
 cp "$OVMF_VARS" "$VARS_COPY"
@@ -168,7 +203,7 @@ QEMU_COMMON=(
   -watchdog-action reset
   -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
   -drive "if=pflash,format=raw,file=$VARS_COPY"
-  -drive "if=virtio,format=qcow2,file=$OVERLAY"
+  -drive "if=virtio,format=qcow2,cache=writethrough,file=$OVERLAY"
 )
 if [ "$ACCEL" = "kvm" ]; then
   QEMU_COMMON+=(-accel kvm -cpu host)
@@ -176,9 +211,10 @@ else
   QEMU_COMMON+=(-accel tcg -cpu max)
 fi
 
-# --- Boot 1: boot overlay, then abruptly SIGKILL once multi-user.target is active ---
+# --- Boot 1: boot overlay, then abruptly SIGKILL once wcos-firewall finishes ---
 : > "$BOOT1_LOG"
-"${QEMU_COMMON[@]}" -serial "file:$BOOT1_LOG" >/dev/null 2>&1 &
+: > "$BOOT1_ERR"
+"${QEMU_COMMON[@]}" -serial "file:$BOOT1_LOG" >/dev/null 2>"$BOOT1_ERR" &
 QEMU_PID=$!
 
 DEADLINE=$(( $(date +%s) + TIMEOUT_S ))
@@ -191,7 +227,7 @@ while kill -0 "$QEMU_PID" 2>/dev/null; do
   fi
   if [ "$(date +%s)" -ge "$DEADLINE" ]; then
     kill -9 "$QEMU_PID" 2>/dev/null || true
-    echo "power-loss-test: boot1 timed out after ${TIMEOUT_S}s waiting for multi-user.target" >&2
+    echo "power-loss-test: boot1 timed out after ${TIMEOUT_S}s waiting for wcos-firewall.service" >&2
     break
   fi
   sleep 0.2
@@ -207,14 +243,25 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# Reconcile any host-side qcow2 cluster leaks caused by SIGKILL on QEMU while
+# leaving the guest ext4 filesystem dirty for real journal recovery in Boot 2.
+qemu-img check -r leaks -q "$OVERLAY" >/dev/null 2>&1 || true
+
 # --- Boot 2: reboot the exact same overlay and verify recovery ---
 : > "$BOOT2_LOG"
-timeout "$TIMEOUT_S" "${QEMU_COMMON[@]}" -serial "file:$BOOT2_LOG" >/dev/null 2>&1 || true
+: > "$BOOT2_ERR"
+BOOT2_RC=0
+timeout -k 5 "$TIMEOUT_S" "${QEMU_COMMON[@]}" -serial "file:$BOOT2_LOG" >/dev/null 2>"$BOOT2_ERR" || BOOT2_RC=$?
+if [ "$BOOT2_RC" -eq 124 ]; then
+  echo "power-loss-test: boot2 timed out after ${TIMEOUT_S}s (accel=$ACCEL, smp=$SMP)" >&2
+fi
 
 if [ -n "$LOG_DIR" ]; then
   mkdir -p "$LOG_DIR"
   cp "$BOOT1_LOG" "$LOG_DIR/boot1.log"
   cp "$BOOT2_LOG" "$LOG_DIR/boot2.log"
+  cp "$BOOT1_ERR" "$LOG_DIR/boot1.err"
+  cp "$BOOT2_ERR" "$LOG_DIR/boot2.err"
 fi
 
 check_logs "$BOOT1_LOG" "$BOOT2_LOG"
@@ -227,5 +274,19 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-echo "power-loss-test: $PASS passed, $FAIL failed (accel=$ACCEL)"
+if [ "$FAIL" -ne 0 ]; then
+  dump_failure_diagnostics "$BOOT1_LOG" "$BOOT2_LOG" "$BOOT1_ERR" "$BOOT2_ERR"
+  if [ -z "$LOG_DIR" ] && [ -n "$FAIL_DIR" ]; then
+    SAVE_DIR="$FAIL_DIR/$(date +%Y%m%d-%H%M%S)-$$"
+    if mkdir -p "$SAVE_DIR" 2>/dev/null; then
+      cp "$BOOT1_LOG" "$SAVE_DIR/boot1.log" 2>/dev/null || true
+      cp "$BOOT2_LOG" "$SAVE_DIR/boot2.log" 2>/dev/null || true
+      cp "$BOOT1_ERR" "$SAVE_DIR/boot1.err" 2>/dev/null || true
+      cp "$BOOT2_ERR" "$SAVE_DIR/boot2.err" 2>/dev/null || true
+      echo "power-loss-test: saved failure logs to $SAVE_DIR" >&2
+    fi
+  fi
+fi
+
+echo "power-loss-test: $PASS passed, $FAIL failed (accel=$ACCEL, smp=$SMP)"
 [ "$FAIL" -eq 0 ]

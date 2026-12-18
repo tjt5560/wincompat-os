@@ -88,6 +88,19 @@ class PowerLossTestHarnessTests(unittest.TestCase):
         self.assertIn("bless=good", r.stderr)
 
 
+    def test_empty_boot2_dumps_failure_diagnostics(self) -> None:
+        r = self._run_check_logs(GOOD_BOOT1, "")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--- power-loss-test failure diagnostics ---", r.stderr)
+        self.assertIn("boot2.log: 0 bytes, 0 lines", r.stderr)
+
+    def test_script_has_tcg_hardening_and_failure_log_persistence(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("cache=writethrough", text)
+        self.assertIn("qemu-img check -r leaks", text)
+        self.assertIn('timeout -k 5 "$TIMEOUT_S"', text)
+        self.assertIn("saved failure logs to", text)
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PowerLossTestHarnessTests)
     runner = unittest.TextTestRunner(verbosity=1)
