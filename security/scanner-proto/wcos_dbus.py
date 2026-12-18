@@ -139,6 +139,7 @@ class Config:
         "rules": list,             # YARA rule files; default: the bundled test rules
         "hashes": str,             # SHA-256 list; default: the bundled list
         "defs_version": str,       # override; default: derived from the rule and hash files
+        "exclusions": dict,        # admin-configured bounded exclusions: {paths, extensions, app_ids}
     }
 
     def __init__(self, **kw):
@@ -154,6 +155,7 @@ class Config:
         self.rules: list = []
         self.hashes = None
         self.defs_version = None
+        self.exclusions: dict = {"paths": [], "extensions": [], "app_ids": []}
         for k, v in kw.items():
             self._set(k, v)
 
@@ -173,6 +175,8 @@ class Config:
         elif k == "rules":
             if not all(isinstance(x, str) and "\x00" not in x for x in v):
                 raise ValueError("config key 'rules' must be a list of paths")
+        elif k == "exclusions":
+            v = normalize_exclusions(v)
         elif want is str:
             if "\x00" in v:
                 raise ValueError(f"config key {k!r} must not contain NUL bytes")
@@ -287,6 +291,106 @@ class VerdictCache:
     def __len__(self):
         with self._lock:
             return len(self._d)
+
+
+# ----------------------------------------------------------------------------- exclusions
+
+MAX_EXCLUSION_PATHS = 64
+MAX_EXCLUSION_EXTS = 64
+MAX_EXCLUSION_APPS = 64
+MAX_EXCLUSION_LEN = 512
+_EXCLUSION_KEYS = frozenset({"paths", "extensions", "app_ids"})
+_EXCL_EXT_RE = re.compile(r"^\.[a-z0-9]{1,16}$")
+_EXCL_APP_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+
+
+def normalize_exclusions(raw: dict) -> dict:
+    """Validate and bound admin-configured exclusions. Rejects unknown keys, root ('/'),
+    relative or traversal paths, overly broad globs, unknown app_id, and excess counts."""
+    if not isinstance(raw, dict):
+        raise ValueError("config key 'exclusions' must be a JSON object")
+    unknown = set(raw) - _EXCLUSION_KEYS
+    if unknown:
+        raise ValueError(f"unknown exclusions key {sorted(unknown)[0]!r}")
+
+    def _dedup_list(key: str, limit: int) -> list:
+        val = raw.get(key, [])
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            raise ValueError(f"exclusions.{key} must be a list of strings")
+        if len(val) > limit:
+            raise ValueError(f"exclusions.{key} exceeds maximum of {limit} entries")
+        return val
+
+    paths, seen_p = [], set()
+    for p in _dedup_list("paths", MAX_EXCLUSION_PATHS):
+        if not p or len(p) > MAX_EXCLUSION_LEN or "\x00" in p or not p.startswith("/"):
+            raise ValueError(f"invalid exclusion path {p!r}: must be a bounded absolute path")
+        if ".." in p.split("/"):
+            raise ValueError(f"invalid exclusion path {p!r}: '..' traversal is not allowed")
+        norm = os.path.normpath(p)
+        if norm == "/":
+            raise ValueError("invalid exclusion path '/': excluding the filesystem root is not allowed")
+        if norm not in seen_p:
+            seen_p.add(norm)
+            paths.append(norm)
+
+    exts, seen_e = [], set()
+    for e in _dedup_list("extensions", MAX_EXCLUSION_EXTS):
+        el = e.lower()
+        if not _EXCL_EXT_RE.fullmatch(el):
+            raise ValueError(f"invalid exclusion extension {e!r}: expected '.ext' (alphanumeric, 1-16 chars)")
+        if el not in seen_e:
+            seen_e.add(el)
+            exts.append(el)
+
+    apps, seen_a = [], set()
+    for a in _dedup_list("app_ids", MAX_EXCLUSION_APPS):
+        if a == UNKNOWN or not _EXCL_APP_RE.fullmatch(a):
+            raise ValueError(f"invalid exclusion app_id {a!r}")
+        if a not in seen_a:
+            seen_a.add(a)
+            apps.append(a)
+
+    return {"paths": paths, "extensions": exts, "app_ids": apps}
+
+
+class ExclusionPolicy:
+    """Bounded, read-only matcher for admin-configured exclusions. Every hit is logged by the broker."""
+
+    def __init__(self, spec: dict | None = None):
+        norm = normalize_exclusions(spec or {})
+        self.paths: tuple = tuple(norm["paths"])
+        self.extensions: tuple = tuple(norm["extensions"])
+        self.app_ids: frozenset = frozenset(norm["app_ids"])
+
+    def is_empty(self) -> bool:
+        return not (self.paths or self.extensions or self.app_ids)
+
+    def match(self, real_path: str | None = None, app_id: str | None = None):
+        """Return (kind, rule) on match, or None. Never matches client-claimed values."""
+        if app_id and app_id != UNKNOWN and app_id in self.app_ids:
+            return ("app_id", app_id)
+        if real_path and real_path.startswith("/") and "\x00" not in real_path:
+            norm = os.path.normpath(real_path)
+            for prefix in self.paths:
+                if norm == prefix or norm.startswith(prefix + "/"):
+                    return ("path", prefix)
+            base = os.path.basename(norm).lower()
+            for ext in self.extensions:
+                if len(base) > len(ext) and base.endswith(ext):
+                    return ("extension", ext)
+        return None
+
+
+def resolve_fd_path(fd: int) -> str | None:
+    """Resolve the kernel's real path for an open fd via /proc/self/fd, ignoring deleted/synthetic targets."""
+    try:
+        target = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+    if not target.startswith("/") or "\x00" in target or target.endswith(" (deleted)"):
+        return None
+    return target
 
 
 # ----------------------------------------------------------------------------- fd handling
@@ -541,6 +645,8 @@ class SecurityService:
             max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20))
         self.defs_version = cfg.defs_version or compute_defs_version(cfg.rules, cfg.hashes)
         self.cache = VerdictCache(cfg.cache_entries)
+        self.exclusions = ExclusionPolicy(cfg.exclusions)
+        self.last_exclusion: dict | None = None
         self.state, self.state_reason = "ok", ""
         self.pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="wcos-engine")
         self.pending = 0
@@ -751,6 +857,9 @@ class SecurityService:
             eng.max_file_mb = max(1, (new.max_file_size + (1 << 20) - 1) >> 20)
         if new.cache_entries != old.cache_entries:
             self.cache = VerdictCache(new.cache_entries)
+        self.exclusions = ExclusionPolicy(new.exclusions)
+        if new.exclusions != old.exclusions:
+            self.cache.clear()
         return "reloaded", ",".join(changed) or "none"
 
     async def reload_on_signal(self, name: str = "HUP") -> None:
@@ -884,7 +993,7 @@ class SecurityService:
         outcome = "error"
         try:
             await self._await_ready()           # NotReady (or a wait) while the engine loads; never a verdict
-            v = await self._queue(self._scan_fd_sync, fds[idx], label)
+            v = await self._queue(self._scan_fd_sync, fds[idx], label, app_id, None)
             outcome = v.get("verdict", "error")
         except ScanError as e:
             short = e.name.rsplit(".", 1)[-1]
@@ -949,7 +1058,8 @@ class SecurityService:
         except OSError as e:
             return make_verdict("error", "", self.defs_version, reason=os.strerror(e.errno) if e.errno else str(e))
         try:
-            return self._scan_fd_sync(queued, fd, path)
+            trusted = os.path.normpath(path) if path.startswith("/") else os.path.abspath(path)
+            return self._scan_fd_sync(queued, fd, path, UNKNOWN, trusted)
         except ScanError as e:
             if e.name == ERR + "BadFd":
                 return make_verdict("skipped", "", self.defs_version, reason=e.text)
@@ -957,7 +1067,8 @@ class SecurityService:
         finally:
             os.close(fd)
 
-    def _scan_fd_sync(self, queued: float, fd: int, label: str) -> dict:
+    def _scan_fd_sync(self, queued: float, fd: int, label: str, app_id: str = UNKNOWN,
+                      trusted_path: str | None = None) -> dict:
         if time.monotonic() - queued > self.cfg.queue_timeout:
             self.stats["timeout"] += 1
             raise ScanError("Timeout", "the scan waited too long for the engine")
@@ -967,11 +1078,42 @@ class SecurityService:
             if changed:
                 return make_verdict("unscannable", sha, defs, reason_code="file_changed",
                                     reason="file changed while it was read", size=st.st_size)
-            key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, sha, defs)
-            hit = self.cache.get(key)
+            if not self.exclusions.is_empty() and self.state == "ok":
+                real_path = trusted_path if trusted_path is not None else resolve_fd_path(fd)
+                try:
+                    excl = self.exclusions.match(real_path=real_path, app_id=app_id)
+                except Exception as e:
+                    self.stats["exclusion_error"] += 1
+                    wb.log(f"EXCLUSION error={type(e).__name__}: {wb.printable(e, 160)}")
+                    return {**make_verdict("unscannable", sha, defs, reason_code="exclusion_error",
+                                           reason="exclusion evaluation failed", size=st.st_size), "cached": False}
+                if excl is not None:
+                    kind, rule = excl
+                    self.stats["excluded"] += 1
+                    self.last_exclusion = {"kind": kind, "rule": rule, "app_id": app_id,
+                                           "path": real_path, "label": label, "sha256": sha}
+                    wb.log(f"EXCLUSION kind={kind} rule={wb.printable(rule, 160)} app_id={app_id} "
+                           f"label={wb.printable(label, 200)} sha256={sha[:16]}")
+                    return {**make_verdict("clean", sha, defs, reason_code="excluded",
+                                           reason=f"excluded by {kind}: {rule}", size=st.st_size), "cached": False}
+            key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, sha, defs)
+            try:
+                hit = self.cache.get(key)
+            except Exception as e:
+                self.stats["cache_error"] += 1
+                wb.log(f"CACHE error=get {type(e).__name__}: {wb.printable(e, 160)}")
+                return {**make_verdict("unscannable", sha, defs, reason_code="cache_error",
+                                       reason="verdict cache fault", size=st.st_size), "cached": False}
             if hit is not None:
+                if (not isinstance(hit, dict) or hit.get("verdict") not in ("clean", "malicious")
+                        or hit.get("defs_version") != defs or hit.get("sha256") != sha):
+                    self.stats["cache_error"] += 1
+                    wb.log("CACHE error=corrupt_entry")
+                    return {**make_verdict("unscannable", sha, defs, reason_code="cache_error",
+                                           reason="verdict cache entry corrupt", size=st.st_size), "cached": False}
                 self.stats["cache_hit"] += 1
                 return {**hit, "cached": True}
+            self.stats["cache_miss"] += 1
             try:
                 res = self.engine.scan_fd(mfd, label)
             except wb.BrokerError as e:
@@ -985,7 +1127,13 @@ class SecurityService:
             if not res.get("reason_code", "").startswith("engine_"):
                 self._recover()             # the engine answered properly again
             if v["verdict"] in ("clean", "malicious") and defs == self.defs_version:
-                self.cache.put(key, v)
+                try:
+                    self.cache.put(key, v)
+                except Exception as e:
+                    self.stats["cache_error"] += 1
+                    wb.log(f"CACHE error=put {type(e).__name__}: {wb.printable(e, 160)}")
+                    return {**make_verdict("unscannable", sha, defs, reason_code="cache_error",
+                                           reason="verdict cache write fault", size=st.st_size), "cached": False}
             return {**v, "cached": False}
         finally:
             os.close(mfd)

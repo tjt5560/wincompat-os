@@ -39,6 +39,7 @@ FULL_DOC = {
     "rules": ["/etc/wcos/rules.yar"],
     "hashes": "/etc/wcos/hashes.json",
     "defs_version": "local-0123456789abcdef",
+    "exclusions": {"paths": ["/var/cache/build"], "extensions": [".pdb"], "app_ids": ["builder"]},
 }
 
 
@@ -63,6 +64,11 @@ def structured_variants() -> list[bytes]:
         b'{"engine_timeout": -Infinity}',
         b'{"queue_timeout": 1e500}',
         b'{"allow_uid": [0]}',
+        b'{"exclusions": {"paths": ["/"]}}',
+        b'{"exclusions": {"paths": ["/var/../etc"]}}',
+        b'{"exclusions": {"extensions": ["*.exe"]}}',
+        b'{"exclusions": {"app_ids": ["unknown"]}}',
+        b'{"exclusions": {"bogus": []}}',
         b'{"defs_version": "\xff\xfe"}',
         b'{"allow_uids": ' + b"[" * 250 + b"]" * 250 + b"}",
         b'{"allow_uids": [' + b" " * (wd.CONFIG_MAX + 8) + b"]}",
