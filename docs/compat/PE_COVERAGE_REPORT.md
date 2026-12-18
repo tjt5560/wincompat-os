@@ -14,10 +14,10 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 ## Summary
 
-- Entries parsed: 22/22 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 9958 (156 resolved by M0 shim); total delay imports: 231
-- Unique imported DLLs: 105
-- Unique imported Win32 APIs: 5852 (12 resolved by M0 shim)
+- Entries parsed: 23/23 (skipped: 0, parse errors: 0)
+- Total ordinary imports: 13215 (156 resolved by M0 shim); total delay imports: 231
+- Unique imported DLLs: 108
+- Unique imported Win32 APIs: 8941 (12 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
@@ -44,34 +44,36 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | KeePassXC-2.7.12-Win64/KeePassXC.exe | PE32+ | 0/3913 (0.0%) | 0 | 46 | 0 | none |
 | `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | peazip_portable-11.5.0.WIN64/peazip.exe | PE32+ | 12/522 (2.3%) | 0 | 0 | 1 | none |
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | python.exe | PE32+ | 0/44 (0.0%) | 0 | 0 | - | none |
+| `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite portable, 32-bit (whole folder, Qt5) | DB Browser for SQLite.exe | PE32 | 0/3257 (0.0%) | 0 | 0 | 0 | none |
 | `wcos-wintext` | wcos-wintext.exe | wcos-wintext.exe | PE32+ | 2/73 (2.7%) | 0 | 0 | 2 | none |
 
 ## Imported DLLs across the corpus
 
 | DLL | binaries | ordinary imports | delay imports |
 |---|---:|---:|---:|
-| `kernel32.dll` | 22 | 2452 | 8 |
+| `kernel32.dll` | 23 | 2476 | 8 |
 | `user32.dll` | 15 | 1415 | 11 |
 | `advapi32.dll` | 11 | 203 | 1 |
 | `oleaut32.dll` | 9 | 64 | 5 |
 | `shell32.dll` | 8 | 105 | 2 |
 | `ole32.dll` | 8 | 92 | 0 |
 | `gdi32.dll` | 7 | 528 | 0 |
+| `api-ms-win-crt-runtime-l1-1-0.dll` | 7 | 132 | 0 |
+| `api-ms-win-crt-stdio-l1-1-0.dll` | 7 | 112 | 0 |
+| `api-ms-win-crt-math-l1-1-0.dll` | 7 | 83 | 0 |
+| `api-ms-win-crt-heap-l1-1-0.dll` | 7 | 31 | 0 |
 | `comdlg32.dll` | 7 | 23 | 3 |
+| `api-ms-win-crt-locale-l1-1-0.dll` | 7 | 14 | 0 |
 | `comctl32.dll` | 6 | 134 | 0 |
-| `api-ms-win-crt-runtime-l1-1-0.dll` | 6 | 110 | 0 |
-| `api-ms-win-crt-stdio-l1-1-0.dll` | 6 | 103 | 0 |
-| `api-ms-win-crt-math-l1-1-0.dll` | 6 | 69 | 0 |
+| `api-ms-win-crt-string-l1-1-0.dll` | 6 | 85 | 0 |
 | `shlwapi.dll` | 6 | 41 | 18 |
-| `api-ms-win-crt-heap-l1-1-0.dll` | 6 | 26 | 0 |
-| `api-ms-win-crt-locale-l1-1-0.dll` | 6 | 12 | 0 |
 | `msimg32.dll` | 6 | 3 | 4 |
-| `api-ms-win-crt-string-l1-1-0.dll` | 5 | 76 | 0 |
 | `uxtheme.dll` | 5 | 59 | 11 |
 | `crypt32.dll` | 5 | 36 | 11 |
 | `dwmapi.dll` | 5 | 7 | 6 |
 | `msvcrt.dll` | 4 | 139 | 0 |
 | `imm32.dll` | 4 | 23 | 8 |
+| `api-ms-win-crt-convert-l1-1-0.dll` | 4 | 26 | 0 |
 | `api-ms-win-crt-private-l1-1-0.dll` | 4 | 23 | 0 |
 | `bcrypt.dll` | 4 | 15 | 7 |
 | `api-ms-win-crt-time-l1-1-0.dll` | 4 | 21 | 0 |
@@ -79,12 +81,16 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `api-ms-win-crt-environment-l1-1-0.dll` | 4 | 8 | 0 |
 | `api-ms-win-crt-utility-l1-1-0.dll` | 4 | 8 | 0 |
 | `ws2_32.dll` | 3 | 75 | 0 |
+| `vcruntime140.dll` | 3 | 37 | 0 |
 | `api-ms-win-crt-filesystem-l1-1-0.dll` | 3 | 22 | 0 |
-| `api-ms-win-crt-convert-l1-1-0.dll` | 3 | 21 | 0 |
 | `wininet.dll` | 3 | 2 | 10 |
 | `mpr.dll` | 3 | 6 | 1 |
+| `qt5widgets.dll` | 2 | 3337 | 0 |
+| `qt5core.dll` | 2 | 2298 | 0 |
+| `qt5gui.dll` | 2 | 765 | 0 |
 | `gdiplus.dll` | 2 | 87 | 108 |
-| `vcruntime140.dll` | 2 | 20 | 0 |
+| `qt5network.dll` | 2 | 135 | 0 |
+| `msvcp140.dll` | 2 | 116 | 0 |
 | `winspool.drv` | 2 | 12 | 0 |
 | `api-ms-win-core-synch-l1-2-0.dll` | 2 | 8 | 0 |
 | `ntdll.dll` | 2 | 8 | 0 |
@@ -96,12 +102,9 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `powrprof.dll` | 2 | 1 | 1 |
 | `secur32.dll` | 2 | 2 | 0 |
 | `wintrust.dll` | 2 | 2 | 0 |
-| `qt5widgets.dll` | 1 | 1783 | 0 |
-| `qt5core.dll` | 1 | 1331 | 0 |
-| `qt5gui.dll` | 1 | 386 | 0 |
 | `botan-3.dll` | 1 | 92 | 0 |
-| `qt5network.dll` | 1 | 57 | 0 |
-| `msvcp140.dll` | 1 | 27 | 0 |
+| `sqlite3.dll` | 1 | 51 | 0 |
+| `qt5printsupport.dll` | 1 | 28 | 0 |
 | `winhttp.dll` | 1 | 20 | 0 |
 | `qt5concurrent.dll` | 1 | 19 | 0 |
 | `wldap32.dll` | 1 | 18 | 0 |
@@ -116,6 +119,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `api-ms-win-core-console-l1-1-0.dll` | 1 | 4 | 0 |
 | `api-ms-win-core-file-l1-1-0.dll` | 1 | 4 | 0 |
 | `api-ms-win-core-libraryloader-l1-2-0.dll` | 1 | 4 | 0 |
+| `qt5xml.dll` | 1 | 4 | 0 |
 | `setupapi.dll` | 1 | 4 | 0 |
 | `api-ms-win-core-heap-l1-1-0.dll` | 1 | 3 | 0 |
 | `api-ms-win-core-localization-l1-2-0.dll` | 1 | 3 | 0 |
@@ -160,36 +164,36 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 | API (`dll!symbol`) | binaries | M0 shim |
 |---|---:|---|
-| `kernel32.dll!GetCurrentThreadId` | 19 | Wine |
+| `kernel32.dll!GetCurrentThreadId` | 20 | Wine |
+| `kernel32.dll!CloseHandle` | 19 | Wine |
+| `kernel32.dll!DeleteCriticalSection` | 19 | Wine |
+| `kernel32.dll!EnterCriticalSection` | 19 | Wine |
 | `kernel32.dll!GetLastError` | 19 | yes |
-| `kernel32.dll!CloseHandle` | 18 | Wine |
-| `kernel32.dll!DeleteCriticalSection` | 18 | Wine |
-| `kernel32.dll!EnterCriticalSection` | 18 | Wine |
-| `kernel32.dll!GetProcAddress` | 18 | Wine |
-| `kernel32.dll!LeaveCriticalSection` | 18 | Wine |
+| `kernel32.dll!GetProcAddress` | 19 | Wine |
+| `kernel32.dll!LeaveCriticalSection` | 19 | Wine |
+| `kernel32.dll!QueryPerformanceCounter` | 19 | Wine |
+| `kernel32.dll!GetCurrentProcess` | 18 | Wine |
 | `kernel32.dll!MultiByteToWideChar` | 18 | Wine |
-| `kernel32.dll!QueryPerformanceCounter` | 18 | Wine |
 | `kernel32.dll!WriteFile` | 18 | yes |
 | `kernel32.dll!GetConsoleMode` | 17 | Wine |
-| `kernel32.dll!GetCurrentProcess` | 17 | Wine |
+| `kernel32.dll!GetCurrentProcessId` | 17 | Wine |
 | `kernel32.dll!GetStdHandle` | 17 | yes |
+| `kernel32.dll!GetSystemTimeAsFileTime` | 17 | Wine |
 | `kernel32.dll!WaitForSingleObject` | 17 | Wine |
 | `kernel32.dll!WideCharToMultiByte` | 17 | Wine |
-| `kernel32.dll!GetCurrentProcessId` | 16 | Wine |
-| `kernel32.dll!GetSystemTimeAsFileTime` | 16 | Wine |
+| `kernel32.dll!GetModuleHandleW` | 16 | Wine |
+| `kernel32.dll!SetUnhandledExceptionFilter` | 16 | Wine |
 | `kernel32.dll!CreateFileW` | 15 | Wine |
-| `kernel32.dll!GetModuleHandleW` | 15 | Wine |
+| `kernel32.dll!IsProcessorFeaturePresent` | 15 | Wine |
 | `kernel32.dll!ReadFile` | 15 | Wine |
+| `kernel32.dll!SetEvent` | 15 | Wine |
 | `kernel32.dll!SetLastError` | 15 | yes |
-| `kernel32.dll!SetUnhandledExceptionFilter` | 15 | Wine |
+| `kernel32.dll!TerminateProcess` | 15 | Wine |
 | `kernel32.dll!CreateThread` | 14 | Wine |
 | `kernel32.dll!FindClose` | 14 | Wine |
 | `kernel32.dll!GetCommandLineW` | 14 | Wine |
 | `kernel32.dll!GetModuleFileNameW` | 14 | Wine |
 | `kernel32.dll!InitializeCriticalSection` | 14 | Wine |
-| `kernel32.dll!IsProcessorFeaturePresent` | 14 | Wine |
-| `kernel32.dll!LoadLibraryExW` | 14 | Wine |
-| `kernel32.dll!LocalFree` | 14 | Wine |
 
 ## Bundle helper/plugin images (`--all-images`)
 
@@ -198,6 +202,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 - `keepassxc-portable-2.7.12` (KeePassXC-2.7.12-Win64/KeePassXC.exe): 46 extra images (46 parsed cleanly)
 - `peazip-portable-11.5.0` (peazip_portable-11.5.0.WIN64/peazip.exe): 19 extra images (19 parsed cleanly)
 - `cpython-3.13.17-x64` (python.exe): 9 extra images (9 parsed cleanly)
+- `sqlitebrowser-3.13.1-x86` (DB Browser for SQLite.exe): 38 extra images (38 parsed cleanly)
 
 Re-run with `--json` for the machine-readable form (schema `wcos-peload/corpus-coverage-v1`,
 includes per-DLL import counts, corpus summary, and SHA-256 of each main executable).

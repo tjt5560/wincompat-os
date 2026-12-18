@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
 OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org", "www.python.org"}
-OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip", "syncthing"}
+OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip", "syncthing", "sqlitebrowser"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 fails = 0
@@ -234,6 +234,13 @@ ok("--version" in _sblk and "generate --home" in _sblk and "device-id --home" in
 _pyblk = guest[guest.index("# --- 15. CPython"):guest.index("\nsummary\n")]
 ok("check cpython-stdlib-ctypes-roundtrip 0" in _pyblk and "skip cpython-stdlib-ctypes-roundtrip" in _pyblk, "cpython-stdlib-ctypes-roundtrip: has PASS and SKIP paths in wcos-wine-tests.sh")
 ok("--version" in _pyblk and "GetCurrentProcessId" in _pyblk and "sqlite3.connect" in _pyblk and "ssl.OPENSSL_VERSION" in _pyblk, "cpython-stdlib-ctypes-roundtrip: exercises --version, ctypes kernel32, sqlite3, and OpenSSL offline")
+
+# sqlitebrowser-x86 contract: 32-bit Qt5 GUI window, clean close (no kill before verdict), and clean skip when absent.
+_db4sblk = guest[guest.index("# --- 16. DB Browser for SQLite"):guest.index("# --- 14. Syncthing")]
+for _cname in ("sqlitebrowser-x86-window", "sqlitebrowser-x86-close"):
+    ok(f"check {_cname} 0" in _db4sblk and f"skip {_cname}" in _db4sblk, f"{_cname}: has PASS and SKIP paths in wcos-wine-tests.sh")
+_db4sgate = _db4sblk[:_db4sblk.index("check sqlitebrowser-x86-close 0")]
+ok('kill "$DB4SPID"' not in _db4sgate and "wineserver -k" not in _db4sgate, "sqlitebrowser-x86-close: no kill before the PASS verdict")
 
 # Explicit checks=[...] contract: every [[app]] and [[bundle]] declares its exact WCOS-WINE check names
 # so trend_report.py --phase2-check never has to guess check names from prose.

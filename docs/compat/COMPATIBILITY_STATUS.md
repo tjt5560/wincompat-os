@@ -9,13 +9,13 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 
 ## Summary
 
-- Entries: 21 (15 `[[app]]`, 6 `[[bundle]]`)
-- Works: 21
+- Entries: 22 (15 `[[app]]`, 7 `[[bundle]]`)
+- Works: 22
 - Works with issues: 0
 - Unstable: 0
 - Not working: 0
 - Not tested yet: 0
-- 32-bit GUI coverage: `notepadpp-x86-8.9.9.1` Works; `winscp-portable-6.7.2` Works
+- 32-bit GUI coverage: `notepadpp-x86-8.9.9.1` Works; `winscp-portable-6.7.2` Works; `sqlitebrowser-3.13.1-x86` Works
 - 32-bit console coverage: `7zip-7zr-26.06` Works
 - Scope: each row shows the last verified guest result recorded in the corpus, with the rootfs image it
   passed on. Both the box 3/3 consecutive TCG runs (`RUN_20261217-box-tcg-wine-3x-PASS-ccb315dc.md`) and
@@ -47,3 +47,4 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 | `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | 2.7.12 | x64 | gui | Works | 2026-12-17 19:18 box TCG -snapshot overlay, summary 32 passed 0 failed, 0 skipped: keepassxc-cli-roundtrip, keepassxc-window, keepassxc-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-keepassxc-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-keepassxc-PASS-ccb315dc.md) |
 | `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | 11.5.0 | x64 | gui | Works | 2026-12-17 19:51 box TCG -snapshot overlay, summary 37 passed 0 failed, 0 skipped: peazip-archive-roundtrip, peazip-window, peazip-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md) |
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | 3.13.17 | x64 | console | Works | 2026-12-18 16:50 box TCG -snapshot overlay, summary 39 passed 0 failed, 0 skipped: cpython-stdlib-ctypes-roundtrip PASS; rootfs ccb315dc | [testing/regression/RUN_20261218-box-tcg-cpython-PASS-ccb315dc.md](../../testing/regression/RUN_20261218-box-tcg-cpython-PASS-ccb315dc.md) |
+| `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite portable, 32-bit (whole folder, Qt5) | 3.13.1 | x86 | gui | Works | 2026-12-18 17:10 box TCG -snapshot overlay, summary 41 passed 0 failed, 0 skipped: sqlitebrowser-x86-window, sqlitebrowser-x86-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md](../../testing/regression/RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md) |

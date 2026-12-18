@@ -551,3 +551,31 @@ status = "passes-in-guest (2026-12-18 16:50 box TCG -snapshot overlay, summary 3
 guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
 guest_log = "testing/evidence/20261218-165020-box-cpython-ccb315dc/"
 guest_record = "testing/regression/RUN_20261218-box-tcg-cpython-PASS-ccb315dc.md"
+
+# DB Browser for SQLite portable (x86 / 32-bit WoW64, Qt5 GUI database browser, whole folder).
+# Downloaded from the official GitHub release (https://github.com/sqlitebrowser/sqlitebrowser/releases/tag/v3.13.1);
+# archive SHA-256 matches the official SHA256SUMS section in the release notes. Licence: MPL-2.0 / GPL-3.0.
+[[bundle]]
+id = "sqlitebrowser-3.13.1-x86"
+name = "DB Browser for SQLite portable, 32-bit (whole folder, Qt5)"
+version = "3.13.1"
+license = "MPL-2.0 / GPL-3.0 (DB Browser for SQLite)"
+release_page = "https://github.com/sqlitebrowser/sqlitebrowser/releases/tag/v3.13.1"
+url = "https://github.com/sqlitebrowser/sqlitebrowser/releases/download/v3.13.1/DB.Browser.for.SQLite-v3.13.1-win32.zip"
+sha256 = "917ad2fa8d36e3bfa3fc85b11a34a8c18d189fbc2289f5a0d3bf41de8a288edc"
+archive = "zip"
+install_dir = "sqlitebrowser-x86"
+install_layout = "whole folder -> /opt/wcos/appdirs/sqlitebrowser-x86 (DB Browser for SQLite.exe + Qt5 32-bit DLLs); 106 files, 44.5 MB unpacked"
+exe = "DB Browser for SQLite.exe"
+exe_sha256 = "000d59092cf88abb9b00896242afa7f4a8b9bdd1b1a085e079d05f2671cb1cab"
+files_manifest = "compat/apps/manifests/sqlitebrowser-3.13.1-win32.files.sha256"
+files = 106
+plugins = 0
+kind = "gui"
+arch = "x86"
+guest_check = "as wcos-app: DB Browser for SQLite.exe (32-bit Qt5) opens a seeded sample.db in read-only mode, main Qt5 window is found by wcos-wintext and startup modal dismissed (sqlitebrowser-x86-window); WM_CLOSE exits DB Browser for SQLite.exe cleanly without a kill (sqlitebrowser-x86-close). SKIP cleanly if absent"
+checks = ["sqlitebrowser-x86-window", "sqlitebrowser-x86-close"]
+status = "passes-in-guest (2026-12-18 17:10 box TCG -snapshot overlay, summary 41 passed 0 failed, 0 skipped: sqlitebrowser-x86-window, sqlitebrowser-x86-close PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261218-171048-box-sqlitebrowser-x86-ccb315dc/"
+guest_record = "testing/regression/RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md"

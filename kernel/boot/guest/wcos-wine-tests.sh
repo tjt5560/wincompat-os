@@ -791,6 +791,53 @@ KPXCINI
     t0; skip peazip-window "no $PZ in this rootfs"
     t0; skip peazip-close "no $PZ in this rootfs"
   fi
+  # --- 16. DB Browser for SQLite (x86, Qt5 GUI): open SQLite DB + clean close ---
+  DB4SDIR=/opt/wcos/appdirs/sqlitebrowser-x86
+  DB4S="$DB4SDIR/DB Browser for SQLite.exe"
+  if [ -f "$DB4S" ] && [ -f $APPS/sqlite3.exe ] && [ -f $APPS/wcos-wintext.exe ]; then
+    t0; DB4SD=/tmp/db4s; rm -rf "$DB4SD"; mkdir -p "$DB4SD"
+    run sqlitebrowser-seed.log wine $APPS/sqlite3.exe 'Z:\tmp\db4s\sample.db' "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'wcos'), (2, 'compat');"
+    wine "$DB4S" --read-only 'Z:\tmp\db4s\sample.db' >"$R/sqlitebrowser-gui.log" 2>&1 &
+    DB4SPID=$!
+    run wintext-sqlitebrowser.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all 'sample.db' 90; DB4SWRC=$?
+    run wintext-sqlitebrowser-dlg.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --dialog close --dialog-wait 8 'sample.db' 30; DB4SDRC=$?
+    sed 's/^/  | /' "$R/wintext-sqlitebrowser.log"
+    DB4ST=$(sed -n 's/^WINTEXT title=//p' "$R/wintext-sqlitebrowser.log" | head -1)
+    DB4SC=$(sed -n 's/^WINTEXT class=//p' "$R/wintext-sqlitebrowser.log" | head -1)
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > "$R/sqlitebrowser-x86.png" 2>/dev/null && echo "WCOS-WINE: screenshot sqlitebrowser-x86.png $(stat -c %s "$R/sqlitebrowser-x86.png") bytes"
+    DB4SOK=0
+    case "$DB4ST" in *'DB Browser for SQLite'*'sample.db'*) ;; *) DB4SOK=1 ;; esac
+    if [ $(( DB4SWRC + DB4SOK )) -eq 0 ]; then
+      check sqlitebrowser-x86-window 0 "DB Browser for SQLite (x86 Qt5) opened sample.db: class='$DB4SC' title='$DB4ST' dlg-rc=$DB4SDRC"
+    else
+      check sqlitebrowser-x86-window 1 "wintext rc=$DB4SWRC dlg-rc=$DB4SDRC title='$DB4ST' class='$DB4SC'; gui tail: $(tail_log sqlitebrowser-gui.log)"
+    fi
+
+    t0
+    db4s_alive() {
+      st=$(sed 's/.*) //' /proc/$DB4SPID/stat 2>/dev/null | cut -c1)
+      if [ -n "$st" ] && [ "$st" != Z ]; then return 0; fi
+      pgrep -f 'DB Browser for SQLite\.exe' >/dev/null 2>&1
+    }
+    db4s_wait() { n=$1; while [ "$n" -gt 0 ] && db4s_alive; do sleep 1; n=$((n-1)); done; ! db4s_alive; }
+    DB4SGONE=1; DB4SCLRC=skipped
+    if [ "$DB4SWRC" -eq 0 ]; then
+      run wintext-sqlitebrowser-close.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --wait-enabled 8 --close --close-retry 'sample.db' 30; DB4SCLRC=$?
+      sed 's/^/  | sqlitebrowser close: /' "$R/wintext-sqlitebrowser-close.log"
+      if db4s_wait 15; then DB4SGONE=0; fi
+    fi
+    DB4SRETRY=0; grep -q '^WINTEXT close-retry=1' "$R/wintext-sqlitebrowser-close.log" 2>/dev/null && DB4SRETRY=1
+    if [ $(( DB4SWRC + DB4SGONE )) -eq 0 ]; then
+      check sqlitebrowser-x86-close 0 "close rc=$DB4SCLRC close-retry=$DB4SRETRY; DB Browser for SQLite (x86) exited without a kill"
+    else
+      check sqlitebrowser-x86-close 1 "close rc=$DB4SCLRC close-retry=$DB4SRETRY; process $( [ "$DB4SGONE" -eq 0 ] && echo exited || echo 'still running (killed afterwards)' ); gui tail: $(tail_log sqlitebrowser-gui.log)"
+    fi
+    kill "$DB4SPID" 2>/dev/null
+    wineserver -k
+  else
+    t0; skip sqlitebrowser-x86-window "no $DB4S in this rootfs"
+    t0; skip sqlitebrowser-x86-close "no $DB4S in this rootfs"
+  fi
 fi
 # --- 14. Syncthing (x64, Go): offline --version + generate + device-id readback ---
 STEXE=$APPS/syncthing.exe
