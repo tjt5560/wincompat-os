@@ -23,6 +23,7 @@ python3 tests/test_amsi_stub.py && echo "amsi_stub OK"
 python3 tests/test_dbus_amsi.py && echo "dbus_amsi OK"
 python3 tests/test_security_center_status.py && echo "security_center_status OK"
 python3 tests/test_offline_bundle.py && echo "offline_bundle OK"
+python3 tests/test_offline_e2e_status.py && echo "offline_e2e_status OK"
 python3 tests/test_config_reload.py && echo "config_reload OK"
 python3 tests/test_app_id.py && echo "app_id_lookup OK"
 # Bus name claimed first, engine loaded in the background: NotReady (never a verdict) while it loads.
