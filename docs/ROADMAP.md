@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-16 20:45 EST.**
+> **Last updated: 2026-12-17 22:45 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,11 +14,11 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-15 21:00 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-17 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
-| 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). *Updated 2026-12-16 20:45 EST* | closed 2026-12-16 |
-| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: the 5-app list passes in emulated tests. *Updated 2026-12-16 20:45 EST* | est. mid-Dec 2026 to early Jan 2027 |
+| 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
+| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 20/20 corpus entries Works (including 32-bit GUI & console), 3/3 consecutive runs on both machines, Compatibility Center staleness test and `make phase2-check` 8/8 PASS; full non-root test PC suite rerun pending after late-evening fixes. | est. mid-Dec 2026 to late Dec 2026 |
 | 3 | Desktop Shell v1 | Mockup only; design and research in progress | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
 | 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
@@ -26,8 +26,9 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 | 7+ | Research horizon | Not scheduled | late 2027 and beyond |
 
 **Tester preview path** *(estimates)*:
-1. **VM image preview** (a QEMU virtual machine image for technical testers) becomes possible once
-   Phase 1 is fully closed. Phase 1 was closed on 2026-12-16. Est. ~Dec 20 to 23, 2026.
+1. **VM image preview** (a QEMU virtual machine image for technical testers): reproducible `systemd`
+   and `wine` bundles, Linux and Windows PowerShell launchers, and preflight verifier landed on
+   2026-12-17 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 18 to 20, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -261,6 +262,69 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (done ~2026-12-15 19:30 ET, 1bbb975)
 - **CI host recorded**: GitHub Actions on the public mirror. (done ~2026-12-15 19:10 ET, 42b857c, ffb0fc2)
 
+### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17)
+
+**Kernel, boot and preview**
+- **Pre-baked read-only Wine prefix template** in `rootfs-wine.ext4` (cuts per-boot Wine setup from
+  ~59 s to ~2 s) and wired into `wcos-systemd-wine.img`. Verified by
+  `kernel.boot.wine-prefix-template` and `kernel.systemd-image.wine-prefix-template`.
+  (done ~2026-12-17 17:00 ET, 6758e87; systemd image ~19:00 ET, 9b971bc)
+- **Zero-`sudo` prebuilt image runs** for A/B rollback and Wine boot tests. Verified by
+  `kernel.systemd-image.nonroot-prebuilt`. (done ~2026-12-17 17:00 ET, 72a5cab)
+- **Reproducible VM image preview packager, launchers and preflight verifier** (`kernel/preview/`):
+  packages `systemd` and `wine` `.tar.zst` archives with non-root Linux and Windows PowerShell
+  (`run-wcos-vm.ps1`) launchers; live-booted under Linux KVM and Windows WHPX (`9.2 s` wall time,
+  `103.7 MiB` idle RAM) and verified by `verify-preview-release.sh` (24/0) and
+  `kernel.preview.package-vm`. (done ~2026-12-17 18:20 to 20:00 ET, 49b60f1, 5c3a35a, 912dba6, 67bcd68, 2955888)
+- **Hardware baseline measurement and comparison report** (`kernel/baseline/BASELINE_REPORT.md`):
+  measured on box TCG and test PC KVM as non-root `wcos` — `systemd` boots in `2.343 s` with
+  `110.9 MiB` idle RAM and `wine` boots in `2.411 s` with `130.9 MiB` idle RAM under KVM, both
+  passing the `PHASES.md` gates. (done ~2026-12-17 18:20 to 19:50 ET, f74baba, fcbed56, 1f18105)
+- **Zero-`sudo` power-loss crash-recovery test** (`power-loss-test.sh`): hardened against TCG stalls
+  and the fast-KVM `bless-clean` race; verified 3/3 consecutive non-root KVM passes on the test PC
+  (14/0 each, 9 s) and PASS on box TCG. (done ~2026-12-17 18:50 to 20:50 ET, f09be0c, 095e870, c124154)
+- **Zero-`sudo` supervised-service SIGKILL and watchdog hang-recovery test**
+  (`service-supervision-test.sh`): verifies `<= 2 s` restart across consecutive `SIGKILL`s and
+  `Type=notify` `WatchdogSec=3s` `SIGSTOP` hang recovery; verified live on box TCG (13/0) and wired
+  into `suite.toml`. (done ~2026-12-17 20:30 to 20:40 ET, fd15330, 15fe4c3, 178094c)
+
+**Compatibility**
+- **App Compatibility Center skeleton and staleness test** (`gen_compat_center.py` generates
+  `docs/compat/COMPATIBILITY_STATUS.md`, `--check` fails on drift). Verified by
+  `compat.compat-center`. (done ~2026-12-17 16:50 ET, 7c6cb63)
+- **3/3 consecutive `boot.qemu.wine-7zip` passes on both machines** on rebuilt rootfs `ccb315dc`:
+  box TCG (3/3) and test PC non-root KVM (3/3). (done ~2026-12-17 17:20 ET, 909996e; test PC KVM ~18:30 ET, 8fa938c)
+- **32-bit GUI and console coverage plus expanded 20-entry corpus (20/20 Works)**: verified 32-bit
+  Notepad++ (`notepadpp-x86-8.9.9.1`), KeePassXC 2.7.12, WinDirStat 2.9.3, PeaZip 11.5.0 and
+  Syncthing 2.2.0 in QEMU TCG; `7zip-7zr-26.06` covers 32-bit console and `notepadpp-x86-8.9.9.1`
+  plus `winscp-portable-6.7.2` cover 32-bit GUI; upgraded `PE_COVERAGE_REPORT.md` (21/21 binaries,
+  104 DLLs, 5,850 APIs) and tracked Wine 10.0 known gaps. (done ~2026-12-17 18:50 to 20:50 ET, 98ce9a4, d5ca2d1, 6364804, b268281, 7524219, c495573, ff9e356)
+- **Launcher Wine prefix template copy** (`wcos-run-helper` copies the version-matched template with
+  `0700` permissions and fallback) and `wcos-launch-scan` HUP-reload fix verified on box TCG.
+  (done ~2026-12-17 18:40 ET, 69f753f; ~20:50 ET, 1fa7fd9)
+
+**Security**
+- **Firewall guest check (`boot.qemu.fwcheck`) verified under KVM on the test PC** (53/0 in 25.86 s,
+  run `20261217-164353-minipc-kvm-642b`). (done ~2026-12-17 16:50 ET, b235756)
+- **Scanner engine seccomp filter converted to a strict allow-list**, plus `broker.json` config fuzz
+  target, Python and Rust key-rotation/rollback/expiry lifecycle tests, live seccomp and fail-closed
+  fault tests, and bounded/logged exclusions with a fail-closed verdict cache.
+  (done ~2026-12-17 17:00 to 19:30 ET, 70ea2e8, 67907f6, 44c3703, 99f3e02, 30d019f)
+- **M2 behavioural rules v1, event-producer contract, AMSI D-Bus stub, offline signed definition
+  bundle CLI, and Security Center UI v1 local status aggregator**, all verified with unit and
+  end-to-end tests in `security.scanner-proto`.
+  (done ~2026-12-17 19:40 to 20:50 ET, dae1d49, 76021fc, 92558d2, f1de958, 3bf5aea, fc9b93d, dc570cd, bb542cd)
+
+**Testing and tooling**
+- **Test PC job queue (`testing/ci/pc_queue.py`) and rootless non-root `ci-local` 6/6 pass** as
+  `wcos` (uid 1000) on the test PC (with persistent `vm.mmap_rnd_bits=28` for TSan), plus
+  `summary.json` `uid`/`non_root` recording and `--require-non-root`.
+  (done ~2026-12-17 16:50 to 20:20 ET, 4f617fd, 75d9b71, e33cd8e, 7e69da2, 781d903)
+- **Offline smoke trend/flake report, Phase 2 automated exit check, and suite lint**:
+  `make smoke-trend`, `make phase2-check` (8/8 PASS across 400+ runs), `expected_failure`
+  (XFAIL/XPASS) support, and all 17 legacy pinned-count expects in `suite.toml` burned down to 0.
+  (done ~2026-12-17 18:50 to 20:50 ET, 1d78b56, 0fc35ab, 25b2e23, 781d903, f1e292c, 3f386a5, 19b7ccf, c01f190)
+
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
   emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
@@ -268,28 +332,26 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
-- **Phase 2 (current since 2026-12-16):** the Phase 2 plan for Thu Dec 17 is in
-  [NEXT_ACTIONS.md](NEXT_ACTIONS.md). Owners: Compat, Testing, Kernel, Security, Coordinator.
-  (*Updated 2026-12-16 20:45 EST*)
-- **VM image preview for technical testers** (QEMU image plus a short how-to). Owners: Kernel,
-  Testing, Coordinator. (est. ~Dec 20 to 23)
-- **Record the first public CI run after tonight's push**, including the new `rust` job and the
-  `build-test` fix (6b6fa8d). Owner: Testing. (est. ~Dec 16)
+- **Phase 2 close-out**: rerun the full non-root smoke suite under KVM on the test PC (after the
+  late-evening fixes to `boot.qemu.power-loss` and `boot.qemu.launch-scan.standin`, plus ensuring
+  `wcos-systemd-wine.img` is present for `launch-scan.7zip`), then review and sign off Phase 2.
+  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 18 to 19)
+- **VM image preview release for technical testers**: packager, Linux and Windows PowerShell
+  launchers, and preflight verifier are built and tested; publish the preview release with tester
+  instructions. Owners: Kernel, Testing, Coordinator. (est. ~Dec 18 to 20)
+- **Record the first public CI run** with the Node 24 actions update, `rust` job, and
+  `build-test` fixes. Owner: Testing. (est. ~Dec 18)
 - **Weekly research brief**, every Monday from Dec 21, with the two or three best opportunities or
   risks for WCOS. Owner: Coordinator.
 
 ## ⏭️ Next *(estimates are rough)*
-- **Test PC becomes the main build-and-test machine with a job queue** (code stays in the main
-  repo; heavy builds and VM tests run on the test PC). (est. ~Dec 16 to 17)
 - **Team workflow safeguards**: decisions notes, one-page design notes for cross-team work,
   versioned interface contracts, automatic checks (lint before commit, right-commit guard,
   contradicting-docs check), small always-green changes, tried-and-dropped log, weekly review.
-  (est. ~Dec 16 to 17)
-- **Phase 2 exits**: 5 to 10 apps green 3 runs in a row on the build machine and the test PC, a 32-bit
-  GUI app and a 32-bit console app, a full test PC suite run as a normal user, and a Compatibility
-  Center list that fails its test when stale. Owners: Compat, Testing. (est. late Dec 2026 to early Jan 2027)
-- **Validate the minimum hardware target and GPU policy** with measured boot time, idle RAM and disk
-  use. Owners: Kernel, Testing, Compat. (est. early Jan 2027)
+  (est. ~Dec 18 to 20)
+- **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
+  disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; GPU policy
+  and real-hardware testing remain. Owners: Kernel, Testing, Compat. (est. early Jan 2027)
 - **Desktop groundwork**: owner decision on who builds the shell, then the native toolkit spike on a
   Wayland compositor. Owner: Coordinator. (est. start ~early Jan 2027)
 - **Engine load time** (about 15 s to become ready even under KVM) as a separate Security item.
@@ -427,8 +489,9 @@ live previews. Design: [DESKTOP_THEMES.md](design/DESKTOP_THEMES.md).
 
 ### App list
 In order: **Notepad++, 7-Zip, PuTTY, WinSCP**, then **a browser or PDF reader** if feasible.
-All five (with SumatraPDF as the PDF reader) pass in emulated tests and, as of 2026-12-15, 3 of 3
-under KVM on the test PC.
+As of 2026-12-17, all 20 corpus entries (including 32-bit Notepad++, KeePassXC, WinDirStat, PeaZip
+and Syncthing) pass in QEMU tests, and the core suite passes 3 of 3 consecutively on both the build
+machine (TCG) and the test PC (non-root KVM).
 
 ---
 
@@ -462,6 +525,18 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-17 22:45 ET:**
+  - Added major Phase 2 completions from Dec 17: 20/20 corpus entries Works (including 32-bit GUI
+    and console apps), 3/3 consecutive runs on both machines, App Compatibility Center staleness
+    check, pre-baked Wine prefix template (59 s -> 2 s), and `make phase2-check` (8/8 PASS).
+  - Recorded the reproducible VM image preview packager, Linux and Windows WHPX launchers, hardware
+    baseline report (KVM boot ~2.3–2.4 s, idle RAM ~111–131 MiB), zero-`sudo` power-loss and
+    service-supervision tests, and test PC job queue with rootless `ci-local` 6/6 pass.
+  - Recorded Security M2 milestones: KVM `fwcheck` pass, strict seccomp allow-list, config fuzzer,
+    key-rotation tests, behavioural rules v1, AMSI D-Bus stub, offline definition bundle CLI, and
+    Security Center local status aggregator.
+  - Updated Now to focus on the full non-root KVM smoke rerun for Phase 2 close-out and publishing
+    the tester VM image preview.
 - **2026-12-16 20:45 EST:** Phase 1 closed with the Coordinator's sign-off (decision note D-0038);
   action 0.1 signed off; Phase 2 marked as the current phase; tester VM image preview path notes
   the close.

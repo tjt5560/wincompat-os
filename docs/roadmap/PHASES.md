@@ -185,11 +185,11 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-16 20:45 EST) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-17 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
-| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: psftp and WinSCP checks now run; 5-app list passes at 24/0 (emulated) | est. mid-Dec 2026 to early Jan 2027 |
+| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 20/20 corpus entries Works (incl. 32-bit GUI & console), 3/3 consecutive runs on both machines, Compatibility Center staleness test & `make phase2-check` 8/8 PASS; full non-root test PC suite rerun pending after late-evening fixes | est. mid-Dec 2026 to late Dec 2026 |
 | 3 | Desktop Shell v1 | Not started (mockup only; KDE Plasma research in progress) | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Not started as a phase (prototypes run in the test image) | est. Feb to Apr 2027 |
 | 5 | Installer & Dual-Boot Excellence | Not started (spec only) | est. Apr to Jun 2027 |
