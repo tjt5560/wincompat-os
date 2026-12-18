@@ -605,3 +605,28 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 60
+
+# Kernel's checked-in hardware baseline comparison report: fails if kernel/baseline/BASELINE_REPORT.md no longer
+# matches the measurements it was generated from (compare-baselines.py --check). The input JSON files live in
+# the git-ignored kernel/baseline/work/, so the entry SKIPs (exit 77) when any of them is missing, e.g. in a
+# fresh checkout. Row labels are the ones in the checked-in report.
+[[test]]
+name = "kernel.baseline.report-check"
+cmd = "W=kernel/baseline/work; for f in baseline-box-guest-meminfo.json baseline-box-wine-guest-meminfo.json baseline-minipc-kvm-systemd.json baseline-minipc-kvm-wine.json; do test -r $W/$f || { echo \"SKIP: $W/$f missing (git-ignored measurement)\"; exit 77; }; done; python3 kernel/baseline/compare-baselines.py \"systemd (box TCG)=$W/baseline-box-guest-meminfo.json\" \"wine (box TCG)=$W/baseline-box-wine-guest-meminfo.json\" \"systemd (test PC KVM)=$W/baseline-minipc-kvm-systemd.json\" \"wine (test PC KVM)=$W/baseline-minipc-kvm-wine.json\" --check kernel/baseline/BASELINE_REPORT.md"
+expect_stdout = ["compare-baselines: OK"]
+forbid_stdout = ["Traceback", "--- kernel/baseline/BASELINE_REPORT.md"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Lint of testing/smoke/suite.toml (testing/ci/test_suite_lint.py): duplicate names, missing name/cmd/tags,
+# bad timeout, unknown tags, bad expected_failure, and new pinned-count expects. unittest writes to stderr;
+# smoke.py checks stdout and stderr combined.
+[[test]]
+name = "testing.smoke.suite-lint"
+cmd = "python3 -m unittest testing/ci/test_suite_lint.py"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 60

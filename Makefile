@@ -4,6 +4,7 @@
 #   make smoke      fast smoke suite (testing/smoke/suite.toml, tag "fast")
 #   make boot       build initramfs and boot it in QEMU (WCOS kernel if built, else distro)
 #   make smoke-all  fast + slow suites (includes QEMU boots)
+#   make smoke-trend  offline smoke trend and flake report (TREND_ARGS passes options through)
 #   make kernel     build the WCOS kernel from kernel.org sources (~4 min on 8 cores)
 #   make mockup     re-render the shell mockup screenshots
 #   make fixtures   rebuild PE fixtures (needs mingw-w64)
@@ -44,6 +45,10 @@ endif
 	$(MAKE) -C compat/peloader test
 smoke: all
 	python3 testing/smoke/smoke.py --tags fast
+# Offline smoke trend and flake report over testing/results (testing/smoke/trend_report.py).
+# TREND_ARGS="--recent 50 --runner box --format json" etc.
+smoke-trend:
+	python3 testing/smoke/trend_report.py --results-dir testing/results $(TREND_ARGS)
 smoke-all: all
 	python3 testing/smoke/smoke.py --tags fast,slow
 boot:
@@ -92,4 +97,4 @@ deps:
 clean:
 	$(MAKE) -C compat/peloader clean
 	rm -rf testing/results
-.PHONY: all rust-check rust-fuzz test smoke smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python test-contracts install-hooks ci-local
+.PHONY: all rust-check rust-fuzz test smoke smoke-trend smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python test-contracts install-hooks ci-local
