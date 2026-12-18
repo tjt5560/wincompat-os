@@ -116,7 +116,39 @@ class Scripts(unittest.TestCase):
 
     def test_ci_local_runs_jobs_unprivileged(self):
         self.assertIn("RUN useradd -m -u 1001 -U -s /bin/bash ci", DOCKERFILE.read_text())
-        self.assertIn('local useropt=(--user 1001:1001 -e HOME=/home/ci)', CI_LOCAL.read_text())
+        self.assertEqual(self.user_opts("podman", 0), ["--user", "1001:1001", "-e", "HOME=/home/ci"])
+        self.assertIn('container_user_opts "$ENGINE" "$(id -u)" "$(id -g)"', CI_LOCAL.read_text())
+
+    @staticmethod
+    def user_opts(engine, uid, gid=None):
+        """Run container_user_opts from ci_local.sh without running ci-local itself."""
+        text = CI_LOCAL.read_text()
+        start = text.index("container_user_opts() {")
+        end = text.index("\n}\n", start) + 3
+        gid = uid if gid is None else gid
+        r = subprocess.run(["bash", "-c", text[start:end] + '\ncontainer_user_opts "$1" "$2" "$3"', "_",
+                            engine, str(uid), str(gid)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.split()
+
+    def test_ci_local_rootless_podman_keeps_host_uid(self):
+        # Rootless podman: --userns=keep-id so the process is the host uid and owns the bind-mounted checkout.
+        for engine in ("podman", "/usr/bin/podman"):
+            opts = self.user_opts(engine, 1000)
+            self.assertIn("--userns=keep-id", opts, engine)
+            self.assertEqual(opts[opts.index("--user") + 1], "1000:1000", engine)
+            self.assertLess(opts.index("--userns=keep-id"), opts.index("--user"), engine)
+        opts = self.user_opts("podman", 1000, 1001)
+        self.assertEqual(opts[opts.index("--user") + 1], "1000:1001")
+
+    def test_ci_local_no_keep_id_for_docker_or_root_podman(self):
+        for engine in ("docker", "/usr/bin/docker"):
+            for uid in (0, 1000):
+                self.assertNotIn("--userns=keep-id", self.user_opts(engine, uid), (engine, uid))
+        self.assertEqual(self.user_opts("docker", 1000), ["--user", "1000:1000", "-e", "HOME=/tmp"])
+        for engine in ("podman", "docker"):
+            self.assertNotIn("--userns=keep-id", self.user_opts(engine, 0), engine)
+            self.assertEqual(self.user_opts(engine, 0), ["--user", "1001:1001", "-e", "HOME=/home/ci"])
 
     def test_ci_local_prints_commit_verdict(self):
         text = CI_LOCAL.read_text()

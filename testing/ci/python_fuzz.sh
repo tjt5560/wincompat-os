@@ -7,7 +7,7 @@
 #
 # 1. hypothesis: a small property check (testing/ci/hypothesis_check.py) run with the venv python.
 # 2. atheris: the security team's Python fuzz targets that support '--atheris' (fuzz_archive,
-#    fuzz_ipc, fuzz_manifest, fuzz_fw_policy) each run coverage-guided for a short budget. The
+#    fuzz_ipc, fuzz_manifest, fuzz_broker_config, fuzz_fw_policy) each run coverage-guided for a short budget. The
 #    seeded standalone drivers stay the smoke default; this only adds the atheris engine.
 #    fuzz_rules.py has no atheris mode, so it is not run here.
 # The venv has no system site-packages, so the distro python3-yara module is appended to sys.path.
@@ -41,6 +41,7 @@ TARGETS=(
   security/scanner-proto/tests/fuzz_archive.py
   security/scanner-proto/tests/fuzz_ipc.py
   security/scanner-proto/tests/fuzz_manifest.py
+  security/scanner-proto/tests/fuzz_broker_config.py
   security/firewall/tests/fuzz_fw_policy.py
 )
 ok=0

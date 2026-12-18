@@ -29,6 +29,24 @@ ALL_JOBS="build-test boot change-gate fuzz tsan rust"
 die() { echo "ci-local: $*" >&2; exit 2; }
 engine_detect() { local e; for e in podman docker; do command -v "$e" >/dev/null 2>&1 && { echo "$e"; return 0; }; done; return 1; }
 
+# User options for the job container, one per line.
+# Root host: the Dockerfile 'ci' user (1001:1001), unprivileged like the runner; the checkout is chowned to it.
+# Non-root host: --user <uid>:<gid> so the job runs as the host user. With rootless podman that uid would
+# otherwise be mapped to a subordinate uid, and container uid 0 (the host user, owner of the bind-mounted
+# checkout) would not be the process uid, so the job could not write to its checkout. --userns=keep-id maps
+# the host user to the same uid inside the container, so the process is uid=<host uid> (non-root) and owns
+# the checkout. docker has no --userns=keep-id, and root podman needs no mapping, so both stay unchanged.
+# HOME=/tmp is writable by any uid; run-job.sh also falls back to a temp HOME if HOME is not writable.
+container_user_opts() {
+  local engine="$1" uid="$2" gid="$3"
+  if [ "$uid" -eq 0 ]; then
+    printf '%s\n' --user 1001:1001 -e HOME=/home/ci
+    return 0
+  fi
+  if [ "$(basename "$engine")" = podman ]; then printf '%s\n' --userns=keep-id; fi
+  printf '%s\n' --user "$uid:$gid" -e HOME=/tmp
+}
+
 cmd_run() {
   local ENGINE="" JOBS="$ALL_JOBS" BASE="" OUT="" KCACHE="" FUZZ=60 KEEP=0
   while [ $# -gt 0 ]; do case "$1" in
@@ -80,9 +98,9 @@ cmd_run() {
     if [ "$j" = tsan ] && [ -w /proc/sys/vm/mmap_rnd_bits ]; then   # ci.yml: sudo sysctl -w vm.mmap_rnd_bits=28
       rnd_old="$(cat /proc/sys/vm/mmap_rnd_bits)"; echo 28 > /proc/sys/vm/mmap_rnd_bits
     fi
-    local useropt=(--user 1001:1001 -e HOME=/home/ci)   # unprivileged, like the runner (Dockerfile 'ci' user)
-    if [ "$(id -u)" -eq 0 ]; then chown -R 1001:1001 "$d"; [ "$j" = boot ] && chown -R 1001:1001 "$KDIR"
-    else useropt=(--user "$(id -u):$(id -g)" -e HOME=/tmp); fi
+    local useropt=()
+    mapfile -t useropt < <(container_user_opts "$ENGINE" "$(id -u)" "$(id -g)")
+    if [ "$(id -u)" -eq 0 ]; then chown -R 1001:1001 "$d"; [ "$j" = boot ] && chown -R 1001:1001 "$KDIR"; fi
     echo "ci-local: === $j"
     "$ENGINE" run --rm --network host "${useropt[@]}" -v "$d:/work" -w /work "${envs[@]}" "${extra[@]}" "$IMG" \
       testing/ci/container/run-job.sh "$j" > "$OUT/$j.log" 2>&1; rc=$?

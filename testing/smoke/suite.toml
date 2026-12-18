@@ -154,7 +154,7 @@ timeout = 120
 name = "testing.fuzz-tools.python"
 cmd = "testing/ci/python_fuzz.sh 3"
 requires = ["python3", "bash"]
-expect_stdout = ["hypothesis-check: OK", "python-fuzz: atheris 4/4 targets OK", "python-fuzz: OK"]
+expect_stdout = ["hypothesis-check: OK", "python-fuzz: atheris 5/5 targets OK", "python-fuzz: OK"]
 forbid_stdout = ["SKIP: python-fuzz", "fell back to the seeded loop"]
 tags = ["fast", "testing", "fuzz"]
 timeout = 120
@@ -557,4 +557,28 @@ requires = ["python3", "cargo"]
 expect_stdout = ["parity: ", " agree ", ", 0 differ"]
 forbid_stdout = ["parity: FAIL", "Traceback"]
 tags = ["fast", "security", "rust"]
+timeout = 300
+
+# Kernel's zero-sudo power-loss / crash-recovery test: offline unit tests of power-loss-test.sh log
+# checks (--check-logs on saved boot logs, missing-image SKIP exit 77). No QEMU. Box: 7 passed in ~0.4 s.
+[[test]]
+name = "kernel.systemd-image.power-loss-unit"
+cmd = "python3 kernel/systemd-image/tests/test_power_loss.py"
+expect_stdout = ["test_power_loss: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's power-loss test: boots a qcow2 overlay of the prebuilt systemd image, SIGKILLs QEMU after
+# wcos-firewall.service, reboots the same overlay and checks ext4 journal recovery. The script itself
+# exits 77 with "SKIP:" when the image is missing; OVMF is skipped here like boot.qemu.systemd-image.
+# Kernel reported about 43 s on the box under TCG.
+[[test]]
+name = "boot.qemu.power-loss"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; kernel/systemd-image/power-loss-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["power-loss-test: ", " passed, 0 failed"]
+forbid_stdout = ["  FAIL "]
+tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 300
