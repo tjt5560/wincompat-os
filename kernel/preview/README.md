@@ -43,3 +43,13 @@ kernel/preview/work/wcos-vm-preview-systemd-0.1.0-preview/run-wcos-vm.sh --seria
 - Large output artifacts stay in `kernel/preview/work/` (git-ignored via `work/`
   and `*.qcow2` / `*.tar.*`).
 - Set `SOURCE_DATE_EPOCH` for byte-for-byte reproducible manifests and archives.
+
+## Release Preflight Verification
+
+Before cutting a tester preview, run `verify-preview-release.sh` against both archives (or bundle directories) to verify `.sha256` sidecars, safe tar member layout, bundle cleanliness (no stray overlays/logs), `SHA256SUMS`, `MANIFEST.json` schema, and both Linux/Windows launchers in one command:
+
+```bash
+bash kernel/preview/verify-preview-release.sh \
+  kernel/preview/work/wcos-vm-preview-systemd-0.1.0-preview.tar.zst \
+  kernel/preview/work/wcos-vm-preview-wine-0.1.0-preview.tar.zst
+```

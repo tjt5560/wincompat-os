@@ -171,5 +171,24 @@ PYEOF
 check "run-wcos-vm.ps1 supports code-only OVMF fallback for official Windows QEMU" grep -q "code-only" "$RUN_PS1"
 check "run-wcos-vm.ps1 quotes Start-Process ArgumentList for paths with spaces" grep -q "quotedArgs" "$RUN_PS1"
 
+VERIFY_REL="$PREV/verify-preview-release.sh"
+check "bash -n verify-preview-release.sh" bash -n "$VERIFY_REL"
+if command -v shellcheck >/dev/null 2>&1; then
+  check "shellcheck verify-preview-release.sh" shellcheck "$VERIFY_REL"
+fi
+check "verify-preview-release passes on valid systemd + wine bundles and archive"   bash "$VERIFY_REL" --skip-launcher-check "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz" "$BW"
+# Stray file cleanliness rejection
+STRAY_DIR="$TMP/stray-bundle"
+cp -r "$BW" "$STRAY_DIR"
+touch "$STRAY_DIR/overlay.qcow2"
+check "verify-preview-release rejects bundle with stray overlay.qcow2" bash -c '! bash "$1" --skip-launcher-check "$2" >/dev/null 2>&1' _ "$VERIFY_REL" "$STRAY_DIR"
+# Tampered sidecar .sha256 rejection
+BAD_ARC="$TMP/bad-arc"
+mkdir -p "$BAD_ARC"
+cp "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz" "$BAD_ARC/"
+printf '%064d  wcos-vm-preview-systemd-0.0.1-test.tar.gz
+' 0 > "$BAD_ARC/wcos-vm-preview-systemd-0.0.1-test.tar.gz.sha256"
+check "verify-preview-release rejects archive with mismatched .sha256 sidecar" bash -c '! bash "$1" --skip-launcher-check "$2" >/dev/null 2>&1' _ "$VERIFY_REL" "$BAD_ARC/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
+
 echo "test_package_vm_preview: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

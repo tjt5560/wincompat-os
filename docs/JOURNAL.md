@@ -65,6 +65,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 - **Kernel:** verified `power-loss-test.sh --accel kvm` as non-root `wcos` on the test PC for both `wcos-systemd.qcow2` and `wcos-wine.qcow2` (`13 passed, 0 failed` each in `20.2 s` total); exercised `kernel/preview/run-wcos-vm.ps1` on native Windows PowerShell 5.1 + Windows QEMU 11.1.94 (WHPX), caught & fixed two real Windows quirks (code-only `edk2-x86_64-code.fd` fallback when `edk2-i386-vars.fd` is absent, and `Start-Process -ArgumentList` quoting for paths with spaces), and live-booted the `systemd` preview bundle on Windows WHPX to `WCOS-SYSTEMD-OK` (`bless=good`, `103.7 MiB` idle RAM) in `9.2 s` wall time.
 
 - 7:59 PM ET · Compat — Pinned PeaZip 11.5.0 portable x64 (Lazarus LCL, LGPL-3.0-or-later, 494-file manifest) in `compat/apps/corpus.toml`, added `peazip-archive-roundtrip`/`peazip-window`/`peazip-close` to `kernel/boot/guest/wcos-wine-tests.sh`, verified live in non-root QEMU TCG (`-snapshot`, `37 passed, 0 failed, 0 skipped` on `ccb315dc`), and regenerated `COMPATIBILITY_STATUS.md` (19/19 Works) and `PE_COVERAGE_REPORT.md` (20/20 binaries, 104 DLLs, 5,849 APIs).
+- **Kernel:** re-packaged both `systemd` (`116M`) and `wine` (`439M`) `.tar.zst` preview archives carrying `67bcd68` (`run-wcos-vm.ps1` fixes) and added `kernel/preview/verify-preview-release.sh` preflight verifier + offline unit tests (`test_package_vm_preview: 42 passed, 0 failed`; live preflight on both `.tar.zst` archives: `24 passed, 0 failed`).
 
 ## 2026-12-16 (Wednesday)
 
