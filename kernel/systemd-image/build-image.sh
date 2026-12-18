@@ -15,7 +15,9 @@
 #      (slot A gets wcos.abtest=<mode>, slot B wcos.abtest=observe; see ab-rollback-test.sh).
 #      WCOS_WINE=1 builds the Wine variant work/wcos-systemd-wine.img (own rootfs dir work/rootfs-wine,
 #      amd64+i386, Debian Wine + python3-yara, Compat's launcher, sudo rule, wcos-wine binfmt entry,
-#      7zr.exe; ROOT_MB default 2816; keeps one .prev; see WINE_IN_SYSTEMD_IMAGE.md). Default: 0.
+#      7zr.exe, read-only /usr/share/wcos/wine-prefix-template; ROOT_MB default 2816; keeps one .prev;
+#      see WINE_IN_SYSTEMD_IMAGE.md). Default: 0.
+#      WCOS_WINE_TEMPLATE=0 skips building /usr/share/wcos/wine-prefix-template (default: 1 when WCOS_WINE=1).
 #      IMG_OUT=<path> writes the image somewhere else (the Wine variant refuses the base/abtest names).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
@@ -25,6 +27,8 @@ case "$AB_TEST" in ""|bootcheck|watchdog) ;; *) echo "AB_TEST must be bootcheck 
 [ -z "$AB_TEST" ] || IMG="$WORK/wcos-systemd-abtest.img"
 WCOS_WINE="${WCOS_WINE:-0}"
 case "$WCOS_WINE" in 0|1) ;; *) echo "WCOS_WINE must be 0 or 1"; exit 1;; esac
+WCOS_WINE_TEMPLATE="${WCOS_WINE_TEMPLATE:-1}"
+case "$WCOS_WINE_TEMPLATE" in 0|1) ;; *) echo "WCOS_WINE_TEMPLATE must be 0 or 1"; exit 1;; esac
 ESP_PART="$WORK/esp.part"; ROOT_PART="$WORK/root.part"; ARCHS=""; DEF_ROOT_MB=1536
 if [ "$WCOS_WINE" = 1 ]; then
   [ -z "$AB_TEST" ] || { echo "WCOS_WINE=1 cannot be combined with AB_TEST"; exit 1; }
@@ -56,6 +60,7 @@ PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,systemd-boot,dbus,util-linux,mo
 WINE_PKGS="wine,wine64,wine32:i386,fonts-dejavu-core,sudo,python3-yara"
 [ "$WCOS_WINE" != 1 ] || PKGS="$PKGS,$WINE_PKGS"
 WD="$HERE/wine"; L="$ROOT/compat/launcher"; APP7="$ROOT/kernel/boot/work/apps/7zr.exe"
+WINE_TPL="$ROOT/kernel/boot/build-wine-prefix-template.sh"
 if [ "$WCOS_WINE" = 1 ]; then
   # host-side checks before any sudo: free disk, launcher files, sudoers syntax, pinned 7zr.exe
   free_gb=$(( $(df -Pk "$HERE" | awk 'NR==2{print $4}') / 1048576 ))
@@ -73,6 +78,9 @@ if [ "$WCOS_WINE" = 1 ]; then
   for t in x86_64-w64-mingw32-strip i686-w64-mingw32-strip x86_64-w64-mingw32-objdump i686-w64-mingw32-objdump; do
     command -v "$t" >/dev/null 2>&1 || { echo "WCOS_WINE=1: missing $t (mingw-w64 binutils, needed to strip Wine PE debug info)"; exit 1; }
   done
+  if [ "$WCOS_WINE_TEMPLATE" = 1 ]; then
+    [ -x "$WINE_TPL" ] || { echo "WCOS_WINE=1: missing executable ${WINE_TPL#"$ROOT"/}"; exit 1; }
+  fi
 fi
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
@@ -208,6 +216,7 @@ sudo mv "$T/esp.img" "$ESP_PART"; sudo rm -rf "$T"
 # 231 + 216 MiB. Only files that still have .debug_* sections are stripped: mingw strip rewrites
 # the PE TimeDateStamp on every run, so re-stripping a cached rootfs would change the image.
 if [ "$WCOS_WINE" = 1 ]; then
+  stripped_any=0
   for spec in "x86_64-linux-gnu/wine/x86_64-windows x86_64-w64-mingw32" "i386-linux-gnu/wine/i386-windows i686-w64-mingw32"; do
     read -r rel tc <<<"$spec"; d="$DIR/usr/lib/$rel"
     sudo test -d "$d" || { echo "WCOS_WINE=1: missing Wine PE directory /usr/lib/$rel in the staged rootfs"; exit 1; }
@@ -223,6 +232,7 @@ if [ "$WCOS_WINE" = 1 ]; then
     done < <(sudo find "$d" -type f -print0)
     if [ "${#todo[@]}" -gt 0 ]; then
       sudo "${tc}-strip" --strip-debug "${todo[@]}" || { echo "WCOS_WINE=1: ${tc}-strip --strip-debug failed in /usr/lib/$rel"; exit 1; }
+      stripped_any=1
     fi
     left=0
     while IFS= read -r -d '' f; do
@@ -232,6 +242,13 @@ if [ "$WCOS_WINE" = 1 ]; then
     [ "$left" = 0 ] || { echo "WCOS_WINE=1: $left files in /usr/lib/$rel still have .debug_* sections after strip"; exit 1; }
     echo "wine PE debug strip: /usr/lib/$rel after  $(sudo du -sh "$d" | cut -f1) (${#todo[@]} files stripped)"
   done
+  # Pre-populate the read-only Wine prefix template (/usr/share/wcos/wine-prefix-template) after
+  # PE debug stripping so symlink-deduped builtins match the stripped DLLs byte-for-byte.
+  # Compat's wcos-run-helper copies this into wcos-app's 0700 prefix on first launch instead of
+  # running a ~56 s wineboot -i in QEMU.
+  if [ "$WCOS_WINE_TEMPLATE" = 1 ]; then
+    FORCE_WINE_TEMPLATE="${FORCE_WINE_TEMPLATE:-$stripped_any}" "$WINE_TPL" "$DIR"
+  fi
 fi
 
 # 4) root ext4 from the rootfs dir

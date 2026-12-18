@@ -118,7 +118,7 @@ ok("tmpfiles: d /var/lib/wcos-app/.wcos 0700 wcos-app wcos-app", ["d", "/var/lib
 ok("tmpfiles: d /var/lib/wcos-app/.wcos/prefix 0700 wcos-app wcos-app", ["d", "/var/lib/wcos-app/.wcos/prefix", "0700", "wcos-app", "wcos-app", "-"] in tf_lines)
 ok("prefix dir line comes after its parent .wcos line", [l[1] for l in tf_lines if len(l) > 1 and l[1].startswith("/var/lib/wcos-app/.wcos")][:2]
    == ["/var/lib/wcos-app/.wcos", "/var/lib/wcos-app/.wcos/prefix"])
-ok("no build-time wineboot or prefix population", "wineboot" not in bi)
+ok("build does not populate per-user /var/lib/wcos-app/.wcos/prefix at build time", "/var/lib/wcos-app/.wcos/prefix" not in bi)
 ok("helper prefix is <home>/.wcos/prefix", 'os.path.join(pw.pw_dir, ".wcos", "prefix")' in helper)
 bf = [l for l in read(os.path.join(W, "wcos-wine.binfmt.conf")).splitlines() if l and not l.startswith("#")]
 ok("binfmt: only the LAUNCHER.md section 7 wcos-wine entry", bf == [":wcos-wine:M::MZ::/usr/bin/wcos-run:F"] and bf[0] in lm)
