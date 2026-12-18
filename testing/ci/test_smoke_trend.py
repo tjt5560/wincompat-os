@@ -302,8 +302,85 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+CORPUS_FIXTURE = """
+[[app]]
+id = "7zip-7zr"
+arch = "x86"
+kind = "console"
+guest_check = "add + extract"
+status = "passes-in-guest (7zr-add-extract-verify PASS)"
+
+[[app]]
+id = "plink"
+arch = "x64"
+kind = "console"
+status = "passes-in-guest (plink-version PASS)"
+
+[[app]]
+id = "curl"
+arch = "x64"
+kind = "console"
+status = "passes-in-guest (curl-version-and-file-download PASS)"
+
+[[app]]
+id = "putty"
+arch = "x64"
+kind = "gui"
+status = "passes-in-guest (putty-config-window PASS)"
+
+[[bundle]]
+id = "notepadpp-x64"
+arch = "x64"
+kind = "gui"
+status = "passes-in-guest (notepadpp-window, notepadpp-close PASS)"
+
+[[bundle]]
+id = "winscp"
+arch = "x86"
+kind = "gui"
+guest_check = "WinSCP.com /help (winscp-console-help); window (winscp-window); close (winscp-close)"
+"""
+APP_CHECKS = {
+    "7zip-7zr": ["7zr-add-extract-verify"],
+    "plink": ["plink-version"],
+    "curl": ["curl-version-and-file-download"],
+    "putty": ["putty-config-window"],
+    "notepadpp-x64": ["notepadpp-window", "notepadpp-close"],
+    "winscp": ["winscp-console-help", "winscp-window", "winscp-close"],
+}
+
+
+def wine_log(apps=None, checks=None, ansi=False):
+    """Real-style guest log. apps: {app: PASS|FAIL|SKIP}; checks: {check: status} overrides."""
+    lines = ["WCOS-GUEST: kernel 7.3.9-wcos", "WCOS-WINE: CHECK disk-space PASS (0s) - 5484 MB free"]
+    st = {a: "PASS" for a in APP_CHECKS}
+    st.update(apps or {})
+    per = {}
+    for a, names in APP_CHECKS.items():
+        if st.get(a) is None:
+            continue
+        for c in names:
+            per[c] = st[a]
+    per.update(checks or {})
+    for c, v in per.items():
+        line = f"WCOS-WINE: CHECK {c} {v} (1s) - detail"
+        lines.append(("\x1b[32m" + line + "\x1b[0m\r") if ansi else line)
+    lines += ["WCOS-WINE: summary 9 passed, 0 failed", "WCOS-WINE: done"]
+    return "\n".join(lines) + "\n"
+
+
 class Phase2(TrendCase):
     WINE = "boot.qemu.wine-7zip"
+
+    def setUp(self):
+        super().setUp()
+        self.corpus = pathlib.Path(self.tmp.name) / "corpus.toml"
+        self.corpus.write_text(CORPUS_FIXTURE)
+        self.logs = True
+
+    def write_log(self, d, text):
+        (d / "boot.qemu.wine-7zip.log").write_text(text)
 
     def add_phase_run(self, runner, tests, accel=None, non_root=None, image=None, tags=None, only="", counts=None,
                       git="abc1234"):
@@ -318,7 +395,10 @@ class Phase2(TrendCase):
             extra["images"] = {"kernel/boot/work/rootfs-wine.ext4": {"sha256": image * 8}}
         if counts is not None:
             extra["counts"] = counts
-        return self.add_run(tests, runner=runner, extra=extra)
+        d = self.add_run(tests, runner=runner, extra=extra)
+        if self.logs and any(t[0] == self.WINE and t[1] != "skip" for t in tests):
+            self.write_log(d, wine_log())
+        return d
 
     def green_world(self, box=("pass", "pass", "pass"), pc=("pass", "pass", "pass")):
         for st in box:
@@ -331,6 +411,8 @@ class Phase2(TrendCase):
         self.add_phase_run("minipc-kvm", [("boot.qemu.systemd-image", "pass")], accel="kvm", non_root=True)
 
     def p2(self, *args):
+        if "--corpus" not in args:
+            args = ("--corpus", str(self.corpus)) + tuple(args)
         r = self.tool("--phase2-check", "--format", "json", *args)
         return r, json.loads(r.stdout)
 
@@ -344,7 +426,7 @@ class Phase2(TrendCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(rep["overall"], "PASS")
         self.assertEqual(rep["failed_criteria"], [])
-        self.assertEqual(len(rep["criteria"]), 8)
+        self.assertEqual(len(rep["criteria"]), 10)
         box = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on box")
         self.assertEqual((box["status"], box["streak"]), ("PASS", 3))
         self.assertIn("(same image)", box["detail"])
@@ -424,12 +506,12 @@ class Phase2(TrendCase):
 
     def test_text_md_json_output(self):
         self.green_world()
-        text = self.tool("--phase2-check")  # default format for --phase2-check is text
+        text = self.tool("--phase2-check", "--corpus", str(self.corpus))  # default format for --phase2-check is text
         self.assertEqual(text.returncode, 0, text.stderr)
         self.assertIn("Phase 2 automated check", text.stdout)
         self.assertIn("[PASS] 1. 3 consecutive green boot.qemu.wine-7zip on box streak=3", text.stdout)
         self.assertIn("overall: PASS", text.stdout)
-        md = self.tool("--phase2-check", "--format", "md")
+        md = self.tool("--phase2-check", "--format", "md", "--corpus", str(self.corpus))
         self.assertEqual(md.returncode, 0)
         self.assertIn("# Phase 2 automated check", md.stdout)
         self.assertIn("| # | Criterion | Status | Streak | Runs (oldest first) | Detail |", md.stdout)
@@ -438,7 +520,11 @@ class Phase2(TrendCase):
         r, rep = self.p2()
         self.assertEqual(set(rep) >= {"criteria", "overall", "failed_criteria", "runs_scanned", "not_checked"}, True)
         for c in rep["criteria"]:
-            self.assertEqual(set(c), {"criterion", "status", "streak", "runs", "detail"})
+            self.assertTrue({"criterion", "status", "streak", "runs", "detail"} <= set(c), c)
+        self.assertEqual(rep["not_checked"], ["Phase 2 exit 2 also asks for 5 to 10 apps; only the minimum of 5 is enforced here"])
+        self.assertIn("- Corpus: ", md.stdout)
+        self.assertIn("[PASS] 9. >= 5 corpus apps", text.stdout)
+        self.assertIn("[PASS] 10. at least one 32-bit GUI app", text.stdout)
         self.assertEqual(self.tool("--format", "text").returncode, 2)
         self.assertEqual(self.tool("--phase2-check", "--format", "both").returncode, 2)
         out = self.res.parent / "p2.md"
@@ -489,3 +575,162 @@ class Phase2(TrendCase):
         p2_data = json.loads(run_p2.stdout)
         self.assertEqual(p2_data["overall"], "PASS")
         self.assertEqual(p2_data["failed_criteria"], [])
+
+    # ---------------------------------------------------------- per-app (Phase 2 exits 2 and 3)
+
+    def wine_dirs(self, runner):
+        out = []
+        for d in sorted(self.res.iterdir()):
+            if d.is_dir() and f"-{runner}-" in d.name:
+                data = json.loads((d / "summary.json").read_text())
+                if any(t["name"] == self.WINE for t in data["results"]):
+                    out.append(d)
+        return out
+
+    def set_apps(self, runner, index, apps=None, checks=None, ansi=False):
+        self.write_log(self.wine_dirs(runner)[index], wine_log(apps, checks, ansi))
+
+    def exit2(self, rep):
+        return next(c for c in rep["criteria"] if c["criterion"].endswith("(Phase 2 exit 2)"))
+
+    def exit3(self, rep):
+        return next(c for c in rep["criteria"] if c["criterion"].endswith("(Phase 2 exit 3)"))
+
+    def test_parse_real_style_log_lines(self):
+        text = ("\x1b[2JWCOS-GUEST: kernel\r\n"
+                "WCOS-WINE: CHECK disk-space PASS (0s) - 5484 MB free\r\n"
+                "  | WCOS-WINE: CHECK not-a-line-start?\n"
+                "\x1b[32mWCOS-WINE: CHECK winscp-close FAIL (96s) - exit-path=none\x1b[0m\r\n"
+                "WCOS-WINE: CHECK psftp-version SKIP - no psftp.exe in this rootfs\n"
+                "WCOS-WINE: CHECK plink-version PASS (0s) - plink: Release 0.85\n"
+                "WCOS-WINE: CHECK plink-version FAIL (0s)\n"
+                "WCOS-WINE: summary 1 passed, 2 failed\n")
+        self.assertEqual(trend_report.parse_wine_checks(text), {
+            "disk-space": "PASS", "winscp-close": "FAIL", "psftp-version": "SKIP", "plink-version": "FAIL"})
+        real = ROOT / "testing" / "results" / "20261217-204210-minipc-kvm-7025" / "boot.qemu.wine-7zip.log"
+        if real.is_file():
+            checks = trend_report.parse_wine_checks(real.read_text(errors="replace"))
+            self.assertEqual(checks.get("winscp-window"), "PASS")
+            self.assertEqual(checks.get("7zr-add-extract-verify"), "PASS")
+
+    def test_corpus_mapping_arch_kind(self):
+        apps, err = trend_report.load_corpus_apps(self.corpus, [])
+        self.assertIsNone(err)
+        by = {a["id"]: a for a in apps}
+        self.assertEqual(by["winscp"]["checks"], ["winscp-console-help", "winscp-window", "winscp-close"])
+        self.assertEqual((by["7zip-7zr"]["arch"], by["7zip-7zr"]["kind"]), ("x86", "console"))
+        self.assertEqual(by["notepadpp-x64"]["checks"], ["notepadpp-window", "notepadpp-close"])
+        apps, err = trend_report.load_corpus_apps(pathlib.Path(self.tmp.name) / "missing.toml", [])
+        self.assertIsNone(apps)
+        self.assertIn("corpus not found", err)
+
+    def test_per_app_from_summary_json(self):
+        self.green_world()
+        for runner in ("box", "minipc-kvm"):
+            for d in self.wine_dirs(runner):
+                (d / "boot.qemu.wine-7zip.log").unlink()
+                data = json.loads((d / "summary.json").read_text())
+                for t in data["results"]:
+                    if t["name"] == self.WINE:
+                        t["per_app"] = {"source": "boot.qemu.wine-7zip.log",
+                                        "checks": {c: "PASS" for cs in APP_CHECKS.values() for c in cs}}
+                (d / "summary.json").write_text(json.dumps(data))
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.exit2(rep)["status"], "PASS")
+        self.assertTrue(all(x["per_app_source"] == "summary.json per_app" for x in self.exit2(rep)["runs"]))
+        # recorded per_app wins over the log
+        d = self.wine_dirs("box")[-1]
+        self.write_log(d, wine_log({"winscp": "FAIL"}))
+        r, rep = self.p2()
+        self.assertEqual(self.exit2(rep)["status"], "PASS")
+
+    def test_exit2_pass_lists_apps(self):
+        self.green_world()
+        r, rep = self.p2()
+        c = self.exit2(rep)
+        self.assertEqual(c["status"], "PASS")
+        self.assertEqual(c["apps"], sorted(APP_CHECKS))
+        self.assertEqual(len(c["apps"]), 6)
+        self.assertIn("6 app(s) with 3/3 PASS on both runners", c["detail"])
+        self.assertEqual(r.returncode, 0)
+
+    def test_exit2_fewer_than_five_apps(self):
+        self.green_world()
+        for runner in ("box", "minipc-kvm"):
+            self.set_apps(runner, -1, {"curl": "FAIL", "putty": "SKIP"})
+        r, rep = self.p2()
+        c = self.exit2(rep)
+        self.assertEqual(c["status"], "FAIL")
+        self.assertEqual(len(c["apps"]), 4)
+        self.assertIn("only 4 app(s) qualify on both runners", c["detail"])
+        self.assertEqual(r.returncode, 1)
+
+    def test_exit2_broken_streak_on_one_runner(self):
+        self.green_world()
+        # minipc-kvm middle run of the latest 3: two apps fail -> only 4 apps keep 3/3 there
+        self.set_apps("minipc-kvm", -2, checks={"notepadpp-close": "FAIL", "plink-version": "FAIL"})
+        r, rep = self.p2()
+        c = self.exit2(rep)
+        self.assertEqual(c["status"], "FAIL")
+        self.assertEqual(len(c["apps_by_runner"]["box"]), 6)
+        self.assertEqual(c["apps_by_runner"]["minipc-kvm"], ["7zip-7zr", "curl", "putty", "winscp"])
+        self.assertEqual(len(c["apps"]), 4)
+        self.assertEqual(r.returncode, 1)
+
+    def test_exit2_missing_log(self):
+        self.green_world()
+        (self.wine_dirs("box")[-1] / "boot.qemu.wine-7zip.log").unlink()
+        r, rep = self.p2()
+        self.assertEqual(self.exit2(rep)["status"], "FAIL")
+        self.assertIn("no per-app CHECK lines", self.exit2(rep)["detail"])
+        self.assertEqual(r.returncode, 1)
+
+    def test_exit2_different_images_fail(self):
+        self.green_world()
+        d = self.wine_dirs("box")[-1]
+        data = json.loads((d / "summary.json").read_text())
+        data["images"]["kernel/boot/work/rootfs-wine.ext4"]["sha256"] = "bb" * 8
+        (d / "summary.json").write_text(json.dumps(data))
+        r, rep = self.p2()
+        self.assertEqual(self.exit2(rep)["status"], "FAIL")
+        self.assertIn("different rootfs-wine images", self.exit2(rep)["detail"])
+
+    def test_exit3_pass(self):
+        self.green_world()
+        r, rep = self.p2()
+        c = self.exit3(rep)
+        self.assertEqual(c["status"], "PASS")
+        self.assertEqual(c["gui_32"], {"box": ["winscp"], "minipc-kvm": ["winscp"]})
+        self.assertEqual(c["console_32"], {"box": ["7zip-7zr"], "minipc-kvm": ["7zip-7zr"]})
+        self.assertEqual(r.returncode, 0)
+
+    def test_exit3_missing_32bit_gui(self):
+        self.green_world()
+        self.set_apps("box", -1, checks={"winscp-close": "FAIL"})
+        r, rep = self.p2()
+        c = self.exit3(rep)
+        self.assertEqual(c["status"], "FAIL")
+        self.assertEqual(c["gui_32"]["box"], [])
+        self.assertIn("box", c["detail"])
+        self.assertIn("no passing 32-bit GUI app", c["detail"])
+        self.assertEqual(r.returncode, 1)
+
+    def test_exit3_missing_32bit_console(self):
+        self.green_world()
+        self.set_apps("minipc-kvm", -1, {"7zip-7zr": "SKIP"}, ansi=True)
+        r, rep = self.p2()
+        c = self.exit3(rep)
+        self.assertEqual(c["status"], "FAIL")
+        self.assertEqual(c["console_32"]["minipc-kvm"], [])
+        self.assertIn("no passing 32-bit console/CLI app", c["detail"])
+        self.assertEqual(r.returncode, 1)
+
+    def test_missing_corpus_fails_exits_2_and_3(self):
+        self.green_world()
+        r, rep = self.p2("--corpus", str(pathlib.Path(self.tmp.name) / "nope.toml"))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.exit2(rep)["status"], "FAIL")
+        self.assertEqual(self.exit3(rep)["status"], "FAIL")
+        self.assertIn("corpus not found", self.exit2(rep)["detail"])
+        self.assertEqual(len(rep["criteria"]), 10)

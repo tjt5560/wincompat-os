@@ -401,9 +401,13 @@ def latest_fast_smoke_check(runs):
                       + ", ".join(f"{c.get(k, 0)} {k}" for k in ("pass", "fail", "skip"))}
 
 
-def phase2_check(results_dir):
+def phase2_check(results_dir, corpus=None):
     warnings = []
     runs = phase2_runs(results_dir, warnings)
+    corpus = DEFAULT_CORPUS if corpus is None else corpus
+    apps, corpus_err = load_corpus_apps(corpus, warnings)
+    if corpus_err:
+        warnings.append(corpus_err)
     criteria = [
         streak_check(runs, "box", False),
         streak_check(runs, "minipc-kvm", True),
@@ -414,6 +418,8 @@ def phase2_check(results_dir):
         latest_result_check(runs, "compat.compat-center",
                             "latest compat.compat-center result passes (Phase 2 exit 4 staleness test)"),
         latest_result_check(runs, "boot.qemu.systemd-image", "latest boot.qemu.systemd-image run passes"),
+        per_app_streak_check(results_dir, runs, apps, corpus_err, warnings),
+        bit32_check(results_dir, runs, apps, corpus_err, warnings),
     ]
     failed = [c["criterion"] for c in criteria if c["status"] != "PASS"]
     return {
@@ -423,13 +429,204 @@ def phase2_check(results_dir):
         "criteria": criteria,
         "failed_criteria": failed,
         "overall": "PASS" if not failed else "FAIL",
+        "corpus": str(corpus),
+        "corpus_apps": len(apps) if apps is not None else 0,
         "not_checked": [
-            "per-app 3-run streaks for 5 to 10 apps (Phase 2 exit 2): summary.json records boot.qemu.wine-7zip as one test, not per app",
-            "32-bit GUI and console app passes (Phase 2 exit 3): not recorded as separate smoke results",
+            "Phase 2 exit 2 also asks for 5 to 10 apps; only the minimum of 5 is enforced here",
         ],
         "warnings": warnings,
     }
 
+
+# ---------------------------------------------------------------- per-app outcomes (Phase 2 exits 2 and 3)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEFAULT_CORPUS = REPO_ROOT / "compat" / "apps" / "corpus.toml"
+WINE_TEST = "boot.qemu.wine-7zip"
+WINE_LOG = "boot.qemu.wine-7zip.log"
+MIN_APPS = 5
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+CHECK_RE = re.compile(r"WCOS-WINE: CHECK (\S+) (PASS|FAIL|SKIP)(?=\s|$)")
+CHECK_TOKEN_RE = re.compile(r"(?<![\w-])[a-z0-9]+(?:-[a-z0-9]+)+(?![\w-])")
+ARCH32 = frozenset({"x86", "win32", "i386", "i686", "x86_32", "32"})
+CONSOLE_KINDS = frozenset({"console", "cli"})
+
+
+def parse_wine_checks(text):
+    """{check: PASS|FAIL|SKIP} from 'WCOS-WINE: CHECK <name> PASS|FAIL|SKIP' lines (ANSI/CR stripped).
+
+    If a check is printed more than once, FAIL wins over SKIP wins over PASS."""
+    rank = {"PASS": 0, "SKIP": 1, "FAIL": 2}
+    out = {}
+    for line in ANSI_RE.sub("", text.replace("\r", "")).split("\n"):
+        m = CHECK_RE.search(line)
+        if not m:
+            continue
+        name, st = m.group(1), m.group(2)
+        if name not in out or rank[st] > rank[out[name]]:
+            out[name] = st
+    return out
+
+
+def load_corpus_apps(path, warnings):
+    """Corpus apps ([[app]] and [[bundle]]) with arch, kind and the guest check names named in
+    guest_check / status. Returns (apps, error)."""
+    try:
+        import tomllib
+    except ImportError:  # pragma: no cover
+        return None, "tomllib not available (Python 3.11+ needed)"
+    try:
+        data = tomllib.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, f"corpus not found: {path}"
+    except (OSError, ValueError) as e:
+        return None, f"corpus unreadable: {path}: {e}"
+    apps = []
+    for table in ("app", "bundle"):
+        for a in data.get(table, []) if isinstance(data.get(table), list) else []:
+            if not isinstance(a, dict) or not isinstance(a.get("id"), str):
+                continue
+            checks = a.get("checks") if isinstance(a.get("checks"), list) else None
+            if checks is None:
+                checks = []
+                for field in ("guest_check", "status"):
+                    for tok in CHECK_TOKEN_RE.findall(str(a.get(field, ""))):
+                        if tok not in checks:
+                            checks.append(tok)
+            apps.append({"id": a["id"], "arch": str(a.get("arch", "")).lower(),
+                         "kind": str(a.get("kind", a.get("ui", ""))).lower(),
+                         "checks": [c for c in checks if isinstance(c, str)
+                                     and not re.fullmatch(r"[\d-]+", c) and c != "passes-in-guest"]})
+    if not apps:
+        return None, f"corpus has no [[app]] or [[bundle]] entries: {path}"
+    return apps, None
+
+
+def run_checks(results_dir, run, warnings):
+    """Per-check outcomes of boot.qemu.wine-7zip in one run: the result's recorded per_app, else the
+    run's boot.qemu.wine-7zip.log. Returns (checks or None, source)."""
+    t = run["results"].get(WINE_TEST) or {}
+    pa = t.get("per_app")
+    if isinstance(pa, dict) and isinstance(pa.get("checks"), dict) and pa["checks"]:
+        checks = {k: str(v).upper() for k, v in pa["checks"].items()
+                  if isinstance(k, str) and str(v).upper() in ("PASS", "FAIL", "SKIP")}
+        if checks:
+            return checks, "summary.json per_app"
+    log = pathlib.Path(results_dir) / run["dir"] / WINE_LOG
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, "none"
+    checks = parse_wine_checks(text)
+    return (checks, WINE_LOG) if checks else (None, "none")
+
+
+def app_outcomes(apps, checks):
+    """{app id: PASS|FAIL|SKIP} for corpus apps with at least one recorded check in this run.
+
+    An app is FAIL if any of its checks failed, SKIP if none failed but one was skipped, else PASS."""
+    out = {}
+    for a in apps:
+        seen = [checks[c] for c in a["checks"] if c in checks]
+        if not seen:
+            continue
+        out[a["id"]] = "FAIL" if "FAIL" in seen else ("SKIP" if "SKIP" in seen else "PASS")
+    return out
+
+
+def wine_runs_for(runs, runner):
+    seen = []
+    for run in runs:
+        if run["runner"].lower() != runner:
+            continue
+        t = run["results"].get(WINE_TEST)
+        if t is None or t.get("status") == "skip":
+            continue
+        seen.append((run, t))
+    return seen
+
+
+def per_app_streak_check(results_dir, runs, apps, corpus_err, warnings):
+    label = (f">= {MIN_APPS} corpus apps with {STREAK} consecutive PASS in boot.qemu.wine-7zip on both box and "
+             f"minipc-kvm (Phase 2 exit 2)")
+    base = {"criterion": label, "streak": None, "runs": [], "apps": [], "apps_by_runner": {}}
+    if apps is None:
+        return {**base, "status": "FAIL", "detail": corpus_err}
+    problems, rows, qualifying = [], [], {}
+    for runner in ("box", "minipc-kvm"):
+        seen = wine_runs_for(runs, runner)[-STREAK:]
+        if len(seen) < STREAK:
+            problems.append(f"only {len(seen)} non-skipped {WINE_TEST} run(s) on {runner}")
+        per_run = []
+        for run, t in seen:
+            checks, source = run_checks(results_dir, run, warnings)
+            outcomes = app_outcomes(apps, checks) if checks else {}
+            per_run.append(outcomes)
+            info = describe_run(run, t, image=True)
+            info["runner"] = runner
+            info["per_app_source"] = source
+            info["apps"] = outcomes
+            rows.append(info)
+            if checks is None:
+                problems.append(f"{run['dir']}: no per-app CHECK lines ({WINE_LOG} missing or empty)")
+            if t.get("status") != "pass":
+                problems.append(f"{run['dir']}: {WINE_TEST} {t.get('status')}")
+        images = sorted({run["wine_image"] for run, _ in seen if run["wine_image"]})
+        if len(images) > 1:
+            problems.append(f"{runner}: latest {len(seen)} runs used different rootfs-wine images ({', '.join(images)})")
+        ok = sorted(a["id"] for a in apps
+                    if len(per_run) == STREAK and all(o.get(a["id"]) == "PASS" for o in per_run))
+        qualifying[runner] = ok
+    both = sorted(set(qualifying.get("box", [])) & set(qualifying.get("minipc-kvm", [])))
+    if len(both) < MIN_APPS:
+        problems.append(f"only {len(both)} app(s) qualify on both runners (need >= {MIN_APPS})")
+    detail = [f"{len(both)} app(s) with {STREAK}/{STREAK} PASS on both runners: {', '.join(both) or 'none'}"]
+    for runner in ("box", "minipc-kvm"):
+        q = qualifying.get(runner, [])
+        detail.append(f"{runner}: {len(q)} ({', '.join(q) or 'none'})")
+    detail += problems
+    return {**base, "status": "PASS" if not problems else "FAIL", "runs": rows, "apps": both,
+            "apps_by_runner": qualifying, "detail": "; ".join(detail)}
+
+
+def bit32_check(results_dir, runs, apps, corpus_err, warnings):
+    label = ("at least one 32-bit GUI app and one 32-bit console/CLI app pass in the latest "
+             "boot.qemu.wine-7zip run on box and on minipc-kvm (Phase 2 exit 3)")
+    base = {"criterion": label, "streak": None, "runs": [], "gui_32": {}, "console_32": {}}
+    if apps is None:
+        return {**base, "status": "FAIL", "detail": corpus_err}
+    problems, rows, gui, con = [], [], {}, {}
+    for runner in ("box", "minipc-kvm"):
+        seen = wine_runs_for(runs, runner)
+        if not seen:
+            problems.append(f"no non-skipped {WINE_TEST} run on {runner}")
+            gui[runner], con[runner] = [], []
+            continue
+        run, t = seen[-1]
+        checks, source = run_checks(results_dir, run, warnings)
+        outcomes = app_outcomes(apps, checks) if checks else {}
+        info = describe_run(run, t, image=True)
+        info["runner"] = runner
+        info["per_app_source"] = source
+        info["apps"] = outcomes
+        rows.append(info)
+        if checks is None:
+            problems.append(f"{run['dir']}: no per-app CHECK lines ({WINE_LOG} missing or empty)")
+        passed = {k for k, v in outcomes.items() if v == "PASS"}
+        gui[runner] = sorted(a["id"] for a in apps if a["id"] in passed and a["arch"] in ARCH32 and a["kind"] == "gui")
+        con[runner] = sorted(a["id"] for a in apps
+                             if a["id"] in passed and a["arch"] in ARCH32 and a["kind"] in CONSOLE_KINDS)
+        if not gui[runner]:
+            problems.append(f"{runner} ({run['dir']}): no passing 32-bit GUI app")
+        if not con[runner]:
+            problems.append(f"{runner} ({run['dir']}): no passing 32-bit console/CLI app")
+    detail = []
+    for runner in ("box", "minipc-kvm"):
+        detail.append(f"{runner}: 32-bit GUI {', '.join(gui.get(runner, [])) or 'none'}; "
+                      f"32-bit console {', '.join(con.get(runner, [])) or 'none'}")
+    detail += problems
+    return {**base, "status": "PASS" if not problems else "FAIL", "runs": rows, "gui_32": gui,
+            "console_32": con, "detail": "; ".join(detail)}
 
 def fmt_val(v):
     if v is None:
@@ -453,6 +650,12 @@ def phase2_run_text(info):
         parts.append(f"image={fmt_val(info.get('wine_image'))}")
     if "counts" in info:
         parts.append(", ".join(f"{v} {k}" for k, v in info["counts"].items()))
+    if "per_app_source" in info:
+        parts.append(f"per_app={info['per_app_source']}")
+    if "apps" in info:
+        apps = info["apps"]
+        n = {st: sum(1 for v in apps.values() if v == st) for st in ("PASS", "FAIL", "SKIP")}
+        parts.append(f"apps: {n['PASS']} PASS, {n['FAIL']} FAIL, {n['SKIP']} SKIP")
     return " ".join(parts)
 
 
@@ -462,6 +665,7 @@ def render_phase2(rep, fmt):
         L += ["# Phase 2 automated check", "",
               f"- Results dir: {code(rep['results_dir'])}",
               f"- Runs scanned: {rep['runs_scanned']}",
+              f"- Corpus: {code(rep['corpus'])} ({rep['corpus_apps']} apps)",
               f"- Overall: **{rep['overall']}** ({len(rep['failed_criteria'])} failing criterion/criteria)", "",
               "| # | Criterion | Status | Streak | Runs (oldest first) | Detail |",
               "|---:|---|---|---:|---|---|"]
@@ -475,6 +679,7 @@ def render_phase2(rep, fmt):
         L += ["Phase 2 automated check",
               f"results dir: {rep['results_dir']}",
               f"runs scanned: {rep['runs_scanned']}",
+              f"corpus: {rep['corpus']} ({rep['corpus_apps']} apps)",
               f"overall: {rep['overall']} ({len(rep['failed_criteria'])} failing criterion/criteria)", ""]
         for i, c in enumerate(rep["criteria"], 1):
             streak = "" if c["streak"] is None else f" streak={c['streak']}"
@@ -580,6 +785,8 @@ def main(argv=None):
                     help="default md; text is only for --phase2-check")
     ap.add_argument("--phase2-check", action="store_true",
                     help="check Phase 2 automated exit criteria from the recorded smoke results")
+    ap.add_argument("--corpus", default=str(DEFAULT_CORPUS),
+                    help="app corpus for the per-app Phase 2 checks (default: <repo>/compat/apps/corpus.toml)")
     ap.add_argument("--json-out", default=None)
     ap.add_argument("--md-out", default=None)
     ap.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any test is flaky")
@@ -597,7 +804,7 @@ def main(argv=None):
         if fmt == "both":
             print("trend_report: --phase2-check supports --format text, md or json", file=sys.stderr)
             return 2
-        rep = phase2_check(results_dir)
+        rep = phase2_check(results_dir, pathlib.Path(args.corpus))
         for w in rep["warnings"]:
             print(f"trend_report: warning: {w}", file=sys.stderr)
         out = json.dumps(rep, indent=2, sort_keys=True) + "\n" if fmt == "json" else render_phase2(rep, fmt)

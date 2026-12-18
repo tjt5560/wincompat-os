@@ -442,6 +442,37 @@ def label_accel(label):
     return None
 
 
+
+WINE_CHECK_RE = re.compile(r"WCOS-WINE: CHECK (\S+) (PASS|FAIL|SKIP)(?=\s|$)")
+WINE_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def wine_per_app(log_path):
+    """Per-check outcomes of a boot.qemu.wine-7zip log: {"source": <file>, "checks": {name: PASS|FAIL|SKIP}}.
+
+    Read by trend_report.py --phase2-check (which falls back to the log for older runs). If a check is
+    printed more than once, FAIL wins over SKIP wins over PASS. None if the log has no CHECK lines."""
+    try:
+        text = pathlib.Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    rank = {"PASS": 0, "SKIP": 1, "FAIL": 2}
+    checks = {}
+    for line in WINE_ANSI_RE.sub("", text.replace("\r", "")).split("\n"):
+        m = WINE_CHECK_RE.search(line)
+        if m and (m.group(1) not in checks or rank[m.group(2)] > rank[checks[m.group(1)]]):
+            checks[m.group(1)] = m.group(2)
+    return {"source": pathlib.Path(log_path).name, "checks": checks} if checks else None
+
+
+def add_wine_per_app(results, outdir):
+    for r in results:
+        if r.get("name") != "boot.qemu.wine-7zip" or r.get("status") == "skip":
+            continue
+        pa = wine_per_app(outdir / (r.get("copied_log") or "boot.qemu.wine-7zip.log"))
+        if pa:
+            r["per_app"] = pa
+
 def import_one(t, log_path, exit_code, label, outdir, used_names):
     name = t["name"]
     base = {"name": name, "cmd": t["cmd"], "tags": t.get("tags", [])}
@@ -839,6 +870,7 @@ def main():
         summary["imports"] = [{"entry": r["name"], "source_log": r["source_log"],
                                "source_log_sha256": r["source_log_sha256"], "copied_log": r["copied_log"],
                                "exit_code_arg": r["exit"], "wcos_run": r["wcos_run"]} for r in results]
+    add_wine_per_app(results, outdir)
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
     write_junit(results, outdir / "junit.xml", meta, strict_xpass=a.strict_xpass)
     set_latest(results_root, run_id, "latest-import" if importing else "latest")

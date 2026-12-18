@@ -207,7 +207,7 @@ PC Jobs Summary table.
 
 #### Phase 2 check (`--phase2-check`)
 
-`python3 testing/smoke/trend_report.py --phase2-check [--results-dir testing/results] [--format text|md|json]`
+`python3 testing/smoke/trend_report.py --phase2-check [--results-dir testing/results] [--corpus PATH] [--format text|md|json]`
 checks the machine-verifiable Phase 2 criteria against the recorded `testing/results/*/summary.json` files
 (offline, no QEMU). Exit 0 when every criterion passes, 1 when any fails, 2 on usage errors. Default format is
 `text`. Criteria:
@@ -222,8 +222,23 @@ checks the machine-verifiable Phase 2 criteria against the recorded `testing/res
 
 Each row lists the run IDs with status, commit, accel, `non_root` and, for wine-7zip, the `rootfs-wine.ext4`
 sha256 prefix, and says whether the streak runs share the same image and commit. Skipped runs are ignored.
-Per-app streaks (exit 2) and the 32-bit app checks (exit 3) are not recorded per app in `summary.json`, so they
-are listed as not checked. Unit tests: `testing/ci/test_smoke_trend.py`.
+
+6. Phase 2 exit 2: at least 5 corpus apps pass in each of the latest 3 non-skipped `boot.qemu.wine-7zip` runs on
+   `box` and in each of the latest 3 on `minipc-kvm`. The row lists the count and names of the apps that
+   qualify on both runners, and per runner. The 3 runs on a runner must use the same recorded `rootfs-wine.ext4`
+   image. A `boot.qemu.wine-7zip` result other than pass in those runs fails the criterion.
+7. Phase 2 exit 3: in the latest non-skipped `boot.qemu.wine-7zip` run on `box` and on `minipc-kvm`, at
+   least one 32-bit GUI app and at least one 32-bit console/CLI app pass. The row names them per runner.
+
+Per-app outcomes come from the `WCOS-WINE: CHECK <name> PASS|FAIL|SKIP` lines of each run's
+`boot.qemu.wine-7zip.log`. For new runs, `smoke.py` also records them in `summary.json` as
+`"per_app": {"source": ..., "checks": {...}}` on the `boot.qemu.wine-7zip` result, and that copy is used when
+present. Apps and their guest checks come from `compat/apps/corpus.toml` (`[[app]]` and `[[bundle]]`): the
+check names are the hyphenated names written in each entry's `guest_check` and `status`. An app passes in a run
+when at least one of its checks is recorded and all of them are PASS; a FAIL or SKIP on any of its checks means it
+did not pass. 32-bit means `arch` is `x86` (or `win32`/`i386`); GUI means `kind = "gui"`, console means
+`kind = "console"` or `"cli"`. `--corpus PATH` selects another corpus file; if the corpus cannot be read,
+criteria 6 and 7 fail. Unit tests: `testing/ci/test_smoke_trend.py`.
 
 ### Make targets and suite lint
 
