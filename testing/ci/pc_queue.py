@@ -11,6 +11,9 @@ Subcommands:
   prune-cmd Print the safe WSL command to prune job folders older than N days (default 7).
 """
 import argparse
+import contextlib
+import fcntl
+import tempfile
 import datetime
 import hashlib
 import json
@@ -28,6 +31,38 @@ CUTOFF_HOUR = 21
 CUTOFF_MINUTE = 15
 HEADER_PREFIX = "| Team | Job | Est. minutes | Start (America/Toronto) |"
 SEP_PREFIX = "|---|---|---|---|"
+
+
+@contextlib.contextmanager
+def queue_lock(qpath):
+    """Exclusive advisory lock (fcntl.flock) for queue read-modify-write cycles.
+
+    The lock lives in a separate file in the system temp directory, named after the resolved queue path,
+    so replacing the queue file atomically does not drop it and no lock file appears in the repo.
+    Writers (claim, release) take LOCK_EX and wait for each other, so two concurrent claims are
+    serialized and only the first one gets the slot."""
+    key = hashlib.sha256(str(qpath.resolve()).encode()).hexdigest()[:16]
+    lock_path = pathlib.Path(tempfile.gettempdir()) / f"wcos-pc-queue-{key}.lock"
+    with open(lock_path, "a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
+def write_queue(qpath, text):
+    """Write the queue atomically (temp file in the same directory, then os.replace)."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{qpath.name}.", dir=str(qpath.parent))
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, qpath.stat().st_mode & 0o7777)
+        os.replace(tmp, qpath)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 def parse_now(raw=None):
@@ -61,7 +96,9 @@ def parse_queue_table(text):
         s = lines[i].strip()
         if not s:
             break
-        if not (s.startswith("|") and s.endswith("|")):
+        if s.startswith("|") and not s.endswith("|"):
+            raise ValueError(f"malformed queue row at line {i + 1} (no closing '|', truncated?): {lines[i]!r}")
+        if not s.startswith("|"):
             break
         cells = [c.strip() for c in s.strip("|").split("|")]
         if len(cells) != 4:
@@ -134,20 +171,21 @@ def cmd_claim(args):
     if args.est_min <= 0:
         print("pc-queue: --est-min must be a positive integer", file=sys.stderr)
         return 2
-    text = qpath.read_text()
-    lines, sep_idx, rows = parse_queue_table(text)
-    if rows:
-        r = rows[0][1]
-        print(f"pc-queue: cannot claim; slot already held by {r['team']} ({r['job']})", file=sys.stderr)
-        return 1
-    if is_after_cutoff(now) and not args.allow_after_cutoff:
-        print(f"pc-queue: cannot claim after {CUTOFF_HOUR:02d}:{CUTOFF_MINUTE:02d} ET cutoff "
-              f"(now {now.strftime('%Y-%m-%d %H:%M %Z')})", file=sys.stderr)
-        return 1
-    stamp = now.strftime("%Y-%m-%d %H:%M %Z")
-    row = f"| {team} | {job} | {args.est_min} | {stamp} |"
-    lines.insert(sep_idx + 1, row)
-    qpath.write_text("\n".join(lines) + ("\n" if text.endswith("\n") else ""))
+    with queue_lock(qpath):
+        text = qpath.read_text()
+        lines, sep_idx, rows = parse_queue_table(text)
+        if rows:
+            r = rows[0][1]
+            print(f"pc-queue: cannot claim; slot already held by {r['team']} ({r['job']})", file=sys.stderr)
+            return 1
+        if is_after_cutoff(now) and not args.allow_after_cutoff:
+            print(f"pc-queue: cannot claim after {CUTOFF_HOUR:02d}:{CUTOFF_MINUTE:02d} ET cutoff "
+                  f"(now {now.strftime('%Y-%m-%d %H:%M %Z')})", file=sys.stderr)
+            return 1
+        stamp = now.strftime("%Y-%m-%d %H:%M %Z")
+        row = f"| {team} | {job} | {args.est_min} | {stamp} |"
+        lines.insert(sep_idx + 1, row)
+        write_queue(qpath, "\n".join(lines) + ("\n" if text.endswith("\n") else ""))
     print(f"pc-queue: claimed {row}")
     return 0
 
@@ -155,15 +193,20 @@ def cmd_claim(args):
 def cmd_release(args):
     qpath = pathlib.Path(args.queue)
     team = sanitize_cell(args.team, "team")
-    text = qpath.read_text()
-    lines, _, rows = parse_queue_table(text)
-    matches = [idx for idx, r in rows if r["team"].lower() == team.lower()]
-    if not matches:
-        print(f"pc-queue: no active claim for team {team!r}", file=sys.stderr)
-        return 1
-    for idx in reversed(matches):
-        del lines[idx]
-    qpath.write_text("\n".join(lines) + ("\n" if text.endswith("\n") else ""))
+    with queue_lock(qpath):
+        text = qpath.read_text()
+        lines, _, rows = parse_queue_table(text)
+        matches = [idx for idx, r in rows if r["team"].lower() == team.lower()]
+        if not matches:
+            if rows:
+                held = ", ".join(sorted({r["team"] for _, r in rows}))
+                print(f"pc-queue: no active claim for team {team!r}; slot held by {held}", file=sys.stderr)
+            else:
+                print(f"pc-queue: no active claim for team {team!r}; queue is empty", file=sys.stderr)
+            return 1
+        for idx in reversed(matches):
+            del lines[idx]
+        write_queue(qpath, "\n".join(lines) + ("\n" if text.endswith("\n") else ""))
     print(f"pc-queue: released {len(matches)} claim(s) for {team}")
     return 0
 
@@ -251,7 +294,18 @@ def cmd_record(args):
     if not mpath.is_file():
         print(f"pc-queue: manifest not found: {mpath}", file=sys.stderr)
         return 2
-    manifest = json.loads(mpath.read_text())
+    try:
+        manifest = json.loads(mpath.read_text())
+    except (OSError, ValueError) as e:
+        print(f"pc-queue: manifest is not valid JSON: {mpath} ({e})", file=sys.stderr)
+        return 2
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("commit"), str) \
+            or not isinstance(manifest.get("short_sha"), str):
+        print(f"pc-queue: manifest lacks string 'commit'/'short_sha': {mpath}", file=sys.stderr)
+        return 2
+    if args.results_dir and not pathlib.Path(args.results_dir).is_dir():
+        # Warning only: results are sometimes copied back after record runs, so keep exit codes unchanged.
+        print(f"pc-queue: warning: results dir not found: {args.results_dir}", file=sys.stderr)
     commit = manifest["commit"]
     if args.commit and args.commit != commit:
         print(f"pc-queue: commit mismatch: --commit {args.commit} != manifest {commit}", file=sys.stderr)
@@ -353,7 +407,15 @@ def main(argv=None):
     p_pn.set_defaults(func=cmd_prune_cmd)
 
     args = ap.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except FileNotFoundError as e:
+        print(f"pc-queue: file not found: {e.filename}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        # malformed queue table, missing table header, invalid cell, bad --now, bad manifest fields
+        print(f"pc-queue: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

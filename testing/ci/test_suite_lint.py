@@ -11,9 +11,8 @@ Checks
   - every tag is in KNOWN_TAGS
   - expected_failure, when present, is a non-empty string
   - no brittle pinned-count expect_stdout / expect_stderr strings, i.e. strings matching
-    PINNED_PATTERNS, unless the (test name, string) pair is in LEGACY_PINNED_COUNTS. That list holds
-    the pinned expects that were already in suite.toml when the lint was added; do not add to it,
-    make the expect count-free instead (for example " passed, 0 failed").
+    PINNED_PATTERNS, unless the (test name, string) pair is in LEGACY_PINNED_COUNTS. That list is
+    empty now; make the expect count-free instead (for example " passed, 0 failed").
 """
 import pathlib
 import re
@@ -36,25 +35,8 @@ PINNED_PATTERNS = (
 )
 
 # (test name, exact expect string) pairs that pinned a count before this lint existed.
-LEGACY_PINNED_COUNTS = frozenset({
-    ("boot.qemu.distro-kernel", "boot-test: 5 passed, 0 failed"),
-    ("boot.qemu.wcos-kernel", "boot-test: 5 passed, 0 failed"),
-    ("boot.qemu.wine-7zip", "wine-boot-test: 6 passed, 0 failed"),
-    ("boot.qemu.wine-7zip", "WCOS-WINE: summary 25 passed, 0 failed"),
-    ("compat.launcher-scan-step", "test_scan_step cases: 21 passed, 0 skipped, 0 failed"),
-    ("kernel.minipc.run-wcos-unit", "test-run-wcos: 25 passed, 0 failed"),
-    ("kernel.initramfs.no-stale-ko", "test-initramfs-no-stale-ko: 5 passed, 0 failed"),
-    ("kernel.boot.console-check", "test-boot-test-console: 7 passed, 0 failed"),
-    ("kernel.boot.initrd-line", "test-boot-test-initrd-line: 5 passed, 0 failed"),
-    ("kernel.systemd-image.wine-image-unit", "test_wine_image: 50 passed, 0 failed"),
-    ("boot.qemu.systemd-image", "systemd-boot-test: 13 passed, 0 failed"),
-    ("boot.qemu.slot3-security", "systemd-boot-test: 13 passed, 0 failed"),
-    ("boot.qemu.slot3-security", "WCOS-SEC: summary 13 passed, 0 failed"),
-    ("boot.qemu.slot3-security.kvm", "systemd-boot-test: 13 passed, 0 failed"),
-    ("boot.qemu.slot3-security.kvm", "WCOS-SEC: summary 13 passed, 0 failed"),
-    ("boot.qemu.pstore", "pstore-test: 4 passed, 0 failed"),
-    ("boot.qemu.fwcheck", "FWCHECK summary: 53 passed, 0 failed"),
-})
+# All 17 were made count-free, so the list is empty: every pinned-count expect is a finding.
+LEGACY_PINNED_COUNTS = frozenset()
 
 
 def is_pinned(s):
