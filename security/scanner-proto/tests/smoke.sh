@@ -18,6 +18,7 @@ python3 tests/test_dbus_broker.py && echo "dbus_broker OK"
 python3 tests/test_verdict_cache_and_exclusions.py && echo "verdict_cache_exclusions OK"
 python3 tests/test_behavioural_rules.py && echo "behavioural_rules OK"
 python3 tests/test_behavioural_cli.py && echo "behavioural_cli OK"
+python3 tests/test_event_consumer.py && echo "event_consumer OK"
 python3 tests/test_config_reload.py && echo "config_reload OK"
 python3 tests/test_app_id.py && echo "app_id_lookup OK"
 # Bus name claimed first, engine loaded in the background: NotReady (never a verdict) while it loads.

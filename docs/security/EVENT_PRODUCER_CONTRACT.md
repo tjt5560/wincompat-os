@@ -1,0 +1,107 @@
+# M2 BPF-LSM & fanotify Event-Producer Contract (`wcos.security.event.v1`)
+
+Status: **Draft v1 (M2)**. Companion to [security/M2_M4_ROADMAP.md](../../security/M2_M4_ROADMAP.md),
+[docs/security/SECURITY_SUITE_ARCHITECTURE.md](SECURITY_SUITE_ARCHITECTURE.md), and
+[docs/security/ENGINE_BROKER_IPC.md](ENGINE_BROKER_IPC.md).
+
+## 1. Purpose & Trust Boundaries
+
+This contract defines the local-only event stream emitted by the kernel-side **BPF-LSM** process
+monitor and the **fanotify** file-access producer into `wcos-secd`, which enriches events with
+Wine process-map attribution and feeds `BehaviouralEvaluator`
+(`security/scanner-proto/behavioural_rules.py`) and the local alert log reader
+(`security/scanner-proto/behavioural_cli.py`).
+
+Hard rules:
+- **Local-only, zero upload:** Events and alerts stay on-device (`0o600`, no symlinks). Nothing
+  is transmitted off-host.
+- **Broker-derived identity:** `pid`, `ppid`, `uid`, `app_id` (from `/proc/<pid>/cgroup`
+  `app-<id>.scope` or Wine process map), and fanotify file paths (resolved from
+  `/proc/self/fd/<fd>`) are always derived by the kernel/broker, never trusted from unprivileged
+  client metadata.
+- **Fail-closed real-time gate:** On `FAN_OPEN_EXEC_PERM` permission events, if the sandboxed
+  scanner engine is unavailable, timed out, or returns a protocol error, `wcos-secd` replies
+  `FAN_DENY` and reports degraded status (M2 acceptance #8).
+- **Bounded memory under flood:** Ring buffers and per-PID maps are strictly size-capped. On
+  ring-buffer overflow, the producer increments a monotonic `ring_drops` counter rather than
+  growing unbounded queues.
+
+## 2. Event Sources & Event Kinds
+
+| Source (`source`) | Kernel hook / mask | Contract `kind` | Mapped `ProcessEvent.kind` | Notes |
+|---|---|---|---|---|
+| `bpf_lsm` | `bprm_committed_creds` | `exec` | `exec` | Native ELF or Wine PE launch |
+| `bpf_lsm` | `task_alloc` / `sched_process_fork` | `fork` | *(state update only)* | Propagates Wine prefix/wineserver to child PID |
+| `bpf_lsm` | `task_free` / `sched_process_exit` | `exit` | `exit` | Immediately frees per-PID & Wine-map state |
+| `bpf_lsm` | `inode_rename` | `rename` | `rename` | Carries canonical `path` and `dst_path` |
+| `bpf_lsm` | `inode_unlink` | `unlink` | `unlink` | Carries canonical `path` |
+| `bpf_lsm` | `socket_connect` | `connect` | *(telemetry/firewall hook)* | Local metadata (`dst_addr`, `dst_port`, `proto`) |
+| `fanotify` | `FAN_CLOSE_WRITE` | `write` | `write` | Path resolved via `/proc/self/fd/<fd>` |
+| `fanotify` | `FAN_OPEN_EXEC_PERM` | `open_exec_perm` | `exec` | Synchronous fail-closed scan gate |
+
+## 3. Canonical Record Schema (`wcos.security.event.v1`)
+
+Each line in the local JSONL adapter (max `16384` bytes, UTF-8, no NUL bytes, no `NaN`/`Infinity`)
+is a JSON object with:
+
+```json
+{
+  "schema": "wcos.security.event.v1",
+  "seq": 1042,
+  "ts": 1734470400.125,
+  "source": "fanotify",
+  "kind": "write",
+  "pid": 4201,
+  "ppid": 4180,
+  "uid": 1000,
+  "app_id": "app-wine.scope",
+  "exe": "/usr/bin/wine64",
+  "path": "/home/wcos-user/Documents/report_0.docx",
+  "dst_path": "",
+  "bytes_written": 4096,
+  "ring_drops": 0,
+  "wine": {
+    "pid": 4201,
+    "wineserver_pid": 4180,
+    "prefix": "/home/wcos-user/.wine",
+    "pe_path": "C:\\Users\\wcos-user\\Downloads\\locker.exe"
+  }
+}
+```
+
+Required fields: `schema` (`"wcos.security.event.v1"`), `ts` (finite number), `source`
+(`"bpf_lsm"` or `"fanotify"`), `kind` (from Section 2), `pid` (positive integer).
+
+Optional fields: `seq` (non-negative int), `ppid`, `uid`, `app_id`, `exe`, `path`, `dst_path`,
+`bytes_written`, `ring_drops` (non-negative int), `wine` (object or `null`).
+
+## 4. Wine Process-Map Attribution
+
+Per `security/M2_M4_ROADMAP.md` (M2 process monitor & acceptance #3), Windows apps running under
+Wine and native Linux processes appear in one unified view:
+
+- `wine.pid`: Linux PID of the Wine process (must match top-level `pid` when present).
+- `wine.wineserver_pid`: Linux PID of the owning `wineserver` instance (positive int).
+- `wine.prefix`: Canonical `WINEPREFIX` directory path (e.g. `/home/wcos-user/.wine`).
+- `wine.pe_path`: PE image path (Windows or POSIX path, e.g. `C:\Program Files\7-Zip\7z.exe`).
+
+Enrichment rules implemented in `security/scanner-proto/event_consumer.py`:
+1. When an event carries a valid `wine` object, `WineProcessMap` records `(pid -> WineProcessInfo)`
+   in an LRU-bounded table (`max_entries=1024`).
+2. On `fork` (`pid = child`, `ppid = parent`), if `ppid` is tracked in `WineProcessMap` and the
+   event does not supply a new `wine` object, the child inherits the parent's `prefix` and
+   `wineserver_pid` until it `exec`s a new PE/ELF or exits.
+3. On `exit`, the PID is removed immediately from both `WineProcessMap` and `BehaviouralEvaluator`.
+4. When adapting a tracked Wine process to `BehaviouralEvaluator`'s `ProcessEvent`:
+   - `app_id` is normalized to `wine:<pe_basename>` (lowercased, bounded to 64 chars) so alerts and
+     exclusions attribute activity to the Windows app rather than generic `wine64-preloader`.
+   - `exe` prefers the Wine `pe_path` when available, falling back to the Linux `exe`.
+   - Alerts emitted for a Wine process carry `wine` attribution (`prefix`, `wineserver_pid`,
+     `pe_path`) alongside standard `BehaviouralAlert` fields when serialized by the consumer.
+
+## 5. Reference Implementation & Verification
+
+- Consumer & Wine process-map enricher: `security/scanner-proto/event_consumer.py`
+- Mock producer, 10,000-exec attribution workload, and CLI integration tests:
+  `security/scanner-proto/tests/test_event_consumer.py` (wired into
+  `security/scanner-proto/tests/smoke.sh`).
