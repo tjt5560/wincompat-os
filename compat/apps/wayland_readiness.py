@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Read-only Phase 3 Wine Wayland / compositor readiness auditor.
+
+Inspects a staged rootfs directory (e.g. kernel/boot/work/rootfs-wine or
+kernel/systemd-image/work/rootfs-wine) or an ext4 image (via /sbin/debugfs,
+zero sudo) and reports:
+  - Wine Wayland/X11/Vulkan/OpenGL driver presence (amd64 + i386)
+  - External shared libraries needed by winewayland.so (amd64 + i386)
+  - EGL, OpenGL/Mesa DRI (including virtio_gpu_dri.so & swrast), and Vulkan ICDs
+  - Wayland compositor, XWayland, seat manager, and screenshot tooling
+  - Launcher env allow-list readiness (WAYLAND_DISPLAY, DISPLAY, XDG_RUNTIME_DIR)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+WINE_DRIVERS: dict[str, list[str]] = {
+    "amd64": [
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winewayland.so",
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winewayland.drv",
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winex11.so",
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winex11.drv",
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winevulkan.so",
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winevulkan.dll",
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-unix/opengl32.so",
+        "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/opengl32.dll",
+    ],
+    "i386": [
+        "/usr/lib/i386-linux-gnu/wine/i386-unix/winewayland.so",
+        "/usr/lib/i386-linux-gnu/wine/i386-windows/winewayland.drv",
+        "/usr/lib/i386-linux-gnu/wine/i386-unix/winex11.so",
+        "/usr/lib/i386-linux-gnu/wine/i386-windows/winex11.drv",
+        "/usr/lib/i386-linux-gnu/wine/i386-unix/winevulkan.so",
+        "/usr/lib/i386-linux-gnu/wine/i386-windows/winevulkan.dll",
+        "/usr/lib/i386-linux-gnu/wine/i386-unix/opengl32.so",
+        "/usr/lib/i386-linux-gnu/wine/i386-windows/opengl32.dll",
+    ],
+}
+
+WAYLAND_LIBS: dict[str, tuple[str, list[str]]] = {
+    "amd64": (
+        "/usr/lib/x86_64-linux-gnu",
+        [
+            "libwayland-client.so.0",
+            "libwayland-egl.so.1",
+            "libxkbcommon.so.0",
+            "libxkbregistry.so.0",
+        ],
+    ),
+    "i386": (
+        "/usr/lib/i386-linux-gnu",
+        [
+            "libwayland-client.so.0",
+            "libwayland-egl.so.1",
+            "libxkbcommon.so.0",
+            "libxkbregistry.so.0",
+        ],
+    ),
+}
+
+GRAPHICS_LIBS: dict[str, tuple[str, list[str]]] = {
+    "amd64": (
+        "/usr/lib/x86_64-linux-gnu",
+        ["libEGL.so.1", "libGL.so.1", "libgbm.so.1", "libvulkan.so.1"],
+    ),
+    "i386": (
+        "/usr/lib/i386-linux-gnu",
+        ["libEGL.so.1", "libGL.so.1", "libvulkan.so.1"],
+    ),
+}
+
+COMPOSITORS = ("labwc", "weston", "cage", "sway")
+
+
+class RootfsInspector:
+    """Read-only abstraction over either a directory tree or an ext4 image."""
+
+    def __init__(self, target: Path) -> None:
+        self.target = target
+        self.is_image = target.is_file()
+
+    def _debugfs(self, cmd: str) -> str:
+        proc = subprocess.run(
+            ["/sbin/debugfs", "-R", cmd, str(self.target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.stdout
+
+    def exists(self, rel_abs_path: str) -> bool:
+        p = rel_abs_path.lstrip("/")
+        if not self.is_image:
+            full = self.target / p
+            return full.exists() or full.is_symlink()
+        return "Inode:" in self._debugfs(f"stat /{p}")
+
+    def list_dir(self, rel_abs_path: str) -> list[str]:
+        p = rel_abs_path.lstrip("/")
+        if not self.is_image:
+            d = self.target / p
+            if not d.is_dir():
+                return []
+            return sorted(entry.name for entry in d.iterdir())
+        out = self._debugfs(f"ls -p /{p}")
+        names: list[str] = []
+        for line in out.splitlines():
+            parts = line.split("/")
+            if len(parts) >= 6 and parts[5] not in ("", ".", ".."):
+                names.append(parts[5])
+        return sorted(names)
+
+
+def check_launcher_env(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    """Verify compat/launcher allow-lists WAYLAND_DISPLAY, DISPLAY, and XDG_RUNTIME_DIR."""
+    wcos_run = repo_root / "compat" / "launcher" / "wcos-run"
+    wcos_helper = repo_root / "compat" / "launcher" / "wcos-run-helper"
+    result: dict[str, Any] = {"ok": False, "wcos_run": {}, "wcos_run_helper": {}}
+    if not wcos_run.is_file() or not wcos_helper.is_file():
+        return result
+    run_text = wcos_run.read_text(encoding="utf-8", errors="replace")
+    helper_text = wcos_helper.read_text(encoding="utf-8", errors="replace")
+    for var in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR"):
+        result["wcos_run"][var] = bool(re.search(rf'["\']{var}["\']', run_text))
+        result["wcos_run_helper"][var] = bool(re.search(rf'["\']{var}["\']', helper_text))
+    result["ok"] = all(result["wcos_run"].values()) and all(result["wcos_run_helper"].values())
+    return result
+
+
+def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    insp = RootfsInspector(target)
+
+    wine_drivers: dict[str, dict[str, bool]] = {}
+    for arch, paths in WINE_DRIVERS.items():
+        wine_drivers[arch] = {p: insp.exists(p) for p in paths}
+
+    wayland_libs: dict[str, dict[str, bool]] = {}
+    for arch, (libdir, libs) in WAYLAND_LIBS.items():
+        wayland_libs[arch] = {lib: insp.exists(f"{libdir}/{lib}") for lib in libs}
+
+    graphics_libs: dict[str, dict[str, bool]] = {}
+    for arch, (libdir, libs) in GRAPHICS_LIBS.items():
+        graphics_libs[arch] = {lib: insp.exists(f"{libdir}/{lib}") for lib in libs}
+
+    dri = {
+        "amd64": insp.list_dir("/usr/lib/x86_64-linux-gnu/dri"),
+        "i386": insp.list_dir("/usr/lib/i386-linux-gnu/dri"),
+    }
+    egl_vendors = insp.list_dir("/usr/share/glvnd/egl_vendor.d")
+    vulkan_icds = insp.list_dir("/usr/share/vulkan/icd.d")
+
+    bins = {
+        "Xwayland": insp.exists("/usr/bin/Xwayland"),
+        "Xvfb": insp.exists("/usr/bin/Xvfb"),
+        "grim": insp.exists("/usr/bin/grim"),
+        "seatd": insp.exists("/usr/bin/seatd") or insp.exists("/usr/sbin/seatd"),
+        "systemd-logind": insp.exists("/usr/lib/systemd/systemd-logind")
+        or insp.exists("/lib/systemd/systemd-logind"),
+        "compositors": [c for c in COMPOSITORS if insp.exists(f"/usr/bin/{c}")],
+    }
+
+    launcher = check_launcher_env(repo_root)
+
+    gaps: list[dict[str, str]] = []
+    for arch in ("amd64", "i386"):
+        if not wine_drivers[arch][WINE_DRIVERS[arch][0]] or not wine_drivers[arch][WINE_DRIVERS[arch][1]]:
+            gaps.append({"severity": "P0", "item": f"winewayland ({arch})", "detail": "winewayland.so or winewayland.drv missing"})
+        for lib, present in wayland_libs[arch].items():
+            if not present:
+                gaps.append({"severity": "P0", "item": f"{lib} ({arch})", "detail": "required DT_NEEDED by winewayland.so"})
+    if not graphics_libs["amd64"]["libEGL.so.1"] or not egl_vendors:
+        gaps.append({"severity": "P0", "item": "EGL / libegl-mesa0 (amd64)", "detail": "dlopen'd by winewayland.so; egl_vendor.d empty or libEGL.so.1 missing"})
+    if not bins["compositors"]:
+        gaps.append({"severity": "P0", "item": "Wayland compositor", "detail": f"none of {', '.join(COMPOSITORS)} installed"})
+    if not bins["Xwayland"]:
+        gaps.append({"severity": "P0", "item": "Xwayland", "detail": "needed for per-app X11 fallback on Wayland"})
+    if not bins["seatd"] and not bins["systemd-logind"]:
+        gaps.append({"severity": "P0", "item": "seat manager", "detail": "neither systemd-logind nor seatd installed"})
+    if "virtio_gpu_dri.so" not in dri["amd64"]:
+        gaps.append({"severity": "P0", "item": "virtio_gpu_dri.so (amd64)", "detail": "needed for hardware-accelerated / virgl virtio-gpu"})
+    if not graphics_libs["i386"]["libEGL.so.1"] or not graphics_libs["i386"]["libGL.so.1"] or not dri["i386"]:
+        gaps.append({"severity": "P1", "item": "32-bit Mesa/EGL/GL (i386)", "detail": "libegl1:i386, libegl-mesa0:i386, libgl1:i386, libgl1-mesa-dri:i386 missing for 32-bit GUI/GL apps"})
+    if not vulkan_icds or not graphics_libs["amd64"]["libvulkan.so.1"] or not graphics_libs["i386"]["libvulkan.so.1"]:
+        gaps.append({"severity": "P1", "item": "Vulkan ICDs (amd64 + i386)", "detail": "mesa-vulkan-drivers (amd64/i386) and libvulkan1:i386 missing for VK_KHR_wayland_surface / DXVK"})
+    if not bins["grim"]:
+        gaps.append({"severity": "P2", "item": "grim", "detail": "Wayland screenshot tool to replace xwd in automated guest GUI checks"})
+    if not launcher["ok"]:
+        gaps.append({"severity": "P0", "item": "compat/launcher env allow-list", "detail": "WAYLAND_DISPLAY / DISPLAY / XDG_RUNTIME_DIR missing from allow-list"})
+
+    p0_gaps = [g for g in gaps if g["severity"] == "P0"]
+    return {
+        "schema": "wcos-wayland-readiness-v1",
+        "target": str(target),
+        "target_kind": "ext4-image" if insp.is_image else "directory",
+        "ready_for_wayland_p0": len(p0_gaps) == 0,
+        "ready_for_wayland_full": len(gaps) == 0,
+        "wine_drivers": wine_drivers,
+        "wayland_libs": wayland_libs,
+        "graphics_libs": graphics_libs,
+        "dri": dri,
+        "egl_vendors": egl_vendors,
+        "vulkan_icds": vulkan_icds,
+        "binaries": bins,
+        "launcher_env": launcher,
+        "gaps": gaps,
+    }
+
+
+def format_text(report: dict[str, Any]) -> str:
+    lines = [
+        f"wayland-readiness: target={report['target']} ({report['target_kind']})",
+        f"  P0 ready: {'YES' if report['ready_for_wayland_p0'] else 'NO'}  |  Full ready: {'YES' if report['ready_for_wayland_full'] else 'NO'}",
+        f"  winewayland (amd64/i386): {all(report['wine_drivers']['amd64'].values())} / {all(report['wine_drivers']['i386'].values())}",
+        f"  EGL vendors: {report['egl_vendors'] or ['NONE']}",
+        f"  Vulkan ICDs: {report['vulkan_icds'] or ['NONE']}",
+        f"  DRI amd64={len(report['dri']['amd64'])}, i386={len(report['dri']['i386'])}",
+        f"  compositors={report['binaries']['compositors'] or ['NONE']}, Xwayland={report['binaries']['Xwayland']}, Xvfb={report['binaries']['Xvfb']}, grim={report['binaries']['grim']}",
+        f"  launcher env allow-list OK: {report['launcher_env']['ok']}",
+    ]
+    if report["gaps"]:
+        lines.append(f"  Gaps ({len(report['gaps'])}):")
+        for g in report["gaps"]:
+            lines.append(f"    [{g['severity']}] {g['item']}: {g['detail']}")
+    else:
+        lines.append("  Gaps: none")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Audit WCOS Wine rootfs for Phase 3 Wayland readiness")
+    ap.add_argument(
+        "--rootfs",
+        type=Path,
+        default=REPO_ROOT / "kernel" / "boot" / "work" / "rootfs-wine.ext4",
+        help="Path to staged rootfs directory or .ext4 image",
+    )
+    ap.add_argument("--json", action="store_true", help="Emit JSON report")
+    ap.add_argument(
+        "--require-wayland-ready",
+        action="store_true",
+        help="Exit 1 if any P0 Wayland readiness gap remains",
+    )
+    args = ap.parse_args(argv)
+    if not args.rootfs.exists():
+        print(f"wayland-readiness: target not found: {args.rootfs}", file=sys.stderr)
+        return 2
+    report = audit_rootfs(args.rootfs)
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(format_text(report))
+    if args.require_wayland_ready and not report["ready_for_wayland_p0"]:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
