@@ -335,6 +335,17 @@ requires = ["python3", "bash", "env"]
 tags = ["fast", "kernel"]
 timeout = 300
 
+# Kernel's wcos-systemd-wine.img Wine prefix template wiring (offline contract checks; skips image check
+# unless WCOS_WINE_IMAGE is set, and env -u keeps the fast suite host-only). Host: 8/0 in ~0.06 s.
+[[test]]
+name = "kernel.systemd-image.wine-prefix-template"
+cmd = "env -u WCOS_WINE_IMAGE python3 kernel/systemd-image/tests/test_wine_prefix_template_wiring.py"
+expect_stdout = ["test_wine_prefix_template_wiring: 8 passed, 0 failed", "skip image check"]
+forbid_stdout = ["  FAIL ", "Traceback"]
+requires = ["python3", "bash", "env"]
+tags = ["fast", "kernel"]
+timeout = 60
+
 # Security's guest firewall probe move and unlisted_apps default change: guest firewall probe build checks (no QEMU).
 [[test]]
 name = "security.firewall-guest-build"
