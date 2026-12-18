@@ -376,6 +376,30 @@ guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec03
 guest_log = "testing/evidence/20261217-193944-box-windirstat-ccb315dc/"
 guest_record = "testing/regression/RUN_20261217-box-tcg-windirstat-PASS-ccb315dc.md"
 
+# Syncthing (x64, Go 1.27.4 Windows runtime, continuous file synchronization CLI/daemon).
+# Downloaded from the official GitHub release (https://github.com/syncthing/syncthing/releases/tag/v2.2.0);
+# archive SHA-256 matches the official PGP-signed sha256sum.txt.asc file. Licence: MPL-2.0.
+[[app]]
+id = "syncthing-2.2.0-x64"
+name = "Syncthing (syncthing.exe, x64, Go)"
+version = "2.2.0"
+license = "MPL-2.0 (Syncthing; LICENSE.txt in the archive)"
+release_page = "https://github.com/syncthing/syncthing/releases/tag/v2.2.0"
+checksums_url = "https://github.com/syncthing/syncthing/releases/download/v2.2.0/sha256sum.txt.asc"
+url = "https://github.com/syncthing/syncthing/releases/download/v2.2.0/syncthing-windows-amd64-v2.2.0.zip"
+sha256 = "b1d231de3656f3f0160f0cac88c6652da8e568827971a7b418b2c07de3184315"
+archive = "zip"
+member = "syncthing-windows-amd64-v2.2.0/syncthing.exe"
+member_sha256 = "e844a794eb7698dd2b9e315117cb3bdf90f79bdd8126badb77d6dd0e1a047ce8"
+file = "syncthing.exe"
+kind = "console"
+arch = "x64"
+guest_check = "as wcos-app (zero external network): syncthing.exe --version prints 'syncthing v2.2.0'; syncthing.exe generate --home <tmp> creates non-empty cert.pem, key.pem and config.xml; syncthing.exe device-id --home <tmp> prints an 8-group base32 device ID matching id=\"<id>\" in config.xml (syncthing-generate-device-id). SKIP cleanly if absent"
+status = "passes-in-guest (2026-12-17 20:40 box TCG -snapshot overlay, summary 38 passed 0 failed, 0 skipped: syncthing-generate-device-id PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261217-204045-box-syncthing-ccb315dc/"
+guest_record = "testing/regression/RUN_20261217-box-tcg-syncthing-PASS-ccb315dc.md"
+
 # Host-side tool (Linux), used only by fetch-apps.sh to unpack .7z archives. Not a corpus app.
 [[tool]]
 id = "7zip-linux-x64-26.06"

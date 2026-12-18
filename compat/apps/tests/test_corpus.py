@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
 OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org"}
-OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip"}
+OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip", "syncthing"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 fails = 0
@@ -224,6 +224,11 @@ for _cname in ("peazip-archive-roundtrip", "peazip-window", "peazip-close"):
     ok(f"check {_cname} 0" in _pblk and f"skip {_cname}" in _pblk, f"{_cname}: has PASS and SKIP paths in wcos-wine-tests.sh")
 _pgate = _pblk[:_pblk.index("check peazip-close 0")]
 ok('kill "$PZPID"' not in _pgate and "wineserver -k" not in _pgate, "peazip-close: no kill before the PASS verdict")
+
+# syncthing contract: offline --version + generate + device-id readback, and clean skip when absent.
+_sblk = guest[guest.index("# --- 14. Syncthing"):guest.index("\nsummary\n")]
+ok("check syncthing-generate-device-id 0" in _sblk and "skip syncthing-generate-device-id" in _sblk, "syncthing-generate-device-id: has PASS and SKIP paths in wcos-wine-tests.sh")
+ok("--version" in _sblk and "generate --home" in _sblk and "device-id --home" in _sblk, "syncthing-generate-device-id: exercises --version, generate, and device-id offline")
 
 print(f"test_corpus: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

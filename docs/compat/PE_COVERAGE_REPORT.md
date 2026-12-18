@@ -14,10 +14,10 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 ## Summary
 
-- Entries parsed: 20/20 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 9775 (148 resolved by M0 shim); total delay imports: 231
+- Entries parsed: 21/21 (skipped: 0, parse errors: 0)
+- Total ordinary imports: 9914 (156 resolved by M0 shim); total delay imports: 231
 - Unique imported DLLs: 104
-- Unique imported Win32 APIs: 5849 (12 resolved by M0 shim)
+- Unique imported Win32 APIs: 5850 (12 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
@@ -37,6 +37,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | SumatraPDF.exe | PE32+ | 11/595 (1.8%) | 139 | 0 | 0 | none |
 | `age-1.4.0-x64` | age file encryption tool (age.exe, x64, Go) | age.exe | PE32+ | 3/48 (6.2%) | 0 | 0 | - | none |
 | `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | WinDirStat.exe | PE32+ | 10/578 (1.7%) | 24 | 0 | 2 | none |
+| `syncthing-2.2.0-x64` | Syncthing (syncthing.exe, x64, Go) | syncthing.exe | PE32+ | 8/139 (5.8%) | 0 | 9 | 2 | none |
 | `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 12/633 (1.9%) | 0 | 0 | 0 | none |
 | `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 12/627 (1.9%) | 0 | 0 | 0 | none |
 | `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 10/887 (1.1%) | 67 | 647 | 0 | none |
@@ -48,7 +49,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 | DLL | binaries | ordinary imports | delay imports |
 |---|---:|---:|---:|
-| `kernel32.dll` | 20 | 2337 | 8 |
+| `kernel32.dll` | 21 | 2437 | 8 |
 | `user32.dll` | 15 | 1415 | 11 |
 | `advapi32.dll` | 11 | 203 | 1 |
 | `oleaut32.dll` | 9 | 64 | 5 |
@@ -59,27 +60,27 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `comctl32.dll` | 6 | 134 | 0 |
 | `shlwapi.dll` | 6 | 41 | 18 |
 | `msimg32.dll` | 6 | 3 | 4 |
+| `api-ms-win-crt-stdio-l1-1-0.dll` | 5 | 101 | 0 |
+| `api-ms-win-crt-runtime-l1-1-0.dll` | 5 | 92 | 0 |
+| `api-ms-win-crt-string-l1-1-0.dll` | 5 | 76 | 0 |
 | `uxtheme.dll` | 5 | 59 | 11 |
+| `api-ms-win-crt-math-l1-1-0.dll` | 5 | 68 | 0 |
 | `crypt32.dll` | 5 | 36 | 11 |
+| `api-ms-win-crt-heap-l1-1-0.dll` | 5 | 25 | 0 |
 | `dwmapi.dll` | 5 | 7 | 6 |
+| `api-ms-win-crt-locale-l1-1-0.dll` | 5 | 11 | 0 |
 | `msvcrt.dll` | 4 | 139 | 0 |
-| `api-ms-win-crt-stdio-l1-1-0.dll` | 4 | 94 | 0 |
-| `api-ms-win-crt-runtime-l1-1-0.dll` | 4 | 76 | 0 |
-| `api-ms-win-crt-string-l1-1-0.dll` | 4 | 72 | 0 |
-| `api-ms-win-crt-math-l1-1-0.dll` | 4 | 67 | 0 |
 | `imm32.dll` | 4 | 23 | 8 |
+| `api-ms-win-crt-private-l1-1-0.dll` | 4 | 23 | 0 |
 | `bcrypt.dll` | 4 | 15 | 7 |
-| `api-ms-win-crt-heap-l1-1-0.dll` | 4 | 21 | 0 |
+| `api-ms-win-crt-time-l1-1-0.dll` | 4 | 21 | 0 |
 | `version.dll` | 4 | 12 | 0 |
-| `api-ms-win-crt-locale-l1-1-0.dll` | 4 | 10 | 0 |
+| `api-ms-win-crt-environment-l1-1-0.dll` | 4 | 8 | 0 |
+| `api-ms-win-crt-utility-l1-1-0.dll` | 4 | 8 | 0 |
 | `ws2_32.dll` | 3 | 75 | 0 |
 | `api-ms-win-crt-filesystem-l1-1-0.dll` | 3 | 22 | 0 |
 | `api-ms-win-crt-convert-l1-1-0.dll` | 3 | 21 | 0 |
-| `api-ms-win-crt-private-l1-1-0.dll` | 3 | 20 | 0 |
-| `api-ms-win-crt-time-l1-1-0.dll` | 3 | 20 | 0 |
 | `wininet.dll` | 3 | 2 | 10 |
-| `api-ms-win-crt-environment-l1-1-0.dll` | 3 | 7 | 0 |
-| `api-ms-win-crt-utility-l1-1-0.dll` | 3 | 7 | 0 |
 | `mpr.dll` | 3 | 6 | 1 |
 | `gdiplus.dll` | 2 | 87 | 108 |
 | `winspool.drv` | 2 | 12 | 0 |
@@ -157,36 +158,36 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 | API (`dll!symbol`) | binaries | M0 shim |
 |---|---:|---|
-| `kernel32.dll!GetLastError` | 18 | yes |
-| `kernel32.dll!CloseHandle` | 17 | Wine |
-| `kernel32.dll!DeleteCriticalSection` | 17 | Wine |
-| `kernel32.dll!EnterCriticalSection` | 17 | Wine |
-| `kernel32.dll!GetCurrentThreadId` | 17 | Wine |
-| `kernel32.dll!GetProcAddress` | 17 | Wine |
-| `kernel32.dll!LeaveCriticalSection` | 17 | Wine |
-| `kernel32.dll!MultiByteToWideChar` | 17 | Wine |
-| `kernel32.dll!WriteFile` | 17 | yes |
-| `kernel32.dll!GetConsoleMode` | 16 | Wine |
+| `kernel32.dll!GetLastError` | 19 | yes |
+| `kernel32.dll!CloseHandle` | 18 | Wine |
+| `kernel32.dll!DeleteCriticalSection` | 18 | Wine |
+| `kernel32.dll!EnterCriticalSection` | 18 | Wine |
+| `kernel32.dll!GetCurrentThreadId` | 18 | Wine |
+| `kernel32.dll!GetProcAddress` | 18 | Wine |
+| `kernel32.dll!LeaveCriticalSection` | 18 | Wine |
+| `kernel32.dll!MultiByteToWideChar` | 18 | Wine |
+| `kernel32.dll!WriteFile` | 18 | yes |
+| `kernel32.dll!GetConsoleMode` | 17 | Wine |
+| `kernel32.dll!GetStdHandle` | 17 | yes |
+| `kernel32.dll!QueryPerformanceCounter` | 17 | Wine |
+| `kernel32.dll!WaitForSingleObject` | 17 | Wine |
+| `kernel32.dll!WideCharToMultiByte` | 17 | Wine |
 | `kernel32.dll!GetCurrentProcess` | 16 | Wine |
-| `kernel32.dll!GetStdHandle` | 16 | yes |
-| `kernel32.dll!QueryPerformanceCounter` | 16 | Wine |
-| `kernel32.dll!WaitForSingleObject` | 16 | Wine |
-| `kernel32.dll!WideCharToMultiByte` | 16 | Wine |
+| `kernel32.dll!CreateFileW` | 15 | Wine |
+| `kernel32.dll!GetCurrentProcessId` | 15 | Wine |
+| `kernel32.dll!GetSystemTimeAsFileTime` | 15 | Wine |
+| `kernel32.dll!ReadFile` | 15 | Wine |
 | `kernel32.dll!SetLastError` | 15 | yes |
-| `kernel32.dll!CreateFileW` | 14 | Wine |
+| `kernel32.dll!CreateThread` | 14 | Wine |
 | `kernel32.dll!FindClose` | 14 | Wine |
 | `kernel32.dll!GetCommandLineW` | 14 | Wine |
-| `kernel32.dll!GetCurrentProcessId` | 14 | Wine |
 | `kernel32.dll!GetModuleFileNameW` | 14 | Wine |
 | `kernel32.dll!GetModuleHandleW` | 14 | Wine |
-| `kernel32.dll!GetSystemTimeAsFileTime` | 14 | Wine |
-| `kernel32.dll!ReadFile` | 14 | Wine |
-| `kernel32.dll!CreateThread` | 13 | Wine |
-| `kernel32.dll!FindNextFileW` | 13 | Wine |
-| `kernel32.dll!FreeLibrary` | 13 | Wine |
-| `kernel32.dll!InitializeCriticalSection` | 13 | Wine |
-| `kernel32.dll!IsProcessorFeaturePresent` | 13 | Wine |
-| `kernel32.dll!LoadLibraryExW` | 13 | Wine |
+| `kernel32.dll!InitializeCriticalSection` | 14 | Wine |
+| `kernel32.dll!LoadLibraryExW` | 14 | Wine |
+| `kernel32.dll!LocalFree` | 14 | Wine |
+| `kernel32.dll!SetEvent` | 14 | Wine |
+| `kernel32.dll!SetUnhandledExceptionFilter` | 14 | Wine |
 
 ## Bundle helper/plugin images (`--all-images`)
 

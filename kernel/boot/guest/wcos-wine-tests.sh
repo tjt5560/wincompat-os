@@ -792,5 +792,26 @@ KPXCINI
     t0; skip peazip-close "no $PZ in this rootfs"
   fi
 fi
+# --- 14. Syncthing (x64, Go): offline --version + generate + device-id readback ---
+STEXE=$APPS/syncthing.exe
+if [ -f "$STEXE" ]; then
+  t0; STHOME=/tmp/sthome; rm -rf "$STHOME"; mkdir -p "$STHOME"
+  run syncthing-version.log wine "$STEXE" --version; STVRC=$?
+  run syncthing-generate.log wine "$STEXE" generate --home 'Z:\tmp\sthome'; STGRC=$?
+  run syncthing-device-id.log wine "$STEXE" device-id --home 'Z:\tmp\sthome'; STDRC=$?
+  STVER=$(tr -d '\r' < "$R/syncthing-version.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -m1 'syncthing v' || true)
+  STDID=$(tr -d '\r' < "$R/syncthing-device-id.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -Eo '[A-Z2-7]{7}(-[A-Z2-7]{7}){7}' | head -1 || true)
+  STOK=0
+  case "$STVER" in *'syncthing v2.2.0'*) ;; *) STOK=1 ;; esac
+  [ -s "$STHOME/cert.pem" ] && [ -s "$STHOME/key.pem" ] && [ -s "$STHOME/config.xml" ] || STOK=1
+  [ -n "$STDID" ] && grep -q "id=\"$STDID\"" "$STHOME/config.xml" || STOK=1
+  if [ $(( STVRC + STGRC + STDRC + STOK )) -eq 0 ]; then
+    check syncthing-generate-device-id 0 "ver rc=0 ('$STVER'); generate rc=0 (cert.pem=$(wc -c < "$STHOME/cert.pem" | tr -d ' ')B key.pem=$(wc -c < "$STHOME/key.pem" | tr -d ' ')B config.xml=$(wc -c < "$STHOME/config.xml" | tr -d ' ')B); device-id rc=0 matched config.xml ($STDID)"
+  else
+    check syncthing-generate-device-id 1 "ver rc=$STVRC ('$STVER') gen rc=$STGRC did rc=$STDRC ok=$STOK did='$STDID'; gen tail: $(tail_log syncthing-generate.log)"
+  fi
+else
+  t0; skip syncthing-generate-device-id "no $STEXE in this rootfs"
+fi
 summary
 echo "WCOS-WINE: done"
