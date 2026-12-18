@@ -300,3 +300,148 @@ class Output(TrendCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Phase2(TrendCase):
+    WINE = "boot.qemu.wine-7zip"
+
+    def add_phase_run(self, runner, tests, accel=None, non_root=None, image=None, tags=None, only="", counts=None,
+                      git="abc1234"):
+        extra = {"tags": tags or ["slow"], "only": only, "git": git}
+        machine = {}
+        if accel is not None:
+            machine["qemu_accel"] = accel
+        if non_root is not None:
+            machine["non_root"] = non_root
+        extra["machine"] = machine
+        if image:
+            extra["images"] = {"kernel/boot/work/rootfs-wine.ext4": {"sha256": image * 8}}
+        if counts is not None:
+            extra["counts"] = counts
+        return self.add_run(tests, runner=runner, extra=extra)
+
+    def green_world(self, box=("pass", "pass", "pass"), pc=("pass", "pass", "pass")):
+        for st in box:
+            self.add_phase_run("box", [(self.WINE, st)], accel="tcg", non_root=True, image="aa")
+        for st in pc:
+            self.add_phase_run("minipc-kvm", [(self.WINE, st)], accel="kvm", non_root=True, image="aa")
+        self.add_phase_run("box", [("compat.corpus", "pass"), ("compat.launcher-unit", "pass"),
+                                   ("compat.compat-center", "pass")], tags=["fast"],
+                           counts={"pass": 38, "fail": 0, "skip": 0})
+        self.add_phase_run("minipc-kvm", [("boot.qemu.systemd-image", "pass")], accel="kvm", non_root=True)
+
+    def p2(self, *args):
+        r = self.tool("--phase2-check", "--format", "json", *args)
+        return r, json.loads(r.stdout)
+
+    @staticmethod
+    def crit(rep, prefix):
+        return next(c for c in rep["criteria"] if c["criterion"].startswith(prefix))
+
+    def test_pass_case_exit_0(self):
+        self.green_world()
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(rep["overall"], "PASS")
+        self.assertEqual(rep["failed_criteria"], [])
+        self.assertEqual(len(rep["criteria"]), 8)
+        box = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on box")
+        self.assertEqual((box["status"], box["streak"]), ("PASS", 3))
+        self.assertIn("(same image)", box["detail"])
+        pc = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on minipc-kvm")
+        self.assertEqual(pc["status"], "PASS")
+        self.assertTrue(all(x["accel"] == "kvm" and x["non_root"] is True for x in pc["runs"]))
+
+    def test_skipped_runs_do_not_break_streak(self):
+        self.green_world()
+        self.add_phase_run("box", [(self.WINE, "skip")], accel="tcg")
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on box")["status"], "PASS")
+
+    def test_only_two_consecutive_passes_fails(self):
+        self.green_world(box=("fail", "pass", "pass"))
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 1)
+        box = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on box")
+        self.assertEqual((box["status"], box["streak"]), ("FAIL", 2))
+
+    def test_fewer_than_three_runs_fails(self):
+        self.green_world(box=("pass", "pass"))
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("only 2 non-skipped run(s) on box",
+                      self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on box")["detail"])
+
+    def test_fail_breaking_streak(self):
+        self.green_world(pc=("pass", "fail", "pass", "pass"))
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 1)
+        pc = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on minipc-kvm")
+        self.assertEqual((pc["status"], pc["streak"]), ("FAIL", 2))
+        self.assertIn(": fail", pc["detail"])
+        self.assertEqual(self.crit(rep, "latest boot.qemu.wine-7zip run passes")["status"], "PASS")
+
+    def test_missing_minipc_runs_fails(self):
+        self.green_world(pc=())
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 1)
+        pc = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on minipc-kvm")
+        self.assertEqual(pc["status"], "FAIL")
+        self.assertIn("only 0 non-skipped run(s) on minipc-kvm", pc["detail"])
+
+    def test_minipc_requires_kvm_and_nonroot_when_recorded(self):
+        self.green_world(pc=())
+        self.add_phase_run("minipc-kvm", [(self.WINE, "pass")], accel="kvm", non_root=True)
+        self.add_phase_run("minipc-kvm", [(self.WINE, "pass")], accel="tcg", non_root=True)
+        self.add_phase_run("minipc-kvm", [(self.WINE, "pass")], accel="kvm", non_root=False)
+        r, rep = self.p2()
+        pc = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on minipc-kvm")
+        self.assertEqual(pc["status"], "FAIL")
+        self.assertIn("accel=tcg, not kvm", pc["detail"])
+        self.assertIn("non_root=false", pc["detail"])
+        self.assertEqual(r.returncode, 1)
+        # not recorded: older runs without accel / non_root are not failed for that
+        self.n = 0
+        for d in self.res.iterdir():
+            if d.is_dir():
+                import shutil
+                shutil.rmtree(d)
+        self.green_world(pc=())
+        for _ in range(3):
+            self.add_phase_run("minipc-kvm", [(self.WINE, "pass")])
+        r, rep = self.p2()
+        self.assertEqual(self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on minipc-kvm")["status"], "PASS")
+        self.assertEqual(r.returncode, 0)
+
+    def test_latest_fast_smoke_failure_fails(self):
+        self.green_world()
+        self.add_phase_run("box", [("compat.corpus", "fail")], tags=["fast"], counts={"pass": 37, "fail": 1, "skip": 0})
+        r, rep = self.p2()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.crit(rep, "latest full fast smoke")["status"], "FAIL")
+        self.assertEqual(self.crit(rep, "latest compat.corpus")["status"], "FAIL")
+
+    def test_text_md_json_output(self):
+        self.green_world()
+        text = self.tool("--phase2-check")  # default format for --phase2-check is text
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn("Phase 2 automated check", text.stdout)
+        self.assertIn("[PASS] 1. 3 consecutive green boot.qemu.wine-7zip on box streak=3", text.stdout)
+        self.assertIn("overall: PASS", text.stdout)
+        md = self.tool("--phase2-check", "--format", "md")
+        self.assertEqual(md.returncode, 0)
+        self.assertIn("# Phase 2 automated check", md.stdout)
+        self.assertIn("| # | Criterion | Status | Streak | Runs (oldest first) | Detail |", md.stdout)
+        self.assertIn("| 2 | 3 consecutive green boot.qemu.wine-7zip on minipc-kvm", md.stdout)
+        self.assertIn("- Overall: **PASS**", md.stdout)
+        r, rep = self.p2()
+        self.assertEqual(set(rep) >= {"criteria", "overall", "failed_criteria", "runs_scanned", "not_checked"}, True)
+        for c in rep["criteria"]:
+            self.assertEqual(set(c), {"criterion", "status", "streak", "runs", "detail"})
+        self.assertEqual(self.tool("--format", "text").returncode, 2)
+        self.assertEqual(self.tool("--phase2-check", "--format", "both").returncode, 2)
+        out = self.res.parent / "p2.md"
+        w = self.tool("--phase2-check", "--format", "md", "--md-out", str(out))
+        self.assertEqual((w.returncode, w.stdout), (0, ""))
+        self.assertIn("# Phase 2 automated check", out.read_text())

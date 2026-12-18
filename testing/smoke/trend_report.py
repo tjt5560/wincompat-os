@@ -251,6 +251,246 @@ def build_report(results_dir, recent, runner):
     }
 
 
+# ---------------------------------------------------------------- Phase 2 check
+
+WINE_IMAGE = "kernel/boot/work/rootfs-wine.ext4"
+STREAK = 3
+
+
+def phase2_runs(results_dir, warnings):
+    """Chronological list of runs with the fields the Phase 2 checks use."""
+    runs = []
+    for d in sorted(p for p in results_dir.iterdir() if p.is_dir()):
+        if d.is_symlink() or d.name == "pc-jobs":
+            continue
+        f = d / "summary.json"
+        if not f.is_file():
+            continue
+        data = load_json(f, warnings)
+        if data is None:
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            warnings.append(f"{f}: no 'results' list; skipped")
+            continue
+        machine = data.get("machine") if isinstance(data.get("machine"), dict) else {}
+        images = data.get("images") if isinstance(data.get("images"), dict) else {}
+        img = images.get(WINE_IMAGE) if isinstance(images.get(WINE_IMAGE), dict) else {}
+        results = {}
+        for t in data["results"]:
+            if isinstance(t, dict) and isinstance(t.get("name"), str):
+                results[t["name"]] = t
+        runs.append({
+            "dir": d.name,
+            "time": parse_time(data.get("started")) or parse_time(data.get("finished")) or stamp_time(d.name),
+            "runner": run_runner(data, d.name),
+            "git": data.get("git") if isinstance(data.get("git"), str) else "",
+            "dirty": data.get("dirty") if isinstance(data.get("dirty"), bool) else None,
+            "tags": data.get("tags") if isinstance(data.get("tags"), list) else [],
+            "only": data.get("only") if isinstance(data.get("only"), str) else "",
+            "counts": data.get("counts") if isinstance(data.get("counts"), dict) else {},
+            "non_root": machine.get("non_root") if isinstance(machine.get("non_root"), bool) else None,
+            "machine_accel": machine.get("qemu_accel") if isinstance(machine.get("qemu_accel"), str) else None,
+            "wine_image": img.get("sha256")[:8] if isinstance(img.get("sha256"), str) else None,
+            "results": results,
+        })
+    runs.sort(key=lambda r: (r["time"] is None, r["time"] or dt.datetime.min, r["dir"]))
+    return runs
+
+
+def run_accel(run, test):
+    """Accelerator recorded for a test: the result's own "accel", else machine.qemu_accel, else None."""
+    a = test.get("accel")
+    if isinstance(a, str) and a:
+        return a
+    return run["machine_accel"]
+
+
+def describe_run(run, test=None, image=False):
+    info = {"run": run["dir"], "commit": run["git"] or None, "dirty": run["dirty"],
+            "non_root": run["non_root"]}
+    if test is not None:
+        info["status"] = test.get("status")
+        info["accel"] = run_accel(run, test)
+        if image:
+            info["wine_image"] = run["wine_image"]
+    return info
+
+
+def streak_check(runs, runner, require_kvm_nonroot):
+    """Latest STREAK non-skipped boot.qemu.wine-7zip runs on runner are all pass."""
+    name = "boot.qemu.wine-7zip"
+    seen = []
+    for run in runs:
+        if run["runner"].lower() != runner:
+            continue
+        t = run["results"].get(name)
+        if t is None or t.get("status") == "skip":
+            continue
+        seen.append((run, t))
+    latest = seen[-STREAK:]
+    problems = []
+    streak = 0
+    for run, t in reversed(seen):
+        if t.get("status") == "pass":
+            streak += 1
+        else:
+            break
+    if len(latest) < STREAK:
+        problems.append(f"only {len(latest)} non-skipped run(s) on {runner}")
+    for run, t in latest:
+        if t.get("status") != "pass":
+            problems.append(f"{run['dir']}: {t.get('status')}")
+        if require_kvm_nonroot:
+            accel = run_accel(run, t)
+            if accel is not None and accel != "kvm":
+                problems.append(f"{run['dir']}: accel={accel}, not kvm")
+            if run["non_root"] is False:
+                problems.append(f"{run['dir']}: non_root=false")
+    images = sorted({run["wine_image"] or "not recorded" for run, _ in latest})
+    commits = sorted({run["git"] or "not recorded" for run, _ in latest})
+    detail = ""
+    if latest:
+        detail = (f"image rootfs-wine.ext4 {', '.join(images)}"
+                  f"{' (same image)' if len(images) == 1 else ' (different images)'}; "
+                  f"commit {', '.join(commits)}{'' if len(commits) == 1 else ' (different commits)'}")
+    return {
+        "criterion": f"{STREAK} consecutive green {name} on {runner}"
+                     + (" with accel=kvm and non_root=true when recorded" if require_kvm_nonroot else ""),
+        "status": "PASS" if not problems else "FAIL",
+        "streak": streak,
+        "runs": [describe_run(run, t, image=True) for run, t in latest],
+        "detail": "; ".join(problems + ([detail] if detail else [])),
+    }
+
+
+def latest_result_check(runs, name, label):
+    """Latest non-skipped result of one test, across all runners, is pass."""
+    found = None
+    for run in runs:
+        t = run["results"].get(name)
+        if t is not None and t.get("status") != "skip":
+            found = (run, t)
+    if found is None:
+        return {"criterion": label, "status": "FAIL", "streak": None, "runs": [],
+                "detail": f"no non-skipped {name} result recorded"}
+    run, t = found
+    info = describe_run(run, t, image=(name == "boot.qemu.wine-7zip"))
+    info["runner"] = run["runner"] or None
+    return {"criterion": label, "status": "PASS" if t.get("status") == "pass" else "FAIL", "streak": None,
+            "runs": [info], "detail": f"{run['dir']} ({run['runner'] or 'runner not recorded'}): {t.get('status')}"}
+
+
+def latest_fast_smoke_check(runs):
+    """Latest full fast smoke run (tags == ["fast"], no --only) has 0 failed and 0 timeout."""
+    label = "latest full fast smoke run (make smoke) has 0 failed"
+    found = None
+    for run in runs:
+        if run["tags"] == ["fast"] and not run["only"]:
+            found = run
+    if found is None:
+        return {"criterion": label, "status": "FAIL", "streak": None, "runs": [],
+                "detail": "no full fast smoke run recorded"}
+    c = found["counts"]
+    fail = sum(v for k, v in c.items() if k in ("fail", "timeout") and isinstance(v, int))
+    info = describe_run(found)
+    info["runner"] = found["runner"] or None
+    info["counts"] = {k: c.get(k) for k in ("pass", "fail", "skip", "timeout") if k in c}
+    return {"criterion": label, "status": "PASS" if fail == 0 and c else "FAIL", "streak": None,
+            "runs": [info],
+            "detail": f"{found['dir']} ({found['runner'] or 'runner not recorded'}): "
+                      + ", ".join(f"{c.get(k, 0)} {k}" for k in ("pass", "fail", "skip"))}
+
+
+def phase2_check(results_dir):
+    warnings = []
+    runs = phase2_runs(results_dir, warnings)
+    criteria = [
+        streak_check(runs, "box", False),
+        streak_check(runs, "minipc-kvm", True),
+        latest_result_check(runs, "boot.qemu.wine-7zip", "latest boot.qemu.wine-7zip run passes (Phase 2 exit 1)"),
+        latest_fast_smoke_check(runs),
+        latest_result_check(runs, "compat.corpus", "latest compat.corpus result passes (Phase 2 exit 5)"),
+        latest_result_check(runs, "compat.launcher-unit", "latest compat.launcher-unit result passes (Phase 2 exit 5)"),
+        latest_result_check(runs, "compat.compat-center",
+                            "latest compat.compat-center result passes (Phase 2 exit 4 staleness test)"),
+        latest_result_check(runs, "boot.qemu.systemd-image", "latest boot.qemu.systemd-image run passes"),
+    ]
+    failed = [c["criterion"] for c in criteria if c["status"] != "PASS"]
+    return {
+        "tool": "testing/smoke/trend_report.py --phase2-check",
+        "results_dir": str(results_dir),
+        "runs_scanned": len(runs),
+        "criteria": criteria,
+        "failed_criteria": failed,
+        "overall": "PASS" if not failed else "FAIL",
+        "not_checked": [
+            "per-app 3-run streaks for 5 to 10 apps (Phase 2 exit 2): summary.json records boot.qemu.wine-7zip as one test, not per app",
+            "32-bit GUI and console app passes (Phase 2 exit 3): not recorded as separate smoke results",
+        ],
+        "warnings": warnings,
+    }
+
+
+def fmt_val(v):
+    if v is None:
+        return "n/r"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
+def phase2_run_text(info):
+    parts = [info["run"]]
+    if "status" in info:
+        parts.append(str(info["status"]))
+    if info.get("runner"):
+        parts.append(f"runner={info['runner']}")
+    parts.append(f"commit={fmt_val(info.get('commit'))}")
+    if "accel" in info:
+        parts.append(f"accel={fmt_val(info.get('accel'))}")
+    parts.append(f"non_root={fmt_val(info.get('non_root'))}")
+    if "wine_image" in info:
+        parts.append(f"image={fmt_val(info.get('wine_image'))}")
+    if "counts" in info:
+        parts.append(", ".join(f"{v} {k}" for k, v in info["counts"].items()))
+    return " ".join(parts)
+
+
+def render_phase2(rep, fmt):
+    L = []
+    if fmt == "md":
+        L += ["# Phase 2 automated check", "",
+              f"- Results dir: {code(rep['results_dir'])}",
+              f"- Runs scanned: {rep['runs_scanned']}",
+              f"- Overall: **{rep['overall']}** ({len(rep['failed_criteria'])} failing criterion/criteria)", "",
+              "| # | Criterion | Status | Streak | Runs (oldest first) | Detail |",
+              "|---:|---|---|---:|---|---|"]
+        for i, c in enumerate(rep["criteria"], 1):
+            runs = "<br>".join(md_escape(phase2_run_text(r)) for r in c["runs"]) or "-"
+            streak = "-" if c["streak"] is None else str(c["streak"])
+            L.append(f"| {i} | {md_escape(c['criterion'])} | {c['status']} | {streak} | {runs} | {md_escape(c['detail'])} |")
+        L += ["", "n/r = not recorded in summary.json.", "", "Not checked automatically:", ""]
+        L += [f"- {x}" for x in rep["not_checked"]]
+    else:
+        L += ["Phase 2 automated check",
+              f"results dir: {rep['results_dir']}",
+              f"runs scanned: {rep['runs_scanned']}",
+              f"overall: {rep['overall']} ({len(rep['failed_criteria'])} failing criterion/criteria)", ""]
+        for i, c in enumerate(rep["criteria"], 1):
+            streak = "" if c["streak"] is None else f" streak={c['streak']}"
+            L.append(f"[{c['status']}] {i}. {c['criterion']}{streak}")
+            for r in c["runs"]:
+                L.append(f"       {phase2_run_text(r)}")
+            if c["detail"]:
+                L.append(f"       detail: {c['detail']}")
+        L += ["", "n/r = not recorded in summary.json.", "Not checked automatically:"]
+        L += [f"  - {x}" for x in rep["not_checked"]]
+    if rep["warnings"]:
+        L += ["", "Warnings:"] + [f"- {w}" if fmt == "md" else f"  - {w}" for w in rep["warnings"]]
+    L.append("")
+    return "\n".join(L)
+
+
 def md_escape(s):
     return str(s).replace("|", "\\|").replace("\n", " ")
 
@@ -336,7 +576,10 @@ def main(argv=None):
     ap.add_argument("--recent", type=non_negative_int, default=20,
                     help="recent window in scanned runs for flakiness (default 20; 0 = all runs)")
     ap.add_argument("--runner", default=None, help="only runs with this runner_label (e.g. box, minipc-kvm)")
-    ap.add_argument("--format", choices=("md", "json", "both"), default="md")
+    ap.add_argument("--format", choices=("md", "json", "both", "text"), default=None,
+                    help="default md; text is only for --phase2-check")
+    ap.add_argument("--phase2-check", action="store_true",
+                    help="check Phase 2 automated exit criteria from the recorded smoke results")
     ap.add_argument("--json-out", default=None)
     ap.add_argument("--md-out", default=None)
     ap.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any test is flaky")
@@ -346,6 +589,24 @@ def main(argv=None):
     if not results_dir.is_dir():
         print(f"trend_report: results dir not found: {results_dir}", file=sys.stderr)
         return 2
+    fmt = args.format or ("text" if args.phase2_check else "md")
+    if fmt == "text" and not args.phase2_check:
+        print("trend_report: --format text is only supported with --phase2-check", file=sys.stderr)
+        return 2
+    if args.phase2_check:
+        if fmt == "both":
+            print("trend_report: --phase2-check supports --format text, md or json", file=sys.stderr)
+            return 2
+        rep = phase2_check(results_dir)
+        for w in rep["warnings"]:
+            print(f"trend_report: warning: {w}", file=sys.stderr)
+        out = json.dumps(rep, indent=2, sort_keys=True) + "\n" if fmt == "json" else render_phase2(rep, fmt)
+        target = args.json_out if fmt == "json" else args.md_out
+        if target:
+            pathlib.Path(target).write_text(out, encoding="utf-8")
+        else:
+            sys.stdout.write(out)
+        return 0 if rep["overall"] == "PASS" else 1
     rep = build_report(results_dir, args.recent, args.runner)
     for w in rep["warnings"]:
         print(f"trend_report: warning: {w}", file=sys.stderr)
@@ -355,11 +616,11 @@ def main(argv=None):
         pathlib.Path(args.json_out).write_text(js, encoding="utf-8")
     if args.md_out:
         pathlib.Path(args.md_out).write_text(md, encoding="utf-8")
-    if args.format in ("json", "both") and not args.json_out:
+    if fmt in ("json", "both") and not args.json_out:
         sys.stdout.write(js)
-    if args.format in ("md", "both") and not args.md_out:
+    if fmt in ("md", "both") and not args.md_out:
         sys.stdout.write(md)
-    if args.format == "both" and not args.json_out and not args.md_out:
+    if fmt == "both" and not args.json_out and not args.md_out:
         sys.stdout.write("\n")
     return 1 if args.fail_on_flaky and rep["flaky_tests"] else 0
 

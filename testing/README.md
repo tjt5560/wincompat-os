@@ -205,6 +205,26 @@ PC Jobs Summary table.
 - Unit tests: `testing/ci/test_smoke_trend.py` (run by `make test-ci` and the `testing.smoke.trend-report`
   smoke entry).
 
+#### Phase 2 check (`--phase2-check`)
+
+`python3 testing/smoke/trend_report.py --phase2-check [--results-dir testing/results] [--format text|md|json]`
+checks the machine-verifiable Phase 2 criteria against the recorded `testing/results/*/summary.json` files
+(offline, no QEMU). Exit 0 when every criterion passes, 1 when any fails, 2 on usage errors. Default format is
+`text`. Criteria:
+
+1. The latest 3 non-skipped `boot.qemu.wine-7zip` runs on `box` all pass.
+2. The latest 3 non-skipped `boot.qemu.wine-7zip` runs on `minipc-kvm` all pass, with `accel=kvm` and
+   `non_root=true` where those fields are recorded (older runs without them are not failed for that).
+3. The latest non-skipped `boot.qemu.wine-7zip` run passes (Phase 2 exit 1).
+4. The latest full fast smoke run (`tags` = `["fast"]`, no `--only`) has 0 failed and 0 timeout.
+5. The latest non-skipped `compat.corpus`, `compat.launcher-unit` (exit 5) and `compat.compat-center`
+   (exit 4 staleness test) results pass, and so does the latest `boot.qemu.systemd-image` run.
+
+Each row lists the run IDs with status, commit, accel, `non_root` and, for wine-7zip, the `rootfs-wine.ext4`
+sha256 prefix, and says whether the streak runs share the same image and commit. Skipped runs are ignored.
+Per-app streaks (exit 2) and the 32-bit app checks (exit 3) are not recorded per app in `summary.json`, so they
+are listed as not checked. Unit tests: `testing/ci/test_smoke_trend.py`.
+
 ### Make targets and suite lint
 
 - `make smoke-trend` prints the offline smoke trend and flake report (see above) for `testing/results`.
