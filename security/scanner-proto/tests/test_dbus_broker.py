@@ -326,8 +326,96 @@ class FailClosed(Base):
     def test_engine_hang_is_unscannable(self):
         h = Host(wd.Config(), engine=CrashOnScan("hang", timeout=1.0))
         self.addCleanup(h.close)
-        v = dh.verdict(self.client().scan(self.fd(self.write("h.txt", b"hang"))))
-        self.assertEqual((v["verdict"], v["reason_code"]), ("unscannable", "engine_timeout"))
+        c = self.client()
+        fd = self.fd(self.write("h.txt", b"hang"))
+        v = dh.verdict(c.scan(fd))
+        self.assertEqual((v["verdict"], v["reason_code"], v["cached"]), ("unscannable", "engine_timeout", False))
+        r = c.lt.run(hook_client.check_fd(fd, BUS.address, {}, timeout=10))
+        self.assertEqual((r.allowed, r.reason), (False, "not fully scanned"))
+
+    def test_engine_protocol_error_bad_frame_is_unscannable_and_blocks(self):
+        bad_worker = self.write("bad_proto_worker.py", (
+            "import os, socket, sys\n"
+            f"sys.path.insert(0, {os.path.dirname(wb.__file__)!r})\n"
+            "import ipc\n"
+            "fd = int(sys.argv[sys.argv.index('--fd') + 1])\n"
+            "sock = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "ipc.send_msg(sock, {'op': 'hello', 'v': ipc.PROTO, 'ok': True, 'sandbox': {'seccomp': True, 'rlimits': True, 'no_new_privs': True}, 'engines': ['sha256']})\n"
+            "req, fds = ipc.recv_msg(sock, expect_fds=1)\n"
+            "for rfd in fds: os.close(rfd)\n"
+            "sock.sendall(bytes([0, 0, 0, 9]) + b'not-json!')\n"
+            "os._exit(0)\n"
+        ).encode())
+        eng = wb.Engine(worker=bad_worker, timeout=10)
+        h = Host(wd.Config(), engine=eng)
+        self.addCleanup(h.close)
+        c = self.client()
+        p = self.write("proto.txt", b"bad protocol reply")
+        v = dh.verdict(c.scan(self.fd(p)))
+        self.assertEqual((v["verdict"], v["reason_code"], v["cached"]), ("unscannable", "engine_protocol", False))
+        r = c.lt.run(hook_client.check_fd(self.fd(p), BUS.address, {}, timeout=10))
+        self.assertEqual((r.allowed, r.reason), (False, "not fully scanned"))
+        # Swapping back to the healthy worker recovers cleanly (no poisoned cache).
+        eng.worker = wb.WORKER
+        eng.kill()
+        v2 = dh.verdict(c.scan(self.fd(p)))
+        self.assertEqual((v2["verdict"], v2["cached"]), ("clean", False))
+
+    def test_engine_protocol_error_bad_verdict_schema_is_unscannable_and_blocks(self):
+        bad_schema_worker = self.write("bad_schema_worker.py", (
+            "import os, socket, sys\n"
+            f"sys.path.insert(0, {os.path.dirname(wb.__file__)!r})\n"
+            "import ipc\n"
+            "fd = int(sys.argv[sys.argv.index('--fd') + 1])\n"
+            "sock = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "ipc.send_msg(sock, {'op': 'hello', 'v': ipc.PROTO, 'ok': True, 'sandbox': {'seccomp': True, 'rlimits': True, 'no_new_privs': True}, 'engines': ['sha256']})\n"
+            "while True:\n"
+            "    req, fds = ipc.recv_msg(sock, expect_fds=1)\n"
+            "    for rfd in fds: os.close(rfd)\n"
+            "    ipc.send_msg(sock, {'op': 'result', 'v': ipc.PROTO, 'id': req['id'], 'ok': True, 'verdict': 'clean', 'detections': [], 'sha256': 'not-a-valid-sha256'})\n"
+        ).encode())
+        eng = wb.Engine(worker=bad_schema_worker, timeout=10)
+        h = Host(wd.Config(), engine=eng)
+        self.addCleanup(h.close)
+        c = self.client()
+        p = self.write("bad_schema.txt", b"invalid sha256 reply")
+        v = dh.verdict(c.scan(self.fd(p)))
+        self.assertEqual((v["verdict"], v["reason_code"], v["cached"]), ("unscannable", "engine_protocol", False))
+        r = c.lt.run(hook_client.check_fd(self.fd(p), BUS.address, {}, timeout=10))
+        self.assertEqual((r.allowed, r.reason), (False, "not fully scanned"))
+
+    def test_engine_crash_escalating_to_unavailable_degrades_and_blocks(self):
+        flag = os.path.join(self.tmp, "crashed_once")
+        crash_then_die = self.write("crash_then_die.py", (
+            "import os, socket, sys\n"
+            f"sys.path.insert(0, {os.path.dirname(wb.__file__)!r})\n"
+            "import ipc\n"
+            f"flag = {flag!r}\n"
+            "if os.path.exists(flag):\n"
+            "    sys.exit(9)\n"
+            "open(flag, 'w').close()\n"
+            "fd = int(sys.argv[sys.argv.index('--fd') + 1])\n"
+            "sock = socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "ipc.send_msg(sock, {'op': 'hello', 'v': ipc.PROTO, 'ok': True, 'sandbox': {'seccomp': True, 'rlimits': True, 'no_new_privs': True}, 'engines': ['sha256']})\n"
+            "req, fds = ipc.recv_msg(sock, expect_fds=1)\n"
+            "for rfd in fds: os.close(rfd)\n"
+            "os._exit(139)\n"
+        ).encode())
+        eng = wb.Engine(worker=crash_then_die, timeout=10)
+        h = Host(wd.Config(), engine=eng)
+        self.addCleanup(h.close)
+        c = self.client()
+        p = self.write("escalate.txt", b"crash then fail restart")
+        # First scan: worker dies mid-scan -> unscannable / engine_crash.
+        v = dh.verdict(c.scan(self.fd(p)))
+        self.assertEqual((v["verdict"], v["reason_code"], v["cached"]), ("unscannable", "engine_crash", False))
+        # Second scan: restart fails -> EngineUnavailable, State=degraded, Degraded signal, hook blocks.
+        start = len(c.signals)
+        self.assertError(c.scan(self.fd(p)), "EngineUnavailable")
+        self.assertEqual(c.get("State").body[0].value, "degraded")
+        self.assertIsNotNone(c.wait_signal("Degraded", start=start))
+        r = c.lt.run(hook_client.check_fd(self.fd(p), BUS.address, {}, timeout=10))
+        self.assertEqual((r.allowed, r.reason), (False, "scanner degraded"))
 
     def test_engine_unavailable_degrades_signals_and_recovers(self):
         eng = wb.Engine(timeout=20)

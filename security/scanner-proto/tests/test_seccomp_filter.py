@@ -105,5 +105,99 @@ class Filter(unittest.TestCase):
             sandbox.build_filter(allowed={f"x{i}": 1000 + i for i in range(400)})
 
 
+
+class LiveSeccompEnforcement(unittest.TestCase):
+    """M2 #5: live non-root child-process enforcement of sandbox.install_seccomp() / sandbox.apply()."""
+
+    def _run_child(self, mode):
+        import json
+        import subprocess
+        import tempfile
+
+        self.assertNotEqual(os.getuid(), 0, "live seccomp test must run non-root")
+        with tempfile.NamedTemporaryFile(prefix="wcos-seccomp-", delete=False) as tf:
+            tf.write(b"wcos-seccomp-ok")
+            tpath = tf.name
+        self.addCleanup(lambda: os.path.exists(tpath) and os.unlink(tpath))
+
+        child_code = r"""
+import errno, json, os, socket, sys, time
+sys.path.insert(0, sys.argv[1])
+import sandbox
+
+mode, tpath = sys.argv[2], sys.argv[3]
+assert os.getuid() != 0, f"expected non-root uid, got {os.getuid()}"
+
+# Pre-open fds before entering seccomp (no openat/socket allowed afterwards).
+data_fd = os.open(tpath, os.O_RDONLY)
+status_fd = os.open("/proc/self/status", os.O_RDONLY)
+pre_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+if mode == "install_seccomp":
+    assert sandbox._libc().prctl(38, 1, 0, 0, 0) == 0
+    sandbox.install_seccomp()
+elif mode == "apply":
+    sandbox.apply(drop_uid=os.getuid(), drop_gid=os.getgid(), want_net_ns=False, require_uid_drop=False)
+else:
+    raise ValueError(mode)
+
+def expect_eperm(fn):
+    try:
+        fn()
+    except OSError as e:
+        return e.errno
+    return None
+
+# Read /proc/self/status from pre-opened fd (no openat).
+status_txt = os.pread(status_fd, 8192, 0).decode("utf-8", "replace")
+seccomp_mode = None
+no_new_privs = None
+for line in status_txt.splitlines():
+    if line.startswith("Seccomp:"):
+        seccomp_mode = line.split(":", 1)[1].strip()
+    elif line.startswith("NoNewPrivs:"):
+        no_new_privs = line.split(":", 1)[1].strip()
+
+out = {
+    "uid": os.getuid(),
+    "seccomp_mode": seccomp_mode,
+    "no_new_privs": no_new_privs,
+    "socket": expect_eperm(lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM)),
+    "connect": expect_eperm(lambda: pre_sock.connect(("127.0.0.1", 1))),
+    "execve": expect_eperm(lambda: os.execve("/bin/true", ["true"], {})),
+    "openat_etc": expect_eperm(lambda: os.open("/etc/hostname", os.O_RDONLY)),
+    "openat_tmp": expect_eperm(lambda: os.open(tpath, os.O_RDONLY)),
+    "allowed_pread": os.pread(data_fd, 32, 0).decode("ascii"),
+    "allowed_fstat_size": os.fstat(data_fd).st_size,
+    "allowed_pid": os.getpid(),
+    "allowed_monotonic_ok": time.monotonic() > 0,
+    "eperm": errno.EPERM,
+}
+os.write(1, (json.dumps(out) + chr(10)).encode("utf-8"))
+os._exit(0)
+"""
+        cp = subprocess.run(
+            [sys.executable, "-c", child_code, os.path.dirname(os.path.dirname(os.path.abspath(__file__))), mode, tpath],
+            capture_output=True, text=True, timeout=15,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertEqual(cp.returncode, 0, f"child failed (rc={cp.returncode}): stderr={cp.stderr!r} stdout={cp.stdout!r}")
+        res = json.loads(cp.stdout.strip().splitlines()[-1])
+        self.assertNotEqual(res["uid"], 0)
+        self.assertEqual(res["seccomp_mode"], "2", f"expected SECCOMP_MODE_FILTER (2), got {res['seccomp_mode']!r}")
+        self.assertEqual(res["no_new_privs"], "1")
+        eperm = res["eperm"]
+        for key in ("socket", "connect", "execve", "openat_etc", "openat_tmp"):
+            self.assertEqual(res[key], eperm, f"{key} must fail with EPERM ({eperm}), got {res[key]!r}")
+        self.assertEqual(res["allowed_pread"], "wcos-seccomp-ok")
+        self.assertEqual(res["allowed_fstat_size"], len(b"wcos-seccomp-ok"))
+        self.assertTrue(res["allowed_monotonic_ok"])
+
+    def test_live_child_seccomp_denies_socket_connect_execve_openat(self):
+        self._run_child("install_seccomp")
+
+    def test_live_child_sandbox_apply_enforces_seccomp_and_no_new_privs(self):
+        self._run_child("apply")
+
 if __name__ == "__main__":
     unittest.main()
