@@ -1,0 +1,302 @@
+"""Offline unit tests for testing/smoke/trend_report.py (smoke trend and flake report).
+
+Uses temporary results directories with synthetic summary.json and pc-jobs/*/result.json files only.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+TOOL = ROOT / "testing" / "smoke" / "trend_report.py"
+sys.path.insert(0, str(TOOL.parent))
+import trend_report  # noqa: E402
+
+
+def run_dir(i):
+    return f"20261217-{10 + i // 60:02d}{i % 60:02d}00-box-{i:04x}"
+
+
+class TrendCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.res = pathlib.Path(self.tmp.name) / "results"
+        self.res.mkdir()
+        self.n = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add_run(self, tests, runner="box", started=None, name=None, schema=3, extra=None):
+        """tests: list of (name, status) or (name, status, seconds)."""
+        i = self.n
+        self.n += 1
+        d = self.res / (name or run_dir(i).replace("-box-", f"-{runner}-"))
+        d.mkdir()
+        results = []
+        for t in tests:
+            results.append({"name": t[0], "status": t[1], "seconds": t[2] if len(t) > 2 else 1.0,
+                            "reason": "", "exit": 0})
+        data = {"run_id": d.name, "results": results, "counts": {}}
+        if schema is not None:
+            data["schema"] = schema
+            data["runner_label"] = runner
+        if started is not None:
+            data["started"] = started
+        elif schema is not None:
+            data["started"] = f"2026-12-17T{10 + i // 60:02d}:{i % 60:02d}:00-05:00"
+        if extra:
+            data.update(extra)
+        (d / "summary.json").write_text(json.dumps(data))
+        return d
+
+    def add_pc_job(self, dirname, **fields):
+        d = self.res / "pc-jobs" / dirname
+        d.mkdir(parents=True)
+        (d / "result.json").write_text(json.dumps(fields))
+        return d
+
+    def tool(self, *args):
+        return subprocess.run([sys.executable, str(TOOL), "--results-dir", str(self.res), *args],
+                              capture_output=True, text=True, cwd=ROOT)
+
+    def report(self, *args):
+        r = self.tool("--format", "json", *args)
+        self.assertIn(r.returncode, (0, 1), r.stderr)
+        return r, json.loads(r.stdout)
+
+    @staticmethod
+    def by_name(rep):
+        return {t["name"]: t for t in rep["tests"]}
+
+
+class Counting(TrendCase):
+    def test_status_counts_and_rates(self):
+        seq = ["pass", "pass", "fail", "skip", "xfail", "xpass", "pass", "timeout"]
+        for s in seq:
+            self.add_run([("a.one", s)])
+        _, rep = self.report("--recent", "0")
+        t = self.by_name(rep)["a.one"]
+        self.assertEqual(t["runs"], 8)
+        self.assertEqual((t["pass"], t["fail"], t["skip"], t["xfail"], t["xpass"], t["other"]), (3, 1, 1, 1, 1, 1))
+        self.assertEqual(t["pass_rate"], 0.375)
+        self.assertEqual(t["fail_rate"], 0.125)
+        self.assertEqual(t["skip_rate"], 0.125)
+        self.assertEqual(t["xfail_rate"], 0.125)
+        self.assertEqual(t["xpass_rate"], 0.125)
+        self.assertEqual(t["recent_sequence"], "PPFSXYPT")
+        self.assertEqual(rep["runs_scanned"], 8)
+        self.assertEqual(rep["tests_tracked"], 1)
+
+    def test_percentiles_exact(self):
+        for v in [1.0, 2.0, 3.0, 4.0, 100.0]:
+            self.add_run([("p", "pass", v)])
+        self.add_run([("p", "skip", "n/a")])  # non-numeric duration ignored
+        _, rep = self.report()
+        t = self.by_name(rep)["p"]
+        # n=5: p50 index 2.0 -> 3.0; p95 index 3.8 -> 4 + 0.8 * (100 - 4) = 80.8
+        self.assertEqual(t["p50_seconds"], 3.0)
+        self.assertEqual(t["p95_seconds"], 80.8)
+        self.assertAlmostEqual(trend_report.percentile([1, 2, 3, 4], 0.5), 2.5)
+        self.assertAlmostEqual(trend_report.percentile([1, 2, 3, 4], 0.95), 3.85)
+        self.assertEqual(trend_report.percentile([7.5], 0.95), 7.5)
+        self.assertIsNone(trend_report.percentile([], 0.5))
+
+    def test_chronological_order_by_started_not_dirname(self):
+        self.add_run([("o", "fail")], name="zzz-later-name", started="2026-12-17T12:00:00-05:00")
+        self.add_run([("o", "pass")], name="aaa-earlier-name", started="2026-12-17T11:00:00-05:00")
+        self.add_run([("o", "skip")], name="20261217-130000-box-0001", schema=None)  # oldest form: dir stamp
+        _, rep = self.report("--recent", "0")
+        self.assertEqual(self.by_name(rep)["o"]["recent_sequence"], "PFS")
+        self.assertEqual(rep["first_run"], "aaa-earlier-name")
+        self.assertEqual(rep["last_run"], "20261217-130000-box-0001")
+
+    def test_latest_symlink_not_counted_twice(self):
+        d = self.add_run([("s", "pass")])
+        os.symlink(d.name, self.res / "latest")
+        _, rep = self.report()
+        self.assertEqual(rep["runs_scanned"], 1)
+        self.assertEqual(self.by_name(rep)["s"]["runs"], 1)
+
+
+class Flaky(TrendCase):
+    def seq(self, name, statuses):
+        for s in statuses:
+            self.add_run([(name, s)])
+
+    def test_alternating_pass_fail_is_flaky(self):
+        self.seq("alt", ["pass", "fail", "pass", "fail", "pass"])
+        r, rep = self.report()
+        t = self.by_name(rep)["alt"]
+        self.assertTrue(t["flaky"])
+        self.assertEqual(t["transitions"], 4)
+        self.assertEqual((t["recent_pass"], t["recent_fail"]), (3, 2))
+        self.assertEqual(rep["flaky_tests"], ["alt"])
+
+    def test_single_failure_between_passes_is_flaky(self):
+        self.seq("one", ["pass", "pass", "fail", "pass"])
+        _, rep = self.report()
+        t = self.by_name(rep)["one"]
+        self.assertTrue(t["flaky"])
+        self.assertEqual(t["transitions"], 2)
+
+    def test_timeout_counts_as_fail(self):
+        self.seq("to", ["pass", "timeout", "pass"])
+        _, rep = self.report()
+        self.assertTrue(self.by_name(rep)["to"]["flaky"])
+
+    def test_steady_results_not_flaky(self):
+        self.seq("steady.pass", ["pass"] * 5)
+        self.seq("steady.fail", ["fail"] * 4)
+        self.seq("steady.xfail", ["xfail"] * 4)
+        self.seq("pass.skip", ["pass", "skip", "pass", "skip"])
+        self.seq("pass.xfail.xpass", ["pass", "xfail", "xpass", "pass"])
+        self.seq("fail.skip", ["fail", "skip", "fail"])
+        self.seq("only.skip", ["skip", "skip"])
+        _, rep = self.report("--recent", "0")
+        for name in ("steady.pass", "steady.fail", "steady.xfail", "pass.skip", "pass.xfail.xpass",
+                     "fail.skip", "only.skip"):
+            self.assertFalse(self.by_name(rep)[name]["flaky"], name)
+        self.assertEqual(rep["flaky_tests"], [])
+
+    def test_recent_window(self):
+        self.seq("w", ["fail", "fail", "pass", "pass", "pass"])
+        _, rep = self.report("--recent", "3")
+        t = self.by_name(rep)["w"]
+        self.assertEqual(t["recent_sequence"], "PPP")
+        self.assertFalse(t["flaky"])
+        self.assertEqual(t["fail"], 2)  # totals still cover all runs
+        _, rep = self.report("--recent", "4")
+        self.assertTrue(self.by_name(rep)["w"]["flaky"])
+        _, rep = self.report("--recent", "0")
+        self.assertEqual(self.by_name(rep)["w"]["recent_sequence"], "FFPPP")
+        self.assertTrue(self.by_name(rep)["w"]["flaky"])
+
+    def test_fail_on_flaky_exit_code(self):
+        self.seq("ok", ["pass", "pass"])
+        self.assertEqual(self.tool("--fail-on-flaky").returncode, 0)
+        self.seq("bad", ["pass", "fail"])
+        r = self.tool("--fail-on-flaky")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.tool().returncode, 0)
+
+
+class Filters(TrendCase):
+    def test_runner_filter(self):
+        self.add_run([("r", "pass")], runner="box")
+        self.add_run([("r", "fail")], runner="minipc-kvm")
+        self.add_run([("r", "pass")], runner="box")
+        self.add_run([("r", "fail")], runner="minipc-kvm", schema=None)  # old form: runner from dir name
+        _, rep = self.report("--runner", "box", "--recent", "0")
+        self.assertEqual(rep["runs_scanned"], 2)
+        self.assertFalse(self.by_name(rep)["r"]["flaky"])
+        _, rep = self.report("--runner", "MINIPC-KVM", "--recent", "0")
+        self.assertEqual(rep["runs_scanned"], 2)
+        self.assertEqual(self.by_name(rep)["r"]["fail"], 2)
+        self.assertEqual(rep["runner_filter"], "MINIPC-KVM")
+        _, rep = self.report("--recent", "0")
+        self.assertEqual(rep["runs_scanned"], 4)
+        self.assertTrue(self.by_name(rep)["r"]["flaky"])
+
+
+class PcJobs(TrendCase):
+    def test_pc_jobs_aggregation(self):
+        self.add_pc_job("aaaaaaaaaaaa", schema=1, commit="a" * 40, short_sha="aaaaaaaaaaaa", team="testing",
+                        job="full suite", status="fail", recorded_et="2026-12-17 17:31:50 EST", summary=None)
+        self.add_pc_job("bbbbbbbbbbbb", commit="b" * 40, status="pass", recorded_et="2026-12-17 19:38:00 EST")
+        self.add_pc_job("cccccccccccc", short_sha="cccccccccccc", team="kernel")  # missing status
+        (self.res / "pc-jobs" / "dddddddddddd").mkdir()  # no result.json
+        _, rep = self.report()
+        pc = rep["pc_jobs"]
+        self.assertEqual(pc["scanned"], 3)
+        self.assertEqual(pc["status_counts"], {"fail": 1, "pass": 1, "unknown": 1})
+        self.assertEqual([j["dir"] for j in pc["jobs"]], ["cccccccccccc", "aaaaaaaaaaaa", "bbbbbbbbbbbb"])
+        self.assertEqual(pc["jobs"][1]["commit"], "aaaaaaaaaaaa")
+        self.assertEqual(pc["jobs"][2]["commit"], "bbbbbbbbbbbb")
+        md = self.tool("--format", "md").stdout
+        self.assertIn("## PC Jobs Summary", md)
+        self.assertIn("| 2026-12-17 19:38:00 EST | bbbbbbbbbbbb |", md)
+        self.assertLess(md.index("bbbbbbbbbbbb |"), md.index("| 2026-12-17 17:31:50 EST"))  # newest first
+        self.assertTrue(any("no result.json" in w for w in rep["warnings"]))
+
+
+class Malformed(TrendCase):
+    def test_malformed_json_tolerated(self):
+        self.add_run([("m", "pass")])
+        bad = self.res / "20261217-150000-box-bad1"
+        bad.mkdir()
+        (bad / "summary.json").write_text('{"results": [{"name": "m", "stat')  # truncated
+        lst = self.res / "20261217-150100-box-bad2"
+        lst.mkdir()
+        (lst / "summary.json").write_text("[1, 2, 3]")
+        nores = self.res / "20261217-150200-box-bad3"
+        nores.mkdir()
+        (nores / "summary.json").write_text('{"schema": 3, "results": "nope"}')
+        odd = self.res / "20261217-150300-box-odd1"
+        odd.mkdir()
+        (odd / "summary.json").write_text(json.dumps({"results": [{"status": "pass"}, "x",
+                                                                   {"name": "m", "status": "fail", "seconds": None},
+                                                                   {"name": "m"}]}))
+        pc = self.res / "pc-jobs" / "eeeeeeeeeeee"
+        pc.mkdir(parents=True)
+        (pc / "result.json").write_text("{not json")
+        r = self.tool("--format", "json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rep = json.loads(r.stdout)
+        self.assertEqual(rep["runs_scanned"], 2)
+        self.assertEqual(len(rep["warnings"]), 6)  # truncated, list, no results, 2 nameless entries, pc job
+        self.assertEqual(r.stderr.count("trend_report: warning:"), 6)
+        t = self.by_name(rep)["m"]
+        self.assertEqual((t["runs"], t["pass"], t["fail"], t["other"]), (3, 1, 1, 1))
+        self.assertEqual(rep["pc_jobs"]["scanned"], 0)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_empty_dir(self):
+        r = self.tool("--format", "md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Runs scanned: 0", r.stdout)
+        self.assertIn("No smoke runs found.", r.stdout)
+        self.assertIn("No PC job records found.", r.stdout)
+        rep = json.loads(self.tool("--format", "json").stdout)
+        self.assertEqual((rep["runs_scanned"], rep["tests_tracked"], rep["pc_jobs"]["scanned"]), (0, 0, 0))
+        self.assertEqual(self.tool("--fail-on-flaky").returncode, 0)
+
+    def test_missing_dir_and_bad_args_exit_2(self):
+        r = subprocess.run([sys.executable, str(TOOL), "--results-dir", str(self.res / "nope")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.tool("--recent", "-1").returncode, 2)
+        self.assertEqual(self.tool("--format", "xml").returncode, 2)
+
+
+class Output(TrendCase):
+    def test_json_and_markdown_output(self):
+        self.add_run([("x.a", "pass", 1.0), ("x.b", "pass", 2.0)])
+        self.add_run([("x.a", "fail", 1.5), ("x.b", "skip", 0.0)])
+        self.add_pc_job("ffffffffffff", short_sha="ffffffffffff", status="pass",
+                        recorded_et="2026-12-17 18:00:00 EST", job="j", team="testing")
+        md = self.tool("--format", "md")
+        self.assertEqual(md.returncode, 0, md.stderr)
+        for s in ("# Smoke trend and flake report", "## Flaky Tests", "## Per-Test Summary", "## PC Jobs Summary",
+                  "| x.a |", "Runs scanned: 2", "Flaky tests: 1"):
+            self.assertIn(s, md.stdout)
+        js = self.tool("--format", "json")
+        rep = json.loads(js.stdout)
+        self.assertEqual(rep["flaky_tests"], ["x.a"])
+        self.assertEqual(js.stdout, self.tool("--format", "json").stdout)  # deterministic
+        both = self.tool("--format", "both")
+        self.assertIn('"runs_scanned": 2', both.stdout)
+        self.assertIn("# Smoke trend and flake report", both.stdout)
+        jout, mout = self.res.parent / "out.json", self.res.parent / "out.md"
+        r = self.tool("--format", "both", "--json-out", str(jout), "--md-out", str(mout))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(json.loads(jout.read_text())["tests_tracked"], 2)
+        self.assertIn("## Per-Test Summary", mout.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

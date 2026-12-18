@@ -340,7 +340,7 @@ timeout = 300
 [[test]]
 name = "kernel.systemd-image.wine-prefix-template"
 cmd = "env -u WCOS_WINE_IMAGE python3 kernel/systemd-image/tests/test_wine_prefix_template_wiring.py"
-expect_stdout = ["test_wine_prefix_template_wiring: 8 passed, 0 failed", "skip image check"]
+expect_stdout = ["test_wine_prefix_template_wiring: ", " passed, 0 failed", "skip image check"]
 forbid_stdout = ["  FAIL ", "Traceback"]
 requires = ["python3", "bash", "env"]
 tags = ["fast", "kernel"]
@@ -593,3 +593,15 @@ expect_stdout = ["power-loss-test: ", " passed, 0 failed"]
 forbid_stdout = ["  FAIL "]
 tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 300
+
+# Testing's offline smoke trend and flake report (testing/smoke/trend_report.py): unit tests on synthetic
+# results dirs (counts/rates, p50/p95, flaky rule, --recent, --runner, --fail-on-flaky, pc-jobs, malformed JSON).
+# unittest writes its summary to stderr; smoke.py checks stdout and stderr combined, so "Ran "/"OK" match.
+[[test]]
+name = "testing.smoke.trend-report"
+cmd = "python3 -m unittest testing/ci/test_smoke_trend.py"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 60

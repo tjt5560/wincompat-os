@@ -183,6 +183,28 @@ python3 testing/smoke/smoke.py \
   `run-wcos.ps1` prints to the console, not into the serial log. Import the captured console output.
 - Unit tests: `testing/ci/test_smoke_import.py` (run by `make test-ci`).
 
+### Trend and flake report (`smoke/trend_report.py`)
+
+`python3 testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--runner NAME]
+[--format md|json|both] [--json-out PATH] [--md-out PATH] [--fail-on-flaky]` reads
+`<results-dir>/*/summary.json` and `<results-dir>/pc-jobs/*/result.json` offline (stdlib only) and prints a
+Markdown report (JSON with `--format json`) with a Flaky Tests section, a Per-Test Summary table and a
+PC Jobs Summary table.
+
+- Runs are ordered by `started`, falling back to the time stamp in the run directory name. The `latest`
+  symlink is skipped so its run is not counted twice. `--runner` filters on `runner_label` (older runs
+  without it use the runner part of the directory name).
+- Per test: runs, pass/fail/skip/xfail/xpass counts and rates, timeout and unknown statuses as "other",
+  p50 and p95 seconds (linear interpolation between closest ranks) and the recent outcome sequence over
+  the last N scanned runs (`--recent`, default 20; 0 = all runs).
+- Flaky rule: a test is flaky when its recent sequence has at least one pass and at least one fail
+  (timeout counts as fail; skip, xfail and xpass are ignored). The report gives the transition count and
+  the recent pass/fail counts. `--fail-on-flaky` exits 1 when any test is flaky.
+- Malformed, truncated or wrongly shaped JSON files are skipped with a warning on stderr. Exit codes:
+  0 ok, 1 flaky with `--fail-on-flaky`, 2 usage error or missing results dir.
+- Unit tests: `testing/ci/test_smoke_trend.py` (run by `make test-ci` and the `testing.smoke.trend-report`
+  smoke entry).
+
 ## Local CI mirror (`ci_local.sh`)
 
 ```sh
