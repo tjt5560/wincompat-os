@@ -624,6 +624,29 @@ forbid_stdout = ["  FAIL "]
 tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 240
 
+# Kernel's virtio-gpu / DRM / KMS / evdev headless QEMU probe unit tests: offline tests of
+# virtio-gpu-test.sh (--check-logs, missing-image SKIP exit 77, DRM/evdev/kconfig checks).
+[[test]]
+name = "kernel.systemd-image.virtio-gpu-unit"
+cmd = "python3 kernel/systemd-image/tests/test_virtio_gpu.py"
+expect_stdout = ["test_virtio_gpu: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's headless virtio-gpu / DRM / KMS / evdev QEMU probe: boots a throwaway qcow2 overlay of
+# wcos-systemd.img with -device virtio-gpu-pci + virtio-keyboard/tablet-pci and verifies /dev/dri/card0,
+# KMS connector modes, evdev nodes, and /proc/config.gz options. Exits 77 if base image missing.
+[[test]]
+name = "boot.qemu.virtio-gpu"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; { command -v mkfs.ext4 >/dev/null 2>&1 || test -x /sbin/mkfs.ext4; } || { echo 'SKIP: mkfs.ext4 missing'; exit 77; }; kernel/systemd-image/virtio-gpu-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["virtio-gpu-test: ", " passed, 0 failed"]
+forbid_stdout = ["  FAIL "]
+tags = ["slow", "boot", "kernel", "needs-image"]
+timeout = 240
+
 # Testing's offline smoke trend and flake report (testing/smoke/trend_report.py): unit tests on synthetic
 # results dirs (counts/rates, p50/p95, flaky rule, --recent, --runner, --fail-on-flaky, pc-jobs, malformed JSON).
 # unittest writes its summary to stderr; smoke.py checks stdout and stderr combined, so "Ran "/"OK" match.
