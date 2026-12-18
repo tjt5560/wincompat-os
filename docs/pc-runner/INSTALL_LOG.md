@@ -60,3 +60,11 @@ Set up a normal (non-root) user `wcos` inside WSL Debian on the test mini PC so 
 - Added `wcos` to the `kvm` group (`usermod -aG kvm wcos`); verified `/dev/kvm` is writable by `wcos`.
 - Verified `/etc/subuid` and `/etc/subgid` contain `wcos:100000:65536`; `podman info --format "{{.Host.Security.Rootless}}"` reports `true` and a rootless `podman run --rm` container ran cleanly as `wcos`.
 - Copied the existing pinned Rust 1.85.1 toolchain (`rustc`, `cargo`, `rustfmt`, `clippy`) and `cargo-deny` 0.18.3 from root's toolchain directories into `/home/wcos/.cargo` and `/home/wcos/.rustup` (owned by `wcos:wcos`) and added `$HOME/.cargo/bin` to `/home/wcos/.profile` and `/home/wcos/.bashrc`. No new packages were downloaded from the network.
+
+## ThreadSanitizer sysctl setting (2026-12-17 19:33 ET)
+
+With the coordinator's approval, set `vm.mmap_rnd_bits=28` persistently in WSL Debian on the test mini PC, so the ThreadSanitizer job can run as the non-root user `wcos`. Before this change the value was 32, and TSan binaries failed to start inside the rootless CI container (`unexpected memory mapping`, and a clang TSan `personality ... ADDR_NO_RANDOMIZE` check failure).
+
+- Created `/etc/sysctl.d/99-wcos-tsan.conf` (root, mode 0644) containing `vm.mmap_rnd_bits = 28`.
+- `/etc/wsl.conf` was left unchanged: it already has `[boot]` `systemd=true`, and systemd (PID 1) runs `systemd-sysctl`, which applies `/etc/sysctl.d/*.conf` at WSL startup. No `[boot] command=` entry was needed.
+- Applied live with `sysctl -p /etc/sysctl.d/99-wcos-tsan.conf`; `sysctl -n vm.mmap_rnd_bits` then printed `28`. Persistence across a WSL restart was not tested yet.
