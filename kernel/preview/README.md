@@ -49,7 +49,16 @@ kernel/preview/work/wcos-vm-preview-systemd-0.1.0-preview/run-wcos-vm.sh --seria
 Before cutting a tester preview, run `verify-preview-release.sh` against both archives (or bundle directories) to verify `.sha256` sidecars, safe tar member layout, bundle cleanliness (no stray overlays/logs), `SHA256SUMS`, `MANIFEST.json` schema, and both Linux/Windows launchers in one command:
 
 ```bash
-bash kernel/preview/verify-preview-release.sh \
+bash kernel/preview/verify-preview-release.sh --strict-release \
+  kernel/preview/work/wcos-vm-preview-systemd-0.1.0-preview.tar.zst \
+  kernel/preview/work/wcos-vm-preview-wine-0.1.0-preview.tar.zst
+```
+
+Generate publish-ready Markdown release notes (with exact archive sizes and SHA-256 checksums) for GitHub Releases:
+
+```bash
+bash kernel/preview/generate-release-notes.sh \
+  --output kernel/preview/work/RELEASE_NOTES-0.1.0-preview.md \
   kernel/preview/work/wcos-vm-preview-systemd-0.1.0-preview.tar.zst \
   kernel/preview/work/wcos-vm-preview-wine-0.1.0-preview.tar.zst
 ```

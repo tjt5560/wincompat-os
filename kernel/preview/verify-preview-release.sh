@@ -6,6 +6,7 @@ set -euo pipefail
 
 SKIP_LAUNCHER_CHECK=0
 REQUIRE_SIDECAR=1
+STRICT_RELEASE=0
 TARGETS=()
 
 usage() {
@@ -15,6 +16,7 @@ Usage: verify-preview-release.sh [options] <bundle-dir|archive.tar.zst|archive.t
 Options:
   --skip-launcher-check   Skip invoking run-wcos-vm.sh --check (syntax/presence still checked)
   --allow-missing-sidecar Do not fail if an archive lacks a .sha256 sidecar file
+  --strict-release        Publish gate: require git_dirty=false, valid git_commit, and .sha256 sidecars
   -h, --help              Show this help
 USAGE
 }
@@ -23,6 +25,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --skip-launcher-check) SKIP_LAUNCHER_CHECK=1; shift ;;
     --allow-missing-sidecar) REQUIRE_SIDECAR=0; shift ;;
+    --strict-release) STRICT_RELEASE=1; REQUIRE_SIDECAR=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "verify-preview-release: unknown option: $1" >&2; exit 2 ;;
     *) TARGETS+=("$1"); shift ;;
@@ -70,13 +73,14 @@ verify_bundle_dir() {
   fi
 
   # 3. MANIFEST.json schema, cross-checks, and bundle cleanliness (no stray files)
-  if python3 - "$dir" <<'PY'
+  if python3 - "$dir" "$STRICT_RELEASE" <<'PY'
 import hashlib
 import json
 import os
 import sys
 
 bdir = sys.argv[1]
+strict_release = (sys.argv[2] == "1")
 manifest_path = os.path.join(bdir, "MANIFEST.json")
 sums_path = os.path.join(bdir, "SHA256SUMS")
 
@@ -95,6 +99,10 @@ else:
 
 for k in ("preview_version", "kernel_version", "built_at_utc"):
     assert isinstance(m.get(k), str) and m[k].strip(), f"missing/empty {k}"
+if strict_release:
+    assert m.get("git_dirty") is False, f"strict-release: git_dirty must be false (got {m.get('git_dirty')!r})"
+    gc = str(m.get("git_commit", "")).strip()
+    assert len(gc) >= 7 and gc != "unknown" and all(c in "0123456789abcdefABCDEF" for c in gc), f"strict-release: invalid git_commit {gc!r}"
 
 feats = m.get("features")
 assert isinstance(feats, list) and "systemd-uefi" in feats, f"bad features: {feats}"

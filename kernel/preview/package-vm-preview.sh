@@ -149,7 +149,7 @@ GIT_COMMIT="unknown"
 GIT_DIRTY="false"
 if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   GIT_COMMIT="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
-  if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
+  if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no -- . ':!docs/WORKBOARD.md' 2>/dev/null || true)" ]; then
     GIT_DIRTY="true"
   fi
 fi

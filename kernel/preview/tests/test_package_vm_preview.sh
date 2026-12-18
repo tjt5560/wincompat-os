@@ -172,9 +172,12 @@ check "run-wcos-vm.ps1 supports code-only OVMF fallback for official Windows QEM
 check "run-wcos-vm.ps1 quotes Start-Process ArgumentList for paths with spaces" grep -q "quotedArgs" "$RUN_PS1"
 
 VERIFY_REL="$PREV/verify-preview-release.sh"
+GEN_NOTES="$PREV/generate-release-notes.sh"
 check "bash -n verify-preview-release.sh" bash -n "$VERIFY_REL"
+check "bash -n generate-release-notes.sh" bash -n "$GEN_NOTES"
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck verify-preview-release.sh" shellcheck "$VERIFY_REL"
+  check "shellcheck generate-release-notes.sh" shellcheck "$GEN_NOTES"
 fi
 check "verify-preview-release passes on valid systemd + wine bundles and archive"   bash "$VERIFY_REL" --skip-launcher-check "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz" "$BW"
 # Stray file cleanliness rejection
@@ -189,6 +192,52 @@ cp "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz" "$BAD_ARC/"
 printf '%064d  wcos-vm-preview-systemd-0.0.1-test.tar.gz
 ' 0 > "$BAD_ARC/wcos-vm-preview-systemd-0.0.1-test.tar.gz.sha256"
 check "verify-preview-release rejects archive with mismatched .sha256 sidecar" bash -c '! bash "$1" --skip-launcher-check "$2" >/dev/null 2>&1' _ "$VERIFY_REL" "$BAD_ARC/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
+
+
+# --strict-release gate & generate-release-notes.sh tests
+CLEAN_DIR="$TMP/clean-bundle"
+cp -r "$BW" "$CLEAN_DIR"
+python3 - "$CLEAN_DIR" <<'PY'
+import hashlib, json, os, sys
+d = sys.argv[1]
+mp = os.path.join(d, "MANIFEST.json")
+m = json.load(open(mp, encoding="utf-8"))
+m["git_dirty"] = False
+m["git_commit"] = "abcdef123456"
+open(mp, "w", encoding="utf-8").write(json.dumps(m, indent=2) + "\n")
+mh = hashlib.sha256(open(mp, "rb").read()).hexdigest()
+sp = os.path.join(d, "SHA256SUMS")
+out = [f"{mh}  MANIFEST.json\n" if l.strip().endswith("MANIFEST.json") else l for l in open(sp, encoding="utf-8")]
+open(sp, "w", encoding="utf-8").writelines(out)
+PY
+check "verify-preview-release --strict-release accepts clean manifest" bash "$VERIFY_REL" --strict-release --skip-launcher-check "$CLEAN_DIR"
+
+DIRTY_DIR="$TMP/dirty-bundle"
+cp -r "$CLEAN_DIR" "$DIRTY_DIR"
+python3 - "$DIRTY_DIR" <<'PY'
+import hashlib, json, os, sys
+d = sys.argv[1]
+mp = os.path.join(d, "MANIFEST.json")
+m = json.load(open(mp, encoding="utf-8"))
+m["git_dirty"] = True
+open(mp, "w", encoding="utf-8").write(json.dumps(m, indent=2) + "\n")
+mh = hashlib.sha256(open(mp, "rb").read()).hexdigest()
+sp = os.path.join(d, "SHA256SUMS")
+out = [f"{mh}  MANIFEST.json\n" if l.strip().endswith("MANIFEST.json") else l for l in open(sp, encoding="utf-8")]
+open(sp, "w", encoding="utf-8").writelines(out)
+PY
+check "verify-preview-release --strict-release rejects git_dirty=true" bash -c '! bash "$1" --strict-release --skip-launcher-check "$2" >/dev/null 2>&1' _ "$VERIFY_REL" "$DIRTY_DIR"
+
+NOTES_OUT="$TMP/RELEASE_NOTES.md"
+check "generate-release-notes.sh succeeds with --allow-dirty on test archive" bash "$GEN_NOTES" --allow-dirty --output "$NOTES_OUT" "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
+check "generated release notes contain archive, sha256, and both launchers" python3 - "$NOTES_OUT" "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz.sha256" <<'PY'
+import sys
+md = open(sys.argv[1], encoding="utf-8").read()
+sha = open(sys.argv[2], encoding="utf-8").read().split()[0]
+for needle in ("wcos-vm-preview-systemd-0.0.1-test.tar.gz", sha, "./run-wcos-vm.sh", ".\\run-wcos-vm.ps1", "0.0.1-test"):
+    assert needle in md, f"missing {needle!r} in release notes"
+PY
+check "generate-release-notes.sh rejects tampered .sha256 sidecar" bash -c '! bash "$1" --allow-dirty "$2" >/dev/null 2>&1' _ "$GEN_NOTES" "$BAD_ARC/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
 
 echo "test_package_vm_preview: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

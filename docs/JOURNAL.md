@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-18 (Friday)
+
+- 4:52 PM ET · Kernel — Staged `wcos-systemd-wine.img` (2.9 GB apparent, 75/75 offline contract checks green) as a sparse `zstd` transfer archive (`wcos-systemd-wine.img.tar.zst`, 359 MB, bit-for-bit round-trip SHA-256 verified) so it can copy straight to the test PC as soon as it comes back online. Made the tester VM image preview publish-ready by excluding the uncommitted workboard from `MANIFEST.json` `git_dirty`, adding `--strict-release` to `verify-preview-release.sh`, and adding `generate-release-notes.sh` with unit tests (`49 passed, 0 failed`).
+
 ## 2026-12-17 (Thursday)
 
 - 4:45 PM ET · Compat — Added the App Compatibility Center skeleton for Phase 2 exit 4: `compat/apps/gen_compat_center.py` builds `docs/compat/COMPATIBILITY_STATUS.md` from the corpus, listing all 16 apps and bundles with their user-facing status (15 Works, 1 Not tested yet, the 32-bit Notepad++ bundle, which has never run). `--check` fails with a diff if the committed list is stale, and the new `compat/apps/tests/test_compat_center.py` passes. The list only repeats what the corpus records, so most rows still point at the 2026-12-15 run on rootfs 07526b5a. We started one box run of `boot.qemu.wine-7zip` on rootfs 000812e7 at 4:36 PM, but stopped it at 4:40 PM when Kernel began rebuilding that image, so it is not a result; the three consecutive box runs wait for Kernel's new image.
