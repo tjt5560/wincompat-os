@@ -212,8 +212,8 @@ PC Jobs Summary table.
 - `testing/ci/test_suite_lint.py` lints `testing/smoke/suite.toml`: no duplicate test names; non-empty
   `name`, `cmd` and `tags`; a positive integer `timeout` when given; only known tags; a non-empty string
   `expected_failure` when given; and no new pinned-count expects such as `"8 passed, 0 failed"` or
-  `"Ran 12 tests"`. The pinned expects that existed before the lint are listed in `LEGACY_PINNED_COUNTS`;
-  do not extend that list, use a count-free expect such as `" passed, 0 failed"` instead. It runs in
+  `"Ran 12 tests"`. The 17 pinned-count expects that existed before the lint have all been made count-free, so
+  `LEGACY_PINNED_COUNTS` is now empty; do not add to it, use a count-free expect such as `" passed, 0 failed"` instead. It runs in
   `make test-ci` and as the `testing.smoke.suite-lint` smoke entry. `--lint [SUITE]` prints findings.
 
 ## Local CI mirror (`ci_local.sh`)
