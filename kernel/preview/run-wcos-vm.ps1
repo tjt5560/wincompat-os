@@ -16,7 +16,7 @@
 [CmdletBinding()]
 param(
     [string]$Image = "",
-    [int]$Mem = 2048,
+    [int]$Mem = 0,
     [int]$Smp = 4,
     [ValidateSet("auto", "whpx", "tcg")]
     [string]$Accel = "auto",
@@ -174,6 +174,10 @@ if (-not (Test-Path -LiteralPath $Image -PathType Leaf)) {
     Fail "image not found: $Image"
 }
 $ImageAbs = (Resolve-Path -LiteralPath $Image).Path
+if ($Mem -le 0) {
+    $imgBase = [System.IO.Path]::GetFileName($ImageAbs)
+    $Mem = if ($imgBase -like "*wine*") { 3072 } else { 2048 }
+}
 $BaseFmt = if ($ImageAbs.EndsWith(".qcow2", [System.StringComparison]::OrdinalIgnoreCase)) { "qcow2" } else { "raw" }
 
 # 2. Verify SHA256SUMS unless -NoVerify

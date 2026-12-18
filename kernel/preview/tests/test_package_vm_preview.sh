@@ -134,5 +134,39 @@ else
   check "verify rejects tampered run-wcos-vm.ps1" true
 fi
 
+# 6. Wine variant (--variant wine) packaging, metadata, and launcher RAM defaults
+check "systemd bundle defaults to mem 2G" grep -q "mem:   2G" <<< "$CHK_OUT"
+OUT_WINE="$TMP/out-wine"
+SOURCE_DATE_EPOCH=1765929600 "$PKG" --variant wine --image "$IMG" --out-dir "$OUT_WINE" --compress none >/dev/null
+BW="$OUT_WINE/wcos-vm-preview-wine-0.1.0-preview"
+check "wine bundle created wcos-wine.qcow2" test -f "$BW/wcos-wine.qcow2"
+check "wine bundle passes --verify" "$PKG" --verify "$BW" >/dev/null
+check "wine MANIFEST.json has variant=wine, recommended_mem_mib=3072, and wine features" python3 - "$BW/MANIFEST.json" <<'PYEOF'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m["variant"] == "wine"
+assert m["recommended_mem_mib"] == 3072
+for feat in ("systemd-uefi", "wine-10", "wine-prefix-template", "wcos-run-launcher"):
+    assert feat in m["features"], f"missing feature {feat}"
+assert m["packaged_image"]["name"] == "wcos-wine.qcow2"
+PYEOF
+check "wine tester README documents Wine 10.0, wine-prefix-template, and wcos-run" python3 - "$BW/README.md" <<'PYEOF'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+for tok in ("Wine 10.0", "/usr/share/wcos/wine-prefix-template", "wcos-run", "3G"):
+    assert tok in t, f"missing token {tok}"
+PYEOF
+WCHK_OUT="$(env -i PATH="$SAFEBIN" OVMF_CODE="$TMP/ovmf/code.fd" OVMF_VARS="$TMP/ovmf/vars.fd" "$BW/run-wcos-vm.sh" --check 2>&1)"
+WCHK_RC=$?
+check "wine run-wcos-vm.sh --check passes without sudo" test "$WCHK_RC" -eq 0
+check "wine bundle defaults to mem 3G" grep -q "mem:   3G" <<< "$WCHK_OUT"
+WOVR_OUT="$(env -i PATH="$SAFEBIN" OVMF_CODE="$TMP/ovmf/code.fd" OVMF_VARS="$TMP/ovmf/vars.fd" "$BW/run-wcos-vm.sh" --mem 2G --check 2>&1)"
+check "wine run-wcos-vm.sh --mem 2G overrides default" grep -q "mem:   2G" <<< "$WOVR_OUT"
+check "run-wcos-vm.ps1 auto-selects 3072 MiB for *wine* images" python3 - "$RUN_PS1" <<'PYEOF'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+assert "*wine*" in t and "3072" in t and "2048" in t
+PYEOF
+
 echo "test_package_vm_preview: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

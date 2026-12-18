@@ -57,6 +57,8 @@ For the big picture, see the [roadmap](ROADMAP.md).
 - 7:27 PM ET · Compat — Added `docs/compat/WINE_KNOWN_GAPS.md` tracking Wine 10.0 compatibility gaps observed during corpus bring-up (`GAP-001`: missing `icuuc.dll` breaking Qt6 Windows builds like KeePassXC 2.8.0 with exit 53; `GAP-002`: non-blocking `SetWindowDisplayAffinity` banner).
 - 7:31 PM ET · Testing — Added `kernel.systemd-image.wine-prefix-template` to `testing/smoke/suite.toml` (wrapping Kernel's offline `test_wine_prefix_template_wiring.py` with `env -u WCOS_WINE_IMAGE` so fast runs stay host-only). Verified with `make smoke` on the box: 35 passed, 0 failed, 0 skipped (`testing/results/20261217-192655-box-37c7`, new entry passed in 0.03 s).
 
+- 7:36 PM ET · Kernel — Wired the read-only Wine prefix template (`/usr/share/wcos/wine-prefix-template`, 43 MB after symlink-deduping 1,435 builtins) into `wcos-systemd-wine.img`, verified `boot.qemu.launch-scan.7zip` live in 58 s on TCG, and extended the VM preview packager and Linux/Windows launchers for `--variant wine` (auto-selecting 3 GiB RAM, 439 MB `.tar.zst`). Side-by-side live box TCG baselines now show 103.7 MiB idle guest RAM / 117.8 MiB qcow2 for base systemd vs 103.5 MiB idle guest RAM / 447.0 MiB qcow2 for the Wine preview.
+
 ## 2026-12-16 (Wednesday)
 
 - 3:49 PM ET · Kernel — Wrote the formal Phase 1 close-out (kernel/PHASE1_CLOSEOUT.md, 4fb785a) for the coordinator to sign off. All six exits are recorded as met, and we checked each one against the saved runs. We found a few gaps: the box run at e155d27 was the quick `make smoke`, not the full suite, and it ran no boot tests; the exit 5 rollback test only ran in emulation, and its smoke run was on a tree with other teams' uncommitted changes.

@@ -177,6 +177,21 @@ install -m 0755 "$HERE/run-wcos-vm.sh" "$BUNDLE_DIR/run-wcos-vm.sh"
 install -m 0644 "$HERE/run-wcos-vm.ps1" "$BUNDLE_DIR/run-wcos-vm.ps1"
 
 # 3. Generate tester README.md inside the bundle
+if [ "$VARIANT" = "wine" ]; then
+  VARIANT_INCLUDED="WCOS Linux ${KVER} kernel, systemd UEFI boot with A/B boot
+  counting (\`systemd-boot\` + \`systemd-bless-boot\`), default-deny \`nftables\`
+  boot firewall, built-in YARA+SHA-256 security scanner broker (with seccomp-BPF
+  allow-list), Wine 10.0 (\`amd64\`+\`i386\`) with pre-baked read-only
+  \`/usr/share/wcos/wine-prefix-template\`, \`wcos-run\` two-scope launcher +
+  \`binfmt_misc\` (\`wcos-wine\`), pinned \`7zr.exe\` (\`/opt/wcos/apps/7zr.exe\`),
+  and non-root test user \`wcos-user\`. Launchers default to \`3G\` RAM for the
+  Wine variant (override with \`--mem\` / \`-Mem\`)."
+else
+  VARIANT_INCLUDED="WCOS Linux ${KVER} kernel, systemd UEFI boot with A/B boot
+  counting (\`systemd-boot\` + \`systemd-bless-boot\`), default-deny \`nftables\`
+  boot firewall, and the built-in security scanner broker. Launchers default to
+  \`2G\` RAM (override with \`--mem\` / \`-Mem\`)."
+fi
 cat <<READMEEOF > "$BUNDLE_DIR/README.md"
 # WCOS VM Image Preview (${VARIANT}, ${VERSION})
 
@@ -184,9 +199,7 @@ This is a technical tester preview of **WCOS** (working name) packaged as a UEFI
 QEMU virtual machine image.
 
 ## What this preview includes (and does not include yet)
-- **Included:** WCOS Linux ${KVER} kernel, systemd UEFI boot with A/B boot
-  counting (\`systemd-boot\` + \`systemd-bless-boot\`), default-deny \`nftables\`
-  boot firewall, and the built-in security scanner broker.
+- **Included:** ${VARIANT_INCLUDED}
 - **Not included yet:** the WCOS desktop shell (targeted for Phase 3). This
   preview boots on the serial console and runs the built-in boot self-test.
 - **Clean-room & open source:** no proprietary OS binaries or assets are
@@ -289,9 +302,23 @@ for name in sorted(os.listdir(bundle_dir)):
             "sha256": sha256_file(p),
         })
 
+base_features = [
+    "systemd-uefi",
+    "ab-boot-counting",
+    "nftables-firewall",
+    "scanner-broker",
+]
+features = base_features + (
+    ["wine-10", "wine-prefix-template", "wcos-run-launcher"]
+    if variant == "wine"
+    else []
+)
+
 manifest = {
     "format_version": 1,
     "variant": variant,
+    "recommended_mem_mib": 3072 if variant == "wine" else 2048,
+    "features": features,
     "preview_version": version,
     "kernel_version": kver,
     "git_commit": commit,

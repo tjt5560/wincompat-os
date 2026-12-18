@@ -26,7 +26,7 @@ CHECK_ONLY=0
 SKIP_VERIFY=0
 PERSIST_DIR=""
 SERIAL_LOG=""
-MEM="${QEMU_MEM:-2G}"
+MEM="${QEMU_MEM:-}"
 SMP="${QEMU_SMP:-4}"
 TIMEOUT_SECS=0
 ACCEL="${QEMU_ACCEL:-}"
@@ -72,6 +72,12 @@ if [ -z "$IMG" ] || [ ! -r "$IMG" ]; then
   exit 1
 fi
 IMG="$(realpath "$IMG")"
+if [ -z "$MEM" ]; then
+  case "$(basename "$IMG")" in
+    *wine*) MEM="3G" ;;
+    *) MEM="2G" ;;
+  esac
+fi
 
 # Verify SHA256SUMS if present next to this script
 if [ "$SKIP_VERIFY" = 0 ] && [ -f "$HERE/SHA256SUMS" ]; then

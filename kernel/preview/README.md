@@ -26,6 +26,9 @@ WSL2, and Windows; see `docs/ROADMAP.md`).
 # Build a preview bundle from the current systemd image (outputs to kernel/preview/work/)
 kernel/preview/package-vm-preview.sh --variant systemd --version 0.1.0-preview
 
+# Build a Wine-enabled preview bundle from wcos-systemd-wine.img (launchers auto-select 3G RAM)
+kernel/preview/package-vm-preview.sh --variant wine --version 0.1.0-preview
+
 # Verify an unpacked bundle
 kernel/preview/package-vm-preview.sh --verify kernel/preview/work/wcos-vm-preview-systemd-0.1.0-preview
 
