@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# Zero-sudo supervised-service SIGKILL/restart reliability test for WCOS systemd UEFI images.
+# Zero-sudo supervised-service crash & hang reliability test for WCOS systemd UEFI images.
 #
-# Injects a clean-room supervised broker service (wcos-secd-broker.service) and
-# an in-guest probe (wcos-supervision-probe.service) via wcos-extra-units (a
-# temporary read-only ext4 disk with serial "wcosextra") onto a throwaway qcow2
-# overlay of wcos-systemd.img (never modifies the base image, needs zero sudo).
+# Injects a clean-room Type=notify supervised broker (wcos-secd-broker.service,
+# WatchdogSec=3s, Restart=always, RestartSec=200ms) and an in-guest probe
+# (wcos-supervision-probe.service) via wcos-extra-units (a temporary read-only
+# ext4 disk with serial "wcosextra") onto a throwaway qcow2 overlay of
+# wcos-systemd.img (never modifies the base image, needs zero sudo).
 #
-# Inside the booted guest, wcos-supervision-probe.service:
-#   1. Verifies wcos-secd-broker.service is active with a valid MainPID & ready file.
-#   2. Sends SIGKILL (kill -9) twice in sequence, measuring each restart latency
-#      until systemd brings a new MainPID active and the ready file updates.
-#   3. Enforces the M2 reliability gate: each restart <= LIMIT_MS (default 2000 ms).
+# Inside the booted guest, wcos-supervision-probe.service verifies BOTH halves
+# of the M2 supervision reliability gate:
+#   Stage 1 (Crash recovery): sends SIGKILL (kill -9) twice in sequence,
+#     verifying each restart completes within <= LIMIT_MS (default 2000 ms).
+#   Stage 2 (Hang recovery): freezes the broker with SIGSTOP so it stops
+#     sending sd_notify WATCHDOG=1 pings, verifies systemd detects the
+#     WatchdogSec=3s timeout ("Watchdog timeout" in journal) and restarts the
+#     broker cleanly within <= LIMIT_MS of the watchdog timeout.
 # Then wcos-selftest.service runs and verifies multi-user.target=active,
 # failed-units=[], boot-complete=active, bless=good, firewall=active, and
 # WCOS-SYSTEMD-OK before powering off cleanly.
@@ -26,6 +30,7 @@ MEM="${QEMU_MEM:-2048}"
 SMP="${QEMU_SMP:-4}"
 TIMEOUT_S="${SUPERVISION_TIMEOUT:-180}"
 LIMIT_MS="${SUPERVISION_LIMIT_MS:-2000}"
+WATCHDOG_SEC="${SUPERVISION_WATCHDOG_SEC:-3}"
 LOG_DIR=""
 FAIL_DIR="${SUPERVISION_FAIL_DIR:-$HERE/work/supervision-failures}"
 CHECK_LOG=""
@@ -41,6 +46,7 @@ Options:
   --smp N                   Guest vCPUs (default: 4; matches wcos-selftest nproc=4)
   --timeout SEC             Boot timeout in seconds (default: 180)
   --limit-ms MS             Max allowed restart latency in ms (default: 2000)
+  --watchdog-sec SEC        WatchdogSec for Type=notify hang test (default: 3)
   --log-dir DIR             Copy serial.log and qemu.err into DIR
   --check-logs SERIAL.log   Offline mode: evaluate an existing serial log
   -h, --help                Show this help
@@ -49,18 +55,21 @@ USAGE
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --image)      IMG="$2"; shift 2 ;;
-    --accel)      ACCEL="$2"; shift 2 ;;
-    --mem)        MEM="$2"; shift 2 ;;
-    --smp)        SMP="$2"; shift 2 ;;
-    --timeout)    TIMEOUT_S="$2"; shift 2 ;;
-    --limit-ms)   LIMIT_MS="$2"; shift 2 ;;
-    --log-dir)    LOG_DIR="$2"; shift 2 ;;
-    --check-logs) CHECK_LOG="$2"; shift 2 ;;
-    -h|--help)    usage; exit 0 ;;
-    *)            echo "service-supervision-test: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    --image)        IMG="$2"; shift 2 ;;
+    --accel)        ACCEL="$2"; shift 2 ;;
+    --mem)          MEM="$2"; shift 2 ;;
+    --smp)          SMP="$2"; shift 2 ;;
+    --timeout)      TIMEOUT_S="$2"; shift 2 ;;
+    --limit-ms)     LIMIT_MS="$2"; shift 2 ;;
+    --watchdog-sec) WATCHDOG_SEC="$2"; shift 2 ;;
+    --log-dir)      LOG_DIR="$2"; shift 2 ;;
+    --check-logs)   CHECK_LOG="$2"; shift 2 ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              echo "service-supervision-test: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+WATCHDOG_MS=$(( WATCHDOG_SEC * 1000 ))
 
 PASS=0
 FAIL=0
@@ -104,6 +113,28 @@ check_restart_latency() {
   fi
 }
 
+check_watchdog_recovery() {
+  local file="$1"
+  local line total_ms max_total_ms
+  max_total_ms=$(( WATCHDOG_MS + LIMIT_MS ))
+  line="$(grep -E "WCOS-SUPERVISION: watchdog .*total_ms=[0-9]+ .*watchdog_log=yes .*PASS" "$file" | tail -n 1 || true)"
+  if [ -z "$line" ]; then
+    printf '  FAIL WatchdogSec=%ss SIGSTOP hang recovery (no PASS line with watchdog_log=yes)\n' "$WATCHDOG_SEC" >&2
+    FAIL=$((FAIL + 1))
+    return
+  fi
+  total_ms="$(printf '%s\n' "$line" | sed -nE 's/.*total_ms=([0-9]+).*/\1/p')"
+  if [ -n "$total_ms" ] && [ "$total_ms" -le "$max_total_ms" ]; then
+    printf '  ok   WatchdogSec=%ss SIGSTOP hang detected and restarted within %sms of timeout (total_ms=%s <= %s)\n' \
+      "$WATCHDOG_SEC" "$LIMIT_MS" "$total_ms" "$max_total_ms"
+    PASS=$((PASS + 1))
+  else
+    printf '  FAIL WatchdogSec=%ss hang recovery exceeded budget (total_ms=%s > %s)\n' \
+      "$WATCHDOG_SEC" "${total_ms:-missing}" "$max_total_ms" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
 dump_failure_diagnostics() {
   local log="$1" err="${2:-}"
   local bytes lines
@@ -127,6 +158,7 @@ check_logs() {
   expect "wcos-secd-broker started and signaled ready" "WCOS-SECD-BROKER: ready pid=[0-9]+" "$log"
   check_restart_latency "SIGKILL #1 restarted wcos-secd-broker within ${LIMIT_MS}ms" "kill1" "$log"
   check_restart_latency "SIGKILL #2 restarted wcos-secd-broker within ${LIMIT_MS}ms" "kill2" "$log"
+  check_watchdog_recovery "$log"
   expect "supervision probe verdict PASS" "WCOS-SUPERVISION: verdict=PASS service=wcos-secd-broker\.service" "$log"
   forbid "no supervision probe FAIL lines" "WCOS-SUPERVISION: .*FAIL" "$log"
   expect "guest reached multi-user.target" "WCOS-SELFTEST: multi-user\.target=active" "$log"
@@ -202,23 +234,29 @@ set -eu
 mkdir -p /run/wcos-secd
 printf '%s\n' "$$" > /run/wcos-secd/ready.tmp
 mv -f /run/wcos-secd/ready.tmp /run/wcos-secd/ready
+systemd-notify --ready --status="wcos-secd-broker ready pid=$$"
 echo "WCOS-SECD-BROKER: ready pid=$$"
-while :; do sleep 60; done
+while :; do
+  sleep 0.5
+  systemd-notify WATCHDOG=1 || true
+done
 BROKER
 chmod 0755 "$STAGE/usr/local/sbin/wcos-secd-broker"
 
-cat <<'UNIT' > "$STAGE/etc/systemd/system/wcos-secd-broker.service"
+cat <<UNIT > "$STAGE/etc/systemd/system/wcos-secd-broker.service"
 [Unit]
-Description=WCOS supervised security broker daemon (supervision test)
+Description=WCOS supervised security broker daemon (crash & watchdog test)
 After=local-fs.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=all
+WatchdogSec=${WATCHDOG_SEC}s
 ExecStart=/usr/local/sbin/wcos-secd-broker
 Restart=always
 RestartSec=200ms
-StartLimitIntervalSec=10
-StartLimitBurst=5
+StartLimitIntervalSec=30
+StartLimitBurst=6
 RuntimeDirectory=wcos-secd
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -235,6 +273,7 @@ cat <<PROBE > "$STAGE/usr/local/sbin/wcos-supervision-probe"
 set -eu
 SVC="wcos-secd-broker.service"
 LIMIT_MS="${LIMIT_MS}"
+WATCHDOG_MS="${WATCHDOG_MS}"
 say() { echo "WCOS-SUPERVISION: \$*"; }
 
 uptime_ms() {
@@ -261,7 +300,7 @@ wait_ready() {
   done
 }
 
-# Wait up to 10s for initial startup
+# Wait up to 10s for initial Type=notify startup
 t_init=\$(uptime_ms)
 if ! init_info=\$(wait_ready 0 0 \$((t_init + 10000))); then
   say "FAIL initial start of \$SVC timed out"
@@ -294,15 +333,46 @@ run_kill_cycle() {
   cur_restarts="\$new_restarts"
 }
 
+run_watchdog_hang_cycle() {
+  local target_restarts="\$1"
+  local t0 t1 dt max_total new_info new_pid new_restarts wd_log
+  max_total=\$((WATCHDOG_MS + LIMIT_MS))
+  t0=\$(uptime_ms)
+  # Freeze the entire broker process group/PID so WATCHDOG=1 pings stop
+  kill -STOP "\$cur_pid"
+  if ! new_info=\$(wait_ready "\$target_restarts" "\$cur_pid" \$((t0 + max_total + 5000))); then
+    say "watchdog FAIL restart timed out after SIGSTOP pid=\$cur_pid"
+    exit 1
+  fi
+  t1=\$(uptime_ms)
+  dt=\$((t1 - t0))
+  new_pid=\${new_info%% *}
+  new_restarts=\${new_info##* }
+  if journalctl -u "\$SVC" --no-pager 2>/dev/null | grep -qi "watchdog timeout"; then
+    wd_log="yes"
+  else
+    wd_log="no"
+  fi
+  if [ "\$wd_log" = "yes" ] && [ "\$dt" -le "\$max_total" ]; then
+    say "watchdog pid=\${cur_pid}->\${new_pid} restarts=\${cur_restarts}->\${new_restarts} total_ms=\${dt} watchdog_ms=\${WATCHDOG_MS} limit_ms=\${LIMIT_MS} watchdog_log=\${wd_log} PASS"
+  else
+    say "watchdog pid=\${cur_pid}->\${new_pid} restarts=\${cur_restarts}->\${new_restarts} total_ms=\${dt} watchdog_ms=\${WATCHDOG_MS} limit_ms=\${LIMIT_MS} watchdog_log=\${wd_log} FAIL"
+    exit 1
+  fi
+  cur_pid="\$new_pid"
+  cur_restarts="\$new_restarts"
+}
+
 run_kill_cycle "kill1" 1
 run_kill_cycle "kill2" 2
+run_watchdog_hang_cycle 3
 say "verdict=PASS service=\$SVC"
 PROBE
 chmod 0755 "$STAGE/usr/local/sbin/wcos-supervision-probe"
 
 cat <<'PUNIT' > "$STAGE/etc/systemd/system/wcos-supervision-probe.service"
 [Unit]
-Description=WCOS supervised-service SIGKILL/restart probe (M2 reliability gate)
+Description=WCOS supervised-service crash & watchdog probe (M2 reliability gate)
 After=multi-user.target wcos-secd-broker.service boot-complete.target systemd-bless-boot.service
 Before=wcos-selftest.service
 
@@ -381,5 +451,5 @@ if [ "$FAIL" -ne 0 ]; then
   fi
 fi
 
-echo "service-supervision-test: $PASS passed, $FAIL failed (accel=$ACCEL, smp=$SMP, limit_ms=$LIMIT_MS)"
+echo "service-supervision-test: $PASS passed, $FAIL failed (accel=$ACCEL, smp=$SMP, limit_ms=$LIMIT_MS, watchdog_sec=$WATCHDOG_SEC)"
 [ "$FAIL" -eq 0 ]

@@ -19,13 +19,15 @@ GOOD_LOG = """\
 [   15.250000] wcos-supervision-probe[230]: WCOS-SUPERVISION: kill1 pid=185->241 restarts=0->1 restart_ms=420 limit_ms=2000 PASS
 [   15.650000] wcos-secd-broker[255]: WCOS-SECD-BROKER: ready pid=255
 [   15.700000] wcos-supervision-probe[230]: WCOS-SUPERVISION: kill2 pid=241->255 restarts=1->2 restart_ms=410 limit_ms=2000 PASS
-[   15.710000] wcos-supervision-probe[230]: WCOS-SUPERVISION: verdict=PASS service=wcos-secd-broker.service
-[   16.100000] wcos-selftest[260]: WCOS-SELFTEST: multi-user.target=active
-[   16.150000] wcos-selftest[260]: WCOS-SELFTEST: failed-units=[]
-[   16.500000] wcos-selftest[260]: WCOS-SELFTEST: boot-assessment entry=wcos-a.conf boot-complete=active bless=good firewall=policy
-[   16.900000] wcos-selftest[260]: WCOS-SELFTEST: phase1-slot3 firewall=active rules-nft-j=ok wcos.slice=active bless=good warn=no
-[   17.000000] WCOS-SYSTEMD-OK
-[   18.200000] reboot: Power down
+[   19.200000] wcos-secd-broker[270]: WCOS-SECD-BROKER: ready pid=270
+[   19.250000] wcos-supervision-probe[230]: WCOS-SUPERVISION: watchdog pid=255->270 restarts=2->3 total_ms=3600 watchdog_ms=3000 limit_ms=2000 watchdog_log=yes PASS
+[   19.260000] wcos-supervision-probe[230]: WCOS-SUPERVISION: verdict=PASS service=wcos-secd-broker.service
+[   19.600000] wcos-selftest[280]: WCOS-SELFTEST: multi-user.target=active
+[   19.650000] wcos-selftest[280]: WCOS-SELFTEST: failed-units=[]
+[   20.000000] wcos-selftest[280]: WCOS-SELFTEST: boot-assessment entry=wcos-a.conf boot-complete=active bless=good firewall=policy
+[   20.400000] wcos-selftest[280]: WCOS-SELFTEST: phase1-slot3 firewall=active rules-nft-j=ok wcos.slice=active bless=good warn=no
+[   20.500000] WCOS-SYSTEMD-OK
+[   21.700000] reboot: Power down
 """
 
 
@@ -59,13 +61,25 @@ class ServiceSupervisionTestHarnessTests(unittest.TestCase):
     def test_good_supervision_log_passes(self) -> None:
         r = self._run_check_logs(GOOD_LOG)
         self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
-        self.assertIn("service-supervision-test: 12 passed, 0 failed", r.stdout)
+        self.assertIn("service-supervision-test: 13 passed, 0 failed", r.stdout)
 
     def test_restart_over_limit_fails(self) -> None:
         slow = GOOD_LOG.replace("restart_ms=420", "restart_ms=2500")
         r = self._run_check_logs(slow)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("restart_ms=2500 > limit 2000", r.stderr)
+
+    def test_watchdog_over_budget_fails(self) -> None:
+        slow = GOOD_LOG.replace("total_ms=3600", "total_ms=5600")
+        r = self._run_check_logs(slow)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("hang recovery exceeded budget", r.stderr)
+
+    def test_watchdog_missing_journal_timeout_fails(self) -> None:
+        bad = GOOD_LOG.replace("watchdog_log=yes", "watchdog_log=no")
+        r = self._run_check_logs(bad)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("WatchdogSec=3s SIGSTOP hang recovery", r.stderr)
 
     def test_failed_systemd_unit_fails(self) -> None:
         bad = GOOD_LOG.replace("failed-units=[]", "failed-units=['wcos-secd-broker.service']")
