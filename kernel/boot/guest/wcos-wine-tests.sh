@@ -685,6 +685,55 @@ KPXCINI
     t0; skip keepassxc-window "no $KPXC in this rootfs"
     t0; skip keepassxc-close "no $KPXC in this rootfs"
   fi
+  # --- 12. WinDirStat portable (x64): GUI window + directory scan + clean WM_CLOSE ---
+  WDS="$APPS/WinDirStat.exe"
+  if [ -f "$WDS" ] && [ -f $APPS/wcos-wintext.exe ]; then
+    t0; WDSD=/tmp/wds-scan; rm -rf "$WDSD"; mkdir -p "$WDSD/sub"
+    head -c 4096 /dev/zero > "$WDSD/a.bin"
+    head -c 8192 /dev/zero > "$WDSD/sub/b.bin"
+    wineserver -p 30
+    wine "$WDS" 'Z:\tmp\wds-scan' >"$R/windirstat-gui.log" 2>&1 &
+    WDSPID=$!
+    run wintext-wds-open.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all 'WinDirStat 2.9.3' 90; WDSORC=$?
+    run wintext-wds-dlg.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --dialog close --dialog-wait 8 'WinDirStat 2.9.3' 30; WDSDRC=$?
+    run wintext-wds-scan.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all 'Z:\tmp\wds-scan' 60; WDSSRC=$?
+    sed 's/^/  | /' "$R/wintext-wds-scan.log"
+    WDST=$(sed -n 's/^WINTEXT title=//p' "$R/wintext-wds-scan.log" | head -1)
+    WDSC=$(sed -n 's/^WINTEXT class=//p' "$R/wintext-wds-scan.log" | head -1)
+    sleep 2
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > "$R/windirstat.png" 2>/dev/null && echo "WCOS-WINE: screenshot windirstat.png $(stat -c %s "$R/windirstat.png") bytes"
+    case "$WDST" in *WinDirStat*wds-scan*) WDSTOK=0 ;; *) WDSTOK=1 ;; esac
+    if [ $(( WDSORC + WDSSRC + WDSTOK )) -eq 0 ]; then
+      check windirstat-scan 0 "WinDirStat scanned Z:\tmp\wds-scan (12 KiB test dir): class='$WDSC' title='$WDST' dlg-rc=$WDSDRC"
+    else
+      check windirstat-scan 1 "open rc=$WDSORC dlg rc=$WDSDRC scan rc=$WDSSRC title='$WDST' class='$WDSC'; gui tail: $(tail_log windirstat-gui.log)"
+    fi
+
+    t0
+    wds_alive() {
+      st=$(sed 's/.*) //' /proc/$WDSPID/stat 2>/dev/null | cut -c1)
+      if [ -n "$st" ] && [ "$st" != Z ]; then return 0; fi
+      pgrep -f 'WinDirStat\.exe' >/dev/null 2>&1
+    }
+    wds_wait() { n=$1; while [ "$n" -gt 0 ] && wds_alive; do sleep 1; n=$((n-1)); done; ! wds_alive; }
+    WDSGONE=1; WDSCLRC=skipped
+    if [ "$WDSSRC" -eq 0 ]; then
+      run wintext-wds-close.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --wait-enabled 8 --close --close-retry 'Z:\tmp\wds-scan' 30; WDSCLRC=$?
+      sed 's/^/  | windirstat close: /' "$R/wintext-wds-close.log"
+      if wds_wait 15; then WDSGONE=0; fi
+    fi
+    WDSRETRY=0; grep -q '^WINTEXT close-retry=1' "$R/wintext-wds-close.log" 2>/dev/null && WDSRETRY=1
+    if [ $(( WDSSRC + WDSGONE )) -eq 0 ]; then
+      check windirstat-close 0 "close rc=$WDSCLRC close-retry=$WDSRETRY; WinDirStat process exited without a kill"
+    else
+      check windirstat-close 1 "close rc=$WDSCLRC close-retry=$WDSRETRY; process $( [ "$WDSGONE" -eq 0 ] && echo exited || echo 'still running (killed afterwards)' ); gui tail: $(tail_log windirstat-gui.log)"
+    fi
+    kill "$WDSPID" 2>/dev/null
+    wineserver -k
+  else
+    t0; skip windirstat-scan "no $WDS in this rootfs"
+    t0; skip windirstat-close "no $WDS in this rootfs"
+  fi
 fi
 summary
 echo "WCOS-WINE: done"

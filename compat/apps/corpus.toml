@@ -352,6 +352,30 @@ guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec03
 guest_log = "testing/evidence/20261217-181931-minipc-kvm-phase2-3x-ccb315dc/"
 guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md"
 
+# WinDirStat portable (x64, standalone PE32+ GUI disk usage analyzer). Downloaded from the official
+# GitHub release (https://github.com/windirstat/windirstat/releases/tag/release/v2.9.3); archive
+# SHA-256 matches the official WinDirStat-Hashes.txt file. Licence: GPL-2.0-only.
+[[app]]
+id = "windirstat-2.9.3-x64"
+name = "WinDirStat portable (WinDirStat.exe, x64)"
+version = "2.9.3"
+license = "GPL-2.0-only (WinDirStat)"
+release_page = "https://github.com/windirstat/windirstat/releases/tag/release/v2.9.3"
+checksums_url = "https://github.com/windirstat/windirstat/releases/download/release/v2.9.3/WinDirStat-Hashes.txt"
+url = "https://github.com/windirstat/windirstat/releases/download/release/v2.9.3/WinDirStat.zip"
+sha256 = "c980fee14389eb3a160415b0a07361900f3630f232501884863fec40f369a4a4"
+archive = "zip"
+member = "x64/WinDirStat.exe"
+member_sha256 = "c6925752fe688aa72115723f23dbb95a7e1c55f094a7d7f30acb5f509a38045b"
+file = "WinDirStat.exe"
+kind = "gui"
+arch = "x64"
+guest_check = "as wcos-app: WinDirStat.exe launches on a 12 KiB test directory (Z:\\tmp\\wds-scan), dismisses any startup dialog, opens main window 'WinDirStat 2.9.3 - ...Z:\\tmp\\wds-scan\\' and renders treemap screenshot (windirstat-scan); WM_CLOSE exits WinDirStat.exe cleanly without a kill (windirstat-close). SKIP cleanly if absent"
+status = "passes-in-guest (2026-12-17 19:39 box TCG -snapshot overlay, summary 34 passed 0 failed, 0 skipped: windirstat-scan, windirstat-close PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261217-193944-box-windirstat-ccb315dc/"
+guest_record = "testing/regression/RUN_20261217-box-tcg-windirstat-PASS-ccb315dc.md"
+
 # Host-side tool (Linux), used only by fetch-apps.sh to unpack .7z archives. Not a corpus app.
 [[tool]]
 id = "7zip-linux-x64-26.06"

@@ -59,6 +59,8 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 - 7:36 PM ET · Kernel — Wired the read-only Wine prefix template (`/usr/share/wcos/wine-prefix-template`, 43 MB after symlink-deduping 1,435 builtins) into `wcos-systemd-wine.img`, verified `boot.qemu.launch-scan.7zip` live in 58 s on TCG, and extended the VM preview packager and Linux/Windows launchers for `--variant wine` (auto-selecting 3 GiB RAM, 439 MB `.tar.zst`). Side-by-side live box TCG baselines now show 103.7 MiB idle guest RAM / 117.8 MiB qcow2 for base systemd vs 103.5 MiB idle guest RAM / 447.0 MiB qcow2 for the Wine preview.
 
+- 7:46 PM ET · Compat — Pinned WinDirStat 2.9.3 portable x64 (`WinDirStat.zip`, `x64/WinDirStat.exe`) in `compat/apps/corpus.toml`, added `windirstat-scan` + `windirstat-close` checks to `kernel/boot/guest/wcos-wine-tests.sh` (verified live in QEMU TCG `-snapshot` on `ccb315dc`: 34 passed, 0 failed, 0 skipped in 293s), recorded `testing/regression/RUN_20261217-box-tcg-windirstat-PASS-ccb315dc.md`, and regenerated `docs/compat/COMPATIBILITY_STATUS.md` (18/18 Works) and `docs/compat/PE_COVERAGE_REPORT.md` (19/19 binaries, 104 unique DLLs, 5,765 unique APIs).
+
 ## 2026-12-16 (Wednesday)
 
 - 3:49 PM ET · Kernel — Wrote the formal Phase 1 close-out (kernel/PHASE1_CLOSEOUT.md, 4fb785a) for the coordinator to sign off. All six exits are recorded as met, and we checked each one against the saved runs. We found a few gaps: the box run at e155d27 was the quick `make smoke`, not the full suite, and it ran no boot tests; the exit 5 rollback test only ran in emulation, and its smoke run was on a tree with other teams' uncommitted changes.

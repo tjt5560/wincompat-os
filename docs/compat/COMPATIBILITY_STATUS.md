@@ -9,8 +9,8 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 
 ## Summary
 
-- Entries: 17 (13 `[[app]]`, 4 `[[bundle]]`)
-- Works: 17
+- Entries: 18 (14 `[[app]]`, 4 `[[bundle]]`)
+- Works: 18
 - Works with issues: 0
 - Unstable: 0
 - Not working: 0
@@ -39,6 +39,7 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 | `psftp-0.85` | PuTTY SFTP client (psftp.exe, x64) | 0.85 | x64 | console | Works | 2026-12-17 16:58-17:09 box TCG 3/3 consecutive, summary 25 passed 0 failed, 0 skipped: psftp-version PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md) |
 | `sumatrapdf-3.6.1-x64` | SumatraPDF portable PDF reader (SumatraPDF.exe, x64) | 3.6.1 | x64 | gui | Works | 2026-12-17 16:58-17:09 box TCG 3/3 consecutive, summary 25 passed 0 failed, 0 skipped: sumatrapdf-open-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md) |
 | `age-1.4.0-x64` | age file encryption tool (age.exe, x64, Go) | 1.4.0 | x64 | console | Works | 2026-12-17 16:58-17:09 box TCG 3/3 consecutive, summary 25 passed 0 failed, 0 skipped: age-encrypt-decrypt-verify PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md) |
+| `windirstat-2.9.3-x64` | WinDirStat portable (WinDirStat.exe, x64) | 2.9.3 | x64 | gui | Works | 2026-12-17 19:39 box TCG -snapshot overlay, summary 34 passed 0 failed, 0 skipped: windirstat-scan, windirstat-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-windirstat-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-windirstat-PASS-ccb315dc.md) |
 | `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | 8.9.9.1 | x64 | gui | Works | 2026-12-17 16:58-17:09 box TCG 3/3 consecutive, summary 25 passed 0 failed, 0 skipped: notepadpp-window, notepadpp-scintilla-text, notepadpp-save-as, notepadpp-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md) |
 | `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | 8.9.9.1 | x86 | gui | Works | 2026-12-17 18:38-18:44 box TCG, summary 29 passed 0 failed, 0 skipped: notepadpp-x86-window, notepadpp-x86-scintilla-text, notepadpp-x86-save-as, notepadpp-x86-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-notepadpp-x86-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-notepadpp-x86-PASS-ccb315dc.md) |
 | `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | 6.7.2 | x86 | gui | Works | 2026-12-17 16:58-17:09 box TCG 3/3 consecutive, summary 25 passed 0 failed, 0 skipped: winscp-window, winscp-console-help, winscp-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md) |
