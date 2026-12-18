@@ -47,6 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import wcos_broker as wb  # noqa: E402
 import wcos_scan as ws  # noqa: E402
+import amsi_stub as amsi  # noqa: E402
 
 try:
     from dbus_next import BusType, Message, MessageType, Variant
@@ -64,7 +65,9 @@ PROPS_IFACE = "org.freedesktop.DBus.Properties"
 INTROSPECT_IFACE = "org.freedesktop.DBus.Introspectable"
 DBUS_ERR = "org.freedesktop.DBus.Error."
 VERSION = 1
-BASE_CAPS = ["scan-fd", "scan-path", "verdict-cache"]
+BASE_CAPS = ["scan-fd", "scan-path", "verdict-cache", "amsi-scan-memfd", "amsi-scan-buffer"]
+MAX_DBUS_AMSI_BUFFER = 1 << 20   # 1 MiB cap for inline D-Bus ay ScanBuffer; use ScanMemfd up to 4 MiB
+AMSI_CONTEXT_LIMITS = {**{"app_id": 256, "exe_path": 4096, "purpose": 64}, "content_name": 256, "session_id": 128}
 CONTEXT_LIMITS = {"app_id": 256, "exe_path": 4096, "purpose": 64}   # allow-list; anything else is ignored
 REQUIRED_KEYS = {"verdict": "s", "sha256": "s", "detections": "as", "defs_version": "s", "reason_code": "s"}
 CHUNK = 1 << 20
@@ -75,6 +78,8 @@ INTROSPECTION = """<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Intro
   <interface name="org.wcos.Security1">
     <method name="Scan"><arg name="fd" type="h" direction="in"/><arg name="context" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
     <method name="ScanPath"><arg name="path" type="s" direction="in"/><arg name="options" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
+    <method name="ScanMemfd"><arg name="fd" type="h" direction="in"/><arg name="context" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
+    <method name="ScanBuffer"><arg name="data" type="ay" direction="in"/><arg name="context" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
     <property name="Version" type="u" access="read"/>
     <property name="Capabilities" type="as" access="read"/>
     <property name="State" type="s" access="read"/>
@@ -629,8 +634,37 @@ def from_engine(res: dict, sha256: str, defs_version: str, size: int) -> dict:
 
 
 def to_variants(v: dict) -> dict:
-    sig = {**REQUIRED_KEYS, "reason": "s", "size": "t", "cached": "b"}
+    sig = {**REQUIRED_KEYS, "reason": "s", "size": "t", "cached": "b",
+           "amsi_result": "u", "allowed": "b", "app_id": "s"}
     return {k: Variant(sig[k], val) for k, val in v.items() if k in sig}
+
+
+def sanitize_amsi_context(raw: dict) -> dict:
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, limit in AMSI_CONTEXT_LIMITS.items():
+        if k not in raw:
+            continue
+        v = raw[k]
+        val = v.value if hasattr(v, "value") else v
+        if isinstance(val, str):
+            out[k] = wb.printable(val, limit)
+    return out
+
+
+def amsi_enrich_verdict(v: dict, app_id: str) -> dict:
+    verdict = v.get("verdict", "error")
+    if verdict == "clean":
+        res_code = amsi.AMSI_RESULT_CLEAN
+        allowed = True
+    elif verdict in ("malicious", "suspicious"):
+        res_code = amsi.AMSI_RESULT_DETECTED
+        allowed = False
+    else:
+        res_code = amsi.AMSI_RESULT_BLOCKED_BY_ADMIN_START
+        allowed = False
+    return {**v, "amsi_result": res_code, "allowed": allowed, "app_id": app_id}
 
 
 # ----------------------------------------------------------------------------- service
@@ -889,9 +923,10 @@ class SecurityService:
             self._close_fds(msg)
             return False
         iface, member = msg.interface, msg.member
-        if iface is None and member in ("Scan", "ScanPath"):
+        if iface is None and member in ("Scan", "ScanPath", "ScanMemfd", "ScanBuffer"):
             iface = IFACE
         handler = {(IFACE, "Scan"): self._scan, (IFACE, "ScanPath"): self._scan_path,
+                   (IFACE, "ScanMemfd"): self._scan_memfd, (IFACE, "ScanBuffer"): self._scan_buffer,
                    (PROPS_IFACE, "Get"): self._get, (PROPS_IFACE, "GetAll"): self._get_all,
                    (PROPS_IFACE, "Set"): self._set, (INTROSPECT_IFACE, "Introspect"): self._introspect}.get((iface, member))
         if handler is None:
@@ -922,7 +957,7 @@ class SecurityService:
                         raise ScanError("AccessDenied", "caller is not on the allow-list")
                 else:
                     uid = None
-                if handler == self._scan:        # bound methods: compare with ==, not "is"
+                if handler in (self._scan, self._scan_memfd, self._scan_buffer):
                     reply = await handler(msg, uid, pid)
                 else:
                     reply = await handler(msg, uid)
@@ -1040,6 +1075,93 @@ class SecurityService:
             raise
         v = await self._queue(self._scan_path_sync, path)
         return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
+
+    async def _scan_memfd(self, msg, uid, pid=None):
+        if msg.signature != "ha{sv}":
+            raise ScanError(DBUS_ERR + "InvalidArgs", "expected (h a{sv})")
+        idx, raw_ctx = msg.body
+        fds = msg.unix_fds or []
+        if not isinstance(idx, int) or not 0 <= idx < len(fds):
+            raise ScanError("BadFd", "no file descriptor was passed")
+        try:
+            app_id, app_reason = lookup_app_id(pid, self.proc_root)
+        except Exception:
+            app_id, app_reason = UNKNOWN, "error"
+        ctx = sanitize_amsi_context(raw_ctx)
+        self.last_context = ctx
+        label = f"amsi:{ctx.get('content_name') or ctx.get('exe_path') or 'memfd'}"[:256]
+        max_bytes = min(self.cfg.max_file_size, amsi.MAX_AMSI_BUFFER_BYTES)
+        outcome = "error"
+        try:
+            await self._await_ready()
+            v = await self._queue(self._scan_amsi_fd_sync, fds[idx], label, app_id, max_bytes)
+            outcome = v.get("verdict", "error")
+        except ScanError as e:
+            short = e.name.rsplit(".", 1)[-1]
+            outcome = "not_ready" if short == "NotReady" else "error:" + short
+            raise
+        finally:
+            self._record_scan(app_id, app_reason, pid, uid, ctx, label, outcome)
+        return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
+
+    async def _scan_buffer(self, msg, uid, pid=None):
+        if msg.signature != "aya{sv}":
+            raise ScanError(DBUS_ERR + "InvalidArgs", "expected (ay a{sv})")
+        data, raw_ctx = msg.body
+        if not isinstance(data, (bytes, bytearray)):
+            raise ScanError(DBUS_ERR + "InvalidArgs", "buffer must be bytes")
+        max_bytes = min(MAX_DBUS_AMSI_BUFFER, self.cfg.max_file_size, amsi.MAX_AMSI_BUFFER_BYTES)
+        try:
+            app_id, app_reason = lookup_app_id(pid, self.proc_root)
+        except Exception:
+            app_id, app_reason = UNKNOWN, "error"
+        ctx = sanitize_amsi_context(raw_ctx)
+        self.last_context = ctx
+        label = f"amsi:{ctx.get('content_name') or ctx.get('exe_path') or 'buffer'}"[:256]
+        if len(data) > max_bytes:
+            self._record_scan(app_id, app_reason, pid, uid, ctx, label, "error:TooLarge")
+            raise ScanError("TooLarge", f"AMSI buffer exceeds {max_bytes} bytes")
+        outcome = "error"
+        mfd, _sealed = amsi._create_sealed_memfd(bytes(data))
+        try:
+            await self._await_ready()
+            v = await self._queue(self._scan_amsi_fd_sync, mfd, label, app_id, max_bytes)
+            outcome = v.get("verdict", "error")
+        except ScanError as e:
+            short = e.name.rsplit(".", 1)[-1]
+            outcome = "not_ready" if short == "NotReady" else "error:" + short
+            raise
+        finally:
+            os.close(mfd)
+            self._record_scan(app_id, app_reason, pid, uid, ctx, label, outcome)
+        return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
+
+    def _scan_amsi_fd_sync(self, queued: float, fd: int, label: str, app_id: str, max_bytes: int) -> dict:
+        if time.monotonic() - queued > self.cfg.queue_timeout:
+            self.stats["timeout"] += 1
+            raise ScanError("Timeout", "the scan waited too long for the engine")
+        mfd, sha, st, changed = copy_fd(fd, max_bytes)
+        try:
+            defs = self.defs_version
+            if changed:
+                v = make_verdict("unscannable", sha, defs, reason_code="file_changed",
+                                 reason="buffer changed while it was read", size=st.st_size)
+                return amsi_enrich_verdict({**v, "cached": False}, app_id)
+            try:
+                res = self.engine.scan_fd(mfd, label)
+            except wb.BrokerError as e:
+                self.stats["engine_unavailable"] += 1
+                self._degrade(str(e))
+                raise ScanError("EngineUnavailable", "the scan engine could not be started") from None
+            self.stats["engine_scans"] += 1
+            if res.get("sha256") not in (None, sha):
+                res = wb.failed(label, "engine_protocol", "engine reported a different sha256")
+            v = from_engine(res, sha, defs, st.st_size)
+            if not res.get("reason_code", "").startswith("engine_"):
+                self._recover()
+            return amsi_enrich_verdict({**v, "cached": False}, app_id)
+        finally:
+            os.close(mfd)
 
     async def _queue(self, fn, *args):
         if self.pending >= self.cfg.max_pending:
