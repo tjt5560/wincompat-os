@@ -601,6 +601,29 @@ forbid_stdout = ["  FAIL "]
 tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 300
 
+# Kernel's zero-sudo supervised-service SIGKILL/restart test: offline unit tests of
+# service-supervision-test.sh log checks (--check-logs, missing-image SKIP exit 77, >2000ms fail).
+[[test]]
+name = "kernel.systemd-image.service-supervision-unit"
+cmd = "python3 kernel/systemd-image/tests/test_service_supervision.py"
+expect_stdout = ["test_service_supervision: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's supervised-service SIGKILL/restart test: packs hardened wcos-secd-broker.service into a
+# zero-sudo ext4 disk attached to a throwaway qcow2 overlay of wcos-systemd.img, sends 2x SIGKILL,
+# and checks restart_ms <= 2000, zero failed units, and bless=good. Exits 77 if base image missing.
+[[test]]
+name = "boot.qemu.service-supervision"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; { command -v mkfs.ext4 >/dev/null 2>&1 || test -x /sbin/mkfs.ext4; } || { echo 'SKIP: mkfs.ext4 missing'; exit 77; }; kernel/systemd-image/service-supervision-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["service-supervision-test: ", " passed, 0 failed"]
+forbid_stdout = ["  FAIL "]
+tags = ["slow", "boot", "kernel", "needs-image"]
+timeout = 240
+
 # Testing's offline smoke trend and flake report (testing/smoke/trend_report.py): unit tests on synthetic
 # results dirs (counts/rates, p50/p95, flaky rule, --recent, --runner, --fail-on-flaky, pc-jobs, malformed JSON).
 # unittest writes its summary to stderr; smoke.py checks stdout and stderr combined, so "Ran "/"OK" match.
