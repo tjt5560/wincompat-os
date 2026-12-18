@@ -615,6 +615,76 @@ endobj'
   else
     t0; skip sumatrapdf-open-close "no $SMP in this rootfs"
   fi
+  # --- 11. KeePassXC portable (x64): CLI round-trip + GUI window + clean close ---
+  KPXDIR=/opt/wcos/appdirs/keepassxc/KeePassXC-2.7.12-Win64
+  KPXC="$KPXDIR/KeePassXC.exe"
+  KPXCLI="$KPXDIR/keepassxc-cli.exe"
+  if [ -f "$KPXCLI" ] && [ -f "$KPXC" ] && [ -f $APPS/wcos-wintext.exe ]; then
+    t0; KD=/tmp/kpxc; rm -rf "$KD"; mkdir -p "$KD"
+    run keepassxc-cli-ver.log wine "$KPXCLI" --version; KVRC=$?
+    KVER=$(tr -d '\r' < "$R/keepassxc-cli-ver.log" | head -1)
+    printf 'wcos-test-pass\nwcos-test-pass\n' | run keepassxc-cli-create.log wine "$KPXCLI" db-create 'Z:\tmp\kpxc\test.kdbx' -p; KCRC=$?
+    printf 'wcos-test-pass\nwcos-entry-val-42\n' | run keepassxc-cli-add.log wine "$KPXCLI" add 'Z:\tmp\kpxc\test.kdbx' 'SampleEntry' -u 'wcos-user' --url 'https://example.invalid' -p; KARC=$?
+    printf 'wcos-test-pass\n' | run keepassxc-cli-show.log wine "$KPXCLI" show -s 'Z:\tmp\kpxc\test.kdbx' 'SampleEntry'; KSRC=$?
+    KSHOW=$(tr -d '\r' < "$R/keepassxc-cli-show.log")
+    KOK=0
+    case "$KVER" in *2.7.12*) ;; *) KOK=1 ;; esac
+    [ -s "$KD/test.kdbx" ] || KOK=1
+    case "$KSHOW" in *'Title: SampleEntry'*'UserName: wcos-user'*'Password: wcos-entry-val-42'*'URL: https://example.invalid'*) ;; *) KOK=1 ;; esac
+    if [ $(( KVRC + KCRC + KARC + KSRC + KOK )) -eq 0 ]; then
+      check keepassxc-cli-roundtrip 0 "keepassxc-cli $KVER db-create + add + show -s round-trip matched ($(wc -c < "$KD/test.kdbx" | tr -d ' ') byte .kdbx)"
+    else
+      check keepassxc-cli-roundtrip 1 "ver rc=$KVRC ('$KVER') create rc=$KCRC add rc=$KARC show rc=$KSRC ok=$KOK; show tail: $(tail_log keepassxc-cli-show.log)"
+    fi
+
+    cat > "$KD/keepassxc.ini" <<'KPXCINI'
+[General]
+UpdateCheckMessageShown=true
+[GUI]
+MinimizeOnClose=false
+MinimizeOnStartup=false
+ShowTrayIcon=false
+KPXCINI
+    t0; wine "$KPXC" --config 'Z:\tmp\kpxc\keepassxc.ini' >"$R/keepassxc-gui.log" 2>&1 &
+    KPID=$!
+    run wintext-keepassxc.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all 'KeePassXC' 90; KWRC=$?
+    sed 's/^/  | /' "$R/wintext-keepassxc.log"
+    KT=$(sed -n 's/^WINTEXT title=//p' "$R/wintext-keepassxc.log" | head -1)
+    KC=$(sed -n 's/^WINTEXT class=//p' "$R/wintext-keepassxc.log" | head -1)
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > "$R/keepassxc.png" 2>/dev/null && echo "WCOS-WINE: screenshot keepassxc.png $(stat -c %s "$R/keepassxc.png") bytes"
+    case "$KT" in *KeePassXC*) KTOK=0 ;; *) KTOK=1 ;; esac
+    if [ $(( KWRC + KTOK )) -eq 0 ]; then
+      check keepassxc-window 0 "KeePassXC.exe window found: class='$KC' title='$KT'"
+    else
+      check keepassxc-window 1 "wintext rc=$KWRC title='$KT' class='$KC'; gui tail: $(tail_log keepassxc-gui.log)"
+    fi
+
+    t0
+    kpxc_alive() {
+      st=$(sed 's/.*) //' /proc/$KPID/stat 2>/dev/null | cut -c1)
+      if [ -n "$st" ] && [ "$st" != Z ]; then return 0; fi
+      pgrep -f 'KeePassXC\.exe' >/dev/null 2>&1
+    }
+    kpxc_wait() { n=$1; while [ "$n" -gt 0 ] && kpxc_alive; do sleep 1; n=$((n-1)); done; ! kpxc_alive; }
+    KGONE=1; KCLRC=skipped
+    if [ "$KWRC" -eq 0 ]; then
+      run wintext-keepassxc-close.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --wait-enabled 8 --close --close-retry 'KeePassXC' 30; KCLRC=$?
+      sed 's/^/  | keepassxc close: /' "$R/wintext-keepassxc-close.log"
+      if kpxc_wait 15; then KGONE=0; fi
+    fi
+    KRETRY=0; grep -q '^WINTEXT close-retry=1' "$R/wintext-keepassxc-close.log" 2>/dev/null && KRETRY=1
+    if [ $(( KWRC + KGONE )) -eq 0 ]; then
+      check keepassxc-close 0 "close rc=$KCLRC close-retry=$KRETRY; KeePassXC process exited without a kill"
+    else
+      check keepassxc-close 1 "close rc=$KCLRC close-retry=$KRETRY; process $( [ "$KGONE" -eq 0 ] && echo exited || echo 'still running (killed afterwards)' ); gui tail: $(tail_log keepassxc-gui.log)"
+    fi
+    kill "$KPID" 2>/dev/null
+    wineserver -k
+  else
+    t0; skip keepassxc-cli-roundtrip "no $KPXCLI in this rootfs"
+    t0; skip keepassxc-window "no $KPXC in this rootfs"
+    t0; skip keepassxc-close "no $KPXC in this rootfs"
+  fi
 fi
 summary
 echo "WCOS-WINE: done"

@@ -398,3 +398,32 @@ status = "passes-in-guest (2026-12-17 16:58-17:09 box TCG 3/3 consecutive, summa
 guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
 guest_log = "testing/evidence/20261217-181931-minipc-kvm-phase2-3x-ccb315dc/"
 guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md"
+
+# KeePassXC portable (x64, Qt5, whole folder: KeePassXC.exe GUI, keepassxc-cli.exe CLI, Qt5 DLLs).
+# Downloaded from the official GitHub release; archive SHA-256 matches the official .DIGEST file.
+# Note: KeePassXC 2.8.0 (Qt6) imports Windows 10's icuuc.dll via Qt6Core.dll, which Wine 10.0 does
+# not ship (exit 53); 2.7.12 (Qt5) runs cleanly under Wine 10.0 on WCOS.
+[[bundle]]
+id = "keepassxc-portable-2.7.12"
+name = "KeePassXC portable, 64-bit (whole folder)"
+version = "2.7.12"
+license = "GPL-2.0-or-later / GPL-3.0-or-later (KeePassXC)"
+release_page = "https://github.com/keepassxreboot/keepassxc/releases/tag/2.7.12"
+checksums_url = "https://github.com/keepassxreboot/keepassxc/releases/download/2.7.12/KeePassXC-2.7.12-Win64.zip.DIGEST"
+url = "https://github.com/keepassxreboot/keepassxc/releases/download/2.7.12/KeePassXC-2.7.12-Win64.zip"
+sha256 = "958234b0669d757b53eacf42bdd5de0fa1cc1ab7527709ddf4f7e29c06a8305f"
+archive = "zip"
+install_dir = "keepassxc"
+install_layout = "whole folder -> /opt/wcos/appdirs/keepassxc (KeePassXC-2.7.12-Win64/); 130 files, 81.8 MB unpacked"
+exe = "KeePassXC-2.7.12-Win64/KeePassXC.exe"
+exe_sha256 = "1debd4f24e12bd400a6eedac20b22ca1fd97d17b1b16487a45a3e81fc61c7858"
+files_manifest = "compat/apps/manifests/keepassxc-2.7.12-win64.files.sha256"
+files = 130
+plugins = 0
+kind = "gui"
+arch = "x64"
+guest_check = "as wcos-app: keepassxc-cli.exe --version prints 2.7.12 and db-create + add + show -s round-trips a synthetic .kdbx entry (keepassxc-cli-roundtrip); KeePassXC.exe launches with pre-seeded ini and main Qt5 window 'KeePassXC' is found by wcos-wintext (keepassxc-window); WM_CLOSE exits KeePassXC.exe cleanly without a kill (keepassxc-close). SKIP cleanly if absent"
+status = "passes-in-guest (2026-12-17 19:18 box TCG -snapshot overlay, summary 32 passed 0 failed, 0 skipped: keepassxc-cli-roundtrip, keepassxc-window, keepassxc-close PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261217-191836-box-keepassxc-ccb315dc/"
+guest_record = "testing/regression/RUN_20261217-box-tcg-keepassxc-PASS-ccb315dc.md"

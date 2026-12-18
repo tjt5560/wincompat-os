@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
 OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org"}
-OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile"}
+OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 fails = 0
@@ -202,5 +202,13 @@ if _m:
 ok("summary $P passed, $F failed${FAILED:+ (failed:$FAILED)}$SKS" in guest, "guest summary keeps '<n> passed, <m> failed' before the skip count")
 ok("SKIP" in guest and "notepadpp-x64" in guest, "guest script has Notepad++ checks with SKIP when the app folder is absent")
 ok("SKIP" in guest and "notepadpp-x86" in guest and "notepadpp-x86-save-as" in guest, "guest script has 32-bit Notepad++ checks with SKIP when the app folder is absent")
+
+# keepassxc contract: CLI round-trip, GUI window, clean close (no kill before verdict), and clean skip when absent.
+_kblk = guest[guest.index("# --- 11. KeePassXC"):guest.index("\nsummary\n")]
+for _cname in ("keepassxc-cli-roundtrip", "keepassxc-window", "keepassxc-close"):
+    ok(f"check {_cname} 0" in _kblk and f"skip {_cname}" in _kblk, f"{_cname}: has PASS and SKIP paths in wcos-wine-tests.sh")
+_kgate = _kblk[:_kblk.index("check keepassxc-close 0")]
+ok('kill "$KPID"' not in _kgate and "wineserver -k" not in _kgate, "keepassxc-close: no kill before the PASS verdict")
+
 print(f"test_corpus: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

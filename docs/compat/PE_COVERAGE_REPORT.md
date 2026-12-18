@@ -14,10 +14,10 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 ## Summary
 
-- Entries parsed: 17/17 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 4762 (126 resolved by M0 shim); total delay imports: 207
-- Unique imported DLLs: 59
-- Unique imported Win32 APIs: 1808 (12 resolved by M0 shim)
+- Entries parsed: 18/18 (skipped: 0, parse errors: 0)
+- Total ordinary imports: 8675 (126 resolved by M0 shim); total delay imports: 207
+- Unique imported DLLs: 102
+- Unique imported Win32 APIs: 5669 (12 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
@@ -39,70 +39,114 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `notepadpp-x64-8.9.9.1` | Notepad++ portable, x64 (whole folder) | notepad++.exe | PE32+ | 12/633 (1.9%) | 0 | 0 | 0 | none |
 | `notepadpp-x86-8.9.9.1` | Notepad++ portable, 32-bit (whole folder) | notepad++.exe | PE32 | 12/627 (1.9%) | 0 | 0 | 0 | none |
 | `winscp-portable-6.7.2` | WinSCP portable, 32-bit (whole folder) | WinSCP.exe | PE32 | 10/887 (1.1%) | 67 | 647 | 0 | none |
+| `keepassxc-portable-2.7.12` | KeePassXC portable, 64-bit (whole folder) | KeePassXC-2.7.12-Win64/KeePassXC.exe | PE32+ | 0/3913 (0.0%) | 0 | 46 | 0 | none |
 | `wcos-wintext` | wcos-wintext.exe | wcos-wintext.exe | PE32+ | 2/73 (2.7%) | 0 | 0 | 2 | none |
 
 ## Imported DLLs across the corpus
 
 | DLL | binaries | ordinary imports | delay imports |
 |---|---:|---:|---:|
-| `kernel32.dll` | 17 | 1991 | 8 |
-| `user32.dll` | 12 | 1042 | 11 |
+| `kernel32.dll` | 18 | 1992 | 8 |
+| `user32.dll` | 13 | 1055 | 11 |
 | `advapi32.dll` | 10 | 184 | 1 |
+| `oleaut32.dll` | 7 | 48 | 0 |
 | `ole32.dll` | 6 | 73 | 0 |
 | `shell32.dll` | 6 | 67 | 2 |
-| `oleaut32.dll` | 6 | 44 | 0 |
 | `gdi32.dll` | 5 | 366 | 0 |
 | `shlwapi.dll` | 5 | 41 | 14 |
 | `crypt32.dll` | 5 | 36 | 11 |
 | `comdlg32.dll` | 5 | 19 | 0 |
 | `msvcrt.dll` | 4 | 139 | 0 |
 | `comctl32.dll` | 4 | 103 | 0 |
+| `api-ms-win-crt-stdio-l1-1-0.dll` | 4 | 94 | 0 |
+| `api-ms-win-crt-runtime-l1-1-0.dll` | 4 | 76 | 0 |
+| `api-ms-win-crt-string-l1-1-0.dll` | 4 | 72 | 0 |
+| `api-ms-win-crt-math-l1-1-0.dll` | 4 | 67 | 0 |
 | `uxtheme.dll` | 4 | 51 | 11 |
 | `imm32.dll` | 4 | 23 | 8 |
+| `api-ms-win-crt-heap-l1-1-0.dll` | 4 | 21 | 0 |
 | `dwmapi.dll` | 4 | 6 | 6 |
+| `api-ms-win-crt-locale-l1-1-0.dll` | 4 | 10 | 0 |
 | `msimg32.dll` | 4 | 2 | 3 |
-| `api-ms-win-crt-stdio-l1-1-0.dll` | 3 | 90 | 0 |
-| `api-ms-win-crt-string-l1-1-0.dll` | 3 | 63 | 0 |
-| `api-ms-win-crt-runtime-l1-1-0.dll` | 3 | 57 | 0 |
-| `api-ms-win-crt-math-l1-1-0.dll` | 3 | 53 | 0 |
+| `ws2_32.dll` | 3 | 75 | 0 |
 | `api-ms-win-crt-filesystem-l1-1-0.dll` | 3 | 22 | 0 |
 | `api-ms-win-crt-convert-l1-1-0.dll` | 3 | 21 | 0 |
 | `api-ms-win-crt-private-l1-1-0.dll` | 3 | 20 | 0 |
 | `api-ms-win-crt-time-l1-1-0.dll` | 3 | 20 | 0 |
-| `api-ms-win-crt-heap-l1-1-0.dll` | 3 | 15 | 0 |
 | `bcrypt.dll` | 3 | 15 | 0 |
 | `wininet.dll` | 3 | 2 | 10 |
-| `api-ms-win-crt-locale-l1-1-0.dll` | 3 | 9 | 0 |
 | `version.dll` | 3 | 9 | 0 |
 | `api-ms-win-crt-environment-l1-1-0.dll` | 3 | 7 | 0 |
 | `api-ms-win-crt-utility-l1-1-0.dll` | 3 | 7 | 0 |
-| `ws2_32.dll` | 2 | 74 | 0 |
 | `winspool.drv` | 2 | 12 | 0 |
+| `api-ms-win-core-synch-l1-2-0.dll` | 2 | 8 | 0 |
 | `sensapi.dll` | 2 | 4 | 0 |
+| `wtsapi32.dll` | 2 | 2 | 2 |
 | `iphlpapi.dll` | 2 | 3 | 0 |
 | `urlmon.dll` | 2 | 2 | 1 |
 | `dbghelp.dll` | 2 | 2 | 0 |
 | `secur32.dll` | 2 | 2 | 0 |
 | `wintrust.dll` | 2 | 2 | 0 |
+| `qt5widgets.dll` | 1 | 1783 | 0 |
+| `qt5core.dll` | 1 | 1331 | 0 |
+| `qt5gui.dll` | 1 | 386 | 0 |
 | `gdiplus.dll` | 1 | 0 | 108 |
+| `botan-3.dll` | 1 | 92 | 0 |
+| `qt5network.dll` | 1 | 57 | 0 |
+| `msvcp140.dll` | 1 | 27 | 0 |
 | `winhttp.dll` | 1 | 20 | 0 |
+| `qt5concurrent.dll` | 1 | 19 | 0 |
 | `wldap32.dll` | 1 | 18 | 0 |
+| `vcruntime140.dll` | 1 | 15 | 0 |
+| `minizip.dll` | 1 | 14 | 0 |
+| `qt5svg.dll` | 1 | 14 | 0 |
+| `winscard.dll` | 1 | 13 | 0 |
+| `zlib1.dll` | 1 | 10 | 0 |
+| `api-ms-win-core-processthreads-l1-1-0.dll` | 1 | 8 | 0 |
+| `api-ms-win-security-base-l1-1-0.dll` | 1 | 6 | 0 |
 | `ntdll.dll` | 1 | 6 | 0 |
+| `api-ms-win-core-synch-l1-1-0.dll` | 1 | 5 | 0 |
 | `mpr.dll` | 1 | 5 | 0 |
 | `uiautomationcore.dll` | 1 | 0 | 5 |
-| `api-ms-win-core-synch-l1-2-0.dll` | 1 | 3 | 0 |
+| `api-ms-win-core-console-l1-1-0.dll` | 1 | 4 | 0 |
+| `api-ms-win-core-file-l1-1-0.dll` | 1 | 4 | 0 |
+| `api-ms-win-core-libraryloader-l1-2-0.dll` | 1 | 4 | 0 |
+| `setupapi.dll` | 1 | 4 | 0 |
+| `api-ms-win-core-heap-l1-1-0.dll` | 1 | 3 | 0 |
+| `api-ms-win-core-localization-l1-2-0.dll` | 1 | 3 | 0 |
+| `hid.dll` | 1 | 3 | 0 |
 | `shcore.dll` | 1 | 0 | 3 |
+| `api-ms-win-core-console-l2-1-0.dll` | 1 | 2 | 0 |
+| `api-ms-win-core-errorhandling-l1-1-0.dll` | 1 | 2 | 0 |
+| `api-ms-win-core-interlocked-l1-1-0.dll` | 1 | 2 | 0 |
+| `api-ms-win-core-memory-l1-1-0.dll` | 1 | 2 | 0 |
+| `api-ms-win-core-processenvironment-l1-1-0.dll` | 1 | 2 | 0 |
+| `api-ms-win-core-string-l1-1-0.dll` | 1 | 2 | 0 |
+| `argon2.dll` | 1 | 2 | 0 |
 | `msi.dll` | 1 | 2 | 0 |
 | `normaliz.dll` | 1 | 2 | 0 |
 | `oleacc.dll` | 1 | 2 | 0 |
+| `qrencode.dll` | 1 | 2 | 0 |
 | `winmm.dll` | 1 | 2 | 0 |
-| `wtsapi32.dll` | 1 | 0 | 2 |
+| `api-ms-win-core-com-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-handle-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-heap-l2-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-kernel32-legacy-ansi-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-kernel32-legacy-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-namedpipe-ansi-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-profile-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-sysinfo-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-winrt-error-l1-1-1.dll` | 1 | 1 | 0 |
+| `api-ms-win-core-winrt-l1-1-0.dll` | 1 | 1 | 0 |
 | `api-ms-win-crt-conio-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-security-provider-l1-1-0.dll` | 1 | 1 | 0 |
+| `api-ms-win-shcore-obsolete-l1-1-0.dll` | 1 | 1 | 0 |
 | `bcryptprimitives.dll` | 1 | 1 | 0 |
 | `powrprof.dll` | 1 | 1 | 0 |
 | `rpcrt4.dll` | 1 | 0 | 1 |
 | `shfolder.dll` | 1 | 1 | 0 |
 | `userenv.dll` | 1 | 0 | 1 |
+| `vcruntime140_1.dll` | 1 | 1 | 0 |
 | `windowscodecs.dll` | 1 | 0 | 1 |
 
 ## Most frequently imported Win32 APIs (top 30)
@@ -144,6 +188,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 - `notepadpp-x64-8.9.9.1` (notepad++.exe): 5 extra images (5 parsed cleanly)
 - `notepadpp-x86-8.9.9.1` (notepad++.exe): 5 extra images (5 parsed cleanly)
+- `keepassxc-portable-2.7.12` (KeePassXC-2.7.12-Win64/KeePassXC.exe): 46 extra images (46 parsed cleanly)
 
 Re-run with `--json` for the machine-readable form (schema `wcos-peload/corpus-coverage-v1`,
 includes per-DLL import counts, corpus summary, and SHA-256 of each main executable).
