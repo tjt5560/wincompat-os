@@ -445,3 +445,47 @@ class Phase2(TrendCase):
         w = self.tool("--phase2-check", "--format", "md", "--md-out", str(out))
         self.assertEqual((w.returncode, w.stdout), (0, ""))
         self.assertIn("# Phase 2 automated check", out.read_text())
+
+
+    def test_make_smoke_trend_and_phase2_check(self):
+        self.green_world()
+        dry_trend = subprocess.run(
+            ["make", "-n", "smoke-trend", "TREND_ARGS=--format json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(dry_trend.returncode, 0, dry_trend.stderr)
+        self.assertIn("testing/smoke/trend_report.py", dry_trend.stdout)
+        self.assertIn("--format json", dry_trend.stdout)
+
+        dry_p2 = subprocess.run(
+            ["make", "-n", "phase2-check", "PHASE2_ARGS=--format json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(dry_p2.returncode, 0, dry_p2.stderr)
+        self.assertIn("--phase2-check", dry_p2.stdout)
+        self.assertIn("--format json", dry_p2.stdout)
+
+        run_trend = subprocess.run(
+            ["make", "-s", "smoke-trend", f"TREND_ARGS=--results-dir {self.res} --format json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(run_trend.returncode, 0, run_trend.stderr)
+        trend_data = json.loads(run_trend.stdout)
+        self.assertGreaterEqual(trend_data["runs_scanned"], 7)
+
+        run_p2 = subprocess.run(
+            ["make", "-s", "phase2-check", f"PHASE2_ARGS=--results-dir {self.res} --format json"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(run_p2.returncode, 0, run_p2.stderr)
+        p2_data = json.loads(run_p2.stdout)
+        self.assertEqual(p2_data["overall"], "PASS")
+        self.assertEqual(p2_data["failed_criteria"], [])
