@@ -235,5 +235,19 @@ _pyblk = guest[guest.index("# --- 15. CPython"):guest.index("\nsummary\n")]
 ok("check cpython-stdlib-ctypes-roundtrip 0" in _pyblk and "skip cpython-stdlib-ctypes-roundtrip" in _pyblk, "cpython-stdlib-ctypes-roundtrip: has PASS and SKIP paths in wcos-wine-tests.sh")
 ok("--version" in _pyblk and "GetCurrentProcessId" in _pyblk and "sqlite3.connect" in _pyblk and "ssl.OPENSSL_VERSION" in _pyblk, "cpython-stdlib-ctypes-roundtrip: exercises --version, ctypes kernel32, sqlite3, and OpenSSL offline")
 
+# Explicit checks=[...] contract: every [[app]] and [[bundle]] declares its exact WCOS-WINE check names
+# so trend_report.py --phase2-check never has to guess check names from prose.
+_emitted_checks = set(re.findall(r"(?m)^\s*(?:check|skip)\s+([a-z0-9][a-z0-9-]+)\b", guest))
+_claimed_checks = {}
+for _entry in apps + c.get("bundle", []):
+    _cks = _entry.get("checks")
+    ok(isinstance(_cks, list) and len(_cks) >= 1 and all(isinstance(x, str) and x for x in _cks),
+       f"{_entry['id']}: declares non-empty checks=[...] list")
+    if isinstance(_cks, list):
+        for _ck in _cks:
+            ok(_ck in _emitted_checks, f"{_entry['id']}: check '{_ck}' is emitted by wcos-wine-tests.sh")
+            ok(_ck not in _claimed_checks, f"{_entry['id']}: check '{_ck}' is not duplicated with {_claimed_checks.get(_ck)}")
+            _claimed_checks[_ck] = _entry["id"]
+
 print(f"test_corpus: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)
