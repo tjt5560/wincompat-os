@@ -109,7 +109,8 @@ dump_failure_diagnostics() {
 
 check_logs() {
   local b1="$1" b2="$2"
-  expect "boot1 reached userspace rw (wcos-firewall) before SIGKILL" "Finished .*wcos-firewall\.service|WCOS-SELFTEST: multi-user\.target=active" "$b1"
+  expect "boot1 reached userspace rw before SIGKILL" "Finished .*systemd-journal-flush\.ser|Reached target .*local-fs\.target|Finished .*wcos-firewall\.service|WCOS-SELFTEST: multi-user\.target=active" "$b1"
+  forbid "boot1 did not bless boot entry before SIGKILL" "Finished .*systemd-bless-boot\.servic" "$b1"
   forbid "boot1 did not cleanly power off (abrupt SIGKILL)" "reboot: Power down" "$b1"
   expect "boot2 completed fsck/ext4 recovery cleanly" "Finished .*systemd-fsck@|EXT4-fs \([^)]+\): recovery complete" "$b2"
   forbid "boot2 has no EXT4-fs/JBD2/fsck errors" "EXT4-fs error|JBD2:.*error|Buffer I/O error|Failed to start .*systemd-fsck@" "$b2"
@@ -220,26 +221,26 @@ QEMU_PID=$!
 DEADLINE=$(( $(date +%s) + TIMEOUT_S ))
 KILLED=0
 while kill -0 "$QEMU_PID" 2>/dev/null; do
-  if grep -Eq "Finished .*wcos-firewall\.service" "$BOOT1_LOG" 2>/dev/null; then
+  if grep -Eq "Finished .*systemd-journal-flush\.ser|Reached target .*local-fs\.target" "$BOOT1_LOG" 2>/dev/null; then
     kill -9 "$QEMU_PID" 2>/dev/null || true
     KILLED=1
     break
   fi
   if [ "$(date +%s)" -ge "$DEADLINE" ]; then
     kill -9 "$QEMU_PID" 2>/dev/null || true
-    echo "power-loss-test: boot1 timed out after ${TIMEOUT_S}s waiting for wcos-firewall.service" >&2
+    echo "power-loss-test: boot1 timed out after ${TIMEOUT_S}s waiting for systemd-journal-flush/local-fs.target" >&2
     break
   fi
-  sleep 0.2
+  sleep 0.02
 done
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
 if [ "$KILLED" -eq 1 ]; then
-  printf '  ok   boot1 abruptly killed via SIGKILL after wcos-firewall.service (mid-boot)\n'
+  printf '  ok   boot1 abruptly killed via SIGKILL after rw journal-flush/local-fs (before bless-boot)\n'
   PASS=$((PASS + 1))
 else
-  printf '  FAIL boot1 did not reach wcos-firewall.service before exit/timeout\n' >&2
+  printf '  FAIL boot1 did not reach rw journal-flush/local-fs before exit/timeout\n' >&2
   FAIL=$((FAIL + 1))
 fi
 

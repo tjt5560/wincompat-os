@@ -62,7 +62,7 @@ class PowerLossTestHarnessTests(unittest.TestCase):
     def test_good_recovery_logs_pass(self) -> None:
         r = self._run_check_logs(GOOD_BOOT1, GOOD_BOOT2)
         self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
-        self.assertIn("power-loss-test: 11 passed, 0 failed", r.stdout)
+        self.assertIn("power-loss-test: 12 passed, 0 failed", r.stdout)
 
     def test_clean_shutdown_in_boot1_fails(self) -> None:
         r = self._run_check_logs(GOOD_BOOT1 + "[   18.000000] reboot: Power down\n", GOOD_BOOT2)
@@ -100,6 +100,12 @@ class PowerLossTestHarnessTests(unittest.TestCase):
         self.assertIn("qemu-img check -r leaks", text)
         self.assertIn('timeout -k 5 "$TIMEOUT_S"', text)
         self.assertIn("saved failure logs to", text)
+
+    def test_boot1_blessing_before_sigkill_fails(self) -> None:
+        raced_b1 = GOOD_BOOT1 + "[  OK  ] Finished systemd-bless-boot.service - Mark the Current Boot Loader Entry as Good.\n"
+        r = self._run_check_logs(raced_b1, GOOD_BOOT2)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("did not bless boot entry before SIGKILL", r.stderr)
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PowerLossTestHarnessTests)
