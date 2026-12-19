@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-19 (Saturday)
+
+- 9:16 AM ET · Kernel — Built the hardware preflight and GPU-tier classifier (`kernel/systemd-image/wcos-hwcheck.py`, human-readable and `--json`) mapping PCI display adapters to the tiers in `docs/kernel/GPU_DRIVER_PACKAGING.md` (`virtio-gpu`, Intel `i915`/`xe`, AMD `amdgpu`/`radeon`, NVIDIA Turing+ `nvidia-open-wcos`, Maxwell/Pascal/Volta `nvidia-580-wcos`, legacy `Desktop-only`, and `Unsupported`), alongside CPU `x86-64-v2`, RAM, disk, UEFI/Secure Boot, TPM2, and `evdev` checks. Verified with synthetic `/sys`/`/proc`/`/dev` unit tests (`test_wcos_hwcheck.py`: 9/0) and a live zero-`sudo` QEMU TCG probe on `wcos-systemd.img` (`hwcheck-test.sh`: 7/0).
+
 ## 2026-12-18 (Friday)
 
 - 4:52 PM ET · Kernel — Staged `wcos-systemd-wine.img` (2.9 GB apparent, 75/75 offline contract checks green) as a sparse `zstd` transfer archive (`wcos-systemd-wine.img.tar.zst`, 359 MB, bit-for-bit round-trip SHA-256 verified) so it can copy straight to the test PC as soon as it comes back online. Made the tester VM image preview publish-ready by excluding the uncommitted workboard from `MANIFEST.json` `git_dirty`, adding `--strict-release` to `verify-preview-release.sh`, and adding `generate-release-notes.sh` with unit tests (`49 passed, 0 failed`).
