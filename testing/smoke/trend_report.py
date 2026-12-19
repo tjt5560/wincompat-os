@@ -3,7 +3,7 @@
 
 Reads the smoke runner's results and the test PC job records, and reports per-test trends:
 
-  testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--window N] [--runner NAME]
+  testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--window N] [--since YYYY-MM-DD] [--runner NAME]
                                 [--format md|json|both] [--json-out PATH] [--md-out PATH]
                                 [--fail-on-flaky] [--fail-on-active-flaky]
 
@@ -111,7 +111,7 @@ def percentile(values, p):
     return xs[lo] + (k - lo) * (xs[hi] - xs[lo])
 
 
-def scan_runs(results_dir, runner, warnings):
+def scan_runs(results_dir, runner, warnings, since=None):
     runs = []
     no_summary = 0
     for d in sorted(p for p in results_dir.iterdir() if p.is_dir()):
@@ -131,6 +131,8 @@ def scan_runs(results_dir, runner, warnings):
         if runner and label.lower() != runner.lower():
             continue
         when = parse_time(data.get("started")) or parse_time(data.get("finished")) or stamp_time(d.name)
+        if since is not None and (when is None or when < since):
+            continue
         results = []
         for t in data["results"]:
             if not isinstance(t, dict) or not isinstance(t.get("name"), str):
@@ -248,9 +250,17 @@ def scan_pc_jobs(results_dir, warnings):
     return jobs
 
 
-def build_report(results_dir, recent, runner, flake_window=5):
+def format_since(since):
+    if not isinstance(since, dt.datetime):
+        return None
+    if since.hour == 0 and since.minute == 0 and since.second == 0 and since.microsecond == 0:
+        return since.date().isoformat()
+    return since.isoformat()
+
+
+def build_report(results_dir, recent, runner, flake_window=5, since=None):
     warnings = []
-    runs, no_summary = scan_runs(results_dir, runner, warnings)
+    runs, no_summary = scan_runs(results_dir, runner, warnings, since=since)
     tests = per_test(runs, recent, flake_window=flake_window)
     jobs = scan_pc_jobs(results_dir, warnings)
     job_counts = {}
@@ -261,6 +271,7 @@ def build_report(results_dir, recent, runner, flake_window=5):
         "tool": "testing/smoke/trend_report.py",
         "results_dir": str(results_dir),
         "runner_filter": runner or None,
+        "since_filter": format_since(since),
         "recent_window": recent,
         "flake_window": flake_window,
         "runs_scanned": len(runs),
@@ -739,7 +750,11 @@ def fmt_secs(v):
 def render_md(rep):
     q = code
     L = ["# Smoke trend and flake report", ""]
-    flt = f", runner {q(rep['runner_filter'])}" if rep["runner_filter"] else ""
+    flt = ""
+    if rep["runner_filter"]:
+        flt += f", runner {q(rep['runner_filter'])}"
+    if rep.get("since_filter"):
+        flt += f", since {q(rep['since_filter'])}"
     L.append(f"- Results dir: {q(rep['results_dir'])}{flt}")
     span = f" ({rep['first_run']} .. {rep['last_run']})" if rep["runs_scanned"] else ""
     L.append(f"- Runs scanned: {rep['runs_scanned']}{span}")
@@ -818,6 +833,26 @@ def non_negative_int(v):
     return n
 
 
+SINCE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_since(v):
+    if not isinstance(v, str) or not v.strip():
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD (or ISO-8601 timestamp)")
+    s_val = v.strip()
+    if SINCE_DATE_RE.match(s_val):
+        try:
+            d = dt.date.fromisoformat(s_val)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"invalid --since date: {v}")
+        return dt.datetime(d.year, d.month, d.day)
+    if "T" in s_val or " " in s_val:
+        t = parse_time(s_val)
+        if t is not None:
+            return t
+    raise argparse.ArgumentTypeError(f"invalid --since value (expected YYYY-MM-DD or ISO-8601 timestamp): {v}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Offline smoke trend and flake report (stdlib only).")
     ap.add_argument("--results-dir", default="testing/results")
@@ -825,6 +860,8 @@ def main(argv=None):
                     help="recent window in scanned runs for flakiness (default 20; 0 = all runs)")
     ap.add_argument("--window", type=non_negative_int, default=5,
                     help="per-test window of non-skipped pass/fail/timeout runs for active vs resolved flake status (default 5; 0 = all runs)")
+    ap.add_argument("--since", type=parse_since, default=None,
+                    help="only include runs at or after YYYY-MM-DD (or ISO-8601 timestamp)")
     ap.add_argument("--runner", default=None, help="only runs with this runner_label (e.g. box, minipc-kvm)")
     ap.add_argument("--format", choices=("md", "json", "both", "text"), default=None,
                     help="default md; text is only for --phase2-check")
@@ -848,6 +885,9 @@ def main(argv=None):
         print("trend_report: --format text is only supported with --phase2-check", file=sys.stderr)
         return 2
     if args.phase2_check:
+        if args.since is not None:
+            print("trend_report: --since is not supported with --phase2-check", file=sys.stderr)
+            return 2
         if fmt == "both":
             print("trend_report: --phase2-check supports --format text, md or json", file=sys.stderr)
             return 2
@@ -861,7 +901,7 @@ def main(argv=None):
         else:
             sys.stdout.write(out)
         return 0 if rep["overall"] == "PASS" else 1
-    rep = build_report(results_dir, args.recent, args.runner, flake_window=args.window)
+    rep = build_report(results_dir, args.recent, args.runner, flake_window=args.window, since=args.since)
     for w in rep["warnings"]:
         print(f"trend_report: warning: {w}", file=sys.stderr)
     js = json.dumps(rep, indent=2, sort_keys=True) + "\n"

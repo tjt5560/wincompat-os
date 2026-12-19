@@ -185,7 +185,7 @@ python3 testing/smoke/smoke.py \
 
 ### Trend and flake report (`smoke/trend_report.py`)
 
-`python3 testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--window N] [--runner NAME]
+`python3 testing/smoke/trend_report.py [--results-dir testing/results] [--recent N] [--window N] [--since YYYY-MM-DD] [--runner NAME]
 [--format md|json|both] [--json-out PATH] [--md-out PATH] [--fail-on-flaky] [--fail-on-active-flaky]` reads
 `<results-dir>/*/summary.json` and `<results-dir>/pc-jobs/*/result.json` offline (stdlib only) and prints a
 Markdown report (JSON with `--format json`) with a Flaky Tests section, a Per-Test Summary table and a
@@ -204,6 +204,9 @@ PC Jobs Summary table.
   historically, checks its last `N` non-skipped pass/fail/timeout runs (`0` = all runs). If all `N`
   are `pass`, `flake_status` is `resolved` (`resolved_flaky_tests`); otherwise it is `active`
   (`active_flaky_tests`). `--fail-on-active-flaky` exits 1 only when `active_flaky_tests` is non-empty.
+- **Post-fix cutoff (`--since YYYY-MM-DD` or ISO-8601 timestamp):** ignores runs older than the given
+  date/timestamp so post-fix flake windows can be audited cleanly without historical pre-fix failures
+  (recorded as `since_filter` in JSON and in the Markdown header).
 - Malformed, truncated or wrongly shaped JSON files are skipped with a warning on stderr. Exit codes:
   0 ok, 1 flaky with `--fail-on-flaky`, 2 usage error or missing results dir.
 - Unit tests: `testing/ci/test_smoke_trend.py` (run by `make test-ci` and the `testing.smoke.trend-report`

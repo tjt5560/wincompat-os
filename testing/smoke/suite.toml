@@ -238,6 +238,16 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
 
+# Compat's Phase 3 Wine Wayland / compositor readiness auditor unit tests (stdlib only, no QEMU).
+[[test]]
+name = "compat.wayland-readiness"
+cmd = "python3 compat/apps/tests/test_wayland_readiness.py"
+expect_stdout = ["test_wayland_readiness:", ", 0 failed"]
+forbid_stdout = ["FAIL:", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
 # Kernel's stale-binfmt_misc / run-wcos.sh commit: run-wcos.sh QEMU guard / results copy / live log (fake qemu + pgrep, no QEMU).
 [[test]]
 name = "kernel.minipc.run-wcos-unit"

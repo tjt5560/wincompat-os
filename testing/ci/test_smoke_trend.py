@@ -851,3 +851,61 @@ class FlakeWindowTest(unittest.TestCase):
         self.assertIn("### Active vs Resolved Historical Flakes", r.stdout)
         self.assertIn("0 active, 1 resolved historical", r.stdout)
         self.assertIn("| fixed | resolved | `PPP` | 3 |", r.stdout)
+
+
+class SinceFilterTest(TrendCase):
+    def add_dated_run(self, dirname, started, statuses, runner="box"):
+        d = self.res / dirname
+        d.mkdir(parents=True, exist_ok=True)
+        summary = {
+            "started": started,
+            "runner_label": runner,
+            "results": [{"name": k, "status": v, "seconds": 1.0} for k, v in statuses.items()],
+        }
+        (d / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    def test_since_excludes_earlier_runs_and_clears_pre_fix_flakes(self):
+        self.add_dated_run("20261216-100000-box-a001", "2026-12-16T10:00:00-05:00", {"a": "fail", "old_only": "pass"})
+        self.add_dated_run("20261217-235959-box-a002", "2026-12-17T23:59:59-05:00", {"a": "fail"})
+        self.add_dated_run("20261218-000000-box-a003", "2026-12-18T00:00:00-05:00", {"a": "pass"})
+        self.add_dated_run("20261219-090000-box-a004", "2026-12-19T09:00:00-05:00", {"a": "pass"})
+
+        # Without --since: a is active flaky (FFPP)
+        full = json.loads(self.tool("--window", "5", "--format", "json").stdout)
+        self.assertEqual(full["runs_scanned"], 4)
+        self.assertIsNone(full["since_filter"])
+        self.assertEqual(full["active_flaky_tests"], ["a"])
+
+        # With --since 2026-12-18: inclusive of midnight 2026-12-18, excludes Dec 16 & Dec 17
+        cut = json.loads(self.tool("--since", "2026-12-18", "--window", "5", "--format", "json").stdout)
+        self.assertEqual(cut["runs_scanned"], 2)
+        self.assertEqual(cut["since_filter"], "2026-12-18")
+        self.assertEqual(cut["first_run"], "20261218-000000-box-a003")
+        self.assertEqual(cut["active_flaky_tests"], [])
+        self.assertEqual(cut["flaky_tests"], [])
+        self.assertNotIn("old_only", self.by_name(cut))
+        self.assertEqual(self.tool("--since", "2026-12-18", "--fail-on-active-flaky").returncode, 0)
+
+    def test_since_supports_iso_timestamp_cutoff(self):
+        self.add_dated_run("20261218-080000-box-b001", "2026-12-18T08:00:00-05:00", {"a": "fail"})
+        self.add_dated_run("20261218-120000-box-b002", "2026-12-18T12:00:00-05:00", {"a": "pass"})
+        rep = json.loads(self.tool("--since", "2026-12-18T12:00:00", "--format", "json").stdout)
+        self.assertEqual(rep["runs_scanned"], 1)
+        self.assertEqual(rep["since_filter"], "2026-12-18T12:00:00")
+        self.assertEqual(rep["first_run"], "20261218-120000-box-b002")
+
+    def test_since_markdown_mentions_cutoff(self):
+        self.add_dated_run("20261218-090000-box-c001", "2026-12-18T09:00:00-05:00", {"a": "pass"})
+        r = self.tool("--since", "2026-12-18", "--format", "md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("since `2026-12-18`", r.stdout)
+
+    def test_since_rejects_invalid_date(self):
+        r = self.tool("--since", "2026-02-30")
+        self.assertEqual(r.returncode, 2)
+        r2 = self.tool("--since", "not-a-date")
+        self.assertEqual(r2.returncode, 2)
+
+    def test_since_rejected_with_phase2_check(self):
+        r = self.tool("--phase2-check", "--since", "2026-12-18")
+        self.assertEqual(r.returncode, 2)
