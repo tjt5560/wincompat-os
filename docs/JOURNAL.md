@@ -24,6 +24,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 ## 2026-12-19 (Saturday)
 
 - 9:16 AM ET · Kernel — Built the hardware preflight and GPU-tier classifier (`kernel/systemd-image/wcos-hwcheck.py`, human-readable and `--json`) mapping PCI display adapters to the tiers in `docs/kernel/GPU_DRIVER_PACKAGING.md` (`virtio-gpu`, Intel `i915`/`xe`, AMD `amdgpu`/`radeon`, NVIDIA Turing+ `nvidia-open-wcos`, Maxwell/Pascal/Volta `nvidia-580-wcos`, legacy `Desktop-only`, and `Unsupported`), alongside CPU `x86-64-v2`, RAM, disk, UEFI/Secure Boot, TPM2, and `evdev` checks. Verified with synthetic `/sys`/`/proc`/`/dev` unit tests (`test_wcos_hwcheck.py`: 9/0) and a live zero-`sudo` QEMU TCG probe on `wcos-systemd.img` (`hwcheck-test.sh`: 7/0).
+- 9:17 AM ET · Testing — Triaged all 7 tests flagged active in the flake report (0 live regressions on HEAD: 3 missing-image runs on the test PC, 2 already-fixed tests verified on the box including `boot.qemu.power-loss` passing in 29.0s on TCG, and 2 historical failures with 4 consecutive passes since), added `--since YYYY-MM-DD` filtering (+ 5 unit tests) to `trend_report.py` so post-fix flake windows audit cleanly (0 active flakes since `2026-12-18` across 21 runs), wired Compat's `compat.wayland-readiness` fast test (62 suite entries, 0.12s PASS), and recorded our green public GitHub Actions CI run `50441496362` (6/6 jobs passing).
 
 ## 2026-12-18 (Friday)
 
@@ -40,6 +41,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 - 5:26 PM ET · Compat — Completed the Phase 3 Wine Wayland and compositor readiness audit (`docs/compat/WINE_WAYLAND_READINESS.md`) plus an automated zero-`sudo` checker (`compat/apps/wayland_readiness.py`) and 27 unit tests (`compat/apps/tests/test_wayland_readiness.py`). Confirmed Debian Wine `10.0~repack-6` in both `rootfs-wine.ext4` and `wcos-systemd-wine.img` already ships `winewayland.so/.drv` on both `amd64` and `i386` with all external `DT_NEEDED` libraries resolved and `VK_KHR_wayland_surface` compiled in, while pinpointing the exact P0/P1/P2 package gaps (`libegl1`/`libegl-mesa0`, `labwc`+`xwayland`, `amd64` DRI in `wcos-systemd-wine.img`, 32-bit Mesa/EGL/GL, Vulkan ICDs, and `grim`) and Wine 10's default `mac,x11,wayland` driver order.
 
 Next up: copy the staged `wcos-systemd-wine.img` archive to the test PC once it is back online and run the full non-root KVM smoke suite to close out Phase 2, cut and publish the `0.1.0-preview` VM image release, record the first public CI run, and begin Phase 3 Wayland package and GPU kernel-module groundwork.
+- 5:22 PM ET · Testing — Wired Kernel's virtio-gpu unit test (`kernel.systemd-image.virtio-gpu-unit`, 0.44s PASS) and headless QEMU probe (`boot.qemu.virtio-gpu`, 23.08s TCG PASS) into `testing/smoke/suite.toml` (61 entries) and re-verified `make phase2-check` (10/10 PASS across 22 apps).
 
 ## 2026-12-17 (Thursday)
 
