@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-17 22:45 ET.**
+> **Last updated: 2026-12-18 22:48 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,12 +14,12 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-17 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-18 22:48 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
-| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 20/20 corpus entries Works (including 32-bit GUI & console), 3/3 consecutive runs on both machines, Compatibility Center staleness test and `make phase2-check` 8/8 PASS; full non-root test PC suite rerun pending after late-evening fixes. | est. mid-Dec 2026 to late Dec 2026 |
-| 3 | Desktop Shell v1 | Mockup only; design and research in progress | est. Jan to Mar 2027 |
+| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 22/22 corpus entries Works (including two 32-bit GUI apps and 32-bit console), 3/3 consecutive runs on both machines, Compatibility Center staleness test and per-app `make phase2-check` 10/10 PASS; full non-root test PC suite rerun pending once the test PC is back online. | est. mid-Dec 2026 to late Dec 2026 |
+| 3 | Desktop Shell v1 | Mockup only; early groundwork underway (`virtio-gpu`/DRM/evdev QEMU probe passes; Wine Wayland readiness and GPU driver packaging audits complete) | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
 | 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
 | 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
@@ -27,8 +27,9 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 **Tester preview path** *(estimates)*:
 1. **VM image preview** (a QEMU virtual machine image for technical testers): reproducible `systemd`
-   and `wine` bundles, Linux and Windows PowerShell launchers, and preflight verifier landed on
-   2026-12-17 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 18 to 20, 2026.
+   and `wine` bundles, Linux and Windows PowerShell launchers, `--strict-release` preflight verifier,
+   release-notes generator, and `--from-git-ref` clean-worktree packager landed on 2026-12-17 to
+   2026-12-18 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 19 to 21, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -262,7 +263,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (done ~2026-12-15 19:30 ET, 1bbb975)
 - **CI host recorded**: GitHub Actions on the public mirror. (done ~2026-12-15 19:10 ET, 42b857c, ffb0fc2)
 
-### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17)
+### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-18)
 
 **Kernel, boot and preview**
 - **Pre-baked read-only Wine prefix template** in `rootfs-wine.ext4` (cuts per-boot Wine setup from
@@ -287,6 +288,17 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (`service-supervision-test.sh`): verifies `<= 2 s` restart across consecutive `SIGKILL`s and
   `Type=notify` `WatchdogSec=3s` `SIGSTOP` hang recovery; verified live on box TCG (13/0) and wired
   into `suite.toml`. (done ~2026-12-17 20:30 to 20:40 ET, fd15330, 15fe4c3, 178094c)
+- **VM image preview release-cut tooling**: added `--strict-release` verification,
+  `generate-release-notes.sh`, and `--from-git-ref` clean-worktree packaging to `kernel/preview/`
+  (55/0 unit tests in `kernel.preview.package-vm`), and staged a sparse `zstd` transfer archive
+  of `wcos-systemd-wine.img` (359 MB, SHA-256 verified) for the test PC.
+  (done ~2026-12-18 16:50 to 17:00 ET, 33686cc, 8b3b082)
+- **Headless `virtio-gpu`/DRM/evdev QEMU probe and GPU driver packaging design**: verified `DRM`,
+  `DRM_VIRTIO_GPU`, and `VIRTIO_INPUT` live on `wcos-systemd.img` (11/0: `/dev/dri/card0`, 26 modes
+  starting `1280x800`, 5 `evdev` nodes) with `virtio-gpu-test.sh` and 10 unit tests wired into
+  `suite.toml`; authored `docs/kernel/GPU_DRIVER_PACKAGING.md` auditing real-hardware GPU kernel
+  config gaps and prebuilt A/B `systemd-sysext` NVIDIA driver packaging.
+  (done ~2026-12-18 17:10 to 17:20 ET, a182d96, 99ea713, 5824bae)
 
 **Compatibility**
 - **App Compatibility Center skeleton and staleness test** (`gen_compat_center.py` generates
@@ -302,6 +314,16 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 - **Launcher Wine prefix template copy** (`wcos-run-helper` copies the version-matched template with
   `0700` permissions and fallback) and `wcos-launch-scan` HUP-reload fix verified on box TCG.
   (done ~2026-12-17 18:40 ET, 69f753f; ~20:50 ET, 1fa7fd9)
+- **Expanded 22-entry corpus (22/22 Works) with explicit per-app checks**: pinned and live-verified
+  CPython 3.13.17 x64 embeddable (39/0) and DB Browser for SQLite 3.13.1 x86 Qt5 GUI (41/0, second
+  redistributable 32-bit Windows GUI app); added explicit `checks = [...]` arrays to all
+  `compat/apps/corpus.toml` entries enforced by `test_corpus.py`; PE coverage is now 23/23
+  binaries, 108 DLLs, 8,941 APIs. (done ~2026-12-18 17:00 to 17:20 ET, 8c65a4f, 552d606, ee8069c)
+- **Phase 3 Wine Wayland readiness audit and automated checker**
+  (`docs/compat/WINE_WAYLAND_READINESS.md`, `compat/apps/wayland_readiness.py`, 27 unit tests):
+  confirmed Debian Wine 10.0 in both images ships `winewayland.so/.drv` on `amd64` and `i386`
+  with `VK_KHR_wayland_surface` compiled in, and mapped the exact P0/P1/P2 compositor and Mesa/EGL
+  package gaps. (done ~2026-12-18 17:30 ET, fc19a09)
 
 **Security**
 - **Firewall guest check (`boot.qemu.fwcheck`) verified under KVM on the test PC** (53/0 in 25.86 s,
@@ -314,6 +336,11 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   bundle CLI, and Security Center UI v1 local status aggregator**, all verified with unit and
   end-to-end tests in `security.scanner-proto`.
   (done ~2026-12-17 19:40 to 20:50 ET, dae1d49, 76021fc, 92558d2, f1de958, 3bf5aea, fc9b93d, dc570cd, bb542cd)
+- **M2 fuzz targets and post-activation crash-loop auto-rollback guard**: added deterministic
+  Atheris-compatible fuzz targets for the event consumer, AMSI stub, and offline bundle (verified
+  live with Atheris) and implemented `CrashLoopGuard` (`crash_rollback.py`, 4/4 unit/fault tests,
+  fast security smoke 3/0/0) for automatic A/B definition rollback within 5 minutes of a
+  post-activation crash loop. (done ~2026-12-18 16:50 to 17:20 ET, 027ef6d, 1ef2fbe)
 
 **Testing and tooling**
 - **Test PC job queue (`testing/ci/pc_queue.py`) and rootless non-root `ci-local` 6/6 pass** as
@@ -324,6 +351,14 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `make smoke-trend`, `make phase2-check` (8/8 PASS across 400+ runs), `expected_failure`
   (XFAIL/XPASS) support, and all 17 legacy pinned-count expects in `suite.toml` burned down to 0.
   (done ~2026-12-17 18:50 to 20:50 ET, 1d78b56, 0fc35ab, 25b2e23, 781d903, f1e292c, 3f386a5, 19b7ccf, c01f190)
+- **Per-app Phase 2 exit checks, fuzz-target drift guard, and windowed flake reporting**: upgraded
+  `trend_report.py --phase2-check` / `make phase2-check` to verify exits 2 and 3 per corpus app
+  (10/10 PASS live: 15 corpus apps 3/3 on both machines, 32-bit GUI WinSCP and 32-bit console 7zr
+  on both); wired Security's 3 new M2 fuzz targets into `python_fuzz.sh` (8/8 Atheris targets OK)
+  with a CI drift-guard test (`test_python_fuzz_targets.py`); added `--window N` and
+  `--fail-on-active-flaky` to `trend_report.py` separating active vs. resolved flakes; wired the
+  `virtio-gpu` unit and QEMU probe into `suite.toml`.
+  (done ~2026-12-18 17:00 to 17:20 ET, b329825, 32ddfaf, 4512e5e, 5824bae)
 
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
@@ -332,15 +367,16 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
-- **Phase 2 close-out**: rerun the full non-root smoke suite under KVM on the test PC (after the
-  late-evening fixes to `boot.qemu.power-loss` and `boot.qemu.launch-scan.standin`, plus ensuring
-  `wcos-systemd-wine.img` is present for `launch-scan.7zip`), then review and sign off Phase 2.
-  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 18 to 19)
-- **VM image preview release for technical testers**: packager, Linux and Windows PowerShell
-  launchers, and preflight verifier are built and tested; publish the preview release with tester
-  instructions. Owners: Kernel, Testing, Coordinator. (est. ~Dec 18 to 20)
+- **Phase 2 close-out**: copy the staged `wcos-systemd-wine.img` transfer archive to the test PC
+  once it is back online, rerun the full non-root smoke suite under KVM (covering the updated
+  22-app corpus and late fixes), then review and sign off Phase 2.
+  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 19 to 20)
+- **VM image preview release for technical testers**: packager (`--from-git-ref`), Linux and
+  Windows PowerShell launchers, `--strict-release` verifier, and release-notes generator are built
+  and tested; cut and publish the `0.1.0-preview` release with tester instructions.
+  Owners: Kernel, Testing, Coordinator. (est. ~Dec 19 to 21)
 - **Record the first public CI run** with the Node 24 actions update, `rust` job, and
-  `build-test` fixes. Owner: Testing. (est. ~Dec 18)
+  `build-test` fixes. Owner: Testing. (est. ~Dec 19)
 - **Weekly research brief**, every Monday from Dec 21, with the two or three best opportunities or
   risks for WCOS. Owner: Coordinator.
 
@@ -348,12 +384,16 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 - **Team workflow safeguards**: decisions notes, one-page design notes for cross-team work,
   versioned interface contracts, automatic checks (lint before commit, right-commit guard,
   contradicting-docs check), small always-green changes, tried-and-dropped log, weekly review.
-  (est. ~Dec 18 to 20)
+  (est. ~Dec 19 to 21)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
-  disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; GPU policy
-  and real-hardware testing remain. Owners: Kernel, Testing, Compat. (est. early Jan 2027)
-- **Desktop groundwork**: owner decision on who builds the shell, then the native toolkit spike on a
-  Wayland compositor. Owner: Coordinator. (est. start ~early Jan 2027)
+  disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates, and the GPU
+  driver packaging design and kernel config audit (`docs/kernel/GPU_DRIVER_PACKAGING.md`) are
+  complete; kernel module enablement and real-hardware testing remain.
+  Owners: Kernel, Testing, Compat. (est. early Jan 2027)
+- **Desktop groundwork**: owner decision on who builds the shell, then install the P0
+  Wayland/compositor packages mapped in `docs/compat/WINE_WAYLAND_READINESS.md` and run the native
+  toolkit spike on a Wayland compositor (`virtio-gpu` DRM/evdev probe already passes in QEMU).
+  Owners: Coordinator, Kernel, Compat. (est. start ~early Jan 2027)
 - **Engine load time** (about 15 s to become ready even under KVM) as a separate Security item.
   (est. Jan 2027)
 
@@ -525,6 +565,19 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-18 22:48 ET:**
+  - Expanded the verified Windows app corpus to 22/22 Works with CPython 3.13.17 (x64) and DB
+    Browser for SQLite 3.13.1 (x86 Qt5 GUI), added explicit `checks = [...]` arrays to every corpus
+    entry, and upgraded `make phase2-check` to verify Phase 2 exits 2 and 3 per app (10/10 PASS
+    live).
+  - Completed VM image preview release-cut tooling (`--strict-release`, release-notes generator,
+    `--from-git-ref` clean-worktree packaging) and staged `wcos-systemd-wine.img` for the test PC.
+  - Landed early Phase 3 groundwork: headless `virtio-gpu`/DRM/evdev QEMU probe wired into
+    `suite.toml` (11/0 live), GPU driver packaging design and real-hardware kernel config audit,
+    and Wine Wayland readiness audit with automated checker.
+  - Added Security M2 fuzz targets (wired into `python_fuzz.sh` with a CI drift guard), added the
+    post-activation crash-loop auto-rollback guard, and added windowed active-vs-resolved flake
+    reporting to `trend_report.py`.
 - **2026-12-17 22:45 ET:**
   - Added major Phase 2 completions from Dec 17: 20/20 corpus entries Works (including 32-bit GUI
     and console apps), 3/3 consecutive runs on both machines, App Compatibility Center staleness
