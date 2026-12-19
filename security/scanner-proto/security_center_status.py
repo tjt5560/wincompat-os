@@ -28,6 +28,7 @@ if PROTO_DIR not in sys.path:
     sys.path.insert(0, PROTO_DIR)
 
 import behavioural_cli as bcli
+import crash_rollback as cr
 import definitions as defs
 import quarantine as quar
 import wcos_dbus as wd
@@ -198,6 +199,10 @@ def summarize_definitions(
     rule_files = sum(1 for f in manifest["files"] if f["path"].startswith("rules/"))
     version = manifest.get("version") if isinstance(manifest.get("version"), str) else f"seq-{seq}"
 
+    try:
+        cg_status = cr.CrashLoopGuard(store, now_fn=now_fn).status()
+    except Exception:
+        cg_status = None
     return {
         "status": "stale" if expired else "ok",
         "slot": active_slot,
@@ -208,6 +213,7 @@ def summarize_definitions(
         "expired": expired,
         "seconds_until_expiry": remaining,
         "rule_files": rule_files,
+        "crash_guard": cg_status,
         "error": None,
     }
 

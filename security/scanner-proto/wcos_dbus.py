@@ -48,6 +48,7 @@ sys.path.insert(0, HERE)
 import wcos_broker as wb  # noqa: E402
 import wcos_scan as ws  # noqa: E402
 import amsi_stub as amsi  # noqa: E402
+import crash_rollback as cr  # noqa: E402
 
 try:
     from dbus_next import BusType, Message, MessageType, Variant
@@ -672,7 +673,7 @@ def amsi_enrich_verdict(v: dict, app_id: str) -> dict:
 class SecurityService:
     """org.wcos.Security1 on one bus connection. All scans run on one worker thread (one engine)."""
 
-    def __init__(self, cfg: Config, engine=None):
+    def __init__(self, cfg: Config, engine=None, crash_guard=None):
         self.cfg = cfg
         self.engine = engine if engine is not None else wb.Engine(
             rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout,
@@ -681,6 +682,8 @@ class SecurityService:
         self.cache = VerdictCache(cfg.cache_entries)
         self.exclusions = ExclusionPolicy(cfg.exclusions)
         self.last_exclusion: dict | None = None
+        self.crash_guard = crash_guard              # optional M2 CrashLoopGuard for A/B auto-rollback
+        self.last_rollback: dict | None = None      # last automatic rollback audit dict
         self.state, self.state_reason = "ok", ""
         self.pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="wcos-engine")
         self.pending = 0
@@ -847,6 +850,51 @@ class SecurityService:
         if self.bus is not None and msg is not None:
             self.bus.send(msg)
 
+    def _apply_rollback_sync(self, rb: dict) -> None:
+        """Switch the broker onto the rolled-back A/B slot, clear cache, and restart engine."""
+        self.last_rollback = rb
+        self.stats["auto_rollback"] += 1
+        to_ver = rb.get("to_version")
+        if isinstance(to_ver, str) and to_ver:
+            self.defs_version = to_ver
+        store = getattr(self.crash_guard, "store", None)
+        to_slot = rb.get("to_slot")
+        if store is not None and to_slot in ("A", "B"):
+            slot_dir = store.slot_path(to_slot)
+            rules_dir = os.path.join(slot_dir, "rules")
+            if os.path.isdir(rules_dir) and hasattr(self.engine, "rules"):
+                rule_files = sorted(
+                    os.path.join(rules_dir, name)
+                    for name in os.listdir(rules_dir)
+                    if name.endswith((".yar", ".yara")) and os.path.isfile(os.path.join(rules_dir, name))
+                )
+                if rule_files:
+                    self.engine.rules = rule_files
+        self.cache.clear()
+        wb.log(
+            f"ROLLBACK auto=true from_slot={rb.get('from_slot')} to_slot={to_slot} "
+            f"to_version={wb.printable(self.defs_version, 64)} reason={wb.printable(rb.get('reason', ''), 120)}"
+        )
+        try:
+            self.engine.close()
+            self.engine.start()
+            self._recover()
+        except wb.BrokerError as e:
+            self._degrade(str(e))
+        self._on_loop(self._signal, "DefinitionsChanged", "s", [self.defs_version])
+
+    def _record_engine_failure_sync(self, reason: str) -> dict | None:
+        if self.crash_guard is None:
+            return None
+        try:
+            rb = self.crash_guard.record_engine_crash(reason=reason)
+        except Exception as e:
+            wb.log(f"ROLLBACK guard_error={type(e).__name__}: {wb.printable(e, 160)}")
+            return None
+        if isinstance(rb, dict) and rb.get("rolled_back") is True:
+            self._apply_rollback_sync(rb)
+        return rb
+
     async def reload_definitions(self) -> str:
         """New engine, new defs_version, cache dropped, DefinitionsChanged emitted."""
         def work():
@@ -858,6 +906,7 @@ class SecurityService:
                 self._recover()
             except wb.BrokerError as e:
                 self._degrade(str(e))
+                self._record_engine_failure_sync(f"reload_start:{type(e).__name__}")
             return self.defs_version
         v = await self._in_pool(work)
         self.cache.clear()
@@ -1241,13 +1290,22 @@ class SecurityService:
             except wb.BrokerError as e:
                 self.stats["engine_unavailable"] += 1
                 self._degrade(str(e))
+                self._record_engine_failure_sync(f"engine_unavailable:{type(e).__name__}")
                 raise ScanError("EngineUnavailable", "the scan engine could not be started") from None
             self.stats["engine_scans"] += 1
             if res.get("sha256") not in (None, sha):
                 res = wb.failed(label, "engine_protocol", "engine reported a different sha256")
             v = from_engine(res, sha, defs, st.st_size)
-            if not res.get("reason_code", "").startswith("engine_"):
+            rc_code = res.get("reason_code", "")
+            if rc_code.startswith("engine_"):
+                self._record_engine_failure_sync(rc_code)
+            else:
                 self._recover()             # the engine answered properly again
+                if self.crash_guard is not None:
+                    try:
+                        self.crash_guard.record_healthy_scan()
+                    except Exception:
+                        pass
             if v["verdict"] in ("clean", "malicious") and defs == self.defs_version:
                 try:
                     self.cache.put(key, v)
