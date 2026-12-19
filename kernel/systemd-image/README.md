@@ -184,3 +184,17 @@ and injects `wcos-graphics-probe.service` via `wcos-extra-units`. It verifies:
 - `/proc/config.gz` confirming `CONFIG_DRM=y`, `CONFIG_DRM_VIRTIO_GPU=y`, `CONFIG_DRM_VIRTIO_GPU_KMS=y`, `CONFIG_INPUT_EVDEV=y`, and `CONFIG_VIRTIO_INPUT=y`
 
 Offline unit tests: `python3 kernel/systemd-image/tests/test_virtio_gpu.py`.
+
+## Hardware preflight & GPU-tier classifier (`wcos-hwcheck.py`)
+`wcos-hwcheck.py` inspects host or guest hardware and classifies every PCI display adapter against the GPU tiers in `docs/kernel/GPU_DRIVER_PACKAGING.md`:
+- CPU baseline (`x86-64-v2` flags, `avx2`, `vmx`/`svm`)
+- RAM and storage against `PHASES.md` targets (4 GiB RAM / 64 GiB storage; `--vm-mode` relaxes thresholds for the compact QEMU test image)
+- Firmware mode (`uefi` vs `bios`) and UEFI `SecureBoot` EFI variable
+- TPM2 (`/dev/tpmrm0` and `/sys/class/tpm/tpm*/tpm_version_major`)
+- `evdev` input nodes (`/dev/input/event*`)
+- PCI GPU vendor/device classification (`virtio-gpu` -> `virtual-kms`, `bochs` -> `virtual-basic`, Intel `i915`/`xe`, AMD `amdgpu`/`radeon`, NVIDIA Turing+ `nvidia-open-wcos`, Maxwell/Pascal/Volta `nvidia-580-wcos`, Fermi/Kepler & Tesla `Desktop-only` without `340.xx`, unknown -> `Unsupported`)
+
+Supports human-readable output, `--json`, `--strict`, and `--sysfs`/`--proc`/`--dev` overrides for synthetic fixture testing.
+
+- Offline unit tests: `python3 kernel/systemd-image/tests/test_wcos_hwcheck.py`
+- Zero-`sudo` live QEMU check on `work/wcos-systemd.img`: `bash kernel/systemd-image/hwcheck-test.sh`

@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Offline unit tests for wcos-hwcheck.py and hwcheck-test.sh using synthetic /sys /proc /dev fixtures."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parents[1]
+HWCHECK = BASE / "wcos-hwcheck.py"
+TEST_SH = BASE / "hwcheck-test.sh"
+
+V2_FLAGS = "fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush lm cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2 avx2 vmx"
+V1_ONLY_FLAGS = "fpu vme de pse tsc msr pae mce lm sse sse2"
+
+
+def make_fixture(
+    root: Path,
+    *,
+    cpus: int = 4,
+    cpu_flags: str = V2_FLAGS,
+    ram_mib: int = 8192,
+    uefi: bool = True,
+    secure_boot: bool | None = True,
+    tpm_major: str | None = "2",
+    evdev_names: list[str] | None = None,
+    pci_devices: list[tuple[str, str, str, str, str | None]] | None = None,
+    drm_cards: list[str] | None = None,
+) -> tuple[Path, Path, Path]:
+    sysfs = root / "sys"
+    proc = root / "proc"
+    dev = root / "dev"
+    sysfs.mkdir()
+    proc.mkdir()
+    dev.mkdir()
+
+    # /proc/cpuinfo
+    blocks = []
+    for i in range(cpus):
+        blocks.append(f"processor\t: {i}\nflags\t\t: {cpu_flags}\n")
+    (proc / "cpuinfo").write_text("\n".join(blocks), encoding="utf-8")
+
+    # /proc/meminfo
+    (proc / "meminfo").write_text(f"MemTotal:       {ram_mib * 1024} kB\n", encoding="utf-8")
+
+    # /sys/firmware/efi
+    if uefi:
+        evars = sysfs / "firmware" / "efi" / "efivars"
+        evars.mkdir(parents=True)
+        if secure_boot is not None:
+            val = b"\x06\x00\x00\x00" + (b"\x01" if secure_boot else b"\x00")
+            (evars / "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c").write_bytes(val)
+
+    # TPM
+    if tpm_major is not None:
+        tpm0 = sysfs / "class" / "tpm" / "tpm0"
+        tpm0.mkdir(parents=True)
+        (tpm0 / "tpm_version_major").write_text(f"{tpm_major}\n", encoding="utf-8")
+        if tpm_major == "2":
+            (dev / "tpmrm0").write_bytes(b"")
+
+    # evdev
+    names = evdev_names if evdev_names is not None else ["QEMU Virtio Keyboard", "QEMU Virtio Tablet"]
+    if names:
+        (dev / "input").mkdir(parents=True)
+        for idx, nm in enumerate(names):
+            (dev / "input" / f"event{idx}").write_bytes(b"")
+            ev_sys = sysfs / "class" / "input" / f"event{idx}" / "device"
+            ev_sys.mkdir(parents=True)
+            (ev_sys / "name").write_text(nm + "\n", encoding="utf-8")
+
+    # PCI devices: (slot, class, vendor, device, driver)
+    if pci_devices:
+        for slot, cls, ven, devid, drv in pci_devices:
+            pdir = sysfs / "bus" / "pci" / "devices" / slot
+            pdir.mkdir(parents=True)
+            (pdir / "class").write_text(cls + "\n", encoding="utf-8")
+            (pdir / "vendor").write_text(ven + "\n", encoding="utf-8")
+            (pdir / "device").write_text(devid + "\n", encoding="utf-8")
+            if drv:
+                (pdir / "uevent").write_text(f"DRIVER={drv}\n", encoding="utf-8")
+
+    # DRM cards
+    if drm_cards:
+        drm = sysfs / "class" / "drm"
+        drm.mkdir(parents=True)
+        for c in drm_cards:
+            (drm / c).mkdir()
+
+    return sysfs, proc, dev
+
+
+class WcosHwcheckTests(unittest.TestCase):
+    def _run(self, sysfs: Path, proc: Path, dev: Path, extra: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+        cmd = [
+            sys.executable,
+            str(HWCHECK),
+            "--sysfs",
+            str(sysfs),
+            "--proc",
+            str(proc),
+            "--dev",
+            str(dev),
+            "--disk-total-gib",
+            "128",
+            "--disk-free-gib",
+            "80",
+        ]
+        if extra:
+            cmd.extend(extra)
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    def test_virtio_gpu_vm_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                ram_mib=2048,
+                secure_boot=False,
+                tpm_major=None,
+                pci_devices=[("0000:00:02.0", "0x030000", "0x1af4", "0x1050", "virtio-pci")],
+                drm_cards=["card0"],
+            )
+            r = self._run(sysfs, proc, dev, ["--vm-mode", "--json", "--strict"])
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            d = json.loads(r.stdout)
+            self.assertEqual(d["preflight_status"], "pass")
+            self.assertTrue(d["cpu"]["x86_64_v2"])
+            self.assertEqual(d["firmware"]["mode"], "uefi")
+            self.assertEqual(d["firmware"]["secure_boot"], "disabled")
+            self.assertFalse(d["tpm"]["tpm2_ready"])
+            self.assertEqual(d["evdev"]["virtio_inputs"], 2)
+            self.assertEqual(d["gpus"]["best_tier"], "virtual-kms")
+            self.assertEqual(d["gpus"]["devices"][0]["family"], "virtio-gpu")
+            self.assertIsNone(d["gpus"]["devices"][0]["optional_package"])
+
+    def test_nvidia_turing_plus_recommends_open_package(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                pci_devices=[("0000:01:00.0", "0x030000", "0x10de", "0x2484", "nouveau")],
+                drm_cards=["card0"],
+            )
+            r = self._run(sysfs, proc, dev, ["--json", "--strict"])
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            d = json.loads(r.stdout)
+            g = d["gpus"]["devices"][0]
+            self.assertEqual(g["family"], "nvidia-turing-plus")
+            self.assertEqual(g["driver_default"], "nouveau")
+            self.assertEqual(g["optional_package"], "nvidia-open-wcos")
+            self.assertEqual(g["tier"], "Full")
+            self.assertEqual(d["firmware"]["secure_boot"], "enabled")
+            self.assertTrue(d["tpm"]["tpm2_ready"])
+
+    def test_nvidia_pascal_recommends_580_legacy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                pci_devices=[("0000:01:00.0", "0x030000", "0x10de", "0x1b80", "nouveau")],
+                drm_cards=["card0"],
+            )
+            d = json.loads(self._run(sysfs, proc, dev, ["--json"]).stdout)
+            g = d["gpus"]["devices"][0]
+            self.assertEqual(g["family"], "nvidia-maxwell-pascal-volta")
+            self.assertEqual(g["optional_package"], "nvidia-580-wcos")
+            self.assertEqual(g["tier"], "Full")
+
+    def test_nvidia_tesla_desktop_only_no_340(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                uefi=False,
+                tpm_major=None,
+                pci_devices=[("0000:02:00.0", "0x030000", "0x10de", "0x0863", "nouveau")],
+                drm_cards=["card0"],
+            )
+            d = json.loads(self._run(sysfs, proc, dev, ["--json"]).stdout)
+            self.assertEqual(d["firmware"]["mode"], "bios")
+            self.assertEqual(d["firmware"]["secure_boot"], "not_applicable")
+            g = d["gpus"]["devices"][0]
+            self.assertEqual(g["family"], "nvidia-tesla")
+            self.assertEqual(g["tier"], "Desktop-only")
+            self.assertIsNone(g["optional_package"])
+            self.assertIn("340.xx", g["notes"])
+
+    def test_amd_amdgpu_and_intel_i915_and_xe(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                pci_devices=[
+                    ("0000:00:02.0", "0x030000", "0x8086", "0x9a49", "i915"),
+                    ("0000:01:00.0", "0x030000", "0x8086", "0x56a0", "xe"),
+                    ("0000:02:00.0", "0x030000", "0x1002", "0x744c", "amdgpu"),
+                    ("0000:03:00.0", "0x020000", "0x8086", "0x100e", "e1000"),  # NIC ignored
+                ],
+                drm_cards=["card0", "card1", "card2"],
+            )
+            d = json.loads(self._run(sysfs, proc, dev, ["--json"]).stdout)
+            self.assertEqual(d["gpus"]["count"], 3)
+            fams = [g["family"] for g in d["gpus"]["devices"]]
+            self.assertEqual(fams, ["intel-i915", "intel-xe", "amd-amdgpu"])
+            self.assertEqual(d["gpus"]["best_tier"], "Full")
+
+    def test_low_ram_and_unknown_gpu_fail_strict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                ram_mib=1024,
+                pci_devices=[("0000:00:02.0", "0x030000", "0xdead", "0xbeef", None)],
+            )
+            r = self._run(sysfs, proc, dev, ["--json", "--strict"])
+            self.assertEqual(r.returncode, 1)
+            d = json.loads(r.stdout)
+            self.assertEqual(d["preflight_status"], "fail")
+            self.assertEqual(d["memory"]["status"], "fail")
+            self.assertEqual(d["gpus"]["best_tier"], "Unsupported")
+            self.assertEqual(d["gpus"]["status"], "fail")
+
+    def test_cpu_without_v2_flags_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                cpu_flags=V1_ONLY_FLAGS,
+                pci_devices=[("0000:00:02.0", "0x030000", "0x8086", "0x9a49", "i915")],
+            )
+            r = self._run(sysfs, proc, dev, ["--json"])
+            self.assertEqual(r.returncode, 0)
+            d = json.loads(r.stdout)
+            self.assertEqual(d["cpu"]["status"], "warn")
+            self.assertFalse(d["cpu"]["x86_64_v2"])
+            self.assertIn("sse4_2", d["cpu"]["missing_v2_flags"])
+            self.assertEqual(d["preflight_status"], "warn")
+
+    def test_human_readable_output_format(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                pci_devices=[("0000:00:02.0", "0x030000", "0x10de", "0x2484", "nouveau")],
+                drm_cards=["card0"],
+            )
+            r = self._run(sysfs, proc, dev)
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            self.assertIn("WCOS-HWCHECK: status=PASS", r.stdout)
+            self.assertIn("optional=nvidia-open-wcos", r.stdout)
+            self.assertIn("tier=Full", r.stdout)
+
+    def test_hwcheck_sh_syntax_shellcheck_and_offline_log_check(self) -> None:
+        r = subprocess.run(["bash", "-n", str(TEST_SH)], capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, msg=r.stderr)
+        if shutil.which("shellcheck"):
+            sc = subprocess.run(["shellcheck", str(TEST_SH)], capture_output=True, text=True, check=False)
+            self.assertEqual(sc.returncode, 0, msg=sc.stdout + sc.stderr)
+
+        good_log = "\n".join(
+            [
+                "WCOS-EXTRA: started wcos-hwcheck-probe.service",
+                "WCOS-HWCHECK: status=PASS",
+                "WCOS-HWCHECK-PROBE: json_ok=yes status=pass cpu_v2=True fw=uefi gpu_tier=virtual-kms gpu_family=virtio-gpu PASS",
+                "WCOS-SELFTEST: multi-user.target=active",
+                "WCOS-SELFTEST: failed-units=[]",
+                "WCOS-SYSTEMD-OK",
+                "reboot: Power down",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "serial.log"
+            log.write_text(good_log + "\n", encoding="utf-8")
+            chk = subprocess.run(["bash", str(TEST_SH), "--check-logs", str(log)], capture_output=True, text=True, check=False)
+            self.assertEqual(chk.returncode, 0, msg=chk.stdout + chk.stderr)
+            self.assertIn("hwcheck-test: 7 passed, 0 failed", chk.stdout)
+
+        skip = subprocess.run(["bash", str(TEST_SH), "--image", "/nonexistent/wcos.img"], capture_output=True, text=True, check=False)
+        self.assertEqual(skip.returncode, 77, msg=skip.stdout + skip.stderr)
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(WcosHwcheckTests)
+    runner = unittest.TextTestRunner(verbosity=1)
+    res = runner.run(suite)
+    passed = res.testsRun - len(res.failures) - len(res.errors)
+    failed = len(res.failures) + len(res.errors)
+    print(f"test_wcos_hwcheck: {passed} passed, {failed} failed")
+    raise SystemExit(0 if res.wasSuccessful() else 1)

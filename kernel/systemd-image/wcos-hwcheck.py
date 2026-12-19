@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""WCOS hardware preflight & GPU-tier classifier.
+
+Inspects CPU baseline (x86-64-v2 flags), RAM, disk, UEFI/Secure Boot, TPM2,
+evdev input, and PCI GPU vendor/device classes, mapping detected GPUs to the
+driver policy and tiers in docs/kernel/GPU_DRIVER_PACKAGING.md.
+
+Supports synthetic /sys, /proc, and /dev roots for deterministic offline unit
+testing (--sysfs, --proc, --dev, --disk-total-gib, --disk-free-gib) and both
+human-readable and --json output.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+from typing import Any
+
+# x86-64-v2 required /proc/cpuinfo flags (pni is Linux's flag name for SSE3).
+X86_64_V2_FLAGS = ("lm", "cx16", "lahf_lm", "popcnt", "pni", "ssse3", "sse4_1", "sse4_2")
+
+EFI_GLOBAL_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+
+# Tier ranking for selecting the best GPU on multi-GPU systems (e.g. hybrid laptops).
+TIER_RANK = {
+    "Full": 4,
+    "virtual-kms": 3,
+    "Desktop-only": 2,
+    "virtual-basic": 1,
+    "Unsupported": 0,
+}
+
+# Intel Arc / Xe2+ (xe driver) PCI device ID upper-byte prefixes.
+INTEL_XE_PREFIXES = (0x56, 0x64, 0xE2)
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _parse_hex_id(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    try:
+        return int(raw.strip(), 16)
+    except ValueError:
+        return None
+
+
+def inspect_cpu(proc_dir: Path) -> dict[str, Any]:
+    text = _read_text(proc_dir / "cpuinfo") or ""
+    logical_cpus = 0
+    flags: set[str] = set()
+    for line in text.splitlines():
+        if line.startswith("processor"):
+            logical_cpus += 1
+        elif line.startswith("flags"):
+            _, _, rhs = line.partition(":")
+            flags.update(rhs.split())
+
+    has_lm = "lm" in flags
+    missing_v2 = [f for f in X86_64_V2_FLAGS if f not in flags]
+    is_v2 = len(missing_v2) == 0 and logical_cpus > 0
+    has_avx2 = "avx2" in flags
+    virt_ext = "vmx" if "vmx" in flags else ("svm" if "svm" in flags else None)
+
+    if is_v2:
+        status = "pass"
+    elif has_lm and logical_cpus > 0:
+        status = "warn"
+    else:
+        status = "fail"
+
+    return {
+        "logical_cpus": logical_cpus,
+        "x86_64": has_lm,
+        "x86_64_v2": is_v2,
+        "missing_v2_flags": missing_v2,
+        "avx2": has_avx2,
+        "virt_ext": virt_ext,
+        "status": status,
+    }
+
+
+def inspect_memory(proc_dir: Path, min_ram_mib: int, rec_ram_mib: int = 7680) -> dict[str, Any]:
+    text = _read_text(proc_dir / "meminfo") or ""
+    total_kib = 0
+    for line in text.splitlines():
+        m = re.match(r"^MemTotal:\s+(\d+)\s+kB", line)
+        if m:
+            total_kib = int(m.group(1))
+            break
+    total_mib = total_kib // 1024
+    total_gib = round(total_mib / 1024.0, 2)
+    meets_min = total_mib >= min_ram_mib
+    meets_recommended = total_mib >= rec_ram_mib
+    return {
+        "total_mib": total_mib,
+        "total_gib": total_gib,
+        "min_ram_mib": min_ram_mib,
+        "meets_min": meets_min,
+        "meets_recommended": meets_recommended,
+        "meets_baremetal_min": total_mib >= 3584,
+        "status": "pass" if meets_min else "fail",
+    }
+
+
+def inspect_disk(
+    disk_path: Path,
+    min_disk_gib: float,
+    override_total_gib: float | None = None,
+    override_free_gib: float | None = None,
+) -> dict[str, Any]:
+    if override_total_gib is not None:
+        total_gib = round(float(override_total_gib), 2)
+        free_gib = round(float(override_free_gib if override_free_gib is not None else override_total_gib), 2)
+    else:
+        try:
+            st = os.statvfs(str(disk_path))
+            total_gib = round((st.f_frsize * st.f_blocks) / (1024**3), 2)
+            free_gib = round((st.f_frsize * st.f_bavail) / (1024**3), 2)
+        except OSError:
+            total_gib = 0.0
+            free_gib = 0.0
+
+    meets_min = total_gib >= min_disk_gib
+    return {
+        "path": str(disk_path),
+        "total_gib": total_gib,
+        "free_gib": free_gib,
+        "min_disk_gib": min_disk_gib,
+        "meets_min": meets_min,
+        "meets_baremetal_min": total_gib >= 60.0,
+        "status": "pass" if meets_min else "fail",
+    }
+
+
+def inspect_firmware(sysfs_dir: Path) -> dict[str, Any]:
+    efi_dir = sysfs_dir / "firmware" / "efi"
+    is_uefi = efi_dir.is_dir()
+    if not is_uefi:
+        return {
+            "mode": "bios",
+            "secure_boot": "not_applicable",
+            "status": "pass",
+        }
+
+    sb_state = "unknown"
+    sb_var = efi_dir / "efivars" / f"SecureBoot-{EFI_GLOBAL_GUID}"
+    try:
+        data = sb_var.read_bytes()
+        # EFI efivarfs format: 4-byte attributes header + 1-byte value (0 or 1).
+        if len(data) >= 5:
+            sb_state = "enabled" if data[4] == 1 else "disabled"
+    except OSError:
+        pass
+
+    return {
+        "mode": "uefi",
+        "secure_boot": sb_state,
+        "status": "pass",
+    }
+
+
+def inspect_tpm(sysfs_dir: Path, dev_dir: Path) -> dict[str, Any]:
+    tpmrm = dev_dir / "tpmrm0"
+    tpm_ver = _read_text(sysfs_dir / "class" / "tpm" / "tpm0" / "tpm_version_major")
+    dev_present = tpmrm.exists()
+    tpm2_present = tpm_ver == "2" or dev_present
+    version = "2.0" if tpm_ver == "2" else ("1.2" if tpm_ver == "1" else ("2.0" if dev_present else "none"))
+    return {
+        "tpmrm0_present": dev_present,
+        "version": version,
+        "tpm2_ready": tpm2_present,
+        "status": "pass" if tpm2_present else "info",
+    }
+
+
+def inspect_evdev(sysfs_dir: Path, dev_dir: Path) -> dict[str, Any]:
+    input_dev_dir = dev_dir / "input"
+    event_nodes = 0
+    if input_dev_dir.is_dir():
+        for entry in sorted(input_dev_dir.iterdir()):
+            if not entry.name.startswith("event"):
+                continue
+            try:
+                st = entry.stat()
+                # Accept real char devices (major 13) or regular files in synthetic fixtures.
+                if stat.S_ISCHR(st.st_mode):
+                    if os.major(st.st_rdev) == 13:
+                        event_nodes += 1
+                elif stat.S_ISREG(st.st_mode):
+                    event_nodes += 1
+            except OSError:
+                continue
+
+    virtio_inputs = 0
+    sys_input = sysfs_dir / "class" / "input"
+    if sys_input.is_dir():
+        for evdir in sorted(sys_input.glob("event*")):
+            name = _read_text(evdir / "device" / "name") or ""
+            if "virtio" in name.lower():
+                virtio_inputs += 1
+
+    return {
+        "event_nodes": event_nodes,
+        "virtio_inputs": virtio_inputs,
+        "status": "pass" if event_nodes > 0 else "warn",
+    }
+
+
+def classify_pci_gpu(vendor_id: int, device_id: int, driver: str | None) -> dict[str, Any]:
+    """Map a PCI display device to docs/kernel/GPU_DRIVER_PACKAGING.md tiers."""
+    # Red Hat / Qumranet Virtio GPU
+    if vendor_id == 0x1AF4 and (device_id in (0x1050, 0x1040) or (driver or "").startswith("virtio")):
+        return {
+            "vendor_name": "Virtio",
+            "family": "virtio-gpu",
+            "driver_default": "virtio-gpu",
+            "optional_package": None,
+            "tier": "virtual-kms",
+            "notes": "QEMU/VM virtio-gpu KMS/DRM; built into 7.3.9-wcos",
+        }
+
+    # QEMU Bochs standard VGA
+    if vendor_id == 0x1234 and device_id == 0x1111:
+        return {
+            "vendor_name": "QEMU",
+            "family": "bochs",
+            "driver_default": "bochs-drm",
+            "optional_package": None,
+            "tier": "virtual-basic",
+            "notes": "Basic QEMU stdvga fallback; use virtio-gpu-pci for Phase 3 Wayland/KMS",
+        }
+
+    # Intel (i915 vs Xe)
+    if vendor_id == 0x8086:
+        hi = (device_id >> 8) & 0xFF
+        if hi in INTEL_XE_PREFIXES:
+            return {
+                "vendor_name": "Intel",
+                "family": "intel-xe",
+                "driver_default": "xe",
+                "optional_package": None,
+                "tier": "Full",
+                "notes": "Modern Intel Arc/Xe GPU; requires CONFIG_DRM_XE=m + linux-firmware",
+            }
+        return {
+            "vendor_name": "Intel",
+            "family": "intel-i915",
+            "driver_default": "i915",
+            "optional_package": None,
+            "tier": "Full",
+            "notes": "Intel Gen9-Gen12/Xe-LP GPU; in-tree i915 + Mesa Vulkan/OpenGL",
+        }
+
+    # AMD (amdgpu vs legacy radeon)
+    if vendor_id == 0x1002:
+        # Older TeraScale/pre-GCN families (< 0x6600 or 0x94xx-0x96xx) use radeon.
+        if device_id < 0x6600 or (0x9400 <= device_id <= 0x96FF):
+            return {
+                "vendor_name": "AMD",
+                "family": "amd-radeon",
+                "driver_default": "radeon",
+                "optional_package": None,
+                "tier": "Desktop-only",
+                "notes": "Pre-GCN AMD/ATI GPU; OpenGL desktop only (no Vulkan/DXVK)",
+            }
+        return {
+            "vendor_name": "AMD",
+            "family": "amd-amdgpu",
+            "driver_default": "amdgpu",
+            "optional_package": None,
+            "tier": "Full",
+            "notes": "AMD GCN/RDNA/RDNA3 GPU; requires CONFIG_DRM_AMDGPU=m + linux-firmware",
+        }
+
+    # NVIDIA (nouveau fallback + optional nvidia-open-wcos / nvidia-580-wcos; no 340.xx)
+    if vendor_id == 0x10DE:
+        if 0x1E00 <= device_id <= 0x2FFF:
+            return {
+                "vendor_name": "NVIDIA",
+                "family": "nvidia-turing-plus",
+                "driver_default": "nouveau",
+                "optional_package": "nvidia-open-wcos",
+                "tier": "Full",
+                "notes": "Turing+ GPU; nouveau fallback out of box, optional NVIDIA Open GPU Kernel Modules for Full DXVK",
+            }
+        if 0x1340 <= device_id <= 0x1DFF:
+            return {
+                "vendor_name": "NVIDIA",
+                "family": "nvidia-maxwell-pascal-volta",
+                "driver_default": "nouveau",
+                "optional_package": "nvidia-580-wcos",
+                "tier": "Full",
+                "notes": "Maxwell/Pascal/Volta GPU; nouveau fallback out of box, optional 580.xx legacy package for Full DXVK",
+            }
+        if 0x0DC0 <= device_id <= 0x133F:
+            return {
+                "vendor_name": "NVIDIA",
+                "family": "nvidia-fermi-kepler",
+                "driver_default": "nouveau",
+                "optional_package": None,
+                "tier": "Desktop-only",
+                "notes": "Fermi/Kepler GPU; nouveau fallback (470.xx EOL; Kepler NVK Vulkan TBD on hardware)",
+            }
+        if 0x0190 <= device_id <= 0x0DBF:
+            return {
+                "vendor_name": "NVIDIA",
+                "family": "nvidia-tesla",
+                "driver_default": "nouveau",
+                "optional_package": None,
+                "tier": "Desktop-only",
+                "notes": "Tesla-era GPU; 340.xx is unsupported, stays on nouveau OpenGL/WineD3D",
+            }
+        return {
+            "vendor_name": "NVIDIA",
+            "family": "nvidia-unknown",
+            "driver_default": "nouveau",
+            "optional_package": None,
+            "tier": "Desktop-only",
+            "notes": "Unclassified NVIDIA PCI ID; nouveau fallback",
+        }
+
+    return {
+        "vendor_name": "Unknown",
+        "family": "unknown",
+        "driver_default": "simpledrm",
+        "optional_package": None,
+        "tier": "Unsupported",
+        "notes": "Unrecognized display controller PCI vendor/device",
+    }
+
+
+def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
+    pci_dir = sysfs_dir / "bus" / "pci" / "devices"
+    gpus: list[dict[str, Any]] = []
+
+    if pci_dir.is_dir():
+        for dev_path in sorted(pci_dir.iterdir()):
+            cls_raw = _read_text(dev_path / "class")
+            cls_val = _parse_hex_id(cls_raw)
+            if cls_val is None or ((cls_val >> 16) & 0xFF) != 0x03:
+                continue
+            ven_val = _parse_hex_id(_read_text(dev_path / "vendor"))
+            dev_val = _parse_hex_id(_read_text(dev_path / "device"))
+            if ven_val is None or dev_val is None:
+                continue
+
+            driver: str | None = None
+            drv_link = dev_path / "driver"
+            if drv_link.is_symlink():
+                driver = Path(os.readlink(drv_link)).name
+            elif (dev_path / "uevent").is_file():
+                uev = _read_text(dev_path / "uevent") or ""
+                for ln in uev.splitlines():
+                    if ln.startswith("DRIVER="):
+                        driver = ln.split("=", 1)[1].strip()
+                        break
+
+            info = classify_pci_gpu(ven_val, dev_val, driver)
+            gpus.append(
+                {
+                    "pci_slot": dev_path.name,
+                    "pci_class": f"0x{cls_val:06x}",
+                    "vendor_id": f"0x{ven_val:04x}",
+                    "device_id": f"0x{dev_val:04x}",
+                    "bound_driver": driver,
+                    **info,
+                }
+            )
+
+    drm_cards: list[str] = []
+    drm_dir = sysfs_dir / "class" / "drm"
+    if drm_dir.is_dir():
+        for entry in sorted(drm_dir.iterdir()):
+            if re.fullmatch(r"card\d+", entry.name):
+                drm_cards.append(entry.name)
+
+    if not gpus:
+        best_tier = "none"
+        status = "warn"
+    else:
+        best_gpu = max(gpus, key=lambda g: TIER_RANK.get(g["tier"], -1))
+        best_tier = best_gpu["tier"]
+        status = "fail" if best_tier == "Unsupported" else "pass"
+
+    return {
+        "count": len(gpus),
+        "drm_cards": drm_cards,
+        "best_tier": best_tier,
+        "devices": gpus,
+        "status": status,
+    }
+
+
+def run_preflight(
+    sysfs_dir: Path,
+    proc_dir: Path,
+    dev_dir: Path,
+    disk_path: Path,
+    min_ram_mib: int,
+    min_disk_gib: float,
+    disk_total_gib: float | None = None,
+    disk_free_gib: float | None = None,
+) -> dict[str, Any]:
+    cpu = inspect_cpu(proc_dir)
+    memory = inspect_memory(proc_dir, min_ram_mib=min_ram_mib)
+    disk = inspect_disk(
+        disk_path,
+        min_disk_gib=min_disk_gib,
+        override_total_gib=disk_total_gib,
+        override_free_gib=disk_free_gib,
+    )
+    firmware = inspect_firmware(sysfs_dir)
+    tpm = inspect_tpm(sysfs_dir, dev_dir)
+    evdev = inspect_evdev(sysfs_dir, dev_dir)
+    gpus = inspect_gpus(sysfs_dir)
+
+    statuses = [cpu["status"], memory["status"], disk["status"], gpus["status"], evdev["status"]]
+    if "fail" in statuses:
+        overall = "fail"
+    elif "warn" in statuses:
+        overall = "warn"
+    else:
+        overall = "pass"
+
+    return {
+        "schema_version": 1,
+        "preflight_status": overall,
+        "cpu": cpu,
+        "memory": memory,
+        "disk": disk,
+        "firmware": firmware,
+        "tpm": tpm,
+        "evdev": evdev,
+        "gpus": gpus,
+    }
+
+
+def format_human(report: dict[str, Any]) -> str:
+    cpu = report["cpu"]
+    mem = report["memory"]
+    disk = report["disk"]
+    fw = report["firmware"]
+    tpm = report["tpm"]
+    ev = report["evdev"]
+    gpus = report["gpus"]
+
+    lines = [
+        f"WCOS-HWCHECK: status={report['preflight_status'].upper()}",
+        (
+            f"  CPU:      {cpu['status'].upper()}  "
+            f"cpus={cpu['logical_cpus']} x86_64_v2={'yes' if cpu['x86_64_v2'] else 'no'} "
+            f"avx2={'yes' if cpu['avx2'] else 'no'} virt={cpu['virt_ext'] or 'none'}"
+            + (f" missing={','.join(cpu['missing_v2_flags'])}" if cpu["missing_v2_flags"] else "")
+        ),
+        (
+            f"  Memory:   {mem['status'].upper()}  "
+            f"total={mem['total_mib']} MiB ({mem['total_gib']} GiB, min={mem['min_ram_mib']} MiB)"
+        ),
+        (
+            f"  Disk:     {disk['status'].upper()}  "
+            f"path={disk['path']} total={disk['total_gib']} GiB free={disk['free_gib']} GiB "
+            f"(min={disk['min_disk_gib']} GiB)"
+        ),
+        f"  Firmware: {fw['status'].upper()}  mode={fw['mode']} secure_boot={fw['secure_boot']}",
+        f"  TPM:      {tpm['status'].upper()}  version={tpm['version']} tpmrm0={'yes' if tpm['tpmrm0_present'] else 'no'}",
+        f"  Input:    {ev['status'].upper()}  evdev_nodes={ev['event_nodes']} virtio_inputs={ev['virtio_inputs']}",
+        f"  GPUs:     {gpus['status'].upper()}  count={gpus['count']} best_tier={gpus['best_tier']} drm_cards={','.join(gpus['drm_cards']) or 'none'}",
+    ]
+    for g in gpus["devices"]:
+        opt = f" optional={g['optional_package']}" if g["optional_package"] else ""
+        lines.append(
+            f"    - {g['pci_slot']} {g['vendor_id']}:{g['device_id']} "
+            f"family={g['family']} tier={g['tier']} default={g['driver_default']}"
+            f"{opt} bound={g['bound_driver'] or 'none'}"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="WCOS hardware preflight & GPU-tier classifier")
+    ap.add_argument("--sysfs", type=Path, default=Path("/sys"), help="sysfs root (default: /sys)")
+    ap.add_argument("--proc", type=Path, default=Path("/proc"), help="procfs root (default: /proc)")
+    ap.add_argument("--dev", type=Path, default=Path("/dev"), help="devfs root (default: /dev)")
+    ap.add_argument("--disk-path", type=Path, default=Path("/"), help="path for disk capacity check (default: /)")
+    ap.add_argument("--min-ram-mib", type=int, default=3584, help="minimum RAM in MiB (default: 3584 for 4 GB target)")
+    ap.add_argument("--min-disk-gib", type=float, default=64.0, help="minimum disk size in GiB (default: 64.0)")
+    ap.add_argument("--vm-mode", action="store_true", help="use VM test thresholds (1536 MiB RAM, 1 GiB disk)")
+    ap.add_argument("--disk-total-gib", type=float, default=None, help="synthetic disk total GiB (testing)")
+    ap.add_argument("--disk-free-gib", type=float, default=None, help="synthetic disk free GiB (testing)")
+    ap.add_argument("--json", action="store_true", help="emit JSON output")
+    ap.add_argument("--strict", action="store_true", help="exit 1 if preflight_status is fail")
+    args = ap.parse_args(argv)
+
+    min_ram = 1536 if args.vm_mode else args.min_ram_mib
+    min_disk = 1.0 if args.vm_mode else args.min_disk_gib
+
+    report = run_preflight(
+        sysfs_dir=args.sysfs,
+        proc_dir=args.proc,
+        dev_dir=args.dev,
+        disk_path=args.disk_path,
+        min_ram_mib=min_ram,
+        min_disk_gib=min_disk,
+        disk_total_gib=args.disk_total_gib,
+        disk_free_gib=args.disk_free_gib,
+    )
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(format_human(report))
+
+    if args.strict and report["preflight_status"] == "fail":
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
