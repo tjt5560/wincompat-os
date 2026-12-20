@@ -48,6 +48,8 @@ sys.path.insert(0, HERE)
 import wcos_broker as wb  # noqa: E402
 import wcos_scan as ws  # noqa: E402
 import amsi_stub as amsi  # noqa: E402
+import behavioural_cli as bcli  # noqa: E402
+import behavioural_rules as br  # noqa: E402
 import crash_rollback as cr  # noqa: E402
 
 try:
@@ -66,7 +68,7 @@ PROPS_IFACE = "org.freedesktop.DBus.Properties"
 INTROSPECT_IFACE = "org.freedesktop.DBus.Introspectable"
 DBUS_ERR = "org.freedesktop.DBus.Error."
 VERSION = 1
-BASE_CAPS = ["scan-fd", "scan-path", "verdict-cache", "amsi-scan-memfd", "amsi-scan-buffer"]
+BASE_CAPS = ["scan-fd", "scan-path", "verdict-cache", "amsi-scan-memfd", "amsi-scan-buffer", "behavioural-rules-v1"]
 MAX_DBUS_AMSI_BUFFER = 1 << 20   # 1 MiB cap for inline D-Bus ay ScanBuffer; use ScanMemfd up to 4 MiB
 AMSI_CONTEXT_LIMITS = {**{"app_id": 256, "exe_path": 4096, "purpose": 64}, "content_name": 256, "session_id": 128}
 CONTEXT_LIMITS = {"app_id": 256, "exe_path": 4096, "purpose": 64}   # allow-list; anything else is ignored
@@ -81,11 +83,13 @@ INTROSPECTION = """<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Intro
     <method name="ScanPath"><arg name="path" type="s" direction="in"/><arg name="options" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
     <method name="ScanMemfd"><arg name="fd" type="h" direction="in"/><arg name="context" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
     <method name="ScanBuffer"><arg name="data" type="ay" direction="in"/><arg name="context" type="a{sv}" direction="in"/><arg name="verdict" type="a{sv}" direction="out"/></method>
+    <method name="ReportEvent"><arg name="event_json" type="s" direction="in"/><arg name="alerts_json" type="s" direction="out"/></method>
     <property name="Version" type="u" access="read"/>
     <property name="Capabilities" type="as" access="read"/>
     <property name="State" type="s" access="read"/>
     <signal name="Degraded"><arg name="reason" type="s"/></signal>
     <signal name="DefinitionsChanged"><arg name="defs_version" type="s"/></signal>
+    <signal name="BehaviouralAlert"><arg name="alert_json" type="s"/></signal>
   </interface>
   <interface name="org.freedesktop.DBus.Properties">
     <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
@@ -673,7 +677,8 @@ def amsi_enrich_verdict(v: dict, app_id: str) -> dict:
 class SecurityService:
     """org.wcos.Security1 on one bus connection. All scans run on one worker thread (one engine)."""
 
-    def __init__(self, cfg: Config, engine=None, crash_guard=None):
+    def __init__(self, cfg: Config, engine=None, crash_guard=None,
+                 behavioural_evaluator=None, alerts_log_path: str | None = None):
         self.cfg = cfg
         self.engine = engine if engine is not None else wb.Engine(
             rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout,
@@ -684,6 +689,9 @@ class SecurityService:
         self.last_exclusion: dict | None = None
         self.crash_guard = crash_guard              # optional M2 CrashLoopGuard for A/B auto-rollback
         self.last_rollback: dict | None = None      # last automatic rollback audit dict
+        self.behavioural_evaluator = behavioural_evaluator
+        self.alerts_log_path = alerts_log_path
+        self.last_behavioural_alerts: list[dict] = []  # bounded recent alerts for tests/inspection
         self.state, self.state_reason = "ok", ""
         self.pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="wcos-engine")
         self.pending = 0
@@ -972,10 +980,11 @@ class SecurityService:
             self._close_fds(msg)
             return False
         iface, member = msg.interface, msg.member
-        if iface is None and member in ("Scan", "ScanPath", "ScanMemfd", "ScanBuffer"):
+        if iface is None and member in ("Scan", "ScanPath", "ScanMemfd", "ScanBuffer", "ReportEvent"):
             iface = IFACE
         handler = {(IFACE, "Scan"): self._scan, (IFACE, "ScanPath"): self._scan_path,
                    (IFACE, "ScanMemfd"): self._scan_memfd, (IFACE, "ScanBuffer"): self._scan_buffer,
+                   (IFACE, "ReportEvent"): self._report_event,
                    (PROPS_IFACE, "Get"): self._get, (PROPS_IFACE, "GetAll"): self._get_all,
                    (PROPS_IFACE, "Set"): self._set, (INTROSPECT_IFACE, "Introspect"): self._introspect}.get((iface, member))
         if handler is None:
@@ -1006,7 +1015,7 @@ class SecurityService:
                         raise ScanError("AccessDenied", "caller is not on the allow-list")
                 else:
                     uid = None
-                if handler in (self._scan, self._scan_memfd, self._scan_buffer):
+                if handler in (self._scan, self._scan_memfd, self._scan_buffer, self._report_event):
                     reply = await handler(msg, uid, pid)
                 else:
                     reply = await handler(msg, uid)
@@ -1185,6 +1194,60 @@ class SecurityService:
             self._record_scan(app_id, app_reason, pid, uid, ctx, label, outcome)
         return Message.new_method_return(msg, "a{sv}", [to_variants(v)])
 
+    def submit_behavioural_event_sync(self, ev: br.ProcessEvent) -> list[dict]:
+        """Evaluate one ProcessEvent through M2 behavioural rules v1, persist local JSONL alerts, and signal."""
+        if self.behavioural_evaluator is None:
+            return []
+        alerts = self.behavioural_evaluator.process(ev)
+        out: list[dict] = []
+        for a in alerts:
+            d = a.to_dict()
+            out.append(d)
+            self.stats["behavioural_alerts"] += 1
+            self.last_behavioural_alerts.append(d)
+            if len(self.last_behavioural_alerts) > 64:
+                del self.last_behavioural_alerts[:-64]
+            wb.log(
+                f"BEHAVIOURAL rule={d['rule_id']} severity={d['severity']} "
+                f"app_id={wb.printable(d['app_id'], 64)} pid={d['pid']} "
+                f"reason={wb.printable(d['reason'], 160)}"
+            )
+            line = json.dumps(d, separators=(",", ":"), sort_keys=True)
+            if self.alerts_log_path:
+                try:
+                    parent = os.path.dirname(os.path.abspath(self.alerts_log_path))
+                    if parent:
+                        os.makedirs(parent, mode=0o750, exist_ok=True)
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                    afd = os.open(self.alerts_log_path, flags, 0o640)
+                    try:
+                        os.write(afd, (line + "\n").encode("utf-8"))
+                    finally:
+                        os.close(afd)
+                except OSError as e:
+                    self.stats["behavioural_log_error"] += 1
+                    wb.log(f"BEHAVIOURAL log_error={type(e).__name__}: {wb.printable(e, 160)}")
+            self._on_loop(self._signal, "BehaviouralAlert", "s", [line])
+        return out
+
+    def report_event_json_sync(self, raw_json: str) -> list[dict]:
+        """Strictly validate one ProcessEvent JSON line and evaluate it (used by ReportEvent D-Bus method)."""
+        if not isinstance(raw_json, str):
+            raise ScanError(DBUS_ERR + "InvalidArgs", "event_json must be a string")
+        try:
+            ev = bcli.parse_event_line(raw_json.encode("utf-8"))
+        except (ValueError, bcli.LineTooLongError) as e:
+            raise ScanError(DBUS_ERR + "InvalidArgs", f"invalid behavioural event: {str(e)[:160]}") from None
+        if self.behavioural_evaluator is None:
+            self.behavioural_evaluator = br.BehaviouralEvaluator()
+        return self.submit_behavioural_event_sync(ev)
+
+    async def _report_event(self, msg, uid, pid=None):
+        if msg.signature != "s" or len(msg.body) != 1 or not isinstance(msg.body[0], str):
+            raise ScanError(DBUS_ERR + "InvalidArgs", "ReportEvent takes (s)")
+        alerts = await self._in_pool(self.report_event_json_sync, msg.body[0])
+        return Message.new_method_return(msg, "s", [json.dumps(alerts, separators=(",", ":"), sort_keys=True)])
+
     def _scan_amsi_fd_sync(self, queued: float, fd: int, label: str, app_id: str, max_bytes: int) -> dict:
         if time.monotonic() - queued > self.cfg.queue_timeout:
             self.stats["timeout"] += 1
@@ -1248,10 +1311,25 @@ class SecurityService:
             os.close(fd)
 
     def _scan_fd_sync(self, queued: float, fd: int, label: str, app_id: str = UNKNOWN,
-                      trusted_path: str | None = None) -> dict:
+                      trusted_path: str | None = None, event_kind: str | None = None,
+                      caller_pid: int = 0, caller_uid: int = 0, event_ts: float | None = None) -> dict:
         if time.monotonic() - queued > self.cfg.queue_timeout:
             self.stats["timeout"] += 1
             raise ScanError("Timeout", "the scan waited too long for the engine")
+        if self.behavioural_evaluator is not None and event_kind in br.VALID_KINDS:
+            ev_path = trusted_path if trusted_path is not None else (label if label.startswith("/") else "")
+            if ev_path:
+                try:
+                    self.submit_behavioural_event_sync(br.ProcessEvent(
+                        ts=event_ts if event_ts is not None else time.time(),
+                        kind=event_kind,
+                        pid=caller_pid,
+                        uid=caller_uid,
+                        app_id=app_id,
+                        path=ev_path,
+                    ))
+                except Exception as e:
+                    wb.log(f"BEHAVIOURAL eval_error={type(e).__name__}: {wb.printable(e, 160)}")
         mfd, sha, st, changed = copy_fd(fd, self.cfg.max_file_size)
         try:
             defs = self.defs_version
