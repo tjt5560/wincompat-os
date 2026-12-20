@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-18 22:48 ET.**
+> **Last updated: 2026-12-19 22:45 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,12 +14,12 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-18 22:48 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-19 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
 | 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 22/22 corpus entries Works (including two 32-bit GUI apps and 32-bit console), 3/3 consecutive runs on both machines, Compatibility Center staleness test and per-app `make phase2-check` 10/10 PASS; full non-root test PC suite rerun pending once the test PC is back online. | est. mid-Dec 2026 to late Dec 2026 |
-| 3 | Desktop Shell v1 | Mockup only; early groundwork underway (`virtio-gpu`/DRM/evdev QEMU probe passes; Wine Wayland readiness and GPU driver packaging audits complete) | est. Jan to Mar 2027 |
+| 3 | Desktop Shell v1 | Mockup only; early groundwork underway (`virtio-gpu`/DRM/evdev and `wcos-hwcheck` GPU-tier QEMU probes pass; Wine Wayland readiness, GPU driver packaging, real-hardware GPU Kconfig fragment, and `systemd-sysext` scaffold complete) | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
 | 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
 | 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
@@ -29,7 +29,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 1. **VM image preview** (a QEMU virtual machine image for technical testers): reproducible `systemd`
    and `wine` bundles, Linux and Windows PowerShell launchers, `--strict-release` preflight verifier,
    release-notes generator, and `--from-git-ref` clean-worktree packager landed on 2026-12-17 to
-   2026-12-18 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 19 to 21, 2026.
+   2026-12-18 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 20 to 22, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -263,7 +263,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (done ~2026-12-15 19:30 ET, 1bbb975)
 - **CI host recorded**: GitHub Actions on the public mirror. (done ~2026-12-15 19:10 ET, 42b857c, ffb0fc2)
 
-### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-18)
+### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-19)
 
 **Kernel, boot and preview**
 - **Pre-baked read-only Wine prefix template** in `rootfs-wine.ext4` (cuts per-boot Wine setup from
@@ -299,6 +299,18 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `suite.toml`; authored `docs/kernel/GPU_DRIVER_PACKAGING.md` auditing real-hardware GPU kernel
   config gaps and prebuilt A/B `systemd-sysext` NVIDIA driver packaging.
   (done ~2026-12-18 17:10 to 17:20 ET, a182d96, 99ea713, 5824bae)
+- **Hardware preflight and GPU-tier classifier (`wcos-hwcheck.py`)**: maps PCI display adapters to
+  the tiers in `docs/kernel/GPU_DRIVER_PACKAGING.md` alongside CPU `x86-64-v2`, RAM, disk,
+  UEFI/Secure Boot, TPM2, and `evdev` checks; verified by synthetic unit tests
+  (`test_wcos_hwcheck.py`: 9/0) and a live zero-`sudo` QEMU TCG probe on `wcos-systemd.img`
+  (`hwcheck-test.sh`: 7/0). (done ~2026-12-19 09:20 ET, e80ee66)
+- **Real-hardware GPU Kconfig fragment and ABI-locked `systemd-sysext` scaffold**: added
+  merge-ready `kernel/config/gpu-hardware.config` (`simpledrm`/`fbdev` built in,
+  `nouveau`/`amdgpu`/`radeon`/`i915`/`xe` as modules; kernel rebuild not yet run) plus clean-room,
+  zero-`sudo` packaging and verification tooling (`kernel/sysext/build-gpu-sysext.py`,
+  `verify-gpu-sysext.py`, 7/0 unit tests) for optional `nvidia-open` and `nvidia-580` branches with
+  A/B lockstep ABI checks and `WCOS Safe Graphics (nouveau)` fallback.
+  (done ~2026-12-19 09:20 ET, b5c4c4f)
 
 **Compatibility**
 - **App Compatibility Center skeleton and staleness test** (`gen_compat_center.py` generates
@@ -341,6 +353,13 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   live with Atheris) and implemented `CrashLoopGuard` (`crash_rollback.py`, 4/4 unit/fault tests,
   fast security smoke 3/0/0) for automatic A/B definition rollback within 5 minutes of a
   post-activation crash loop. (done ~2026-12-18 16:50 to 17:20 ET, 027ef6d, 1ef2fbe)
+- **Crash-loop auto-rollback wired into `wcos-secd` broker and Security Center status**:
+  integrated `CrashLoopGuard` into `wcos_dbus.py` (rolls back `DefinitionStore` to the previous
+  known-good A/B slot, clears the verdict cache, emits `DefinitionsChanged`, and restarts the
+  engine on post-activation crash loops; clears probation after healthy scans past 300 s) and
+  surfaced `crash_guard` status in `security_center_status.py`; verified with end-to-end
+  integration tests (3/3 OK) and fast non-root security smoke (3/0/0).
+  (done ~2026-12-19 09:20 ET, 9dfbddd)
 
 **Testing and tooling**
 - **Test PC job queue (`testing/ci/pc_queue.py`) and rootless non-root `ci-local` 6/6 pass** as
@@ -359,6 +378,12 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `--fail-on-active-flaky` to `trend_report.py` separating active vs. resolved flakes; wired the
   `virtio-gpu` unit and QEMU probe into `suite.toml`.
   (done ~2026-12-18 17:00 to 17:20 ET, b329825, 32ddfaf, 4512e5e, 5824bae)
+- **Green public GitHub Actions CI run (`50441496362`, 6/6 jobs passing), flake triage with
+  `--since` filtering, and `compat.wayland-readiness` wired**: triaged all 7 active flakes (0 live
+  regressions on HEAD; 0 active flakes since 2026-12-18 across 21 runs), added `--since YYYY-MM-DD`
+  filtering to `trend_report.py` (+ 5 unit tests, 48/48 OK), and wired `compat.wayland-readiness`
+  into `suite.toml` (62 suite entries, 0.12 s PASS).
+  (done ~2026-12-19 09:20 ET, 66d655b, 4ccd553)
 
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
@@ -369,14 +394,12 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ## 🔨 Now / in progress *(estimates are rough)*
 - **Phase 2 close-out**: copy the staged `wcos-systemd-wine.img` transfer archive to the test PC
   once it is back online, rerun the full non-root smoke suite under KVM (covering the updated
-  22-app corpus and late fixes), then review and sign off Phase 2.
-  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 19 to 20)
+  corpus and late fixes), then review and sign off Phase 2.
+  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 20 to 21)
 - **VM image preview release for technical testers**: packager (`--from-git-ref`), Linux and
   Windows PowerShell launchers, `--strict-release` verifier, and release-notes generator are built
   and tested; cut and publish the `0.1.0-preview` release with tester instructions.
-  Owners: Kernel, Testing, Coordinator. (est. ~Dec 19 to 21)
-- **Record the first public CI run** with the Node 24 actions update, `rust` job, and
-  `build-test` fixes. Owner: Testing. (est. ~Dec 19)
+  Owners: Kernel, Testing, Coordinator. (est. ~Dec 20 to 22)
 - **Weekly research brief**, every Monday from Dec 21, with the two or three best opportunities or
   risks for WCOS. Owner: Coordinator.
 
@@ -384,11 +407,12 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 - **Team workflow safeguards**: decisions notes, one-page design notes for cross-team work,
   versioned interface contracts, automatic checks (lint before commit, right-commit guard,
   contradicting-docs check), small always-green changes, tried-and-dropped log, weekly review.
-  (est. ~Dec 19 to 21)
+  (est. ~Dec 20 to 22)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
-  disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates, and the GPU
-  driver packaging design and kernel config audit (`docs/kernel/GPU_DRIVER_PACKAGING.md`) are
-  complete; kernel module enablement and real-hardware testing remain.
+  disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; hardware
+  preflight/GPU-tier classifier (`wcos-hwcheck.py`), real-hardware GPU Kconfig fragment
+  (`kernel/config/gpu-hardware.config`), and ABI-locked `systemd-sysext` scaffold are in place;
+  kernel rebuild with real-hardware modules and real-hardware testing remain.
   Owners: Kernel, Testing, Compat. (est. early Jan 2027)
 - **Desktop groundwork**: owner decision on who builds the shell, then install the P0
   Wayland/compositor packages mapped in `docs/compat/WINE_WAYLAND_READINESS.md` and run the native
@@ -565,6 +589,17 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-19 22:45 ET:**
+  - Recorded the green public GitHub Actions CI run (`50441496362`, 6/6 jobs passing), triaged all
+    7 active flakes (0 live regressions on HEAD), added `--since YYYY-MM-DD` filtering to
+    `trend_report.py`, and wired `compat.wayland-readiness` into `suite.toml` (62 entries).
+  - Landed Phase 3 hardware groundwork: `wcos-hwcheck.py` hardware preflight and GPU-tier
+    classifier (verified in QEMU TCG), merge-ready `kernel/config/gpu-hardware.config`, and the
+    zero-`sudo` ABI-locked `systemd-sysext` scaffold for optional NVIDIA driver extensions.
+  - Wired `CrashLoopGuard` into the `wcos-secd` D-Bus broker and Security Center status summary
+    for automatic A/B definition rollback on post-activation crash loops (3/3 integration tests).
+  - Moved the public CI run item out of Now into Completed and rolled remaining Dec 19 estimates
+    forward to Dec 20–22.
 - **2026-12-18 22:48 ET:**
   - Expanded the verified Windows app corpus to 22/22 Works with CPython 3.13.17 (x64) and DB
     Browser for SQLite 3.13.1 (x86 Qt5 GUI), added explicit `checks = [...]` arrays to every corpus
