@@ -690,6 +690,26 @@ requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 60
 
+# Kernel's build-kernel.sh opt-in --config-fragment / --with-modules / --dry-run offline unit tests.
+[[test]]
+name = "kernel.boot.build-kernel-unit"
+cmd = "python3 kernel/boot/tests/test_build_kernel.py"
+expect_stdout = ["test_build_kernel: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's build-image.sh opt-in --with-gpu-sysext verification & staging offline unit tests.
+[[test]]
+name = "kernel.systemd-image.build-image-sysext-unit"
+cmd = "python3 kernel/systemd-image/tests/test_build_image_sysext.py"
+expect_stdout = ["test_build_image_sysext: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
 # Testing's offline smoke trend and flake report (testing/smoke/trend_report.py): unit tests on synthetic
 # results dirs (counts/rates, p50/p95, flaky rule, --recent, --runner, --fail-on-flaky, pc-jobs, malformed JSON).
 # unittest writes its summary to stderr; smoke.py checks stdout and stderr combined, so "Ran "/"OK" match.

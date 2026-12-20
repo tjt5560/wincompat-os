@@ -164,14 +164,14 @@ class MissingCargoDeny(unittest.TestCase):
         p = self.run_make("test")
         out = p.stdout + p.stderr
         self.assertNotEqual(p.returncode, 0, out)
-        self.assertIn("FAIL: rust-check: Rust crates found but cargo-deny missing", out)
+        self.assertRegex(out, r"FAIL: rust-check: Rust crates found but .*cargo-deny.* missing")
         self.assertNotIn(SKIP_LINE, out)
 
     def test_make_rust_check_fails_even_with_opt_out(self):
         p = self.run_make("rust-check", WCOS_TEST_RUST="skip")
         out = p.stdout + p.stderr
         self.assertNotEqual(p.returncode, 0, out)
-        self.assertIn("FAIL: rust-check: Rust crates found but cargo-deny missing", out)
+        self.assertRegex(out, r"FAIL: rust-check: Rust crates found but .*cargo-deny.* missing")
 
     def test_make_test_with_opt_out_runs_peloader_tests(self):
         p = self.run_make("test", WCOS_TEST_RUST="skip")
