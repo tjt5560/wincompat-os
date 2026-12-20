@@ -51,6 +51,7 @@ import amsi_stub as amsi  # noqa: E402
 import behavioural_cli as bcli  # noqa: E402
 import behavioural_rules as br  # noqa: E402
 import crash_rollback as cr  # noqa: E402
+import definitions as defs_mod  # noqa: E402
 
 try:
     from dbus_next import BusType, Message, MessageType, Variant
@@ -150,6 +151,11 @@ class Config:
         "hashes": str,             # SHA-256 list; default: the bundled list
         "defs_version": str,       # override; default: derived from the rule and hash files
         "exclusions": dict,        # admin-configured bounded exclusions: {paths, extensions, app_ids}
+        "defs_store_dir": str,     # optional A/B DefinitionStore root for CrashLoopGuard auto-rollback
+        "defs_keys_dir": str,      # optional Ed25519 keys dir paired with defs_store_dir
+        "crash_probation_seconds": float,  # post-activation probation window (default 300.0s)
+        "crash_threshold": int,    # engine crashes during probation before rollback (default 3, >= 1)
+        "alerts_log_path": str,    # optional local JSONL path for M2 behavioural alerts
     }
 
     def __init__(self, **kw):
@@ -166,6 +172,11 @@ class Config:
         self.hashes = None
         self.defs_version = None
         self.exclusions: dict = {"paths": [], "extensions": [], "app_ids": []}
+        self.defs_store_dir: str | None = None
+        self.defs_keys_dir: str | None = None
+        self.crash_probation_seconds: float = cr.DEFAULT_PROBATION_SECONDS
+        self.crash_threshold: int = cr.DEFAULT_CRASH_THRESHOLD
+        self.alerts_log_path: str | None = None
         for k, v in kw.items():
             self._set(k, v)
 
@@ -197,6 +208,8 @@ class Config:
                 raise ValueError(f"config key {k!r} is out of range") from e
             if not math.isfinite(v) or v < 0:
                 raise ValueError(f"config key {k!r} must be a finite non-negative number")
+        elif k == "crash_threshold" and v < 1:
+            raise ValueError("config key 'crash_threshold' must be >= 1")
         elif want is int and v < 0:
             raise ValueError(f"config key {k!r} must not be negative")
         setattr(self, k, v)
@@ -1419,12 +1432,75 @@ def _test_hook(name: str, cap_ms: int = 60000):
     return int(raw)
 
 
+def build_crash_guard(cfg: Config) -> cr.CrashLoopGuard | None:
+    """Construct a CrashLoopGuard from Config when defs_store_dir and defs_keys_dir are configured."""
+    has_store = bool(cfg.defs_store_dir)
+    has_keys = bool(cfg.defs_keys_dir)
+    if not has_store and not has_keys:
+        return None
+    if has_store != has_keys:
+        raise ValueError("defs_store_dir and defs_keys_dir must both be set to enable CrashLoopGuard")
+    keys = defs_mod.load_keys(cfg.defs_keys_dir)
+    store = defs_mod.DefinitionStore(cfg.defs_store_dir, keys)
+    return cr.CrashLoopGuard(
+        store,
+        probation_seconds=cfg.crash_probation_seconds,
+        crash_threshold=cfg.crash_threshold,
+    )
+
+
+def apply_serve_cli_overrides(cfg: Config, args: argparse.Namespace) -> Config:
+    """Apply optional CLI overrides onto a parsed Config with full Config._set validation."""
+    for attr, key in (
+        ("defs_store_dir", "defs_store_dir"),
+        ("defs_keys_dir", "defs_keys_dir"),
+        ("crash_probation_seconds", "crash_probation_seconds"),
+        ("crash_threshold", "crash_threshold"),
+        ("alerts_log", "alerts_log_path"),
+    ):
+        val = getattr(args, attr, None)
+        if val is not None:
+            cfg._set(key, val)
+    return cfg
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="wcos-dbus", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("serve")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--system", action="store_true", help="system bus (default)")
+    g.add_argument("--address", help="bus address, e.g. a private test bus")
+    p.add_argument("--config", help="JSON config (see dbus/broker.example.json)")
+    p.add_argument("--allow-unsandboxed", action="store_true", help="development only")
+    p.add_argument("--defs-store-dir", help="A/B DefinitionStore root to enable CrashLoopGuard auto-rollback")
+    p.add_argument("--defs-keys-dir", help="Trusted Ed25519 keys dir paired with --defs-store-dir")
+    p.add_argument("--crash-probation-seconds", type=float, help="Post-activation probation window in seconds")
+    p.add_argument("--crash-threshold", type=int, help="Engine crashes during probation before rollback (>= 1)")
+    p.add_argument("--alerts-log", help="Local JSONL path for M2 behavioural alerts")
+    return ap
+
+
 async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool, config_path: str | None = None) -> int:
     eng = wb.Engine(rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout, strict=not allow_unsandboxed,
                     max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20),
                     require_uid_drop=system and not allow_unsandboxed)   # system service: the engine must drop its uid
     wb.log_startup_caps()            # CAPS line: shows in the journal what the unit really left this process
-    svc = SecurityService(cfg, engine=eng)
+    guard = build_crash_guard(cfg)
+    if guard is not None:
+        wb.log(
+            f"CRASH-GUARD enabled store={wb.printable(cfg.defs_store_dir, 160)} "
+            f"probation_s={cfg.crash_probation_seconds} threshold={cfg.crash_threshold}"
+        )
+    beh_eval = br.BehaviouralEvaluator() if cfg.alerts_log_path else None
+    svc = SecurityService(
+        cfg,
+        engine=eng,
+        crash_guard=guard,
+        behavioural_evaluator=beh_eval,
+        alerts_log_path=cfg.alerts_log_path,
+    )
     svc.config_path = config_path
     # Test-only knobs, read from the environment of a transient systemd drop-in written by the slot-3 check
     # (guest/sec3-units); nothing sets them in the installed unit. They make the "scan while the engine is
@@ -1454,27 +1530,20 @@ async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool, co
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="wcos-dbus", description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("serve")
-    g = p.add_mutually_exclusive_group()
-    g.add_argument("--system", action="store_true", help="system bus (default)")
-    g.add_argument("--address", help="bus address, e.g. a private test bus")
-    p.add_argument("--config", help="JSON config (see dbus/broker.example.json)")
-    p.add_argument("--allow-unsandboxed", action="store_true", help="development only")
+    ap = build_arg_parser()
     a = ap.parse_args(argv)
     if not HAVE_DBUS:
         print("wcos-dbus: python3-dbus-next is not installed", file=sys.stderr)
         return 2
     try:
         cfg = Config.load(a.config) if a.config else Config()
+        apply_serve_cli_overrides(cfg, a)
     except (OSError, ValueError) as e:
         print(f"wcos-dbus: bad config: {e}", file=sys.stderr)
         return 2
     try:
         return asyncio.run(_serve(cfg, a.address, not a.address, a.allow_unsandboxed, a.config))
-    except (RuntimeError, OSError) as e:
+    except (RuntimeError, OSError, ValueError, defs_mod.DefinitionsError) as e:
         print(f"wcos-dbus: {e}", file=sys.stderr)
         return 2
 

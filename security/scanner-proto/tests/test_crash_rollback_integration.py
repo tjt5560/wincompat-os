@@ -273,5 +273,60 @@ class CrashRollbackIntegrationTests(unittest.TestCase):
         self.assertIs(v["allowed"], True)
         self.assertEqual(v["amsi_result"], amsi.AMSI_RESULT_CLEAN)
 
+    def test_config_cli_overrides_and_build_crash_guard(self):
+        import json
+
+        raw = json.dumps({
+            "defs_store_dir": self.store_dir,
+            "defs_keys_dir": self.keys_dir,
+            "crash_probation_seconds": 180.0,
+            "crash_threshold": 2,
+            "alerts_log_path": os.path.join(self.tmp, "alerts.jsonl"),
+        }).encode("utf-8")
+        cfg = wd.Config.parse(raw)
+        self.assertEqual(cfg.defs_store_dir, self.store_dir)
+        self.assertEqual(cfg.defs_keys_dir, self.keys_dir)
+        self.assertEqual(cfg.crash_probation_seconds, 180.0)
+        self.assertEqual(cfg.crash_threshold, 2)
+
+        guard = wd.build_crash_guard(cfg)
+        self.assertIsNotNone(guard)
+        self.assertEqual(guard.probation_seconds, 180.0)
+        self.assertEqual(guard.crash_threshold, 2)
+        self.assertEqual(guard.status()["active_slot"], "B")
+
+        # CLI flags override config values cleanly
+        ap = wd.build_arg_parser()
+        args = ap.parse_args([
+            "serve", "--address", "unix:path=/tmp/unused",
+            "--defs-store-dir", self.store_dir,
+            "--defs-keys-dir", self.keys_dir,
+            "--crash-probation-seconds", "240",
+            "--crash-threshold", "4",
+            "--alerts-log", os.path.join(self.tmp, "cli_alerts.jsonl"),
+        ])
+        cfg2 = wd.apply_serve_cli_overrides(wd.Config(), args)
+        self.assertEqual(cfg2.crash_probation_seconds, 240.0)
+        self.assertEqual(cfg2.crash_threshold, 4)
+        self.assertTrue(cfg2.alerts_log_path.endswith("cli_alerts.jsonl"))
+
+        # Validation: crash_threshold < 1 and partial store/keys config fail fast
+        with self.assertRaises(ValueError):
+            wd.Config(crash_threshold=0)
+        with self.assertRaises(ValueError):
+            wd.build_crash_guard(wd.Config(defs_store_dir=self.store_dir))
+        self.assertIsNone(wd.build_crash_guard(wd.Config()))
+
+    def test_systemd_unit_spec_supports_crash_guard_and_hardening(self):
+        unit_path = os.path.join(PROTO, "systemd", "wcos-security-broker.service")
+        with open(unit_path, encoding="utf-8") as fh:
+            unit_txt = fh.read()
+        self.assertIn("ReadWritePaths=-/var/lib/wcos-sec -/var/lib/wcos/security", unit_txt)
+        self.assertIn("NoNewPrivileges=yes", unit_txt)
+        self.assertIn("ProtectSystem=strict", unit_txt)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX", unit_txt)
+        self.assertIn("crash_rollback.py", unit_txt)
+        self.assertIn("--defs-store-dir", unit_txt)
+
 if __name__ == "__main__":
     unittest.main()
