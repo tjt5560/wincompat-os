@@ -838,6 +838,56 @@ KPXCINI
     t0; skip sqlitebrowser-x86-window "no $DB4S in this rootfs"
     t0; skip sqlitebrowser-x86-close "no $DB4S in this rootfs"
   fi
+  # --- 17. qView (x64, Qt 6.8 GUI): open generated PNG + dismiss Welcome + clean close ---
+  QVDIR=/opt/wcos/appdirs/qview-x64/qView
+  QV="$QVDIR/qView.exe"
+  if [ -f "$QV" ] && [ -f $APPS/wcos-wintext.exe ]; then
+    t0; QVD=/tmp/qview; rm -rf "$QVD"; mkdir -p "$QVD"
+    printf 'P3\n4 4\n255\n' > "$QVD/sample.ppm"
+    printf '40 120 200 40 120 200 40 120 200 40 120 200\n40 120 200 220 180 40 220 180 40 40 120 200\n40 120 200 220 180 40 220 180 40 40 120 200\n40 120 200 40 120 200 40 120 200 40 120 200\n' >> "$QVD/sample.ppm"
+    pnmtopng "$QVD/sample.ppm" > "$QVD/sample.png" 2>/dev/null
+    wine "$QV" 'Z:\tmp\qview\sample.png' >"$R/qview-gui.log" 2>&1 &
+    QVPID=$!
+    run wintext-qview.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all 'sample.png' 90; QVWRC=$?
+    run wintext-qview-dlg.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --dialog close --dialog-wait 8 'sample.png' 30; QVDRC=$?
+    sed 's/^/  | /' "$R/wintext-qview.log"
+    QVT=$(sed -n 's/^WINTEXT title=//p' "$R/wintext-qview.log" | head -1)
+    QVC=$(sed -n 's/^WINTEXT class=//p' "$R/wintext-qview.log" | head -1)
+    xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > "$R/qview-x64.png" 2>/dev/null && echo "WCOS-WINE: screenshot qview-x64.png $(stat -c %s "$R/qview-x64.png") bytes"
+    QVOK=0
+    case "$QVT" in *'sample.png'*) ;; *) QVOK=1 ;; esac
+    case "$QVC" in Qt6*) ;; *) QVOK=1 ;; esac
+    if [ $(( QVWRC + QVOK )) -eq 0 ]; then
+      check qview-x64-window 0 "qView (x64 Qt6) opened sample.png: class='$QVC' title='$QVT' dlg-rc=$QVDRC"
+    else
+      check qview-x64-window 1 "wintext rc=$QVWRC dlg-rc=$QVDRC title='$QVT' class='$QVC'; gui tail: $(tail_log qview-gui.log)"
+    fi
+
+    t0
+    qv_alive() {
+      st=$(sed 's/.*) //' /proc/$QVPID/stat 2>/dev/null | cut -c1)
+      if [ -n "$st" ] && [ "$st" != Z ]; then return 0; fi
+      pgrep -f 'qView\.exe' >/dev/null 2>&1
+    }
+    qv_wait() { n=$1; while [ "$n" -gt 0 ] && qv_alive; do sleep 1; n=$((n-1)); done; ! qv_alive; }
+    QVGONE=1; QVCLRC=skipped
+    if [ "$QVWRC" -eq 0 ]; then
+      run wintext-qview-close.log wine "$APPS/wcos-wintext.exe" --class '*' --noedit --dump-all --wait-enabled 8 --close --close-retry 'sample.png' 30; QVCLRC=$?
+      sed 's/^/  | qview close: /' "$R/wintext-qview-close.log"
+      if qv_wait 15; then QVGONE=0; fi
+    fi
+    QVRETRY=0; grep -q '^WINTEXT close-retry=1' "$R/wintext-qview-close.log" 2>/dev/null && QVRETRY=1
+    if [ $(( QVWRC + QVGONE )) -eq 0 ]; then
+      check qview-x64-close 0 "close rc=$QVCLRC close-retry=$QVRETRY; qView (x64 Qt6) exited without a kill"
+    else
+      check qview-x64-close 1 "close rc=$QVCLRC close-retry=$QVRETRY; process $( [ "$QVGONE" -eq 0 ] && echo exited || echo 'still running (killed afterwards)' ); gui tail: $(tail_log qview-gui.log)"
+    fi
+    kill "$QVPID" 2>/dev/null
+    wineserver -k
+  else
+    t0; skip qview-x64-window "no $QV in this rootfs"
+    t0; skip qview-x64-close "no $QV in this rootfs"
+  fi
 fi
 # --- 14. Syncthing (x64, Go): offline --version + generate + device-id readback ---
 STEXE=$APPS/syncthing.exe

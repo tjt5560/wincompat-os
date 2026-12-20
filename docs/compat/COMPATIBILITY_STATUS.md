@@ -9,8 +9,8 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 
 ## Summary
 
-- Entries: 22 (15 `[[app]]`, 7 `[[bundle]]`)
-- Works: 22
+- Entries: 23 (15 `[[app]]`, 8 `[[bundle]]`)
+- Works: 23
 - Works with issues: 0
 - Unstable: 0
 - Not working: 0
@@ -48,3 +48,4 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 | `peazip-portable-11.5.0` | PeaZip portable, 64-bit (whole folder, LCL) | 11.5.0 | x64 | gui | Works | 2026-12-17 19:51 box TCG -snapshot overlay, summary 37 passed 0 failed, 0 skipped: peazip-archive-roundtrip, peazip-window, peazip-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md](../../testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md) |
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | 3.13.17 | x64 | console | Works | 2026-12-18 16:50 box TCG -snapshot overlay, summary 39 passed 0 failed, 0 skipped: cpython-stdlib-ctypes-roundtrip PASS; rootfs ccb315dc | [testing/regression/RUN_20261218-box-tcg-cpython-PASS-ccb315dc.md](../../testing/regression/RUN_20261218-box-tcg-cpython-PASS-ccb315dc.md) |
 | `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite portable, 32-bit (whole folder, Qt5) | 3.13.1 | x86 | gui | Works | 2026-12-18 17:10 box TCG -snapshot overlay, summary 41 passed 0 failed, 0 skipped: sqlitebrowser-x86-window, sqlitebrowser-x86-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md](../../testing/regression/RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md) |
+| `qview-7.1-x64` | qView portable image viewer, 64-bit (whole folder, Qt 6.8) | 7.1 | x64 | gui | Works | 2026-12-19 09:26 box TCG -snapshot overlay, summary 43 passed 0 failed, 0 skipped: qview-x64-window, qview-x64-close PASS; rootfs ccb315dc | [testing/regression/RUN_20261219-box-tcg-qview-x64-PASS-ccb315dc.md](../../testing/regression/RUN_20261219-box-tcg-qview-x64-PASS-ccb315dc.md) |

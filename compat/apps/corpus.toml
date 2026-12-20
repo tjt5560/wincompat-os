@@ -579,3 +579,33 @@ status = "passes-in-guest (2026-12-18 17:10 box TCG -snapshot overlay, summary 4
 guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
 guest_log = "testing/evidence/20261218-171048-box-sqlitebrowser-x86-ccb315dc/"
 guest_record = "testing/regression/RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md"
+
+# qView 7.1 portable (x64, Qt 6.8.3 GUI image viewer, whole folder).
+# First Qt 6 GUI app in the WCOS corpus: ships its own Qt6Core/Gui/Widgets/Svg/Network DLLs
+# (built without Windows 10's icuuc.dll dependency) and runs cleanly under Wine 10.0 on WCOS.
+# Downloaded from the official GitHub release (https://github.com/jurplel/qView/releases/tag/7.1).
+# Licence: GPL-3.0.
+[[bundle]]
+id = "qview-7.1-x64"
+name = "qView portable image viewer, 64-bit (whole folder, Qt 6.8)"
+version = "7.1"
+license = "GPL-3.0 (qView)"
+release_page = "https://github.com/jurplel/qView/releases/tag/7.1"
+url = "https://github.com/jurplel/qView/releases/download/7.1/qView-7.1-win64.zip"
+sha256 = "dce9dc09be15c003d5bf4a73971b7e66790c66692db163813b9f266341bcaa25"
+archive = "zip"
+install_dir = "qview-x64"
+install_layout = "whole folder -> /opt/wcos/appdirs/qview-x64 (qView/qView.exe + Qt 6.8.3 x64 DLLs); 217 files, 97.9 MB unpacked"
+exe = "qView/qView.exe"
+exe_sha256 = "a6970376ad7a860c73f4239a0e73bedd2b7a6b2c53206c572eb088eca95cb097"
+files_manifest = "compat/apps/manifests/qview-7.1-win64.files.sha256"
+files = 217
+plugins = 0
+kind = "gui"
+arch = "x64"
+guest_check = "as wcos-app: qView.exe (64-bit Qt 6.8) opens a generated sample.png, main Qt6 window (Qt683QWindowIcon) is found by wcos-wintext and first-run Welcome modal dismissed (qview-x64-window); WM_CLOSE exits qView.exe cleanly without a kill (qview-x64-close). SKIP cleanly if absent"
+checks = ["qview-x64-window", "qview-x64-close"]
+status = "passes-in-guest (2026-12-19 09:26 box TCG -snapshot overlay, summary 43 passed 0 failed, 0 skipped: qview-x64-window, qview-x64-close PASS)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261219-092618-box-qview-x64-ccb315dc/"
+guest_record = "testing/regression/RUN_20261219-box-tcg-qview-x64-PASS-ccb315dc.md"
