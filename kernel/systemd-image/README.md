@@ -198,3 +198,4 @@ Supports human-readable output, `--json`, `--strict`, and `--sysfs`/`--proc`/`--
 
 - Offline unit tests: `python3 kernel/systemd-image/tests/test_wcos_hwcheck.py`
 - Zero-`sudo` live QEMU check on `work/wcos-systemd.img`: `bash kernel/systemd-image/hwcheck-test.sh`
+- Guest image wiring: `build-image.sh` installs `wcos-hwcheck.py` to `/usr/bin/wcos-hwcheck`, `guest/wcos-hwcheck-boot` to `/usr/libexec/wcos/wcos-hwcheck-boot`, and enables hardened `guest/wcos-hwcheck.service` (writes `/run/wcos/hwcheck.json` non-blockingly at boot).

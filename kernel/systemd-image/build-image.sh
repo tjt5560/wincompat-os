@@ -125,6 +125,10 @@ sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$DIR/usr/libe
 # test-only guest-unit injection: no-op unless the harness attaches a virtio disk with serial wcosextra
 sudo install -m 0755 "$S/wcos-extra-units" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$S/wcos-extra-units.service" "$DIR/etc/systemd/system/"
+# hardware preflight & GPU-tier classifier (writes /run/wcos/hwcheck.json at boot)
+sudo install -m 0755 "$HERE/wcos-hwcheck.py" "$DIR/usr/bin/wcos-hwcheck"
+sudo install -m 0755 "$S/wcos-hwcheck-boot" "$DIR/usr/libexec/wcos/wcos-hwcheck-boot"
+sudo install -m 0644 "$S/wcos-hwcheck.service" "$DIR/etc/systemd/system/"
 # Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
 sudo install -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wcos/"
@@ -166,7 +170,7 @@ if [ "${WCOS_WINE}" = 1 ]; then
     ! id -nG wcos-app | tr " " "\n" | grep -qx wcos-users || { echo "wcos-app is in wcos-users"; exit 1; }
   ' || { echo "WCOS_WINE=1 account check failed"; exit 1; }
 fi
-sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service
+sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service wcos-hwcheck.service
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 # Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf
 sudo chroot "$DIR" systemctl mask nftables.service

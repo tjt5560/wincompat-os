@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -275,6 +276,97 @@ class WcosHwcheckTests(unittest.TestCase):
 
         skip = subprocess.run(["bash", str(TEST_SH), "--image", "/nonexistent/wcos.img"], capture_output=True, text=True, check=False)
         self.assertEqual(skip.returncode, 77, msg=skip.stdout + skip.stderr)
+
+    def test_guest_hwcheck_service_hardening_and_ordering(self) -> None:
+        import configparser
+
+        unit_path = HWCHECK.parent / "guest" / "wcos-hwcheck.service"
+        self.assertTrue(unit_path.is_file(), f"missing {unit_path}")
+        cp = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
+        cp.optionxform = str
+        cp.read(unit_path, encoding="utf-8")
+
+        self.assertEqual(cp.get("Service", "Type"), "oneshot")
+        self.assertEqual(cp.get("Service", "RemainAfterExit"), "yes")
+        self.assertEqual(cp.get("Service", "ExecStart"), "/usr/libexec/wcos/wcos-hwcheck-boot")
+        self.assertEqual(cp.get("Service", "NoNewPrivileges"), "yes")
+        self.assertEqual(cp.get("Service", "ProtectSystem"), "strict")
+        self.assertEqual(cp.get("Service", "ProtectHome"), "yes")
+        self.assertEqual(cp.get("Service", "PrivateTmp"), "yes")
+        self.assertEqual(cp.get("Service", "PrivateNetwork"), "yes")
+        self.assertEqual(cp.get("Service", "CapabilityBoundingSet"), "")
+        self.assertIn("/run/wcos", cp.get("Service", "ReadWritePaths").split())
+        self.assertIn("multi-user.target", cp.get("Unit", "Before").split())
+        self.assertIn("multi-user.target", cp.get("Install", "WantedBy").split())
+
+    def test_guest_hwcheck_boot_wrapper_pass_and_lowspec(self) -> None:
+        wrapper = HWCHECK.parent / "guest" / "wcos-hwcheck-boot"
+        self.assertTrue(wrapper.is_file(), f"missing {wrapper}")
+        bn = subprocess.run(["bash", "-n", str(wrapper)], capture_output=True, text=True, check=False)
+        self.assertEqual(bn.returncode, 0, msg=bn.stderr)
+        if shutil.which("shellcheck"):
+            sc = subprocess.run(["shellcheck", str(wrapper)], capture_output=True, text=True, check=False)
+            self.assertEqual(sc.returncode, 0, msg=sc.stdout + sc.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "pass").mkdir()
+            (root / "low").mkdir()
+            sysfs, proc, dev = make_fixture(
+                root / "pass",
+                pci_devices=[("0000:00:02.0", "0x030000", "0x1002", "0x744c", "amdgpu")],
+                drm_cards=["card0"],
+            )
+            out_dir = root / "run-pass"
+            env = {
+                **os.environ,
+                "WCOS_HWCHECK_BIN": str(HWCHECK),
+                "WCOS_HWCHECK_OUT_DIR": str(out_dir),
+                "WCOS_HWCHECK_VM_MODE": "0",
+                "WCOS_HWCHECK_SYSFS": str(sysfs),
+                "WCOS_HWCHECK_PROC": str(proc),
+                "WCOS_HWCHECK_DEV": str(dev),
+                "WCOS_HWCHECK_DISK_TOTAL_GIB": "128",
+                "WCOS_HWCHECK_DISK_FREE_GIB": "80",
+            }
+            r = subprocess.run(["bash", str(wrapper)], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            self.assertIn("WCOS-HWCHECK: status=PASS", r.stdout)
+            self.assertIn("gpu_tier=Full", r.stdout)
+            out_json = out_dir / "hwcheck.json"
+            self.assertTrue(out_json.is_file())
+            self.assertEqual(out_json.stat().st_mode & 0o777, 0o644)
+            data = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(data["preflight_status"], "pass")
+
+            # Low-spec fixture: wcos-hwcheck reports fail/warn, wrapper still exits 0 and writes JSON
+            sysfs2, proc2, dev2 = make_fixture(root / "low", ram_mib=2048, pci_devices=[], drm_cards=[])
+            out_dir2 = root / "run-low"
+            env2 = {
+                **env,
+                "WCOS_HWCHECK_OUT_DIR": str(out_dir2),
+                "WCOS_HWCHECK_SYSFS": str(sysfs2),
+                "WCOS_HWCHECK_PROC": str(proc2),
+                "WCOS_HWCHECK_DEV": str(dev2),
+                "WCOS_HWCHECK_DISK_TOTAL_GIB": "20",
+                "WCOS_HWCHECK_DISK_FREE_GIB": "5",
+            }
+            r2 = subprocess.run(["bash", str(wrapper)], env=env2, capture_output=True, text=True, check=False)
+            self.assertEqual(r2.returncode, 0, msg=r2.stdout + r2.stderr)
+            self.assertIn("WCOS-HWCHECK: status=FAIL", r2.stdout)
+            data2 = json.loads((out_dir2 / "hwcheck.json").read_text(encoding="utf-8"))
+            self.assertEqual(data2["preflight_status"], "fail")
+
+    def test_build_image_wires_wcos_hwcheck(self) -> None:
+        bi = HWCHECK.parent / "build-image.sh"
+        bn = subprocess.run(["bash", "-n", str(bi)], capture_output=True, text=True, check=False)
+        self.assertEqual(bn.returncode, 0, msg=bn.stderr)
+        txt = bi.read_text(encoding="utf-8")
+        self.assertIn('install -m 0755 "$HERE/wcos-hwcheck.py" "$DIR/usr/bin/wcos-hwcheck"', txt)
+        self.assertIn('install -m 0755 "$S/wcos-hwcheck-boot" "$DIR/usr/libexec/wcos/wcos-hwcheck-boot"', txt)
+        self.assertIn('install -m 0644 "$S/wcos-hwcheck.service" "$DIR/etc/systemd/system/"', txt)
+        enable_line = [ln for ln in txt.splitlines() if "systemctl enable" in ln and "wcos-heartbeat.service" in ln]
+        self.assertTrue(enable_line and "wcos-hwcheck.service" in enable_line[0])
 
 
 if __name__ == "__main__":

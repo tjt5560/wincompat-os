@@ -1,0 +1,24 @@
+# Non-blocking boot-time hardware preflight & GPU-tier classifier.
+# Writes /run/wcos/hwcheck.json for the Driver Manager, diagnostics, and tests.
+[Unit]
+Description=WCOS hardware preflight and GPU-tier classifier
+After=local-fs.target systemd-tmpfiles-setup.service systemd-udevd.service
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/wcos/wcos-hwcheck-boot
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+ReadWritePaths=/run/wcos
+
+[Install]
+WantedBy=multi-user.target

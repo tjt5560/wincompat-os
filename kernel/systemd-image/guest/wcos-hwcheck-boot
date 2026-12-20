@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Boot-time hardware preflight runner for WCOS (called by wcos-hwcheck.service).
+# Writes /run/wcos/hwcheck.json atomically and logs one summary line to journal+console.
+# Always exits 0 if wcos-hwcheck produces valid JSON so low-spec hardware records its
+# status for the Driver Manager / diagnostics without blocking boot.
+set -euo pipefail
+
+HWCHECK="${WCOS_HWCHECK_BIN:-/usr/bin/wcos-hwcheck}"
+OUT_DIR="${WCOS_HWCHECK_OUT_DIR:-/run/wcos}"
+OUT_FILE="$OUT_DIR/hwcheck.json"
+
+mkdir -p "$OUT_DIR"
+
+args=(--json)
+if [ "${WCOS_HWCHECK_VM_MODE:-}" = "1" ]; then
+  args+=(--vm-mode)
+elif [ "${WCOS_HWCHECK_VM_MODE:-}" != "0" ] && command -v systemd-detect-virt >/dev/null 2>&1; then
+  if systemd-detect-virt --quiet; then
+    args+=(--vm-mode)
+  fi
+fi
+
+# Allow synthetic root overrides in offline unit tests
+[ -z "${WCOS_HWCHECK_SYSFS:-}" ] || args+=(--sysfs "$WCOS_HWCHECK_SYSFS")
+[ -z "${WCOS_HWCHECK_PROC:-}" ]  || args+=(--proc "$WCOS_HWCHECK_PROC")
+[ -z "${WCOS_HWCHECK_DEV:-}" ]   || args+=(--dev "$WCOS_HWCHECK_DEV")
+[ -z "${WCOS_HWCHECK_DISK_TOTAL_GIB:-}" ] || args+=(--disk-total-gib "$WCOS_HWCHECK_DISK_TOTAL_GIB")
+[ -z "${WCOS_HWCHECK_DISK_FREE_GIB:-}" ]  || args+=(--disk-free-gib "$WCOS_HWCHECK_DISK_FREE_GIB")
+
+tmp="$OUT_FILE.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+
+# wcos-hwcheck returns 1 when hardware fails baseline checks; capture JSON either way.
+rc=0
+"$HWCHECK" "${args[@]}" > "$tmp" || rc=$?
+if [ ! -s "$tmp" ]; then
+  echo "WCOS-HWCHECK: ERROR empty output (rc=$rc)" >&2
+  exit 1
+fi
+
+summary="$(python3 - "$tmp" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+status = str(data.get("preflight_status", "unknown")).upper()
+cpu_v2 = data.get("cpu", {}).get("x86_64_v2", False)
+fw = data.get("firmware", {}).get("mode", "unknown")
+tier = data.get("gpus", {}).get("best_tier", "none")
+count = data.get("gpus", {}).get("count", 0)
+print(f"status={status} cpu_v2={cpu_v2} fw={fw} gpu_count={count} gpu_tier={tier}")
+PY
+)"
+
+chmod 0644 "$tmp"
+mv -f "$tmp" "$OUT_FILE"
+trap - EXIT
+echo "WCOS-HWCHECK: $summary json=$OUT_FILE"
