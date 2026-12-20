@@ -1,12 +1,122 @@
 #!/usr/bin/env bash
 # Build a WCOS kernel: kernel.org stable + x86_64_defconfig + kernel/config/wcos.config
+# (+ optional extra --config-fragment files and optional --with-modules).
 # Output: kernel/boot/work/bzImage-wcos  (work/ is gitignored)
-# Usage: kernel/boot/build-kernel.sh [version]   e.g. 6.18.1 (default: latest stable)
+# Usage:
+#   kernel/boot/build-kernel.sh [options] [version]
+# Options:
+#   --config-fragment <path>  Merge an additional Kconfig fragment after wcos.config (repeatable)
+#   --with-modules            Also build and stage loadable kernel modules (.ko) + Module.symvers hash
+#   --modules-out <dir>       Staging directory for INSTALL_MOD_PATH (default: kernel/boot/work/modules-stage)
+#   --dry-run                 Validate arguments and print the resolved build plan without building
+#   -h, --help                Show this help and exit
 set -euo pipefail
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-WORK="$HERE/work"; mkdir -p "$WORK"; cd "$WORK"
-VER="${1:-}"
+WORK="$HERE/work"
+
+VER=""
+WITH_MODULES=0
+MODULES_OUT="$WORK/modules-stage"
+DRY_RUN=0
+EXTRA_FRAGMENTS=()
+
+usage() {
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+resolve_fragment() {
+  local p="$1"
+  if [ -f "$p" ]; then
+    (cd "$(dirname "$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$p")")
+  elif [ -f "$ROOT/$p" ]; then
+    (cd "$(dirname "$ROOT/$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$ROOT/$p")")
+  else
+    return 1
+  fi
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config-fragment)
+      [ "$#" -ge 2 ] || { echo "error: --config-fragment requires a path" >&2; exit 2; }
+      frag="$(resolve_fragment "$2")" || { echo "error: config fragment not found: $2" >&2; exit 2; }
+      EXTRA_FRAGMENTS+=("$frag")
+      shift 2
+      ;;
+    --config-fragment=*)
+      val="${1#*=}"
+      frag="$(resolve_fragment "$val")" || { echo "error: config fragment not found: $val" >&2; exit 2; }
+      EXTRA_FRAGMENTS+=("$frag")
+      shift
+      ;;
+    --with-modules)
+      WITH_MODULES=1
+      shift
+      ;;
+    --modules-out)
+      [ "$#" -ge 2 ] || { echo "error: --modules-out requires a directory" >&2; exit 2; }
+      MODULES_OUT="$2"
+      shift 2
+      ;;
+    --modules-out=*)
+      MODULES_OUT="${1#*=}"
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "error: unknown option: $1" >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$VER" ]; then
+        echo "error: unexpected extra positional argument: $1" >&2
+        exit 2
+      fi
+      VER="$1"
+      shift
+      ;;
+  esac
+done
+
+BASE_CFG="$ROOT/kernel/config/wcos.config"
+[ -f "$BASE_CFG" ] || { echo "error: missing base config: $BASE_CFG" >&2; exit 1; }
+
+if [ "$DRY_RUN" = 1 ]; then
+  if [ -z "$VER" ]; then
+    if [ -f "$WORK/VERSION" ]; then
+      VER="$(cat "$WORK/VERSION")"
+    else
+      VER="<latest-stable>"
+    fi
+  fi
+  echo "DRY-RUN: version=$VER"
+  echo "DRY-RUN: base_config=$BASE_CFG"
+  echo "DRY-RUN: extra_fragments=${#EXTRA_FRAGMENTS[@]}"
+  for f in "${EXTRA_FRAGMENTS[@]}"; do
+    echo "DRY-RUN: fragment=$f"
+  done
+  echo "DRY-RUN: with_modules=$WITH_MODULES"
+  echo "DRY-RUN: modules_out=$MODULES_OUT"
+  echo "DRY-RUN: cmd_merge=./scripts/kconfig/merge_config.sh -m .config $BASE_CFG${EXTRA_FRAGMENTS:+ ${EXTRA_FRAGMENTS[*]}}"
+  echo "DRY-RUN: cmd_build=make -s -j\$(nproc) bzImage"
+  if [ "$WITH_MODULES" = 1 ]; then
+    echo "DRY-RUN: cmd_modules=make -s -j\$(nproc) modules"
+    echo "DRY-RUN: cmd_modules_install=make -s modules_install INSTALL_MOD_PATH=$MODULES_OUT"
+    echo "DRY-RUN: cmd_abi_hash=sha256sum Module.symvers > $WORK/MODULES_ABI.sha256"
+  fi
+  exit 0
+fi
+
+mkdir -p "$WORK"; cd "$WORK"
 if [ -z "$VER" ]; then
   VER="$(curl -fsSL https://www.kernel.org/releases.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["latest_stable"]["version"])')"
 fi
@@ -16,12 +126,34 @@ TARBALL="linux-$VER.tar.xz"
 [ -d "linux-$VER" ] || tar xf "$TARBALL"
 cd "linux-$VER"
 make -s x86_64_defconfig
-./scripts/kconfig/merge_config.sh -m .config "$ROOT/kernel/config/wcos.config" >/dev/null
+./scripts/kconfig/merge_config.sh -m .config "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}" >/dev/null
 make -s olddefconfig
 start=$(date +%s)
 make -s -j"$(nproc)" bzImage
+if [ "$WITH_MODULES" = 1 ]; then
+  make -s -j"$(nproc)" modules
+  mkdir -p "$MODULES_OUT"
+  make -s modules_install INSTALL_MOD_PATH="$MODULES_OUT"
+  if [ -f Module.symvers ]; then
+    sha256sum Module.symvers > "$WORK/MODULES_ABI.sha256"
+  fi
+fi
 echo "build seconds: $(( $(date +%s) - start ))"
 ln -sfn "$WORK/linux-$VER/arch/x86/boot/bzImage" "$WORK/bzImage-wcos"
 echo "$VER" > "$WORK/VERSION"
 "$HERE/verify-config.sh" "$WORK/linux-$VER/.config" || true
+for f in "${EXTRA_FRAGMENTS[@]}"; do
+  miss=0
+  while IFS= read -r line; do
+    case "$line" in CONFIG_*) ;; *) continue;; esac
+    if ! grep -qxF "$line" "$WORK/linux-$VER/.config"; then
+      echo "MISSING ($f): $line"
+      miss=$((miss+1))
+    fi
+  done < "$f"
+  echo "verify-fragment $(basename "$f"): $miss missing"
+done
 echo "BUILT: $WORK/bzImage-wcos ($VER)"
+if [ "$WITH_MODULES" = 1 ]; then
+  echo "MODULES: $MODULES_OUT"
+fi

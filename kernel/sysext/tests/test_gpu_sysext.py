@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,20 @@ WCOS_CFG = ROOT / "kernel" / "config" / "wcos.config"
 LINUX_TREE = ROOT / "kernel" / "boot" / "work" / "linux-7.3.9"
 BUILD_SCRIPT = ROOT / "kernel" / "sysext" / "build-gpu-sysext.py"
 VERIFY_SCRIPT = ROOT / "kernel" / "sysext" / "verify-gpu-sysext.py"
+
+
+def _has_e2fs_tools() -> bool:
+    if os.environ.get("WCOS_SYSEXT_FORCE_NO_E2FS") == "1":
+        return False
+    for name in ("mke2fs", "debugfs"):
+        if shutil.which(name):
+            continue
+        if not any((Path(d) / name).is_file() for d in ("/usr/sbin", "/sbin")):
+            return False
+    return True
+
+
+HAS_E2FS = _has_e2fs_tools()
 
 
 def parse_kconfig_fragment(path: Path) -> dict[str, str]:
@@ -98,6 +114,7 @@ class TestGpuHardwareConfig(unittest.TestCase):
 
 
 class TestGpuSysextScaffold(unittest.TestCase):
+    @unittest.skipUnless(HAS_E2FS, "mke2fs/debugfs not installed")
     def test_build_and_verify_ext4_raw_nvidia_open(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -147,6 +164,7 @@ class TestGpuSysextScaffold(unittest.TestCase):
             self.assertEqual(rep["kernel_release"], "7.3.9-wcos")
             self.assertEqual(rep["branch"], "nvidia-open")
 
+    @unittest.skipUnless(HAS_E2FS, "mke2fs/debugfs not installed")
     def test_build_and_verify_nvidia_580_with_abi_and_userspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -341,7 +359,11 @@ class TestGpuSysextScaffold(unittest.TestCase):
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    passed = result.testsRun - len(result.failures) - len(result.errors)
+    skipped = len(result.skipped)
     failed = len(result.failures) + len(result.errors)
+    passed = result.testsRun - failed - skipped
+    if failed == 0 and skipped > 0:
+        print(f"test_gpu_sysext: SKIP ({passed} passed, {skipped} skipped: missing mke2fs/debugfs)")
+        sys.exit(77)
     print(f"test_gpu_sysext: {passed} passed, {failed} failed")
     sys.exit(0 if result.wasSuccessful() else 1)
