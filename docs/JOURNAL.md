@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-20 (Sunday)
+
+- 9:14 AM ET · Compat — Added qView 7.1 (64-bit portable image viewer, GPL-3.0, Qt 6.8.3) as the 23rd corpus app and our first Qt 6 GUI app running on Wine 10.0 (4fe8b23): pinned the official archive and 217-file manifest by SHA-256, wired `qview-x64-window` (opens a generated PNG, verifies `Qt683QWindowIcon`, dismisses the first-run Welcome modal) and `qview-x64-close` (clean `WM_CLOSE` exit with zero kill) into `wcos-wine-tests.sh`, and live-verified the full guest suite under QEMU TCG on untouched `rootfs-wine.ext4` (`ccb315dc`) with **43 passed, 0 failed**. Regenerated `COMPATIBILITY_STATUS.md` (23/23 Works) and `PE_COVERAGE_REPORT.md` (24/24 binaries, 112 unique DLLs, 10,539 unique APIs).
+
 ## 2026-12-19 (Saturday)
 
 - 9:16 AM ET · Kernel — Built the hardware preflight and GPU-tier classifier (`kernel/systemd-image/wcos-hwcheck.py`, human-readable and `--json`) mapping PCI display adapters to the tiers in `docs/kernel/GPU_DRIVER_PACKAGING.md` (`virtio-gpu`, Intel `i915`/`xe`, AMD `amdgpu`/`radeon`, NVIDIA Turing+ `nvidia-open-wcos`, Maxwell/Pascal/Volta `nvidia-580-wcos`, legacy `Desktop-only`, and `Unsupported`), alongside CPU `x86-64-v2`, RAM, disk, UEFI/Secure Boot, TPM2, and `evdev` checks. Verified with synthetic `/sys`/`/proc`/`/dev` unit tests (`test_wcos_hwcheck.py`: 9/0) and a live zero-`sudo` QEMU TCG probe on `wcos-systemd.img` (`hwcheck-test.sh`: 7/0).
