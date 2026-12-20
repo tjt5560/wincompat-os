@@ -657,6 +657,39 @@ forbid_stdout = ["  FAIL "]
 tags = ["slow", "boot", "kernel", "needs-image"]
 timeout = 240
 
+# Kernel's hardware preflight & GPU-tier classifier unit tests: offline tests of wcos-hwcheck.py
+# (synthetic /sys, /proc, /dev fixtures across GPU tiers, CPU x86-64-v2, RAM/disk, UEFI, TPM2, evdev).
+[[test]]
+name = "kernel.systemd-image.hwcheck-unit"
+cmd = "python3 kernel/systemd-image/tests/test_wcos_hwcheck.py"
+expect_stdout = ["test_wcos_hwcheck: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Kernel's headless QEMU hardware preflight check: injects wcos-hwcheck into a throwaway qcow2 overlay
+# of wcos-systemd.img with virtio-gpu-pci + virtio-input and validates human and --json --strict output.
+[[test]]
+name = "boot.qemu.hwcheck"
+cmd = "test -r /usr/share/OVMF/OVMF_CODE_4M.fd -a -r /usr/share/OVMF/OVMF_VARS_4M.fd || { echo 'SKIP: OVMF firmware missing'; exit 77; }; { command -v mkfs.ext4 >/dev/null 2>&1 || test -x /sbin/mkfs.ext4; } || { echo 'SKIP: mkfs.ext4 missing'; exit 77; }; kernel/systemd-image/hwcheck-test.sh"
+requires = ["qemu-system-x86_64", "qemu-img", "timeout"]
+expect_stdout = ["hwcheck-test: ", " passed, 0 failed"]
+forbid_stdout = ["  FAIL "]
+tags = ["slow", "boot", "kernel", "needs-image"]
+timeout = 240
+
+# Kernel's real-hardware GPU Kconfig fragment & clean-room ABI-locked systemd-sysext packager/verifier
+# unit tests (offline, zero-sudo, validates Kconfig symbols + ext4 .raw build/verify/tamper checks).
+[[test]]
+name = "kernel.sysext.gpu-unit"
+cmd = "python3 kernel/sysext/tests/test_gpu_sysext.py"
+expect_stdout = ["test_gpu_sysext: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
 # Testing's offline smoke trend and flake report (testing/smoke/trend_report.py): unit tests on synthetic
 # results dirs (counts/rates, p50/p95, flaky rule, --recent, --runner, --fail-on-flaky, pc-jobs, malformed JSON).
 # unittest writes its summary to stderr; smoke.py checks stdout and stderr combined, so "Ran "/"OK" match.
