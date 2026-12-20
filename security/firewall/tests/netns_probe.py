@@ -360,8 +360,8 @@ def main():
     # ---- 8e. wineserver deny + unlisted_apps, using this process's own cgroup as a stand-in scope
     base = mine.rsplit("/", 1)[0] if "/" in mine else None
     leaf = mine.rsplit("/", 1)[-1]
-    if base is None:
-        step("SKIP wineserver/unlisted: own cgroup is top-level, cannot stand in for <base>/wineserver.scope")
+    if base is None or not base.endswith(".slice"):
+        step(f"SKIP wineserver/unlisted: own cgroup parent {base!r} is not a '*.slice' cgroup, cannot stand in for <base>/wineserver.scope")
     else:
         pw = write_policy(pdir, "ws.toml", f'version = 1\ncgroup_base = "{base}"\nunlisted_apps = "allow"\n[outbound]\ndefault = "allow"\n'
                           f'[[app]]\nid = "otherapp"\naction = "allow"\ncgroup = "{other}"\n')
