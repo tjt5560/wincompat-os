@@ -21,6 +21,71 @@
 #      IMG_OUT=<path> writes the image somewhere else (the Wine variant refuses the base/abtest names).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
+
+usage() {
+  cat <<'EOF'
+Usage: build-image.sh [options]
+
+Options (all opt-in; default behavior uses env vars as documented in header):
+  --with-gpu-sysext <raw>        Verify and stage an ABI-locked GPU systemd-sysext .raw
+                                 into /var/lib/extensions/ and enable systemd-sysext.service.
+  --gpu-sysext-krelease <ver>    Target kernel release for verify-gpu-sysext.py
+                                 (default: kernel/boot/work/VERSION or 7.3.9).
+  --gpu-sysext-abi-file <path>   Expected kernel ABI file (MODULES_ABI.sha256 digest file
+                                 or raw Module.symvers; default: kernel/boot/work/MODULES_ABI.sha256
+                                 if present).
+  --gpu-sysext-abi-sha256 <hex>  Explicit 64-hex expected kernel ABI SHA-256 (overrides abi-file).
+  --dry-run                      Run host-side preflight & sysext verification, print resolved
+                                 plan, and exit 0 without running sudo or building an image.
+  --stage-sysext-only <dir>      Verify --with-gpu-sysext and stage it into <dir>/var/lib/extensions/
+                                 plus enable symlink under <dir>/etc/systemd/system/sysinit.target.wants/
+                                 (zero-sudo helper for offline tests).
+  -h, --help                     Show this help message and exit.
+EOF
+}
+
+GPU_SYSEXT="${WCOS_GPU_SYSEXT:-}"
+GPU_SYSEXT_KRELEASE="${WCOS_GPU_SYSEXT_KRELEASE:-}"
+GPU_SYSEXT_ABI_FILE="${WCOS_GPU_SYSEXT_ABI_FILE:-}"
+GPU_SYSEXT_ABI_SHA256="${WCOS_GPU_SYSEXT_ABI_SHA256:-}"
+DRY_RUN=0
+STAGE_SYSEXT_ONLY=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --with-gpu-sysext)
+      [ $# -ge 2 ] || { echo "error: --with-gpu-sysext requires a .raw path" >&2; exit 2; }
+      GPU_SYSEXT="$2"; shift 2 ;;
+    --with-gpu-sysext=*)
+      GPU_SYSEXT="${1#*=}"; shift ;;
+    --gpu-sysext-krelease)
+      [ $# -ge 2 ] || { echo "error: --gpu-sysext-krelease requires a kernel release" >&2; exit 2; }
+      GPU_SYSEXT_KRELEASE="$2"; shift 2 ;;
+    --gpu-sysext-krelease=*)
+      GPU_SYSEXT_KRELEASE="${1#*=}"; shift ;;
+    --gpu-sysext-abi-file)
+      [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-file requires a file path" >&2; exit 2; }
+      GPU_SYSEXT_ABI_FILE="$2"; shift 2 ;;
+    --gpu-sysext-abi-file=*)
+      GPU_SYSEXT_ABI_FILE="${1#*=}"; shift ;;
+    --gpu-sysext-abi-sha256)
+      [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-sha256 requires a 64-hex sha256" >&2; exit 2; }
+      GPU_SYSEXT_ABI_SHA256="$2"; shift 2 ;;
+    --gpu-sysext-abi-sha256=*)
+      GPU_SYSEXT_ABI_SHA256="${1#*=}"; shift ;;
+    --dry-run)
+      DRY_RUN=1; shift ;;
+    --stage-sysext-only)
+      [ $# -ge 2 ] || { echo "error: --stage-sysext-only requires a rootfs directory" >&2; exit 2; }
+      STAGE_SYSEXT_ONLY="$2"; shift 2 ;;
+    --stage-sysext-only=*)
+      STAGE_SYSEXT_ONLY="${1#*=}"; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
 WORK="$HERE/work"; DIR="$WORK/rootfs"; CACHE="$WORK/apt-cache"; IMG="$WORK/wcos-systemd.img"
 AB_TEST="${AB_TEST:-}"
 case "$AB_TEST" in ""|bootcheck|watchdog) ;; *) echo "AB_TEST must be bootcheck or watchdog"; exit 1;; esac
@@ -53,7 +118,9 @@ RAMOOPS_ADDR="0x60000000"; RAMOOPS_SIZE="0x100000"
 CMDLINE="console=ttyS0,115200 root=PARTUUID=$ROOT_UUID rootfstype=ext4 rw rootwait panic=5 loglevel=4 memmap=1M\$$RAMOOPS_ADDR ramoops.mem_address=$RAMOOPS_ADDR ramoops.mem_size=$RAMOOPS_SIZE ramoops.record_size=0x20000 ramoops.ecc=1 pstore.backend=ramoops"
 TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + 1 ))
 [ "$TOTAL_MB" -le 3072 ] || { echo "image would be ${TOTAL_MB} MB (> 3 GB limit)"; exit 1; }
-[ -e "$KERNEL" ] || { echo "no kernel at $KERNEL (run kernel/boot/build-kernel.sh)"; exit 1; }
+if [ -z "$STAGE_SYSEXT_ONLY" ]; then
+  [ -e "$KERNEL" ] || { echo "no kernel at $KERNEL (run kernel/boot/build-kernel.sh)"; exit 1; }
+fi
 PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,systemd-boot,dbus,util-linux,mount,procps,kmod,iproute2,e2fsprogs,fdisk,dosfstools,mtools,nftables,python3,python3-dbus-next,dbus-daemon"
 # Wine variant: Debian Wine 10 (same packages as kernel/boot/build-rootfs.sh, no X), sudo for the
 # launcher rule, python3-yara so Security's rules (already installed by install-security.sh) are used.
@@ -82,6 +149,79 @@ if [ "$WCOS_WINE" = 1 ]; then
     [ -x "$WINE_TPL" ] || { echo "WCOS_WINE=1: missing executable ${WINE_TPL#"$ROOT"/}"; exit 1; }
   fi
 fi
+
+KVER="$(cat "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo 7.3.9)"
+GPU_SYSEXT_KRELEASE="${GPU_SYSEXT_KRELEASE:-$KVER}"
+SYSEXT_VERIFIER="$ROOT/kernel/sysext/verify-gpu-sysext.py"
+
+verify_gpu_sysext() {
+  local raw="$1"
+  [ -f "$raw" ] || { echo "error: GPU sysext not found: $raw" >&2; exit 2; }
+  case "$raw" in
+    *.raw) ;;
+    *) echo "error: GPU sysext must be a .raw image: $raw" >&2; exit 2 ;;
+  esac
+  [ -f "$SYSEXT_VERIFIER" ] || { echo "error: missing verifier $SYSEXT_VERIFIER" >&2; exit 1; }
+  local -a vargs=(python3 "$SYSEXT_VERIFIER" "$raw" --expected-kernel-release "$GPU_SYSEXT_KRELEASE")
+  if [ -n "$GPU_SYSEXT_ABI_SHA256" ]; then
+    vargs+=(--expected-abi-sha256 "$GPU_SYSEXT_ABI_SHA256")
+  else
+    local abi_f="$GPU_SYSEXT_ABI_FILE"
+    if [ -z "$abi_f" ] && [ -f "$ROOT/kernel/boot/work/MODULES_ABI.sha256" ]; then
+      abi_f="$ROOT/kernel/boot/work/MODULES_ABI.sha256"
+    fi
+    if [ -n "$abi_f" ]; then
+      [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found: $abi_f" >&2; exit 2; }
+      local fsize first_tok
+      fsize=$(wc -c < "$abi_f")
+      first_tok=$(awk 'NR==1 {print $1; exit}' "$abi_f")
+      if [ "$fsize" -le 128 ] && [[ "$first_tok" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        vargs+=(--expected-abi-sha256 "$first_tok")
+      else
+        vargs+=(--abi-file "$abi_f")
+      fi
+    fi
+  fi
+  if [ -f "${raw}.sha256" ]; then
+    vargs+=(--sha256-file "${raw}.sha256")
+  fi
+  "${vargs[@]}"
+}
+
+if [ -n "$STAGE_SYSEXT_ONLY" ] && [ -z "$GPU_SYSEXT" ]; then
+  echo "error: --stage-sysext-only requires --with-gpu-sysext <raw>" >&2
+  exit 2
+fi
+
+if [ -n "$GPU_SYSEXT" ]; then
+  verify_gpu_sysext "$GPU_SYSEXT"
+fi
+
+if [ -n "$STAGE_SYSEXT_ONLY" ]; then
+  [ -d "$STAGE_SYSEXT_ONLY" ] || { echo "error: stage rootfs directory not found: $STAGE_SYSEXT_ONLY" >&2; exit 2; }
+  install -d -m 0755 "$STAGE_SYSEXT_ONLY/var/lib/extensions"     "$STAGE_SYSEXT_ONLY/etc/systemd/system/sysinit.target.wants"
+  install -m 0644 "$GPU_SYSEXT" "$STAGE_SYSEXT_ONLY/var/lib/extensions/$(basename "$GPU_SYSEXT")"
+  ln -sfn /usr/lib/systemd/system/systemd-sysext.service     "$STAGE_SYSEXT_ONLY/etc/systemd/system/sysinit.target.wants/systemd-sysext.service"
+  echo "STAGE-GPU-SYSEXT: staged=$STAGE_SYSEXT_ONLY/var/lib/extensions/$(basename "$GPU_SYSEXT") unit=systemd-sysext.service"
+  exit 0
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  echo "BUILD-IMAGE-DRY-RUN:"
+  echo "  image=$IMG"
+  echo "  kernel=$KERNEL"
+  echo "  krelease=$GPU_SYSEXT_KRELEASE"
+  echo "  wcos_wine=$WCOS_WINE"
+  if [ -n "$GPU_SYSEXT" ]; then
+    echo "  gpu_sysext=$GPU_SYSEXT"
+    echo "  gpu_sysext_dest=/var/lib/extensions/$(basename "$GPU_SYSEXT")"
+    echo "  gpu_sysext_unit=systemd-sysext.service"
+  else
+    echo "  gpu_sysext=none"
+  fi
+  exit 0
+fi
+
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
 
@@ -171,6 +311,11 @@ if [ "${WCOS_WINE}" = 1 ]; then
   ' || { echo "WCOS_WINE=1 account check failed"; exit 1; }
 fi
 sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service wcos-hwcheck.service
+if [ -n "$GPU_SYSEXT" ]; then
+  sudo install -d -o root -g root -m 0755 "$DIR/var/lib/extensions"
+  sudo install -o root -g root -m 0644 "$GPU_SYSEXT" "$DIR/var/lib/extensions/$(basename "$GPU_SYSEXT")"
+  sudo chroot "$DIR" systemctl enable systemd-sysext.service
+fi
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 # Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf
 sudo chroot "$DIR" systemctl mask nftables.service
