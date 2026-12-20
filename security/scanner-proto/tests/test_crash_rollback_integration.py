@@ -234,5 +234,44 @@ class CrashRollbackIntegrationTests(unittest.TestCase):
             verdict = svc._scan_fd_sync(time.monotonic(), fh.fileno(), self.sample)
         self.assertEqual(verdict["verdict"], "clean")
 
+    def test_amsi_scan_crash_loop_triggers_rollback(self):
+        import amsi_stub as amsi
+
+        guard = cr.CrashLoopGuard(
+            self.store,
+            probation_seconds=300.0,
+            crash_threshold=3,
+            now_fn=lambda: self.clock[0],
+        )
+        slot_b_dir = self.store.slot_path("B")
+        b_rules = self._slot_rules("B")
+        engine = FlakyEngine(b_rules, bad_slot_dir=slot_b_dir)
+        cfg = wd.Config(rules=b_rules, defs_version="2026.12.19-2")
+        svc = wd.SecurityService(cfg, engine=engine, crash_guard=guard)
+
+        # 3 AMSI buffer-scan engine crashes during probation -> fail-closed + auto-rollback to slot A
+        for _ in range(3):
+            self.clock[0] += 15.0
+            with open(self.sample, "rb") as fh:
+                v = svc._scan_amsi_fd_sync(
+                    time.monotonic(), fh.fileno(), "amsi:script.ps1", "wine:powershell.exe", 1 << 20
+                )
+            self.assertEqual(v["verdict"], "unscannable")
+            self.assertIs(v["allowed"], False)
+            self.assertEqual(v["amsi_result"], amsi.AMSI_RESULT_BLOCKED_BY_ADMIN_START)
+
+        self.assertEqual(self.store.load_state()["active"], "A")
+        self.assertEqual(svc.defs_version, "2026.12.18-1")
+        self.assertEqual(svc.stats["auto_rollback"], 1)
+
+        # Next AMSI buffer scan succeeds cleanly on slot A
+        with open(self.sample, "rb") as fh:
+            v = svc._scan_amsi_fd_sync(
+                time.monotonic(), fh.fileno(), "amsi:script.ps1", "wine:powershell.exe", 1 << 20
+            )
+        self.assertEqual(v["verdict"], "clean")
+        self.assertIs(v["allowed"], True)
+        self.assertEqual(v["amsi_result"], amsi.AMSI_RESULT_CLEAN)
+
 if __name__ == "__main__":
     unittest.main()

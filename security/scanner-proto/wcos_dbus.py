@@ -1201,13 +1201,22 @@ class SecurityService:
             except wb.BrokerError as e:
                 self.stats["engine_unavailable"] += 1
                 self._degrade(str(e))
+                self._record_engine_failure_sync(f"amsi_engine_unavailable:{type(e).__name__}")
                 raise ScanError("EngineUnavailable", "the scan engine could not be started") from None
             self.stats["engine_scans"] += 1
             if res.get("sha256") not in (None, sha):
                 res = wb.failed(label, "engine_protocol", "engine reported a different sha256")
             v = from_engine(res, sha, defs, st.st_size)
-            if not res.get("reason_code", "").startswith("engine_"):
+            rc_code = res.get("reason_code", "")
+            if rc_code.startswith("engine_"):
+                self._record_engine_failure_sync(f"amsi:{rc_code}")
+            else:
                 self._recover()
+                if self.crash_guard is not None:
+                    try:
+                        self.crash_guard.record_healthy_scan()
+                    except Exception:
+                        pass
             return amsi_enrich_verdict({**v, "cached": False}, app_id)
         finally:
             os.close(mfd)
