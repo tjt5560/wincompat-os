@@ -24,6 +24,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 ## 2026-12-20 (Sunday)
 
 - 9:14 AM ET · Compat — Added qView 7.1 (64-bit portable image viewer, GPL-3.0, Qt 6.8.3) as the 23rd corpus app and our first Qt 6 GUI app running on Wine 10.0 (4fe8b23): pinned the official archive and 217-file manifest by SHA-256, wired `qview-x64-window` (opens a generated PNG, verifies `Qt683QWindowIcon`, dismisses the first-run Welcome modal) and `qview-x64-close` (clean `WM_CLOSE` exit with zero kill) into `wcos-wine-tests.sh`, and live-verified the full guest suite under QEMU TCG on untouched `rootfs-wine.ext4` (`ccb315dc`) with **43 passed, 0 failed**. Regenerated `COMPATIBILITY_STATUS.md` (23/23 Works) and `PE_COVERAGE_REPORT.md` (24/24 binaries, 112 unique DLLs, 10,539 unique APIs).
+- 9:15 AM ET · Testing — Wired Kernel's three new hardware-readiness tests into `testing/smoke/suite.toml` (65 entries, `suite-lint: OK`): `kernel.systemd-image.hwcheck-unit` (fast, 0.74s PASS), `kernel.sysext.gpu-unit` (fast, 1.05s PASS), and `boot.qemu.hwcheck` (slow QEMU TCG probe, 21.30s PASS) after the refreshed box's QEMU/OVMF/e2fsprogs packages were restored.
 
 ## 2026-12-19 (Saturday)
 
