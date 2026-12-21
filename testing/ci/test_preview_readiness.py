@@ -50,6 +50,13 @@ class PreviewReadinessTests(unittest.TestCase):
         self.assertIn("kernel", entry.get("tags", []))
         self.assertIn(" passed, 0 failed", entry.get("expect_stdout", []))
 
+        self.assertIn("kernel.preview.gpu-sysext-unit", tests)
+        sysext = tests["kernel.preview.gpu-sysext-unit"]
+        self.assertEqual(sysext["cmd"], "python3 kernel/preview/tests/test_preview_gpu_sysext.py")
+        self.assertIn("fast", sysext.get("tags", []))
+        self.assertIn("kernel", sysext.get("tags", []))
+        self.assertIn(" passed, 0 failed", sysext.get("expect_stdout", []))
+
     def test_security_smoke_markers_all_asserted_in_suite_toml(self):
         smoke_src = SEC_SMOKE.read_text(encoding="utf-8")
         markers = re.findall(r'echo "([^"]+ OK)"', smoke_src)

@@ -324,6 +324,16 @@ requires = ["bash", "qemu-img", "python3", "tar", "gzip", "sha256sum"]
 tags = ["fast", "kernel"]
 timeout = 60
 
+# Kernel's opt-in preview GPU sysext packaging, manifest metadata, and ABI lockstep offline unit tests.
+[[test]]
+name = "kernel.preview.gpu-sysext-unit"
+cmd = "python3 kernel/preview/tests/test_preview_gpu_sysext.py"
+expect_stdout = ["test_preview_gpu_sysext: ", " passed, 0 failed"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
 # Kernel's hardware-baseline measurement script: offline unit tests of kernel/baseline/measure-hardware-baseline.py
 # (serial log parsing, no QEMU). unittest output plus the summary line below. Count-agnostic expect.
 # About 0.1 s on the box.
