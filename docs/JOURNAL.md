@@ -24,6 +24,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 ## 2026-12-21 (Monday)
 
 - 4:37 PM ET · Testing — Fixed `testing/privacy/privacy_lint.py` so it discovers `/usr/bin/gitleaks` on `PATH` (instead of looking only at `/tmp/gobin/gitleaks`) and falls back from `gitleaks dir` to `gitleaks detect --no-git --source` on older gitleaks releases; live repo scans now run gitleaks for real (`0 leaks in staged tracked content`) and all 11 `test_privacy_lint.py` + 12 `test_hooks.py` tests pass.
+- 4:38 PM ET · Kernel — Added opt-in GPU `systemd-sysext` manifest metadata, `--dry-run`, and kernel/ABI lockstep verification to `kernel/preview/package-vm-preview.sh` and `kernel/preview/verify-preview-release.sh` (`277e845`), with offline zero-sudo unit tests in `kernel/preview/tests/test_preview_gpu_sysext.py` (`6/0`, `exit 77` skip when `mke2fs`/`debugfs` absent; `test_package_vm_preview.sh`: `55/0`, `shellcheck` clean; `smoke --tags fast --only kernel`: `18/0/0`).
 
 ## 2026-12-20 (Sunday)
 
