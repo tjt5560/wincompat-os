@@ -103,8 +103,31 @@ def mask(text, compiled):
     return text
 
 
+def resolve_gitleaks(explicit):
+    if explicit:
+        if os.path.sep in explicit or (os.path.altsep and os.path.altsep in explicit):
+            return explicit if (os.path.isfile(explicit) and os.access(explicit, os.X_OK)) else None
+        return shutil.which(explicit)
+    found = shutil.which("gitleaks")
+    if found:
+        return found
+    if os.path.isfile(DEFAULT_GITLEAKS) and os.access(DEFAULT_GITLEAKS, os.X_OK):
+        return DEFAULT_GITLEAKS
+    return None
+
+
+def gitleaks_supports_dir(binary):
+    try:
+        h = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        return False
+    out = (h.stdout or "") + (h.stderr or "")
+    return bool(re.search(r"(?m)^\s+dir\s+", out))
+
+
 def gitleaks_scan(repo, binary, rev=None):
-    if not binary or not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+    resolved = resolve_gitleaks(binary)
+    if not resolved:
         print("gitleaks: skipped (binary not found)")
         return True
     cfg = pathlib.Path(repo) / ".gitleaks.toml"
@@ -126,9 +149,13 @@ def gitleaks_scan(repo, binary, rev=None):
             if co.returncode != 0:
                 print("gitleaks: FAILED (cannot export the index)")
                 return False
-        p = subprocess.run([binary, "dir", d, "--config", str(cfg), "--no-banner", "--redact",
-                            "--report-format", "json", "--report-path", str(pathlib.Path(d) / "report.json")],
-                           capture_output=True)
+        common = ["--config", str(cfg), "--no-banner", "--redact",
+                  "--report-format", "json", "--report-path", str(pathlib.Path(d) / "report.json")]
+        if gitleaks_supports_dir(resolved):
+            cmd = [resolved, "dir", d, *common]
+        else:
+            cmd = [resolved, "detect", "--no-git", "--source", d, *common]
+        p = subprocess.run(cmd, capture_output=True)
         n = 0
         try:
             import json
@@ -150,7 +177,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=None)
     ap.add_argument("--patterns", default=str(HERE / "patterns.txt"))
-    ap.add_argument("--gitleaks", default=os.environ.get("PRIVACY_LINT_GITLEAKS", DEFAULT_GITLEAKS))
+    ap.add_argument("--gitleaks", default=os.environ.get("PRIVACY_LINT_GITLEAKS"))
     ap.add_argument("--no-gitleaks", action="store_true")
     ap.add_argument("--rev", default=None, metavar="REF", help="lint the committed tree REF (e.g. HEAD)")
     a = ap.parse_args()

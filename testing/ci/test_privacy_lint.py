@@ -8,6 +8,7 @@ gitleaks is disabled with --no-gitleaks except in the missing-binary case.
 """
 import base64
 import codecs
+import os
 import pathlib
 import subprocess
 import sys
@@ -128,6 +129,52 @@ class LintCase(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("gitleaks: skipped (binary not found)", p.stdout)
+
+
+    def _make_gitleaks_stub(self, supports_dir):
+        bindir = self.repo / "fakebin"
+        bindir.mkdir(exist_ok=True)
+        log = self.repo / "gitleaks.argv"
+        stub = bindir / "gitleaks"
+        help_cmds = "  dir         scan a directory\n  detect      detect secrets\n" if supports_dir else "  detect      detect secrets\n"
+        stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, sys\n"
+            f"if len(sys.argv) == 2 and sys.argv[1] == '--help':\n"
+            f"    print({help_cmds!r})\n"
+            "    sys.exit(0)\n"
+            f"pathlib.Path({str(log)!r}).write_text('\\n'.join(sys.argv[1:]))\n"
+            "if '--report-path' in sys.argv:\n"
+            "    pathlib.Path(sys.argv[sys.argv.index('--report-path') + 1]).write_text('[]')\n"
+            "sys.exit(0)\n"
+        )
+        stub.chmod(0o755)
+        self.add(".gitleaks.toml", "[extend]\nuseDefault = true\n")
+        return bindir, stub, log
+
+    def test_gitleaks_uses_path_and_detect_no_git_when_dir_absent(self):
+        self.add("docs/a.md", "clean\n")
+        bindir, _stub, log = self._make_gitleaks_stub(supports_dir=False)
+        env = dict(os.environ)
+        env.pop("PRIVACY_LINT_GITLEAKS", None)
+        env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+        p = subprocess.run([sys.executable, str(LINT), "--repo", str(self.repo), "--patterns",
+                            str(self.patterns)], capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("gitleaks: OK (0 leaks in staged tracked content)", p.stdout)
+        argv = log.read_text().splitlines()
+        self.assertEqual(argv[:3], ["detect", "--no-git", "--source"])
+
+    def test_gitleaks_uses_dir_subcommand_when_supported(self):
+        self.add("docs/a.md", "clean\n")
+        _bindir, stub, log = self._make_gitleaks_stub(supports_dir=True)
+        p = subprocess.run([sys.executable, str(LINT), "--repo", str(self.repo), "--patterns",
+                            str(self.patterns), "--gitleaks", str(stub)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("gitleaks: OK (0 leaks in staged tracked content)", p.stdout)
+        argv = log.read_text().splitlines()
+        self.assertEqual(argv[0], "dir")
 
 
 if __name__ == "__main__":
