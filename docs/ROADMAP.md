@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-19 22:45 ET.**
+> **Last updated: 2026-12-20 22:45 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,12 +14,12 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-19 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-20 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
-| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 22/22 corpus entries Works (including two 32-bit GUI apps and 32-bit console), 3/3 consecutive runs on both machines, Compatibility Center staleness test and per-app `make phase2-check` 10/10 PASS; full non-root test PC suite rerun pending once the test PC is back online. | est. mid-Dec 2026 to late Dec 2026 |
-| 3 | Desktop Shell v1 | Mockup only; early groundwork underway (`virtio-gpu`/DRM/evdev and `wcos-hwcheck` GPU-tier QEMU probes pass; Wine Wayland readiness, GPU driver packaging, real-hardware GPU Kconfig fragment, and `systemd-sysext` scaffold complete) | est. Jan to Mar 2027 |
+| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 23/23 corpus entries Works (including two 32-bit GUI apps, 32-bit console, and first Qt 6 GUI app), 3/3 consecutive runs on both machines, Compatibility Center staleness test and per-app `make phase2-check` 10/10 PASS; full non-root test PC suite rerun pending once the test PC is back online. | est. mid-Dec 2026 to late Dec 2026 |
+| 3 | Desktop Shell v1 | Mockup only; early groundwork underway (`virtio-gpu`/DRM/evdev and `wcos-hwcheck` GPU-tier QEMU probes pass; `wcos-hwcheck.service` guest unit, opt-in `--config-fragment`/`--with-gpu-sysext` build flags, Wine Wayland readiness, and `systemd-sysext` scaffold complete) | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
 | 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
 | 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
@@ -29,7 +29,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 1. **VM image preview** (a QEMU virtual machine image for technical testers): reproducible `systemd`
    and `wine` bundles, Linux and Windows PowerShell launchers, `--strict-release` preflight verifier,
    release-notes generator, and `--from-git-ref` clean-worktree packager landed on 2026-12-17 to
-   2026-12-18 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 20 to 22, 2026.
+   2026-12-18 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 21 to 23, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -263,7 +263,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (done ~2026-12-15 19:30 ET, 1bbb975)
 - **CI host recorded**: GitHub Actions on the public mirror. (done ~2026-12-15 19:10 ET, 42b857c, ffb0fc2)
 
-### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-19)
+### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-20)
 
 **Kernel, boot and preview**
 - **Pre-baked read-only Wine prefix template** in `rootfs-wine.ext4` (cuts per-boot Wine setup from
@@ -311,6 +311,14 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `verify-gpu-sysext.py`, 7/0 unit tests) for optional `nvidia-open` and `nvidia-580` branches with
   A/B lockstep ABI checks and `WCOS Safe Graphics (nouveau)` fallback.
   (done ~2026-12-19 09:20 ET, b5c4c4f)
+- **`wcos-hwcheck` guest boot service and opt-in real-hardware kernel/GPU-sysext build wiring**:
+  installed `/usr/bin/wcos-hwcheck`, `/usr/libexec/wcos/wcos-hwcheck-boot`, and non-blocking
+  `wcos-hwcheck.service` (atomically writes `/run/wcos/hwcheck.json` at boot; `test_wcos_hwcheck.py`
+  12/0, `test_units.py` 55/0); added opt-in `--config-fragment`, `--with-modules`, and `--dry-run`
+  to `kernel/boot/build-kernel.sh` (5/0 unit tests, `shellcheck` clean); and wired opt-in
+  `--with-gpu-sysext` verification and `/var/lib/extensions/` staging into
+  `kernel/systemd-image/build-image.sh` (7/0 zero-`sudo` unit tests; fast kernel smoke 16/0/0).
+  (done ~2026-12-20 09:10 to 13:10 ET, 042be7c, 274ca09, 07b46d4)
 
 **Compatibility**
 - **App Compatibility Center skeleton and staleness test** (`gen_compat_center.py` generates
@@ -336,6 +344,11 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   confirmed Debian Wine 10.0 in both images ships `winewayland.so/.drv` on `amd64` and `i386`
   with `VK_KHR_wayland_surface` compiled in, and mapped the exact P0/P1/P2 compositor and Mesa/EGL
   package gaps. (done ~2026-12-18 17:30 ET, fc19a09)
+- **23rd corpus app — qView 7.1 (first Qt 6 GUI app, 23/23 Works)**: pinned the official 64-bit
+  portable archive and 217-file manifest by SHA-256, wired window and clean `WM_CLOSE` checks into
+  `wcos-wine-tests.sh`, and live-verified the full guest suite under QEMU TCG on `rootfs-wine.ext4`
+  (`ccb315dc`) with 43 passed, 0 failed; PE coverage is now 24/24 binaries, 112 DLLs, 10,539 APIs.
+  (done ~2026-12-20 09:10 ET, 4fe8b23)
 
 **Security**
 - **Firewall guest check (`boot.qemu.fwcheck`) verified under KVM on the test PC** (53/0 in 25.86 s,
@@ -360,6 +373,15 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   surfaced `crash_guard` status in `security_center_status.py`; verified with end-to-end
   integration tests (3/3 OK) and fast non-root security smoke (3/0/0).
   (done ~2026-12-19 09:20 ET, 9dfbddd)
+- **AMSI crash-loop guard, M2 behavioural rules v1 broker wiring, and `wcos-secd` CLI/systemd
+  integration**: wired `CrashLoopGuard` into `SecurityService._scan_amsi_fd_sync` for fail-closed
+  A/B rollback on repeated AMSI engine crashes, wired `BehaviouralEvaluator` (`WCOS-BEH-001`..
+  `003`) into `wcos_dbus.SecurityService` with D-Bus `ReportEvent`/`BehaviouralAlert` and
+  symlink-safe JSONL alert logging (`test_behavioural_dbus_integration.py`: 4/0), added
+  `CrashLoopGuard`/`BehaviouralEvaluator` config keys and `wcos_dbus.py serve` CLI flags with
+  fail-fast validation and systemd unit documentation (`test_crash_rollback_integration.py`: 6/6),
+  and hardened `netns_probe.py` on non-`*.slice` container cgroups (fast security smoke: 3/0/0).
+  (done ~2026-12-20 09:20 to 13:10 ET, 03cb1c7, d9baba5, 3857ff0, dbb1ae9)
 
 **Testing and tooling**
 - **Test PC job queue (`testing/ci/pc_queue.py`) and rootless non-root `ci-local` 6/6 pass** as
@@ -384,6 +406,13 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   filtering to `trend_report.py` (+ 5 unit tests, 48/48 OK), and wired `compat.wayland-readiness`
   into `suite.toml` (62 suite entries, 0.12 s PASS).
   (done ~2026-12-19 09:20 ET, 66d655b, 4ccd553)
+- **Hardware-readiness and kernel build/sysext tests wired into smoke suite (67 entries)**: wired
+  `kernel.systemd-image.hwcheck-unit`, `kernel.sysext.gpu-unit`, `boot.qemu.hwcheck` (slow QEMU
+  TCG probe, 21.30 s PASS), `kernel.boot.build-kernel-unit`, and
+  `kernel.systemd-image.build-image-sysext-unit` into `testing/smoke/suite.toml` (`suite-lint:
+  OK`), and updated `MissingCargoDeny` in `test_make_test_rust_optout.py` to tolerate additional
+  missing Rust tools on minimal hosts.
+  (done ~2026-12-20 09:10 to 13:10 ET, fc2cf6e, 5d36514)
 
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
@@ -395,11 +424,11 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 - **Phase 2 close-out**: copy the staged `wcos-systemd-wine.img` transfer archive to the test PC
   once it is back online, rerun the full non-root smoke suite under KVM (covering the updated
   corpus and late fixes), then review and sign off Phase 2.
-  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 20 to 21)
+  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 21 to 22)
 - **VM image preview release for technical testers**: packager (`--from-git-ref`), Linux and
   Windows PowerShell launchers, `--strict-release` verifier, and release-notes generator are built
   and tested; cut and publish the `0.1.0-preview` release with tester instructions.
-  Owners: Kernel, Testing, Coordinator. (est. ~Dec 20 to 22)
+  Owners: Kernel, Testing, Coordinator. (est. ~Dec 21 to 23)
 - **Weekly research brief**, every Monday from Dec 21, with the two or three best opportunities or
   risks for WCOS. Owner: Coordinator.
 
@@ -407,12 +436,13 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 - **Team workflow safeguards**: decisions notes, one-page design notes for cross-team work,
   versioned interface contracts, automatic checks (lint before commit, right-commit guard,
   contradicting-docs check), small always-green changes, tried-and-dropped log, weekly review.
-  (est. ~Dec 20 to 22)
+  (est. ~Dec 21 to 23)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
   disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; hardware
   preflight/GPU-tier classifier (`wcos-hwcheck.py`), real-hardware GPU Kconfig fragment
-  (`kernel/config/gpu-hardware.config`), and ABI-locked `systemd-sysext` scaffold are in place;
-  kernel rebuild with real-hardware modules and real-hardware testing remain.
+  (`kernel/config/gpu-hardware.config`), `wcos-hwcheck.service` guest unit, and opt-in
+  `--config-fragment`/`--with-gpu-sysext` build flags are in place; kernel rebuild with
+  real-hardware modules and real-hardware testing remain.
   Owners: Kernel, Testing, Compat. (est. early Jan 2027)
 - **Desktop groundwork**: owner decision on who builds the shell, then install the P0
   Wayland/compositor packages mapped in `docs/compat/WINE_WAYLAND_READINESS.md` and run the native
@@ -589,6 +619,18 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-20 22:45 ET:**
+  - Expanded the verified Windows app corpus to 23/23 Works with qView 7.1 (first Qt 6 GUI app on
+    Wine 10.0, 43/0 guest checks passing under QEMU TCG; PE coverage 24/24 binaries, 112 DLLs,
+    10,539 APIs).
+  - Wired `wcos-hwcheck.service` into the guest image and added opt-in `--config-fragment`,
+    `--with-modules`, and `--with-gpu-sysext` flags to `build-kernel.sh` and `build-image.sh`,
+    all backed by offline unit tests and wired into `suite.toml` (now 67 entries, `suite-lint: OK`).
+  - Wired `CrashLoopGuard` into AMSI scans, integrated M2 behavioural rules v1
+    (`BehaviouralEvaluator`) into the `wcos-secd` D-Bus broker with symlink-safe JSONL alert logs,
+    and added CLI/config/systemd wiring (6/6 rollback integration tests, 4/0 behavioural tests,
+    fast non-root security smoke 3/0/0).
+  - Rolled remaining Dec 20–22 estimates forward to Dec 21–23 while the test PC rerun is pending.
 - **2026-12-19 22:45 ET:**
   - Recorded the green public GitHub Actions CI run (`50441496362`, 6/6 jobs passing), triaged all
     7 active flakes (0 live regressions on HEAD), added `--since YYYY-MM-DD` filtering to
