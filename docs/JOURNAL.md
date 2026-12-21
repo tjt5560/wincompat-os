@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-21 (Monday)
+
+- 4:37 PM ET · Testing — Fixed `testing/privacy/privacy_lint.py` so it discovers `/usr/bin/gitleaks` on `PATH` (instead of looking only at `/tmp/gobin/gitleaks`) and falls back from `gitleaks dir` to `gitleaks detect --no-git --source` on older gitleaks releases; live repo scans now run gitleaks for real (`0 leaks in staged tracked content`) and all 11 `test_privacy_lint.py` + 12 `test_hooks.py` tests pass.
+
 ## 2026-12-20 (Sunday)
 
 - 9:13 AM ET · Kernel — Wired `wcos-hwcheck` into `kernel/systemd-image/guest/` and `build-image.sh` (`042be7c`): installs `/usr/bin/wcos-hwcheck`, `/usr/libexec/wcos/wcos-hwcheck-boot`, and the hardened non-blocking `wcos-hwcheck.service` (auto-detects VMs, writes `/run/wcos/hwcheck.json` atomically at boot, and exits 0 on low-spec hardware without blocking boot), with 3 new unit tests (`test_wcos_hwcheck.py`: 12/0, `test_units.py`: 55/0).
