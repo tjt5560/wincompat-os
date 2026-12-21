@@ -22,6 +22,11 @@
 #   --no-tar                 Same as --compress none
 #   --raw                    Copy raw image instead of converting to compressed qcow2
 #   --from-git-ref REF       Package launchers & metadata from a clean temporary git worktree at REF
+#   --gpu-sysext RAW         Opt-in ABI-locked GPU systemd-sysext .raw to verify & bundle
+#   --gpu-sysext-krelease V  Expected kernel release for GPU sysext verification (default: KVER)
+#   --gpu-sysext-abi-file F  Expected kernel ABI file (MODULES_ABI.sha256 or Module.symvers)
+#   --gpu-sysext-abi-sha256 H Explicit 64-hex expected kernel ABI SHA-256
+#   --dry-run                Validate inputs & GPU sysext, print resolved plan, exit 0 without writing
 #   --verify DIR             Verify an existing unpacked bundle (SHA256SUMS, MANIFEST.json, qcow2 check)
 #   --help                   Show this help
 #
@@ -38,9 +43,14 @@ COMPRESS=""
 RAW_COPY=0
 VERIFY_DIR=""
 FROM_GIT_REF=""
+GPU_SYSEXT=""
+GPU_SYSEXT_KRELEASE=""
+GPU_SYSEXT_ABI_FILE=""
+GPU_SYSEXT_ABI_SHA256=""
+DRY_RUN=0
 
 usage() {
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -53,6 +63,15 @@ while [ $# -gt 0 ]; do
     --no-tar) COMPRESS="none"; shift ;;
     --raw) RAW_COPY=1; shift ;;
     --from-git-ref) [ $# -ge 2 ] || { echo "error: --from-git-ref needs a git ref" >&2; exit 2; }; FROM_GIT_REF="$2"; shift 2 ;;
+    --gpu-sysext) [ $# -ge 2 ] || { echo "error: --gpu-sysext needs a .raw path" >&2; exit 2; }; GPU_SYSEXT="$2"; shift 2 ;;
+    --gpu-sysext=*) GPU_SYSEXT="${1#*=}"; shift ;;
+    --gpu-sysext-krelease) [ $# -ge 2 ] || { echo "error: --gpu-sysext-krelease needs a value" >&2; exit 2; }; GPU_SYSEXT_KRELEASE="$2"; shift 2 ;;
+    --gpu-sysext-krelease=*) GPU_SYSEXT_KRELEASE="${1#*=}"; shift ;;
+    --gpu-sysext-abi-file) [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-file needs a path" >&2; exit 2; }; GPU_SYSEXT_ABI_FILE="$2"; shift 2 ;;
+    --gpu-sysext-abi-file=*) GPU_SYSEXT_ABI_FILE="${1#*=}"; shift ;;
+    --gpu-sysext-abi-sha256) [ $# -ge 2 ] || { echo "error: --gpu-sysext-abi-sha256 needs a 64-hex sha256" >&2; exit 2; }; GPU_SYSEXT_ABI_SHA256="$2"; shift 2 ;;
+    --gpu-sysext-abi-sha256=*) GPU_SYSEXT_ABI_SHA256="${1#*=}"; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
     --verify) [ $# -ge 2 ] || { echo "error: --verify needs a bundle directory" >&2; exit 2; }; VERIFY_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
@@ -124,10 +143,16 @@ if [ -z "$SRC_IMG" ]; then
     SRC_IMG="$ROOT/kernel/systemd-image/work/wcos-systemd-wine.img"
   fi
 fi
-[ -r "$SRC_IMG" ] || { echo "error: source image not readable: $SRC_IMG" >&2; exit 1; }
-SRC_IMG="$(realpath "$SRC_IMG")"
-mkdir -p "$OUT_DIR"
-OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+if [ "$DRY_RUN" = 0 ]; then
+  [ -r "$SRC_IMG" ] || { echo "error: source image not readable: $SRC_IMG" >&2; exit 1; }
+  SRC_IMG="$(realpath "$SRC_IMG")"
+  mkdir -p "$OUT_DIR"
+  OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+else
+  if [ -e "$SRC_IMG" ]; then
+    SRC_IMG="$(realpath "$SRC_IMG")"
+  fi
+fi
 
 ORIG_ROOT="$ROOT"
 WT_DIR=""
@@ -188,6 +213,73 @@ KVER="$(cat "$ORIG_ROOT/kernel/boot/work/VERSION" 2>/dev/null || cat "$ROOT/kern
 
 BUNDLE_NAME="wcos-vm-preview-${VARIANT}-${VERSION}"
 BUNDLE_DIR="$OUT_DIR/$BUNDLE_NAME"
+
+GPU_SYSEXT_JSON=""
+if [ -n "$GPU_SYSEXT" ]; then
+  [ -f "$GPU_SYSEXT" ] || { echo "error: GPU sysext not found: $GPU_SYSEXT" >&2; exit 2; }
+  case "$GPU_SYSEXT" in
+    *.raw) ;;
+    *) echo "error: GPU sysext must be a .raw image: $GPU_SYSEXT" >&2; exit 2 ;;
+  esac
+  GPU_SYSEXT="$(realpath "$GPU_SYSEXT")"
+  SYSEXT_VERIFIER="$ORIG_ROOT/kernel/sysext/verify-gpu-sysext.py"
+  [ -f "$SYSEXT_VERIFIER" ] || SYSEXT_VERIFIER="$ROOT/kernel/sysext/verify-gpu-sysext.py"
+  [ -f "$SYSEXT_VERIFIER" ] || { echo "error: missing verifier $SYSEXT_VERIFIER" >&2; exit 1; }
+  TARGET_KREL="${GPU_SYSEXT_KRELEASE:-$KVER}"
+  vargs=(python3 "$SYSEXT_VERIFIER" "$GPU_SYSEXT" --expected-kernel-release "$TARGET_KREL" --json)
+  if [ -n "$GPU_SYSEXT_ABI_SHA256" ]; then
+    vargs+=(--expected-abi-sha256 "$GPU_SYSEXT_ABI_SHA256")
+  else
+    abi_f="$GPU_SYSEXT_ABI_FILE"
+    if [ -z "$abi_f" ] && [ -f "$ORIG_ROOT/kernel/boot/work/MODULES_ABI.sha256" ]; then
+      abi_f="$ORIG_ROOT/kernel/boot/work/MODULES_ABI.sha256"
+    fi
+    if [ -n "$abi_f" ]; then
+      [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found: $abi_f" >&2; exit 2; }
+      fsize=$(wc -c < "$abi_f")
+      first_tok=$(awk 'NR==1 {print $1; exit}' "$abi_f")
+      if [ "$fsize" -le 128 ] && [[ "$first_tok" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        vargs+=(--expected-abi-sha256 "$first_tok")
+      else
+        vargs+=(--abi-file "$abi_f")
+      fi
+    fi
+  fi
+  if [ -f "${GPU_SYSEXT}.sha256" ]; then
+    vargs+=(--sha256-file "${GPU_SYSEXT}.sha256")
+  fi
+  GPU_SYSEXT_JSON="$("${vargs[@]}")" || {
+    echo "error: GPU sysext verification failed for $GPU_SYSEXT" >&2
+    exit 1
+  }
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  echo "PACKAGE-VM-PREVIEW-DRY-RUN:"
+  echo "  variant=$VARIANT"
+  echo "  version=$VERSION"
+  echo "  kernel_version=${GPU_SYSEXT_KRELEASE:-$KVER}"
+  echo "  source_image=$SRC_IMG"
+  echo "  bundle_dir=$BUNDLE_DIR"
+  echo "  compress=$COMPRESS"
+  if [ -n "$GPU_SYSEXT" ]; then
+    python3 - "$GPU_SYSEXT" "$GPU_SYSEXT_JSON" <<'PYDRY'
+import json, os, sys
+raw_path, raw_json = sys.argv[1], sys.argv[2]
+rep = json.loads(raw_json)
+print(f"  gpu_sysext={os.path.basename(raw_path)}")
+print(f"  gpu_sysext_extension={rep.get('extension_name')}")
+print(f"  gpu_sysext_branch={rep.get('branch')}")
+print(f"  gpu_sysext_driver_version={rep.get('driver_version')}")
+print(f"  gpu_sysext_kernel_release={rep.get('kernel_release')}")
+print(f"  gpu_sysext_abi_sha256={rep.get('kernel_abi_sha256')}")
+PYDRY
+  else
+    echo "  gpu_sysext=none"
+  fi
+  exit 0
+fi
+
 mkdir -p "$OUT_DIR"
 rm -rf "$BUNDLE_DIR"
 mkdir -p "$BUNDLE_DIR"
@@ -206,6 +298,9 @@ fi
 # 2. Copy launcher scripts (Linux/WSL2 bash + Windows PowerShell)
 install -m 0755 "$HERE/run-wcos-vm.sh" "$BUNDLE_DIR/run-wcos-vm.sh"
 install -m 0644 "$HERE/run-wcos-vm.ps1" "$BUNDLE_DIR/run-wcos-vm.ps1"
+if [ -n "$GPU_SYSEXT" ]; then
+  install -m 0644 "$GPU_SYSEXT" "$BUNDLE_DIR/$(basename "$GPU_SYSEXT")"
+fi
 
 # 3. Generate tester README.md inside the bundle
 if [ "$VARIANT" = "wine" ]; then
@@ -309,10 +404,10 @@ Look for:
 READMEEOF
 
 # 4. Write MANIFEST.json (deterministic key order)
-python3 - "$BUNDLE_DIR" "$SRC_IMG" "$IMG_NAME" "$VARIANT" "$VERSION" "$KVER" "$GIT_COMMIT" "$GIT_DIRTY" "$BUILT_UTC" <<'PYEOF'
+python3 - "$BUNDLE_DIR" "$SRC_IMG" "$IMG_NAME" "$VARIANT" "$VERSION" "${GPU_SYSEXT_KRELEASE:-$KVER}" "$GIT_COMMIT" "$GIT_DIRTY" "$BUILT_UTC" "$GPU_SYSEXT" "$GPU_SYSEXT_JSON" <<'PYEOF'
 import hashlib, json, os, sys
 
-bundle_dir, src_img, img_name, variant, version, kver, commit, dirty, built_utc = sys.argv[1:10]
+bundle_dir, src_img, img_name, variant, version, kver, commit, dirty, built_utc, gpu_sysext_path, gpu_sysext_json = sys.argv[1:12]
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -363,6 +458,21 @@ manifest = {
     "packaged_image": next(f for f in files if f["name"] == img_name),
     "files": files,
 }
+if gpu_sysext_path:
+    rep = json.loads(gpu_sysext_json)
+    sysext_name = os.path.basename(gpu_sysext_path)
+    sysext_entry = next(f for f in files if f["name"] == sysext_name)
+    features.append("gpu-sysext")
+    manifest["gpu_sysext"] = {
+        "name": sysext_name,
+        "bytes": sysext_entry["bytes"],
+        "sha256": sysext_entry["sha256"],
+        "extension_name": rep.get("extension_name"),
+        "branch": rep.get("branch"),
+        "driver_version": rep.get("driver_version"),
+        "kernel_release": rep.get("kernel_release"),
+        "kernel_abi_sha256": rep.get("kernel_abi_sha256"),
+    }
 
 with open(os.path.join(bundle_dir, "MANIFEST.json"), "w", encoding="utf-8") as out:
     json.dump(manifest, out, indent=2, sort_keys=False)

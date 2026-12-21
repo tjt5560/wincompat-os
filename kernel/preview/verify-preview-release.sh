@@ -4,9 +4,14 @@
 # bundle cleanliness, SHA256SUMS, MANIFEST.json schema, and Linux/Windows launchers.
 set -euo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
 SKIP_LAUNCHER_CHECK=0
 REQUIRE_SIDECAR=1
 STRICT_RELEASE=0
+REQUIRE_GPU_SYSEXT=0
+EXPECTED_KERNEL_ABI_FILE=""
+EXPECTED_KERNEL_ABI_SHA256=""
 TARGETS=()
 
 usage() {
@@ -17,6 +22,9 @@ Options:
   --skip-launcher-check   Skip invoking run-wcos-vm.sh --check (syntax/presence still checked)
   --allow-missing-sidecar Do not fail if an archive lacks a .sha256 sidecar file
   --strict-release        Publish gate: require git_dirty=false, valid git_commit, and .sha256 sidecars
+  --require-gpu-sysext    Require an ABI-locked GPU systemd-sysext .raw and manifest entry
+  --expected-kernel-abi-file PATH   Require GPU sysext ABI lockstep with MODULES_ABI.sha256 or Module.symvers
+  --expected-kernel-abi-sha256 HEX  Require GPU sysext ABI lockstep with this 64-hex SHA-256
   -h, --help              Show this help
 USAGE
 }
@@ -26,6 +34,17 @@ while [ "$#" -gt 0 ]; do
     --skip-launcher-check) SKIP_LAUNCHER_CHECK=1; shift ;;
     --allow-missing-sidecar) REQUIRE_SIDECAR=0; shift ;;
     --strict-release) STRICT_RELEASE=1; REQUIRE_SIDECAR=1; shift ;;
+    --require-gpu-sysext) REQUIRE_GPU_SYSEXT=1; shift ;;
+    --expected-kernel-abi-file)
+      [ $# -ge 2 ] || { echo "verify-preview-release: --expected-kernel-abi-file requires a path" >&2; exit 2; }
+      EXPECTED_KERNEL_ABI_FILE="$2"; shift 2 ;;
+    --expected-kernel-abi-file=*)
+      EXPECTED_KERNEL_ABI_FILE="${1#*=}"; shift ;;
+    --expected-kernel-abi-sha256)
+      [ $# -ge 2 ] || { echo "verify-preview-release: --expected-kernel-abi-sha256 requires a 64-hex sha256" >&2; exit 2; }
+      EXPECTED_KERNEL_ABI_SHA256="$2"; shift 2 ;;
+    --expected-kernel-abi-sha256=*)
+      EXPECTED_KERNEL_ABI_SHA256="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "verify-preview-release: unknown option: $1" >&2; exit 2 ;;
     *) TARGETS+=("$1"); shift ;;
@@ -35,6 +54,20 @@ done
 if [ "${#TARGETS[@]}" -eq 0 ]; then
   usage >&2
   exit 2
+fi
+
+RESOLVED_EXPECTED_ABI=""
+if [ -n "$EXPECTED_KERNEL_ABI_SHA256" ]; then
+  RESOLVED_EXPECTED_ABI="$EXPECTED_KERNEL_ABI_SHA256"
+elif [ -n "$EXPECTED_KERNEL_ABI_FILE" ]; then
+  [ -f "$EXPECTED_KERNEL_ABI_FILE" ] || { echo "verify-preview-release: ABI file not found: $EXPECTED_KERNEL_ABI_FILE" >&2; exit 2; }
+  fsize=$(wc -c < "$EXPECTED_KERNEL_ABI_FILE")
+  first_tok=$(awk 'NR==1 {print $1; exit}' "$EXPECTED_KERNEL_ABI_FILE")
+  if [ "$fsize" -le 128 ] && [[ "$first_tok" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    RESOLVED_EXPECTED_ABI="$first_tok"
+  else
+    RESOLVED_EXPECTED_ABI="$(sha256sum "$EXPECTED_KERNEL_ABI_FILE" | awk '{print $1}')"
+  fi
 fi
 
 PASS=0
@@ -73,7 +106,7 @@ verify_bundle_dir() {
   fi
 
   # 3. MANIFEST.json schema, cross-checks, and bundle cleanliness (no stray files)
-  if python3 - "$dir" "$STRICT_RELEASE" <<'PY'
+  if python3 - "$dir" "$STRICT_RELEASE" "$REQUIRE_GPU_SYSEXT" "$RESOLVED_EXPECTED_ABI" <<'PY'
 import hashlib
 import json
 import os
@@ -81,6 +114,8 @@ import sys
 
 bdir = sys.argv[1]
 strict_release = (sys.argv[2] == "1")
+require_gpu_sysext = (sys.argv[3] == "1")
+expected_abi = sys.argv[4].strip().lower()
 manifest_path = os.path.join(bdir, "MANIFEST.json")
 sums_path = os.path.join(bdir, "SHA256SUMS")
 
@@ -142,6 +177,30 @@ for entry in files_list:
     assert sums.get(name) == str(entry.get("sha256", "")).lower(), f"SHA256SUMS mismatch for {name}"
 
 expected_names = {"README.md", "run-wcos-vm.sh", "run-wcos-vm.ps1", img_name}
+gpu_sysext = m.get("gpu_sysext")
+if require_gpu_sysext:
+    assert isinstance(gpu_sysext, dict), "missing required gpu_sysext metadata in MANIFEST.json"
+if gpu_sysext is not None:
+    assert isinstance(gpu_sysext, dict), "gpu_sysext must be an object"
+    assert "gpu-sysext" in feats, "manifest with gpu_sysext must list 'gpu-sysext' in features"
+    sname = gpu_sysext.get("name", "")
+    assert isinstance(sname, str) and sname.endswith(".raw") and "/" not in sname, f"bad gpu_sysext.name: {sname!r}"
+    spath = os.path.join(bdir, sname)
+    assert os.path.isfile(spath), f"missing gpu_sysext file: {sname}"
+    assert os.path.getsize(spath) == gpu_sysext.get("bytes"), "gpu_sysext.bytes mismatch"
+    assert sums.get(sname) == str(gpu_sysext.get("sha256", "")).lower(), "gpu_sysext.sha256 mismatch vs SHA256SUMS"
+    for rk in ("extension_name", "branch", "driver_version", "kernel_release"):
+        assert isinstance(gpu_sysext.get(rk), str) and gpu_sysext[rk].strip(), f"missing gpu_sysext.{rk}"
+    assert gpu_sysext["kernel_release"] == m["kernel_version"], (
+        f"kernel lockstep mismatch: gpu_sysext.kernel_release={gpu_sysext['kernel_release']!r} "
+        f"!= manifest.kernel_version={m['kernel_version']!r}"
+    )
+    if expected_abi:
+        actual_abi = str(gpu_sysext.get("kernel_abi_sha256") or "").strip().lower()
+        assert actual_abi == expected_abi, (
+            f"kernel ABI lockstep mismatch: gpu_sysext.kernel_abi_sha256={actual_abi!r} != expected={expected_abi!r}"
+        )
+    expected_names.add(sname)
 assert manifest_names == expected_names, f"manifest files {sorted(manifest_names)} != expected {sorted(expected_names)}"
 expected_sums = expected_names | {"MANIFEST.json"}
 assert set(sums.keys()) == expected_sums, f"SHA256SUMS keys {sorted(sums.keys())} != expected {sorted(expected_sums)}"
@@ -156,6 +215,40 @@ PY
     ok "$label: MANIFEST.json schema, sizes, SHA256SUMS cross-check, and cleanliness OK"
   else
     fail "$label: MANIFEST.json schema or cleanliness check failed"
+  fi
+
+  # 3b. Opt-in GPU systemd-sysext .raw deep verification (kernel/ABI lockstep + ext4 contents)
+  local sysext_info=""
+  sysext_info="$(python3 - "$dir/MANIFEST.json" <<'PYINFO' 2>/dev/null || true
+import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+g = m.get("gpu_sysext")
+if isinstance(g, dict) and g.get("name"):
+    print(g["name"])
+    print(m.get("kernel_version", ""))
+    print(g.get("kernel_abi_sha256") or "")
+PYINFO
+  )"
+  if [ -n "$sysext_info" ]; then
+    local sx_name sx_kver sx_abi sx_verifier
+    sx_name="$(printf '%s\n' "$sysext_info" | sed -n '1p')"
+    sx_kver="$(printf '%s\n' "$sysext_info" | sed -n '2p')"
+    sx_abi="$(printf '%s\n' "$sysext_info" | sed -n '3p')"
+    sx_verifier="$ROOT/kernel/sysext/verify-gpu-sysext.py"
+    if [ ! -f "$sx_verifier" ]; then
+      fail "$label: verify-gpu-sysext.py missing at $sx_verifier"
+    else
+      local -a sx_args=(python3 "$sx_verifier" "$dir/$sx_name" --expected-kernel-release "$sx_kver")
+      local check_abi="${RESOLVED_EXPECTED_ABI:-$sx_abi}"
+      if [ -n "$check_abi" ]; then
+        sx_args+=(--expected-abi-sha256 "$check_abi")
+      fi
+      if "${sx_args[@]}" >/dev/null 2>&1; then
+        ok "$label: GPU sysext $sx_name verified (krelease=$sx_kver ABI lockstep OK)"
+      else
+        fail "$label: GPU sysext $sx_name failed verify-gpu-sysext.py"
+      fi
+    fi
   fi
 
   # 4. Linux launcher checks
