@@ -47,10 +47,10 @@ guest image, or virtio-gpu.** "Restricted socket" means one made with the `secur
 **Step 1: protect the desktop. Needed before any Windows app opens on it (Phase 3, criterion 2).**
 
 - A small program in the `wcos-user` session creates one restricted socket for Windows apps. Shell's session script starts it
-  before the shell, and it keeps running if only the shell restarts, so open Windows apps aren't affected. Only `wcos-app` can open it. The normal
-  socket stays in `/run/user/<uid>`, closed to other accounts.
+  before the shell, and it keeps running if only the shell restarts, so open Windows apps aren't affected. Only
+  `wcos-app` can open it. The normal socket stays in `/run/user/<uid>`, closed to other accounts.
 - Wine uses its Wayland driver. The launcher sets `WAYLAND_DISPLAY` to that socket and never passes `DISPLAY`, because Wine
-  picks X11 when both are available.
+  picks X11 when both are available. Today the launcher accepts `DISPLAY` from its caller; it must refuse it.
 - If the restricted socket can't be made, Windows apps don't open. There is no fallback to the normal socket. The
   launcher passes the reason to the desktop; Shell and Compat agree that message before criterion 2.
 - A Windows app chooses its own window title and app ID. The taskbar shows both as plain text and never uses them to decide
@@ -85,9 +85,11 @@ like that has been tested.
 1. **In the guest, as `wcos-app`:** the normal socket and labwc's X11 display are refused, all the interfaces above are hidden
    and refused, and the same requests from `wcos-user` succeed, so the test can tell the difference.
 2. **With Wine:** Notepad++ opens through its Wayland driver on the restricted socket, with no `DISPLAY` set.
-3. **Fail closed:** without the restricted socket, the app doesn't open and the user gets a reason.
-4. **Pin the hidden list:** the build fails if a labwc update offers restricted apps an interface not on our list.
-5. **Known gap:** a test records whether one Windows program can read and type into another in the same prefix. It is
+3. **Launcher:** a caller that passes `DISPLAY` is refused, and the app doesn't start.
+4. **Terminal:** the terminal check from [DN-0002](DN-0002-desktop-image.md) (test 6) passes for a Windows app opened from the desktop.
+5. **Fail closed:** without the restricted socket, the app doesn't open and the user gets a reason.
+6. **Pin the hidden list:** the build fails if a labwc update offers restricted apps an interface not on our list.
+7. **Known gap:** a test records whether one Windows program can read and type into another in the same prefix. It is
    reported as a gap, not a pass, until step 2.
 
 The scripts and raw output from the tests above are in the git-ignored `kernel/systemd-image/work/desktop-isolation-probe/`.
@@ -96,7 +98,7 @@ The scripts and raw output from the tests above are in the git-ignored `kernel/s
 
 | Team | Objection or "no objection" | Answer |
 |---|---|---|
-| Security | | |
+| Security | No objection once the launcher refuses `DISPLAY`, with a test, and the guest tests include the terminal check | Both added |
 | Compat | | |
 | Shell | No objection. Add who starts the socket, that names can't be trusted, and imitation as a known gap | All three added |
 | Testing | No objection | |

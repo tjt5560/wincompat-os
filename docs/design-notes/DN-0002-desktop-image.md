@@ -44,7 +44,9 @@ through wlroots and Mesa. 32-bit graphics libraries would add another 216 MiB, s
 **How the session starts**
 
 1. `graphical.target` starts `wcos-desktop.service`, a system unit with `User=wcos-user`, `PAMName=login` and `TTYPath=/dev/tty1`.
-   It replaces the login prompt on that terminal.
+   It replaces the login prompt on that terminal. Its input is `StandardInput=null` and its output goes to the journal, so `tty1`
+   only names the screen for `logind` and isn't the session's controlling terminal. Otherwise a Windows app started from the
+   desktop could inherit it and type into it.
 2. PAM registers the session with `systemd-logind` on `seat0`. That creates `/run/user/<uid>` and the user's D-Bus session.
 3. The unit runs `labwc -S <shell command>`. Shell owns that command and labwc's settings.
 4. The unit uses `Restart=always`, up to 5 times in 60 s. `labwc` exits with code 0 when its `-S` command ends, so `on-failure`
@@ -83,6 +85,9 @@ screenshot briefly, because a frame can reach the screen slightly after its line
 - **Licences:** `labwc` is approved (see the ruling). The other new packages are listed in
   [DESKTOP_PACKAGES.md](../../kernel/systemd-image/DESKTOP_PACKAGES.md) for the coordinator to check. One needs a decision:
   GTK 4 loads `liblzo2`, which is GPL-2-or-later.
+- **Terminal input:** the kernel has `CONFIG_LEGACY_TIOCSTI=y`, which lets a process type into its own controlling terminal. We turn it
+  off at the next kernel rebuild, as a second barrier. That `labwc` and `logind` work with `StandardInput=null` is expected from
+  the documentation and has to be shown at the first boot.
 - **No text on screen before the desktop:** the kernel has no framebuffer console, so the screen stays blank until labwc
   starts. Boot messages stay on the serial console.
 - **Memory:** the current default is 2 GiB. To be measured with the desktop running.
@@ -105,6 +110,9 @@ screenshot briefly, because a frame can reach the screen slightly after its line
    `input`.
 4. Screenshot with the taskbar, then with Start open, opened by a key press sent through QEMU.
 5. Kill labwc, then separately end the shell command normally: the session comes back both times, and nothing else fails.
+6. Terminal check: a process started from the desktop as `wcos-app`, through the launcher, has no controlling terminal and no
+   open terminal, and can't type into `tty1`. A control case on a scratch terminal, where typing works, shows the test can tell
+   the difference. With `CONFIG_LEGACY_TIOCSTI` off, the control has to run on a kernel that still has it.
 
 **Order:** this note accepted, licences approved, Phase 2 sign-off runs done, then a first boot with labwc and the spike's
 GTK taskbar. Shell's real taskbar and Start menu replace it when ready. Only then can criterion 1 be met.
@@ -115,7 +123,7 @@ GTK taskbar. Shell's real taskbar and Start menu replace it when ready. Only the
 |---|---|---|
 | Shell | No objection once three changes are in: `Restart=always`, `DISPLAY` unset by the start command, `fonts-dejavu-core` listed and checked | All three added |
 | Compat | No objection for criterion 1. Run the Wayland readiness check on the finished root folder. 32-bit graphics libraries can wait. Wine picks X11 when both displays are available, so say which one apps get | Check added. DN-0003 gives apps Wayland only |
-| Security | | |
+| Security | No objection once Windows apps can't inherit the desktop's terminal, with a guest test. Also turn off `CONFIG_LEGACY_TIOCSTI` at the next kernel rebuild | Added: no controlling terminal, test 6, and the kernel option as an open point |
 | Testing | No objection if the ready lines go to the serial console with position and size. `screendump` suits the test | Added |
 
 ## Coordinator ruling
