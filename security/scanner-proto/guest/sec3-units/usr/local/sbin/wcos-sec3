@@ -309,6 +309,9 @@ else
   jn=$(echo "$hj" | grep -a 'wcos-broker: SCAN app_id=' | grep -ac 'outcome=not_ready ')
   bnm=$(echo "$hj" | grep -a 'wcos-broker: BUS-NAME owned' | head -n1 | sed -n 's/.* ms=\([0-9]*\).*/\1/p')
   enm=$(echo "$hj" | grep -a 'wcos-broker: ENGINE ready' | head -n1 | sed -n 's/.* ms=\([0-9]*\).*/\1/p')
+  # "ENGINE ready ms" here includes the injected test delay ($NRD ms); it is NOT the engine load time. Report the rest
+  # separately so the two are never confused again.
+  enet='?'; case "$enm" in ''|*[!0-9]*) ;; *) enet=$(( enm - NRD )) ;; esac
   say "(4d) hook line: ${hook:-<none>}"
   say "(4d) journal: BUS-NAME ms=${bnm:-?} ENGINE ready ms=${enm:-?} line=${jr:-none}; first verdict SCAN line=${jv:-none}; not_ready SCAN lines=$jn"
   say "(4d) first verdict: ${fv:-<none>}; eicar: $eic"
@@ -325,7 +328,7 @@ else
   { [ -n "$jv" ] && [ -n "$jr" ] && [ "$jv" -gt "$jr" ]; } || bad="$bad verdict-logged-before-ENGINE-ready(ready=${jr:-none},verdict=${jv:-none})"
   [ "$jn" -ge 1 ] || bad="$bad no-outcome=not_ready-SCAN-line"
   if [ -z "$bad" ]; then
-    res broker-not-ready PASS "first_scan=NotReady waited_ms=$w not_ready_seen=$nrs first_verdict=clean after_start_ms=$(( tv - c0 )) eicar=malicious engine_delay_ms=$NRD ready_wait_ms=$NRW journal_not_ready=$jn verdict_after_ready=1 bus_name_ms=${bnm:-?} engine_ready_ms=${enm:-?}"
+    res broker-not-ready PASS "first_scan=NotReady waited_ms=$w not_ready_seen=$nrs first_verdict=clean after_start_ms=$(( tv - c0 )) eicar=malicious engine_delay_ms=$NRD ready_wait_ms=$NRW journal_not_ready=$jn verdict_after_ready=1 bus_name_ms=${bnm:-?} engine_ready_ms=${enm:-?} engine_ready_minus_delay_ms=$enet"
   else
     res broker-not-ready FAIL "not_ready_seen=$nrs other_errors=$other problems:$bad"
   fi

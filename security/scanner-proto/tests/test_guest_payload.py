@@ -441,7 +441,7 @@ class NotReadyCheck(unittest.TestCase):
         self.assertTrue(line.startswith("WCOS-SEC: broker-not-ready PASS first_scan=NotReady waited_ms=1600 not_ready_seen=2 "
                                         "first_verdict=clean "), line)
         self.assertRegex(line, r" eicar=malicious engine_delay_ms=15000 ready_wait_ms=1500 journal_not_ready=1 verdict_after_ready=1 "
-                               r"bus_name_ms=420 engine_ready_ms=17800$")
+                               r"bus_name_ms=420 engine_ready_ms=17800 engine_ready_minus_delay_ms=2800$")
         self.assertNotIn(" FAIL", out)
         # the drop-in existed while the broker was started, with exactly the two test-only variables, and is gone
         self.assertEqual(seen, "[Service]\nEnvironment=WCOS_BROKER_TEST_ENGINE_DELAY_MS=15000\n"

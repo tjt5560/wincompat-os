@@ -448,8 +448,9 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   Wayland/compositor packages mapped in `docs/compat/WINE_WAYLAND_READINESS.md` and run the native
   toolkit spike on a Wayland compositor (`virtio-gpu` DRM/evdev probe already passes in QEMU).
   Owners: Coordinator, Kernel, Compat. (est. start ~early Jan 2027)
-- **Engine load time** (about 15 s to become ready even under KVM) as a separate Security item.
-  (est. Jan 2027)
+- **Engine load time**: the earlier "about 15 s" was a misread test delay, not real load time. Normal
+  starts under KVM took 109 to 119 ms (4 runs, Dec 15 and 17) with the small test rule set. Remaining
+  Security item: measure again with a full-size rule set once one is chosen.
 
 ## 🗓️ Later
 - **Optional local AI add-on** *(design ready as research)*. A separate optional package, never in
@@ -511,7 +512,8 @@ All time ranges below are **rough estimates**. Detailed exit criteria are in
   image's own files; the engine worker runs unprivileged; a corrupted update slot boots the good
   one automatically; update checks carry no personal data and stop after opt-out.
 - **Depends on:** Phase 1 (systemd image, boot firewall, A/B groundwork).
-- **Main risks:** engine start-up time (about 15 s today); real-time scanning cost on older PCs;
+- **Main risks:** engine start-up time once a full-size rule set is loaded (about 0.1 s with today's
+  test rules); real-time scanning cost on older PCs;
   secure signing keys. Only EICAR and synthetic samples are used; a real malware lab needs explicit
   owner approval.
 
