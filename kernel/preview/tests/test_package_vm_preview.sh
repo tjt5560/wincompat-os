@@ -230,6 +230,9 @@ check "verify-preview-release --strict-release rejects git_dirty=true" bash -c '
 
 NOTES_OUT="$TMP/RELEASE_NOTES.md"
 check "generate-release-notes.sh succeeds with --allow-dirty on test archive" bash "$GEN_NOTES" --allow-dirty --output "$NOTES_OUT" "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz"
+for ghsa in GHSA-3jgj-3phh-hx5j GHSA-5rm9-cc37-35gq; do
+  check "release notes list known systemd issue $ghsa" grep -qF "https://github.com/systemd/systemd/security/advisories/$ghsa" "$NOTES_OUT"
+done
 check "generated release notes contain archive, sha256, and both launchers" python3 - "$NOTES_OUT" "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz.sha256" <<'PY'
 import sys
 md = open(sys.argv[1], encoding="utf-8").read()

@@ -211,6 +211,14 @@ lines += [
     "- **Performance:** Hardware virtualization (`kvm` on Linux/WSL2, `whpx` on Windows) boots in",
     "  under 10 seconds; software emulation (`tcg`) works without hardware virtualization but is",
     "  significantly slower.",
+    # Known security issues: re-check when the guest's systemd package changes (kernel/systemd-image/README.md).
+    "- **Known security issues (`systemd` 257.13, both low severity):** the Debian `systemd` package in",
+    "  these images lacks the upstream fixes for two denial-of-service bugs. A program already running",
+    "  inside the guest could stall PID 1, the main system process",
+    "  ([GHSA-3jgj-3phh-hx5j](https://github.com/systemd/systemd/security/advisories/GHSA-3jgj-3phh-hx5j)),",
+    "  or make `systemd` services use a large amount of memory",
+    "  ([GHSA-5rm9-cc37-35gq](https://github.com/systemd/systemd/security/advisories/GHSA-5rm9-cc37-35gq)).",
+    "  This comes from checking the source code; neither bug has been tried in the guest.",
     "- **License:** MPL-2.0 (see `OPEN_SOURCE.md` and `docs/CLEAN_ROOM_AND_IP_GUIDELINES.md`).",
     "",
 ]
