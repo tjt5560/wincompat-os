@@ -17,7 +17,9 @@ The scope then ends: the app never ran.
 
 Known limitation: CMD is "wine EXE", so the kernel execs wine and wine opens EXE by path afterwards;
 execveat(fd, "", ..., AT_EMPTY_PATH) would exec the scanned file itself, which is not what runs here.
-The window between the last re-stat and wine's own open() is the one the M2 FAN_OPEN_EXEC_PERM check closes.
+The window between the last re-stat and wine's own open() stays open. FAN_OPEN_EXEC_PERM can't close it, because wine
+opens EXE as an ordinary file; the M2 hook isn't chosen yet (SCAN_HOOK.md section 1). For the same reason a program
+that EXE starts from inside wine doesn't come through here, so it isn't scanned.
 
 NotReady (engine still loading) is retried by wcos_scan.ScanHook for at most 5 s in total, then this step blocks
 with "scan engine starting" (exit 126). It never allows.
