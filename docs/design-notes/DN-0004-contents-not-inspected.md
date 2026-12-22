@@ -4,7 +4,7 @@
 - date: 2026-12-22
 - proposing team: Security
 - teams affected: Shell (shows it), Testing (contract test), Compat (no change expected), Kernel (no change expected)
-- status: in objection round
+- status: accepted 2026-12-22
 
 ## Problem
 
@@ -91,12 +91,13 @@ people to ignore warnings. The status line for `ready` can stay as it is.
 ## A bigger gap this doesn't close
 
 The mark says the packed contents weren't checked. It doesn't mean they get checked later. A program that an installer leaves on
-disk is scanned when the desktop starts it through the launcher. If the installer starts it from inside Wine, that start most likely
-isn't scanned, because Wine opens the file itself and our launcher never sees it. DLLs aren't scanned either.
+disk is scanned when the desktop starts it through the launcher. A program that another Windows program starts isn't scanned, because
+Wine opens the file itself and our launcher never sees it. DLLs aren't scanned either. **We have no tested fix for this yet.**
 
-The check planned for M2, `FAN_OPEN_EXEC_PERM`, most likely won't help. It fires when Linux executes a file, and here that is Wine's
-loader. `FAN_OPEN_PERM` covers ordinary opens, DLLs included, but fires far more often, so its cost has to be measured. All of this comes
-from how Wine and fanotify work. Compat and Kernel will test it in the guest, and the M2 hook is chosen after that.
+The check planned for M2, `FAN_OPEN_EXEC_PERM`, wouldn't catch it. It fires when Linux executes a file, and Compat measured that Wine
+only opens these files: a program, the program it started and a DLL got ordinary opens and no execute opens in 3 of 3 runs, with our
+Wine version on the test PC's own kernel ([scan hook notes](../compat/SCAN_HOOK.md)). `FAN_OPEN_PERM` covers ordinary opens, DLLs
+included, but fires far more often. The test still has to be repeated on our kernel and the cost measured before the M2 hook is chosen.
 
 `.msi` files don't reach the scanner through the launcher today, because it refuses anything that isn't a Windows program. The `msi`
 value covers other scans. Opening them through `msiexec` would need its own scan of the package first.
@@ -133,4 +134,5 @@ value covers other scans. Opening them through `msiexec` would need its own scan
 
 ## Coordinator ruling
 
-Open. No code until it is accepted.
+Accepted, Dec 22, 2026, as updated in `2367537`. Entries stay as a dated history until the broker restarts, because an app must not
+be able to clear its own warning; this replaces an earlier ruling that a later scan clears the entry. Shell can still adjust the text.
