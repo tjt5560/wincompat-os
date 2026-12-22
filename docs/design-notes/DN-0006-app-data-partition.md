@@ -91,7 +91,7 @@ Host: partition positions, sizes, IDs and the 200 MiB check. Guest, one box slot
 | Security | | |
 | Compat | | |
 | Shell | | |
-| Testing | No objection. Six additions to the tests. (1) A full partition: the system starts, the health check passes, an app's write fails with a clear error, and an update still works. (2) A damaged filesystem, not only a missing partition: the same result as test 4, and the data isn't wiped. (3) The partition appears late, at 130 s, as in the `/efi` test: the desktop and apps then start by themselves. (4) In the missing and damaged cases, nothing is written under the three mount points on the system partition. (5) Test 2 also covers the time before the mount. (6) All 24 pinned apps pass on the new layout before it becomes the default. Our corpus and launcher tests put files in these folders, so we rerun them on the new layout too | |
+| Testing | No objection. Six additions to the tests. (1) A full partition: the system starts, the health check passes, an app's write fails with a clear error, and an update still works. (2) A damaged filesystem, not only a missing partition: the same result as test 4, and the data isn't wiped. (3) The partition appears late, at 130 s, as in the `/efi` test: the desktop and apps then start by themselves. (4) In the missing and damaged cases, nothing is written under the three mount points on the system partition. (5) Test 2 also covers the time before the mount. (6) All 24 pinned apps pass on the new layout before it becomes the default. Our corpus and launcher tests put files in these folders, so we rerun them on the new layout too | Kernel: all six accepted. (1) joins test 8. In (2) the partition is never reformatted automatically |
 
 ## Coordinator ruling
 
