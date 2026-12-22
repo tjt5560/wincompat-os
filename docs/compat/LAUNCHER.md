@@ -222,7 +222,8 @@ ordinary login sessions do not match the guard. (Inside the scope, `WCOS_RUN_PRO
 for `--dry-run` tests.)
 
 A Windows program started with Wine's own `CreateProcess` doesn't hit binfmt, so `wcos-run` never sees it and it isn't
-scanned. It should stay in the parent's scope, but we haven't checked that in the guest (`SCAN_HOOK.md` section 1).
+scanned. It does stay in the parent's scope: checked in the guest on Dec 22, 2026, in 4 of 4 starts
+(`compat/launcher/guest/child-start/`, and `SCAN_HOOK.md` section 1).
 
 ## 8. Firewall ordering (for the security suite)
 

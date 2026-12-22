@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Guest check, TEST ONLY: start parent.exe through the real launcher and count the broker's scans.
+
+Three launches with wcos-run by name, then one where the kernel executes parent.exe itself (binfmt), which is the
+control for the execute-open count. Expected each time: one scan, and the child in the parent's scope."""
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+APP = "/opt/wcos-child-start"
+FILES = ["parent.exe", "child.exe", "childstart.dll"]
+SCAN = re.compile(r"wcos-broker: SCAN app_id=(\S+) reason=(\S+) .*?outcome=(\S+)")
+WATCH = re.compile(r"^WATCH (\S+) open=(\d+) open_exec=(\d+)$", re.M)
+SCOPE = re.compile(r"^/wcos\.slice/app-([a-z0-9_-]+)\.scope$")
+
+
+def say(msg):
+    print("CHILDSTART-GUEST: " + msg, flush=True)
+
+
+def judge(name, rc, out, scans, scopes):
+    """-> list of problems. scans: [(app_id, reason, outcome)], scopes: {exe name: set of cgroup paths}."""
+    bad = []
+    if rc != 0 or "CHILDSTART OK" not in out:
+        return ["the test program failed (rc=%s)" % rc]
+    if len(scans) != 1 or scans[0][2] != "clean":
+        bad.append("expected 1 clean scan, got %s" % scans)
+    par, kid = scopes.get("parent.exe", set()), scopes.get("child.exe", set())
+    if len(kid) != 1 or kid != par or not SCOPE.match(next(iter(kid))):
+        bad.append("child not only in the parent's app scope: parent=%s child=%s" % (sorted(par), sorted(kid)))
+    elif scans and SCOPE.match(next(iter(kid))).group(1) != scans[0][0]:
+        bad.append("scan app_id differs from the scope")
+    seen = {f: (int(o), int(x)) for f, o, x in WATCH.findall(out)}
+    if set(seen) != set(FILES):
+        return bad + ["missing WATCH lines"]
+    for f in FILES:
+        want_exec = name == "binfmt" and f == "parent.exe"
+        if seen[f][0] < 1 or (seen[f][1] > 0) != want_exec:
+            bad.append("%s open=%d open_exec=%d" % ((f,) + seen[f]))
+    return bad
+
+
+def scan_scopes(stop, scopes):
+    """Note the scope of each Wine process running one of our programs (not the launcher or the scan step)."""
+    while not stop.is_set():
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open("/proc/%s/cmdline" % pid, "rb") as fh:
+                    cmd = fh.read().decode("utf-8", "replace")
+                if "wcos-" in cmd.replace("wcos-child-start", "") or "watch_opens" in cmd or "runuser" in cmd:
+                    continue
+                for f in FILES[:2]:
+                    if f in cmd:
+                        with open("/proc/%s/cgroup" % pid) as fh:
+                            scopes.setdefault(f, set()).add(fh.read().strip().split("::", 1)[-1])
+            except OSError:
+                pass
+        time.sleep(0.05)
+
+
+def sh(*cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def main():
+    problems = 0
+    say("kernel %s, %s" % (os.uname().release, sh("/usr/bin/wine", "--version").stdout.strip()))
+    paths = [os.path.join(APP, f) for f in FILES]
+    for name in ("run1", "run2", "run3", "binfmt"):
+        cur = re.search(r"cursor: (\S+)", sh("journalctl", "-n0", "--show-cursor", "--no-pager").stdout).group(1)
+        cmd = ["runuser", "-u", "wcos-user", "--"] + ([] if name == "binfmt" else ["/usr/bin/wcos-run"]) + [paths[0]]
+        stop, scopes = threading.Event(), {}
+        th = threading.Thread(target=scan_scopes, args=(stop, scopes))
+        th.start()
+        t0 = time.time()
+        # Output goes to a file: Wine's background processes can keep a pipe open long after the program has ended.
+        with open("/run/wcos-child-start.out", "w+", errors="replace") as fh:
+            try:
+                rc = subprocess.run(["python3", os.path.join(APP, "watch_opens.py")] + paths + ["--"] + cmd, cwd="/",
+                                    stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, timeout=120).returncode
+            except subprocess.TimeoutExpired:
+                rc = "timeout"
+            fh.seek(0)
+            out = fh.read()
+        stop.set()
+        th.join()
+        time.sleep(3)  # journald is asynchronous
+        scans = SCAN.findall(sh("journalctl", "--no-pager", "-o", "cat", "--after-cursor=" + cur).stdout)
+        for line in out.splitlines():
+            say("%s | %s" % (name, line))
+        for s in scans:
+            say("%s SCAN app_id=%s reason=%s outcome=%s" % ((name,) + s))
+        for f in FILES[:2]:
+            say("%s scope %s %s" % (name, f, " ".join(sorted(scopes.get(f, {"none"})))))
+        bad = judge(name, rc, out, scans, scopes)
+        problems += bool(bad)
+        say("%s %s scans=%d seconds=%.1f %s" % (name, "FAIL" if bad else "PASS", len(scans), time.time() - t0 - 3, "; ".join(bad)))
+    say("RESULT %s" % ("FAIL" if problems else "PASS"))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

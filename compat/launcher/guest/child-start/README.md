@@ -22,12 +22,27 @@ So the kernel never executes these files; Wine opens them. `wcos-run` can't see 
 either. This used the notify-only events, so it says nothing about the cost or behaviour of blocking on every open.
 The kernel can merge repeated events, so read the open counts as "at least".
 
-## Planned guest check (not run yet)
+## Result in the guest (Dec 22, 2026)
 
+One boot on the test PC with hardware virtualization (KVM): our kernel 7.3.9-wcos, Wine 10.0~repack-6, preview image
+`12fe644e`, and the launcher and scan broker already in that image. All four starts passed. Three used `wcos-run` by
+name. In the fourth the kernel executed `parent.exe` itself, as the control for execute opens.
 
-1. Put the three files in one folder in the guest and start `parent.exe` through `wcos-run`.
-2. For each file, note whether `FAN_OPEN_EXEC_PERM` and `FAN_OPEN_PERM` fire, and how much time `FAN_OPEN_PERM` adds.
-3. Count the broker's `SCAN` lines. We expect one, for `parent.exe`. More would mean our reading of Wine is wrong.
-4. Check that `child.exe` runs in the parent's `app-<id>.scope`.
+| Start | Broker scans | `parent.exe` opens / execute | `child.exe` | `childstart.dll` |
+|---|---|---|---|---|
+| `wcos-run`, 3 times, same each time | 1, for `parent.exe` | 6 / 0 | 2 / 0 | 1 / 0 |
+| executed by the kernel (binfmt) | 1, for `parent.exe` | 7 / 1 | 2 / 0 | 1 / 0 |
+
+- **The second program and the DLL are not scanned.** An execute-only kernel check wouldn't see them either.
+- **The second program stays in the first one's scope**, `app-parent-exe-2b2cfcf70e740d4a.scope`, so it is under the
+  same firewall scope.
+- **Not tested:** blocking, the slowdown from checking every open, and other ways to start a program.
+
+An earlier boot stalled in the first start and gave no result. The check read the output through a pipe, and Wine's
+background processes most likely kept it open. Writing to a file instead fixed it.
+
+Run it with `compat/launcher/tests/child-start-guest-test.sh IMAGE BOOT_SCRIPT OUTDIR`, with `QEMU_ACCEL=kvm` where
+available. The image isn't changed. Log SHA-256: `da02af43ca99fb7e5c9cc8b21801a65ce3e6120ca5a10bb5fe705ce48b214931`
+(serial log, kept on the test PC, not in git).
 
 Build with `make` here. The output goes to `compat/launcher/work/child-start/`, which git ignores.

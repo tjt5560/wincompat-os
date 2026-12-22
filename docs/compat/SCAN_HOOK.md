@@ -30,7 +30,8 @@ Pre-exec, before Wine maps the PE:
   Windows program as an ordinary file. `FAN_OPEN_PERM` covers ordinary opens (DLLs too) but fires much more often.
   The choice is open. Measured on the test PC's Debian with our Wine version (10.0~repack-6) and the matching
   notify-only events: a program, the program it started and a DLL it loaded all got ordinary opens and no execute
-  opens, in 3 of 3 runs. See `compat/launcher/guest/child-start/`. Not yet repeated on our kernel in the guest.
+  opens, in 3 of 3 runs. See `compat/launcher/guest/child-start/`. Repeated on our kernel in
+  the guest through the launcher: one scan per start, for the first program only, and no execute opens for the child or DLL.
 - **Later milestones:** M2 adds a kernel-side check, hook not chosen yet (see above). Hooks on DLL loads
   and file opens inside Wine, and an AMSI-style provider for buffers, are future work.
 
