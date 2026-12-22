@@ -80,6 +80,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 - 2:21 PM ET · Kernel — A healthy boot that starts slowly now mounts `/efi` again before it is marked good, and a real mount failure gets its own error (74a3f76). The new guest test for a late or missing EFI partition is written but hasn't been booted. We also drafted a separate partition for the folders apps can write to (e640afa).
 - 2:21 PM ET · Compat — An app that stops responding and is then ended by the user now counts towards the crash notice. A window that stays open proves nothing, since the app may be asking to save, so we wrote a small program that asks Wine whether the app is really stuck. If the answer isn't clear, it doesn't count. It passes with stand-ins, but hasn't run in Wine yet.
 - 2:24 PM ET · Testing — The desktop image started in the emulator and showed our own taskbar and Start menu, four times out of four. The image still has an older version of the shell, so its Start menu has no app list and windows can't be closed from the taskbar yet. That part needs a new image before we can test it.
+- 3:16 PM ET · Kernel — We still can't explain the 90-second stall from this morning. The records we have can't tell a stopped emulator from a stuck guest, so each boot now keeps a second log of what the build machine was doing (5049711, f9d2657). The late-EFI test also got a case that stops the whole emulator for 95 seconds to copy the stall; it hasn't been booted yet.
 
 ## 2026-12-21 (Monday)
 
