@@ -46,10 +46,15 @@ guest image, or virtio-gpu.** "Restricted socket" means one made with the `secur
 
 **Step 1: protect the desktop. Needed before any Windows app opens on it (Phase 3, criterion 2).**
 
-- A small program in the `wcos-user` session creates one restricted socket for Windows apps. Only `wcos-app` can open it. The normal
+- A small program in the `wcos-user` session creates one restricted socket for Windows apps. Shell's session script starts it
+  before the shell, and it keeps running if only the shell restarts, so open Windows apps aren't affected. Only `wcos-app` can open it. The normal
   socket stays in `/run/user/<uid>`, closed to other accounts.
-- Wine uses its Wayland driver. The launcher sets `WAYLAND_DISPLAY` to that socket and never passes `DISPLAY`.
-- If the restricted socket can't be made, Windows apps don't open. There is no fallback to the normal socket.
+- Wine uses its Wayland driver. The launcher sets `WAYLAND_DISPLAY` to that socket and never passes `DISPLAY`, because Wine
+  picks X11 when both are available.
+- If the restricted socket can't be made, Windows apps don't open. There is no fallback to the normal socket. The
+  launcher passes the reason to the desktop; Shell and Compat agree that message before criterion 2.
+- A Windows app chooses its own window title and app ID. The taskbar shows both as plain text and never uses them to decide
+  trust or show a security status.
 - An app that only works through X11 gets its own Xwayland on the restricted socket, never labwc's shared one. That Xwayland shows
   the app inside one plain outer window, so it is a stopgap and waits until an app needs it.
 
@@ -62,6 +67,10 @@ to share data. A restricted socket for each app only helps once this exists.
 
 **Until step 2 is done, we can say "Windows apps can't capture or control the desktop", once the guest tests pass. We can't say
 "Windows apps are isolated from each other".**
+
+**Imitation stays a known gap in both steps.** A full-screen app can still copy the desktop or a login prompt, so "can't capture
+or control" must not be read as "can't imitate". Shell will look at a key that always brings back the real desktop. Nothing
+like that has been tested.
 
 ## Alternatives
 
@@ -89,8 +98,8 @@ The scripts and raw output from the tests above are in the git-ignored `kernel/s
 |---|---|---|
 | Security | | |
 | Compat | | |
-| Shell | | |
-| Testing | | |
+| Shell | No objection. Add who starts the socket, that names can't be trusted, and imitation as a known gap | All three added |
+| Testing | No objection | |
 
 ## Coordinator ruling
 

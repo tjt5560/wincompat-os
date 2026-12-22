@@ -5,7 +5,7 @@
 - proposing team: Kernel
 - teams affected: Shell (session command, packages), Compat (Windows app windows), Security (what apps may reach on the
   desktop), Testing (screenshot test)
-- status: in objection round
+- status: approved in direction; in objection round; not to be built yet (see the ruling)
 
 ## Problem
 
@@ -26,7 +26,7 @@ existing images and their package lists don't change.
 | Login session | `libpam-systemd`, `dbus-user-session` |
 | Compositor | `labwc` 0.8.3, which brings in wlroots, `libseat1` and `xwayland` |
 | Drawing | `libegl1`, `libgles2`, `libgl1-mesa-dri` |
-| Shell | `libgtk-4-1`, `libgtk4-layer-shell0`, `at-spi2-core`, `fonts-inter` |
+| Shell | `libgtk-4-1`, `libgtk4-layer-shell0`, `at-spi2-core`, `fonts-inter`, and `fonts-dejavu-core` as the fallback font (already in the Wine image) |
 
 Left out: a login manager, `seatd`, 32-bit graphics libraries, Vulkan drivers, audio and `grim`.
 
@@ -47,10 +47,13 @@ through wlroots and Mesa. 32-bit graphics libraries would add another 216 MiB, s
    It replaces the login prompt on that terminal.
 2. PAM registers the session with `systemd-logind` on `seat0`. That creates `/run/user/<uid>` and the user's D-Bus session.
 3. The unit runs `labwc -S <shell command>`. Shell owns that command and labwc's settings.
-4. If the session fails, `systemd` restarts it, up to 5 times in 60 s. The serial console and the existing self-test keep
-   working either way.
+4. The unit uses `Restart=always`, up to 5 times in 60 s. `labwc` exits with code 0 when its `-S` command ends, so `on-failure`
+   wouldn't bring the desktop back. Shell's start command restarts the shell after a crash, and exits if it keeps crashing
+   so `systemd` takes over. The serial console and the existing self-test keep working either way.
 
-This signs in without a password, so it is for the test image only. A real login screen needs its own note.
+This signs in without a password, so the image is for testing only. Its root filesystem gets the label `WCOS-TEST-ONLY`,
+and release packaging and both release checks refuse any image with that label, whatever the file is called
+(`kernel/preview/check_test_only.py`). The build must set the label when `WCOS_DESKTOP=1`. A real login screen needs its own note.
 
 **No root**
 
@@ -64,8 +67,10 @@ This signs in without a password, so it is for the test image only. A real login
 session with a GPU.
 
 **Screenshot.** The test asks QEMU for a `screendump`. It captures what the virtual screen shows, needs no screenshot tool in
-the image, and also catches a blank screen. The shell prints a ready line to the journal after its first frame, so the
-test doesn't guess with a timer.
+the image, and also catches a blank screen. Shell prints two
+lines to the serial console, each once that part is drawn, with its position and size in screen pixels:
+`WCOS-SHELL-READY X Y W H` for the taskbar and `WCOS-SHELL-START-OPEN X Y W H` for the Start menu. The test still retries the
+screenshot briefly, because a frame can reach the screen slightly after its line prints.
 
 ## Open points
 
@@ -73,9 +78,11 @@ test doesn't guess with a timer.
   `wcos-user`'s `/run/user` folder, so they can't reach the compositor. Simply opening that socket to them would also let any app
   take screenshots, control other windows and send fake key presses. [DN-0003](DN-0003-app-isolation.md) proposes a
   restricted socket for `wcos-app` instead.
-- **Xwayland** is a hard dependency of `labwc`. The first version sets no `DISPLAY` for apps.
-- **Licences:** `labwc` is GPL-2 and isn't in `LICENSE_ALLOWLIST.md` yet. It would run as a separate, unmodified Debian program.
-  It needs the coordinator's OK before it goes into an image. The other new packages need the same check.
+- **Xwayland** is a hard dependency of `labwc`. It sets `DISPLAY=:0` itself, so Shell's start command unsets it for
+  the shell and the apps it starts. That is not a security barrier: Xwayland is still there.
+- **Licences:** `labwc` is approved (see the ruling). The other new packages are listed in
+  [DESKTOP_PACKAGES.md](../../kernel/systemd-image/DESKTOP_PACKAGES.md) for the coordinator to check. One needs a decision:
+  GTK 4 loads `liblzo2`, which is GPL-2-or-later.
 - **No text on screen before the desktop:** the kernel has no framebuffer console, so the screen stays blank until labwc
   starts. Boot messages stay on the serial console.
 - **Memory:** the current default is 2 GiB. To be measured with the desktop running.
@@ -89,13 +96,15 @@ test doesn't guess with a timer.
 
 ## Tests
 
-1. Build check: every package is present, and the two existing images keep their package lists.
+1. Build check: every package is present, including `fonts-dejavu-core`; the root label is `WCOS-TEST-ONLY`;
+   `compat/apps/wayland_readiness.py --rootfs <dir> --require-wayland-ready` passes; and the two existing images keep their
+   package lists.
 2. Boot under KVM and in emulation, without root on the host: `WCOS-SYSTEMD-OK`, no failed units, and the broker checks still
    pass.
 3. Session check: labwc and the shell run as `wcos-user`, the session is active on `seat0`, and the account is in neither `video` nor
    `input`.
 4. Screenshot with the taskbar, then with Start open, opened by a key press sent through QEMU.
-5. Kill labwc: the session comes back, and nothing else fails.
+5. Kill labwc, then separately end the shell command normally: the session comes back both times, and nothing else fails.
 
 **Order:** this note accepted, licences approved, Phase 2 sign-off runs done, then a first boot with labwc and the spike's
 GTK taskbar. Shell's real taskbar and Start menu replace it when ready. Only then can criterion 1 be met.
@@ -104,11 +113,18 @@ GTK taskbar. Shell's real taskbar and Start menu replace it when ready. Only the
 
 | Team | Objection or "no objection" | Answer |
 |---|---|---|
-| Shell | | |
-| Compat | | |
+| Shell | No objection once three changes are in: `Restart=always`, `DISPLAY` unset by the start command, `fonts-dejavu-core` listed and checked | All three added |
+| Compat | No objection for criterion 1. Run the Wayland readiness check on the finished root folder. 32-bit graphics libraries can wait. Wine picks X11 when both displays are available, so say which one apps get | Check added. DN-0003 gives apps Wayland only |
 | Security | | |
-| Testing | | |
+| Testing | No objection if the ready lines go to the serial console with position and size. `screendump` suits the test | Added |
 
 ## Coordinator ruling
 
-Pending. Nothing is built until then.
+Dec 22, 2026: approved in direction. Not to be built until every team has answered, the Phase 2 sign-off runs are done and
+the coordinator gives the final go-ahead.
+
+- `labwc` is approved as a separate, unmodified Debian program, never linked into our code. Its licence text and matching
+  source must be available with any image we ship.
+- `grim` stays out; the test uses QEMU's `screendump`.
+- The image is for testing only. Release packaging must refuse it, with a test.
+- Windows apps get no display access in this version. The isolation note comes first.
