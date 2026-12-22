@@ -145,7 +145,7 @@ Shipped with the code, all in the guest:
 ## Objection round
 | Team | Objection or "no objection" | Answer |
 |---|---|---|
-| Kernel | | |
+| Kernel | No objection. App-writable places can go on a third partition: `/home`, `/var/lib/wcos-app` and `/var/tmp`. `/tmp`, `/dev/shm` and `/run` are already separate `tmpfs` mounts and need marks too. Programs shipped in the image stay on the system filesystem, so rule 3 must cover them. Nothing is built yet | |
 | Compat | | |
 | Shell | | |
 | Testing | | |
