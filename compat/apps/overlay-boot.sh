@@ -30,7 +30,7 @@ judge() {  # LOG
   if [ "$KIND" = suite ]; then last="$(grep -o 'WCOS-WINE: summary [0-9]* passed, [0-9]* failed.*' <<<"$log" | tail -n1)"
   else last="$(grep -o 'PROBE total ok=[0-9]* crash=[0-9]* other=[0-9]*' <<<"$log" | tail -n1)"; fi
   bad() { echo "OVERLAY-BOOT: INVALID $1 (cpu=$CPU)"; exit 2; }
-  case ",$CPU," in *,avx2=off,*|*,-avx2,*) want=off;; ,max,*) want=on;; *) want=any;; esac
+  case ",$CPU," in *,avx2=off,*|*,-avx2,*|,Westmere*|,Nehalem*|,qemu64*) want=off;; ,max,*) want=on;; *) want=any;; esac
   [ -n "$avx" ] || bad "no WCOS-CPU line"
   [ "$want" = off ] && [ "$avx" -ne 0 ] && bad "guest still reports AVX2"
   [ "$want" = on ] && [ "$avx" -eq 0 ] && bad "guest reports no AVX2"

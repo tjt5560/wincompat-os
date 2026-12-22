@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory() as td:
         ("clean run with AVX2 off passes", (log(), OFF), 0),
         ("failed checks fail", (bad, OFF), 1),
         ("AVX2 still on is invalid", (log(4), OFF), 2),
+        ("a Westmere guest without AVX2 passes", (log(), "Westmere"), 0),
+        ("a Westmere guest with AVX2 is invalid", (log(4), "Westmere"), 2),
         ("-cpu max without AVX2 is invalid", (log(0), "max"), 2),
         ("no CPU line is invalid", (log().split("\r\n", 1)[1], OFF), 2),
         ("no non-root marker is invalid", (log(root="PHASE1-NONROOT: uid 0 FAIL"), OFF), 2),
