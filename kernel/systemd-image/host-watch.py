@@ -55,6 +55,16 @@ def threads(pid):
     return out
 
 
+def pressure():
+    """Seconds since boot in which every runnable task waited for memory or disk; a jump means the machine was starved."""
+    out = []
+    for kind in ("memory", "io"):
+        for line in read(f"/proc/pressure/{kind}").splitlines():
+            if line.startswith("full"):
+                out.append(f"{kind}-wait {int(line.rpartition('=')[2]) / 1e6:.1f}s")
+    return " ".join(out) or "no pressure data"
+
+
 def forks():
     try:
         r = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=5)
@@ -116,7 +126,7 @@ def main(marker, log, out, sock=None):
         w, m = time.time(), time.monotonic()
         used = cpu(read(f"/proc/{pid}/stat"))[1]
         if m - mono > STEP + 2 or abs((w - wall) - (m - mono)) > 1:
-            note("GAP", f"expected {STEP:g}s: wall {w - wall:+.1f}s, monotonic {m - mono:+.1f}s, QEMU CPU {used - last_cpu:+.1f}s")
+            note("GAP", f"expected {STEP:g}s: wall {w - wall:+.1f}s, monotonic {m - mono:+.1f}s, QEMU CPU {used - last_cpu:+.1f}s, {pressure()}")
             now = forks()
             new_forks(now, seen, note)
             seen = now if now is not None else seen
@@ -127,11 +137,11 @@ def main(marker, log, out, sock=None):
             n = size
         if n != size:
             if dumped:
-                note("QUIET", f"ended after {m - grew:.0f}s, QEMU CPU {used - quiet_cpu:.1f}s in total since the last output")
+                note("QUIET", f"ended after {m - grew:.0f}s, QEMU CPU {used - quiet_cpu:.1f}s in total since the last output, {pressure()}")
             size, grew, next_note, dumped, quiet_cpu = n, m, m + QUIET, False, used
         elif m >= next_note:
             note("QUIET", f"{m - grew:.0f}s at byte {size}, QEMU CPU {used - quiet_cpu:.1f}s since the last output, "
-                          f"load {read('/proc/loadavg').strip()}, " + " ".join(threads(pid)))
+                          f"load {read('/proc/loadavg').strip()}, {pressure()}, " + " ".join(threads(pid)))
             if sock and not dumped:
                 note("REGS", registers(sock))
             dumped, next_note = True, m + 10

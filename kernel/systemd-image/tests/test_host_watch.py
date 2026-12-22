@@ -38,6 +38,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertRegex(text, r"QUIET \d+s at byte 6, QEMU CPU 0\.[01]s since the last output, load ")
         self.assertIn("=S,", text)
+        self.assertRegex(text, r"memory-wait \d+\.\ds io-wait \d+\.\ds|no pressure data")
 
     def test_spinning_process_shows_cpu_use(self):
         _, text = watch("while True: pass")

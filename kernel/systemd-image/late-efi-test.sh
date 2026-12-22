@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Boots a copy of the systemd image whose EFI partition stays hidden from systemd, so that the first wait for
-# /efi times out (90 s). Not root: the hiding rule is written into the copy with debugfs. Two QEMU boots.
+# /efi times out (90 s). Not root: the hiding rule is written into the copy with debugfs. Three QEMU boots.
 #   late:  the partition appears at 130 s. The healthy boot must still be marked good.
 #   never: it never appears. The health check must still pass, with a separate WCOS-EFI error, and the boot
 #          must not be marked good.
-# Usage: late-efi-test.sh [IMAGE]   (default work/wcos-systemd.img). MODES="late never" picks the cases.
+#   freeze: nothing is hidden, but the whole QEMU process is stopped for 95 s before systemd finds its devices.
+#          This copies the stall seen once on Dec 22. The healthy boot must still be marked good.
+# Usage: late-efi-test.sh [IMAGE]   (default work/wcos-systemd.img). MODES="late never freeze" picks the cases.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"; IMG="${1:-$WORK/wcos-systemd.img}"
 ESP=c12a7328-0000-4000-8000-00000000e5b0
@@ -18,6 +20,16 @@ res() { if [ "$2" = 0 ]; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((f
 has() { grep -aEq "$2" "$CLEAN"; res "$1" $?; }
 hasnt() { ! grep -aEq "$2" "$CLEAN"; res "$1" $?; }
 
+# Stops QEMU for 95 s as soon as systemd waits for its devices (their limit is 90 s), then lets it go on.
+freeze() {
+  local pid=""
+  until grep -aq "Expecting device" "$LOG" 2>/dev/null; do sleep 0.1; done
+  pid=$(pgrep -f "^qemu-system-x86_64 .*-serial file:$LOG( |\$)" | head -1)
+  [ -n "$pid" ] && kill -STOP "$pid" || return 1
+  trap 'kill -CONT "$pid" 2>/dev/null' EXIT; trap 'exit 1' TERM
+  sleep 95; kill -CONT "$pid" && touch "$T/froze"
+}
+
 # 99-zz: after 99-systemd.rules, so nothing sets the partition ready again
 cat > "$T/rule" <<EOF
 SUBSYSTEM=="block", ENV{ID_PART_ENTRY_UUID}=="$ESP", TEST!="/run/wcos-efi-now", ENV{SYSTEMD_READY}="0"
@@ -29,25 +41,37 @@ Description=Test only: show the EFI partition late
 ExecStart=/bin/sh -c 'while [ "\$\$(cut -d. -f1 /proc/uptime)" -lt 130 ]; do sleep 1; done; touch /run/wcos-efi-now; echo "WCOS-LATE-EFI: partition shown"; udevadm trigger --action=change --subsystem-match=block'
 StandardOutput=journal+console
 EOF
-for mode in ${MODES:-late never}; do
+for mode in ${MODES:-late never freeze}; do
   echo "== $mode"
   D="$T/disk.img"; rm -f "$D"; cp --sparse=always --reflink=auto "$IMG" "$D"; chmod u+w "$D"
-  { echo "cd /etc/udev/rules.d"; echo "write $T/rule 99-zz-wcos-late-efi.rules"
-    if [ "$mode" = late ]; then
-      echo "cd /etc/systemd/system"; echo "write $T/unit wcos-late-efi.service"
-      echo "symlink multi-user.target.wants/wcos-late-efi.service /etc/systemd/system/wcos-late-efi.service"
-    fi; } > "$T/cmds"
-  debugfs -w -f "$T/cmds" "$D?offset=$OFFSET" > "$T/debugfs.log" 2>&1
-  debugfs -R "stat /etc/udev/rules.d/99-zz-wcos-late-efi.rules" "$D?offset=$OFFSET" 2>/dev/null | grep -q 'Type: regular' ||
-    { echo "couldn't write into the image copy:"; cat "$T/debugfs.log"; exit 1; }
+  if [ "$mode" != freeze ]; then
+    { echo "cd /etc/udev/rules.d"; echo "write $T/rule 99-zz-wcos-late-efi.rules"
+      if [ "$mode" = late ]; then
+        echo "cd /etc/systemd/system"; echo "write $T/unit wcos-late-efi.service"
+        echo "symlink multi-user.target.wants/wcos-late-efi.service /etc/systemd/system/wcos-late-efi.service"
+      fi; } > "$T/cmds"
+    debugfs -w -f "$T/cmds" "$D?offset=$OFFSET" > "$T/debugfs.log" 2>&1
+    debugfs -R "stat /etc/udev/rules.d/99-zz-wcos-late-efi.rules" "$D?offset=$OFFSET" 2>/dev/null | grep -q 'Type: regular' ||
+      { echo "couldn't write into the image copy:"; cat "$T/debugfs.log"; exit 1; }
+  fi
   LOG="$WORK/late-efi-$mode.log"; CLEAN="$T/clean.log"
+  rm -f "$LOG" "$T/froze"; FREEZER=""
+  if [ "$mode" = freeze ]; then freeze & FREEZER=$!; fi
   QEMU_LOG="$LOG" QEMU_TIMEOUT="${QEMU_TIMEOUT:-1200}" "$HERE/run-uefi-qemu.sh" "$D"
+  [ -z "$FREEZER" ] || { kill "$FREEZER" 2>/dev/null; wait "$FREEZER" 2>/dev/null; }
   tr -d '\r' < "$LOG" > "$CLEAN"
   has "the first wait for the EFI partition timed out" "Timed out waiting for device dev-disk-by.*partuuid-c12a7328"
   has "the health check passed" "WCOS-BOOTCHECK: OK "
   has "the wait before marking the boot good was used" "WCOS-EFI: WAIT "
-  if [ "$mode" = late ]; then
-    has "the partition was shown late" "WCOS-LATE-EFI: partition shown"
+  if [ "$mode" != never ]; then
+    if [ "$mode" = late ]; then has "the partition was shown late" "WCOS-LATE-EFI: partition shown"
+    else
+      test -e "$T/froze"; res "QEMU was stopped for 95 s" $?
+      test "$(grep -ac "BdsDxe: starting" "$CLEAN")" = 1; res "the watchdog didn't reset the machine" $?
+      # Information only: does a stopped QEMU leave the same trace as the Dec 22 stall?
+      grep -aE "rcu:.*(self-detected|starved)|soft lockup|hard LOCKUP" "$CLEAN" | sed 's/^/  | /'
+      [ ! -s "$LOG.host" ] || sed 's/^/  | host: /' "$LOG.host" | cut -c1-300
+    fi
     has "/efi was mounted in the end" "WCOS-EFI: OK /efi mounted"
     has "the boot was marked good" "WCOS-SELFTEST: boot-assessment .* boot-complete=active bless=good"
     has "the loader entry was renamed" "WCOS-SELFTEST: loader-entries=.*wcos-a\.conf"
