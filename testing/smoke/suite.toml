@@ -52,7 +52,7 @@ tags = ["fast", "compat"]
 # Skips only when the pinned crates aren't downloaded on this machine.
 [[test]]
 name = "shell.spike.gtk-rs-licences"
-cmd = "o=$(python3 shell/spike/gtk-rs/licence_check.py 2>&1); rc=$?; echo \"$o\"; case \"$rc:$o\" in 2:*'--offline was specified'*) echo 'SKIP: the pinned crates are not downloaded here'; exit 77;; esac; exit $rc"
+cmd = "o=$(python3 shell/spike/gtk-rs/licence_check.py 2>&1); rc=$?; echo \"$o\"; case \"$rc:$o\" in 2:*'--offline was specified'*|2:*'offline mode (--offline)'*) echo 'SKIP: the pinned crates are not downloaded here'; exit 77;; esac; exit $rc"
 expect_stdout = ["packages on Linux: ", "; not allowed or approved: 0"]
 forbid_stdout = ["OUTSIDE", "Traceback"]
 requires = ["python3", "cargo"]
