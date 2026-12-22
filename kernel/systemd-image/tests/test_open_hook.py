@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""open-hook-compare: the C helper builds and runs without a hook, and the guest summary is right. No root, no QEMU."""
+import importlib.machinery
+import importlib.util
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+D = pathlib.Path(__file__).resolve().parents[1] / "open-hook-compare"
+_l = importlib.machinery.SourceFileLoader("open_hook_guest", str(D / "guest-root/usr/local/sbin/wcos-open-hook"))
+g = importlib.util.module_from_spec(importlib.util.spec_from_loader("open_hook_guest", _l))
+_l.exec_module(g)
+
+
+class OpenHook(unittest.TestCase):
+    def test_helper(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe = t + "/open_hook"
+            subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", exe, D / "open_hook.c"], check=True)
+            for cmd, rc in (("exit 0", 0), ("exit 7", 7)):
+                r = subprocess.run([exe, "none", t, "/bin/sh", "-c", cmd], capture_output=True, text=True)
+                m = g.LINE.search(r.stdout)
+                self.assertEqual((r.returncode, m[1], m[5]), (rc, "none", str(rc)))
+            self.assertEqual(subprocess.run([exe, "wrong", t, "/bin/true"], capture_output=True).returncode, 100)
+
+    def test_summary(self):
+        rows = {("a", "none"): [100, 300, 200], ("a", "open"): [250, 210, 220]}
+        self.assertEqual(g.summary(rows)[1], "a open median_ms=220 min=210 max=250 change=+10.0%")
+
+
+if __name__ == "__main__":
+    unittest.main()

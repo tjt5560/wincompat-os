@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Guest check, TEST ONLY: how much a blocking open check slows a Windows program's start (see README.md)."""
+import re
+import statistics
+import subprocess
+import sys
+
+DIR = "/opt/wcos-open-hook"
+AS_USER = ["/usr/sbin/runuser", "-u", "wcos-user", "--"]
+CASES = {"7zr": ["/usr/bin/wcos-run", "/opt/wcos/apps/7zr.exe"], "parent": ["/usr/bin/wcos-run", DIR + "/parent.exe"]}
+ROUNDS = 5
+LINE = re.compile(r"^HOOK mode=(\w+) ms=(\d+) events=(\d+) pe=(\d+) rc=(\d+)$", re.M)
+
+
+def say(msg):
+    print("OPENHOOK: " + msg, flush=True)
+
+
+def summary(rows):
+    """rows: {(case, mode): [ms, ...]} -> lines with the median and the change against mode none."""
+    out = []
+    for (case, mode), ms in rows.items():
+        med, base = statistics.median(ms), statistics.median(rows[case, "none"])
+        out.append("%s %s median_ms=%d min=%d max=%d change=%+.1f%%"
+                   % (case, mode, med, min(ms), max(ms), 100 * (med - base) / base))
+    return out
+
+
+def run(case, mode):
+    r = subprocess.run([DIR + "/open_hook", mode, DIR] + AS_USER + CASES[case], capture_output=True, text=True,
+                       cwd="/", timeout=600)
+    m = LINE.search(r.stdout)
+    if not m or r.returncode:
+        raise RuntimeError("%s %s failed rc=%s: %s" % (case, mode, r.returncode, (r.stdout + r.stderr)[-400:]))
+    return r.stdout, int(m[2]), m[0]
+
+
+def main():
+    try:
+        for case in CASES:
+            run(case, "none")                        # warm-up: the first start creates the Wine prefix
+        rows = {(c, m): [] for c in CASES for m in ("none", "exec", "open")}
+        for i in range(ROUNDS):                      # interleaved, so slow drift hits every mode alike
+            for case, mode in rows:
+                out, ms, line = run(case, mode)
+                rows[case, mode].append(ms)
+                say("%d %s %s" % (i + 1, case, line))
+                if i == 0:
+                    for f in re.findall(r"^HOOK-FILE .*$", out, re.M):
+                        say("%s %s %s" % (case, mode, f))
+        for line in summary(rows):
+            say(line)
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        say("RESULT FAIL %s" % e)
+        return 1
+    say("RESULT DONE")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
