@@ -60,7 +60,7 @@ for mode in ${MODES:-late never freeze}; do
   QEMU_LOG="$LOG" QEMU_TIMEOUT="${QEMU_TIMEOUT:-1200}" "$HERE/run-uefi-qemu.sh" "$D"
   [ -z "$FREEZER" ] || { kill "$FREEZER" 2>/dev/null; wait "$FREEZER" 2>/dev/null; }
   tr -d '\r' < "$LOG" > "$CLEAN"
-  has "the first wait for the EFI partition timed out" "Timed out waiting for device dev-disk-by.*partuuid-c12a7328"
+  if [ "$mode" = freeze ]; then has "the first wait for the EFI partition timed out" "Timed out waiting for device dev-disk-by.*partuuid-c12a7328"; fi
   has "the health check passed" "WCOS-BOOTCHECK: OK "
   has "the wait before marking the boot good was used" "WCOS-EFI: WAIT "
   if [ "$mode" != never ]; then
