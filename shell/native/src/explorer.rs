@@ -19,9 +19,10 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 
 use wcos_shell::address::{self, Locations};
+use wcos_shell::events::{self, Action, Card};
 use wcos_shell::fsops::{
-    self, Answer, Cancel, Conflict, ConflictInfo, Control, Entry, Error, Outcome, Progress, Trash,
-    UndoStack,
+    self, Answer, Cancel, Conflict, ConflictInfo, Control, Entry, Error, Outcome, Progress, SortBy,
+    Trash, UndoStack,
 };
 use wcos_shell::settings;
 use wcos_shell::text::clean;
@@ -42,7 +43,9 @@ enum Place {
 struct Row {
     name: String,
     size: String,
+    size_bytes: u64,
     modified: String,
+    modified_ts: i64,
     is_dir: bool,
     path: PathBuf,
     /// Name in the Recycle Bin, when showing it.
@@ -274,9 +277,26 @@ impl Explorer {
         places.set_selection_mode(gtk::SelectionMode::None);
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let selection = gtk::MultiSelection::new(Some(store.clone()));
+        let sort_model = gtk::SortListModel::new(Some(store.clone()), None::<gtk::Sorter>);
+        let selection = gtk::MultiSelection::new(Some(sort_model.clone()));
         let view = gtk::ColumnView::new(Some(selection.clone()));
         view.set_show_row_separators(false);
+        let folders_first = gtk::CustomSorter::new(|a, b| {
+            let (Some(a), Some(b)) = (
+                a.downcast_ref::<glib::BoxedAnyObject>(),
+                b.downcast_ref::<glib::BoxedAnyObject>(),
+            ) else {
+                return gtk::Ordering::Equal;
+            };
+            let (ra, rb) = (a.borrow::<Row>(), b.borrow::<Row>());
+            rb.is_dir.cmp(&ra.is_dir).into()
+        });
+        let multi = gtk::MultiSorter::new();
+        multi.append(folders_first);
+        if let Some(col_sorter) = view.sorter() {
+            multi.append(col_sorter);
+        }
+        sort_model.set_sorter(Some(&multi));
 
         let scrolled = gtk::ScrolledWindow::builder()
             .child(&view)
@@ -358,7 +378,12 @@ impl Explorer {
         this
     }
 
-    fn column(title: &str, expand: bool, f: fn(&Row) -> String) -> gtk::ColumnViewColumn {
+    fn column(
+        title: &str,
+        expand: bool,
+        sort_by: SortBy,
+        f: fn(&Row) -> String,
+    ) -> gtk::ColumnViewColumn {
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
@@ -387,23 +412,41 @@ impl Explorer {
             let row = obj.borrow::<Row>();
             label.set_text(&f(&row));
         });
+        let sorter = gtk::CustomSorter::new(move |a, b| {
+            let (Some(a), Some(b)) = (
+                a.downcast_ref::<glib::BoxedAnyObject>(),
+                b.downcast_ref::<glib::BoxedAnyObject>(),
+            ) else {
+                return gtk::Ordering::Equal;
+            };
+            let (ra, rb) = (a.borrow::<Row>(), b.borrow::<Row>());
+            compare_rows(&ra, &rb, sort_by).into()
+        });
         let col = gtk::ColumnViewColumn::new(Some(title), Some(factory));
         col.set_expand(expand);
+        col.set_sorter(Some(&sorter));
         col
     }
 
     fn add_columns(&self) {
-        self.view.append_column(&Self::column("Name", true, |r| {
+        let name_col = Self::column("Name", true, SortBy::Name, |r| {
             if r.is_dir {
                 format!("{}  (folder)", r.name)
             } else {
                 r.name.clone()
             }
-        }));
+        });
+        self.view.append_column(&name_col);
         self.view
-            .append_column(&Self::column("Size", false, |r| r.size.clone()));
+            .append_column(&Self::column("Size", false, SortBy::Size, |r| {
+                r.size.clone()
+            }));
         self.view
-            .append_column(&Self::column("Modified", false, |r| r.modified.clone()));
+            .append_column(&Self::column("Modified", false, SortBy::Modified, |r| {
+                r.modified.clone()
+            }));
+        self.view
+            .sort_by_column(Some(&name_col), gtk::SortType::Ascending);
         if self.trash.is_some() {
             // Original location is shown in the status line when selected.
         }
@@ -487,7 +530,9 @@ impl Explorer {
                                 } else {
                                     human_size(t.size)
                                 },
+                                size_bytes: if t.is_dir { 0 } else { t.size },
                                 modified: clean(&t.deleted.replace('T', " "), 40),
+                                modified_ts: 0,
                                 is_dir: t.is_dir,
                                 path: PathBuf::new(),
                                 trash_name: Some(t.name),
@@ -576,14 +621,20 @@ impl Explorer {
         }
     }
 
+    fn row_at(&self, pos: u32) -> Option<Row> {
+        let obj = self.selection.item(pos)?;
+        let boxed = obj.downcast_ref::<glib::BoxedAnyObject>()?;
+        let row = boxed.borrow::<Row>().clone();
+        Some(row)
+    }
+
     fn selected(&self) -> Vec<Row> {
         let bits = self.selection.selection();
-        let rows = self.rows.borrow();
         let mut out = Vec::new();
         for i in 0..bits.size() {
-            let pos = bits.nth(i as u32) as usize;
-            if let Some(r) = rows.get(pos) {
-                out.push(r.clone());
+            let pos = bits.nth(i as u32);
+            if let Some(r) = self.row_at(pos) {
+                out.push(r);
             }
         }
         out
@@ -604,7 +655,7 @@ impl Explorer {
     // Opening
 
     fn activate(self: &Rc<Self>, pos: u32) {
-        let Some(row) = self.rows.borrow().get(pos as usize).cloned() else {
+        let Some(row) = self.row_at(pos) else {
             return;
         };
         if self.in_trash() {
@@ -621,35 +672,450 @@ impl Explorer {
     }
 
     fn open_file(self: &Rc<Self>, row: &Row) {
-        let lower = row.path.as_os_str().as_bytes().to_ascii_lowercase();
-        let windows = [".exe", ".msi", ".bat", ".cmd", ".com", ".lnk"]
-            .iter()
-            .any(|e| lower.len() > e.len() && lower.ends_with(e.as_bytes()));
-        if windows {
-            // Never run a Windows program directly: only through wcos-open and its checks.
-            let program = std::env::var_os("WCOS_OPEN").unwrap_or_else(|| WCOS_OPEN.into());
-            let argv: Vec<&OsStr> = vec![
-                program.as_os_str(),
-                OsStr::new("start"),
-                row.path.as_os_str(),
-            ];
-            match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE) {
-                Ok(_) => self.say(&format!("Opening {}...", row.name)),
-                Err(_) => self.say(&format!(
-                    "{} couldn't be opened. Windows programs need the Windows app support.",
-                    row.name
-                )),
-            }
+        if is_windows_program_path(&row.path) {
+            self.open_windows(row.path.clone(), row.name.clone(), false);
             return;
         }
         let uri = gio::File::for_path(&row.path).uri();
         let context = gdk::Display::default().map(|d| d.app_launch_context());
         if gio::AppInfo::launch_default_for_uri(&uri, context.as_ref()).is_err() {
             self.say(&format!(
-                "There is no app on this computer that opens {}. ",
+                "There is no app on this computer that opens {}.",
                 row.name
             ));
         }
+    }
+
+    fn open_windows(self: &Rc<Self>, path: PathBuf, display_name: String, anyway: bool) {
+        // Never run a Windows program directly: only through wcos-open and its checks.
+        let program = wcos_open();
+        let mut argv: Vec<&OsStr> = vec![program.as_os_str(), OsStr::new("start")];
+        if anyway {
+            argv.push(OsStr::new("--anyway"));
+        }
+        argv.push(path.as_os_str());
+        let process = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
+            Ok(p) => p,
+            Err(_) => {
+                self.say(&format!(
+                    "{display_name} couldn't be opened. Windows programs need the Windows app support."
+                ));
+                self.show_open_card(events::could_not_open(&display_name), path, display_name);
+                return;
+            }
+        };
+        self.say(&format!("Opening {display_name}..."));
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            me.follow_windows(process, path, display_name).await;
+        });
+    }
+
+    async fn follow_windows(
+        self: Rc<Self>,
+        process: gio::Subprocess,
+        path: PathBuf,
+        display_name: String,
+    ) {
+        let mut reported = false;
+        if let Some(out) = process.stdout_pipe() {
+            let mut lines = events::Lines::default();
+            while let Ok(bytes) = out.read_bytes_future(4096, glib::Priority::DEFAULT).await {
+                if bytes.is_empty() {
+                    break;
+                }
+                for line in lines.push(&bytes) {
+                    if let Some(event) = events::parse(&line) {
+                        reported = true;
+                        if let Some(card) = events::card(event) {
+                            self.show_open_card(card, path.clone(), display_name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let _ = process.wait_future().await;
+        if !reported && process.has_exited() && process.exit_status() != 0 {
+            self.show_open_card(events::could_not_open(&display_name), path, display_name);
+        }
+    }
+
+    fn show_open_card(self: &Rc<Self>, mut card: Card, path: PathBuf, display_name: String) {
+        filter_card_actions(&mut card, |id| find_compat_app(id).is_some());
+        let asked = card.actions.contains(&Action::NotNow);
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(asked)
+            .title(&card.title)
+            .default_width(360)
+            .build();
+        dialog.add_css_class("wcos-files");
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        body.set_margin_top(14);
+        body.set_margin_bottom(14);
+        body.set_margin_start(14);
+        body.set_margin_end(14);
+
+        let add_text = |s: &str, bold_title: bool| {
+            let l = gtk::Label::new(Some(s));
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            l.set_max_width_chars(44);
+            l.set_use_markup(false);
+            if bold_title {
+                l.add_css_class("title-4");
+            }
+            body.append(&l);
+        };
+        add_text(&card.title, true);
+        for line in &card.lines {
+            add_text(line, false);
+        }
+
+        // One button per row so text does not clip in larger fonts.
+        for action in card.actions {
+            let b = gtk::Button::with_label(&action.text());
+            if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+                l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            }
+            let me = self.clone();
+            let d = dialog.clone();
+            let path = path.clone();
+            let display_name = display_name.clone();
+            b.connect_clicked(move |_| {
+                d.close();
+                me.handle_open_action(&action, &path, &display_name);
+            });
+            body.append(&b);
+        }
+
+        dialog.set_child(Some(&body));
+        dialog.present();
+    }
+
+    fn handle_open_action(self: &Rc<Self>, action: &Action, path: &Path, display_name: &str) {
+        match action {
+            Action::TryAnyway => {
+                self.open_windows(path.to_path_buf(), display_name.to_string(), true);
+            }
+            Action::NotNow => remember_open_choice("later", path),
+            Action::Mute => remember_open_choice("mute", path),
+            Action::OpenAlternative(alt) => {
+                if let Some(info) = find_compat_app(&alt.id) {
+                    let context = gdk::Display::default().map(|d| d.app_launch_context());
+                    if info.launch(&[], context.as_ref()).is_err() {
+                        self.say(&format!("{} couldn't be opened.", alt.name));
+                    }
+                }
+            }
+            Action::Dismiss | Action::Details(_) | Action::EndApp | Action::Wait => {}
+        }
+    }
+
+    fn open_with_selection(self: &Rc<Self>) {
+        if self.in_trash() {
+            return;
+        }
+        let sel = self.selected();
+        let [row] = sel.as_slice() else {
+            self.say("Select one file for Open with.");
+            return;
+        };
+        if row.is_dir {
+            self.say("Choose a file for Open with.");
+            return;
+        }
+        if is_windows_program_path(&row.path) {
+            self.say("Windows programs open through Windows app support.");
+            self.open_windows(row.path.clone(), row.name.clone(), false);
+            return;
+        }
+        self.show_open_with(&row.path, &row.name);
+    }
+
+    fn show_open_with(self: &Rc<Self>, path: &Path, display_name: &str) {
+        let file = gio::File::for_path(path);
+        let content_type = file
+            .query_info(
+                "standard::content-type",
+                gio::FileQueryInfoFlags::NONE,
+                gio::Cancellable::NONE,
+            )
+            .ok()
+            .and_then(|info| info.content_type())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let (ct, _) = gio::content_type_guess(Some(path), None::<&[u8]>);
+                ct.to_string()
+            });
+
+        let mut seen = std::collections::HashSet::new();
+        let mut apps: Vec<gio::AppInfo> = Vec::new();
+        let mut push_unique = |list: Vec<gio::AppInfo>| -> usize {
+            for app in list {
+                let key = app
+                    .id()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| app.display_name().to_string());
+                if seen.insert(key) {
+                    apps.push(app);
+                }
+            }
+            apps.len()
+        };
+        push_unique(gio::AppInfo::recommended_for_type(&content_type));
+        let recommended_count = push_unique(gio::AppInfo::all_for_type(&content_type));
+        push_unique(
+            gio::AppInfo::all()
+                .into_iter()
+                .filter(|a| a.should_show())
+                .collect(),
+        );
+
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(true)
+            .title(format!("Open \"{}\" with", clean(display_name, 60)))
+            .default_width(420)
+            .default_height(420)
+            .build();
+        dialog.add_css_class("wcos-files");
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.set_margin_top(12);
+        root.set_margin_bottom(12);
+        root.set_margin_start(12);
+        root.set_margin_end(12);
+
+        let intro = gtk::Label::new(Some(if recommended_count == 0 {
+            "No app is set for this file type. Choose an app to try:"
+        } else {
+            "Choose an app to open this file:"
+        }));
+        intro.set_xalign(0.0);
+        intro.set_wrap(true);
+        intro.set_use_markup(false);
+        root.append(&intro);
+
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::Single);
+        for app in &apps {
+            let name = clean(&app.display_name(), 80);
+            let label = gtk::Label::new(Some(&name));
+            label.set_xalign(0.0);
+            label.set_use_markup(false);
+            label.set_margin_top(6);
+            label.set_margin_bottom(6);
+            label.set_margin_start(8);
+            label.set_margin_end(8);
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&label));
+            list.append(&row);
+        }
+        if let Some(first) = list.row_at_index(0) {
+            list.select_row(Some(&first));
+        }
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .build();
+        root.append(&scroller);
+
+        let make_default = gtk::CheckButton::with_label("Always use this app for this file type");
+        root.append(&make_default);
+
+        let cancel = gtk::Button::with_label("Cancel");
+        let open = gtk::Button::with_label("Open");
+        open.add_css_class("wcos-action");
+        open.set_sensitive(!apps.is_empty());
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_halign(gtk::Align::End);
+        buttons.append(&cancel);
+        buttons.append(&open);
+        root.append(&buttons);
+
+        dialog.set_child(Some(&root));
+
+        let launch_selected = {
+            let me = self.clone();
+            let dialog = dialog.clone();
+            let list = list.clone();
+            let make_default = make_default.clone();
+            let path = path.to_path_buf();
+            let display_name = display_name.to_string();
+            let content_type = content_type.clone();
+            let apps = Rc::new(apps);
+            Rc::new(move || {
+                let Some(row) = list.selected_row() else {
+                    return;
+                };
+                let idx = row.index();
+                if idx < 0 {
+                    return;
+                }
+                let Some(app) = apps.get(idx as usize) else {
+                    return;
+                };
+                if make_default.is_active() {
+                    let _ = app.set_as_default_for_type(&content_type);
+                }
+                let context = gdk::Display::default().map(|d| d.app_launch_context());
+                let f = gio::File::for_path(&path);
+                if app.launch(&[f], context.as_ref()).is_err() {
+                    me.say(&format!(
+                        "{} couldn't open {}.",
+                        clean(&app.display_name(), 60),
+                        display_name
+                    ));
+                }
+                dialog.close();
+            })
+        };
+
+        let run = launch_selected.clone();
+        open.connect_clicked(move |_| run());
+        let run = launch_selected.clone();
+        list.connect_row_activated(move |_, _| run());
+        let d = dialog.clone();
+        cancel.connect_clicked(move |_| d.close());
+        dialog.present();
+    }
+
+    fn properties_selection(self: &Rc<Self>) {
+        if self.in_trash() {
+            let sel = self.selected();
+            if let [row] = sel.as_slice() {
+                if let Some(orig) = &row.original {
+                    self.say(&format!(
+                        "Original location: {}",
+                        clean(&orig.to_string_lossy(), 200)
+                    ));
+                }
+            }
+            return;
+        }
+        let sel = self.selected();
+        let [row] = sel.as_slice() else {
+            self.say("Select one item to see Properties.");
+            return;
+        };
+        let props = match fsops::properties(&row.path) {
+            Ok(p) => p,
+            Err(e) => {
+                self.say(&e.message());
+                return;
+            }
+        };
+
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(false)
+            .title(format!("{} - Properties", clean(&props.name, 60)))
+            .default_width(420)
+            .build();
+        dialog.add_css_class("wcos-files");
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        root.set_margin_top(14);
+        root.set_margin_bottom(14);
+        root.set_margin_start(14);
+        root.set_margin_end(14);
+
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(8);
+        grid.set_column_spacing(14);
+
+        let add_row = |idx: i32, key: &str, val: &str| -> gtk::Label {
+            let k = gtk::Label::new(Some(key));
+            k.set_xalign(0.0);
+            k.set_valign(gtk::Align::Start);
+            k.add_css_class("wcos-status");
+            k.set_use_markup(false);
+
+            let v = gtk::Label::new(Some(val));
+            v.set_xalign(0.0);
+            v.set_hexpand(true);
+            v.set_wrap(true);
+            v.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            v.set_selectable(true);
+            v.set_use_markup(false);
+
+            grid.attach(&k, 0, idx, 1, 1);
+            grid.attach(&v, 1, idx, 1, 1);
+            v
+        };
+
+        let mut r = 0;
+        add_row(r, "Name", &props.name);
+        r += 1;
+        add_row(r, "Type", &props.kind);
+        r += 1;
+        add_row(r, "Location", &props.location);
+        r += 1;
+        let size_label = add_row(
+            r,
+            "Size",
+            &if props.is_dir {
+                "Calculating...".to_string()
+            } else {
+                format!("{} ({} bytes)", human_size(props.size), props.size)
+            },
+        );
+        r += 1;
+        add_row(r, "Modified", &fsops::format_time(props.modified));
+        r += 1;
+        add_row(r, "Permissions", &props.permissions);
+        r += 1;
+        if let Some(target) = &props.link_target {
+            add_row(r, "Points to", target);
+        }
+        root.append(&grid);
+
+        let close = gtk::Button::with_label("Close");
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_halign(gtk::Align::End);
+        buttons.append(&close);
+        root.append(&buttons);
+        dialog.set_child(Some(&root));
+
+        let cancel = Cancel::new();
+        if props.is_dir {
+            let dir = row.path.clone();
+            let c = cancel.clone();
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let res = fsops::summarize_folder(&dir, &c);
+                let _ = tx.send(res);
+            });
+            glib::timeout_add_local(Duration::from_millis(80), move || match rx.try_recv() {
+                Ok(Ok(s)) => {
+                    size_label.set_text(&format!(
+                        "{} ({} files, {} folders)",
+                        human_size(s.bytes),
+                        s.files,
+                        s.folders
+                    ));
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    size_label.set_text("Unavailable");
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            });
+        }
+
+        let c = cancel.clone();
+        dialog.connect_close_request(move |_| {
+            c.cancel();
+            glib::Propagation::Proceed
+        });
+        let d = dialog.clone();
+        close.connect_clicked(move |_| d.close());
+        dialog.present();
     }
 
     // -------------------------------------------------------------------------------------
@@ -867,6 +1333,7 @@ impl Explorer {
         } else {
             items.extend([
                 ("Open", 4),
+                ("Open with...", 12),
                 ("Copy", 5),
                 ("Cut", 6),
                 ("Paste", 7),
@@ -875,6 +1342,7 @@ impl Explorer {
                 ("Move to Recycle Bin", 10),
                 ("Delete permanently", 2),
                 ("Undo", 11),
+                ("Properties", 13),
             ]);
         }
         for (label, id) in items {
@@ -899,6 +1367,8 @@ impl Explorer {
                     9 => me.new_folder(),
                     10 => me.recycle_selection(),
                     11 => me.undo_last(),
+                    12 => me.open_with_selection(),
+                    13 => me.properties_selection(),
                     _ => {}
                 }
             });
@@ -1149,6 +1619,7 @@ impl Explorer {
                     Key::Left => me.go_back(),
                     Key::Right => me.go_forward(),
                     Key::Up => me.go_up(),
+                    Key::Return | Key::KP_Enter => me.properties_selection(),
                     _ => return glib::Propagation::Proceed,
                 }
                 return glib::Propagation::Stop;
@@ -1190,6 +1661,65 @@ impl Explorer {
     }
 }
 
+fn wcos_open() -> OsString {
+    std::env::var_os("WCOS_OPEN").unwrap_or_else(|| WCOS_OPEN.into())
+}
+
+fn remember_open_choice(command: &str, path: &Path) {
+    let program = wcos_open();
+    let argv: Vec<&OsStr> = vec![program.as_os_str(), OsStr::new(command), path.as_os_str()];
+    if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE) {
+        eprintln!("wcos-explorer: can't save the answer: {e}");
+    }
+}
+
+fn find_compat_app(compat_id: &str) -> Option<gio::AppInfo> {
+    gio::AppInfo::all().into_iter().find(|info| {
+        info.downcast_ref::<gio::DesktopAppInfo>()
+            .and_then(|d| d.string("X-WCOS-App"))
+            .as_deref()
+            == Some(compat_id)
+    })
+}
+
+fn is_windows_program_path(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let lower = name.as_bytes().to_ascii_lowercase();
+    [".exe", ".msi", ".bat", ".cmd", ".com", ".lnk"]
+        .iter()
+        .any(|e| lower.len() > e.len() && lower.ends_with(e.as_bytes()))
+}
+
+/// Remove actions that `wcos-explorer` doesn't handle (Compatibility Center Details,
+/// taskbar EndApp/Wait, or an alternative that isn't installed).
+fn filter_card_actions(card: &mut Card, has_alternative: impl Fn(&str) -> bool) {
+    card.actions.retain(|a| match a {
+        Action::OpenAlternative(alt) => has_alternative(&alt.id),
+        Action::Details(_) | Action::EndApp | Action::Wait => false,
+        Action::TryAnyway | Action::NotNow | Action::Mute | Action::Dismiss => true,
+    });
+}
+
+fn compare_rows(a: &Row, b: &Row, by: SortBy) -> std::cmp::Ordering {
+    let by_name = || {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    match by {
+        SortBy::Name => by_name(),
+        SortBy::Size => a.size_bytes.cmp(&b.size_bytes).then_with(by_name),
+        SortBy::Modified => a
+            .modified_ts
+            .cmp(&b.modified_ts)
+            .then_with(|| a.modified.cmp(&b.modified))
+            .then_with(by_name),
+    }
+}
+
 fn row_from_entry(e: Entry) -> Row {
     Row {
         name: e.display(),
@@ -1198,7 +1728,9 @@ fn row_from_entry(e: Entry) -> Row {
         } else {
             human_size(e.size)
         },
+        size_bytes: if e.is_dir { 0 } else { e.size },
         modified: fsops::format_time(e.modified),
+        modified_ts: e.modified,
         is_dir: e.is_dir,
         path: e.path,
         trash_name: None,
@@ -1378,3 +1910,76 @@ fn run_job(job: Job, trash: Option<Trash>, mut undo: UndoStack, cancel: Cancel, 
 }
 
 pub const ID: &str = APP_ID;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wcos_shell::compat::Alternative;
+
+    #[test]
+    fn detects_windows_program_extensions() {
+        assert!(is_windows_program_path(Path::new("/tmp/setup.exe")));
+        assert!(is_windows_program_path(Path::new("/tmp/TOOL.MSI")));
+        assert!(is_windows_program_path(Path::new("/tmp/run.bat")));
+        assert!(is_windows_program_path(Path::new("/tmp/app.lnk")));
+        assert!(!is_windows_program_path(Path::new("/tmp/.exe")));
+        assert!(!is_windows_program_path(Path::new("/tmp/readme.txt")));
+    }
+
+    #[test]
+    fn filters_card_actions_for_explorer() {
+        let mut card = Card {
+            title: "App: Unstable".into(),
+            lines: vec!["Known issues.".into()],
+            actions: vec![
+                Action::TryAnyway,
+                Action::OpenAlternative(Alternative {
+                    id: "alt-installed".into(),
+                    name: "Other".into(),
+                    reason: "Works better.".into(),
+                }),
+                Action::OpenAlternative(Alternative {
+                    id: "alt-missing".into(),
+                    name: "Missing".into(),
+                    reason: "Not here.".into(),
+                }),
+                Action::Details(Some("app-1".into())),
+                Action::Mute,
+                Action::NotNow,
+                Action::EndApp,
+            ],
+        };
+        filter_card_actions(&mut card, |id| id == "alt-installed");
+        let texts: Vec<String> = card.actions.iter().map(Action::text).collect();
+        assert_eq!(
+            texts,
+            ["Try anyway", "Open Other", "Mute for this app", "Not now"]
+        );
+    }
+
+    #[test]
+    fn compares_rows_by_name_size_and_modified() {
+        let mk = |name: &str, size_bytes: u64, modified_ts: i64| Row {
+            name: name.into(),
+            size: human_size(size_bytes),
+            size_bytes,
+            modified: String::new(),
+            modified_ts,
+            is_dir: false,
+            path: PathBuf::from(name),
+            trash_name: None,
+            original: None,
+        };
+        let a = mk("alpha.txt", 500, 100);
+        let b = mk("Beta.txt", 100, 200);
+        assert_eq!(compare_rows(&a, &b, SortBy::Name), std::cmp::Ordering::Less);
+        assert_eq!(
+            compare_rows(&a, &b, SortBy::Size),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_rows(&a, &b, SortBy::Modified),
+            std::cmp::Ordering::Less
+        );
+    }
+}

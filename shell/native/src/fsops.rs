@@ -413,15 +413,56 @@ pub fn list_dir(dir: &Path) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-pub fn sort_entries(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortBy {
+    Name,
+    Size,
+    Modified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortOrder {
+    pub by: SortBy,
+    pub ascending: bool,
+}
+
+impl Default for SortOrder {
+    fn default() -> Self {
+        SortOrder {
+            by: SortBy::Name,
+            ascending: true,
+        }
+    }
+}
+
+/// Compare two entries for display: folders stay before files, then by the chosen column.
+pub fn compare_entry(a: &Entry, b: &Entry, order: SortOrder) -> std::cmp::Ordering {
+    let by_name = || {
         let ka = a.name.to_string_lossy().to_lowercase();
         let kb = b.name.to_string_lossy().to_lowercase();
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| ka.cmp(&kb))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+        ka.cmp(&kb).then_with(|| a.name.cmp(&b.name))
+    };
+    b.is_dir.cmp(&a.is_dir).then_with(|| {
+        let primary = match order.by {
+            SortBy::Name => by_name(),
+            SortBy::Size => a.size.cmp(&b.size),
+            SortBy::Modified => a.modified.cmp(&b.modified),
+        };
+        let ordered = if order.ascending {
+            primary
+        } else {
+            primary.reverse()
+        };
+        ordered.then_with(by_name)
+    })
+}
+
+pub fn sort_entries_by(entries: &mut [Entry], order: SortOrder) {
+    entries.sort_by(|a, b| compare_entry(a, b, order));
+}
+
+pub fn sort_entries(entries: &mut [Entry]) {
+    sort_entries_by(entries, SortOrder::default());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -611,6 +652,143 @@ pub fn remove_tree(p: &Path) -> Result<()> {
         fs::remove_file(p)
     };
     r.map_err(|e| Error::io(p, &e))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Properties
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemProperties {
+    pub name: String,
+    pub kind: String,
+    pub location: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: i64,
+    pub permissions: String,
+    pub link_target: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderSummary {
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+}
+
+/// Format Unix permission bits like `rw-r--r-- (644)`.
+pub fn format_permissions(mode: u32) -> String {
+    let bits = mode & 0o777;
+    let mut s = String::with_capacity(16);
+    for shift in [6, 3, 0] {
+        let triad = (bits >> shift) & 7;
+        s.push(if triad & 4 != 0 { 'r' } else { '-' });
+        s.push(if triad & 2 != 0 { 'w' } else { '-' });
+        s.push(if triad & 1 != 0 { 'x' } else { '-' });
+    }
+    format!("{s} ({bits:03o})")
+}
+
+/// Inspect one file, folder or symbolic link without following links for its own metadata.
+pub fn properties(path: &Path) -> Result<ItemProperties> {
+    let m = lstat(path)?;
+    let kind_raw = kind_of(&m);
+    let is_windows = path
+        .file_name()
+        .map(|n| {
+            let b = n.as_bytes().to_ascii_lowercase();
+            [
+                b".exe".as_slice(),
+                b".msi",
+                b".bat",
+                b".cmd",
+                b".com",
+                b".lnk",
+            ]
+            .iter()
+            .any(|ext| b.len() > ext.len() && b.ends_with(ext))
+        })
+        .unwrap_or(false);
+    let (kind, is_dir, link_target) = match kind_raw {
+        Kind::Dir => ("Folder".to_string(), true, None),
+        Kind::File => (
+            if is_windows {
+                "Windows program".to_string()
+            } else {
+                "File".to_string()
+            },
+            false,
+            None,
+        ),
+        Kind::Symlink => {
+            let target = fs::read_link(path)
+                .ok()
+                .map(|t| crate::text::clean(&t.to_string_lossy(), 240));
+            let desc = match fs::metadata(path) {
+                Ok(tm) if tm.is_dir() => "Link to folder",
+                Ok(_) => "Link to file",
+                Err(_) => "Broken link",
+            };
+            (desc.to_string(), false, target)
+        }
+        Kind::Other => ("Special file".to_string(), false, None),
+    };
+    let location = path
+        .parent()
+        .map(crate::address::display_path)
+        .unwrap_or_else(|| "/".to_string());
+    Ok(ItemProperties {
+        name: display_name(path),
+        kind,
+        location,
+        is_dir,
+        size: m.len(),
+        modified: m.mtime(),
+        permissions: format_permissions(m.mode()),
+        link_target,
+    })
+}
+
+/// Count items and bytes inside a folder without following symbolic links.
+pub fn summarize_folder(dir: &Path, cancel: &Cancel) -> Result<FolderSummary> {
+    let mut summary = FolderSummary::default();
+    summarize_walk(dir, cancel, &mut summary)?;
+    Ok(summary)
+}
+
+fn summarize_walk(dir: &Path, cancel: &Cancel, out: &mut FolderSummary) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+        Err(e) => return Err(Error::io(dir, &e)),
+    };
+    for e in rd {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let Ok(e) = e else { continue };
+        let path = e.path();
+        let Ok(m) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        match kind_of(&m) {
+            Kind::Dir => {
+                out.folders += 1;
+                summarize_walk(&path, cancel, out)?;
+            }
+            Kind::File => {
+                out.files += 1;
+                out.bytes = out.bytes.saturating_add(m.len());
+            }
+            Kind::Symlink | Kind::Other => {
+                out.files += 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
@@ -2518,6 +2696,187 @@ mod tests {
         let e = run(Conflict::Ask, |c| trash.recycle(&[t.join("big.bin")], c)).expect_err("full");
         assert_eq!(e, Error::TrashDiskFull);
         assert!(t.join("big.bin").exists());
+    }
+
+    #[test]
+    fn sort_entries_by_name_size_and_modified() {
+        let mk = |name: &str, is_dir: bool, size: u64, modified: i64| Entry {
+            name: OsString::from(name),
+            path: PathBuf::from(name),
+            is_dir,
+            is_symlink: false,
+            size,
+            modified,
+        };
+        let mut items = vec![
+            mk("beta.txt", false, 300, 100),
+            mk("Alpha.txt", false, 100, 300),
+            mk("gamma.txt", false, 200, 200),
+            mk("zeta", true, 0, 50),
+            mk("Docs", true, 0, 400),
+        ];
+        let order_names = |v: &[Entry]| -> Vec<String> {
+            v.iter()
+                .map(|e| e.name.to_string_lossy().into_owned())
+                .collect()
+        };
+
+        sort_entries_by(
+            &mut items,
+            SortOrder {
+                by: SortBy::Name,
+                ascending: true,
+            },
+        );
+        assert_eq!(
+            order_names(&items),
+            ["Docs", "zeta", "Alpha.txt", "beta.txt", "gamma.txt"]
+        );
+
+        sort_entries_by(
+            &mut items,
+            SortOrder {
+                by: SortBy::Name,
+                ascending: false,
+            },
+        );
+        assert_eq!(
+            order_names(&items),
+            ["zeta", "Docs", "gamma.txt", "beta.txt", "Alpha.txt"]
+        );
+
+        sort_entries_by(
+            &mut items,
+            SortOrder {
+                by: SortBy::Size,
+                ascending: false,
+            },
+        );
+        assert_eq!(
+            order_names(&items),
+            ["Docs", "zeta", "beta.txt", "gamma.txt", "Alpha.txt"]
+        );
+
+        sort_entries_by(
+            &mut items,
+            SortOrder {
+                by: SortBy::Modified,
+                ascending: true,
+            },
+        );
+        assert_eq!(
+            order_names(&items),
+            ["zeta", "Docs", "beta.txt", "gamma.txt", "Alpha.txt"]
+        );
+    }
+
+    #[test]
+    fn properties_for_file_folder_and_links() {
+        let t = Temp::new();
+        let file = t.join("setup.exe");
+        write(&file, "12345");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).expect("chmod");
+        let p = properties(&file).expect("props");
+        assert_eq!(p.name, "setup.exe");
+        assert_eq!(p.kind, "Windows program");
+        assert!(!p.is_dir);
+        assert_eq!(p.size, 5);
+        assert_eq!(p.permissions, "rw-r----- (640)");
+        assert_eq!(p.link_target, None);
+
+        let dir = t.join("sub");
+        fs::create_dir(&dir).expect("dir");
+        let dp = properties(&dir).expect("dir props");
+        assert_eq!(dp.kind, "Folder");
+        assert!(dp.is_dir);
+
+        let good = t.join("to_dir");
+        symlink(&dir, &good).expect("link");
+        let gp = properties(&good).expect("link props");
+        assert_eq!(gp.kind, "Link to folder");
+        assert!(!gp.is_dir);
+        assert!(gp.link_target.as_deref().unwrap_or("").ends_with("/sub"));
+
+        let broken = t.join("dangling");
+        symlink(t.join("nope"), &broken).expect("broken");
+        let bp = properties(&broken).expect("broken props");
+        assert_eq!(bp.kind, "Broken link");
+        assert!(bp.link_target.is_some());
+    }
+
+    #[test]
+    fn summarize_folder_counts_without_following_links() {
+        let t = Temp::new();
+        write(&t.join("outside/secret.bin"), "0123456789");
+        write(&t.join("box/a.txt"), "abc");
+        write(&t.join("box/inner/b.txt"), "defgh");
+        symlink(t.join("outside"), t.join("box/link_out")).expect("link");
+
+        let s = summarize_folder(&t.join("box"), &Cancel::new()).expect("summary");
+        assert_eq!(s.folders, 1);
+        assert_eq!(s.files, 3); // a.txt, b.txt, link_out
+        assert_eq!(s.bytes, 8); // 3 + 5, outside/secret.bin not counted
+    }
+
+    #[test]
+    fn remove_tree_resists_folder_swap_race() {
+        use std::sync::{Arc, Barrier};
+
+        let t = Temp::new();
+        let victim = t.join("victim");
+        write(&victim.join("keep.txt"), "do not delete");
+
+        for round in 0..4 {
+            let target = t.join(&format!("target_{round}"));
+            let moved = t.join(&format!("moved_{round}"));
+            fs::create_dir(&target).expect("target");
+            for i in 0..16 {
+                let sub = target.join(format!("sub_{i:02}"));
+                fs::create_dir(&sub).expect("sub");
+                for j in 0..25 {
+                    write(&sub.join(format!("f_{j:02}.txt")), "x");
+                }
+            }
+
+            let barrier = Arc::new(Barrier::new(2));
+            let b2 = barrier.clone();
+            let target2 = target.clone();
+            let moved2 = moved.clone();
+            let victim2 = victim.clone();
+            let swapper = std::thread::spawn(move || {
+                b2.wait();
+                // Try swapping subfolders for symlinks to victim while remove_tree runs.
+                for i in 0..16 {
+                    let sub = target2.join(format!("sub_{i:02}"));
+                    let aside = moved2.with_extension(format!("s{i}"));
+                    if fs::rename(&sub, &aside).is_ok() {
+                        let _ = symlink(&victim2, &sub);
+                    }
+                }
+                // Also try swapping the root itself for a symlink to victim.
+                if fs::rename(&target2, &moved2).is_ok() {
+                    let _ = symlink(&victim2, &target2);
+                }
+            });
+
+            barrier.wait();
+            // remove_tree may succeed or fail with NotFound/NotADirectory if the swapper moved
+            // an entry out from under it, but it must never follow a swapped link into `victim`.
+            let _ = remove_tree(&target);
+            swapper.join().expect("swapper");
+
+            assert_eq!(
+                read(&victim.join("keep.txt")),
+                "do not delete",
+                "victim was touched in round {round}"
+            );
+            // Clean up any entries moved aside by the swapper.
+            let _ = fs::remove_dir_all(&moved);
+            for i in 0..16 {
+                let _ = fs::remove_dir_all(moved.with_extension(format!("s{i}")));
+            }
+            let _ = fs::remove_file(&target);
+        }
     }
 
     #[test]

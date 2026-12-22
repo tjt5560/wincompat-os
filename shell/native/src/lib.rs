@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Code shared by `wcos-shell` and `wcos-explorer`: the file manager's operation core and
-//! address bar, and the shell's text cleaning, themes and settings.
+//! address bar, `wcos-open` report parsing, and the shell's text cleaning, themes and settings.
 //!
 //! The modules are the same source files the shell binary compiles itself, so nothing is copied.
 //! No network access. No unsafe code.
 #![forbid(unsafe_code)]
 
+#[path = "compat.rs"]
+pub mod compat;
+#[path = "events.rs"]
+pub mod events;
 #[path = "geometry.rs"]
 pub mod geometry;
+// Security's strict reader, kept identical to security/rust-verifier/src/json.rs by a test.
+#[allow(dead_code)]
+#[path = "json.rs"]
+pub mod json;
 #[path = "settings.rs"]
 pub mod settings;
 #[path = "text.rs"]

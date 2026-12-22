@@ -55,6 +55,11 @@ pub struct Alternative {
     pub name: String,
     pub reason: String,
 }
+impl Alternative {
+    pub fn line(&self) -> String {
+        format!("Alternative: {}. {}", self.name, self.reason)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {

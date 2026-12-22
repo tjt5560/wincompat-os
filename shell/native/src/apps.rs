@@ -19,12 +19,6 @@ pub struct App {
     pub command: Option<(String, Vec<String>)>,
 }
 
-impl Alternative {
-    pub fn line(&self) -> String {
-        format!("Alternative: {}. {}", self.name, self.reason)
-    }
-}
-
 /// What Start shows under a Windows app's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notes {
