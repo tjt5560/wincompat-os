@@ -24,6 +24,7 @@ Consumers must ignore unknown fields.
 | `size`, `ms`, `pe` | | as before (`pe` only for PE files) |
 | `reason`, `reason_code` | string | for `unscannable`, `skipped`, `error`: human text and (unscannable only) the stable code |
 | `archive` | object | present only for zip/7z/cab and files with one inside: `format`, `embedded` (how many archives were found behind other data; absent if the file itself is one), `members` (scanned), `expanded_bytes`, `max_depth`, and `problems` (array of `{"code", "reason", "member"?}`) when something could not be inspected |
+| `not_inspected` | array | only with `clean`, and never empty: packed contents we recognised but can't open, each once: `nsis`, `inno`, `msi`, `upx`, `tar`, `rar`, `iso`, `gzip`, `xz`, `zstd` (see [DN-0004](../../docs/design-notes/DN-0004-contents-not-inspected.md)) |
 | `quarantined_as`, `quarantine_error` | string | with `--quarantine` |
 
 ## Verdicts
@@ -33,7 +34,8 @@ Consumers must ignore unknown fields.
 - `unscannable`: no detection, but part of the file could not be inspected. **Fail closed: never
   treat as clean.** `reason_code` is the first problem's code. Unscannable files are never
   quarantined or deleted automatically; policy (block, warn, ask) belongs to the caller.
-- `clean`: everything was inspected and nothing matched.
+- `clean`: nothing matched in what was inspected. If the file holds packed contents that we recognise but can't open,
+  `not_inspected` names them; without that key we only know of no gap.
 - `skipped`: not a regular file, or over the whole-file size limit. `error`: could not be read, or the
   rule engine failed.
 

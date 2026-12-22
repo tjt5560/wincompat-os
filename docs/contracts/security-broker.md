@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| version | 1.1 |
+| version | 1.2 |
 | owner | Security |
 | consumers | Compat (the launcher's scan hook), Kernel (image install list), Testing (import and image checks), Shell (desktop status) |
 | status | active since 2026-12-22, after one objection round (Compat, Kernel and Testing: no objections) |
@@ -68,6 +68,8 @@ dbus-daemon 1.16 logs `Unknown group` and still starts; the rule then matches no
 | `detections` | `aa{sv}` | newest detection for each app ID, newest first, at most 8; each has `time` (`t`), `names` (`as`, at most 8) and `app_id` (`s`, may be `unknown`) |
 | `detections_total` | `t` | every detection so far, repeats included; absent when the record is `unavailable` |
 | `detections_dropped` | `b` | true once an entry was dropped to make room or an older record was lost; never goes back to false |
+| `not_inspected` | `aa{sv}` | since 1.2: apps with packed contents we couldn't open, newest first, at most 8; each has `time` (`t`, latest such scan), `app_id` (`s`, may be `unknown`) and `formats` (`as`, every value seen for that app ID) |
+| `not_inspected_dropped` | `b` | since 1.2: true once a ninth app ID pushed an entry out, until the broker restarts |
 
 - `signed` only when the loaded rule files are those of a slot in the definitions store that passes verification.
   Dates come from that manifest, never from file times.
@@ -77,6 +79,9 @@ dbus-daemon 1.16 logs `Unknown group` and still starts; the rule then matches no
   It is written at once, then at most every 10 s while detections continue, and on a clean stop.
 - A damaged record is moved aside and the status says `unavailable`. The next detection starts a new record
   with `detections_dropped` set. A failed save never changes a verdict.
+- `not_inspected` ([DN-0004](../design-notes/DN-0004-contents-not-inspected.md)) is a history kept in memory only. A
+  later scan adds formats and never removes any, because an app could otherwise clear its own entry by scanning a
+  harmless file. All `unknown` apps share one entry. An empty list doesn't mean everything was inspected.
 - `StatusChanged` has no arguments and only asks the desktop to call `GetStatus` again. At most one per
   second, and one after the last change.
 - New config keys: `status_gids` (list of ids) and `status_dir` (absolute path). Both optional.
@@ -95,16 +100,21 @@ The unit sets `StateDirectory=wcos-sec` and `StateDirectoryMode=0700`, so the fo
 ## Verdict
 
 Always present: `verdict` (`s`), `sha256` (`s`), `detections` (`as`), `defs_version` (`s`), `reason_code` (`s`, may be
-empty). May be present: `reason` (`s`), `size` (`t`), `cached` (`b`). `ScanMemfd` and `ScanBuffer` add
+empty). May be present: `reason` (`s`), `size` (`t`), `cached` (`b`),
+`not_inspected` (`as`, since 1.2, see below). `ScanMemfd` and `ScanBuffer` add
 `amsi_result` (`u`), `allowed` (`b`, true only for `clean`) and `app_id` (`s`). Callers ignore keys they don't know.
 
 | `verdict` | Meaning | Caller |
 |---|---|---|
-| `clean` | fully scanned, nothing found; or an admin exclusion matched (`reason_code` is `excluded`) | allow |
+| `clean` | nothing found in what was inspected; `not_inspected` names contents we recognised but couldn't inspect; or an admin exclusion matched (`reason_code` is `excluded`) | allow |
 | `malicious` | at least one detection | block |
 | `unscannable` | some or all of it could not be inspected | block |
 | `skipped` | not a regular file | block |
 | `error` | could not be read | block |
+
+`not_inspected` is present only with `clean`. Each value appears once: `nsis`, `inno`, `msi`, `upx`, `tar`, `rar`, `iso`,
+`gzip`, `xz`, `zstd`. The file may start. A missing key doesn't mean the file was fully inspected, only that we
+recognised no gap, so no caller may treat it as proof. New values may be added in a MINOR version.
 
 `reason_code` values set by the broker: `engine_crash`, `engine_timeout`, `engine_protocol`, `engine_error`,
 `file_changed`, `exclusion_error`, `cache_error` (all `unscannable`) and `excluded` (`clean`). Archive codes are in

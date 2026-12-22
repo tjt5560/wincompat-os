@@ -492,6 +492,38 @@ class DetectionRecord:
                     "detections_total": self.total, "detections_dropped": self.dropped}
 
 
+class NotInspectedList:
+    """Apps whose files had packed contents we couldn't open (DN-0004, contract 1.2). A history kept in memory only:
+    one entry per app ID, newest first, at most 8. A later scan adds formats and never removes any, so an app can't
+    clear its own entry by scanning a harmless file. Apps with the ID 'unknown' share one entry."""
+
+    def __init__(self, clock=None):
+        self.clock = clock or RealClock()
+        self.lock = threading.Lock()
+        self.entries: list = []
+        self.dropped = False
+
+    def add(self, app_id: str, formats) -> None:
+        if not _valid_app_id(app_id):
+            app_id = UNKNOWN
+        with self.lock:
+            seen = set(formats)
+            for e in self.entries:
+                if e["app_id"] == app_id:
+                    seen |= set(e["formats"])
+            self.entries = [e for e in self.entries if e["app_id"] != app_id]
+            self.entries.insert(0, {"time": max(0, int(self.clock.wall())), "app_id": app_id,
+                                    "formats": [f for f in wb.NOT_INSPECTED if f in seen]})
+            if len(self.entries) > MAX_STATUS_APPS:
+                del self.entries[MAX_STATUS_APPS:]
+                self.dropped = True
+
+    def view(self) -> dict:
+        with self.lock:
+            return {"not_inspected": [{**e, "formats": list(e["formats"])} for e in self.entries],
+                    "not_inspected_dropped": self.dropped}
+
+
 # ----------------------------------------------------------------------------- cache
 
 class VerdictCache:
@@ -858,12 +890,15 @@ def from_engine(res: dict, sha256: str, defs_version: str, size: int) -> dict:
         if d.get("member"):
             s += f" in {d['member']}"
         dets.append(s[:2400])
-    return make_verdict(res["verdict"], sha256, defs_version, dets, res.get("reason_code", ""),
-                        res.get("reason", ""), size)
+    v = make_verdict(res["verdict"], sha256, defs_version, dets, res.get("reason_code", ""),
+                     res.get("reason", ""), size)
+    if res["verdict"] == "clean" and res.get("not_inspected"):
+        v["not_inspected"] = list(res["not_inspected"])
+    return v
 
 
 def to_variants(v: dict) -> dict:
-    sig = {**REQUIRED_KEYS, "reason": "s", "size": "t", "cached": "b",
+    sig = {**REQUIRED_KEYS, "reason": "s", "size": "t", "cached": "b", "not_inspected": "as",
            "amsi_result": "u", "allowed": "b", "app_id": "s"}
     return {k: Variant(sig[k], val) for k, val in v.items() if k in sig}
 
@@ -947,6 +982,7 @@ class SecurityService:
             self.engine.start = self._tracked_start
         self.record = DetectionRecord(cfg.status_dir, self.clock)
         self.record.on_change = self._status_changed_threadsafe
+        self.unopened = NotInspectedList(self.clock)
         self._sc_task = None                        # asyncio task waiting for the next self-check
         self._sc_due = None                         # monotonic time of the next self-check
         self._sc_backoff = 0                        # index into SELF_CHECK_BACKOFF for the wait after a failure
@@ -1288,16 +1324,21 @@ class SecurityService:
         out = {"engine": self.engine_status()}
         out.update(self._defs_status())
         out.update(self.record.view())
+        out.update(self.unopened.view())
         return out
 
     @staticmethod
     def status_variants(d: dict) -> dict:
         sig = {"engine": "s", "defs_version": "s", "defs_source": "s", "defs_created": "t", "defs_expires": "t",
-               "detection_record": "s", "detections_total": "t", "detections_dropped": "b"}
+               "detection_record": "s", "detections_total": "t", "detections_dropped": "b",
+               "not_inspected_dropped": "b"}
         out = {k: Variant(sig[k], v) for k, v in d.items() if k in sig}
         out["detections"] = Variant("aa{sv}", [
             {"time": Variant("t", e["time"]), "names": Variant("as", list(e["names"])), "app_id": Variant("s", e["app_id"])}
             for e in d["detections"]])
+        out["not_inspected"] = Variant("aa{sv}", [
+            {"time": Variant("t", e["time"]), "app_id": Variant("s", e["app_id"]), "formats": Variant("as", list(e["formats"]))}
+            for e in d["not_inspected"]])
         return out
 
     def _status_changed_threadsafe(self) -> None:
@@ -1359,6 +1400,12 @@ class SecurityService:
             self._cancel_self_check()
 
     def _note_detection(self, v: dict, app_id: str) -> None:
+        if v.get("verdict") == "clean" and v.get("not_inspected"):
+            try:
+                self.unopened.add(app_id, v["not_inspected"])
+                self._status_changed_threadsafe()
+            except Exception as e:                  # the list never changes a verdict
+                wb.log(f"STATUS not_inspected error: {type(e).__name__}")
         if v.get("verdict") != "malicious":
             return
         try:

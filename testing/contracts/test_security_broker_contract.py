@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Contract test for docs/contracts/security-broker.md (org.wcos.Security1, version 1.1).
+"""Contract test for docs/contracts/security-broker.md (org.wcos.Security1, version 1.2).
 
 Checks that the contract, the broker source, the bus policy, the image's install list and the launcher's client
 agree. It reads files and imports the broker module; it starts no bus, engine or image. Behaviour (fail closed on
@@ -126,6 +126,14 @@ class Verdicts(unittest.TestCase):
         sig = re.search(r"sig = \{\*\*REQUIRED_KEYS, (.*?)\}", SRC, re.S)[1]
         self.assertEqual(keys, {**wd.REQUIRED_KEYS, **dict(re.findall(r'"(\w+)": "(\w+)"', sig))})
 
+    def test_not_inspected_values(self):
+        import archive_scan
+        import wcos_broker
+        text = section("Verdict")
+        part = text[text.index("Each value appears once:"):text.index("The file may start.")]
+        self.assertEqual(tuple(re.findall(r"`(\w+)`", part)), archive_scan.NOT_INSPECTED)
+        self.assertEqual(wcos_broker.NOT_INSPECTED, archive_scan.NOT_INSPECTED)
+
     def test_only_clean_allows(self):
         callers = {r[0].strip("`"): r[2] for r in rows("Verdict")}
         self.assertEqual(set(callers), {"clean", "malicious", "unscannable", "skipped", "error"})
@@ -153,7 +161,8 @@ class Status(unittest.TestCase):
         doc = {r[0].strip(B): r[1].strip(B) for r in rows("Status (" + B + "GetStatus" + B + ", since 1.1)")}
         self.assertEqual(doc, {"engine": "s", "defs_version": "s", "defs_source": "s",
                                "defs_created" + B + ", " + B + "defs_expires": "t", "detection_record": "s",
-                               "detections": "aa{sv}", "detections_total": "t", "detections_dropped": "b"})
+                               "detections": "aa{sv}", "detections_total": "t", "detections_dropped": "b",
+                               "not_inspected": "aa{sv}", "not_inspected_dropped": "b"})
         cfg = wd.Config()
         self.assertEqual((cfg.status_gids, cfg.status_dir), (set(), "/var/lib/wcos-sec"))
         unit = (SP / "systemd" / "wcos-security-broker.service").read_text(encoding="utf-8")
@@ -167,7 +176,8 @@ class Status(unittest.TestCase):
             rep = svc.status_variants(svc.status_dict())
         self.assertEqual({k: v.signature for k, v in rep.items()},
                          {"engine": "s", "defs_version": "s", "defs_source": "s", "detection_record": "s",
-                          "detections": "aa{sv}", "detections_total": "t", "detections_dropped": "b"})
+                          "detections": "aa{sv}", "detections_total": "t", "detections_dropped": "b",
+                          "not_inspected": "aa{sv}", "not_inspected_dropped": "b"})
         self.assertEqual(rep["engine"].value, "ready")
 
 

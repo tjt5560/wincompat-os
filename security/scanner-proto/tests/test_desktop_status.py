@@ -122,6 +122,9 @@ class Engine:
         if fx.eicar() in data:
             return {"path": label, "verdict": "malicious", "sha256": None,
                     "detections": [{"engine": "sha256", "name": "EICAR-Test-File"}]}
+        if data.startswith(b"PACKED "):              # "PACKED nsis,upx": clean, with the DN-0004 key
+            return {"path": label, "verdict": "clean", "detections": [], "sha256": None,
+                    "not_inspected": data.split()[1].decode().split(",")}
         if b"MULTI" in data:
             dets = [{"engine": "yara", "name": "rule%d" % i} for i in range(8)]
             dets.append({"engine": "yara", "name": "long\x01" + "x" * 300})
@@ -791,6 +794,108 @@ class Signals(Base):
         h.run(self._change(h))
         sig = c.wait_signal("StatusChanged", 5)
         self.assertEqual(sig[2], [])
+
+
+# ----------------------------------------------------------------------------- contents not inspected (DN-0004)
+
+class NotInspected(Base):
+    def packed(self, h, formats, app_id, name="p"):
+        v = h.scan_bytes(b"PACKED " + formats.encode() + b" ", app_id, name)
+        self.assertEqual(v["verdict"], "clean")
+        return v
+
+    def listed(self, h):
+        s = h.status()
+        return {e["app_id"]: e["formats"] for e in s["not_inspected"]}, s["not_inspected_dropped"]
+
+    def test_reply_status_and_signal(self):
+        h = self.host(status_gids=[os.getgid()], allow_uids=[ME])
+        c = self.client()
+        rep = plain(c.call("GetStatus"))
+        self.assertEqual((rep["not_inspected"], rep["not_inspected_dropped"]), ([], False))
+        n = len(c.signals)
+        fd = os.open(self.tmpfile(h, "secret-name.exe", b"PACKED nsis,upx "), os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        for cached in (False, True):
+            raw = c.scan(fd)
+            self.assertEqual(raw.body[0]["not_inspected"].signature, "as")
+            v = dh.verdict(raw)
+            self.assertEqual((v["verdict"], v["not_inspected"], v["cached"]), ("clean", ["nsis", "upx"], cached))
+        c.wait_signal("StatusChanged", 5, n)
+        rep = plain(c.call("GetStatus"))
+        self.assertEqual(len(rep["not_inspected"]), 1)
+        entry = {k: x.value for k, x in rep["not_inspected"][0].items()}
+        self.assertEqual(set(entry), {"time", "app_id", "formats"})
+        self.assertEqual(entry["formats"], ["nsis", "upx"])
+        self.assertNotIn("secret-name", repr(entry))
+        self.assertEqual((rep["detections"], rep["detections_total"]), ([], 0))
+
+    def test_later_clean_scan_keeps_the_entry(self):
+        h = self.host(clock=Clock())
+        self.packed(h, "nsis", "appa")
+        before = h.status()["not_inspected"]
+        h.clock.t += 60
+        v = h.scan_bytes(b"harmless", "appa", "h")
+        self.assertNotIn("not_inspected", v)
+        self.assertEqual(h.status()["not_inspected"], before)
+        h.scan_bytes(fx.eicar(), "appa", "e")
+        self.assertEqual(h.status()["not_inspected"], before)
+
+    def test_formats_add_up_and_time_moves(self):
+        h = self.host(clock=Clock())
+        self.packed(h, "upx", "appa")
+        first = h.status()["not_inspected"][0]["time"]
+        self.packed(h, "gzip", "appb", "b")
+        h.clock.t += 60
+        self.packed(h, "nsis", "appa", "a2")
+        s = h.status()["not_inspected"]
+        self.assertEqual([(e["app_id"], e["formats"]) for e in s], [("appa", ["nsis", "upx"]), ("appb", ["gzip"])])
+        self.assertEqual(s[0]["time"], first + 60)
+
+    def test_cached_answer_counts_for_the_second_app(self):
+        h = self.host()
+        self.packed(h, "msi", "appa")
+        p = os.path.join(h.dir, "p")
+        fd = os.open(p, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        v = h.call(h.svc._scan_fd_sync, time.monotonic(), fd, "p", "appb")
+        self.assertEqual((v["cached"], v["not_inspected"]), (True, ["msi"]))
+        self.assertEqual(self.listed(h)[0], {"appa": ["msi"], "appb": ["msi"]})
+
+    def test_eight_apps_then_nine(self):
+        h = self.host()
+        for i in range(8):
+            self.packed(h, "nsis", "app%d" % i, "p%d" % i)
+        apps, dropped = self.listed(h)
+        self.assertEqual((len(apps), dropped), (8, False))
+        self.packed(h, "nsis", "app8", "p8")
+        apps, dropped = self.listed(h)
+        self.assertEqual((len(apps), dropped), (8, True))
+        self.assertNotIn("app0", apps)
+        self.packed(h, "nsis", "app8", "p9")
+        self.assertTrue(self.listed(h)[1])
+
+    def test_unknown_apps_share_one_entry(self):
+        h = self.host()
+        self.packed(h, "nsis", "unknown", "a")
+        self.packed(h, "upx", "unknown", "b")
+        self.assertEqual(self.listed(h), ({"unknown": ["nsis", "upx"]}, False))
+
+    def test_not_saved_across_a_restart(self):
+        h = self.host()
+        self.packed(h, "nsis", "appa")
+        again = wd.SecurityService(wd.Config(status_dir=h.dir), Engine())
+        self.assertEqual(again.status_dict()["not_inspected"], [])
+        for name in os.listdir(h.dir):
+            self.assertNotEqual(name, "detections.json")
+
+    def test_launcher_accepts_the_new_key(self):
+        spec = importlib.util.spec_from_file_location("launcher_scan", os.path.join(REPO, "compat", "launcher", "wcos_scan.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        body = wd.to_variants({**wd.make_verdict("clean", "0" * 64, "d"), "not_inspected": ["nsis"]})
+        rep = Message(message_type=MessageType.METHOD_RETURN, reply_serial=1, signature="a{sv}", body=[body])
+        self.assertEqual(mod.validate(rep, Variant)["verdict"], "clean")
 
 
 # ----------------------------------------------------------------------------- access

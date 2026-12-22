@@ -154,10 +154,11 @@ def detect_blob(data: bytes, rules, hashes: dict) -> list:
     return out
 
 
-def scan_archive_result(res: dict, data: bytes, rules, hashes: dict, limits) -> None:
+def scan_archive_result(res: dict, data: bytes, rules, hashes: dict, limits) -> set:
+    """Adds the archive result to res. Returns the NOT_INSPECTED formats found among the members."""
     ar = ascan.scan_archive(data, lambda b: detect_blob(b, rules, hashes), limits)
     if ar is None:                               # not an archive, and none inside it
-        return
+        return set()
     res["archive"] = {k: ar[k] for k in ("format", "members", "expanded_bytes", "max_depth")}
     if ar["embedded"]:
         res["archive"]["embedded"] = ar["embedded"]
@@ -165,6 +166,7 @@ def scan_archive_result(res: dict, data: bytes, rules, hashes: dict, limits) -> 
         res["detections"].append({"engine": d["engine"], "name": d["name"], "member": d["member"]})
     if ar["problems"]:
         res["archive"]["problems"] = ar["problems"]
+    return ar["not_inspected"]
 
 
 def scan_file(path: str, rules, hashes: dict, limits=None) -> dict:
@@ -208,7 +210,7 @@ def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=Non
             res["verdict"] = "error"
             res["reason"] = f"rule engine: {e}"
             return res
-    scan_archive_result(res, data, rules, hashes, limits)
+    unopened = ascan.recognise_unopened(data) | scan_archive_result(res, data, rules, hashes, limits)
     if res["detections"]:
         res["verdict"] = "malicious"
     elif res.get("archive", {}).get("problems"):
@@ -217,6 +219,8 @@ def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=Non
         res["verdict"] = "unscannable"
         res["reason_code"] = first["code"]
         res["reason"] = first["reason"]
+    elif unopened:                               # still clean, but say what we couldn't look inside (DN-0004)
+        res["not_inspected"] = [f for f in ascan.NOT_INSPECTED if f in unopened]
     res["ms"] = round((time.monotonic() - t0) * 1000, 2)
     return res
 

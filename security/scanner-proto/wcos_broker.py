@@ -39,6 +39,8 @@ DEFAULT_STORE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser
                              "wcos-sec", "quarantine")
 VERDICTS = {"clean", "malicious", "unscannable", "skipped", "error"}
 ENGINES = {"yara", "sha256"}
+# Same list as archive_scan.NOT_INSPECTED (a test compares them). Kept here so the broker imports no parser for it.
+NOT_INSPECTED = ("nsis", "inno", "msi", "upx", "tar", "rar", "iso", "gzip", "xz", "zstd")
 HEX = re.compile(r"^[0-9a-f]{64}$")
 REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
 STDERR_LINES_LOGGED = 50        # per engine process: a worker that spews cannot flood the journal
@@ -118,6 +120,12 @@ def validate_result(res, label: str) -> dict:
             out[k] = _s(res[k], 512)
     if verdict == "unscannable" and "reason_code" not in out:
         raise ipc.IpcError("unscannable without reason_code")
+    if "not_inspected" in res:                   # DN-0004: known values, each once, and only on a clean result
+        formats = res["not_inspected"]
+        if (verdict != "clean" or not isinstance(formats, list) or not formats
+                or not all(isinstance(f, str) and f in NOT_INSPECTED for f in formats) or len(set(formats)) != len(formats)):
+            raise ipc.IpcError("bad not_inspected")
+        out["not_inspected"] = list(formats)
     arc = res.get("archive")
     if isinstance(arc, dict):
         a = {k: arc[k] for k in ("format", "members", "expanded_bytes", "max_depth")

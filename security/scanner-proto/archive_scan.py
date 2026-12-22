@@ -46,6 +46,23 @@ CHUNK = 64 * 1024
 UNLISTED = "(unlisted data)"          # member name for data that no file entry points to
 
 
+# Packed contents we recognise but can't unpack (DN-0004). The broker keeps its own copy of this list.
+NOT_INSPECTED = ("nsis", "inno", "msi", "upx", "tar", "rar", "iso", "gzip", "xz", "zstd")
+# Sources, read Dec 22, 2026. Only the marker values are used; no code was copied.
+#   nsis  https://reverseengineering.wiki/index.php/Format:NSIS_installer (4 bytes into a header on a 512-byte boundary)
+#   inno  SetupID in Projects/Src/Shared.Struct.pas, https://github.com/jrsoftware/issrc (start of the setup data)
+#   msi   https://devblogs.microsoft.com/setup/identifying-windows-installer-file-types/ and [MS-CFB]
+#   upx   section names UPX0 and UPX1, as listed at https://github.com/horsicq/XInfoDB (info/PE.sections.txt)
+NSIS_MARK = b"\xef\xbe\xad\xdeNullsoftInst"
+INNO_MARK = b"Inno Setup Setup Data ("
+OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"    # [MS-CFB] 2.2
+# Class IDs of a package, a patch and a transform: {000C108x-0000-0000-C000-000000000046}
+MSI_CLSIDS = tuple(struct.pack("<IHH", 0x000C1080 + n, 0, 0) + bytes.fromhex("c000000000000046") for n in (4, 6, 2))
+# At the start of the data: gzip RFC 1952, xz file format 2.1.1.1, zstd RFC 8878, RAR technical note, POSIX ustar, ECMA-119 8.1
+START_MARKS = (("gzip", 0, b"\x1f\x8b\x08"), ("xz", 0, b"\xfd7zXZ\0"), ("zstd", 0, b"\x28\xb5\x2f\xfd"),
+               ("rar", 0, b"Rar!\x1a\x07"), ("tar", 257, b"ustar"), ("iso", 0x8001, b"CD001"))
+
+
 @dataclass
 class Limits:
     max_depth: int = 3                       # archive-in-archive levels below the top-level file
@@ -81,6 +98,7 @@ class Ctx:
     detections: list = field(default_factory=list)
     problems: list = field(default_factory=list)
     formats: set = field(default_factory=set)
+    not_inspected: set = field(default_factory=set)
 
     def tick(self):
         if time.monotonic() > self.deadline:
@@ -113,6 +131,64 @@ def detect_format(data: bytes) -> str | None:
     if data[:4] == CAB_MAGIC:
         return "cab"
     return None
+
+
+def _pe_layout(data: bytes):
+    """(section names, end of the last section's data) of a Windows program, or None."""
+    if data[:2] != b"MZ" or len(data) < 0x40:
+        return None
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0":
+        return None
+    count, opt = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    names, end = [], 0
+    for at in range(pe + 24 + opt, pe + 24 + opt + 40 * min(count, 96), 40):
+        if at + 40 > len(data):
+            break
+        size, start = struct.unpack_from("<II", data, at + 16)
+        names.append(data[at:at + 8].rstrip(b"\0"))
+        if size and start:
+            end = max(end, start + size)
+    return names, end
+
+
+def _nsis_header(data: bytes, start: int) -> bool:
+    """The NSIS header sits on a 512-byte boundary behind the program."""
+    i = data.find(NSIS_MARK, start)
+    while i >= 0:
+        if i >= 4 and (i - 4) % 512 == 0:
+            return True
+        i = data.find(NSIS_MARK, ((i - 4) // 512 + 1) * 512 + 4)
+    return False
+
+
+def _is_msi(data: bytes) -> bool:
+    """An OLE compound file whose root entry carries a Windows Installer class ID ([MS-CFB] 2.2 and 2.6.1)."""
+    if data[:8] != OLE_MAGIC or len(data) < 512:
+        return False
+    shift, first = struct.unpack_from("<H", data, 0x1E)[0], struct.unpack_from("<I", data, 0x30)[0]
+    if shift not in (9, 12):
+        return False
+    at = ((first + 1) << shift) + 80
+    return data[at:at + 16] in MSI_CLSIDS
+
+
+def recognise_unopened(data: bytes) -> set:
+    """Which NOT_INSPECTED formats this data is. Only for telling people: an unknown or disguised packer gives
+    nothing, so an empty result never means that everything was inspected."""
+    out = {name for name, at, mark in START_MARKS if data[at:at + len(mark)] == mark}
+    if _is_msi(data):
+        out.add("msi")
+    layout = _pe_layout(data)
+    if layout is not None:
+        names, end = layout
+        if {b"UPX0", b"UPX1"} <= set(names):
+            out.add("upx")
+        if end and _nsis_header(data, end):
+            out.add("nsis")
+        if end and data.find(INNO_MARK, end) >= 0:
+            out.add("inno")
+    return out
 
 
 def _hits(data: bytes, magic: bytes):
@@ -230,7 +306,8 @@ def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict |
     """Scan an archive (format detected from magic bytes). scan_blob(bytes) -> [{"engine","name"}].
 
     If data isn't an archive itself, the archives inside it are scanned. Returns None if there are none,
-    else {"format", "embedded" (how many were found inside; 0 if data is an archive), "members", "expanded_bytes", "max_depth", "detections", "problems"}.
+    else {"format", "embedded" (how many were found inside; 0 if data is an archive), "members", "expanded_bytes", "max_depth", "detections", "problems",
+    "not_inspected" (NOT_INSPECTED formats among the members)}.
     """
     limits = limits or Limits()
     ctx = Ctx(limits, scan_blob, time.monotonic() + limits.max_seconds)
@@ -248,7 +325,8 @@ def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict |
     except ArchiveProblem as e:
         ctx.problem(e.code, e.reason)
     return {"format": fmt, "embedded": embedded, "members": ctx.members, "expanded_bytes": ctx.expanded,
-            "max_depth": ctx.deepest, "detections": ctx.detections, "problems": ctx.problems}
+            "max_depth": ctx.deepest, "detections": ctx.detections, "problems": ctx.problems,
+            "not_inspected": ctx.not_inspected}
 
 
 def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int, fmt: str | None = None):
@@ -281,6 +359,7 @@ def _member(ctx: Ctx, path: str, blob: bytes, depth: int):
             ctx.detections.append({**d, "member": path})
     except ScanBlobError as e:
         ctx.problem("engine_error", str(e), path)
+    ctx.not_inspected |= recognise_unopened(blob)
     own = detect_format(blob) is not None
     found, loose = ([], False) if own else find_embedded(blob, ctx.tick)
     if own or found or loose:
