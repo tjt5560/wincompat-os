@@ -25,7 +25,7 @@ EMPTY_QUEUE = """# Test PC job queue
 """
 
 
-class QueueClaimAndCutoff(unittest.TestCase):
+class QueueClaim(unittest.TestCase):
     def make_queue(self, content=EMPTY_QUEUE):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -39,31 +39,16 @@ class QueueClaimAndCutoff(unittest.TestCase):
             rc = pc_queue.main(list(argv))
         return rc, out.getvalue(), err.getvalue()
 
-    def test_status_and_check_idle_before_cutoff(self):
+    def test_status_and_check_idle(self):
         q = self.make_queue()
         rc, out, _ = self.run_cli("status", "--queue", str(q), "--now", "2026-12-17T18:30:00-05:00", "--json")
         self.assertEqual(rc, 0)
         data = json.loads(out)
         self.assertFalse(data["busy"])
-        self.assertFalse(data["after_cutoff"])
         self.assertTrue(data["can_start"])
 
         rc, out, _ = self.run_cli("check", "--queue", str(q), "--now", "2026-12-17T21:15:00-05:00")
         self.assertEqual(rc, 0, out)
-
-    def test_cutoff_blocks_after_2115_et(self):
-        q = self.make_queue()
-        rc, _, err = self.run_cli("check", "--queue", str(q), "--now", "2026-12-17T21:16:00-05:00")
-        self.assertEqual(rc, 1)
-        self.assertIn("21:15 ET", err)
-
-        rc, _, err = self.run_cli(
-            "claim", "--queue", str(q), "--team", "Testing", "--job", "ci-local",
-            "--est-min", "20", "--now", "2026-12-17T21:16:00-05:00",
-        )
-        self.assertEqual(rc, 1)
-        self.assertIn("21:15 ET", err)
-        self.assertEqual(q.read_text(), EMPTY_QUEUE)
 
     def test_claim_conflict_and_release(self):
         q = self.make_queue()
@@ -189,7 +174,7 @@ text after the table stays
 """
 
 
-class QueueEdgeCases(QueueClaimAndCutoff):
+class QueueEdgeCases(QueueClaim):
     def rows(self, q):
         return pc_queue.parse_queue_table(q.read_text())[2]
 
@@ -309,25 +294,19 @@ class QueueEdgeCases(QueueClaimAndCutoff):
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("Traceback", r.stderr)
 
-    def test_cutoff_boundaries(self):
-        for stamp, allowed in (("21:14:59", True), ("21:15:00", True), ("21:15:59", True),
-                               ("21:16:00", False), ("21:16:30", False)):
+    def test_jobs_may_start_at_any_hour(self):
+        for now in ("2026-12-17T21:16:00-05:00", "2026-12-17T23:59:59-05:00", "2026-12-18T03:00:00-05:00",
+                    "2026-12-18T02:16:00+00:00"):
             q = self.make_queue()
-            now = f"2026-12-17T{stamp}-05:00"
-            rc_check = self.run_cli("check", "--queue", str(q), "--now", now)[0]
-            rc_claim = self.run_cli("claim", "--queue", str(q), "--team", "Testing", "--job", "x",
-                                    "--est-min", "5", "--now", now)[0]
-            self.assertEqual(rc_check, 0 if allowed else 1, stamp)
-            self.assertEqual(rc_claim, 0 if allowed else 1, stamp)
-            self.assertEqual(len(self.rows(q)), 1 if allowed else 0, stamp)
-        # UTC input is converted to ET: 02:16 UTC on Dec 18 is 21:16 EST.
-        q = self.make_queue()
-        self.assertEqual(self.run_cli("check", "--queue", str(q), "--now", "2026-12-18T02:16:00+00:00")[0], 1)
-        self.assertEqual(self.run_cli("check", "--queue", str(q), "--now", "2026-12-18T02:15:00+00:00")[0], 0)
-        # override still works after the cutoff
-        q = self.make_queue()
-        self.assertEqual(self.run_cli("claim", "--queue", str(q), "--team", "Testing", "--job", "x", "--est-min",
-                                      "5", "--now", "2026-12-17T21:30:00-05:00", "--allow-after-cutoff")[0], 0)
+            self.assertEqual(self.run_cli("check", "--queue", str(q), "--now", now)[0], 0, now)
+            rc, out, _ = self.run_cli("status", "--queue", str(q), "--now", now, "--json")
+            self.assertEqual(rc, 0, now)
+            self.assertTrue(json.loads(out)["can_start"], now)
+            self.assertEqual(self.run_cli("claim", "--queue", str(q), "--team", "Testing", "--job", "x",
+                                          "--est-min", "5", "--now", now)[0], 0, now)
+            self.assertEqual(len(self.rows(q)), 1, now)
+        # UTC input is still stamped in ET.
+        self.assertIn("2026-12-17 21:16 EST", self.rows(q)[0][1]["start_et"])
 
 
 class RecordEdgeCases(unittest.TestCase):

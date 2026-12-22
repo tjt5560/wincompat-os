@@ -46,7 +46,7 @@ Exit 0 PASS, 1 FAIL, 2 usage or environment error.
 
 ### On the test mini PC (the heavy-job route)
 
-Follow `docs/pc-runner/QUEUE.md`: one heavy job at a time, no new job after 21:15 ET, and wait while a Compat
+Follow `docs/pc-runner/QUEUE.md`: one heavy job at a time (at any hour), and wait while a Compat
 or Kernel job is queued.
 
 1. Claim a queue row in `docs/pc-runner/QUEUE.md`.
@@ -94,7 +94,7 @@ host, missing ones SKIP). It is not a parity result.
 
 ## Test mini PC job queue helper (`testing/ci/pc_queue.py`)
 
-`testing/ci/pc_queue.py` enforces the rules in `docs/pc-runner/QUEUE.md` (single heavy-job slot, 21:15 ET cutoff, git-bundle snapshots, commit-recorded results, and 7-day pruning):
+`testing/ci/pc_queue.py` enforces the rules in `docs/pc-runner/QUEUE.md` (single heavy-job slot, git-bundle snapshots, commit-recorded results, and 7-day pruning):
 
 1. **Check & claim the slot** (box):
    ```sh

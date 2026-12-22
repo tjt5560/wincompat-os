@@ -2,8 +2,8 @@
 """Box-side job queue helper for the test mini PC (enforces docs/pc-runner/QUEUE.md).
 
 Subcommands:
-  status    Show active queue slot(s) and 21:15 ET cutoff state.
-  check     Exit 0 if the single heavy-job slot is free and within the 21:15 ET cutoff, else 1.
+  status    Show active queue slot(s) and whether a job can start.
+  check     Exit 0 if the single heavy-job slot is free, else 1 (jobs may start at any hour).
   claim     Claim the single heavy-job slot in docs/pc-runner/QUEUE.md.
   release   Release a team's claim from docs/pc-runner/QUEUE.md.
   prepare   Create a git bundle snapshot + job-manifest.json under testing/results/pc-jobs/<sha12>/.
@@ -27,8 +27,6 @@ from zoneinfo import ZoneInfo
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_QUEUE = ROOT / "docs" / "pc-runner" / "QUEUE.md"
 ET = ZoneInfo("America/Toronto")
-CUTOFF_HOUR = 21
-CUTOFF_MINUTE = 15
 HEADER_PREFIX = "| Team | Job | Est. minutes | Start (America/Toronto) |"
 SEP_PREFIX = "|---|---|---|---|"
 
@@ -72,11 +70,6 @@ def parse_now(raw=None):
     if dt.tzinfo is None:
         return dt.replace(tzinfo=ET)
     return dt.astimezone(ET)
-
-
-def is_after_cutoff(dt):
-    t = dt.astimezone(ET)
-    return (t.hour, t.minute) > (CUTOFF_HOUR, CUTOFF_MINUTE)
 
 
 def parse_queue_table(text):
@@ -124,20 +117,17 @@ def cmd_status(args):
     qpath = pathlib.Path(args.queue)
     now = parse_now(args.now)
     _, _, rows = parse_queue_table(qpath.read_text())
-    after = is_after_cutoff(now)
     data = {
         "queue_file": str(qpath),
         "now_et": now.strftime("%Y-%m-%d %H:%M %Z"),
-        "cutoff_et": f"{CUTOFF_HOUR:02d}:{CUTOFF_MINUTE:02d} ET",
-        "after_cutoff": after,
         "busy": bool(rows),
         "active": [r for _, r in rows],
-        "can_start": (not rows) and (not after),
+        "can_start": not rows,
     }
     if args.json:
         print(json.dumps(data, indent=2))
     else:
-        print(f"pc-queue: now={data['now_et']} cutoff={data['cutoff_et']} after_cutoff={after}")
+        print(f"pc-queue: now={data['now_et']}")
         if not rows:
             print("pc-queue: slot is IDLE")
         else:
@@ -154,10 +144,6 @@ def cmd_check(args):
     if rows:
         r = rows[0][1]
         print(f"pc-queue: BUSY ({r['team']}: {r['job']}, started {r['start_et']})", file=sys.stderr)
-        return 1
-    if is_after_cutoff(now) and not args.allow_after_cutoff:
-        print(f"pc-queue: after {CUTOFF_HOUR:02d}:{CUTOFF_MINUTE:02d} ET cutoff "
-              f"(now {now.strftime('%Y-%m-%d %H:%M %Z')})", file=sys.stderr)
         return 1
     print(f"pc-queue: OK (slot free, {now.strftime('%Y-%m-%d %H:%M %Z')})")
     return 0
@@ -177,10 +163,6 @@ def cmd_claim(args):
         if rows:
             r = rows[0][1]
             print(f"pc-queue: cannot claim; slot already held by {r['team']} ({r['job']})", file=sys.stderr)
-            return 1
-        if is_after_cutoff(now) and not args.allow_after_cutoff:
-            print(f"pc-queue: cannot claim after {CUTOFF_HOUR:02d}:{CUTOFF_MINUTE:02d} ET cutoff "
-                  f"(now {now.strftime('%Y-%m-%d %H:%M %Z')})", file=sys.stderr)
             return 1
         stamp = now.strftime("%Y-%m-%d %H:%M %Z")
         row = f"| {team} | {job} | {args.est_min} | {stamp} |"
@@ -353,16 +335,15 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Test mini PC job queue helper (docs/pc-runner/QUEUE.md)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_st = sub.add_parser("status", help="Show active queue slot and cutoff status")
+    p_st = sub.add_parser("status", help="Show active queue slot status")
     p_st.add_argument("--queue", default=str(DEFAULT_QUEUE))
     p_st.add_argument("--now", default=None, help="Override current time (ISO-8601, for testing)")
     p_st.add_argument("--json", action="store_true")
     p_st.set_defaults(func=cmd_status)
 
-    p_ck = sub.add_parser("check", help="Exit 0 if slot is free and before 21:15 ET cutoff")
+    p_ck = sub.add_parser("check", help="Exit 0 if slot is free")
     p_ck.add_argument("--queue", default=str(DEFAULT_QUEUE))
     p_ck.add_argument("--now", default=None)
-    p_ck.add_argument("--allow-after-cutoff", action="store_true")
     p_ck.set_defaults(func=cmd_check)
 
     p_cl = sub.add_parser("claim", help="Claim the single test mini PC slot")
@@ -371,7 +352,6 @@ def main(argv=None):
     p_cl.add_argument("--est-min", type=int, required=True)
     p_cl.add_argument("--queue", default=str(DEFAULT_QUEUE))
     p_cl.add_argument("--now", default=None)
-    p_cl.add_argument("--allow-after-cutoff", action="store_true")
     p_cl.set_defaults(func=cmd_claim)
 
     p_rl = sub.add_parser("release", help="Release a team's queue claim")
