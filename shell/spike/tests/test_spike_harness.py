@@ -186,8 +186,12 @@ class TestGtkRsCandidate(unittest.TestCase):
         self.assertIn("gtk-rs", spike_harness.BINARIES)
         self.assertTrue(spike_harness.BINARIES["gtk-rs"].endswith(
             os.path.join("gtk-rs", "gtk-rs-build", "release", "spike-gtk-rs")))
-        for cand in ("gtk", "qt", "iced"):
+        for cand in ("gtk", "qt"):
             self.assertIn(cand, spike_harness.BINARIES)
+
+    def test_removed_iced_prototype_is_gone(self):
+        self.assertNotIn("iced", spike_harness.BINARIES)
+        self.assertFalse(os.path.exists(os.path.join(spike_harness.SPIKE, "iced", "Cargo.toml")))
 
     def _heavy(self, lines):
         from unittest import mock

@@ -1,7 +1,6 @@
 # Build outputs and raw measurements (rebuildable / large)
 gtk/spike-gtk
 qt/spike-build/
-iced/iced-build/
 results/
 gtk-rs-build/
 toplevels/toplevels

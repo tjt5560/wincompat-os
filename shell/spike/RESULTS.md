@@ -201,3 +201,29 @@ close. It agrees with the earlier GTK leaning. iced is ineligible because it fai
 
 Trial at 22:29-22:31 ET Dec 21, while another team's QEMU guest ran: startup median GTK 142.0 ms,
 Qt 233.7 ms; PSS GTK 101.5 MiB, Qt 129.8 MiB. Superseded by the final run.
+
+## 12. GTK 4 from Rust (gtk-rs), NON-FINAL
+
+Run gtk-rs-checks-20261222-051045, 05:10-05:22 ET Dec 22, 20 startups, 5 repeats, 30 s idle.
+**Non-final**: another team's security smoke tests were running when the C candidate ended and the
+Rust one started, so the timings need a rerun on a quiet box. The gates do not depend on timing.
+
+| Gate | Rust result |
+|---|---|
+| G1 runs, taskbar visible | pass (screenshot viewed) |
+| G2 layer-shell + exclusive zone 48 | layer surface and zone 48 seen in the log; **maximised-window check not run for Rust** |
+| G3 licence | licence check passes; links dynamically to Debian's GTK 4 and gtk4-layer-shell |
+| G4 AT-SPI Start button | pass: button "Start", also the other buttons, the search entry and the list |
+| G5 no network | pass: no IP sockets in 5 samples |
+| G6 all four edges | pass: anchors 14/13/7/11, zones 48/48/160/160; bottom, top, left, right viewed |
+
+| Non-final measurement | C (gtk) | Rust (gtk-rs) |
+|---|---|---|
+| Startup median (ms) | 123.7 | 135.0 |
+| PSS median (MiB) | 83.4 | 85.6 |
+| Idle CPU median (%) | 0.0 | 0.0 |
+
+RTL is mirrored as in the C version (viewed). Committed IME text is still untested, and cargo fmt
+and clippy were not run because they are not installed on the build box.
+
+The iced code was removed after this run; it is in git history, for example at commit 1b53b8b.

@@ -114,7 +114,8 @@ uses about 3% of one core while idle. It cannot be recommended while G4 fails.
 Consequences:
 
 - Language: Rust through the GTK bindings if they pass the same gates as the C prototype
-  (ADR-0004); not tested yet. If they fail, the failure is reported before any product code is
+  (ADR-0004). In a first, non-final run the Rust version passed G1, G3, G4, G5 and G6; for G2 the
+  maximised-window check is still open (spike RESULTS.md section 12). If they fail, the failure is reported before any product code is
   written in C.
 - GTK 4 is LGPL-2.1+: dynamic linking to unmodified Debian packages, licence texts and source
   provided, and users able to replace the library. How replacement works on a signed read-only

@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
 
+use gtk4 as gtk;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib::{self, ControlFlow};
@@ -170,7 +171,7 @@ impl Spike {
         sw.set_vexpand(true);
         vbox.append(&sw);
         popup.set_child(Some(&vbox));
-        popup.realize();
+        WidgetExt::realize(&popup);
         if let Some(fc) = popup.frame_clock() {
             fc.connect_after_paint(|_| {
                 let t0 = SEARCH_T0.with(|c| c.replace(0));
@@ -321,7 +322,7 @@ impl Spike {
             });
         }
         win.set_child(Some(&row));
-        win.realize();
+        WidgetExt::realize(&win);
         if let Some(fc) = win.frame_clock() {
             let done = Cell::new(false);
             fc.connect_after_paint(move |fc| {
@@ -347,24 +348,27 @@ thread_local! {
 fn main() -> glib::ExitCode {
     let rtl = env_set("WCOS_SPIKE_RTL");
     let scroll_bench = env_set("WCOS_SPIKE_SCROLL");
-    let items: Vec<String> = (0..N_ITEMS)
-        .map(|i| format!("App {i:04} {}", WORDS[i % 16]))
-        .collect();
-    let refs: Vec<&str> = items.iter().map(String::as_str).collect();
-    let model = gtk::StringList::new(&refs);
-    let spike = Rc::new(Spike {
-        edge: BarEdge::from_env(),
-        rtl,
-        scroll_bench,
-        model,
-        popup: RefCell::new(None),
-        search: RefCell::new(None),
-    });
     let app = gtk::Application::builder()
         .application_id("org.wcos.spike.gtkrs")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| spike.activate(app));
+    // GTK objects can only be made once the application has initialised GTK.
+    app.connect_activate(move |app| {
+        let items: Vec<String> = (0..N_ITEMS)
+            .map(|i| format!("App {i:04} {}", WORDS[i % 16]))
+            .collect();
+        let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+        let model = gtk::StringList::new(&refs);
+        let spike = Rc::new(Spike {
+            edge: BarEdge::from_env(),
+            rtl,
+            scroll_bench,
+            model,
+            popup: RefCell::new(None),
+            search: RefCell::new(None),
+        });
+        spike.activate(app);
+    });
     // Do not pass our own arguments on; GTK would treat unknown ones as files.
     app.run_with_args::<&str>(&[])
 }

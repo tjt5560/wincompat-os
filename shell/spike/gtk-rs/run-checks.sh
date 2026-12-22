@@ -45,6 +45,9 @@ fi
 
 echo "== gates G6 (four edges), gtk and gtk-rs"
 python3 shell/spike/harness/spike_harness.py --candidates gtk,gtk-rs --edges --out "$OUT/edges" || exit 1
+if grep -q '"ok": false' "$OUT"/edges/*-edges.json; then
+    echo "G6 failed on at least one edge; not measuring"; exit 1
+fi
 
 echo "== final-quality measurements, gtk and gtk-rs"
 python3 shell/spike/harness/spike_harness.py --candidates gtk,gtk-rs --startup-runs 20 --repeats 5 --idle-seconds 30 --out "$OUT/final" || exit 1

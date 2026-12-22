@@ -8,18 +8,19 @@ layer-shell surfaces). See [RUBRIC.md](RUBRIC.md) (fixed before measurement) and
 |---|---|
 | gtk/ | GTK 4 + gtk4-layer-shell prototype (C) |
 | qt/ | Qt 6/QML + layer-shell-qt prototype (C++/QML) |
-| iced/ | iced 0.13 + iced_layershell 0.13.7 prototype (Rust) |
-| gtk-rs/ | Rust rewrite of the GTK 4 prototype (gtk4-rs), ADR-0003 follow-up step 1; **not compiled yet** |
+| gtk-rs/ | Rust rewrite of the GTK 4 prototype (gtk4-rs), ADR-0003 follow-up step 1; builds and runs, see [RESULTS.md](RESULTS.md) section 12 |
 | toplevels/ | window-list test client (C) and shared-connection proof, step 2; see [TOPLEVELS.md](TOPLEVELS.md) |
 | harness/ | measurement harness and scoring (Python standard library) |
 | tests/ | fast offline tests for the harness and scoring |
 | results/ | raw JSON and screenshots (git-ignored) |
 
+The iced prototype was removed on Dec 22, 2026, because it fails gate G4 and cannot be chosen. Its
+code is in git history (for example at commit 1b53b8b) and its results stay in RESULTS.md.
+
 ## Build
 
     make -C shell/spike/gtk
     cmake -S shell/spike/qt -B shell/spike/qt/spike-build && cmake --build shell/spike/qt/spike-build
-    cd shell/spike/iced && cargo build --release --locked --offline --target-dir iced-build
     cd shell/spike/gtk-rs && cargo build --release --locked --offline --target-dir gtk-rs-build
     make -C shell/spike/toplevels
 
@@ -29,8 +30,8 @@ qml6-module-qtquick-layouts labwc grim wlr-randr wtype at-spi2-core python3-pyat
 
 ## Run
 
-    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt,iced[,gtk-rs] --startup-runs 20 --repeats 5
-    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt,iced --edges   # gate G6 only
+    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt[,gtk-rs] --startup-runs 20 --repeats 5
+    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt --edges   # gate G6 only
     python3 shell/spike/harness/spike_harness.py --score shell/spike/results/<run-id>
 
 Environment knobs shared by all prototypes: WCOS_SPIKE_TIME=HH:MM, WCOS_SPIKE_OPEN=1,
@@ -46,8 +47,8 @@ taskbar's first frame.
 
 ADR-0003 was accepted with GTK 4. Step 1 is a Rust rewrite of the GTK 4 prototype in gtk-rs/,
 because Rust is the systems language (ADR-0004). It uses the same environment variables and
-log lines as gtk/spike_gtk.c. **The Rust code is written but not compiled**: the box heavy-job
-slot was held by another team, so only light work was allowed.
+log lines as gtk/spike_gtk.c. It builds and
+runs; what passed and what is still open is in [RESULTS.md](RESULTS.md) section 12.
 
 - Crates, pinned exactly: gtk4 0.10.3 (feature v4_18) and gtk4-layer-shell 0.7.1. Newer ones
   (gtk4 0.11, gtk4-layer-shell 0.8 and later) need gtk4-rs 0.11, which needs Rust 1.92.
@@ -75,6 +76,6 @@ slot was held by another team, so only light work was allowed.
   It refuses to start (exit 2) if a build or another heavy job runs. It builds gtk and gtk-rs,
   checks the linked libraries, runs G6 and the final-quality measurements for both. Expected
   time: roughly 10-20 minutes, mostly the first Rust build plus about 4 minutes of
-  measurements per candidate. Not run yet.
+  measurements per candidate. First run: Dec 22, 05:10-05:22 ET (non-final).
 
 Step 2, listing other apps' windows, is in [TOPLEVELS.md](TOPLEVELS.md).
