@@ -6,8 +6,8 @@
 
 Uses cargo metadata (resolved, Linux x86-64, offline). SPDX expressions are parsed and
 evaluated by the allow-list rules: in OR one acceptable branch is enough, in AND every part
-must be acceptable, WITH keeps the licence it modifies. Exit 0 if every crate is Allowed,
-1 if any crate is outside Allowed (listed, not approved), 2 on error.
+must be acceptable, WITH keeps the licence it modifies. Exit 0 if every crate is Allowed
+or an approved exception, 1 if any crate is neither, 2 on error.
 """
 import json
 import os
@@ -18,6 +18,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALLOWED = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0",
            "MPL-2.0", "NCSA"}
+# Coordinator-approved exceptions, docs/LICENSE_ALLOWLIST.md section 3: exact crate, version and licence.
+APPROVED = {("target-lexicon", "0.13.5", "Apache-2.0 WITH LLVM-exception")}
 TOKEN = re.compile(r"\s*(\(|\)|[^\s()]+)")
 
 
@@ -85,6 +87,12 @@ def acceptable(node):
     return False
 
 
+def status(name, version, lic):
+    if acceptable(parse(lic)):
+        return "Allowed"
+    return "Approved exception" if (name, version, lic) in APPROVED else "OUTSIDE"
+
+
 def main():
     r = subprocess.run(["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
                         "--filter-platform", "x86_64-unknown-linux-gnu"],
@@ -99,16 +107,16 @@ def main():
     for p in sorted((p for p in m["packages"] if p["id"] in ids), key=lambda p: p["name"]):
         lic = p.get("license")
         try:
-            ok = acceptable(parse(lic))
+            st = status(p["name"], p["version"], lic)
         except ValueError as e:
-            ok = False
+            st = "OUTSIDE"
             lic = f"{lic} (parse error: {e})"
-        rows.append((p["name"], p["version"], lic or "(none)", "Allowed" if ok else "OUTSIDE"))
-        if not ok:
+        rows.append((p["name"], p["version"], lic or "(none)", st))
+        if st == "OUTSIDE":
             outside.append(rows[-1])
     for row in rows:
         print(" | ".join(row))
-    print(f"packages on Linux: {len(rows)}; outside Allowed: {len(outside)}")
+    print(f"packages on Linux: {len(rows)}; not allowed or approved: {len(outside)}")
     return 1 if outside else 0
 
 

@@ -59,9 +59,9 @@ slot was held by another team, so only light work was allowed.
   pango, gdk-pixbuf-2.0 and graphene-1.0.
 - Licence check: `python3 shell/spike/gtk-rs/licence_check.py` reads the resolved Linux graph
   (cargo metadata) and evaluates SPDX expressions by the allow-list rules. 70 packages. 69 are
-  Allowed. **target-lexicon 0.13.5 is `Apache-2.0 WITH LLVM-exception`**, which is not on the
-  Allowed list; it is a build-time dependency through system-deps and cfg-expr. Not approved
-  here; it needs a coordinator decision. The GTK libraries themselves are LGPL, covered by the
+  Allowed. target-lexicon 0.13.5 (`Apache-2.0 WITH LLVM-exception`, build-time only) is an approved
+  exception for that crate and version only (docs/LICENSE_ALLOWLIST.md section 3). Any other version
+  or crate still fails the check; `python3 shell/spike/tests/test_licence_check.py` tests that. The GTK libraries themselves are LGPL, covered by the
   existing coordinator OK for GTK 4.
 - Unsafe policy (ADR-0004): the crate has `#![forbid(unsafe_code)]`. Time comes from GLib's
   `monotonic_time()` (CLOCK_MONOTONIC, microseconds), so no unsafe clock call is needed.
