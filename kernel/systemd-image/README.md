@@ -41,7 +41,8 @@ Everything it writes is under `work/` (git-ignored); `work/` totals about 430 MB
   `wcos-app` (uid/gid 1001, sysusers.d). Firewall: `wcos-firewall.service` before
   `network-pre.target` (Security's `wcos_fw` + policy; fallback, then last-resort inbound deny, then
   links down; `network-pre.target` Requires it, so any network manager waits for it; Debian's `nftables.service` is masked and the unit Conflicts= it). The live ruleset is checked with `nft -j list chain inet wcos_fw input` (hook input, priority 0, policy drop) by `wcos-fw-live`. Security's scan broker files are installed via
-  `kernel/boot/install-security.sh` (broker unit bus-activated, not enabled).
+  `kernel/boot/install-security.sh` (broker unit bus-activated, not enabled). `set_status_gids.py` then writes the
+  number of the `wcos-users` group to `status_gids` in `broker.json`, so that file differs from Security's copy on purpose.
 - Root partition: GPT type "Linux root (x86-64)", fixed PARTUUID `4f68bce3-0000-4000-8000-0000000000a1`,
   `root=PARTUUID=…`. ESP mounted at `/efi`.
 - Cmdline: `console=ttyS0,115200 root=PARTUUID=… rootfstype=ext4 rw rootwait panic=5 loglevel=4

@@ -277,6 +277,8 @@ sudo install -m 0644 "$S/wcos.slice" "$S/wcos-firewall.service" "$S/wcos-boot-ch
 sudo install -m 0644 "$S/10-wcos-firewall-required.network-pre.conf" "$DIR/etc/systemd/system/network-pre.target.d/10-wcos-firewall-required.conf"
 sudo install -m 0755 "$S/wcos-fw-live" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$S/wcos-app.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-app.conf"
+# The desktop group. The Wine image installs its own file over this one below; that one adds wcos-user too.
+sudo install -o root -g root -m 0644 "$S/wcos-users.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-users.conf"
 sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
 sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$DIR/usr/libexec/wcos/"
@@ -317,6 +319,8 @@ if [ "$WCOS_WINE" = 1 ]; then
   sudo chroot "$DIR" python3 -c 'import yara' || { echo "python3-yara not importable in the rootfs"; exit 1; }
 fi
 sudo chroot "$DIR" systemd-sysusers
+# wcos-users may read the security status (DN-0001). Stops the build if the group's number is in doubt.
+sudo python3 "$HERE/set_status_gids.py" "$DIR"
 if [ "${WCOS_WINE}" = 1 ]; then
   # wcos-user (uid/gid 1002, in wcos-users, not in sudo/adm, locked) and wcos-app (1001) still out of wcos-users
   sudo chroot "$DIR" sh -euc '
