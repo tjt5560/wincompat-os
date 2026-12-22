@@ -1,0 +1,18 @@
+[Unit]
+Description=WCOS mount app-data partition (DN-0006)
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs-pre.target
+Before=local-fs.target wcos-desktop.service wcos-open-gate.service
+OnFailure=wcos-data-problem.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=330
+ExecStart=/usr/libexec/wcos/wcos-data-mount
+ExecStop=/usr/libexec/wcos/wcos-data-umount
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

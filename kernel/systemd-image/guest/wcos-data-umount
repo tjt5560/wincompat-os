@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# DN-0006 (Security condition): stop desktop and running apps before unmounting app-data.
+set -euo pipefail
+
+systemctl stop wcos-desktop.service wcos.slice >/dev/null 2>&1 || true
+for p in /home /var/lib/wcos-app /var/tmp /var/wcos-data; do
+  if mountpoint -q "$p"; then
+    umount "$p" || true
+  fi
+done

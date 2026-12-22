@@ -1,0 +1,14 @@
+[Unit]
+Description=WCOS app-data partition problem message on tty1 (DN-0006)
+After=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TTYPath=/dev/tty1
+StandardInput=null
+StandardOutput=tty
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+ExecStart=/usr/libexec/wcos/wcos-data-problem

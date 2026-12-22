@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# DN-0006: Wait for the app-data partition (fixed PARTUUID), grow it if > 64 MiB free
+# follows it on the disk, mount it at /var/wcos-data (nosuid,nodev; no automatic fsck),
+# and bind-mount /home, /var/lib/wcos-app, and /var/tmp onto it.
+set -euo pipefail
+
+PARTUUID="${WCOS_DATA_PARTUUID:-0fc63daf-0000-4000-8000-00000000da7a}"
+DEV_LINK="${WCOS_DATA_DEV_LINK:-/dev/disk/by-partuuid/$PARTUUID}"
+DATA_ROOT="${WCOS_DATA_ROOT:-/var/wcos-data}"
+WAIT_SECS="${WCOS_DATA_WAIT_SECS:-300}"
+GROW_MIN_MIB="${WCOS_DATA_GROW_MIN_MIB:-64}"
+BIND_HOME="${WCOS_DATA_BIND_HOME:-/home}"
+BIND_APP="${WCOS_DATA_BIND_APP:-/var/lib/wcos-app}"
+BIND_TMP="${WCOS_DATA_BIND_TMP:-/var/tmp}"
+
+log() { echo "WCOS-DATA: $*"; }
+
+# 1) Wait up to WAIT_SECS for the partition device to appear (handles slow/late disks).
+waited=0
+warned=0
+while [ ! -e "$DEV_LINK" ]; do
+  if [ "$waited" -ge "$WAIT_SECS" ]; then
+    log "ERROR partition $PARTUUID did not appear within ${WAIT_SECS}s"
+    exit 1
+  fi
+  if [ "$warned" = 0 ]; then
+    log "WAIT for partition $PARTUUID (up to ${WAIT_SECS}s)"
+    warned=1
+  fi
+  sleep 2
+  waited=$((waited + 2))
+done
+
+DEV="$(readlink -f "$DEV_LINK")"
+
+# 2) Check for > GROW_MIN_MIB of unused space after this last partition and extend partition 3.
+#    Only changes the end of partition 3, never its start or partitions 1-2.
+#    Never runs fsck; filesystem resize runs online after a clean mount.
+grew_part=0
+try_grow_partition() {
+  local dev="$1" part_base sys_part parent_name disk part_num
+  local disk_sectors part_start part_size part_end trailing_sectors min_sectors
+  part_base="$(basename "$dev")"
+  sys_part="/sys/class/block/$part_base"
+  [ -r "$sys_part/start" ] && [ -r "$sys_part/size" ] && [ -r "$sys_part/partition" ] || return 0
+  parent_name="$(basename "$(readlink -f "$sys_part/..")")"
+  disk="/dev/$parent_name"
+  [ -b "$disk" ] && [ -r "/sys/class/block/$parent_name/size" ] || return 0
+  part_num="$(cat "$sys_part/partition")"
+  disk_sectors="$(cat "/sys/class/block/$parent_name/size")"
+  part_start="$(cat "$sys_part/start")"
+  part_size="$(cat "$sys_part/size")"
+  part_end=$((part_start + part_size))
+  # Reserve 34 sectors for the backup GPT header/entries at the end of the disk.
+  trailing_sectors=$((disk_sectors - 34 - part_end))
+  min_sectors=$((GROW_MIN_MIB * 2048))
+  if [ "$trailing_sectors" -le "$min_sectors" ]; then
+    return 0
+  fi
+  # Relocate backup GPT header if the disk was enlarged, then extend only this partition.
+  if echo ", +" | sfdisk --no-reread -N "$part_num" --force "$disk" >/dev/null 2>&1 \
+     && partx -u "$disk" >/dev/null 2>&1; then
+    grew_part=1
+    log "GROW partition $dev extended (+$((trailing_sectors / 2048)) MiB)"
+  else
+    log "ERROR grow failed to extend partition $dev; continuing with existing size"
+  fi
+}
+try_grow_partition "$DEV" || log "ERROR grow unexpected failure; continuing"
+
+# 3) Mount /var/wcos-data with nosuid,nodev (no noexec; no automatic fsck).
+if ! mountpoint -q "$DATA_ROOT"; then
+  if ! mount -t ext4 -o rw,nosuid,nodev "$DEV" "$DATA_ROOT"; then
+    log "ERROR mount failed for $DEV at $DATA_ROOT (missing, damaged, or unreadable; no fsck run)"
+    exit 1
+  fi
+fi
+
+# 4) Online ext4 resize if the partition grew (safe without fsck; journal-safe on power cut).
+if [ "$grew_part" = 1 ]; then
+  if resize2fs "$DEV" >/dev/null 2>&1; then
+    log "GROW filesystem on $DEV resized online"
+  else
+    log "ERROR grow resize2fs failed on $DEV; continuing with existing size"
+  fi
+fi
+
+# 5) Create app-writable directories ONLY after the mount succeeds.
+install -d -m 0755 "$DATA_ROOT/home"
+install -d -m 0750 -o 1002 -g 1002 "$DATA_ROOT/home/wcos-user"
+install -d -m 0750 -o 1001 -g 1001 "$DATA_ROOT/wcos-app"
+install -d -m 0700 -o 1001 -g 1001 "$DATA_ROOT/wcos-app/.wcos" "$DATA_ROOT/wcos-app/.wcos/prefix"
+install -d -m 1777 "$DATA_ROOT/var-tmp"
+
+# 6) Bind-mount /home, /var/lib/wcos-app, and /var/tmp (single filesystem for one fanotify mark).
+bind_one() {
+  local src="$1" dst="$2"
+  if ! mountpoint -q "$dst"; then
+    mount --bind "$src" "$dst"
+    mount -o remount,bind,nosuid,nodev "$dst"
+  fi
+}
+bind_one "$DATA_ROOT/home" "$BIND_HOME"
+bind_one "$DATA_ROOT/wcos-app" "$BIND_APP"
+bind_one "$DATA_ROOT/var-tmp" "$BIND_TMP"
+
+log "OK mounted $DEV at $DATA_ROOT (binds: $BIND_HOME $BIND_APP $BIND_TMP)"

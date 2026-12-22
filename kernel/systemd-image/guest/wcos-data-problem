@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# DN-0006 (Shell condition): print the plain-text app-data problem screen without needing
+# /var/wcos-data or a user sign-in.
+set -euo pipefail
+MSG="${WCOS_DATA_PROBLEM_FILE:-/usr/share/wcos/app-data-problem.txt}"
+if [ -r "$MSG" ]; then
+  cat "$MSG"
+else
+  printf '\n  WCOS can'\''t open your files and apps\n\n  Details: WCOS-DATA: ERROR (in the system log)\n\n'
+fi

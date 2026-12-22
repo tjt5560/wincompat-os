@@ -101,7 +101,9 @@ case "$WCOS_DESKTOP" in 0|1) ;; *) echo "WCOS_DESKTOP must be 0 or 1"; exit 1;; 
 [ "$WCOS_DESKTOP$WCOS_WINE" != 10 ] || { echo "WCOS_DESKTOP=1 needs WCOS_WINE=1"; exit 1; }
 WCOS_WINE_TEMPLATE="${WCOS_WINE_TEMPLATE:-1}"
 case "$WCOS_WINE_TEMPLATE" in 0|1) ;; *) echo "WCOS_WINE_TEMPLATE must be 0 or 1"; exit 1;; esac
-ESP_PART="$WORK/esp.part"; ROOT_PART="$WORK/root.part"; ARCHS=""; DEF_ROOT_MB=1536
+WCOS_DATA="${WCOS_DATA:-0}"
+case "$WCOS_DATA" in 0|1) ;; *) echo "WCOS_DATA must be 0 or 1"; exit 1;; esac
+ESP_PART="$WORK/esp.part"; ROOT_PART="$WORK/root.part"; DATA_PART="$WORK/data.part"; ARCHS=""; DEF_ROOT_MB=1536
 if [ "$WCOS_WINE" = 1 ]; then
   [ -z "$AB_TEST" ] || { echo "WCOS_WINE=1 cannot be combined with AB_TEST"; exit 1; }
   DIR="$WORK/rootfs-wine"; IMG="$WORK/wcos-systemd-wine.img"; DEF_ROOT_MB=2816
@@ -110,8 +112,11 @@ fi
 ROOT_LABEL=wcosroot
 if [ "$WCOS_DESKTOP" = 1 ]; then
   DIR="$WORK/rootfs-desktop"; IMG="$WORK/wcos-systemd-desktop.img"
-  ESP_PART="$WORK/esp-desktop.part"; ROOT_PART="$WORK/root-desktop.part"
+  ESP_PART="$WORK/esp-desktop.part"; ROOT_PART="$WORK/root-desktop.part"; DATA_PART="$WORK/data-desktop.part"
   ROOT_LABEL=WCOS-TEST-ONLY   # kernel/preview/check_test_only.py refuses this label
+fi
+if [ "$WCOS_DATA" = 1 ]; then
+  DEF_ROOT_MB=1920
 fi
 IMG="${IMG_OUT:-$IMG}"
 case "$IMG" in /*) ;; *) IMG="$PWD/$IMG";; esac
@@ -125,15 +130,20 @@ if [ "$WCOS_DESKTOP" = 1 ]; then
 fi
 KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
 SUITE="${DEBIAN_SUITE:-trixie}"; MIRROR="${MIRROR:-http://deb.debian.org/debian}"
-ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-$DEF_ROOT_MB}"
-# Fixed GPT partition UUIDs: the loader entry uses root=PARTUUID=, fstab uses both.
+ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-$DEF_ROOT_MB}"; DATA_MB="${DATA_MB:-896}"
+# Fixed GPT partition UUIDs: the loader entry uses root=PARTUUID=, fstab uses both, DN-0006 uses DATA_UUID.
 ESP_UUID="c12a7328-0000-4000-8000-00000000e5b0"
 ROOT_UUID="4f68bce3-0000-4000-8000-0000000000a1"
+DATA_UUID="0fc63daf-0000-4000-8000-00000000da7a"
 # ramoops: 1 MiB reserved at 1.5 GiB (inside q35's low RAM with -m 2G, clear of OVMF's
 # allocations near the top of low RAM). Keep in sync with README.md.
 RAMOOPS_ADDR="0x60000000"; RAMOOPS_SIZE="0x100000"
 CMDLINE="console=ttyS0,115200 root=PARTUUID=$ROOT_UUID rootfstype=ext4 rw rootwait panic=5 loglevel=4 memmap=1M\$$RAMOOPS_ADDR ramoops.mem_address=$RAMOOPS_ADDR ramoops.mem_size=$RAMOOPS_SIZE ramoops.record_size=0x20000 ramoops.ecc=1 pstore.backend=ramoops"
-TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + 1 ))
+if [ "$WCOS_DATA" = 1 ]; then
+  TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + DATA_MB + 1 ))
+else
+  TOTAL_MB=$(( 1 + ESP_MB + ROOT_MB + 1 ))
+fi
 [ "$TOTAL_MB" -le 3072 ] || { echo "image would be ${TOTAL_MB} MB (> 3 GB limit)"; exit 1; }
 if [ -z "$STAGE_SYSEXT_ONLY" ]; then
   [ -e "$KERNEL" ] || { echo "no kernel at $KERNEL (run kernel/boot/build-kernel.sh)"; exit 1; }
@@ -223,6 +233,10 @@ fi
 # Host tools the build needs. All missing ones are named at once, before anything is changed.
 PATH="$PATH:/usr/sbin:/sbin"   # mkfs.ext4 and chroot live here and are not on a normal user's PATH
 NEED=(sudo mmdebstrap chroot mkfs.ext4 truncate dd python3)
+[ "$WCOS_DATA" != 1 ] || NEED+=(dumpe2fs)
+if [ "$WCOS_DATA" = 1 ]; then
+  [ -f "$ROOT/shell/session/app-data-problem.txt" ] || { echo "missing shell/session/app-data-problem.txt"; exit 1; }
+fi
 # The Wine variant strips PE debug info (below, before mkfs) with the mingw-w64 binutils
 [ "$WCOS_WINE" != 1 ] || NEED+=(x86_64-w64-mingw32-strip i686-w64-mingw32-strip x86_64-w64-mingw32-objdump i686-w64-mingw32-objdump)
 [ "$WCOS_DESKTOP" != 1 ] || NEED+=(make x86_64-w64-mingw32-gcc)   # install-desktop.sh builds wcos-hung.exe
@@ -246,6 +260,13 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  krelease=$GPU_SYSEXT_KRELEASE"
   echo "  wcos_wine=$WCOS_WINE"
   echo "  wcos_desktop=$WCOS_DESKTOP"
+  echo "  wcos_data=$WCOS_DATA"
+  echo "  root_mb=$ROOT_MB"
+  echo "  total_mb=$TOTAL_MB"
+  if [ "$WCOS_DATA" = 1 ]; then
+    echo "  data_mb=$DATA_MB"
+    echo "  data_uuid=$DATA_UUID"
+  fi
   echo "  root_label=$ROOT_LABEL"
   echo "  packages=$PKGS"
   if [ -n "$GPU_SYSEXT" ]; then
@@ -380,6 +401,24 @@ if [ -n "$GPU_SYSEXT" ]; then
   sudo chroot "$DIR" systemctl enable systemd-sysext.service
 fi
 [ "$WCOS_DESKTOP" != 1 ] || "$HERE/desktop/install-desktop.sh" "$DIR"
+if [ "$WCOS_DATA" = 1 ]; then
+  # DN-0006: app-data partition mount/grow/umount/problem units + logind PrivateTmp=disconnected
+  sudo install -o root -g root -m 0755 "$S/wcos-data-mount" "$S/wcos-data-umount" "$S/wcos-data-problem" "$DIR/usr/libexec/wcos/"
+  sudo install -o root -g root -m 0644 "$S/wcos-data-mount.service" "$S/wcos-data-problem.service" "$DIR/usr/lib/systemd/system/"
+  sudo install -D -o root -g root -m 0644 "$ROOT/shell/session/app-data-problem.txt" "$DIR/usr/share/wcos/app-data-problem.txt"
+  sudo install -D -o root -g root -m 0644 "$S/10-wcos-privatetmp.conf" "$DIR/etc/systemd/system/systemd-logind.service.d/10-wcos-privatetmp.conf"
+  if [ "$WCOS_DESKTOP" = 1 ]; then
+    sudo install -D -o root -g root -m 0644 "$S/10-wcos-desktop-data.conf" "$DIR/etc/systemd/system/wcos-desktop.service.d/10-wcos-desktop-data.conf"
+  fi
+  # Ensure tmpfiles does not create /home/wcos-user or /var/lib/wcos-app on / if app-data is missing.
+  if [ -f "$DIR/usr/lib/tmpfiles.d/wcos-wine.conf" ]; then
+    printf 'd /run/wcos/launcher 0755 root root -\n' | sudo tee "$DIR/usr/lib/tmpfiles.d/wcos-wine.conf" >/dev/null
+  fi
+  if [ -f "$DIR/usr/lib/tmpfiles.d/wcos.conf" ]; then
+    sudo sed -i '/\/var\/lib\/wcos-app/d' "$DIR/usr/lib/tmpfiles.d/wcos.conf"
+  fi
+  sudo chroot "$DIR" systemctl enable wcos-data-mount.service
+fi
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 # Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf
 sudo chroot "$DIR" systemctl mask nftables.service
@@ -464,7 +503,24 @@ if [ "$WCOS_WINE" = 1 ]; then
   fi
 fi
 
-# 4) root ext4 from the rootfs dir
+# 4) root ext4 (and optional DN-0006 app-data ext4) from the rootfs dir
+if [ "$WCOS_DATA" = 1 ]; then
+  # Stage the initial app-data tree and leave empty 0555 mountpoints on / so nothing writes to /
+  # if the app-data partition is missing or damaged.
+  DATA_STAGE="$WORK/data-stage"
+  sudo rm -rf "$DATA_STAGE"
+  sudo install -d -m 0755 "$DATA_STAGE/home" "$DATA_STAGE/wcos-app" "$DATA_STAGE/var-tmp"
+  sudo install -d -m 0750 -o 1002 -g 1002 "$DATA_STAGE/home/wcos-user"
+  sudo install -d -m 0750 -o 1001 -g 1001 "$DATA_STAGE/wcos-app"
+  sudo install -d -m 0700 -o 1001 -g 1001 "$DATA_STAGE/wcos-app/.wcos" "$DATA_STAGE/wcos-app/.wcos/prefix"
+  sudo chmod 1777 "$DATA_STAGE/var-tmp"
+  sudo rm -rf "$DIR/var/wcos-data" "$DIR/home" "$DIR/var/lib/wcos-app" "$DIR/var/tmp"
+  sudo install -d -m 0555 "$DIR/var/wcos-data" "$DIR/home" "$DIR/var/lib/wcos-app" "$DIR/var/tmp"
+  sudo rm -f "$DATA_PART"; sudo truncate -s "${DATA_MB}M" "$DATA_PART"
+  sudo mkfs.ext4 -q -F -m 1 -L wcosdata -d "$DATA_STAGE" "$DATA_PART"
+  sudo rm -rf "$DATA_STAGE"
+fi
+
 sudo rm -f "$ROOT_PART"; sudo truncate -s "${ROOT_MB}M" "$ROOT_PART"
 # Wine variant only: 1% reserved blocks instead of 5% (about 113 MiB more usable by wcos-app)
 if [ "$WCOS_WINE" = 1 ]; then
@@ -473,23 +529,49 @@ else
   sudo mkfs.ext4 -q -F -L "$ROOT_LABEL" -d "$DIR" "$ROOT_PART"
 fi
 
-# 5) GPT disk: 1 MiB, ESP, root (x86-64 root type from the discoverable partitions spec), 1 MiB.
+if [ "$WCOS_DATA" = 1 ]; then
+  # DN-0006: build stops if less than 200 MiB usable space stays free on /.
+  free_mib=$(dumpe2fs -h "$ROOT_PART" 2>/dev/null | awk '
+    /^Block size:/ { bs=$3 }
+    /^Free blocks:/ { fb=$3 }
+    /^Reserved block count:/ { rb=$4 }
+    END { u=fb-rb; if (u<0) u=0; printf "%d", (u*bs)/(1024*1024) }
+  ')
+  echo "WCOS_DATA=1: system partition usable free space = ${free_mib} MiB (minimum 200 MiB)"
+  [ "${free_mib:-0}" -ge 200 ] || { echo "error: system partition has only ${free_mib} MiB usable free (< 200 MiB)"; exit 1; }
+fi
+
+# 5) GPT disk: 1 MiB, ESP, root (x86-64 root type from the discoverable partitions spec), [app-data], 1 MiB.
 #    sfdisk comes from the guest rootfs (the host has no partitioning tools).
 if [ "$WCOS_WINE" = 1 ] && [ -e "$IMG" ]; then mv -f "$IMG" "$IMG.prev"; fi   # keep at most one .prev
 rm -f "$IMG"; truncate -s "${TOTAL_MB}M" "$IMG"
 sudo mkdir -p "$DIR/tmp/wcos-gpt"; sudo mv "$IMG" "$DIR/tmp/wcos-gpt/disk.img"
-sudo chroot "$DIR" sfdisk -q /tmp/wcos-gpt/disk.img <<EOF
+if [ "$WCOS_DATA" = 1 ]; then
+  sudo chroot "$DIR" sfdisk -q /tmp/wcos-gpt/disk.img <<EOF
+label: gpt
+unit: sectors
+first-lba: 2048
+start=2048, size=$((ESP_MB*2048)), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$ESP_UUID, name="ESP"
+start=$((2048+ESP_MB*2048)), size=$((ROOT_MB*2048)), type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, uuid=$ROOT_UUID, name="root-x86-64"
+start=$((2048+ESP_MB*2048+ROOT_MB*2048)), size=$((DATA_MB*2048)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$DATA_UUID, name="app-data"
+EOF
+else
+  sudo chroot "$DIR" sfdisk -q /tmp/wcos-gpt/disk.img <<EOF
 label: gpt
 unit: sectors
 first-lba: 2048
 start=2048, size=$((ESP_MB*2048)), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$ESP_UUID, name="ESP"
 start=$((2048+ESP_MB*2048)), size=$((ROOT_MB*2048)), type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, uuid=$ROOT_UUID, name="root-x86-64"
 EOF
+fi
 sudo chroot "$DIR" sfdisk -l /tmp/wcos-gpt/disk.img | sed 's/^/  /'
 sudo mv "$DIR/tmp/wcos-gpt/disk.img" "$IMG"; sudo rmdir "$DIR/tmp/wcos-gpt"
 sudo dd if="$ESP_PART" of="$IMG" bs=1M seek=1 conv=notrunc,sparse status=none
 sudo dd if="$ROOT_PART" of="$IMG" bs=1M seek=$((1+ESP_MB)) conv=notrunc,sparse status=none
-sudo rm -f "$ESP_PART" "$ROOT_PART"
+if [ "$WCOS_DATA" = 1 ]; then
+  sudo dd if="$DATA_PART" of="$IMG" bs=1M seek=$((1+ESP_MB+ROOT_MB)) conv=notrunc,sparse status=none
+fi
+sudo rm -f "$ESP_PART" "$ROOT_PART" "$DATA_PART"
 sudo chown "$(id -u):$(id -g)" "$IMG"
 if [ "$WCOS_DESKTOP" = 1 ]; then
   sudo chroot "$DIR" dpkg-query -W -f '${source:Package} ${source:Version} ${binary:Package}\n' | sort > "$IMG.packages.txt"
