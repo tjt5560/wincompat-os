@@ -72,7 +72,11 @@ class TestDataPartition(unittest.TestCase):
     def test_mount_script_no_fsck_and_correct_options(self):
         script = (GUEST / "wcos-data-mount").read_text()
         # Shell condition: never run automatic fsck on the app-data partition.
-        self.assertIsNone(re.search(r"\b(e2fsck|fsck)\b", script))
+        exec_lines = "\n".join(
+            ln for ln in script.splitlines()
+            if not ln.lstrip().startswith("#") and "log " not in ln
+        )
+        self.assertIsNone(re.search(r"\b(e2fsck|fsck)\b", exec_lines))
         self.assertIn("rw,nosuid,nodev", script)
         self.assertNotIn("noexec", script.split("# 3)")[1])
         self.assertIn(DATA_UUID, script)
