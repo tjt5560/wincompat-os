@@ -83,7 +83,7 @@ Rust route for the real taskbar, from the crate sources:
   `Backend::from_foreign_display` on GTK's display, and `WaylandSeat::wl_seat()` gives the seat.
 - `wayland-client` 0.31 (MIT), `wayland-backend` and `wayland-sys` (MIT).
 - `wayland-protocols-wlr` 0.3.12 (MIT), feature `client`, has the wlr foreign-toplevel protocol.
-- None of these crates is in gtk-rs's Cargo.lock yet. They would be added and checked before use.
+- The crates shell/native uses are in its Cargo.lock and checked in docs/LICENSE_ALLOWLIST.md.
   The unsafe FFI stays inside these crates; our code would not need `unsafe`.
 
 ## Not proven
@@ -92,7 +92,6 @@ Rust route for the real taskbar, from the crate sources:
 - More than one output, and output_enter/output_leave.
 - Windows of other toolkits (Qt, iced) and X11 windows through Xwayland.
 - A compositor other than labwc 0.8.3, and a real GPU session.
-- Window list inside the Rust GTK taskbar (gtk-rs is not built yet).
 - Behaviour when the compositor refuses a request; labwc accepted all requests sent.
 
 ## Automated test

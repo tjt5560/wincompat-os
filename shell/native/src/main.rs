@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: MPL-2.0
+//! wcos-shell: the WCOS taskbar and a first, minimal Start surface (Shell M1).
+//!
+//! GTK 4 + gtk4-layer-shell, in Rust (ADR-0003, ADR-0004). Original look from the Aurora mockup
+//! tokens; no Microsoft assets. No network access. No unsafe code in this crate.
+//!
+//! `wcos-shell`                start the taskbar (single instance on the session bus)
+//! `wcos-shell --toggle-start` open or close Start in the running instance
+//!
+//! Not finished: Start search, the app list, pinned apps, tray, calendar.
+#![forbid(unsafe_code)]
+
+mod geometry;
+mod ready;
+mod settings;
+mod text;
+mod toplevels;
+mod windows;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::gdk;
+use gtk::gio;
+use gtk::glib::{self, ControlFlow};
+use gtk::prelude::*;
+use gtk4 as gtk;
+use gtk4_layer_shell::{Edge as LsEdge, KeyboardMode, Layer, LayerShell};
+
+use geometry::{Edge, Rect};
+use ready::Part;
+use windows::Window;
+
+const APP_ID: &str = "org.wcos.Shell";
+const ACTION_TOGGLE_START: &str = "toggle-start";
+
+/// Aurora mockup tokens (shell/mockup/shell.css).
+const CSS: &str = "
+window.wcos-bar, window.wcos-start { background-color: rgba(250,251,255,0.96); color: #1b2333; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
+button { background: transparent; color: #1b2333; border: none; border-radius: 6px; padding: 4px 10px; box-shadow: none; }
+button:hover { background-color: rgba(59,130,246,0.14); }
+button:focus-visible { outline: 2px solid #3b82f6; }
+button.wcos-active { background-color: rgba(59,130,246,0.20); }
+button.wcos-minimized { color: #5b6475; }
+#wcos-start-button { font-weight: 600; }
+#wcos-start-mark { background-color: #3b82f6; border-radius: 3px; min-width: 14px; min-height: 14px; }
+.wcos-clock { padding: 0 10px; }
+entry { background-color: #ffffff; color: #1b2333; border: 1px solid #cbd5e1; border-radius: 6px; }
+.wcos-placeholder { color: #5b6475; }
+";
+
+fn ls_edge(e: Edge) -> LsEdge {
+    match e {
+        Edge::Bottom => LsEdge::Bottom,
+        Edge::Top => LsEdge::Top,
+        Edge::Left => LsEdge::Left,
+        Edge::Right => LsEdge::Right,
+    }
+}
+
+fn label_accessible(w: &impl IsA<gtk::Accessible>, name: &str) {
+    w.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
+struct Shell {
+    edge: Edge,
+    rtl: bool,
+    bar: gtk::ApplicationWindow,
+    tasks: gtk::Box,
+    clock: gtk::Label,
+    start: RefCell<Option<gtk::ApplicationWindow>>,
+    start_search: RefCell<Option<gtk::SearchEntry>>,
+    toplevels: RefCell<Option<Rc<RefCell<toplevels::Toplevels>>>>,
+    ready_sent: Cell<bool>,
+}
+
+impl Shell {
+    fn monitor_geometry(&self, win: &gtk::ApplicationWindow) -> Option<(i32, i32, i32, i32, f64)> {
+        let surface = win.surface()?;
+        let display = WidgetExt::display(win);
+        let monitor = display
+            .monitor_at_surface(&surface)
+            .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>())?;
+        let g = monitor.geometry();
+        Some((g.x(), g.y(), g.width(), g.height(), surface.scale()))
+    }
+
+    fn bar_rect(&self) -> Option<Rect> {
+        let (mx, my, mw, mh, scale) = self.monitor_geometry(&self.bar)?;
+        Some(geometry::taskbar_rect(
+            self.edge,
+            mx,
+            my,
+            mw,
+            mh,
+            self.bar.width(),
+            self.bar.height(),
+            scale,
+        ))
+    }
+
+    /// Print the taskbar's ready line once its rectangle has stopped changing. With fractional
+    /// scaling the first frame is drawn at the next whole scale, before the real one arrives.
+    fn announce_bar(self: &Rc<Self>, last: Option<Rect>) {
+        let now = self.bar_rect();
+        if now.is_some() && now == last {
+            if let Some(r) = now {
+                ready::emit(Part::Taskbar, r);
+            }
+            return;
+        }
+        let me = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(150), move || me.announce_bar(now));
+    }
+
+    fn start_rect(&self) -> Option<Rect> {
+        let start = self.start.borrow().clone()?;
+        let (mx, my, mw, mh, scale) = self.monitor_geometry(&start)?;
+        let bar = self.bar_rect()?;
+        let mut place = geometry::start_placement(self.edge, mw, mh);
+        // Report the size it was drawn at, which can be larger if the content needs more room.
+        (place.width, place.height) = (start.width(), start.height());
+        Some(geometry::start_rect(
+            self.edge, self.rtl, bar, mx, my, mw, place, scale,
+        ))
+    }
+
+    fn update_clock(&self) {
+        if let Ok(fixed) = std::env::var("WCOS_SHELL_TIME") {
+            if !fixed.is_empty() && fixed.len() <= 32 {
+                self.clock.set_text(&text::clean(&fixed, 32));
+                return;
+            }
+        }
+        let now = glib::DateTime::now_local().ok();
+        let time = now
+            .as_ref()
+            .and_then(|d| d.format("%H:%M").ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        self.clock.set_text(&time);
+        if let Some(date) = now.and_then(|d| d.format("%A %-d %B").ok()) {
+            self.clock.set_tooltip_text(Some(&date));
+        }
+    }
+
+    fn rebuild_tasks(self: &Rc<Self>, list: &[Window]) {
+        while let Some(child) = self.tasks.first_child() {
+            self.tasks.remove(&child);
+        }
+        for w in list {
+            let label = text::window_label(&w.title, &w.app_id);
+            let l = gtk::Label::new(Some(&label));
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            l.set_max_width_chars(18);
+            l.set_xalign(if self.rtl { 1.0 } else { 0.0 });
+            let b = gtk::Button::new();
+            b.set_child(Some(&l));
+            label_accessible(&b, &label);
+            b.set_tooltip_text(Some(&label));
+            if w.activated && !w.minimized {
+                b.add_css_class("wcos-active");
+            }
+            if w.minimized {
+                b.add_css_class("wcos-minimized");
+            }
+            let id = w.id;
+            let me = self.clone();
+            b.connect_clicked(move |_| {
+                if let Some(tl) = me.toplevels.borrow().as_ref() {
+                    tl.borrow_mut().click(id);
+                }
+            });
+            self.tasks.append(&b);
+        }
+    }
+
+    /// The screen edge Start sits against, besides the taskbar.
+    fn start_side(&self) -> LsEdge {
+        if self.edge.vertical() {
+            LsEdge::Top
+        } else if self.rtl {
+            LsEdge::Right
+        } else {
+            LsEdge::Left
+        }
+    }
+
+    /// Fit Start to the screen as it is now; the scale may have changed since it was last open.
+    fn place_start(&self, win: &gtk::ApplicationWindow) {
+        let place = self
+            .monitor_geometry(&self.bar)
+            .map(|(_, _, mw, mh, _)| geometry::start_placement(self.edge, mw, mh))
+            .unwrap_or(geometry::StartPlacement {
+                width: geometry::START_WIDTH,
+                height: geometry::START_HEIGHT,
+                gap: geometry::START_GAP,
+                side_margin: geometry::START_GAP,
+            });
+        win.set_margin(ls_edge(self.edge), place.gap);
+        win.set_margin(self.start_side(), place.side_margin);
+        win.set_default_size(place.width, place.height);
+    }
+
+    /// Print the ready line once this opening of Start has been drawn. A window can get a new
+    /// frame clock each time it is shown, so the clock is looked up on the first frame.
+    fn announce_start(self: &Rc<Self>, win: &gtk::ApplicationWindow) {
+        let me = self.clone();
+        win.add_tick_callback(move |win, clock| {
+            if !win.is_visible() {
+                return ControlFlow::Break;
+            }
+            if win.width() == 0 || win.height() == 0 {
+                return ControlFlow::Continue;
+            }
+            let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+            let own = handler.clone();
+            let me = me.clone();
+            let id = clock.connect_after_paint(move |clock| {
+                if let Some(id) = own.borrow_mut().take() {
+                    clock.disconnect(id);
+                    if let Some(r) = me.start_rect() {
+                        ready::emit(Part::StartOpen, r);
+                    }
+                }
+            });
+            *handler.borrow_mut() = Some(id);
+            ControlFlow::Break
+        });
+    }
+
+    fn build_start(self: &Rc<Self>, app: &gtk::Application) -> gtk::ApplicationWindow {
+        let win = gtk::ApplicationWindow::new(app);
+        win.add_css_class("wcos-start");
+        win.set_decorated(false);
+        win.set_title(Some("Start"));
+        win.init_layer_shell();
+        win.set_layer(Layer::Top);
+        let side = self.start_side();
+        win.set_anchor(ls_edge(self.edge), true);
+        win.set_anchor(side, true);
+        win.set_keyboard_mode(KeyboardMode::OnDemand);
+        win.set_namespace(Some("wcos-start"));
+
+        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        vbox.set_margin_start(10);
+        vbox.set_margin_end(10);
+        vbox.set_margin_top(10);
+        vbox.set_margin_bottom(10);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search"));
+        label_accessible(&search, "Search");
+        vbox.append(&search);
+        // The app list is not built yet. Say so plainly instead of showing fake entries.
+        let note = gtk::Label::new(Some("The app list isn't available yet."));
+        note.add_css_class("wcos-placeholder");
+        note.set_wrap(true);
+        note.set_vexpand(true);
+        note.set_valign(gtk::Align::Start);
+        vbox.append(&note);
+        win.set_child(Some(&vbox));
+
+        // The search box keeps Escape for itself and reports it as "stop search", after any
+        // input method has had its turn. The key handler below covers focus elsewhere in Start.
+        let me = self.clone();
+        search.connect_stop_search(move |_| me.close_start());
+        let keys = gtk::EventControllerKey::new();
+        let me = self.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                me.close_start();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        win.add_controller(keys);
+
+        *self.start_search.borrow_mut() = Some(search);
+        win
+    }
+
+    fn start_is_open(&self) -> bool {
+        self.start
+            .borrow()
+            .as_ref()
+            .map(|w| w.is_visible())
+            .unwrap_or(false)
+    }
+
+    fn close_start(&self) {
+        if let Some(w) = self.start.borrow().as_ref() {
+            w.set_visible(false);
+        }
+        self.bar.child_focus(gtk::DirectionType::TabForward);
+    }
+
+    fn toggle_start(self: &Rc<Self>, app: &gtk::Application) {
+        if self.start.borrow().is_none() {
+            let w = self.build_start(app);
+            *self.start.borrow_mut() = Some(w);
+        }
+        if self.start_is_open() {
+            self.close_start();
+            return;
+        }
+        let fresh = self
+            .start
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.bar.clone());
+        self.place_start(&fresh);
+        fresh.present();
+        self.announce_start(&fresh);
+        if let Some(s) = self.start_search.borrow().as_ref() {
+            s.grab_focus();
+        }
+    }
+}
+
+fn load_settings() -> settings::Settings {
+    let mut path = glib::user_config_dir();
+    path.push("wcos");
+    path.push("shell.conf");
+    let text = match std::fs::metadata(&path) {
+        Ok(m) if m.len() as usize <= settings::MAX_SETTINGS_BYTES => {
+            std::fs::read_to_string(&path).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    let s = settings::parse(&text);
+    let over = std::env::var("WCOS_SHELL_EDGE").ok();
+    settings::with_edge_override(s, over.as_deref())
+}
+
+fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>) {
+    let cfg = load_settings();
+    let edge = cfg.taskbar;
+    let rtl = gtk::Widget::default_direction() == gtk::TextDirection::Rtl;
+
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        display.connect_closed(|_, _| {
+            eprintln!("wcos-shell: the compositor closed the connection");
+            std::process::exit(1);
+        });
+    }
+
+    let bar = gtk::ApplicationWindow::new(app);
+    bar.add_css_class("wcos-bar");
+    bar.set_decorated(false);
+    bar.set_title(Some("Taskbar"));
+    bar.init_layer_shell();
+    if !bar.is_layer_window() {
+        // An ordinary window would be covered by maximised apps, so don't pretend to be a taskbar.
+        eprintln!("wcos-shell: the taskbar can't be fixed to the screen edge; stopping");
+        std::process::exit(1);
+    }
+    bar.set_layer(Layer::Top);
+    let vertical = edge.vertical();
+    let thick = edge.thickness();
+    bar.set_anchor(ls_edge(edge), true);
+    bar.set_anchor(if vertical { LsEdge::Top } else { LsEdge::Left }, true);
+    bar.set_anchor(
+        if vertical {
+            LsEdge::Bottom
+        } else {
+            LsEdge::Right
+        },
+        true,
+    );
+    bar.set_exclusive_zone(thick);
+    bar.set_keyboard_mode(KeyboardMode::OnDemand);
+    bar.set_namespace(Some("wcos-taskbar"));
+    if vertical {
+        bar.set_default_size(thick, -1);
+    } else {
+        bar.set_default_size(-1, thick);
+    }
+
+    let dir = if vertical {
+        gtk::Orientation::Vertical
+    } else {
+        gtk::Orientation::Horizontal
+    };
+    let row = gtk::Box::new(dir, 4);
+    row.set_margin_start(6);
+    row.set_margin_end(6);
+
+    let start_btn = gtk::Button::new();
+    start_btn.set_widget_name("wcos-start-button");
+    let sb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let mark = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    mark.set_widget_name("wcos-start-mark");
+    mark.set_valign(gtk::Align::Center);
+    sb.append(&mark);
+    if !vertical {
+        sb.append(&gtk::Label::new(Some("Start")));
+    }
+    start_btn.set_child(Some(&sb));
+    label_accessible(&start_btn, "Start");
+    start_btn.set_tooltip_text(Some("Start"));
+    row.append(&start_btn);
+
+    let tasks = gtk::Box::new(dir, 2);
+    tasks.set_hexpand(!vertical);
+    tasks.set_vexpand(vertical);
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_policy(
+        if vertical {
+            gtk::PolicyType::Never
+        } else {
+            gtk::PolicyType::Automatic
+        },
+        if vertical {
+            gtk::PolicyType::Automatic
+        } else {
+            gtk::PolicyType::Never
+        },
+    );
+    scroll.set_child(Some(&tasks));
+    scroll.set_hexpand(!vertical);
+    scroll.set_vexpand(vertical);
+    row.append(&scroll);
+
+    let clock = gtk::Label::new(None);
+    clock.add_css_class("wcos-clock");
+    clock.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    // GTK uses a label's own text as its accessible name, so a screen reader reads the time.
+    row.append(&clock);
+
+    bar.set_child(Some(&row));
+
+    let shell = Rc::new(Shell {
+        edge,
+        rtl,
+        bar: bar.clone(),
+        tasks,
+        clock,
+        start: RefCell::new(None),
+        start_search: RefCell::new(None),
+        toplevels: RefCell::new(None),
+        ready_sent: Cell::new(false),
+    });
+    shell.update_clock();
+    {
+        let me = shell.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            me.update_clock();
+            // GTK reads the shared socket too, so events for the window list may already be queued.
+            if let Some(tl) = me.toplevels.borrow().as_ref() {
+                tl.borrow_mut().pump();
+            }
+            ControlFlow::Continue
+        });
+    }
+    {
+        let me = shell.clone();
+        let app = app.clone();
+        start_btn.connect_clicked(move |_| me.toggle_start(&app));
+    }
+
+    WidgetExt::realize(&bar);
+    if let Some(fc) = bar.frame_clock() {
+        let me = shell.clone();
+        fc.connect_after_paint(move |_| {
+            if !me.ready_sent.replace(true) {
+                me.announce_bar(None);
+            }
+        });
+    }
+    bar.present();
+
+    // Window list, after the bar exists. Missing protocol: no list, bar still works.
+    {
+        let me = shell.clone();
+        let tl = toplevels::Toplevels::start(Box::new(move |list| me.rebuild_tasks(list)));
+        *shell.toplevels.borrow_mut() = tl;
+    }
+    *shell_slot.borrow_mut() = Some(shell);
+}
+
+fn main() -> glib::ExitCode {
+    let app = gtk::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    let slot: Rc<RefCell<Option<Rc<Shell>>>> = Rc::new(RefCell::new(None));
+    let failed = Rc::new(Cell::new(false));
+
+    {
+        let slot = slot.clone();
+        app.connect_startup(move |app| {
+            let toggle = gio::SimpleAction::new(ACTION_TOGGLE_START, None);
+            let slot = slot.clone();
+            let app2 = app.clone();
+            toggle.connect_activate(move |_, _| {
+                if let Some(s) = slot.borrow().as_ref() {
+                    s.toggle_start(&app2);
+                }
+            });
+            app.add_action(&toggle);
+        });
+    }
+    {
+        let slot = slot.clone();
+        let failed = failed.clone();
+        app.connect_command_line(move |app, cmd| {
+            let args: Vec<String> = cmd
+                .arguments()
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let toggle = args.iter().any(|a| a == "--toggle-start");
+            let unknown: Vec<&String> = args.iter().filter(|a| *a != "--toggle-start").collect();
+            if !unknown.is_empty() {
+                eprintln!("wcos-shell: unknown option {}", unknown[0]);
+                eprintln!("Usage: wcos-shell [--toggle-start]");
+                return glib::ExitCode::from(2);
+            }
+            if toggle {
+                if cmd.is_remote() {
+                    app.activate_action(ACTION_TOGGLE_START, None);
+                    return glib::ExitCode::SUCCESS;
+                }
+                eprintln!("wcos-shell: no running shell to open Start in");
+                failed.set(true);
+                return glib::ExitCode::from(1);
+            }
+            if cmd.is_remote() {
+                // A second normal start: the running shell stays, nothing new is opened.
+                return glib::ExitCode::SUCCESS;
+            }
+            if slot.borrow().is_none() {
+                build_bar(app, &slot);
+            }
+            glib::ExitCode::SUCCESS
+        });
+    }
+    let code = app.run();
+    if failed.get() {
+        return glib::ExitCode::from(1);
+    }
+    if slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {
+        // GTK could not start (no display, registration failure) and never built the bar.
+        eprintln!("wcos-shell: the taskbar did not start");
+        return glib::ExitCode::from(1);
+    }
+    code
+}

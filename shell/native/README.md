@@ -1,0 +1,91 @@
+# wcos-shell: native taskbar (Rust, GTK 4)
+
+Product code for the first real taskbar, installed later as `/usr/libexec/wcos/wcos-shell`.
+Not in any image yet. See the status section for what has been run.
+
+| File | What |
+|---|---|
+| src/main.rs | GTK application, taskbar, Start surface, `--toggle-start`, exit codes |
+| src/geometry.rs | edges, Start size, ready-line rectangles (unit tests) |
+| src/settings.rs | `~/.config/wcos/shell.conf` parsing, per-key fallback (unit tests) |
+| src/windows.rs | window-list state (unit tests) |
+| src/text.rs | untrusted titles and app IDs as bounded plain text (unit tests) |
+| src/ready.rs | `WCOS-SHELL-READY` / `WCOS-SHELL-START-OPEN` lines (unit tests) |
+| src/toplevels.rs | zwlr_foreign_toplevel_manager_v1 on GTK's Wayland connection |
+| tests/test_ready_format.py | ready-line format matches testing/smoke/desktop_screenshot.py; no unsafe |
+| tests/live_shell_test.py | live headless labwc checks, exit 77 if something is missing |
+
+## Behaviour
+
+- Taskbar on any edge: `taskbar = bottom|top|left|right` in the settings file, or
+  `WCOS_SHELL_EDGE`. Exclusive zone 52 px, 64 px on the left or right edge (mockup tokens).
+- Start button, one button per open window with its title, real clock (HH:MM, date as tooltip).
+  `WCOS_SHELL_TIME` fixes the clock text for screenshots.
+- Window buttons: click activates the window, or minimises it if it is the active one. A click on
+  a minimised window restores and activates it.
+- Titles and app IDs are shown with `set_text`/`Label::new`, never markup. Control characters,
+  bidi overrides and isolates are removed, whitespace is collapsed, length is bounded, and labels
+  ellipsize, so a larger fallback font shortens rather than overflows (P13, not yet measured).
+- If the compositor lacks the protocol, the taskbar runs without the window list.
+- `--toggle-start` uses GApplication single-instance over the session bus. The running instance
+  receives the command line (`HANDLES_COMMAND_LINE`) and toggles Start. If this process is the
+  primary one, no shell was running: it prints "no running shell" and exits 1 without showing a
+  taskbar. If the session bus is missing, instances cannot find each other, so `--toggle-start`
+  reports no running shell even if one runs. The taskbar itself still starts.
+- Start is minimal: a search box that does not search yet, and a note that the app list isn't
+  available yet. It sizes itself to the space beside the bar, closes on Escape. Search and the
+  Start menu are **not finished**.
+- Exit: 1 if the compositor closes the display, or if the bar was never built; 2 for an unknown
+  option; 0 for a normal end.
+
+## Ready-line position
+
+A layer-shell client is not told its global position. The bar is anchored to its edge and to both
+ends of that edge, so it spans the edge and touches it. The rectangle is computed from the GDK
+monitor geometry (logical origin and size), the widget allocation (drawn thickness) and the GDK
+surface scale, which includes fractional scales. Each edge is rounded separately. The Start
+rectangle is computed from its placement next to the bar the same way. Both lines are printed
+from the `after-paint` signal, flushed.
+
+## Dependencies
+
+See Cargo.toml and Cargo.lock.
+
+## Build notes
+
+- `build.rs`: gtk4-layer-shell replaces some libwayland-client functions, so the dynamic loader must
+  find libgtk4-layer-shell before libwayland-client. `build.rs` emits
+  `cargo:rustc-link-lib=dylib=gtk4-layer-shell`, which puts that library ahead of the libraries our
+  dependencies ask for. Extra linker arguments would not work, because cargo adds those last.
+- If the taskbar cannot be attached to the screen edge (`is_layer_window()` is false after
+  `init_layer_shell()`), the shell prints "the taskbar can't be fixed to the screen edge; stopping"
+  and exits with code 1, rather than showing an ordinary window.
+- `tests/live_shell_test.py` checks the load order first: it reads the `NEEDED` entries of the binary
+  with `readelf -d` and requires libgtk4-layer-shell to come before libwayland-client and libgtk-4.
+  If that check fails, it stops before the live checks.
+
+## Licence notices
+
+Third-party licence texts that the vendored crates do not ship, and the BSD-2-Clause notice in
+futures-channel, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Status, Dec 22, 2026
+
+- Cargo.lock has 94 third-party crates. field-offset is pinned to 0.3.6 and wayland-protocols to
+  0.32.12, because the newer versions need Rust newer than 1.85.1.
+- Dependencies are vendored in vendor/. Ten crates the Linux build does not compile are stubs (see
+  docs/LICENSE_ALLOWLIST.md). vendor/ is 58,068,720 bytes unpacked (55.4 MiB), within the 60 MiB limit approved by the
+  Coordinator on Dec 22, 2026 for shell/native/vendor/ only.
+- On Debian 13 with Rust 1.85.1, GTK 4.18.6 and gtk4-layer-shell 1.0.4, these pass offline from
+  vendor/ with an empty CARGO_HOME: fmt, clippy with warnings as errors, 18 unit tests and the
+  release build. tests/test_ready_format.py passes (6 tests).
+- The project licence gate passes with the approved target-lexicon 0.13.5 exception in
+  testing/rust/deny.toml.
+- tests/live_shell_test.py passed three times in a row (50 checks each) on Dec 22, 10:30-10:35 ET,
+  under headless labwc 0.8.3: maximised windows on all four edges, window buttons, the Windows key,
+  Escape in the search box, restart after a crash, and 150% and 200% scale.
+- Two failures from the 08:23 ET run are fixed. Escape did not close Start while the search box had
+  focus. At 150% scale the ready line was printed before the bar's size settled; it now waits until
+  two readings 150 ms apart agree. That cause is a best guess.
+- Not tested: a guest image or virtio-gpu, right-to-left text, P13 (missing or larger fonts), Wine
+  or X11 windows, fullscreen windows, more than one screen, input-method text.

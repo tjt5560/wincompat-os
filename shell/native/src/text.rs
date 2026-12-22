@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Window titles and app IDs come from other applications and are untrusted.
+//! They are shown as plain text only (GTK labels never interpret them as markup), with
+//! control characters, line breaks and bidi override/isolate characters removed, whitespace
+//! collapsed, and the length bounded.
+
+/// Longest title kept, in characters.
+pub const MAX_TITLE_CHARS: usize = 120;
+/// Longest app ID kept, in characters.
+pub const MAX_APP_ID_CHARS: usize = 64;
+
+fn is_removed(c: char) -> bool {
+    if c.is_control() {
+        return true;
+    }
+    matches!(
+        c,
+        '\u{061c}' // Arabic letter mark
+            | '\u{200b}'..='\u{200f}' // zero-width chars, LRM, RLM
+            | '\u{202a}'..='\u{202e}' // bidi embeddings and overrides
+            | '\u{2060}'..='\u{2064}' // word joiner, invisible operators
+            | '\u{2066}'..='\u{2069}' // bidi isolates
+            | '\u{feff}' // BOM / zero-width no-break space
+    )
+}
+
+/// Clean untrusted text for display. Returns an empty string if nothing visible remains.
+pub fn clean(input: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut count = 0usize;
+    for c in input.chars() {
+        if is_removed(c) {
+            if !c.is_whitespace() && c != '\t' && c != '\n' && c != '\r' {
+                continue;
+            }
+            // tabs and line breaks act as spaces
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            if count + 1 >= max_chars {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(c);
+        count += 1;
+    }
+    out
+}
+
+pub fn clean_title(input: &str) -> String {
+    clean(input, MAX_TITLE_CHARS)
+}
+
+pub fn clean_app_id(input: &str) -> String {
+    clean(input, MAX_APP_ID_CHARS)
+}
+
+/// Label for a window button: the title, or the app ID if the title is empty, or a neutral word.
+pub fn window_label(title: &str, app_id: &str) -> String {
+    let t = clean_title(title);
+    if !t.is_empty() {
+        return t;
+    }
+    let a = clean_app_id(app_id);
+    if !a.is_empty() {
+        return a;
+    }
+    "Window".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_plain_text_and_markup_characters() {
+        assert_eq!(clean_title("Files — Home"), "Files — Home");
+        // markup is kept as literal characters; labels never parse markup
+        assert_eq!(clean_title("<b>bold</b> & co"), "<b>bold</b> & co");
+        assert_eq!(clean_title("بحث"), "بحث");
+    }
+
+    #[test]
+    fn removes_controls_and_bidi_overrides() {
+        assert_eq!(clean_title("a\u{202e}b\u{202c}c"), "abc");
+        assert_eq!(clean_title("x\u{2066}y\u{2069}"), "xy");
+        assert_eq!(clean_title("line1\nline2\tend\u{7}"), "line1 line2 end");
+        assert_eq!(clean_title("  lots   of\u{200b} space  "), "lots of space");
+        assert_eq!(clean_title("\u{202e}\u{200f}"), "");
+    }
+
+    #[test]
+    fn bounds_length_on_char_boundaries() {
+        let long = "é".repeat(500);
+        let c = clean_title(&long);
+        assert_eq!(c.chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(
+            clean_app_id(&"a".repeat(100)).chars().count(),
+            MAX_APP_ID_CHARS
+        );
+    }
+
+    #[test]
+    fn label_falls_back() {
+        assert_eq!(window_label("", "xfce4-terminal"), "xfce4-terminal");
+        assert_eq!(window_label("\n", ""), "Window");
+        assert_eq!(window_label("Title", "app"), "Title");
+    }
+}

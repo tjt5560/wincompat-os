@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Shell settings. The file is untrusted input: an unreadable or hostile file falls back to
+//! defaults per key and never stops the shell (M1_SPEC section 6, "Settings are validated input").
+//!
+//! Format: one `key = value` per line, `#` starts a comment. Only `taskbar` is used yet.
+
+use crate::geometry::Edge;
+
+/// Largest settings file read, in bytes. Anything longer is ignored as a whole.
+pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub taskbar: Edge,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            taskbar: Edge::Bottom,
+        }
+    }
+}
+
+/// Parse settings text. Unknown keys and invalid values keep the default for that key.
+pub fn parse(text: &str) -> Settings {
+    let mut s = Settings::default();
+    if text.len() > MAX_SETTINGS_BYTES {
+        return s;
+    }
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "taskbar" {
+            if let Some(edge) = Edge::parse(value) {
+                s.taskbar = edge;
+            }
+        }
+    }
+    s
+}
+
+/// Apply an override such as the `WCOS_SHELL_EDGE` environment variable, if it is valid.
+pub fn with_edge_override(mut s: Settings, value: Option<&str>) -> Settings {
+    if let Some(edge) = value.and_then(Edge::parse) {
+        s.taskbar = edge;
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_valid_values() {
+        assert_eq!(parse("").taskbar, Edge::Bottom);
+        assert_eq!(parse("taskbar = left\n").taskbar, Edge::Left);
+        assert_eq!(parse("# comment\n  taskbar=TOP  # c\n").taskbar, Edge::Top);
+    }
+
+    #[test]
+    fn hostile_input_falls_back() {
+        for bad in [
+            "taskbar = diagonal",
+            "taskbar",
+            "= right",
+            "taskbar = \u{202e}left",
+            "\0\0\0",
+            "taskbar = right; rm -rf",
+        ] {
+            let e = parse(bad).taskbar;
+            assert!(e == Edge::Bottom, "{bad:?} gave {e:?}");
+        }
+        let huge = "taskbar = left\n".repeat(MAX_SETTINGS_BYTES);
+        assert_eq!(parse(&huge).taskbar, Edge::Bottom);
+    }
+
+    #[test]
+    fn last_valid_key_wins_and_override() {
+        assert_eq!(
+            parse("taskbar=left\ntaskbar=bogus\ntaskbar=right").taskbar,
+            Edge::Right
+        );
+        let s = with_edge_override(parse("taskbar=left"), Some("top"));
+        assert_eq!(s.taskbar, Edge::Top);
+        let s = with_edge_override(parse("taskbar=left"), Some("nope"));
+        assert_eq!(s.taskbar, Edge::Left);
+    }
+}

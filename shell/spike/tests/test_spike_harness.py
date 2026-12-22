@@ -179,15 +179,10 @@ class TestProcHelpers(unittest.TestCase):
 
 
 
-class TestGtkRsCandidate(unittest.TestCase):
-    """Added 2026-12-22 with the Rust rewrite of the GTK prototype (gtk-rs)."""
-
-    def test_gtk_rs_binary_is_registered(self):
-        self.assertIn("gtk-rs", spike_harness.BINARIES)
-        self.assertTrue(spike_harness.BINARIES["gtk-rs"].endswith(
-            os.path.join("gtk-rs", "gtk-rs-build", "release", "spike-gtk-rs")))
-        for cand in ("gtk", "qt"):
-            self.assertIn(cand, spike_harness.BINARIES)
+class TestCandidates(unittest.TestCase):
+    def test_removed_rust_prototype_is_gone(self):
+        self.assertEqual(set(spike_harness.BINARIES), {"gtk", "qt"})
+        self.assertFalse(os.path.exists(os.path.join(spike_harness.SPIKE, "gtk-rs", "Cargo.toml")))
 
     def test_removed_iced_prototype_is_gone(self):
         self.assertNotIn("iced", spike_harness.BINARIES)

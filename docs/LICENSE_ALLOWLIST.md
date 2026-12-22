@@ -60,6 +60,91 @@ file's SHA-256 or the checksum recorded in \`Cargo.lock\`. Transitive dependenci
 | typenum | 1.20.1 | MIT OR Apache-2.0 | b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20 | Transitive |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563 | Transitive |
 | version_check | 0.9.5 | MIT OR Apache-2.0 | 0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a | Transitive |
+| autocfg | 1.5.2 | Apache-2.0 OR MIT | 107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c | Transitive (shell/native) |
+| bitflags | 2.13.2 | MIT OR Apache-2.0 | 3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06 | Transitive (shell/native) |
+| cairo-rs | 0.21.5 | MIT | b01fe135c0bd16afe262b6dea349bd5ea30e6de50708cec639aae7c5c14cc7e4 | Transitive (shell/native) |
+| cairo-sys-rs | 0.21.5 | MIT | 06c28280c6b12055b5e39e4554271ae4e6630b27c0da9148c4cf6485fc6d245c | Transitive (shell/native) |
+| cc | 1.15.0 | MIT OR Apache-2.0 | 6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915 | Transitive (shell/native) |
+| cfg-expr | 0.20.11 | MIT OR Apache-2.0 | edd44d82755fb9210fb10d9daf8dd7e522da0efe1d5f263cffc5db07725663ff | Transitive (shell/native) |
+| dlib | 0.5.3 | MIT | ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a | Transitive (shell/native) |
+| downcast-rs | 1.2.1 | MIT OR Apache-2.0 | 75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2 | Transitive (shell/native) |
+| equivalent | 1.0.3 | Apache-2.0 OR MIT | 00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826 | Transitive (shell/native) |
+| errno | 0.3.15 | MIT OR Apache-2.0 | e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776 | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| field-offset | 0.3.6 | MIT OR Apache-2.0 | 38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f | Transitive (shell/native) |
+| futures-channel | 0.3.34 | MIT OR Apache-2.0 | b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4 | Transitive (shell/native) |
+| futures-core | 0.3.34 | MIT OR Apache-2.0 | 92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e | Transitive (shell/native) |
+| futures-executor | 0.3.34 | MIT OR Apache-2.0 | 031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432 | Transitive (shell/native) |
+| futures-io | 0.3.34 | MIT OR Apache-2.0 | 53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed | Transitive (shell/native) |
+| futures-macro | 0.3.34 | MIT OR Apache-2.0 | 9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44 | Transitive (shell/native) |
+| futures-task | 0.3.34 | MIT OR Apache-2.0 | cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd | Transitive (shell/native) |
+| futures-util | 0.3.34 | MIT OR Apache-2.0 | 0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc | Transitive (shell/native) |
+| gdk-pixbuf | 0.21.5 | MIT | debb0d39e3cdd84626edfd54d6e4a6ba2da9a0ef2e796e691c4e9f8646fda00c | Transitive (shell/native) |
+| gdk-pixbuf-sys | 0.21.5 | MIT | bd95ad50b9a3d2551e25dd4f6892aff0b772fe5372d84514e9d0583af60a0ce7 | Transitive (shell/native) |
+| gdk4 | 0.10.3 | MIT | 756564212bbe4a4ce05d88ffbd2582581ac6003832d0d32822d0825cca84bfbf | Transitive (shell/native) |
+| gdk4-sys | 0.10.3 | MIT | a6d4e5b3ccf591826a4adcc83f5f57b4e59d1925cb4bf620b0d645f79498b034 | Transitive (shell/native) |
+| gdk4-wayland | 0.10.3 | MIT | fcb81f3e1e7d9dac156e91a9dc81be33d8c99338975254ed93ca9f1de5cb3168 | Direct (shell/native) |
+| gdk4-wayland-sys | 0.10.3 | MIT | d739aa4ae9a1abb15f01ab2d8b8dd14a7792104ffb60bbc09bb94d76b905cfeb | Transitive (shell/native) |
+| gio | 0.21.5 | MIT | c5ff48bf600c68b476e61dc6b7c762f2f4eb91deef66583ba8bb815c30b5811a | Transitive (shell/native) |
+| gio-sys | 0.21.5 | MIT | 0071fe88dba8e40086c8ff9bbb62622999f49628344b1d1bf490a48a29d80f22 | Transitive (shell/native) |
+| gl | 0.14.0 | Apache-2.0 | a94edab108827d67608095e269cf862e60d920f144a5026d3dbcfd8b877fb404 | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| gl_generator | 0.14.0 | Apache-2.0 | 1a95dfc23a2b4a9a2f5ab41d194f8bfda3cabec42af4e39f08c339eb2a0c124d | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| glib | 0.21.5 | MIT | 16de123c2e6c90ce3b573b7330de19be649080ec612033d397d72da265f1bd8b | Transitive (shell/native) |
+| glib-macros | 0.21.5 | MIT | cf59b675301228a696fe01c3073974643365080a76cc3ed5bc2cbc466ad87f17 | Transitive (shell/native) |
+| glib-sys | 0.21.5 | MIT | 2d95e1a3a19ae464a7286e14af9a90683c64d70c02532d88d87ce95056af3e6c | Transitive (shell/native) |
+| gobject-sys | 0.21.5 | MIT | 2dca35da0d19a18f4575f3cb99fe1c9e029a2941af5662f326f738a21edaf294 | Transitive (shell/native) |
+| graphene-rs | 0.21.5 | MIT | 2730030ac9db663fd8bfe1e7093742c1cafb92db9c315c9417c29032341fe2f9 | Transitive (shell/native) |
+| graphene-sys | 0.21.5 | MIT | 915e32091ea9ad241e4b044af62b7351c2d68aeb24f489a0d7f37a0fc484fd93 | Transitive (shell/native) |
+| gsk4 | 0.10.3 | MIT | e755de9d8c5896c5beaa028b89e1969d067f1b9bf1511384ede971f5983aa153 | Transitive (shell/native) |
+| gsk4-sys | 0.10.3 | MIT | 7ce91472391146f482065f1041876d8f869057b195b95399414caa163d72f4f7 | Transitive (shell/native) |
+| gtk4 | 0.10.3 | MIT | acb21d53cfc6f7bfaf43549731c43b67ca47d87348d81c8cfc4dcdd44828e1a4 | Direct (shell/native) |
+| gtk4-layer-shell | 0.7.1 | MIT | c1d422cce9367945916b7a5083eedf67b0a5380d326af1943a0b5cef9afb6e48 | Direct (shell/native) |
+| gtk4-layer-shell-sys | 0.5.2 | MIT | e386481f3d83ab32e4ee457d9706d4ebbafa29ea013f9ae5066070713d2efacc | Transitive (shell/native) |
+| gtk4-macros | 0.10.3 | MIT | 3ccfb5a14a3d941244815d5f8101fa12d4577b59cc47245778d8d907b0003e42 | Transitive (shell/native) |
+| gtk4-sys | 0.10.3 | MIT | 842577fe5a1ee15d166cd3afe804ce0cab6173bc789ca32e21308834f20088dd | Transitive (shell/native) |
+| hashbrown | 0.17.2 | MIT OR Apache-2.0 | 735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc | Transitive (shell/native) |
+| heck | 0.5.0 | MIT OR Apache-2.0 | 2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea | Transitive (shell/native) |
+| indexmap | 2.15.0 | Apache-2.0 OR MIT | 79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78 | Transitive (shell/native) |
+| khronos_api | 3.1.0 | Apache-2.0 | e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| libc | 0.2.192 | MIT OR Apache-2.0 | 8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308 | Transitive (shell/native) |
+| libloading | 0.8.9 | ISC | d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55 | Transitive (shell/native); includes two small prebuilt Windows DLLs, tests/nagisa32.dll and tests/nagisa64.dll, used only by its own Windows tests (tests/windows.rs), matching upstream, never built or run by us |
+| linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53 | Transitive (shell/native) |
+| log | 0.4.35 | MIT OR Apache-2.0 | 5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c | Transitive (shell/native) |
+| memchr | 2.8.4 | Unlicense OR MIT | 4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36 | Transitive (shell/native) |
+| memoffset | 0.9.1 | MIT | 488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a | Transitive (shell/native) |
+| pango | 0.21.5 | MIT | 52d1d85e2078077a065bb7fc072783d5bcd4e51b379f22d67107d0a16937eb69 | Transitive (shell/native) |
+| pango-sys | 0.21.5 | MIT | b4f06627d36ed5ff303d2df65211fc2e52ba5b17bf18dd80ff3d9628d6e06cfd | Transitive (shell/native) |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe | Transitive (shell/native) |
+| pkg-config | 0.3.34 | MIT OR Apache-2.0 | f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548 | Transitive (shell/native) |
+| proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f | Transitive (shell/native) |
+| quick-xml | 0.41.0 | MIT | e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1 | Transitive (shell/native) |
+| rustix | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51 | Transitive (shell/native) |
+| scoped-tls | 1.0.1 | MIT OR Apache-2.0 | e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294 | Transitive (shell/native) |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | 10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28 | Transitive (shell/native) |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| serde_spanned | 1.1.3 | MIT OR Apache-2.0 | 9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782 | Transitive (shell/native) |
+| slab | 0.4.12 | MIT | 0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5 | Transitive (shell/native) |
+| smallvec | 1.16.7 | MIT OR Apache-2.0 | a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b | Transitive (shell/native) |
+| syn | 3.0.10 | MIT OR Apache-2.0 | 4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79 | Transitive (shell/native) |
+| system-deps | 7.0.8 | MIT OR Apache-2.0 | 396a35feb67335377e0251fcbc1092fc85c484bd4e3a7a54319399da127796e7 | Transitive (shell/native) |
+| target-lexicon | 0.13.5 | Apache-2.0 WITH LLVM-exception | adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca | Transitive (shell/native) |
+| toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | 26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073 | Transitive (shell/native) |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | 173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49 | Transitive (shell/native) |
+| toml_edit | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | 6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79 | Transitive (shell/native) |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | 0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a | Transitive (shell/native) |
+| toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | 009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a | Transitive (shell/native) |
+| version-compare | 0.2.2 | MIT | 0d4a1f349e2ec5ca1ec3dcaa1baae4dac542a45b9d7ea1778f88ab1ed96e48c9 | Transitive (shell/native) |
+| wayland-backend | 0.3.17 | MIT | 38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078 | Transitive (shell/native) |
+| wayland-client | 0.31.15 | MIT | e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073 | Direct (shell/native) |
+| wayland-protocols | 0.32.12 | MIT | 563a85523cade2429938e790815fd7319062103b9f4a2dc806e9b53b95982d8f | Transitive (shell/native) |
+| wayland-protocols-wlr | 0.3.12 | MIT | eb04e52f7836d7c7976c78ca0250d61e33873c34156a2a1fc9474828ec268234 | Direct (shell/native) |
+| wayland-scanner | 0.31.11 | MIT | 338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0 | Transitive (shell/native) |
+| wayland-sys | 0.31.11 | MIT | d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be | Transitive (shell/native) |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4 | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| windows-link | 0.2.1 | MIT OR Apache-2.0 | f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5 | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| windows-sys | 0.101.0 | MIT OR Apache-2.0 | eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| windows-sys | 0.61.2 | MIT OR Apache-2.0 | ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
+| winnow | 1.0.5 | MIT | 8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef | Transitive (shell/native) |
+| xml-rs | 0.8.29 | MIT | e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7 | Transitive (shell/native); not compiled on Linux x86-64; **stub**, see notes (Dec 22, 2026) |
 
 ### Notes on the vendored set (Dec 15, 2026)
 
@@ -96,6 +181,39 @@ Size of `security/rust-verifier/vendor/`: 17,105,547 bytes before, 12,929,613 by
 17M after). The other 28 crates are compiled on Linux x86-64 (`cargo tree -e normal,build` for the crate and its
 fuzz crate) and stay complete. To re-vendor: run `cargo vendor --versioned-dirs`, then the stub script on the
 three directories, then `make rust-check`.
+
+### Shell taskbar crates, shell/native/vendor/ (Dec 22, 2026, reviewed by Security, Dec 22, 2026)
+
+shell/native/Cargo.lock has 94 third-party crates. 9 of them (cfg-if 1.0.5, find-msvc-tools 0.1.18,
+proc-macro2 1.0.107, quote 1.0.47, rustc_version 0.4.1, semver 1.0.28, shlex 2.0.1, syn 2.0.119,
+unicode-ident 1.0.27) already had a row above with the same version, licence and checksum, so they were not
+added again. The other 85 have new rows above, marked "(shell/native)". Licences were read from each crate's
+own Cargo.toml; the slash form MIT/Apache-2.0 (downcast-rs, scoped-tls) is written as MIT OR Apache-2.0.
+gl, gl_generator and khronos_api declare Apache-2.0 but ship no licence file; gtk4-layer-shell 0.7.1 and
+gtk4-layer-shell-sys 0.5.2 declare MIT and state MIT in their README, with no licence file.
+memchr 2.8.4 is Unlicense OR MIT, acceptable through the MIT branch.
+
+Stubs, made with security/rust-verifier/tools/stub_vendored_crate.py as described above:
+
+| Crate | Why the Linux x86-64 build never compiles it |
+|---|---|
+| windows-sys 0.61.2 | Windows-only dependency recorded in the lock for other platforms |
+| windows-sys 0.101.0 | Windows-only dependency recorded in the lock for other platforms |
+| windows-link 0.2.1 | Windows-only dependency of windows-sys |
+| windows-link 0.101.0 | Windows-only dependency of windows-sys |
+| errno 0.3.15 | rustix uses it only with its use-libc feature or as a dev-dependency; cargo tree -e normal,build for x86_64-unknown-linux-gnu does not include it |
+| serde_derive 1.0.230 | only reachable through serde features that nothing in the graph enables; not in the Linux tree |
+| khronos_api 3.1.0, gl_generator 0.14.0, gl 0.14.0, xml-rs 0.8.29 | gdk4's optional OpenGL bindings, which nothing in our build turns on. A full build on Debian compiled none of them |
+
+Size of shell/native/vendor/: 101,989,430 bytes before, 58,068,720 bytes after (55.4 MiB), measured again
+on Dec 22, 2026 and unchanged. The limit for shell/native/vendor/ only is 60 MiB (62,914,560 bytes), approved by
+the Coordinator on Dec 22, 2026, so this size is within the limit. The largest crate left is
+linux-raw-sys 0.12.1 (16,974,754 bytes, through rustix and wayland-backend). It is compiled, so it stays complete.
+Licence texts missing from the vendored crates, and the BSD-2-Clause notice in futures-channel 0.3.34
+(src/mpsc/queue.rs), are collected in [shell/native/THIRD_PARTY_NOTICES.md](../shell/native/THIRD_PARTY_NOTICES.md).
+
+The stubs contain a compile error, so a build that needed one would fail. clippy, the unit tests and the release
+build pass offline from this tree on Debian 13 (Rust 1.85.1).
 
 ## 3. Existing Coordinator-OK exceptions
 

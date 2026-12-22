@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "wcos-shell"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "MPL-2.0"
+
+[[bin]]
+name = "wcos-shell"
+path = "src/main.rs"
+
+[dependencies]
+gtk4 = { version = "=0.10.3", features = ["v4_18"] }
+gtk4-layer-shell = "=0.7.1"
+gdk4-wayland = { version = "=0.10.3", features = ["wayland_crate"] }
+wayland-client = "=0.31.15"
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
+
+[profile.release]
+lto = false

@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Window-list state, independent of Wayland and GTK.
+//!
+//! The compositor sends title, app ID and state, then `done`. Changes are collected as
+//! pending values and applied on `done`, so a button never shows half of an update.
+
+use crate::text::{clean_app_id, clean_title};
+
+/// Most windows tracked. Extra windows are ignored rather than growing without bound.
+pub const MAX_WINDOWS: usize = 512;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Window {
+    pub id: u64,
+    pub title: String,
+    pub app_id: String,
+    pub activated: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Pending {
+    title: Option<String>,
+    app_id: Option<String>,
+    state: Option<(bool, bool, bool, bool)>,
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    win: Window,
+    pending: Pending,
+    announced: bool,
+}
+
+/// What a click on a window button should ask the compositor to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickAction {
+    Activate,
+    Minimize,
+}
+
+#[derive(Debug, Default)]
+pub struct WindowList {
+    entries: Vec<Entry>,
+    next_id: u64,
+}
+
+/// State bits from zwlr_foreign_toplevel_handle_v1.state.
+const STATE_MAXIMIZED: u32 = 0;
+const STATE_MINIMIZED: u32 = 1;
+const STATE_ACTIVATED: u32 = 2;
+const STATE_FULLSCREEN: u32 = 3;
+
+pub fn decode_state(bytes: &[u8]) -> (bool, bool, bool, bool) {
+    let (mut max, mut min, mut act, mut full) = (false, false, false, false);
+    for chunk in bytes.chunks_exact(4) {
+        let v = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        match v {
+            STATE_MAXIMIZED => max = true,
+            STATE_MINIMIZED => min = true,
+            STATE_ACTIVATED => act = true,
+            STATE_FULLSCREEN => full = true,
+            _ => {}
+        }
+    }
+    (max, min, act, full)
+}
+
+impl WindowList {
+    pub fn new() -> Self {
+        WindowList {
+            entries: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    /// A new toplevel appeared. Returns its id, or None if the list is full.
+    pub fn add(&mut self) -> Option<u64> {
+        if self.entries.len() >= MAX_WINDOWS {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.entries.push(Entry {
+            win: Window {
+                id,
+                ..Window::default()
+            },
+            pending: Pending::default(),
+            announced: false,
+        });
+        Some(id)
+    }
+
+    fn entry(&mut self, id: u64) -> Option<&mut Entry> {
+        self.entries.iter_mut().find(|e| e.win.id == id)
+    }
+
+    pub fn set_title(&mut self, id: u64, title: &str) {
+        if let Some(e) = self.entry(id) {
+            e.pending.title = Some(clean_title(title));
+        }
+    }
+
+    pub fn set_app_id(&mut self, id: u64, app_id: &str) {
+        if let Some(e) = self.entry(id) {
+            e.pending.app_id = Some(clean_app_id(app_id));
+        }
+    }
+
+    pub fn set_state(&mut self, id: u64, state: &[u8]) {
+        if let Some(e) = self.entry(id) {
+            e.pending.state = Some(decode_state(state));
+        }
+    }
+
+    /// Apply pending changes. Returns true if anything visible changed.
+    pub fn done(&mut self, id: u64) -> bool {
+        let Some(e) = self.entry(id) else {
+            return false;
+        };
+        let before = e.win.clone();
+        if let Some(t) = e.pending.title.take() {
+            e.win.title = t;
+        }
+        if let Some(a) = e.pending.app_id.take() {
+            e.win.app_id = a;
+        }
+        if let Some((max, min, act, full)) = e.pending.state.take() {
+            e.win.maximized = max;
+            e.win.minimized = min;
+            e.win.activated = act;
+            e.win.fullscreen = full;
+        }
+        let changed = !e.announced || before != e.win;
+        e.announced = true;
+        changed
+    }
+
+    pub fn remove(&mut self, id: u64) -> bool {
+        let n = self.entries.len();
+        self.entries.retain(|e| e.win.id != id);
+        n != self.entries.len()
+    }
+
+    /// Windows in the order they appeared.
+    pub fn windows(&self) -> Vec<Window> {
+        self.entries
+            .iter()
+            .filter(|e| e.announced)
+            .map(|e| e.win.clone())
+            .collect()
+    }
+
+    pub fn get(&self, id: u64) -> Option<Window> {
+        self.entries
+            .iter()
+            .find(|e| e.win.id == id)
+            .map(|e| e.win.clone())
+    }
+
+    /// Click: minimise the active window, otherwise activate (and unminimise) it.
+    pub fn click_action(&self, id: u64) -> Option<ClickAction> {
+        self.get(id).map(|w| {
+            if w.activated && !w.minimized {
+                ClickAction::Minimize
+            } else {
+                ClickAction::Activate
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(bits: &[u32]) -> Vec<u8> {
+        bits.iter().flat_map(|b| b.to_ne_bytes()).collect()
+    }
+
+    #[test]
+    fn add_then_done_lists_window() {
+        let mut l = WindowList::new();
+        let id = l.add().unwrap();
+        assert!(l.windows().is_empty(), "not listed before done");
+        l.set_title(id, "Window A");
+        l.set_app_id(id, "xfce4-terminal");
+        assert!(l.done(id));
+        let w = &l.windows()[0];
+        assert_eq!(
+            (w.title.as_str(), w.app_id.as_str()),
+            ("Window A", "xfce4-terminal")
+        );
+    }
+
+    #[test]
+    fn title_change_applies_on_done() {
+        let mut l = WindowList::new();
+        let id = l.add().unwrap();
+        l.set_title(id, "One");
+        l.done(id);
+        l.set_title(id, "Two\u{202e}");
+        assert_eq!(l.get(id).unwrap().title, "One");
+        assert!(l.done(id));
+        assert_eq!(l.get(id).unwrap().title, "Two");
+        assert!(!l.done(id), "no change");
+    }
+
+    #[test]
+    fn state_and_click_action() {
+        let mut l = WindowList::new();
+        let a = l.add().unwrap();
+        let b = l.add().unwrap();
+        l.set_state(a, &state(&[2]));
+        l.set_state(b, &state(&[1]));
+        l.done(a);
+        l.done(b);
+        assert!(l.get(a).unwrap().activated);
+        assert!(l.get(b).unwrap().minimized);
+        assert_eq!(l.click_action(a), Some(ClickAction::Minimize));
+        assert_eq!(l.click_action(b), Some(ClickAction::Activate));
+        l.set_state(a, &state(&[0]));
+        l.done(a);
+        assert!(l.get(a).unwrap().maximized && !l.get(a).unwrap().activated);
+        assert_eq!(l.click_action(a), Some(ClickAction::Activate));
+        assert_eq!(l.click_action(999), None);
+    }
+
+    #[test]
+    fn remove_and_limit() {
+        let mut l = WindowList::new();
+        let a = l.add().unwrap();
+        l.done(a);
+        assert!(l.remove(a));
+        assert!(!l.remove(a));
+        assert!(l.windows().is_empty());
+        for _ in 0..MAX_WINDOWS {
+            assert!(l.add().is_some());
+        }
+        assert!(l.add().is_none());
+    }
+
+    #[test]
+    fn odd_state_bytes_ignored() {
+        assert_eq!(decode_state(&[1, 0, 0]), (false, false, false, false));
+    }
+}

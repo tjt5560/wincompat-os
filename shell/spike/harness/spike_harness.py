@@ -6,7 +6,7 @@ Starts labwc with the wlroots headless backend in a private XDG_RUNTIME_DIR, wit
 D-Bus session and AT-SPI bus, runs each prototype, takes grim screenshots and writes raw JSON
 to the git-ignored shell/spike/results/<run-id>/.
 
-    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt[,gtk-rs] --startup-runs 20
+    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt --startup-runs 20
     python3 shell/spike/harness/spike_harness.py --score shell/spike/results/<run-id>
 
 Only the Python standard library is used (plus dbus/pyatspi for the AT-SPI check, optional).
@@ -36,7 +36,6 @@ BINARIES = {
     "gtk": os.path.join(SPIKE, "gtk", "spike-gtk"),
     "qt": os.environ.get("WCOS_SPIKE_QT_BIN", os.path.join(SPIKE, "qt", "spike-build", "spike-qt")),
     # Rust rewrite of the GTK 4 prototype (ADR-0003 follow-up, step 1). Not a rubric candidate.
-    "gtk-rs": os.path.join(SPIKE, "gtk-rs", "gtk-rs-build", "release", "spike-gtk-rs"),
 }
 CLOCK_MONO = time.CLOCK_MONOTONIC
 

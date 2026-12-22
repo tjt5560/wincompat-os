@@ -1,0 +1,557 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Live checks of wcos-shell on headless labwc.
+
+    python3 shell/native/tests/live_shell_test.py [--bin PATH] [--out DIR]
+
+Needs a built wcos-shell (default shell/native/target/release/wcos-shell), labwc, grim, wtype,
+wlrctl, wlr-randr, dbus-daemon, python3-pyatspi and GTK 4 for Python. If anything is missing it
+prints SKIP with the names and exits 77. Exit 0: all checks passed. Exit 1: a check failed.
+A skip is never a pass.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NATIVE = os.path.dirname(HERE)
+SHELL_DIR = os.path.dirname(NATIVE)
+SESSION = os.path.join(SHELL_DIR, "session")
+ROOT = os.path.dirname(SHELL_DIR)
+sys.path.insert(0, os.path.join(ROOT, "testing", "smoke"))
+
+PROBE = os.path.join(HERE, "probe_window.py")
+INSTALLED = "/usr/libexec/wcos/wcos-shell"
+SKIP = 77
+READY = re.compile(r"WCOS-SHELL-READY (\d+) (\d+) (\d+) (\d+)")
+START = re.compile(r"WCOS-SHELL-START-OPEN (\d+) (\d+) (\d+) (\d+)")
+
+
+def missing(binary):
+    out = []
+    for tool in ("readelf", "labwc", "grim", "wtype", "wlrctl", "wlr-randr", "dbus-daemon"):
+        if not shutil.which(tool):
+            out.append(tool)
+    try:
+        import pyatspi  # noqa: F401
+    except ImportError:
+        out.append("python3-pyatspi")
+    if not os.access(binary, os.X_OK):
+        out.append(f"built wcos-shell at {binary}")
+    return out
+
+
+def read_png(path):
+    """Minimal PNG reader for grim output (8-bit RGB or RGBA, no interlace)."""
+    data = open(path, "rb").read()
+    pos = 8
+    idat = b""
+    w = h = ctype = None
+    while pos < len(data):
+        n = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if depth != 8 or interlace or ctype not in (2, 6):
+                raise ValueError("unsupported PNG")
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    bpp = 3 if ctype == 2 else 4
+    stride = w * bpp
+    rows = []
+    prev = bytearray(stride)
+    i = 0
+    for _ in range(h):
+        f = raw[i]
+        line = bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            b = prev[x]
+            c = prev[x - bpp] if x >= bpp else 0
+            if f == 1:
+                line[x] = (line[x] + a) & 255
+            elif f == 2:
+                line[x] = (line[x] + b) & 255
+            elif f == 3:
+                line[x] = (line[x] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                line[x] = (line[x] + pr) & 255
+        rows.append(bytes(line))
+        prev = line
+    return w, h, bpp, rows
+
+
+def pixel(img, x, y):
+    w, h, bpp, rows = img
+    x = max(0, min(w - 1, x))
+    y = max(0, min(h - 1, y))
+    o = x * bpp
+    return tuple(rows[y][o:o + 3])
+
+
+def differs(p, q, tol=24):
+    return sum(abs(a - b) for a, b in zip(p, q)) > tol
+
+
+def column(img, x):
+    """RGB pixels of one column, top to bottom."""
+    return [pixel(img, x, y) for y in range(img[1])]
+
+
+def window_bottom_edge(before_col, after_col, bar_top, tol=24):
+    """Find where the maximised window ends in one screen column.
+
+    before_col / after_col: RGB pixels of the same column before and after the maximised
+    window opened. bar_top: first row of the taskbar (672 for a 48 px bar, 668 for a 52 px
+    bar, at 1280x720). Returns (last_window_row, first_bar_row_changed).
+    The window's pixels are rows that changed since "before"; the last such row above the
+    bar is its bottom edge. A correct window ends exactly at bar_top - 1 (row 671 at
+    1280x720 with the bar starting at 672)."""
+    last = None
+    for y in range(min(bar_top, len(after_col))):
+        if differs(after_col[y], before_col[y], tol):
+            last = y
+    bar_changed = any(differs(after_col[y], before_col[y], 12) for y in range(bar_top, len(after_col)))
+    return last, bar_changed
+
+
+def maximised_edge_ok(before_col, after_col, bar_top, tol=24):
+    """Pure decision: True only if the window's bottom edge is the row just above the bar
+    and no taskbar row changed. A window that stops short fails; a window drawn over the
+    bar fails because bar rows change. Limits: if the bar is fully opaque and stacked above
+    the window, a window continuing underneath it looks the same in a screenshot as one that
+    stops at the bar, so pixels alone cannot tell those two apart."""
+    last, bar_changed = window_bottom_edge(before_col, after_col, bar_top, tol)
+    return last == bar_top - 1 and not bar_changed
+
+
+def maximised_size_ok(edge, size, bar_rect, w, h):
+    """The window's own reported size must be the screen less the taskbar. This catches a window
+    that carries on underneath an opaque bar, which a screenshot can't show."""
+    if size is None:
+        return False
+    _, _, rw, rh = bar_rect
+    want = (w, h - rh) if edge in ("bottom", "top") else (w - rw, h)
+    return tuple(size) == want
+
+
+def edge_columns(img, rect_edge, bar_rect):
+    """Columns to inspect and the first bar row, for a taskbar on any edge.
+    For bottom/top the scan is vertical in a column near the right side; for left/right it is
+    horizontal in a row near the bottom, returned already ordered from the screen side
+    towards the bar side."""
+    w, h = img[0], img[1]
+    x, y, rw, rh = bar_rect
+    if rect_edge == "bottom":
+        return column(img, w - 5), y
+    if rect_edge == "top":
+        return column(img, w - 5)[::-1], h - (y + rh)
+    row = h // 2
+    line = [pixel(img, xx, row) for xx in range(w)]
+    if rect_edge == "left":
+        return line[::-1], w - (x + rw)
+    return line, x
+
+class Session:
+    def __init__(self, scale=1.0, config=None, session=False, binary=None):
+        self.tmp = tempfile.mkdtemp(prefix="wcos-native-")
+        os.chmod(self.tmp, 0o700)
+        self.scale = scale
+        self.config = config
+        self.session = session
+        self.binary = binary
+        self.procs = []
+
+    def __enter__(self):
+        env = dict(os.environ, XDG_RUNTIME_DIR=self.tmp)
+        try:
+            p = subprocess.run(["dbus-daemon", "--session", "--fork", "--print-address=1", "--print-pid=1"],
+                               env=env, capture_output=True, text=True, timeout=10)
+            addr, pid = p.stdout.split()
+            self.dbus_pid = int(pid)
+            env["DBUS_SESSION_BUS_ADDRESS"] = addr
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.dbus_pid = None
+        env.update({"XDG_RUNTIME_DIR": self.tmp, "WLR_BACKENDS": "headless",
+                    "WLR_LIBINPUT_NO_DEVICES": "1", "WLR_RENDERER": "pixman",
+                    "XDG_CONFIG_HOME": os.path.join(self.tmp, "config")})
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("DISPLAY", None)
+        cfg = os.path.join(self.tmp, "labwc")
+        if self.config:
+            # The real settings, with only the installed path changed to the program under test.
+            shutil.copytree(self.config, cfg)
+            rc = os.path.join(cfg, "rc.xml")
+            with open(rc) as f:
+                text = f.read()
+            if INSTALLED not in text:
+                raise RuntimeError(f"{INSTALLED} isn't in rc.xml, so the Windows key can't be tested")
+            with open(rc, "w") as f:
+                f.write(text.replace(INSTALLED, self.binary))
+        else:
+            os.makedirs(cfg)
+        self.log_path = os.path.join(self.tmp, "session.log")
+        self.log = open(self.log_path, "w")
+        if self.session:
+            env["WCOS_SHELL_CMD"] = self.binary
+            if self.scale != 1.0:
+                # Scale the screen first, so the shell never sees it unscaled.
+                env["WCOS_SHELL_CMD"] = os.path.join(self.tmp, "scaled-shell")
+                with open(env["WCOS_SHELL_CMD"], "w") as f:
+                    f.write(f"#!/bin/sh\nwlr-randr --output HEADLESS-1 --scale {self.scale}\nsleep 1\nexec '{self.binary}'\n")
+                os.chmod(env["WCOS_SHELL_CMD"], 0o755)
+            env["WCOS_APP_DISPLAY_CMD"] = "/bin/true"
+            cmd = ["labwc", "-C", cfg, "-S", os.path.join(SESSION, "wcos-desktop-session")]
+        else:
+            cmd = ["labwc", "-C", cfg]
+        self.labwc = subprocess.Popen(cmd, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        socks = []
+        for _ in range(200):
+            socks = [s for s in glob.glob(os.path.join(self.tmp, "wayland-*")) if not s.endswith(".lock")]
+            if socks:
+                break
+            time.sleep(0.05)
+        if not socks:
+            raise RuntimeError("labwc did not create a Wayland socket")
+        env["WAYLAND_DISPLAY"] = os.path.basename(socks[0])
+        time.sleep(0.3)
+        self.env = env
+        return self
+
+    def log_text(self):
+        self.log.flush()
+        with open(self.log_path, errors="replace") as f:
+            return f.read()
+
+    def spawn(self, argv, log_path=None, **extra):
+        env = dict(self.env, **{k: str(v) for k, v in extra.items()})
+        out = open(log_path, "w") if log_path else subprocess.DEVNULL
+        p = subprocess.Popen(argv, env=env, stdout=out, stderr=subprocess.STDOUT)
+        self.procs.append(p)
+        return p
+
+    def shot(self, path):
+        subprocess.run(["grim", path], env=self.env, capture_output=True)
+        return read_png(path)
+
+    def key(self, *args):
+        subprocess.run(["wtype", *args], env=self.env, capture_output=True, timeout=10)
+
+    def __exit__(self, *a):
+        for p in self.procs + [self.labwc]:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(3)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+        if self.dbus_pid:
+            try:
+                os.kill(self.dbus_pid, 15)
+            except OSError:
+                pass
+        self.log.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def wait_line(read, rx, timeout=8.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        m = rx.search(read())
+        if m:
+            return tuple(int(v) for v in m.groups())
+        time.sleep(0.1)
+    return None
+
+
+def shell_pids(binary):
+    name = os.path.basename(binary)
+    pids = []
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.path.basename(os.readlink(os.path.join(d, "exe"))) == name:
+                pids.append(int(os.path.basename(d)))
+        except OSError:
+            pass
+    return pids
+
+
+def ip_sockets(pid):
+    inodes = set()
+    for fd in glob.glob(f"/proc/{pid}/fd/*"):
+        try:
+            t = os.readlink(fd)
+        except OSError:
+            continue
+        if t.startswith("socket:["):
+            inodes.add(t[8:-1])
+    found = []
+    for table in ("tcp", "tcp6", "udp", "udp6"):
+        try:
+            with open(f"/proc/{pid}/net/{table}") as f:
+                for line in f.readlines()[1:]:
+                    parts = line.split()
+                    if len(parts) > 9 and parts[9] in inodes:
+                        found.append(table)
+        except OSError:
+            pass
+    return found
+
+
+def edge_ok(edge, rect, w, h, tol=2):
+    x, y, rw, rh = rect
+    if edge in ("bottom", "top"):
+        thick_ok = 40 <= rh <= 80 * 2
+        span_ok = abs(rw - w) <= tol
+        pos_ok = abs(y + rh - h) <= tol if edge == "bottom" else abs(y) <= tol
+    else:
+        thick_ok = 50 <= rw <= 100 * 2
+        span_ok = abs(rh - h) <= tol
+        pos_ok = abs(x) <= tol if edge == "left" else abs(x + rw - w) <= tol
+    return thick_ok and span_ok and pos_ok
+
+
+def shell_nodes(s):
+    """The taskbar's accessibility tree: a list of role, name, text and box (in its window)."""
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "atspi_nodes.py"), "wcos-shell"],
+                           env=s.env, capture_output=True, text=True, timeout=20)
+        return json.loads(r.stdout)
+    except (ValueError, subprocess.SubprocessError):
+        return []
+
+
+def names_of(nodes):
+    return {n["name"] for n in nodes if n["name"]}
+
+
+def node_centre(s, name):
+    """Centre of the taskbar button with this accessible name, inside the taskbar."""
+    for n in shell_nodes(s):
+        b = n["box"]
+        if n["name"] == name and "button" in n["role"] and b and b[2] > 0 and b[3] > 0:
+            return b[0] + b[2] // 2, b[1] + b[3] // 2
+    return None
+
+
+def click_at(s, x, y):
+    """A real pointer click at screen pixel x, y. The pointer goes to the top-left corner first."""
+    for argv in (["move", "-5000", "-5000"], ["move", str(x), str(y)], ["click", "left"]):
+        subprocess.run(["wlrctl", "pointer", *argv], env=s.env, capture_output=True, timeout=10)
+        time.sleep(0.15)
+
+
+def click_named(s, name, bar_rect):
+    pos = node_centre(s, name)
+    if pos is None:
+        return False
+    click_at(s, bar_rect[0] + pos[0], bar_rect[1] + pos[1])
+    return True
+
+
+def probe(s, title, color, *extra, log=None):
+    return s.spawn([sys.executable, PROBE, "--title", title, "--color", color, *extra], log)
+
+
+def probe_size(log):
+    """Last size the probe reported while maximised."""
+    m = re.findall(r"^PROBE (\d+) (\d+) maximised", open(log, errors="replace").read(), re.M)
+    return tuple(int(v) for v in m[-1]) if m else None
+
+
+def close_to(p, q):
+    return not differs(p, q, 24)
+
+
+ORANGE, GREEN = (255, 136, 0), (0, 170, 68)
+
+
+def window_area_pixel(img):
+    return pixel(img, img[0] // 2, img[1] // 2)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=os.path.join(NATIVE, "target", "release", "wcos-shell"))
+    ap.add_argument("--out", default=os.path.join(SHELL_DIR, "spike", "results", "native-live"))
+    args = ap.parse_args()
+    binary = os.path.abspath(args.bin)
+    miss = missing(binary)
+    if miss:
+        print("SKIP: live wcos-shell test not run; missing: " + ", ".join(miss))
+        return SKIP
+    os.makedirs(args.out, exist_ok=True)
+    failures = []
+
+    def check(cond, what):
+        print(("PASS " if cond else "FAIL ") + what, flush=True)
+        if not cond:
+            failures.append(what)
+
+    needed = re.findall(r"NEEDED.*\[(\S+)\]", subprocess.run(["readelf", "-d", binary], capture_output=True, text=True).stdout)
+    pair = [n for n in needed if n.startswith(("libgtk4-layer-shell", "libwayland-client", "libgtk-4"))]
+    check(bool(pair) and pair[0].startswith("libgtk4-layer-shell"), f"gtk4-layer-shell is loaded first (saw {pair})")
+
+    if failures:
+        print("FAILED: the taskbar can't attach to a screen edge like this; the live checks were not run")
+        return 1
+
+    # Four edges, ready rectangle, maximised window, window list, AT-SPI, sockets.
+    for edge in ("bottom", "top", "left", "right"):
+        with Session() as s:
+            log = os.path.join(args.out, f"shell-{edge}.log")
+            s.spawn([binary], log, WCOS_SHELL_EDGE=edge, WCOS_SHELL_TIME="09:41")
+            rect = wait_line(lambda: open(log, errors="replace").read(), READY)
+            check(rect is not None, f"{edge}: WCOS-SHELL-READY printed")
+            if rect is None:
+                continue
+            time.sleep(0.5)
+            img = s.shot(os.path.join(args.out, f"bar-{edge}.png"))
+            w, h = img[0], img[1]
+            check(edge_ok(edge, rect, w, h), f"{edge}: ready rectangle {rect} is on the {edge} edge of {w}x{h}")
+            x, y, rw, rh = rect
+            inside = pixel(img, x + rw // 2, y + rh // 2)
+            outside = pixel(img, w // 2, h // 2)
+            check(differs(inside, outside), f"{edge}: pixels inside the ready rectangle differ from the desktop")
+
+            if edge == "bottom":
+                pids = shell_pids(binary)
+                check(bool(pids) and not any(ip_sockets(p) for p in pids), "no IP sockets in wcos-shell")
+                have = names_of(shell_nodes(s))
+                check({"Start", "09:41"} <= have, f"accessible names for Start and the clock (saw {sorted(have)})")
+
+            plog = os.path.join(args.out, f"probe-{edge}.log")
+            win = probe(s, "Window A", "#ff8800", "--maximize", log=plog)
+            time.sleep(2.0)
+            img2 = s.shot(os.path.join(args.out, f"maximised-{edge}.png"))
+            size = probe_size(plog)
+            check(maximised_size_ok(edge, size, rect, w, h),
+                  f"{edge}: maximised window reports {size} on {w}x{h} with taskbar {rect}")
+            # And it must be drawn right up to the bar, with no bar pixel changed at the edge.
+            bcol, btop = edge_columns(img, edge, rect)
+            acol, _ = edge_columns(img2, edge, rect)
+            last, bar_changed = window_bottom_edge(bcol, acol, btop)
+            check(maximised_edge_ok(bcol, acol, btop),
+                  f"{edge}: maximised window is drawn up to the bar "
+                  f"(last window line {last}, bar starts at {btop}, bar changed {bar_changed})")
+            win.terminate()
+            time.sleep(0.5)
+
+    # Window buttons: list, changed title, activate, minimise, restore, close.
+    with Session() as s:
+        log = os.path.join(args.out, "shell-click.log")
+        s.spawn([binary], log, WCOS_SHELL_EDGE="bottom", WCOS_SHELL_TIME="09:41")
+        rect = wait_line(lambda: open(log, errors="replace").read(), READY)
+        check(rect is not None, "click: taskbar ready")
+        if rect is not None:
+            a = probe(s, "Window A", "#ff8800")
+            time.sleep(1.5)
+            b = probe(s, "Window B", "#00aa44", "--retitle", "Window B renamed", "2")
+            time.sleep(1.5)
+            names = names_of(shell_nodes(s))
+            check({"Window A", "Window B"} <= names, f"window list shows both windows (saw {sorted(names)})")
+            mid = lambda f: window_area_pixel(s.shot(os.path.join(args.out, f)))  # noqa: E731
+            check(close_to(mid("click-1-b-front.png"), GREEN), "click: Window B starts in front")
+            time.sleep(2.0)
+            names = names_of(shell_nodes(s))
+            check("Window B renamed" in names and "Window B" not in names, "window list shows the changed title")
+            check(click_named(s, "Window A", rect), "click: Window A's button found and clicked")
+            time.sleep(0.8)
+            check(close_to(mid("click-2-a-front.png"), ORANGE), "click: Window A comes to the front")
+            check(click_named(s, "Window A", rect), "click: Window A's button clicked again")
+            time.sleep(0.8)
+            check(close_to(mid("click-3-a-minimised.png"), GREEN), "click: second click minimises Window A")
+            check(click_named(s, "Window A", rect), "click: Window A's button clicked a third time")
+            time.sleep(0.8)
+            check(close_to(mid("click-4-a-restored.png"), ORANGE), "click: third click restores Window A")
+            check(click_named(s, "Start", rect), "click: Start button found and clicked")
+            start = wait_line(lambda: open(log, errors="replace").read(), START, 5)
+            time.sleep(0.4)
+            s.shot(os.path.join(args.out, "click-5-start.png"))
+            check(start is not None, "click: the Start button opens Start")
+            a.terminate()
+            time.sleep(1.5)
+            check("Window A" not in names_of(shell_nodes(s)), "window list drops a closed window")
+            b.terminate()
+
+    # Start through the Windows key and the session's labwc settings, plus restart.
+    with Session(config=os.path.join(SESSION, "labwc"), session=True, binary=binary) as s:
+        rect = wait_line(s.log_text, READY)
+        check(rect is not None, "session: taskbar ready")
+        before = s.shot(os.path.join(args.out, "session-desktop.png"))
+        s.key("-k", "Super_L")
+        start = wait_line(s.log_text, START, 5)
+        check(start is not None, "Windows key opens Start (WCOS-SHELL-START-OPEN)")
+        if start is not None:
+            time.sleep(0.5)
+            after = s.shot(os.path.join(args.out, "session-start.png"))
+            x, y, w, h = start
+            changed = differs(pixel(before, x + w // 2, y + h // 2), pixel(after, x + w // 2, y + h // 2))
+            check(changed, "Start rectangle pixels changed after opening")
+            check(rect is None or y + h <= rect[1] + 2, "Start sits above the bottom taskbar")
+            s.key("-k", "Escape")
+            time.sleep(0.8)
+            closed = s.shot(os.path.join(args.out, "session-start-closed.png"))
+            check(not differs(pixel(before, x + w // 2, y + h // 2), pixel(closed, x + w // 2, y + h // 2)),
+                  "Escape in the search box closes Start")
+            s.key("-k", "Super_L")
+            time.sleep(0.8)
+            n = len(START.findall(s.log_text()))
+            s.shot(os.path.join(args.out, "session-start-again.png"))
+            check(n >= 2, f"Start opens again after Escape closed it (START-OPEN lines: {n})")
+        pids = shell_pids(binary)
+        if pids:
+            os.kill(pids[0], 9)
+            time.sleep(3.0)
+            new = shell_pids(binary)
+            check(bool(new) and pids[0] not in new, "wcos-desktop-session starts the shell again after a crash")
+        else:
+            check(False, "shell process not found for the restart check")
+
+    # Scaling: Start fits above the bar at 150% and 200%.
+    for scale in (1.5, 2.0):
+        with Session(scale=scale, config=os.path.join(SESSION, "labwc"), session=True, binary=binary) as s:
+            rect = wait_line(s.log_text, READY)
+            s.key("-k", "Super_L")
+            start = wait_line(s.log_text, START, 5)
+            tag = f"{int(scale * 100)}%"
+            check(start is not None and rect is not None, f"{tag}: taskbar and Start reported")
+            if start and rect:
+                time.sleep(0.5)
+                img = s.shot(os.path.join(args.out, f"start-{tag}.png"))
+                check(edge_ok("bottom", rect, img[0], img[1]) and abs(rect[3] - 52 * scale) <= 1,
+                      f"{tag}: taskbar {rect} is on the bottom edge and scaled")
+                check(start[1] >= 0 and start[1] + start[3] <= rect[1] + 2,
+                      f"{tag}: Start {start} is fully above the taskbar {rect}")
+
+    # --toggle-start without a running shell fails.
+    with Session() as s:
+        r = subprocess.run([binary, "--toggle-start"], env=s.env, capture_output=True, text=True, timeout=10)
+        check(r.returncode != 0 and "no running shell" in r.stderr,
+              f"--toggle-start without a shell exits non-zero with a message (rc={r.returncode})")
+
+    if failures:
+        print(f"FAILED: {len(failures)} check(s)")
+        return 1
+    print("OK: all live wcos-shell checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

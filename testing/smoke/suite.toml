@@ -48,14 +48,14 @@ cmd = "compat/peloader/build/wcos-peload --coverage compat/peloader/fixtures/bin
 expect_stdout = ["Win32 coverage:", "msvcrt.dll"]
 tags = ["fast", "compat"]
 
-# Licences of every crate the GTK prototype uses. It is exempt from testing.rust-check, so this must stay in the suite.
-# Skips only when the pinned crates aren't downloaded on this machine.
+# Taskbar (shell/native): ready-line format, no unsafe code, and the screenshot edge check. No compositor or build needed.
+# testing.rust-check builds and licence-checks the crate; tests/live_shell_test.py needs a built binary and labwc, so it isn't here.
 [[test]]
-name = "shell.spike.gtk-rs-licences"
-cmd = "o=$(python3 shell/spike/gtk-rs/licence_check.py 2>&1); rc=$?; echo \"$o\"; case \"$rc:$o\" in 2:*'--offline was specified'*|2:*'offline mode (--offline)'*) echo 'SKIP: the pinned crates are not downloaded here'; exit 77;; esac; exit $rc"
-expect_stdout = ["packages on Linux: ", "; not allowed or approved: 0"]
-forbid_stdout = ["OUTSIDE", "Traceback"]
-requires = ["python3", "cargo"]
+name = "shell.native.offline-unit"
+cmd = "python3 shell/native/tests/test_ready_format.py && python3 shell/native/tests/test_edge_check.py"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 60
 

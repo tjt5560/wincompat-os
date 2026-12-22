@@ -211,7 +211,7 @@ Rust one started, so the timings need a rerun on a quiet box. The gates do not d
 | Gate | Rust result |
 |---|---|
 | G1 runs, taskbar visible | pass (screenshot viewed) |
-| G2 layer-shell + exclusive zone 48 | layer surface and zone 48 seen in the log; **maximised-window check not run for Rust** |
+| G2 layer-shell + exclusive zone 48 | pass: layer surface and zone 48; maximised window stops at the bar (run on the box, 06:27 ET Dec 22) |
 | G3 licence | licence check passes; links dynamically to Debian's GTK 4 and gtk4-layer-shell |
 | G4 AT-SPI Start button | pass: button "Start", also the other buttons, the search entry and the list |
 | G5 no network | pass: no IP sockets in 5 samples |
@@ -227,3 +227,7 @@ RTL is mirrored as in the C version (viewed). Committed IME text is still untest
 and clippy were not run because they are not installed on the build box.
 
 The iced code was removed after this run; it is in git history, for example at commit 1b53b8b.
+
+The Rust prototype's code was removed on Dec 22, 2026, once the real taskbar in shell/native passed its
+live check. It is in git history, for example at commit b43b3d0. The quiet timing rerun was dropped,
+so the measurements above stay non-final.
