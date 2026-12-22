@@ -21,6 +21,10 @@ mod json;
 mod launch;
 mod notice;
 mod ready;
+#[allow(dead_code)]
+mod security_panel;
+#[allow(dead_code)]
+mod security_status;
 mod settings;
 mod start;
 mod text;

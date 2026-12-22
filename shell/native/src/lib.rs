@@ -16,6 +16,8 @@ pub mod geometry;
 #[allow(dead_code)]
 #[path = "json.rs"]
 pub mod json;
+#[path = "security_status.rs"]
+pub mod security_status;
 #[path = "settings.rs"]
 pub mod settings;
 #[path = "text.rs"]
