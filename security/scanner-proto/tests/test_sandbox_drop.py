@@ -10,6 +10,7 @@ Covered (the three orders the broker can meet, plus every way the drop must fail
   D  not root, no CAP_SETUID                -> require_uid_drop: SandboxError; otherwise no drop, as before
   E  not root but CAP_SETUID                -> the drop is attempted
   F  drop reversible / caps survive / ids differ afterwards -> SandboxError
+  T  more than one thread, or no way to count them -> SandboxError before anything else is changed
   G  a real worker process exits 4 and reports the reason in its hello and on stderr
   H  the broker passes --require-uid-drop only when asked (the system service asks)
 """
@@ -44,6 +45,7 @@ class FakeKernel:
         self.fail_unshare = fail_unshare or {}           # flags -> errno
         self.setuid_errno, self.setgid_errno = setuid_errno, setgid_errno
         self.setuid0_works, self.keep_caps, self.wrong_ids = setuid0_works, keep_caps, wrong_ids
+        self.threads = 1
         self.calls = []
         self.maps = {}
         self.stderr = io.StringIO()
@@ -90,6 +92,11 @@ class FakeKernel:
     def write_proc(self, path, text):
         self.calls.append(("write", path, text))
 
+    def thread_count(self):
+        if isinstance(self.threads, OSError):
+            raise self.threads
+        return self.threads
+
     def names(self): return [c[0] for c in self.calls]
 
 
@@ -104,6 +111,7 @@ def kernel(k, machine="x86_64"):
             es.enter_context(mock.patch.object(sandbox.os, name, getattr(k, name)))
         es.enter_context(mock.patch.object(sandbox.os.path, "isdir", return_value=False))
         es.enter_context(mock.patch.object(sandbox, "proc_status", k.proc_status))
+        es.enter_context(mock.patch.object(sandbox, "thread_count", k.thread_count))
         es.enter_context(mock.patch.object(sandbox, "_read_file", k.read_file))
         es.enter_context(mock.patch.object(sandbox, "_write_proc", k.write_proc))
         es.enter_context(mock.patch.object(sandbox.resource, "setrlimit"))     # never limit the test runner
@@ -231,6 +239,39 @@ class OrderTests(unittest.TestCase):
             st = sandbox.apply(want_net_ns=False)
         self.assertNotIn("unshare", k.names())
         self.assertFalse(st["net_ns"])
+
+
+class SingleThreadTests(unittest.TestCase):
+    def refused(self, threads):
+        with kernel(FakeKernel()) as k:
+            k.threads = threads
+            with self.assertRaises(sandbox.SandboxError) as cm:
+                sandbox.apply()
+        self.assertEqual(k.calls, [], "nothing may change before the thread check")
+        k.libc.prctl.assert_not_called()
+        k.seccomp.assert_not_called()
+        return str(cm.exception)
+
+    def test_t_second_thread_is_refused_before_any_step(self):
+        self.assertIn("found 2 threads", self.refused(2))
+
+    def test_t2_unknown_thread_count_is_refused(self):
+        self.assertIn("cannot count threads: ENOENT", self.refused(FileNotFoundError(errno.ENOENT, "no /proc")))
+
+    def test_t3_real_worker_with_a_second_thread_never_says_it_is_ready(self):
+        script = ("import sys, threading, time\nsys.path.insert(0, %r)\nimport engine_worker as ew\n"
+                  "threading.Thread(target=time.sleep, args=(60,), daemon=True).start()\n"
+                  "sys.exit(ew.main(['--fd', sys.argv[1]]))\n") % PROTO
+        parent, child = socket.socketpair()
+        self.addCleanup(parent.close)
+        p = subprocess.Popen([sys.executable, "-I", "-B", "-c", script, str(child.fileno())],
+                             pass_fds=(child.fileno(),), stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        child.close()
+        parent.settimeout(60)
+        hello, _ = ipc.recv_msg(parent, expect_fds=0)
+        self.assertEqual(p.wait(timeout=30), 4)
+        self.assertFalse(hello["ok"])
+        self.assertIn("single-threaded, found 2 threads", hello["error"])
 
 
 class WorkerProcessTests(unittest.TestCase):

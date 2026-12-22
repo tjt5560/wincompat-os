@@ -78,6 +78,49 @@ edge cases; the live probes (`open_read`, `open_write`, `socket`, `exec`, `fork`
 `stat`, `readlink`, `tiocsti`, `tcsets`, `kill_parent`, `pidfd_open`, `kill_self`) in
 `tests/test_broker.py` verify the kernel's answer.
 
+### Threads, Landlock TSYNC and `io_uring` (Dec 21, 2026)
+
+**Rule 1: apply the sandbox while the process has one thread.** Our seccomp call (`prctl`), `no_new_privs` and
+`unshare` cover only the calling thread and what it creates later. An older thread would stay outside.
+`sandbox.apply()` now counts `/proc/self/task` first and raises `SandboxError` if there is more than one thread
+or it cannot tell, so the worker exits 4 and the broker does not scan. A worker that must have threads first
+would need `SECCOMP_FILTER_FLAG_TSYNC`, and Landlock's own flag below.
+
+**Rule 2: if Landlock is added** (nothing here uses it yet), call `landlock_restrict_self` while single-threaded,
+or pass `LANDLOCK_RESTRICT_SELF_TSYNC` and treat an ABI below 8 as a failed sandbox. Do not drop the flag and
+continue, unless the process is known to have one thread.
+
+**Rule 3: never let an `io_uring` ring cross the broker/engine boundary**, in either direction. Work submitted to
+a ring can run with credentials saved on it, including a Landlock domain: those of the ring's creator with
+`IORING_SETUP_SQPOLL`, or those of whoever registered a personality. A sandboxed process that can submit to
+someone else's ring can therefore borrow their access. If a process ever needs its own ring, restrict it first
+and create the ring afterwards, because later restrictions do not update saved credentials.
+
+What was checked, and where:
+
+| Claim | Source | In 7.3.9 (what we ship)? |
+|---|---|---|
+| Without TSYNC only the calling thread is restricted; TSYNC needs ABI 8 | `Documentation/userspace-api/landlock.rst`; the ABI is 11 in `security/landlock/syscalls.c` | yes |
+| TSYNC holds `exec_update_lock` while it waits for the other threads | `security/landlock/tsync.c` | yes, and still in the 7.4 tag |
+| TSYNC no longer takes that lock | mainline commit `a739eede4a0a`, after 7.4 | no |
+| SQPOLL and personalities use saved credentials | `io_uring/sqpoll.c`, `io_uring/register.c`, `io_uring/io_uring.c` | yes |
+| The kernel's own warning about sharing rings | documentation in the [Landlock pull request for 7.5-rc1](https://lkml.iu.edu/2612.2/10652.html), tag commit `72f1b2f6248c`; not yet in mainline when checked on Dec 21 | no, but the behaviour it describes is |
+| A ring cannot be sent over a Unix socket (`EINVAL`) | `net/core/scm.c` | yes |
+
+The `exec_update_lock` change does not affect us today, because we use neither Landlock nor TSYNC.
+
+What our code relies on, with its test:
+
+- one thread when the sandbox goes on: `SingleThreadTests` in `tests/test_sandbox_drop.py`, including a real
+  worker with a second thread;
+- the worker starts with only stdin, stdout, stderr and its socket, even if the broker holds an inheritable fd,
+  and has one thread once running: `tests/test_broker.py`;
+- all three `io_uring` calls return `EPERM` in the live worker: `tests/test_broker.py`;
+- a real ring is refused as a scan fd by the broker and by the worker's own check: `tests/test_broker.py`
+  (skipped where the host has no `io_uring`).
+
+These ran on the build box's 6.12 kernel, not yet on 7.3.9 in the guest.
+
 ### Order and diagnostics of the privilege drop (Dec 15, 2026)
 
 Order inside `sandbox.apply()`: (1) `unshare(CLONE_NEWNET)` while still root (it needs CAP_SYS_ADMIN, which the
@@ -271,6 +314,9 @@ possible and does not wait for the engine.
   `NotReady` ("scan engine starting") would be an improvement; that file is Compat's.
 
 ## D-Bus front (implemented, Dec 15, 2026)
+
+The versioned agreement for callers and for the image is the contract
+[security-broker](../contracts/security-broker.md); this section explains the implementation.
 
 `security/scanner-proto/wcos_dbus.py` serves the agreed interface above. It is additive: the engine is the same
 sandboxed `engine_worker.py` child as in the JSON prototype, reached over the private socketpair, which

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the privilege-separated engine + broker skeleton (S2). EICAR and archives are generated here."""
+import ctypes
 import os
 import shutil
 import socket
@@ -140,6 +141,38 @@ class SandboxEnforcement(Shared):
         # so test stat and readlink which raise PermissionError on EPERM).
         for name in ("stat", "readlink"):
             self.assertEqual(self.probe(name)["r"], "Operation_not_permitted", name)
+
+    def test_engine_cannot_use_io_uring(self):
+        for name in ("io_uring_setup", "io_uring_enter", "io_uring_register"):
+            self.assertEqual(self.probe(name)["r"], "Operation_not_permitted", name)
+
+    def test_engine_runs_one_thread_and_inherits_only_its_own_fds(self):
+        # An inheritable broker fd (a ring would be the worst case) must not reach the worker.
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        os.set_inheritable(r, True)
+        e = self.engine()
+        e.start()
+        self.assertEqual(os.listdir(f"/proc/{e.proc.pid}/task"), [str(e.proc.pid)])
+        fds = {int(n): os.readlink(f"/proc/{e.proc.pid}/fd/{n}") for n in os.listdir(f"/proc/{e.proc.pid}/fd")}
+        self.assertEqual((fds.pop(0), fds.pop(1)), ("/dev/null", "/dev/null"))
+        self.assertTrue(fds.pop(2).startswith("pipe:"))
+        self.assertEqual([v.split(":")[0] for v in fds.values()], ["socket"], fds)
+
+    def test_io_uring_ring_is_never_accepted_as_a_scan_fd(self):
+        import engine_worker
+        import wcos_dbus as wd
+        params = ctypes.create_string_buffer(120)          # struct io_uring_params, zeroed
+        ring = ctypes.CDLL(None, use_errno=True).syscall(425, 4, params)
+        if ring < 0:
+            self.skipTest(f"no io_uring here: {os.strerror(ctypes.get_errno())}")
+        self.addCleanup(os.close, ring)
+        self.assertEqual(engine_worker.read_fd(ring, 1 << 20), (None, "not a regular file"))
+        with self.assertRaises(wd.ScanError) as cm:
+            wd.copy_fd(ring, 1 << 20)
+        self.assertEqual(cm.exception.name, wd.ERR + "BadFd")
+        self.assertNotEqual(self.engine().scan_fd(ring, "ring")["verdict"], "clean")
 
     def test_engine_memory_is_capped(self):
         self.assertEqual(self.probe("memory")["r"], "MemoryError")

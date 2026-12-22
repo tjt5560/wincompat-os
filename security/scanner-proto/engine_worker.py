@@ -10,6 +10,7 @@ It has no ability to quarantine, delete or restore: those are broker actions. It
 treated as untrusted by the broker and validated against a strict schema.
 """
 import argparse
+import ctypes
 import fcntl
 import hashlib
 import io
@@ -95,6 +96,15 @@ def probe(name: str) -> dict:
                 os.close(r)
                 os.close(w)
         return {"r": attempt(inject)}
+    if name in ("io_uring_setup", "io_uring_enter", "io_uring_register"):
+        nr = {"io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427}[name]
+
+        def uring():                          # invalid arguments: EPERM can only come from the filter
+            libc = sandbox._libc()
+            if libc.syscall(nr, -1, 0, 0, 0, 0, 0) < 0:
+                e = ctypes.get_errno()
+                raise OSError(e, os.strerror(e))
+        return {"r": attempt(uring)}
     if name == "kill_parent":                 # signal 0: a harmless existence check, still refused
         return {"r": attempt(lambda: os.kill(os.getppid(), 0))}
     if name == "kill_self":

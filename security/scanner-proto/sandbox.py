@@ -214,6 +214,24 @@ def proc_status() -> dict:
     return out
 
 
+def thread_count() -> int:
+    """Threads in this process. Raises OSError when /proc cannot be read."""
+    return len(os.listdir("/proc/self/task"))
+
+
+def require_single_thread(d: dict) -> None:
+    """The seccomp filter, no_new_privs and unshare below cover only the calling thread and what it creates
+    later, so a thread that already exists would stay outside the sandbox. Refuse to go on unless this is
+    the only thread; not being able to tell counts as a failure."""
+    try:
+        n = thread_count()
+    except OSError as e:
+        raise SandboxError(f"cannot count threads: {_errname(e)}") from e
+    d["threads"] = str(n)
+    if n != 1:
+        raise SandboxError(f"sandbox must be applied while single-threaded, found {n} threads")
+
+
 def has_cap(bit: int, status: dict, field: str = "CapEff") -> bool:
     try:
         return bool((int(status.get(field, "0"), 16) >> bit) & 1)
@@ -323,7 +341,7 @@ def _userns_net_fallback(uid: int, gid: int, d: dict) -> bool:
 
 def diag_lines(d: dict) -> list:
     """The diagnostics as three short lines (the broker logs each worker stderr line, cut at 300 chars)."""
-    groups = (("before", "caps", "ppid", "error"),
+    groups = (("before", "caps", "ppid", "threads", "error"),
               ("unshare", "unshare_first", "unshare_second", "drop", "after", "maps", "userns_caps"),
               ("cgroup", "uid_map", "inherited", "lsm", "safesetid"))
     out = []
@@ -341,7 +359,8 @@ def _emit(d: dict, prefix: str) -> None:
 
 def apply(address_space_mb: int = 4096, cpu_seconds: int = 300, drop_uid: int = 65534,
           want_net_ns: bool = True, require_uid_drop: bool = False, drop_gid=None) -> dict:
-    """Apply the sandbox. Order (each step is needed by the next):
+    """Apply the sandbox. The process must be single-threaded (checked first, SandboxError otherwise).
+    Order (each step is needed by the next):
       1. network namespace with unshare(CLONE_NEWNET), which needs CAP_SYS_ADMIN, so it comes first
          while we are still root (dropping first would drop the capability it needs);
       2. rlimits;
@@ -371,6 +390,7 @@ def apply(address_space_mb: int = 4096, cpu_seconds: int = 300, drop_uid: int = 
 
 
 def _apply(st, d, address_space_mb, cpu_seconds, drop_uid, gid, want_net_ns, require_uid_drop) -> None:
+    require_single_thread(d)
     me, mygid = os.geteuid(), os.getegid()
     ps = proc_status()
     d["before"] = _ids()
