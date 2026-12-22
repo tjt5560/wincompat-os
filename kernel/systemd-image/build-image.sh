@@ -150,7 +150,7 @@ if [ "$WCOS_WINE" = 1 ]; then
   # host-side checks before any sudo: free disk, launcher files, sudoers syntax, pinned 7zr.exe
   free_gb=$(( $(df -Pk "$HERE" | awk 'NR==2{print $4}') / 1048576 ))
   [ "$free_gb" -ge 30 ] || { echo "only ${free_gb} GB free on the work disk (< 30 GB): not building"; exit 1; }
-  for f in "$L/wcos-run" "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$L/wcos_scan.py"            "$WD/wcos-launcher.sudoers" "$WD/launcher.conf" "$WD/wcos-users.sysusers.conf"            "$WD/wcos-wine.tmpfiles.conf" "$WD/wcos-wine.binfmt.conf"; do
+  for f in "$L/wcos-open" "$ROOT/compat/apps/compat_center.json" "$L/wcos-run" "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$L/wcos_scan.py"            "$WD/wcos-launcher.sudoers" "$WD/launcher.conf" "$WD/wcos-users.sysusers.conf"            "$WD/wcos-wine.tmpfiles.conf" "$WD/wcos-wine.binfmt.conf"; do
     [ -f "$f" ] || { echo "missing ${f#"$ROOT"/}"; exit 1; }
   done
   if [ -x /usr/sbin/visudo ]; then
@@ -316,12 +316,20 @@ sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wc
 sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allow.toml}" "$DIR/etc/wcos/firewall.toml"
 # Security's scan broker (bus-activated, so the unit is not enabled), copied unchanged
 "$ROOT/kernel/boot/install-security.sh" "$DIR"
+# Security's anonymous update check. No server address is set, so the timer contacts nothing (docs/security/UPDATE_CHECK.md).
+SU="$ROOT/security/scanner-proto/systemd"
+sudo install -o root -g root -m 0644 "$SU/wcos-update-check.service" "$SU/wcos-update-check.timer" "$DIR/usr/lib/systemd/system/"
+sudo install -o root -g root -m 0644 "$SU/wcos-update-check.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-update-check.conf"
+sudo install -o root -g root -m 0644 "$SU/wcos-update-check.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos-update-check.conf"
 # Compat's launcher scan-hook client, next to where wcos-run-helper goes (copied unchanged)
 [ -f "$ROOT/compat/launcher/wcos_scan.py" ] || { echo "missing compat/launcher/wcos_scan.py"; exit 1; }
 sudo install -o root -g root -m 0644 "$ROOT/compat/launcher/wcos_scan.py" "$DIR/usr/libexec/wcos/wcos_scan.py"
 if [ "$WCOS_WINE" = 1 ]; then
   # Compat's launcher (docs/compat/LAUNCHER.md section 6 + wcos-scan-step), copied unchanged, root 0755
   sudo install -o root -g root -m 0755 "$L/wcos-run" "$DIR/usr/bin/wcos-run"
+  # How the desktop starts an app, and the compatibility labels it shows (docs/compat/COMPATIBILITY_CENTER.md section 7)
+  sudo install -o root -g root -m 0755 "$L/wcos-open" "$DIR/usr/bin/wcos-open"
+  sudo install -D -o root -g root -m 0644 "$ROOT/compat/apps/compat_center.json" "$DIR/usr/share/wcos/compat_center.json"
   sudo install -o root -g root -m 0755 "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$DIR/usr/libexec/wcos/"
   sudo install -o root -g root -m 0644 "$WD/launcher.conf" "$DIR/etc/wcos/launcher.conf"
   sudo install -d -o root -g root -m 0750 "$DIR/etc/sudoers.d"
@@ -353,7 +361,7 @@ if [ "${WCOS_WINE}" = 1 ]; then
     ! id -nG wcos-app | tr " " "\n" | grep -qx wcos-users || { echo "wcos-app is in wcos-users"; exit 1; }
   ' || { echo "WCOS_WINE=1 account check failed"; exit 1; }
 fi
-sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service wcos-hwcheck.service
+sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service wcos-hwcheck.service wcos-update-check.timer
 if [ -n "$GPU_SYSEXT" ]; then
   sudo install -d -o root -g root -m 0755 "$DIR/var/lib/extensions"
   sudo install -o root -g root -m 0644 "$GPU_SYSEXT" "$DIR/var/lib/extensions/$(basename "$GPU_SYSEXT")"

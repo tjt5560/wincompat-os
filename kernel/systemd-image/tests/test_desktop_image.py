@@ -59,6 +59,25 @@ class Options(unittest.TestCase):
         self.assertFalse({"grim", "xwayland", "xserver-xorg", "seatd"} & set(names))
 
 
+class SharedFiles(unittest.TestCase):
+    """Files from the other teams that the build copies in, read the way the release check reads them."""
+
+    def test_app_opener_and_update_check(self):
+        sys.path.insert(0, str(ROOT / "testing/preview"))
+        import check_image_contents as c
+        env = {"ROOT": str(ROOT), "HERE": str(IMG), "DIR": "@DIR@"}
+        files = {str(p) for d in ("compat", "security") for p in (ROOT / d).rglob("*") if p.is_file()}
+        wine, base = (c.parse_installs(BUILD.read_text(), env, files, v)[0] for v in ("wine", "base"))
+        for path in ("/usr/bin/wcos-open", "/usr/share/wcos/compat_center.json"):
+            self.assertIn(path, wine)
+            self.assertNotIn(path, base)
+        for path in ("/usr/lib/systemd/system/wcos-update-check.service", "/usr/lib/systemd/system/wcos-update-check.timer",
+                     "/usr/lib/sysusers.d/wcos-update-check.conf", "/usr/lib/tmpfiles.d/wcos-update-check.conf"):
+            self.assertIn(path, base)
+        self.assertRegex(BUILD.read_text(), r"systemctl enable .*wcos-update-check\.timer")
+        self.assertIn("wcos_update_check", (ROOT / "kernel/boot/install-security.sh").read_text())
+
+
 class Session(unittest.TestCase):
     def setUp(self):
         self.u = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
