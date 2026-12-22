@@ -59,7 +59,7 @@ in the other.
 
 ## What the desktop does
 
-In every row except F9, the desktop must not show the `ready` text.
+In F1 to F8, the desktop must not show the `ready` text.
 
 | # | Case | Expected on the desktop | Where |
 |---|---|---|---|
@@ -76,8 +76,7 @@ In every row except F9, the desktop must not show the `ready` text.
 | F11 | `defs_created` in the future; `defs_expires` passes while the desktop is open | "Age unknown"; "Out of date" without a new call | fake |
 | F12 | A detection name containing markup | shown as plain characters | fake |
 
-F11 is about the age text only, so its engine is `starting`. A normal `ready` reply is tested separately as the control: without
-it, a desktop that always says "unavailable" would pass F1 to F8.
+A normal `ready` reply is tested as the control: without it, a desktop that always says "unavailable" would pass F1 to F8.
 
 ## Not covered
 
