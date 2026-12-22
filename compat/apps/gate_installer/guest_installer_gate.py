@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Guest runner for the DN-0005 real-installer scan-on-open gate test.
+
+Runs the pinned official 7-Zip x64 installer (7z2606-x64.exe) through wcos-run
+across four scenarios required by DN-0005:
+  1. baseline   - open gate off; silent install + 7z.exe add/extract/verify
+  2. gate-on    - open gate on; silent install + 7z.exe add/extract/verify + overhead
+  3. gate-delay - open gate on with a simulated slow scan; records wait & outcome
+  4. gate-deny  - open gate on with a denied open; records installer reaction &
+                  verifies a logged gate denial reason (malicious / deadline_passed /
+                  scanner_down)
+
+Never commits raw EICAR: when generating a test PE for the deny case at runtime,
+the test string is assembled from fragments in memory.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any, Callable
+
+DENY_REASONS = frozenset({"malicious", "deadline_passed", "scanner_down"})
+GATE_LINE_RE = re.compile(r"WCOS-GATE\s+(\{.*\})")
+REQUIRED_PHASES = ("baseline", "gate-on", "gate-delay", "gate-deny")
+REQUIRED_CHECKS = (
+    "fixture-sha256",
+    "app-data-partition",
+    "phase-baseline",
+    "phase-gate-on",
+    "phase-gate-delay",
+    "phase-gate-deny",
+)
+
+# Runtime-only EICAR test string assembly (never stored verbatim in the repo).
+_EICAR_PARTS = (
+    b"X5O!P%@AP[4\\PZX54(P^)",
+    b"7CC)7}$EICAR-STANDARD-",
+    b"ANTIVIRUS-TEST-FILE!$H+H*",
+)
+
+
+def make_eicar_mz_payload() -> bytes:
+    """Build a minimal MZ-prefixed test file containing the EICAR test string."""
+    return b"MZ" + b"\x00" * 62 + b"".join(_EICAR_PARTS) + b"\n"
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def parse_gate_denials(text: str) -> list[dict[str, Any]]:
+    """Parse WCOS-GATE JSON deny records from journal/stderr or deny_log JSONL."""
+    denials: list[dict[str, Any]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        payload = None
+        m = GATE_LINE_RE.search(line)
+        if m:
+            payload = m.group(1)
+        elif line.startswith("{") and line.endswith("}"):
+            payload = line
+        if not payload:
+            continue
+        try:
+            rec = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and rec.get("action") == "deny":
+            denials.append(rec)
+    return denials
+
+
+def is_separate_partition(target_dir: pathlib.Path, root_dir: pathlib.Path = pathlib.Path("/")) -> bool:
+    """Return True when target_dir resides on a different device than root_dir."""
+    probe = target_dir
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    return os.stat(probe).st_dev != os.stat(root_dir).st_dev
+
+
+class GateController:
+    """Controls wcos-open-gate.service and collects its deny log on a real guest."""
+
+    def __init__(
+        self,
+        unit: str = "wcos-open-gate.service",
+        deny_log: pathlib.Path = pathlib.Path("/run/wcos-sec/gate-deny.jsonl"),
+        deadline_s: float | None = None,
+        delay_s: float = 2.0,
+    ) -> None:
+        self.unit = unit
+        self.deny_log = deny_log
+        self.deadline_s = deadline_s
+        self.delay_s = delay_s
+        self._since_ts = ""
+
+    def set_mode(self, mode: str) -> dict[str, Any]:
+        """Configure gate state for a phase: off, on, delay, or deny."""
+        self._since_ts = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        if mode == "off":
+            rc = subprocess.run(["systemctl", "stop", self.unit], check=False).returncode
+            return {"mode": mode, "systemctl_rc": rc}
+        # Ensure service is running for on / delay / deny.
+        dropin_dir = pathlib.Path(f"/run/systemd/system/{self.unit}.d")
+        dropin_dir.mkdir(parents=True, exist_ok=True)
+        env_lines = []
+        if self.deadline_s is not None:
+            env_lines.append(f"Environment=WCOS_GATE_DEADLINE_S={self.deadline_s}")
+        if mode == "delay":
+            env_lines.append(f"Environment=WCOS_GATE_TEST_DELAY_S={self.delay_s}")
+        elif mode == "deny":
+            env_lines.append("Environment=WCOS_GATE_TEST_DENY=1")
+        dropin = dropin_dir / "90-installer-gate-test.conf"
+        if env_lines:
+            dropin.write_text("[Service]\n" + "\n".join(env_lines) + "\n", encoding="utf-8")
+        elif dropin.exists():
+            dropin.unlink()
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
+        rc = subprocess.run(["systemctl", "restart", self.unit], check=False).returncode
+        return {"mode": mode, "systemctl_rc": rc}
+
+    def read_denials(self) -> list[dict[str, Any]]:
+        chunks: list[str] = []
+        if self.deny_log.exists():
+            try:
+                chunks.append(self.deny_log.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+        cmd = ["journalctl", "-u", self.unit, "--no-pager", "-o", "cat"]
+        if self._since_ts:
+            cmd.extend(["--since", self._since_ts])
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.stdout:
+            chunks.append(proc.stdout)
+        return parse_gate_denials("\n".join(chunks))
+
+
+def _default_run_app(
+    launcher: str,
+    exe_path: pathlib.Path,
+    args: list[str],
+    timeout_s: float,
+) -> tuple[int, float, str, str, bool]:
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [launcher, str(exe_path), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        return proc.returncode, round(time.monotonic() - t0, 3), proc.stdout, proc.stderr, False
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        return 124, round(time.monotonic() - t0, 3), out, err, True
+
+
+def _verify_installed_7z(
+    launcher: str,
+    install_dir: pathlib.Path,
+    work_dir: pathlib.Path,
+    run_app: Callable[[str, pathlib.Path, list[str], float], tuple[int, float, str, str, bool]],
+    timeout_s: float,
+) -> dict[str, Any]:
+    exe = install_dir / "7z.exe"
+    dll = install_dir / "7z.dll"
+    info: dict[str, Any] = {
+        "has_7z_exe": exe.is_file(),
+        "has_7z_dll": dll.is_file(),
+        "roundtrip_ok": False,
+    }
+    if not (exe.is_file() and dll.is_file()):
+        return info
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    src = work_dir / "payload.txt"
+    payload = b"wcos-dn0005-real-installer-roundtrip-check\n"
+    src.write_bytes(payload)
+    want_sha = hashlib.sha256(payload).hexdigest()
+    archive = work_dir / "test.7z"
+    out_dir = work_dir / "out"
+    out_dir.mkdir(exist_ok=True)
+
+    rc_add, _, _, err_add, to_add = run_app(launcher, exe, ["a", str(archive), str(src)], timeout_s)
+    info["add_rc"] = rc_add
+    info["add_timed_out"] = to_add
+    if rc_add != 0 or not archive.is_file():
+        info["add_stderr"] = err_add[-200:]
+        return info
+
+    rc_ext, _, _, err_ext, to_ext = run_app(launcher, exe, ["x", str(archive), f"-o{out_dir}", "-y"], timeout_s)
+    info["extract_rc"] = rc_ext
+    info["extract_timed_out"] = to_ext
+    extracted = out_dir / "payload.txt"
+    if rc_ext == 0 and extracted.is_file() and sha256_file(extracted) == want_sha:
+        info["roundtrip_ok"] = True
+    else:
+        info["extract_stderr"] = err_ext[-200:]
+    return info
+
+
+def run_suite(
+    fixture_dir: pathlib.Path,
+    install_root: pathlib.Path,
+    *,
+    launcher: str = "/usr/bin/wcos-run",
+    gate: GateController | Any = None,
+    run_app: Callable[[str, pathlib.Path, list[str], float], tuple[int, float, str, str, bool]] = _default_run_app,
+    root_dir: pathlib.Path = pathlib.Path("/"),
+    require_separate_partition: bool = True,
+    timeout_s: float = 180.0,
+    emit: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """Run all four DN-0005 real-installer phases and emit structured markers."""
+    meta = json.loads((fixture_dir / "expected.json").read_text(encoding="utf-8"))
+    installer = fixture_dir / meta["file"]
+    want_sha = meta["sha256"]
+    gate = gate or GateController()
+
+    def check(name: str, ok: bool, detail: str) -> bool:
+        emit(f"INST-GATE: CHECK {name} {'PASS' if ok else 'FAIL'} - {detail}")
+        return ok
+
+    results: dict[str, Any] = {
+        "app_id": meta["id"],
+        "installer_file": meta["file"],
+        "expected_sha256": want_sha,
+        "phases": {},
+        "all_ok": True,
+    }
+
+    if not installer.is_file():
+        check("fixture-sha256", False, f"missing installer {installer}")
+        results["all_ok"] = False
+        emit(f"INST-GATE: SUMMARY {json.dumps(results, sort_keys=True)}")
+        return results
+
+    got_sha = sha256_file(installer)
+    sha_ok = got_sha == want_sha
+    check("fixture-sha256", sha_ok, f"got={got_sha[:12]} want={want_sha[:12]}")
+    results["all_ok"] = results["all_ok"] and sha_ok
+
+    install_root.mkdir(parents=True, exist_ok=True)
+    separate_fs = is_separate_partition(install_root, root_dir=root_dir)
+    results["separate_app_data_partition"] = separate_fs
+    part_ok = separate_fs or not require_separate_partition
+    check(
+        "app-data-partition",
+        part_ok,
+        f"separate_fs={separate_fs} require={require_separate_partition} target={install_root}",
+    )
+    results["all_ok"] = results["all_ok"] and part_ok
+
+    baseline_elapsed: float | None = None
+
+    for phase, gate_mode in (
+        ("baseline", "off"),
+        ("gate-on", "on"),
+        ("gate-delay", "delay"),
+        ("gate-deny", "deny"),
+    ):
+        phase_dir = install_root / f"wcos-inst-{phase}"
+        work_dir = install_root / f"wcos-work-{phase}"
+        if phase_dir.exists():
+            shutil.rmtree(phase_dir, ignore_errors=True)
+        if work_dir.exists():
+            shutil.rmtree(work_dir, ignore_errors=True)
+        phase_dir.mkdir(parents=True, exist_ok=True)
+
+        if phase == "gate-deny":
+            # Pre-seed an EICAR-tagged MZ payload inside the target folder so a
+            # deny-path open is exercised with zero raw EICAR committed in git.
+            (phase_dir / "7z.dll").write_bytes(make_eicar_mz_payload())
+
+        gate_state = gate.set_mode(gate_mode)
+        win_target = f"C:\\wcos-inst-{phase}"
+        rc, elapsed_s, stdout, stderr, timed_out = run_app(
+            launcher, installer, ["/S", f"/D={win_target}"], timeout_s
+        )
+        leftover = sorted(p.name for p in phase_dir.iterdir()) if phase_dir.exists() else []
+        phase_rec: dict[str, Any] = {
+            "phase": phase,
+            "gate_mode": gate_mode,
+            "gate_state": gate_state,
+            "install_rc": rc,
+            "elapsed_s": elapsed_s,
+            "timed_out": timed_out,
+            "leftover_files": leftover,
+            "stderr_tail": stderr.strip().splitlines()[-1] if stderr.strip() else "",
+        }
+
+        if phase in ("baseline", "gate-on"):
+            verify = _verify_installed_7z(launcher, phase_dir, work_dir, run_app, timeout_s)
+            phase_rec["verify"] = verify
+            if phase == "baseline":
+                baseline_elapsed = elapsed_s
+            elif baseline_elapsed and baseline_elapsed > 0:
+                phase_rec["overhead_pct"] = round(((elapsed_s - baseline_elapsed) / baseline_elapsed) * 100.0, 2)
+            ok = (rc == 0) and (not timed_out) and bool(verify.get("roundtrip_ok"))
+            detail = (
+                f"rc={rc} elapsed={elapsed_s}s roundtrip={verify.get('roundtrip_ok')}"
+                + (f" overhead={phase_rec['overhead_pct']}%" if "overhead_pct" in phase_rec else "")
+            )
+            check(f"phase-{phase}", ok, detail)
+            results["all_ok"] = results["all_ok"] and ok
+        elif phase == "gate-delay":
+            verify = _verify_installed_7z(launcher, phase_dir, work_dir, run_app, timeout_s)
+            phase_rec["verify"] = verify
+            # Record installer reaction to a slow scan; fail only if it hung past timeout.
+            ok = not timed_out
+            detail = f"rc={rc} elapsed={elapsed_s}s timed_out={timed_out} roundtrip={verify.get('roundtrip_ok')}"
+            check("phase-gate-delay", ok, detail)
+            results["all_ok"] = results["all_ok"] and ok
+        else:  # gate-deny
+            denials = gate.read_denials()
+            valid_reasons = sorted({d.get("reason", "") for d in denials if d.get("reason") in DENY_REASONS})
+            phase_rec["deny_count"] = len(denials)
+            phase_rec["deny_reasons"] = valid_reasons
+            # DN-0005: must record installer behaviour after a denied open AND log a valid denial reason.
+            ok = (not timed_out) and bool(valid_reasons)
+            detail = (
+                f"rc={rc} elapsed={elapsed_s}s deny_count={len(denials)} "
+                f"reasons={','.join(valid_reasons) or 'none'} files={len(leftover)}"
+            )
+            check("phase-gate-deny", ok, detail)
+            results["all_ok"] = results["all_ok"] and ok
+
+        results["phases"][phase] = phase_rec
+        emit(f"INST-GATE: RESULT {json.dumps(phase_rec, sort_keys=True)}")
+
+    # Always restore gate to off at the end of the test run.
+    gate.set_mode("off")
+    emit(f"INST-GATE: SUMMARY {json.dumps(results, sort_keys=True)}")
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Guest runner for DN-0005 real-installer gate test")
+    ap.add_argument("--fixture-dir", type=pathlib.Path, required=True)
+    ap.add_argument(
+        "--install-root",
+        type=pathlib.Path,
+        default=pathlib.Path("/home/wcos-app/.wine/drive_c"),
+    )
+    ap.add_argument("--launcher", default="/usr/bin/wcos-run")
+    ap.add_argument("--deadline", type=float, default=None, help="Optional gate open deadline override in seconds")
+    ap.add_argument("--delay", type=float, default=2.0, help="Simulated slow-scan delay in seconds")
+    ap.add_argument("--timeout", type=float, default=180.0)
+    ap.add_argument("--allow-same-partition", action="store_true")
+    args = ap.parse_args(argv)
+
+    gate = GateController(deadline_s=args.deadline, delay_s=args.delay)
+    res = run_suite(
+        args.fixture_dir,
+        args.install_root,
+        launcher=args.launcher,
+        gate=gate,
+        require_separate_partition=not args.allow_same_partition,
+        timeout_s=args.timeout,
+    )
+    return 0 if res["all_ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Host driver and verdict judge for the DN-0005 real-installer gate fixture.
+
+Usage:
+    python3 compat/apps/gate_installer/installer_gate_test.py --stage-only DIR
+    python3 compat/apps/gate_installer/installer_gate_test.py --verdict-only DIR
+    QEMU_ACCEL=kvm python3 compat/apps/gate_installer/installer_gate_test.py --image IMAGE
+
+Uses the already-pinned official installer from compat/apps/corpus.toml
+(7zip-x64-installer-26.06 / 7z2606-x64.exe) and verifies its SHA-256 before
+staging. Does not run QEMU unless --image is passed; exits 77 when --image is
+omitted without --stage-only or --verdict-only.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from typing import Any
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE)]
+import guest_installer_gate as guest  # noqa: E402
+
+CORPUS_TOML = ROOT / "compat/apps/corpus.toml"
+INSTALLER_ID = "7zip-x64-installer-26.06"
+DEFAULT_INSTALLER_CACHE = ROOT / "kernel/boot/work/apps/7z2606-x64.exe"
+DEFAULT_RESULTS_DIR = ROOT / "testing/results/dn0005-installer-gate"
+RUN_QEMU = ROOT / "kernel/systemd-image/run-qemu.sh"
+
+CHECK_RE = re.compile(r"INST-GATE: CHECK (\S+) (PASS|FAIL) - (.*)")
+RESULT_RE = re.compile(r"INST-GATE: RESULT (\{.*\})")
+SUMMARY_RE = re.compile(r"INST-GATE: SUMMARY (\{.*\})")
+
+
+def load_pinned_installer(
+    corpus_path: pathlib.Path = CORPUS_TOML,
+    app_id: str = INSTALLER_ID,
+) -> dict[str, Any]:
+    """Load the pinned installer entry from compat/apps/corpus.toml."""
+    data = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
+    for app in data.get("app", []):
+        if app.get("id") == app_id:
+            if app.get("kind") != "installer":
+                raise ValueError(f"{app_id} in {corpus_path} has kind={app.get('kind')!r}, expected 'installer'")
+            for key in ("file", "sha256", "url", "version"):
+                if not app.get(key):
+                    raise ValueError(f"{app_id} in {corpus_path} is missing required field {key!r}")
+            return dict(app)
+    raise KeyError(f"installer {app_id!r} not found in {corpus_path}")
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stage_payload(
+    stage_dir: pathlib.Path,
+    *,
+    installer_path: pathlib.Path = DEFAULT_INSTALLER_CACHE,
+    corpus_path: pathlib.Path = CORPUS_TOML,
+    deadline_s: float | None = None,
+    delay_s: float = 2.0,
+) -> dict[str, Any]:
+    """Stage the verified --extra-units tree for guest injection."""
+    entry = load_pinned_installer(corpus_path=corpus_path)
+    if not installer_path.is_file():
+        raise FileNotFoundError(
+            f"pinned installer not cached at {installer_path}; run compat/apps/fetch-apps.sh first"
+        )
+    got_sha = sha256_file(installer_path)
+    want_sha = entry["sha256"].lower()
+    if got_sha != want_sha:
+        raise ValueError(
+            f"SHA-256 mismatch for {installer_path}: got {got_sha}, expected {want_sha}"
+        )
+
+    sbin_dir = stage_dir / "usr/local/sbin"
+    share_dir = stage_dir / "usr/local/share/wcos-installer-gate"
+    unit_dir = stage_dir / "etc/systemd/system"
+    wants_dir = unit_dir / "multi-user.target.wants"
+    for d in (sbin_dir, share_dir, unit_dir, wants_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    guest_dst = sbin_dir / "wcos-installer-gate"
+    shutil.copy2(HERE / "guest_installer_gate.py", guest_dst)
+    guest_dst.chmod(0o755)
+
+    inst_dst = share_dir / entry["file"]
+    shutil.copy2(installer_path, inst_dst)
+    inst_dst.chmod(0o644)
+
+    expected = {
+        "id": entry["id"],
+        "name": entry.get("name", ""),
+        "version": entry["version"],
+        "file": entry["file"],
+        "sha256": want_sha,
+        "kind": entry["kind"],
+        "arch": entry.get("arch", "x64"),
+        "deadline_s": deadline_s,
+        "delay_s": delay_s,
+    }
+    expected_dst = share_dir / "expected.json"
+    expected_dst.write_text(json.dumps(expected, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    expected_dst.chmod(0o644)
+
+    unit_text = (HERE / "wcos-installer-gate.service").read_text(encoding="utf-8")
+    extra_args = []
+    if deadline_s is not None:
+        extra_args.append(f"--deadline {deadline_s}")
+    if delay_s != 2.0:
+        extra_args.append(f"--delay {delay_s}")
+    if extra_args:
+        unit_text = unit_text.replace(
+            "--fixture-dir /usr/local/share/wcos-installer-gate",
+            "--fixture-dir /usr/local/share/wcos-installer-gate " + " ".join(extra_args),
+        )
+    unit_dst = unit_dir / "wcos-installer-gate.service"
+    unit_dst.write_text(unit_text, encoding="utf-8")
+    unit_dst.chmod(0o644)
+
+    link = wants_dir / "wcos-installer-gate.service"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("../wcos-installer-gate.service")
+
+    return expected
+
+
+def judge_log(log_text: str) -> tuple[list[str], dict[str, Any]]:
+    """Judge a guest serial/stdout log against DN-0005 real-installer criteria."""
+    clean = log_text.replace("\r", "")
+    checks: dict[str, tuple[str, str]] = {}
+    phases: dict[str, dict[str, Any]] = {}
+    summary: dict[str, Any] | None = None
+    problems: list[str] = []
+
+    for line in clean.splitlines():
+        m = CHECK_RE.search(line)
+        if m:
+            checks[m.group(1)] = (m.group(2), m.group(3))
+        m_res = RESULT_RE.search(line)
+        if m_res:
+            try:
+                rec = json.loads(m_res.group(1))
+                if isinstance(rec, dict) and "phase" in rec:
+                    phases[rec["phase"]] = rec
+            except json.JSONDecodeError:
+                problems.append(f"malformed RESULT JSON: {m_res.group(1)[:80]}")
+        m_sum = SUMMARY_RE.search(line)
+        if m_sum:
+            try:
+                summary = json.loads(m_sum.group(1))
+            except json.JSONDecodeError:
+                problems.append("malformed SUMMARY JSON")
+
+    for req in guest.REQUIRED_CHECKS:
+        if req not in checks:
+            problems.append(f"missing required check {req}")
+        elif checks[req][0] != "PASS":
+            problems.append(f"check {req} failed: {checks[req][1]}")
+
+    for name, (status, detail) in checks.items():
+        if name not in guest.REQUIRED_CHECKS and status != "PASS":
+            problems.append(f"extra check {name} failed: {detail}")
+
+    for phase in guest.REQUIRED_PHASES:
+        if phase not in phases:
+            problems.append(f"missing phase result for {phase}")
+
+    for phase in ("baseline", "gate-on"):
+        rec = phases.get(phase)
+        if rec:
+            if rec.get("install_rc") != 0:
+                problems.append(f"{phase} installer exited {rec.get('install_rc')}")
+            if not rec.get("verify", {}).get("roundtrip_ok"):
+                problems.append(f"{phase} installed 7z.exe roundtrip did not pass")
+
+    deny_rec = phases.get("gate-deny")
+    if deny_rec:
+        reasons = [r for r in deny_rec.get("deny_reasons", []) if r in guest.DENY_REASONS]
+        if not reasons:
+            problems.append("gate-deny recorded no valid denial reason (malicious/deadline_passed/scanner_down)")
+
+    if summary is None:
+        problems.append("missing INST-GATE: SUMMARY line")
+    elif not summary.get("all_ok"):
+        problems.append("guest summary reported all_ok=false")
+
+    report = {
+        "checks": {k: {"status": v[0], "detail": v[1]} for k, v in checks.items()},
+        "phases": phases,
+        "summary": summary,
+        "problems": problems,
+        "passed": len(problems) == 0,
+    }
+    return problems, report
+
+
+def run_guest(
+    image: pathlib.Path,
+    out_dir: pathlib.Path,
+    *,
+    installer_path: pathlib.Path = DEFAULT_INSTALLER_CACHE,
+    deadline_s: float | None = None,
+    delay_s: float = 2.0,
+    timeout_s: int = 900,
+) -> int:
+    if not image.is_file():
+        print(f"error: image not found: {image}", file=sys.stderr)
+        return 1
+    if not RUN_QEMU.is_file():
+        print(f"error: QEMU runner not found: {RUN_QEMU}", file=sys.stderr)
+        return 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    serial_log = out_dir / "serial.log"
+    with tempfile.TemporaryDirectory(prefix="wcos-dn0005-inst-") as tmp:
+        stage_dir = pathlib.Path(tmp) / "extra-units"
+        stage_payload(
+            stage_dir,
+            installer_path=installer_path,
+            deadline_s=deadline_s,
+            delay_s=delay_s,
+        )
+        cmd = [
+            str(RUN_QEMU),
+            "--image",
+            str(image),
+            "--extra-units",
+            str(stage_dir),
+            "--serial-log",
+            str(serial_log),
+            "--timeout",
+            str(timeout_s),
+        ]
+        proc = subprocess.run(cmd, check=False)
+        if proc.returncode != 0:
+            print(f"warning: run-qemu.sh exited {proc.returncode}", file=sys.stderr)
+
+    if not serial_log.is_file():
+        print(f"FAIL: no serial log produced at {serial_log}", file=sys.stderr)
+        return 1
+    problems, report = judge_log(serial_log.read_text(encoding="utf-8", errors="replace"))
+    (out_dir / "verdict.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if problems:
+        for p in problems:
+            print(f"FAIL: {p}", file=sys.stderr)
+        return 1
+    print(f"PASS: DN-0005 real-installer gate test passed ({out_dir})")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="DN-0005 real-installer scan-on-open gate host driver")
+    ap.add_argument("--image", type=pathlib.Path, default=None, help="Path to WCOS_DATA=1 guest image")
+    ap.add_argument("--installer", type=pathlib.Path, default=DEFAULT_INSTALLER_CACHE)
+    ap.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_RESULTS_DIR)
+    ap.add_argument("--stage-only", type=pathlib.Path, default=None, help="Stage verified payload into DIR and exit")
+    ap.add_argument("--verdict-only", type=pathlib.Path, default=None, help="Judge saved serial.log inside DIR")
+    ap.add_argument("--deadline", type=float, default=None, help="Optional gate open deadline override in seconds")
+    ap.add_argument("--delay", type=float, default=2.0, help="Simulated slow-scan delay in seconds")
+    ap.add_argument("--timeout", type=int, default=900, help="QEMU boot timeout in seconds")
+    args = ap.parse_args(argv)
+
+    if args.stage_only is not None:
+        meta = stage_payload(
+            args.stage_only,
+            installer_path=args.installer,
+            deadline_s=args.deadline,
+            delay_s=args.delay,
+        )
+        print(f"STAGED: {meta['id']} ({meta['file']} sha256={meta['sha256'][:12]}) -> {args.stage_only}")
+        return 0
+
+    if args.verdict_only is not None:
+        log_path = args.verdict_only / "serial.log"
+        if not log_path.is_file():
+            print(f"FAIL: missing {log_path}", file=sys.stderr)
+            return 1
+        problems, report = judge_log(log_path.read_text(encoding="utf-8", errors="replace"))
+        (args.verdict_only / "verdict.json").write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        if problems:
+            for p in problems:
+                print(f"FAIL: {p}", file=sys.stderr)
+            return 1
+        print(f"PASS: verdict OK for {args.verdict_only}")
+        return 0
+
+    if args.image is None:
+        print("SKIP: pass --image IMAGE to run the DN-0005 real-installer guest test (exit 77)")
+        return 77
+
+    return run_guest(
+        args.image,
+        args.out_dir,
+        installer_path=args.installer,
+        deadline_s=args.deadline,
+        delay_s=args.delay,
+        timeout_s=args.timeout,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

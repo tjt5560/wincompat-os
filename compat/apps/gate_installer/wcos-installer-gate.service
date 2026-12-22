@@ -1,0 +1,14 @@
+[Unit]
+Description=WCOS DN-0005 real-installer scan-on-open gate fixture
+After=multi-user.target wcos-sec-broker.service
+Wants=wcos-sec-broker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wcos-installer-gate --fixture-dir /usr/local/share/wcos-installer-gate
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
