@@ -95,10 +95,17 @@ the failure with the lines above).
 ## Limits (prototype)
 
 Archives: zip (stored, deflate, bzip2, lzma), 7z (copy, LZMA, LZMA2, deflate, bzip2, BCJ/delta
-filters, encoded headers) and cab (stored, MSZIP). Not supported, so reported "unscannable" and
-never clean: encrypted members, 7z BCJ2/PPMd/AES, cab LZX/Quantum and multi-cabinet sets, tar/rar/iso,
-and installers or self-extractors that need to be run (NSIS, Inno, MSI). Also "unscannable": an archive
-with another archive hidden outside its listed members, or a zip whose headers disagree.
-**Not unpacked and can come out clean:** an archive with other data in front of it, such as a
-self-extracting `.exe`. Only its raw bytes are checked. No real-time scanning. Broker/engine split is a skeleton (allow-list seccomp, no uid drop here). The D-Bus broker has a systemd unit and bus activation file, not yet installed in the guest.
+filters, BCJ2, encoded headers) and cab (stored, MSZIP, LZX). Not supported, so reported "unscannable" and
+never clean: encrypted members, 7z PPMd/AES, cab Quantum and multi-cabinet sets. Also "unscannable": an
+archive with another archive hidden outside its listed members, or a zip whose headers disagree.
+An archive behind other data, such as a self-extracting `.exe`, is found and scanned like any other, and
+the file is "unscannable" if it can't be read. Packed data that no file entry lists is scanned as
+`(unlisted data)`.
+**Not unpacked and can come out clean:** installers with their own format (MSI, NSIS, Inno Setup),
+programs packed with UPX or similar, tar/rar/iso, gzip/xz/zstd and any other format we don't recognise,
+and an embedded 7z or cab whose header is damaged so that it doesn't look like one. Only their raw bytes
+are checked. In the broker's engine, the archives in one file get 12 s in total; a slower one is "unscannable". BCJ2 and LZX are unpacked by our own Python code. It was
+compared with libarchive on real files (two LZX, one BCJ2) and on generated ones: all LZX results agreed;
+for BCJ2 libarchive refused some generated samples that ours unpacked correctly.
+No real-time scanning. Broker/engine split is a skeleton (allow-list seccomp, no uid drop here). The D-Bus broker has a systemd unit and bus activation file, not yet installed in the guest.
 XOR scrambling is obfuscation, not encryption. Rules are test rules only, not a malware database.

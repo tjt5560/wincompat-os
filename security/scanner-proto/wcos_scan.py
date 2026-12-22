@@ -156,7 +156,11 @@ def detect_blob(data: bytes, rules, hashes: dict) -> list:
 
 def scan_archive_result(res: dict, data: bytes, rules, hashes: dict, limits) -> None:
     ar = ascan.scan_archive(data, lambda b: detect_blob(b, rules, hashes), limits)
+    if ar is None:                               # not an archive, and none inside it
+        return
     res["archive"] = {k: ar[k] for k in ("format", "members", "expanded_bytes", "max_depth")}
+    if ar["embedded"]:
+        res["archive"]["embedded"] = ar["embedded"]
     for d in ar["detections"]:
         res["detections"].append({"engine": d["engine"], "name": d["name"], "member": d["member"]})
     if ar["problems"]:
@@ -204,8 +208,7 @@ def scan_data(res: dict, data: bytes, t0: float, rules, hashes: dict, limits=Non
             res["verdict"] = "error"
             res["reason"] = f"rule engine: {e}"
             return res
-    if ascan.detect_format(data) is not None:
-        scan_archive_result(res, data, rules, hashes, limits)
+    scan_archive_result(res, data, rules, hashes, limits)
     if res["detections"]:
         res["verdict"] = "malicious"
     elif res.get("archive", {}).get("problems"):

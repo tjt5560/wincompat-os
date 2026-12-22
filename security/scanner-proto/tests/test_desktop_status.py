@@ -115,6 +115,8 @@ class Engine:
         if self.delay:
             time.sleep(self.delay)
         data = os.pread(fd, 1 << 20, 0)
+        if self.mode == "timeout":
+            return wb.failed(label, "engine_timeout", "engine did not answer (test)")
         if self.mode == "crash":
             return wb.failed(label, "engine_crash", "engine died (test)")
         if fx.eicar() in data:
@@ -387,6 +389,23 @@ class SelfCheck(Base):
         self.assertEqual({t for label, t in seen if label == "self-check"}, {2.0})
         self.assertEqual({t for label, t in seen if label != "self-check"}, {90.0})
         self.assertEqual(eng.timeout, 90.0)
+
+    def test_self_check_cut_off_counts_as_failed_and_backs_off(self):
+        eng = Engine()
+        h = self.host(eng, clock=Clock())
+        self.crash3(h, eng)
+        eng.mode = "timeout"
+        h.advance(0.1)
+        times = [h.svc.self_checks[-1][0]]
+        for wait in (5, 10, 20, 40, 60, 60):
+            before = len(h.svc.self_checks)
+            h.advance(wait - 0.5)
+            self.assertEqual(len(h.svc.self_checks), before, f"too early before {wait} s")
+            h.advance(0.5)
+            times.append(h.svc.self_checks[-1][0])
+        self.assertEqual([round(b - a, 3) for a, b in zip(times, times[1:])], [5, 10, 20, 40, 60, 60])
+        self.assertFalse(any(p for _, p in h.svc.self_checks))
+        self.assertEqual(h.status()["engine"], "blocked")
 
     def test_self_check_needs_a_clean_answer(self):
         eng = Engine()

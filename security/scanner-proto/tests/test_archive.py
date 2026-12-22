@@ -7,6 +7,7 @@ import sys
 import time
 import unittest
 import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -39,6 +40,8 @@ SMALL = dict(ratio_floor=64 * 1024, max_ratio=50)
 FILES = [("docs/readme.txt", b"hello archive\n" * 50), ("bin/tool.exe", b"MZ" + bytes(300)),
          ("empty.txt", b""), ("sub/dir/eicar.com", EICAR)]
 CLEAN = [f for f in FILES if f[1] != EICAR]
+STUB = b"MZ" + bytes(range(256)) * 8                      # stands in for a self-extractor's program part
+X86 = (b"\x55\x8b\xec\xe8\x10\x02\x00\x00\x0f\x84\x20\x01\x00\x00\xe9\xf0\xff\xff\xff" + bytes(range(90, 130))) * 60
 
 
 class Common:
@@ -239,8 +242,8 @@ class CabTests(Common, unittest.TestCase):
             self.assertEqual(res["problems"], [], method)
             self.assertEqual([d["member"] for d in res["detections"]], ["big/e.bin"], method)
 
-    def test_lzx_is_unsupported_not_clean(self):
-        res = run(fx.make_cab(FILES, ctype=3 | (15 << 8)))
+    def test_quantum_is_unsupported_not_clean(self):
+        res = run(fx.make_cab(FILES, ctype=0x0702))
         self.assertEqual(codes(res), ["unsupported"])
 
     def test_multi_cabinet_unsupported(self):
@@ -302,10 +305,135 @@ class HiddenMemberTests(unittest.TestCase):
         for data in (fx.make_7z([("ok", b"hi")]), fx.make_cab([("ok", b"hi")])):
             self.assertEqual(run(data + b"signature or padding" + bytes(64))["problems"], [])
 
-    def test_archive_behind_other_data_is_a_known_limit(self):
-        # Self-extractors: not unpacked yet (README, Limits). Change this test when they are.
-        for data in (self.BAD, fx.make_7z([("e.com", EICAR)]), fx.make_cab([("e.com", EICAR)])):
-            self.assertIsNone(detect_format(b"MZ" + bytes(500) + data))
+
+class EmbeddedTests(unittest.TestCase):
+    """Archives behind other data, as in self-extracting programs."""
+    HIT = [("e.com", EICAR)]
+    BUILT = {"zip": fx.make_zip(HIT), "7z": fx.make_7z(HIT), "cab": fx.make_cab(HIT)}
+
+    def test_behind_a_program(self):
+        for fmt, arc in self.BUILT.items():
+            for tail in (b"", b"signature" + bytes(200)):
+                with self.subTest(fmt, tail=len(tail)):
+                    res = run(STUB + arc + tail)
+                    self.assertEqual([d["member"] for d in res["detections"]], [f"({fmt} at {len(STUB)})!e.com"])
+                    self.assertEqual((res["format"], res["embedded"], res["problems"]), (fmt, 1, []))
+
+    def test_zip_with_offsets_from_the_start_of_the_file(self):
+        bio = io.BytesIO(STUB)
+        with zipfile.ZipFile(bio, "a") as z:              # writes adjusted offsets, unlike cat stub zip
+            z.writestr("e.com", EICAR)
+        res = run(bio.getvalue())
+        self.assertEqual((len(res["detections"]), res["problems"]), (1, []))
+
+    def test_several_and_nested(self):
+        res = run(STUB + self.BUILT["7z"] + bytes(50) + self.BUILT["cab"] + self.BUILT["zip"])
+        self.assertEqual((res["embedded"], len(res["detections"]), res["problems"]), (3, 3, []))
+        for fmt, arc in self.BUILT.items():
+            res = run(fx.make_zip([("setup.exe", STUB + arc)]))
+            self.assertEqual([d["member"] for d in res["detections"]], [f"setup.exe!({fmt} at {len(STUB)})!e.com"])
+
+    def test_unreadable_one_is_not_clean(self):
+        for data in (fx.make_7z(self.HIT, "aes"), fx.make_7z(self.HIT, "ppmd"), fx.make_7z(self.HIT, corrupt_data=True),
+                     fx.make_cab(self.HIT, ctype=2), self.BUILT["7z"][:-5], self.BUILT["cab"][:-5]):
+            res = run(STUB + data)
+            self.assertTrue(res and res["problems"])
+        for cut in (22, 40):                              # zip without its end record or directory
+            self.assertEqual(codes(run(STUB + self.BUILT["zip"][:-cut])), ["corrupt"])
+
+    def test_depth_limit_applies(self):
+        data = STUB + self.BUILT["7z"]
+        for i in range(5):
+            data = fx.make_zip([(f"{i}.exe", STUB + data)])
+        self.assertIn("limit_depth", codes(run(data)))
+
+    def test_magic_bytes_alone_are_not_an_archive(self):
+        rnd = __import__("random").Random(1)
+        words = [b"PK\x03\x04", b"PK\x05\x06", b"PK\x01\x02", b"7z\xbc\xaf\x27\x1c", b"MSCF", b"MSCF" + bytes(4)]
+        self.assertIsNone(run(STUB))
+        for _ in range(300):
+            self.assertIsNone(run(STUB + b"".join(rnd.choice(words) + rnd.randbytes(rnd.randrange(60))
+                                                  for _ in range(20))))
+
+    def test_many_magics_stay_fast(self):
+        t = time.monotonic()
+        for magic in (b"PK\x03\x04", b"PK\x05\x06", b"7z\xbc\xaf\x27\x1c", b"MSCF"):
+            run(b"MZ" + magic * 100_000)
+        self.assertLess(time.monotonic() - t, 10)
+
+
+class UnlistedTests(unittest.TestCase):
+    """Packed data that the archive holds but no file entry points to."""
+
+    def found(self, data):
+        res = run(data)
+        self.assertEqual(res["problems"], [])
+        return [d["member"] for d in res["detections"]]
+
+    def test_cab(self):
+        bad, ok = fx.mszip(EICAR), fx.mszip(b"hi" * 20)
+        n = len(EICAR)
+        cases = {
+            "folder no file uses": ([(1, ok), (1, bad)], [("ok", 0, 0, 40)]),
+            "blocks after the last file": ([(1, ok + bad)], [("ok", 0, 0, 40)]),
+            "between files": ([(1, fx.mszip(b"a" * 9 + EICAR + b"b" * 9))], [("a", 0, 0, 9), ("b", 0, 9 + n, 9)]),
+            "before the first file": ([(1, fx.mszip(EICAR + b"b" * 9))], [("b", 0, n, 9)]),
+        }
+        for name, (folders, listed) in cases.items():
+            with self.subTest(name):
+                data = fx.make_cab_folders(folders, listed)
+                self.assertNotIn(EICAR, data)
+                self.assertEqual(self.found(data), ["(unlisted data)"])
+
+    def test_7z_folder_without_files(self):
+        good, zero = b"\x08\x0d\x01", b"\x08\x0d\x00"          # streams per folder: 1 -> 0
+        data = fx.make_7z([("e.com", EICAR)])
+        hdr_at = 32 + struct.unpack_from("<Q", data, 12)[0]
+        hdr = data[hdr_at:]
+        at = hdr.index(good)
+        crcs = b"\x0a\x01" + struct.pack("<I", zlib.crc32(EICAR)) + b"\x00\x00"
+        self.assertIn(crcs, hdr)
+        hdr = hdr[:at] + zero + hdr[at + 3:].replace(crcs, b"\x00\x00", 1)
+        hdr = hdr[:hdr.index(b"\x05\x01\x11", at)] + b"\x05\x00\x00\x00"      # and no file entries
+        start = struct.pack("<QQI", hdr_at - 32, len(hdr), zlib.crc32(hdr))
+        data = data[:8] + struct.pack("<I", zlib.crc32(start)) + start + data[32:hdr_at] + hdr
+        self.assertEqual(self.found(data), ["(unlisted data)"])
+
+
+class CodecTests(unittest.TestCase):
+    """BCJ2 and LZX, which our own code unpacks. The writers were compared with libarchive (README)."""
+    DATA = X86 * 12 + EICAR + X86
+
+    def test_lzx(self):
+        for kinds in (("verbatim",), ("aligned",), ("stored",), ("stored", "aligned", "verbatim", "stored")):
+            for e8 in (0, 12_000_000, 5000):
+                with self.subTest(kinds, e8=e8):
+                    data = fx.make_cab_folders([(fx.LZX15, fx.lzx(self.DATA, kinds, e8))],
+                                               [("e.com", 0, 0, len(self.DATA))])
+                    out = []
+                    res = scan_archive(data, lambda b: out.append(b) or [])
+                    self.assertEqual((res["problems"], out == [self.DATA]), ([], True))
+
+    def test_bcj2(self):
+        for data in (self.DATA, b"\xe8", b"\x0f\x85" * 90, b"\xe8\xe9\x0f\x80" * 40):
+            out = []
+            res = scan_archive(fx.make_7z_bcj2("e.com", data), lambda b: out.append(b) or [])
+            self.assertEqual((res["problems"], out == [data]), ([], True))
+
+    def test_cut_or_wrong_data_is_refused(self):
+        for drop in range(4):
+            self.assertTrue(run(fx.make_7z_bcj2("e.com", self.DATA, drop=drop))["problems"], drop)
+        blocks = fx.lzx(self.DATA)
+        for bad in ([(blocks[0][0][:-40], blocks[0][1])] + blocks[1:], [(b"\xff" * 90, 32768)], [(b"", 5)]):
+            size = sum(n for _c, n in bad)
+            self.assertEqual(codes(run(fx.make_cab_folders([(fx.LZX15, bad)], [("e.com", 0, 0, size)]))), ["corrupt"])
+
+    def test_limits_hold(self):
+        big = bytes(3_000_000)
+        cab = fx.make_cab_folders([(fx.LZX15, fx.lzx(big))], [("z", 0, 0, len(big))])
+        for data in (cab, fx.make_7z_bcj2("z", big)):
+            self.assertIn("limit_ratio", codes(run(data, ratio_floor=64 * 1024, max_ratio=10)))
+            self.assertTrue({"limit_expanded", "limit_member"} & set(codes(run(data, max_total_expanded=100_000))))
 
 
 class SyntheticSampleTests(unittest.TestCase):
@@ -357,13 +485,17 @@ class CrossFormatTests(unittest.TestCase):
         import random
         rnd = random.Random(7)
         seeds = [fx.make_zip(FILES), fx.make_7z(FILES, "lzma"), fx.make_7z(FILES, "lzma2", encode_header=True),
-                 fx.make_cab(FILES)]
+                 fx.make_cab(FILES), fx.make_7z_bcj2("e.com", X86 + EICAR), STUB + fx.make_zip(FILES),
+                 fx.make_cab_folders([(fx.LZX15, fx.lzx(X86 + EICAR, ("stored", "aligned"), 9000))],
+                                     [("e.com", 0, 0, len(X86 + EICAR))])]
         for seed in seeds:
             for _ in range(200):
                 d = bytearray(seed)
                 for _k in range(rnd.randint(1, 6)):
                     d[rnd.randrange(len(d))] = rnd.randrange(256)
                 res = run(bytes(d), max_seconds=5)
+                if res is None:                  # the damage left no archive in there
+                    continue
                 self.assertIsInstance(res["problems"], list)
                 for p in res["problems"]:
                     self.assertRegex(p["code"], r"^(limit_[a-z]+|encrypted|unsupported|corrupt|engine_error)$")
@@ -411,7 +543,7 @@ class CliTests(unittest.TestCase):
         r = doc["results"][0]
         self.assertEqual((rc, r["verdict"], r["reason_code"]), (3, "unscannable", "limit_ratio"))
         self.assertEqual(doc["summary"]["unscannable"], 1)
-        rc, doc, _ = self.scan("lzx.cab", fx.make_cab(FILES, ctype=3 | (15 << 8)))
+        rc, doc, _ = self.scan("quantum.cab", fx.make_cab(FILES, ctype=0x0702))
         self.assertEqual((rc, doc["results"][0]["reason_code"]), (3, "unsupported"))
 
     def test_detection_survives_a_later_limit(self):

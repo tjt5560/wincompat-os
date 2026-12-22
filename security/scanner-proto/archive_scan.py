@@ -3,8 +3,8 @@
 Everything is decompressed in memory only. Nothing from an archive is ever written to disk and no
 member name is ever used as a filesystem path, so path traversal and symlink tricks have nothing
 to act on. The readers are written from the public format descriptions (PKWARE APPNOTE, the 7z
-format notes, the Microsoft Cabinet file format documentation) and use only the Python standard
-library (zipfile, zlib, lzma, bz2). No third-party archive code is used.
+format notes, the Microsoft Cabinet and LZX format documentation) and use only the Python standard
+library (zipfile, zlib, lzma, bz2); BCJ2 and LZX have no decoder there, so they are implemented here. No third-party archive code is used.
 
 Fail closed: if an archive cannot be scanned completely, for any reason, the result carries a
 "problem" with a stable reason code and the caller must not report the archive as clean.
@@ -29,6 +29,7 @@ from __future__ import annotations
 import bz2
 import io
 import lzma
+import re
 import struct
 import time
 import zipfile
@@ -36,11 +37,13 @@ import zlib
 from dataclasses import dataclass, field
 
 ZIP_LOCAL = b"PK\x03\x04"
+ZIP_ENTRY, ZIP_END = b"PK\x01\x02", b"PK\x05\x06"      # central directory entry, end record
 ZIP_MAGICS = (ZIP_LOCAL, b"PK\x05\x06")
 ZIP_SPLIT_MARKERS = (b"PK\x07\x08", b"PK00")   # may precede the first entry (APPNOTE 8.5.3, 8.5.4)
 SEVENZ_MAGIC = b"7z\xbc\xaf\x27\x1c"
 CAB_MAGIC = b"MSCF"
 CHUNK = 64 * 1024
+UNLISTED = "(unlisted data)"          # member name for data that no file entry points to
 
 
 @dataclass
@@ -112,6 +115,93 @@ def detect_format(data: bytes) -> str | None:
     return None
 
 
+def _hits(data: bytes, magic: bytes):
+    i = data.find(magic)
+    while i >= 0:
+        yield i
+        i = data.find(magic, i + 1)
+
+
+def _zip_span(data: bytes, end_rec: int):
+    """(start, end) of the zip whose end record is at end_rec, or None if those bytes only look like one."""
+    if end_rec + 22 > len(data):
+        return None
+    count, size, off, clen = struct.unpack_from("<HIIH", data, end_rec + 10)
+    dir_end = end_rec
+    if (count == 0xFFFF or size == 0xFFFFFFFF or off == 0xFFFFFFFF) and end_rec >= 76 \
+            and data[end_rec - 20:end_rec - 16] == b"PK\x06\x07" and data[end_rec - 76:end_rec - 72] == b"PK\x06\x06":
+        count, size, off = struct.unpack_from("<QQQ", data, end_rec - 76 + 32)
+        dir_end = end_rec - 76
+    at = dir_end - size
+    end = min(len(data), end_rec + 22 + clen)
+    if at < 0 or data[at:at + 4] != ZIP_ENTRY:
+        # some tools trust the stated offset instead; the reader then refuses the archive
+        return (off, end) if off < end_rec and data[off:off + 4] == ZIP_ENTRY else None
+    start, p = at, at
+    while p + 46 <= dir_end and data[p:p + 4] == ZIP_ENTRY:
+        nlen, xlen, mlen = struct.unpack_from("<HHH", data, p + 28)
+        head = struct.unpack_from("<I", data, p + 42)[0] + at - off
+        if 0 <= head < start:
+            start = head
+        p += 46 + nlen + xlen + mlen
+    return start, end
+
+
+def _7z_span(data: bytes, at: int):
+    if at + 32 > len(data) or zlib.crc32(data[at + 12:at + 32]) != struct.unpack_from("<I", data, at + 8)[0]:
+        return None
+    nh_off, nh_size = struct.unpack_from("<QQ", data, at + 12)
+    return (at, min(len(data), at + 32 + nh_off + nh_size)) if nh_size else None
+
+
+def _cab_span(data: bytes, at: int):
+    if at + 36 > len(data):
+        return None
+    size, _r, files, _r3, minor, major, nfold, nfiles = struct.unpack_from("<IIIIBBHH", data, at + 8)
+    if (major, minor) != (1, 3) or not nfold or not nfiles or not 36 + 8 * nfold <= files < len(data) - at:
+        return None
+    return at, min(len(data), at + max(size, files + 1))
+
+
+def _loose_zip_entry(data: bytes, at: int) -> bool:
+    """True if a well-formed zip entry starts here. Some tools unpack entries without a directory."""
+    if at + 30 > len(data):
+        return False
+    need, _flags, method, _t, _d, _crc, csize, _usize, nlen, xlen = struct.unpack_from("<HHHHHIIIHH", data, at + 4)
+    name = data[at + 30:at + 30 + nlen]
+    return (need & 0xFF <= 63 and method in (0, 8, 9, 12, 14, 93, 95, 98, 99) and 0 < nlen == len(name) <= 1024
+            and min(name) >= 0x20 and (csize == 0xFFFFFFFF or at + 30 + nlen + xlen + csize <= len(data)))
+
+
+def find_embedded(data: bytes, tick=lambda: None):
+    """Archives inside a file that isn't one itself, such as a self-extracting .exe.
+    Returns ([(start, end, format)], loose): the outermost archives in file order, and whether zip
+    entries that belong to none of them were found. Every candidate's structure is checked, because
+    programs that handle archives contain the magic bytes as plain constants."""
+    spans = []
+    for magic, fmt, span in ((ZIP_END, "zip", _zip_span), (SEVENZ_MAGIC, "7z", _7z_span), (CAB_MAGIC, "cab", _cab_span)):
+        for at in _hits(data, magic):
+            tick()
+            s = span(data, at)
+            if s is not None:
+                spans.append((*s, fmt))
+    spans.sort(key=lambda s: (s[0], -s[1]))
+    out, covered = [], 0
+    for s in spans:                    # one inside another is reached, or refused, by the outer one's reader
+        if s[1] > covered:
+            out.append(s)
+            covered = s[1]
+    loose, i = False, 0
+    for at in _hits(data, ZIP_LOCAL):
+        tick()
+        while i < len(out) and out[i][1] <= at:
+            i += 1
+        if not (i < len(out) and out[i][0] <= at) and _loose_zip_entry(data, at):
+            loose = True
+            break
+    return out, loose
+
+
 def check_unread(data: bytes, start: int, end: int, fmt: str):
     """Fail closed when bytes that fmt's reader never looks at hold the start of another archive.
     Another tool could open that one instead (a zip is found from its end, for example)."""
@@ -136,26 +226,33 @@ def ratio_check(ctx: Ctx, expanded: int, compressed: int, what: str):
 
 # --------------------------------------------------------------------------- driver
 
-def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict:
+def scan_archive(data: bytes, scan_blob, limits: Limits | None = None) -> dict | None:
     """Scan an archive (format detected from magic bytes). scan_blob(bytes) -> [{"engine","name"}].
 
-    Returns {"format", "members", "expanded_bytes", "max_depth", "detections", "problems"}.
+    If data isn't an archive itself, the archives inside it are scanned. Returns None if there are none,
+    else {"format", "embedded" (how many were found inside; 0 if data is an archive), "members", "expanded_bytes", "max_depth", "detections", "problems"}.
     """
     limits = limits or Limits()
     ctx = Ctx(limits, scan_blob, time.monotonic() + limits.max_seconds)
     fmt = detect_format(data)
+    embedded = 0
     try:
-        if fmt is None:
-            raise ArchiveProblem("unsupported", "not a recognised archive")
-        _walk(ctx, data, "", 0)
+        if fmt is not None:
+            _walk(ctx, data, "", 0)
+        else:
+            found, loose = find_embedded(data, ctx.tick)
+            if not found and not loose:
+                return None
+            embedded, fmt = len(found), found[0][2] if found else "zip"
+            _walk_embedded(ctx, data, found, loose, "", 0)
     except ArchiveProblem as e:
         ctx.problem(e.code, e.reason)
-    return {"format": fmt, "members": ctx.members, "expanded_bytes": ctx.expanded,
+    return {"format": fmt, "embedded": embedded, "members": ctx.members, "expanded_bytes": ctx.expanded,
             "max_depth": ctx.deepest, "detections": ctx.detections, "problems": ctx.problems}
 
 
-def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int):
-    fmt = detect_format(data)
+def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int, fmt: str | None = None):
+    fmt = fmt or detect_format(data)
     ctx.formats.add(fmt)
     ctx.deepest = max(ctx.deepest, depth)
     reader = {"zip": _zip_members, "7z": _7z_members, "cab": _cab_members}[fmt]
@@ -171,17 +268,29 @@ def _walk(ctx: Ctx, data: bytes, prefix: str, depth: int):
                     prefix.rstrip("!") or None)
 
 
+def _walk_embedded(ctx: Ctx, data: bytes, found, loose: bool, prefix: str, depth: int):
+    for start, end, fmt in found:
+        _walk(ctx, data[start:end], f"{prefix}({fmt} at {start})!", depth, fmt)
+    if loose:
+        ctx.problem("corrupt", "zip entries without a directory inside another file", prefix.rstrip("!") or None)
+
+
 def _member(ctx: Ctx, path: str, blob: bytes, depth: int):
     try:
         for d in ctx.scan_blob(blob):
             ctx.detections.append({**d, "member": path})
     except ScanBlobError as e:
         ctx.problem("engine_error", str(e), path)
-    if detect_format(blob) is not None:
+    own = detect_format(blob) is not None
+    found, loose = ([], False) if own else find_embedded(blob, ctx.tick)
+    if own or found or loose:
         if depth + 1 > ctx.limits.max_depth:
             raise ArchiveProblem("limit_depth",
                                  f"archive nested deeper than {ctx.limits.max_depth} levels at {path}", True)
-        _walk(ctx, blob, path + "!", depth + 1)
+        if own:
+            _walk(ctx, blob, path + "!", depth + 1)
+        else:
+            _walk_embedded(ctx, blob, found, loose, path + "!", depth + 1)
 
 
 def _read_bounded(ctx: Ctx, stream_read, name: str, compressed: int) -> bytes:
@@ -538,21 +647,125 @@ def _lzma_filter(cid: bytes, props: bytes, ctx: Ctx):
     return None
 
 
-def _decode_folder(ctx: Ctx, packed: bytes, f: _Folder, limit: int, code: str = "limit_expanded"):
-    """Yield the folder's output in chunks, at most f's declared size and never more than limit."""
-    chain = _decode_chain(f)
-    if chain[0][0] == AES_ID or any(c[0] == AES_ID for c in chain):
+BCJ2_ID = b"\x03\x03\x01\x1b"
+BCJ2_BRANCH = re.compile(rb"[\xe8\xe9]|\x0f[\x80-\x8f]")
+
+
+def _bcj2_inputs(ctx: Ctx, packs: list, f: _Folder, limit: int) -> list:
+    """Decode the four inputs of a folder whose last coder is BCJ2: main, call, jump, range coder."""
+    if any(c[0] == AES_ID for c in f.coders):
         raise ArchiveProblem("encrypted", "7z: encrypted data (AES)")
+    in_base, starts = 0, []
+    for c in f.coders:
+        starts.append(in_base)
+        in_base += c[1]
+    which = [i for i, c in enumerate(f.coders) if c[0] == BCJ2_ID]
+    bound_out = {b for _a, b in f.bind}
+    if (len(which) != 1 or f.coders[which[0]][1] != 4 or which[0] in bound_out
+            or any(c[2] != 1 or (c[1] != 1 and i != which[0]) for i, c in enumerate(f.coders))):
+        raise ArchiveProblem("unsupported", "7z: multi-stream coder layout not supported")
+    out, used = [], 0
+    for k in range(4):
+        idx, chain, size = starts[which[0]] + k, [], None
+        while idx not in f.packed:
+            src = [b for a, b in f.bind if a == idx]
+            if len(src) != 1 or src[0] >= len(f.coders) or src[0] == which[0] or len(chain) > len(f.coders):
+                raise ArchiveProblem("corrupt", "7z: bad coder graph")
+            if size is None:
+                size = f.sizes[src[0]]
+            chain.insert(0, f.coders[src[0]])
+            idx = starts[src[0]]
+        n = f.packed.index(idx)
+        if n >= len(packs):
+            raise ArchiveProblem("corrupt", "7z: pack stream missing")
+        if not chain:
+            out.append(packs[n])
+            continue
+        used += size
+        if used > limit:
+            raise ArchiveProblem("limit_expanded", f"7z folder declares over {limit} bytes", True)
+        out.append(b"".join(_exact(_codec_stream(ctx, chain, packs[n], size), size)))
+        ctx.tick()
+    return out
+
+
+def _bcj2(ctx: Ctx, main: bytes, call: bytes, jump: bytes, rc: bytes, total: int):
+    """BCJ2 keeps the targets of x86 calls and jumps in their own streams, as absolute addresses. A range
+    coder with one adaptive bit per branch says whether a target was moved there."""
+    if len(rc) < 5:
+        raise ArchiveProblem("corrupt", "7z: BCJ2 range coder data too short")
+    probs = [1024] * 258
+    rng, code, rpos = 0xFFFFFFFF, int.from_bytes(rc[1:5], "big"), 5
+    src = {True: [call, 0], False: [jump, 0]}
+    out, mpos, done, prev = bytearray(), 0, 0, 0     # done: bytes already yielded; prev: last output byte
+    while True:
+        if prev == 0x0F and mpos < len(main) and main[mpos] & 0xF0 == 0x80:
+            end = mpos + 1                 # 0F was the last byte of a restored target
+        else:
+            m = BCJ2_BRANCH.search(main, mpos)
+            end = m.end() if m else len(main)
+            if not m:
+                out += main[mpos:end]
+                mpos = end
+                break
+        before = main[end - 2] if end - mpos >= 2 else prev
+        out += main[mpos:end]
+        mpos = end
+        b = main[end - 1]
+        if done + len(out) >= total:
+            break
+        i = before if b == 0xE8 else 256 if b == 0xE9 else 257
+        if rng < 1 << 24:
+            if rpos >= len(rc):
+                raise ArchiveProblem("corrupt", "7z: BCJ2 data ends early")
+            rng, code, rpos = (rng << 8) & 0xFFFFFFFF, ((code << 8) | rc[rpos]) & 0xFFFFFFFF, rpos + 1
+        bound = (rng >> 11) * probs[i]
+        prev = b
+        if code < bound:
+            rng = bound
+            probs[i] += (2048 - probs[i]) >> 5
+        else:
+            rng, code = rng - bound, code - bound
+            probs[i] -= probs[i] >> 5
+            s = src[b == 0xE8]
+            word = s[0][s[1]:s[1] + 4]
+            if len(word) < 4:
+                raise ArchiveProblem("corrupt", "7z: BCJ2 data ends early")
+            s[1] += 4
+            target = (int.from_bytes(word, "big") - (done + len(out) + 4)) & 0xFFFFFFFF
+            out += target.to_bytes(4, "little")
+            prev = target >> 24
+        if len(out) >= CHUNK:
+            ctx.tick()
+            done += len(out)
+            yield bytes(out)
+            out.clear()
+    yield bytes(out)
+
+
+def _decode_folder(ctx: Ctx, packs: list, f: _Folder, limit: int, code: str = "limit_expanded"):
+    """Yield the folder's output in chunks, at most f's declared size and never more than limit.
+    packs: the folder's pack streams, in order."""
     total = _folder_size(f)
+    if any(c[0] == BCJ2_ID for c in f.coders):
+        if total > limit:
+            raise ArchiveProblem(code, f"7z folder declares {total} bytes", True)
+        return _exact(_bcj2(ctx, *_bcj2_inputs(ctx, packs, f, limit), total), total)
+    chain = _decode_chain(f)
+    if any(c[0] == AES_ID for c in chain):
+        raise ArchiveProblem("encrypted", "7z: encrypted data (AES)")
     if total > limit:
         raise ArchiveProblem(code, f"7z folder declares {total} bytes", True)
-    produced = 0
+    return _exact(_codec_stream(ctx, chain, packs[0], total), total)
+
+
+def _codec_stream(ctx: Ctx, chain: list, packed: bytes, total: int):
     if len(chain) == 1 and chain[0][0] == b"\x00":
-        gen = (packed[i:i + CHUNK] for i in range(0, len(packed), CHUNK))
+        return (packed[i:i + CHUNK] for i in range(0, len(packed), CHUNK))
     elif len(chain) == 1 and chain[0][0] == b"\x04\x01\x08":
-        gen = _stream_zlib(zlib.decompressobj(-15), packed, total)
+        return _stream_zlib(zlib.decompressobj(-15), packed, total)
     elif len(chain) == 1 and chain[0][0] == b"\x04\x02\x02":
-        gen = _stream(bz2.BZ2Decompressor(), packed, total)
+        return _stream(bz2.BZ2Decompressor(), packed, total)
     else:
         filters = []
         for cid, _i, _o, props in chain:
@@ -566,7 +779,11 @@ def _decode_folder(ctx: Ctx, packed: bytes, f: _Folder, limit: int, code: str = 
             dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=list(reversed(filters)))
         except lzma.LZMAError as e:
             raise ArchiveProblem("corrupt", f"7z: bad codec parameters: {e}") from None
-        gen = _stream(dec, packed, total)
+        return _stream(dec, packed, total)
+
+
+def _exact(gen, total: int):
+    produced = 0
     for chunk in gen:
         if produced + len(chunk) > total:
             chunk = chunk[:total - produced]
@@ -652,7 +869,7 @@ def _7z_members(ctx: Ctx, data: bytes):
         off, size = 32 + pack_pos, (pack_sizes[f.pack_start] if f.pack_start < len(pack_sizes) else -1)
         if size < 0 or off + size > len(data):
             raise ArchiveProblem("corrupt", "7z: encoded header out of range")
-        out = b"".join(_decode_folder(ctx, data[off:off + size], f, lim.max_header_bytes, "limit_member"))
+        out = b"".join(_decode_folder(ctx, [data[off:off + size]], f, lim.max_header_bytes, "limit_member"))
         if f.crc is not None and zlib.crc32(out) != f.crc:
             raise ArchiveProblem("corrupt", "7z: encoded header checksum mismatch")
         hdr = out
@@ -717,17 +934,27 @@ def _7z_members(ctx: Ctx, data: bytes):
         pos += s
     fi = 0
     for f, n_streams, sizes, fidx in zip(folders, sub_n, sub_sizes, range(len(folders))):
-        if n_streams == 0:
-            continue
+        unlisted = n_streams == 0      # no file entry points at this folder: scan it as one unnamed blob
         if f.pack_start >= len(offs):
             raise ArchiveProblem("corrupt", "7z: pack stream missing")
-        poff, psize = offs[f.pack_start]
-        if poff + psize > len(data):
+        mine = offs[f.pack_start:f.pack_start + len(f.packed)]
+        if any(o + s > len(data) for o, s in mine):
             raise ArchiveProblem("corrupt", "7z: pack stream out of range")
-        packed = data[poff:poff + psize]
+        packed, psize = [data[o:o + s] for o, s in mine], sum(s for _o, s in mine)
         folder_total = _folder_size(f)
         if folder_total > lim.max_total_expanded:
             raise ArchiveProblem("limit_expanded", f"7z folder declares {folder_total} bytes", True)
+        if unlisted:
+            blob = bytearray()
+            for chunk in _decode_folder(ctx, packed, f, lim.max_total_expanded):
+                ctx.charge(len(chunk))
+                blob += chunk
+                ratio_check(ctx, len(blob), psize, "7z folder")
+                if len(blob) > lim.max_member_size:
+                    raise ArchiveProblem("limit_member", "7z unlisted data over size limit", True)
+            ctx.add_member()
+            yield UNLISTED, bytes(blob)
+            continue
         crc_base = sum(sub_n[:fidx])
         buf, produced, si = bytearray(), 0, 0
         for chunk in _decode_folder(ctx, packed, f, lim.max_total_expanded):
@@ -755,6 +982,8 @@ def _7z_members(ctx: Ctx, data: bytes):
                 raise ArchiveProblem("limit_member", "7z member over size limit", True)
         if si != n_streams:
             raise ArchiveProblem("corrupt", "7z: folder ended before all members")
+    check_unread(data, 32, 32 + pack_pos, "7z")
+    check_unread(data, pos, 32 + nh_off, "7z")
     check_unread(data, 32 + nh_off + nh_size, len(data), "7z")
 
 
@@ -804,14 +1033,15 @@ def _cab_members(ctx: Ctx, data: bytes):
         if ifold >= nfold:
             raise ArchiveProblem("unsupported" if ifold >= 0xFFFD else "corrupt", "cab: bad folder index")
         by_folder.setdefault(ifold, []).append((off, size, raw))
-    for ifold, flist in sorted(by_folder.items()):
-        coff, ndata, ctype = folders[ifold]
+    for ifold, (coff, ndata, ctype) in enumerate(folders):
+        flist = by_folder.get(ifold, [])
+        if not flist and not ndata:
+            continue
         method = ctype & 0xF
-        if method not in (0, 1):
-            raise ArchiveProblem("unsupported",
-                                 f"cab: compression type {ctype:#x} not supported (only stored and MSZIP)")
+        if method not in (0, 1) and not (method == 3 and 15 <= ctype >> 8 & 0x1F <= 21):
+            raise ArchiveProblem("unsupported", f"cab: compression type {ctype:#x} not supported (Quantum)")
         flist.sort()
-        blocks = _cab_blocks(ctx, data, coff, ndata, method, cb_data_res)
+        blocks = _cab_blocks(ctx, data, coff, ndata, method, cb_data_res, ctype >> 8 & 0x1F)
         buf, base, total_out = bytearray(), 0, 0
         for off, size, raw in flist:
             name = clean_name(raw.decode("utf-8", "replace"), lim.max_name_len)
@@ -830,25 +1060,233 @@ def _cab_members(ctx: Ctx, data: bytes):
                 ratio_check(ctx, total_out, max(len(data), 1), "cab folder")
                 buf += blk
             skip = off - base
-            blob = bytes(buf[skip:skip + size])
+            gap, blob = bytes(buf[:skip]), bytes(buf[skip:skip + size])
             del buf[:skip + size]
             base = off + size
+            if gap:                    # bytes between two files that no entry lists
+                ctx.add_member()
+                yield UNLISTED, gap
             yield name, blob
+        for blk in blocks:             # the rest of the folder: also unlisted
+            ctx.charge(len(blk))
+            total_out += len(blk)
+            ratio_check(ctx, total_out, max(len(data), 1), "cab folder")
+            buf += blk
+            if len(buf) > lim.max_member_size:
+                raise ArchiveProblem("limit_member", "cab unlisted data over size limit", True)
+        if buf:
+            ctx.add_member()
+            yield UNLISTED, bytes(buf)
     # cbCabinet can claim any length, so the end is taken from the data blocks themselves
     end = pos
-    for coff, ndata, _ctype in folders:
+    check_unread(data, 36, coff_files, "cab")
+    for coff, ndata, _ctype in sorted(folders):
         ctx.tick()
         at = coff
         for _ in range(ndata):
             if at + 8 + cb_data_res > len(data):
                 raise ArchiveProblem("corrupt", "cab: data block truncated")
             at += 8 + cb_data_res + struct.unpack_from("<H", data, at + 4)[0]
+        if coff > end:
+            check_unread(data, end, coff, "cab")
         end = max(end, at)
     check_unread(data, end, len(data), "cab")
 
 
-def _cab_blocks(ctx: Ctx, data: bytes, coff: int, ndata: int, method: int, res: int):
+LZX_SLOTS = {15: 30, 16: 32, 17: 34, 18: 36, 19: 38, 20: 42, 21: 50}
+LZX_EXTRA = [0 if s < 4 else min((s >> 1) - 1, 17) for s in range(50)]
+LZX_BASE = [sum(1 << e for e in LZX_EXTRA[:s]) for s in range(50)]
+
+
+def _huffman(lens: list):
+    """(longest code, table of (symbol, code length) for every value of that many bits); None if empty."""
+    top = max(lens)
+    if not top:
+        return None
+    table, at = [None] * (1 << top), 0
+    for n in range(1, top + 1):
+        for sym, ln in enumerate(lens):
+            if ln == n:
+                span = 1 << (top - n)
+                if at + span > len(table):
+                    raise ValueError("bad code lengths")
+                table[at:at + span] = [(sym, n)] * span
+                at += span
+    if at != len(table) and at != 1 << (top - 1):    # a tree with one code of one bit is allowed
+        raise ValueError("bad code lengths")
+    return top, table
+
+
+class _Lzx:
+    """LZX as used in cabinets: every data block holds one frame of up to 32 KiB; state carries over."""
+
+    def __init__(self, bits: int, tick=lambda: None):
+        self.tick = tick
+        self.size, self.slots = 1 << bits, LZX_SLOTS[bits]
+        self.main, self.length = [0] * (256 + 8 * self.slots), [0] * 249
+        self.rep = [1, 1, 1]
+        self.win = bytearray()
+        self.left, self.kind, self.trees, self.pad = 0, 0, (None, None, None), False
+        self.first, self.e8size, self.frames = True, 0, 0
+
+    # bits come from 16-bit little-endian words, highest bit first
+    def _bits(self, n: int) -> int:
+        while self.nbit < n:
+            self._word()
+        self.nbit -= n
+        v = self.acc >> self.nbit
+        self.acc &= (1 << self.nbit) - 1
+        return v
+
+    def _word(self):
+        if self.pos + 2 > len(self.src):
+            self.over += 1                  # peeking past the end is normal, using those bits isn't
+            if self.over > 2:
+                raise ValueError("data ends early")
+            w = 0
+        else:
+            w = self.src[self.pos] | self.src[self.pos + 1] << 8
+        self.pos += 2
+        self.acc = self.acc << 16 | w
+        self.nbit += 16
+
+    def _sym(self, tree) -> int:
+        if tree is None:
+            raise ValueError("symbol from an empty tree")
+        top, table = tree
+        while self.nbit < top:
+            self._word()
+        hit = table[self.acc >> (self.nbit - top)]
+        if hit is None:
+            raise ValueError("bad code")
+        self.nbit -= hit[1]
+        self.acc &= (1 << self.nbit) - 1
+        return hit[0]
+
+    def _lengths(self, lens: list, start: int, end: int):
+        pre = _huffman([self._bits(4) for _ in range(20)])
+        i = start
+        while i < end:
+            c = self._sym(pre)
+            if c == 17:
+                run, v = self._bits(4) + 4, 0
+            elif c == 18:
+                run, v = self._bits(5) + 20, 0
+            elif c == 19:
+                run = self._bits(1) + 4
+                c = self._sym(pre)
+                if c > 16:
+                    raise ValueError("bad code length")
+                v = (lens[i] - c) % 17
+            else:
+                run, v = 1, (lens[i] - c) % 17
+            if i + run > end:
+                raise ValueError("code lengths overrun")
+            lens[i:i + run] = [v] * run
+            i += run
+
+    def _block(self):
+        self.tick()
+        if self.pad:                        # an odd-sized stored block is followed by one byte
+            self.pos += 1
+            self.pad = False
+        self.kind = self._bits(3)
+        self.left = self._bits(16) << 8 | self._bits(8)
+        if self.kind == 3:
+            self._bits(self.nbit % 16 or 16)     # 1 to 16 bits of padding, so a whole word if aligned
+            self.pos -= 2 * (self.nbit // 16)
+            self.acc = self.nbit = 0
+            raw = self.src[self.pos:self.pos + 12]
+            if len(raw) < 12:
+                raise ValueError("data ends early")
+            self.rep = list(struct.unpack("<III", raw))
+            self.pos += 12
+            self.pad = bool(self.left & 1)
+        elif self.kind in (1, 2):
+            aligned = _huffman([self._bits(3) for _ in range(8)]) if self.kind == 2 else None
+            self._lengths(self.main, 0, 256)
+            self._lengths(self.main, 256, len(self.main))
+            self._lengths(self.length, 0, 249)
+            self.trees = _huffman(self.main), _huffman(self.length), aligned
+        else:
+            raise ValueError("bad block type")
+
+    def frame(self, src: bytes, want: int) -> bytes:
+        self.src, self.pos, self.acc, self.nbit, self.over = src, 0, 0, 0, 0
+        if self.first:
+            self.first = False
+            if self._bits(1):
+                self.e8size = self._bits(16) << 16 | self._bits(16)
+        win = self.win
+        if len(win) > 2 * self.size:
+            del win[:len(win) - self.size]
+        begin, end = len(win), len(win) + want
+        while len(win) < end:
+            if not self.left:
+                self._block()
+                continue
+            n = min(self.left, end - len(win))
+            if self.kind == 3:
+                raw = self.src[self.pos:self.pos + n]
+                if len(raw) < n:
+                    raise ValueError("data ends early")
+                win += raw
+                self.pos += n
+            else:
+                self._codes(len(win) + n)
+            self.left -= n
+        if self.pad and not self.left and self.pos < len(src):
+            self.pos, self.pad = self.pos + 1, False
+        if self.pos - 2 * (self.nbit // 16) > len(src):
+            raise ValueError("data ends early")
+        out = bytes(win[begin:])
+        base, self.frames = self.frames * 32768, self.frames + 1
+        return self._untranslate(out, base) if self.e8size and self.frames <= 32768 and want > 10 else out
+
+    def _codes(self, stop: int):
+        win, rep, (main, length, aligned) = self.win, self.rep, self.trees
+        while len(win) < stop:
+            s = self._sym(main)
+            if s < 256:
+                win.append(s)
+                continue
+            s -= 256
+            n, slot = s & 7, s >> 3
+            if n == 7:
+                n += self._sym(length)
+            n += 2
+            if slot < 3:
+                off = rep[slot]
+                rep[slot] = rep[0]
+            else:
+                extra = LZX_EXTRA[slot]
+                if aligned is not None and extra >= 3:
+                    off = LZX_BASE[slot] - 2 + (self._bits(extra - 3) << 3) + self._sym(aligned)
+                else:
+                    off = LZX_BASE[slot] - 2 + self._bits(extra)
+                rep[2], rep[1] = rep[1], rep[0]
+            rep[0] = off
+            if not 0 < off <= min(len(win), self.size) or len(win) + n > stop:
+                raise ValueError("match out of range")
+            if off >= n:
+                win += win[len(win) - off:len(win) - off + n]
+            else:
+                win += (win[-off:] * (n // off + 1))[:n]
+
+    def _untranslate(self, out: bytes, base: int) -> bytes:
+        """The packer may turn the targets of x86 calls into absolute ones; turn them back."""
+        buf, i, last = bytearray(out), out.find(b"\xe8"), len(out) - 10
+        while 0 <= i < last:
+            v, here = struct.unpack_from("<i", buf, i + 1)[0], base + i
+            if -here <= v < self.e8size:
+                struct.pack_into("<I", buf, i + 1, (v - here if v >= 0 else v + self.e8size) & 0xFFFFFFFF)
+            i = buf.find(b"\xe8", i + 5)
+        return bytes(buf)
+
+
+def _cab_blocks(ctx: Ctx, data: bytes, coff: int, ndata: int, method: int, res: int, bits: int = 0):
     pos, window = coff, b""
+    lzx = _Lzx(bits, ctx.tick) if method == 3 else None
     for _ in range(ndata):
         if pos + 8 + res > len(data):
             raise ArchiveProblem("corrupt", "cab: data block truncated")
@@ -864,6 +1302,12 @@ def _cab_blocks(ctx: Ctx, data: bytes, coff: int, ndata: int, method: int, res: 
             if cb_data != cb_uncomp:
                 raise ArchiveProblem("corrupt", "cab: stored block size mismatch")
             out = bytes(raw)
+        elif lzx is not None:
+            ctx.tick()
+            try:
+                out = lzx.frame(bytes(raw), cb_uncomp)
+            except (IndexError, ValueError) as e:
+                raise ArchiveProblem("corrupt", f"cab: LZX data error: {e}") from None
         else:
             if raw[:2] != b"CK":
                 raise ArchiveProblem("corrupt", "cab: MSZIP block signature missing")

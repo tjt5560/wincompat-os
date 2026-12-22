@@ -19,11 +19,11 @@ Consumers must ignore unknown fields.
 |---|---|---|
 | `path` | string | file as given |
 | `verdict` | string | `clean`, `malicious`, `unscannable`, `skipped` or `error` (below) |
-| `detections` | array | `{"engine": "yara"\|"sha256", "name": string, "member"?: string}`; `member` is present when the hit was inside an archive and is the member path with `!` between nesting levels, for example `outer.zip!inner.7z!dir/file.exe` |
+| `detections` | array | `{"engine": "yara"\|"sha256", "name": string, "member"?: string}`; `member` is present when the hit was inside an archive and is the member path with `!` between nesting levels, for example `outer.zip!inner.7z!dir/file.exe`. An archive behind other data shows as `(7z at 45568)!file.exe` (byte offset), and packed data that no entry lists as `(unlisted data)` |
 | `sha256` | string or null | hash of the whole file |
 | `size`, `ms`, `pe` | | as before (`pe` only for PE files) |
 | `reason`, `reason_code` | string | for `unscannable`, `skipped`, `error`: human text and (unscannable only) the stable code |
-| `archive` | object | present only for zip/7z/cab: `format`, `members` (scanned), `expanded_bytes`, `max_depth`, and `problems` (array of `{"code", "reason", "member"?}`) when something could not be inspected |
+| `archive` | object | present only for zip/7z/cab and files with one inside: `format`, `embedded` (how many archives were found behind other data; absent if the file itself is one), `members` (scanned), `expanded_bytes`, `max_depth`, and `problems` (array of `{"code", "reason", "member"?}`) when something could not be inspected |
 | `quarantined_as`, `quarantine_error` | string | with `--quarantine` |
 
 ## Verdicts
@@ -66,7 +66,7 @@ decompressor; sizes declared in headers are used only to reject early, never to 
 | total expanded bytes over the whole tree | 256 MiB | `limit_expanded` |
 | one member | 64 MiB | `limit_member` |
 | expanded : compressed ratio, enforced once 8 MiB have been produced | 200 : 1 | `limit_ratio` |
-| wall-clock per top-level file | 60 s | `limit_time` |
+| wall-clock per top-level file | 60 s (12 s in the broker's engine) | `limit_time` |
 | codec dictionary (LZMA/LZMA2) | 64 MiB | `limit_memory` |
 | 7z header size | 16 MiB | `corrupt` |
 

@@ -158,7 +158,7 @@ def main(argv=None) -> int:
     except ws.RuleError as e:
         ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False, "error": str(e)})
         return 2
-    limits = ws.ascan.Limits()
+    limits = ws.ascan.Limits(max_seconds=12.0)     # answer before the broker gives up (20 s) and kills us
     try:
         warm_up(rules, hashes, limits)
         status = {} if a.no_sandbox else sandbox.apply(address_space_mb=a.as_mb, require_uid_drop=a.require_uid_drop)
