@@ -5,7 +5,7 @@
 - proposing team: Kernel
 - teams affected: Shell (session command, packages), Compat (Windows app windows), Security (what apps may reach on the
   desktop), Testing (screenshot test)
-- status: approved in direction; all four teams have answered; not to be built yet (see the ruling)
+- status: accepted for testing only; build code is in, the image isn't built or booted yet
 
 ## Problem
 
@@ -43,12 +43,15 @@ through wlroots and Mesa. 32-bit graphics libraries would add another 216 MiB, s
 
 **How the session starts**
 
-1. `graphical.target` starts `wcos-desktop.service`, a system unit with `User=wcos-user`, `PAMName=login` and `TTYPath=/dev/tty1`.
-   It replaces the login prompt on that terminal. Its input is `StandardInput=null` and its output goes to the journal, so `tty1`
+1. `graphical.target` starts `wcos-desktop.service`, a system unit with `User=wcos-user`, `PAMName=wcos-desktop` and `TTYPath=/dev/tty1`.
+   (The image has no `login` PAM file, so it brings its own, which refuses every password sign-in.)
+   It replaces the login prompt on that terminal. Its input is `StandardInput=null` and its output goes to the journal and the serial console, so `tty1`
    only names the screen for `logind` and isn't the session's controlling terminal. Otherwise a Windows app started from the
    desktop could inherit it and type into it.
 2. PAM registers the session with `systemd-logind` on `seat0`. That creates `/run/user/<uid>` and the user's D-Bus session.
-3. The unit runs `labwc -S <shell command>`. Shell owns that command and labwc's settings.
+3. The unit runs `labwc -C /usr/share/wcos/labwc -S /usr/libexec/wcos/wcos-desktop-session`. Shell owns that command and labwc's
+   settings (`shell/session/`). Until the real shell may go in, `/usr/libexec/wcos/wcos-shell` is a placeholder that fills the screen
+   with four colours.
 4. The unit uses `Restart=always`, up to 5 times in 60 s. `labwc` exits with code 0 when its `-S` command ends, so `on-failure`
    wouldn't bring the desktop back. Shell's start command restarts the shell after a crash, and exits if it keeps crashing
    so `systemd` takes over. The serial console and the existing self-test keep working either way.
@@ -114,8 +117,8 @@ screenshot briefly, because a frame can reach the screen slightly after its line
    terminal, and can't type into `tty1`. A control case on a scratch terminal, where typing works, shows the test can tell
    the difference. With `CONFIG_LEGACY_TIOCSTI` off, the control has to run on a kernel that still has it.
 
-**Order:** this note accepted, licences approved, Phase 2 sign-off runs done, then a first boot with labwc and the spike's
-GTK taskbar. Shell's real taskbar and Start menu replace it when ready. Only then can criterion 1 be met.
+**Order:** this note accepted, licences approved, Phase 2 sign-off runs done, then a first boot with labwc and the coloured
+placeholder. Shell's real taskbar and Start menu replace it when ready. Only then can criterion 1 be met.
 
 ## Objection round
 
@@ -136,4 +139,6 @@ the coordinator gives the final go-ahead.
 - `grim` stays out; the test uses QEMU's `screendump`.
 - The image is for testing only. Release packaging must refuse it, with a test.
 - Windows apps get no display access in this version. The isolation note comes first.
+- Final go-ahead given on Dec 22, 2026, 8:22 AM ET. The taskbar stays out until its maximised-window check passes. Windows apps
+  stay off until Notepad++ opens through the restricted socket (DN-0003).
 - `liblzo2` is accepted for this testing-only image. It joins the GTK licence review that blocks a public release.
