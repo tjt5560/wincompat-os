@@ -19,7 +19,7 @@ NAMES = {
     "C9": "IME", "C10": "Foreign-toplevel", "C11": "Scaling 100/150/200%",
     "C12": "Runtime disk footprint", "C13": "Licence fit", "C14": "Maintenance / language fit",
 }
-GATES = ["G1", "G2", "G3", "G4", "G5"]
+GATES = ["G1", "G2", "G3", "G4", "G5", "G6"]
 
 # (threshold, points) bands, lower is better; first band whose threshold is >= value wins.
 BANDS = {

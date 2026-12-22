@@ -26,10 +26,11 @@ qml6-module-qtquick-layouts labwc grim wlr-randr wtype at-spi2-core python3-pyat
 ## Run
 
     python3 shell/spike/harness/spike_harness.py --candidates gtk,qt,iced --startup-runs 20 --repeats 5
+    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt,iced --edges   # gate G6 only
     python3 shell/spike/harness/spike_harness.py --score shell/spike/results/<run-id>
 
 Environment knobs shared by all prototypes: WCOS_SPIKE_TIME=HH:MM, WCOS_SPIKE_OPEN=1,
-WCOS_SPIKE_RTL=1, WCOS_SPIKE_SCROLL=1. Each prints SPIKE_READY <monotonic ns> after the
+WCOS_SPIKE_RTL=1, WCOS_SPIKE_SCROLL=1, WCOS_SPIKE_EDGE=bottom|top|left|right. Each prints SPIKE_READY <monotonic ns> after the
 taskbar's first frame.
 
 ## Test

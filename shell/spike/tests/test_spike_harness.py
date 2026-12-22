@@ -131,6 +131,28 @@ class TestRawMetrics(unittest.TestCase):
             self.assertFalse(s["results"][0]["eligible"])
 
 
+class TestEdges(unittest.TestCase):
+    LINE = "[1.0] {Default Queue}  -> zwlr_layer_surface_v1#%d.%s(%d)\n"
+
+    def log(self, bar, zone, popup):
+        return (self.LINE % (30, "set_anchor", bar) + self.LINE % (30, "set_exclusive_zone", zone)
+                + self.LINE % (40, "set_anchor", popup))
+
+    def test_each_edge_accepts_only_its_own_anchors(self):
+        logs = {e: self.log(*v) for e, v in spike_harness.EDGES.items()}
+        for edge in spike_harness.EDGES:
+            for other, log in logs.items():
+                self.assertEqual(spike_harness.check_edge_log(edge, log)["ok"], edge == other,
+                                 (edge, other))
+
+    def test_wrong_zone_or_no_layer_surface_fails(self):
+        self.assertFalse(spike_harness.check_edge_log("left", self.log(7, 48, 5))["ok"])
+        self.assertFalse(spike_harness.check_edge_log("bottom", "")["ok"])
+
+    def test_g6_is_a_gate(self):
+        self.assertIn("G6", scoring.GATES)
+
+
 class TestProcHelpers(unittest.TestCase):
     def test_memory_of_self(self):
         m = spike_harness.tree_mem_kib(os.getpid())

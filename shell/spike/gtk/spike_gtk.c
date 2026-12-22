@@ -20,6 +20,10 @@ static GtkStringList *model = NULL;
 static GtkCustomFilter *filter = NULL;
 static char query[256] = "";
 static gboolean rtl = FALSE, scroll_bench = FALSE;
+/* WCOS_SPIKE_EDGE: which screen edge the taskbar sits on (gate G6). */
+static GtkLayerShellEdge edge = GTK_LAYER_SHELL_EDGE_BOTTOM;
+#define VERTICAL (edge == GTK_LAYER_SHELL_EDGE_LEFT || edge == GTK_LAYER_SHELL_EDGE_RIGHT)
+#define BAR_THICKNESS (VERTICAL ? 160 : 48)
 
 static const char *CSS =
   "window { background-color: rgba(31,42,58,0.95); color: #eef2f7; font-family: Inter; font-size: 14px; }"
@@ -127,10 +131,13 @@ static void build_popup(GtkApplication *app) {
     gtk_window_set_decorated(GTK_WINDOW(popup), FALSE);
     gtk_layer_init_for_window(GTK_WINDOW(popup));
     gtk_layer_set_layer(GTK_WINDOW(popup), GTK_LAYER_SHELL_LAYER_TOP);
-    gtk_layer_set_anchor(GTK_WINDOW(popup), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(popup), rtl ? GTK_LAYER_SHELL_EDGE_RIGHT : GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
-    gtk_layer_set_margin(GTK_WINDOW(popup), GTK_LAYER_SHELL_EDGE_BOTTOM, 6);
-    gtk_layer_set_margin(GTK_WINDOW(popup), rtl ? GTK_LAYER_SHELL_EDGE_RIGHT : GTK_LAYER_SHELL_EDGE_LEFT, 6);
+    /* Next to the bar, at the end where Start is. */
+    GtkLayerShellEdge side = VERTICAL ? GTK_LAYER_SHELL_EDGE_TOP
+        : rtl ? GTK_LAYER_SHELL_EDGE_RIGHT : GTK_LAYER_SHELL_EDGE_LEFT;
+    gtk_layer_set_anchor(GTK_WINDOW(popup), edge, TRUE);
+    gtk_layer_set_anchor(GTK_WINDOW(popup), side, TRUE);
+    gtk_layer_set_margin(GTK_WINDOW(popup), edge, 6);
+    gtk_layer_set_margin(GTK_WINDOW(popup), side, 6);
     gtk_layer_set_keyboard_mode(GTK_WINDOW(popup), GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND);
     gtk_layer_set_namespace(GTK_WINDOW(popup), "wcos-spike-start");
     gtk_window_set_default_size(GTK_WINDOW(popup), 420, 560);
@@ -183,17 +190,20 @@ static void activate(GtkApplication *app, gpointer d) {
     gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
     gtk_layer_init_for_window(GTK_WINDOW(win));
     gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_TOP);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
-    gtk_layer_set_exclusive_zone(GTK_WINDOW(win), 48);
+    gtk_layer_set_anchor(GTK_WINDOW(win), edge, TRUE);
+    gtk_layer_set_anchor(GTK_WINDOW(win), VERTICAL ? GTK_LAYER_SHELL_EDGE_TOP : GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+    gtk_layer_set_anchor(GTK_WINDOW(win), VERTICAL ? GTK_LAYER_SHELL_EDGE_BOTTOM : GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+    gtk_layer_set_exclusive_zone(GTK_WINDOW(win), BAR_THICKNESS);
     gtk_layer_set_keyboard_mode(GTK_WINDOW(win), GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND);
     gtk_layer_set_namespace(GTK_WINDOW(win), "wcos-spike-taskbar");
-    gtk_window_set_default_size(GTK_WINDOW(win), -1, 48);
+    gtk_window_set_default_size(GTK_WINDOW(win), VERTICAL ? BAR_THICKNESS : -1, VERTICAL ? -1 : BAR_THICKNESS);
 
     GtkWidget *row = gtk_center_box_new();
-    GtkWidget *left = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkOrientation dir = VERTICAL ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(row), dir);
+    GtkWidget *left = gtk_box_new(dir, 4);
     gtk_widget_set_margin_start(left, 6);
+    if (VERTICAL) { gtk_widget_set_margin_end(left, 6); gtk_widget_set_margin_top(left, 6); }
     GtkWidget *start = gtk_button_new();
     gtk_widget_set_name(start, "start");
     gtk_widget_set_valign(start, GTK_ALIGN_CENTER);
@@ -216,7 +226,8 @@ static void activate(GtkApplication *app, gpointer d) {
     gtk_center_box_set_start_widget(GTK_CENTER_BOX(row), left);
     clock_label = gtk_label_new("");
     gtk_accessible_update_property(GTK_ACCESSIBLE(clock_label), GTK_ACCESSIBLE_PROPERTY_LABEL, "Clock", -1);
-    gtk_widget_set_margin_end(clock_label, 14);
+    if (VERTICAL) gtk_widget_set_margin_bottom(clock_label, 14);
+    else gtk_widget_set_margin_end(clock_label, 14);
     gtk_center_box_set_end_widget(GTK_CENTER_BOX(row), clock_label);
     update_clock();
     if (!g_getenv("WCOS_SPIKE_TIME")) g_timeout_add_seconds(30, clock_tick, NULL);
@@ -232,6 +243,10 @@ static void activate(GtkApplication *app, gpointer d) {
 int main(int argc, char **argv) {
     rtl = g_getenv("WCOS_SPIKE_RTL") != NULL;
     scroll_bench = g_getenv("WCOS_SPIKE_SCROLL") != NULL;
+    const char *e = g_getenv("WCOS_SPIKE_EDGE");
+    if (g_strcmp0(e, "top") == 0) edge = GTK_LAYER_SHELL_EDGE_TOP;
+    else if (g_strcmp0(e, "left") == 0) edge = GTK_LAYER_SHELL_EDGE_LEFT;
+    else if (g_strcmp0(e, "right") == 0) edge = GTK_LAYER_SHELL_EDGE_RIGHT;
     fill_model();
     GtkApplication *app = gtk_application_new("org.wcos.spike.gtk", G_APPLICATION_NON_UNIQUE);
     g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);

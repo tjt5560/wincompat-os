@@ -10,16 +10,23 @@ Rectangle {
     readonly property color fg: "#eef2f7"
     readonly property color accent: "#5fb3a1"
 
-    RowLayout {
+    GridLayout {
+        flow: Spike.vertical ? GridLayout.TopToBottom : GridLayout.LeftToRight
+        columns: Spike.vertical ? 1 : -1
+        rows: Spike.vertical ? -1 : 1
         anchors.fill: parent
         anchors.leftMargin: 6
-        anchors.rightMargin: 14
-        spacing: 4
+        anchors.rightMargin: Spike.vertical ? 6 : 14
+        anchors.topMargin: Spike.vertical ? 6 : 0
+        anchors.bottomMargin: Spike.vertical ? 14 : 0
+        columnSpacing: 4
+        rowSpacing: 4
         layoutDirection: Spike.rtl ? Qt.RightToLeft : Qt.LeftToRight
 
         Button {
             id: startBtn
             Layout.alignment: Qt.AlignVCenter
+            Layout.fillWidth: Spike.vertical
             onClicked: Spike.togglePopup()
             Accessible.role: Accessible.Button
             Accessible.name: "Start"
@@ -36,6 +43,7 @@ Rectangle {
             model: ["Files", "Notes", "Settings"]
             Button {
                 Layout.alignment: Qt.AlignVCenter
+                Layout.fillWidth: Spike.vertical
                 text: modelData
                 Accessible.name: modelData
                 background: Rectangle { radius: 6; color: hovered ? Qt.rgba(95/255, 179/255, 161/255, 0.25) : "transparent" }
@@ -43,14 +51,14 @@ Rectangle {
                 leftPadding: 12; rightPadding: 12
             }
         }
-        Item { Layout.fillWidth: true }
+        Item { Layout.fillWidth: !Spike.vertical; Layout.fillHeight: Spike.vertical }
         Text {
             text: Spike.clockText
             color: root.fg
             font.family: "Inter"; font.pixelSize: 14
             Accessible.role: Accessible.StaticText
             Accessible.name: "Clock " + text
-            Layout.alignment: Qt.AlignVCenter
+            Layout.alignment: Spike.vertical ? Qt.AlignHCenter : Qt.AlignVCenter
         }
     }
 }

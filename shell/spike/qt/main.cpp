@@ -33,6 +33,7 @@ static qint64 mono_ns() {
 class Spike : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool rtl READ rtl CONSTANT)
+    Q_PROPERTY(bool vertical READ vertical CONSTANT)
     Q_PROPERTY(bool openAtStart READ openAtStart CONSTANT)
     Q_PROPERTY(bool scrollBench READ scrollBench CONSTANT)
     Q_PROPERTY(QString clockText READ clockText NOTIFY clockChanged)
@@ -42,6 +43,7 @@ public:
         open_ = qEnvironmentVariableIsSet("WCOS_SPIKE_OPEN");
         scroll_ = qEnvironmentVariableIsSet("WCOS_SPIKE_SCROLL");
         fixed_ = qEnvironmentVariable("WCOS_SPIKE_TIME");
+        edge_ = qEnvironmentVariable("WCOS_SPIKE_EDGE");
         if (fixed_.isEmpty()) {
             auto *t = new QTimer(this);
             connect(t, &QTimer::timeout, this, &Spike::clockChanged);
@@ -49,6 +51,13 @@ public:
         }
     }
     bool rtl() const { return rtl_; }
+    // WCOS_SPIKE_EDGE: which screen edge the taskbar sits on (gate G6).
+    bool vertical() const { return edge_ == "left" || edge_ == "right"; }
+    LayerShellQt::Window::Anchor edge() const {
+        using LW = LayerShellQt::Window;
+        return edge_ == "top" ? LW::AnchorTop : edge_ == "left" ? LW::AnchorLeft
+             : edge_ == "right" ? LW::AnchorRight : LW::AnchorBottom;
+    }
     bool openAtStart() const { return open_; }
     bool scrollBench() const { return scroll_; }
     QString clockText() const {
@@ -72,7 +81,7 @@ signals:
     void clockChanged();
 private:
     bool rtl_ = false, open_ = false, scroll_ = false, ready_ = false;
-    QString fixed_;
+    QString fixed_, edge_;
 };
 
 static QQuickItem *loadContent(QQmlEngine *engine, const char *url) {
@@ -97,13 +106,15 @@ int main(int argc, char **argv) {
     QQuickView bar;
     bar.setColor(Qt::transparent);
     bar.setResizeMode(QQuickView::SizeRootObjectToView);
-    bar.resize(1280, 48);
+    const int thickness = spike.vertical() ? 160 : 48;
+    bar.resize(spike.vertical() ? thickness : 1280, spike.vertical() ? 800 : thickness);
     auto *lb = LW::get(&bar);
     lb->setLayer(LW::LayerTop);
     lb->setScope("wcos-spike-taskbar");
     lb->setKeyboardInteractivity(LW::KeyboardInteractivityOnDemand);
-    lb->setAnchors(LW::Anchors(LW::AnchorBottom | LW::AnchorLeft | LW::AnchorRight));
-    lb->setExclusiveZone(48);
+    lb->setAnchors(spike.vertical() ? (LW::Anchors(LW::AnchorTop) | LW::AnchorBottom | spike.edge())
+                                    : (LW::Anchors(LW::AnchorLeft) | LW::AnchorRight | spike.edge()));
+    lb->setExclusiveZone(thickness);
     QQuickItem *barContent = loadContent(&engine, "qrc:/spike/Taskbar.qml");
     if (!barContent) return 1;
     barContent->setParentItem(bar.contentItem());
@@ -121,10 +132,10 @@ int main(int argc, char **argv) {
     lp->setLayer(LW::LayerTop);
     lp->setScope("wcos-spike-start");
     lp->setKeyboardInteractivity(LW::KeyboardInteractivityOnDemand);
-    lp->setAnchors(LW::Anchors(LW::AnchorBottom | (spike.rtl() ? LW::AnchorRight : LW::AnchorLeft)));
-    QMargins m(0, 0, 0, 6);
-    if (spike.rtl()) m.setRight(6); else m.setLeft(6);
-    lp->setMargins(m);
+    // Next to the bar, at the end where Start is. Margins only apply on anchored edges.
+    lp->setAnchors(LW::Anchors(spike.edge()) |
+                   (spike.vertical() ? LW::AnchorTop : spike.rtl() ? LW::AnchorRight : LW::AnchorLeft));
+    lp->setMargins(QMargins(6, 6, 6, 6));
     QQuickItem *popupContent = loadContent(&engine, "qrc:/spike/StartPopup.qml");
     if (!popupContent) return 1;
     popupContent->setParentItem(popup.contentItem());

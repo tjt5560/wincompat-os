@@ -2,7 +2,8 @@
 
 - Date: 2026-12-21 (America/Toronto)
 - Rubric: [RUBRIC.md](RUBRIC.md), fixed in bf8cdd7 and corrected in a0f33fa (weights summed to 97;
-  C1, C2 and C5 raised by 1), both before any measurement.
+  C1, C2 and C5 raised by 1), both before any measurement. Changed once more in 9b0e78b, **after**
+  the trial runs below and before any final run: gate G6 (all four screen edges) added.
 - **Status: NOT FINISHED. No final measurement has been run.** The numbers below come from short
   trial runs of the harness while another team's QEMU run was active, so they are **non-final**.
   The iced (Rust) prototype is written but **not built**, because the box heavy-job slot was not
@@ -66,12 +67,17 @@ Startup: 3 runs (rubric asks >= 20). Other metrics: 1 run (rubric asks >= 5). Id
 | Check | GTK 4 | Qt 6/QML | iced |
 |---|---|---|---|
 | G2 layer-shell + exclusive zone 48 | yes: get_layer_surface, set_anchor(14), set_exclusive_zone(48) in WAYLAND_DEBUG | yes, same requests | not built |
+| G6 four edges (2026-12-22) | pass: bottom, top, left and right each request the right anchors and zone (48, or 160 vertical); screenshots show bar and popup in place | pass, same | not built |
 | Maximised test window respects exclusive zone | untested (no terminal client installed) | untested | untested |
 | AT-SPI (pyatspi) | Start, Files, Notes, Settings buttons named; clock label "09:41"; search entry "Search apps"; list "Apps"; 21 list items | Start, Files, Notes, Settings buttons named; "Clock 09:41"; search field "Search apps" (role text); list "Apps"; 31 list items after 8add09b | not built |
 | RTL (WCOS_SPIKE_RTL=1) | taskbar mirrored (Start right, clock left), popup on the right, Arabic placeholder joined; list rows stay left-aligned | same, and list rows right-aligned | not built |
 | IME (text-input-v3) | object created with popup open; no enable() seen in the log | same | not built |
 | Scaling 100/150/200% | bar height 48 / 72 / 96 px, text crisp | same | not built |
 | Foreign-toplevel | not bound by the prototype | not bound | not built |
+
+G6 note: raw files are in shell/spike/results/edges-20261222/ (git-ignored). Checked at 100% and
+left-to-right only; a vertical bar with RTL or at 150/200% is untested. No window was opened
+against the reserved space.
 
 Scaling note: the 560 px popup is taller than the logical screen at 150% (533 px) and 200%
 (400 px) of a 1280x800 output, so its top is cut off in both toolkits. The bar itself scales

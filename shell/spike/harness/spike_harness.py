@@ -341,6 +341,32 @@ def run_wayland_debug(sess: Session, cand: str, binary: str, outdir: str) -> dic
             "log": os.path.relpath(out, SPIKE)}
 
 
+# zwlr_layer_surface_v1 anchor bits: top 1, bottom 2, left 4, right 8.
+# edge: (bar anchors, exclusive zone, popup anchors)
+EDGES = {"bottom": (2 | 4 | 8, 48, 2 | 4), "top": (1 | 4 | 8, 48, 1 | 4),
+         "left": (1 | 2 | 4, 160, 1 | 4), "right": (1 | 2 | 8, 160, 1 | 8)}
+
+
+def check_edge_log(edge: str, log: str) -> dict:
+    """Gate G6, protocol half: anchors and exclusive zone requested for this edge."""
+    bar, zone, popup = EDGES[edge]
+    anchors = [int(x) for x in re.findall(r"zwlr_layer_surface_v1#\d+\.set_anchor\((\d+)\)", log)]
+    zones = [int(x) for x in re.findall(r"zwlr_layer_surface_v1#\d+\.set_exclusive_zone\((-?\d+)\)", log)]
+    return {"anchors": anchors, "zones": zones,
+            "ok": bar in anchors and popup in anchors and zone in zones}
+
+
+def run_edges(cand: str, binary: str, outdir: str) -> dict:
+    res = {}
+    for edge in EDGES:
+        with Session() as sess:
+            shot = run_open(sess, cand, binary, outdir,
+                            {"WCOS_SPIKE_EDGE": edge, "WAYLAND_DEBUG": "1"}, f"edge-{edge}")
+        log = "\n".join(read_lines(os.path.join(outdir, f"{cand}-edge-{edge}.log")))
+        res[edge] = dict(check_edge_log(edge, log), screenshot=shot["screenshot"])
+    return res
+
+
 def run_search(sess: Session, cand: str, binary: str, outdir: str, script: str) -> dict:
     """Type a fixed script into the search field with wtype and collect per-keystroke latency."""
     out = os.path.join(outdir, f"{cand}-search.log")
@@ -447,6 +473,7 @@ def measure_candidate(cand: str, binary: str, outdir: str, args) -> dict:
             r = subprocess.run(["wlr-randr"], env=sess.env, capture_output=True, text=True).stdout
             scales[label]["output"] = r.strip()
     res["scales"] = scales
+    res["edges"] = run_edges(cand, binary, outdir)
     res["load1_end"] = loadavg()
     res["heavy_jobs_at_end"] = heavy_jobs()
     res["non_final"] = bool(res["heavy_jobs_at_start"] or res["heavy_jobs_at_end"])
@@ -460,7 +487,8 @@ def main():
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--idle-seconds", type=float, default=30)
     ap.add_argument("--scroll-seconds", type=float, default=7)
-    ap.add_argument("--search-script", default="app 01 fj")
+    ap.add_argument("--search-script", default="app 0005 fjo")
+    ap.add_argument("--edges", action="store_true", help="only run the four-edge gate G6 (not timed)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--score", default=None, help="score an existing results directory")
     ap.add_argument("--manual", default=os.path.join(HERE, "manual_scores.json"))
@@ -476,6 +504,13 @@ def main():
             print(f"{cand}: binary missing at {binary}; skipped", file=sys.stderr)
             continue
         print(f"== {cand} (load {loadavg():.2f})", flush=True)
+        if args.edges:
+            edges = run_edges(cand, binary, outdir)
+            with open(os.path.join(outdir, f"{cand}-edges.json"), "w") as f:
+                json.dump(edges, f, indent=1)
+            for edge, r in edges.items():
+                print(f"   {edge}: protocol {'ok' if r['ok'] else 'FAIL'} anchors={r['anchors']} zones={r['zones']}")
+            continue
         res = measure_candidate(cand, binary, outdir, args)
         with open(os.path.join(outdir, f"{cand}.json"), "w") as f:
             json.dump(res, f, indent=1)

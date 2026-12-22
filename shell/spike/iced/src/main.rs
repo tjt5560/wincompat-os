@@ -53,6 +53,19 @@ fn env_set(k: &str) -> bool {
     std::env::var_os(k).is_some()
 }
 
+/// WCOS_SPIKE_EDGE: which screen edge the taskbar sits on (gate G6).
+fn edge() -> Anchor {
+    match std::env::var("WCOS_SPIKE_EDGE").as_deref() {
+        Ok("top") => Anchor::Top,
+        Ok("left") => Anchor::Left,
+        Ok("right") => Anchor::Right,
+        _ => Anchor::Bottom,
+    }
+}
+fn vertical() -> bool {
+    edge() == Anchor::Left || edge() == Anchor::Right
+}
+
 fn items() -> Vec<String> {
     (0..N_ITEMS)
         .map(|i| format!("App {:04} {}", i, WORDS[i % 16]))
@@ -181,14 +194,17 @@ impl Spike {
         let id = iced::window::Id::unique();
         self.windows.push((id, Kind::Popup));
         self.popup_open = true;
-        let side = if self.rtl { Anchor::Right } else { Anchor::Left };
+        let side = if vertical() {
+            Anchor::Top
+        } else if self.rtl { Anchor::Right } else { Anchor::Left };
         Task::done(Message::NewLayerShell {
             settings: NewLayerShellSettings {
                 size: Some((420, 560)),
                 exclusive_zone: None,
-                anchor: Anchor::Bottom | side,
+                anchor: edge() | side,
                 layer: Layer::Top,
-                margin: Some(if self.rtl { (0, 6, 6, 0) } else { (0, 0, 6, 6) }),
+                // Margins only apply on anchored edges.
+                margin: Some((6, 6, 6, 6)),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 use_last_output: false,
                 events_transparent: false,
@@ -317,6 +333,26 @@ impl Spike {
     }
 
     fn view_bar(&self) -> Element<'_, Message> {
+        if vertical() {
+            return container(
+                column![
+                    self.bar_button("Start", Message::ToggleStart, true),
+                    self.bar_button("Files", Message::WindowButton("Files"), false),
+                    self.bar_button("Notes", Message::WindowButton("Notes"), false),
+                    self.bar_button("Settings", Message::WindowButton("Settings"), false),
+                    Space::with_height(Length::Fill),
+                    clock_el(&self.clock),
+                ]
+                .spacing(4)
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding([14, 6]),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style { background: Some(bg().into()), text_color: Some(fg()), ..Default::default() })
+            .into();
+        }
         let mut left = row![
             self.bar_button("Start", Message::ToggleStart, true),
             self.bar_button("Files", Message::WindowButton("Files"), false),
@@ -403,9 +439,10 @@ fn main() -> Result<(), iced_layershell::Error> {
         .style(Spike::style)
         .settings(MainSettings {
             layer_settings: LayerShellSettings {
-                size: Some((0, 48)),
-                exclusive_zone: 48,
-                anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+                size: Some(if vertical() { (160, 0) } else { (0, 48) }),
+                exclusive_zone: if vertical() { 160 } else { 48 },
+                anchor: edge()
+                    | if vertical() { Anchor::Top | Anchor::Bottom } else { Anchor::Left | Anchor::Right },
                 layer: Layer::Top,
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 start_mode: StartMode::Active,
