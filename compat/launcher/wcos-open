@@ -7,6 +7,9 @@
   wcos-open later EXE                      "Not now": don't ask again until the app's status changes
   wcos-open mute EXE | unmute EXE          never show the question or the crash notice for this app
 
+While the app runs, the desktop can send this process SIGUSR1 ("is it responding?") or SIGUSR2 ("the user chose
+End app"). Any other signal, such as SIGTERM at sign-out, is passed on and never counts as a crash.
+
 Prints one JSON object per line on stdout. Runs as the desktop user. It never starts Wine: every start goes
 through wcos-run, so the scan runs every time, and nothing here can skip it or answer for it.
 What it remembers stays in the user's state folder, without file paths.
@@ -14,6 +17,8 @@ What it remembers stays in the user's state folder, without file paths.
 import fcntl, hashlib, json, os, re, selectors, signal, subprocess, sys, time
 
 WCOS_RUN = "/usr/bin/wcos-run"
+HUNG = "/usr/lib/wcos/wcos-hung.exe"        # asks Wine whether an app's windows respond (compat/launcher/hung/)
+HUNG_WAIT = 15                              # seconds, then the answer is "can't tell"
 DATA = "/usr/share/wcos/compat_center.json"
 WINDOW, LIMIT = 600, 2                      # a notice after 2 crashes within 10 minutes
 ASK = ("unstable", "not_working")
@@ -90,11 +95,48 @@ class State:
             os.close(self.lock)
 
 
+class Probe:
+    """One question to Wine: does this app respond? It is started through wcos-run like any other program."""
+    def __init__(self, exe):
+        self.end = time.monotonic() + HUNG_WAIT
+        self.child = None
+        if os.path.isfile(HUNG):
+            self.child = subprocess.Popen([WCOS_RUN, "--", HUNG, os.path.basename(exe)], stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            os.set_blocking(self.child.stdout.fileno(), False)
+
+    def done(self):
+        return self.child is None or self.child.poll() is not None or time.monotonic() > self.end
+
+    def answer(self):
+        """True: it responds. False: it is stuck. None: can't tell."""
+        if self.child is None:
+            return None
+        out = b""
+        if self.child.poll() == 0:
+            try:
+                out = os.read(self.child.stdout.fileno(), 65536)    # no waiting for the end of the pipe, as in run()
+            except BlockingIOError:
+                pass
+        self.stop()
+        return {b"wcos-hung: responding": True, b"wcos-hung: hung": False}.get(out.strip())
+
+    def stop(self):
+        if self.child and self.child.poll() is None:
+            self.child.terminate()
+        if self.child:
+            self.child.stdout.close()
+
+
 def run(exe, args):
-    """Start the app through wcos-run and wait. -> (exit code, crashed, refused, block reason)"""
+    """Start the app through wcos-run and wait. -> (exit code, crashed, refused, block reason, ended by user, stuck)"""
+    wanted = {"check": False, "end": False}
+    signal.signal(signal.SIGUSR1, lambda *_: wanted.update(check=True))
+    signal.signal(signal.SIGUSR2, lambda *_: wanted.update(end=True))
     child = subprocess.Popen([WCOS_RUN, "--", exe] + args, stdin=subprocess.DEVNULL, stdout=2, stderr=subprocess.PIPE)
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda n, _: child.poll() is None and child.send_signal(n))
+    probe, ended, stuck = None, False, False
     seen = {"crashed": False, "refused": False, "reason": ""}
     fd, rest = child.stderr.fileno(), b""
     os.set_blocking(fd, False)
@@ -129,16 +171,26 @@ def run(exe, args):
     with selectors.DefaultSelector() as sel:
         sel.register(fd, selectors.EVENT_READ)
         while child.poll() is None:
-            if sel.get_map():
-                if sel.select(0.2) and not drain():
-                    sel.unregister(fd)
-            else:
-                child.wait()
+            if sel.select(0.2) and not drain():
+                sel.unregister(fd)
+            if (wanted["check"] or wanted["end"]) and not probe:
+                probe = Probe(exe)
+            if probe and probe.done():
+                responding, probe = probe.answer(), None
+                if wanted["check"]:
+                    emit("responding", responding=responding)
+                if wanted["end"] and child.poll() is None:
+                    ended, stuck = True, responding is False
+                    child.terminate()               # Wine doesn't catch SIGTERM, so this ends a stuck app too
+                wanted.update(check=False, end=False)
+    if probe:
+        probe.stop()
     drain()
     line(rest)
     child.stderr.close()
     code = child.returncode if child.returncode >= 0 else 128 - child.returncode
-    return code, seen["crashed"], seen["refused"], seen["reason"]
+    ended = ended and code == 128 + signal.SIGTERM      # otherwise it closed by itself first
+    return code, seen["crashed"], seen["refused"], seen["reason"], ended, ended and stuck
 
 
 def start(exe, args, anyway, now=time.time):
@@ -159,14 +211,14 @@ def start(exe, args, anyway, now=time.time):
         print("wcos-open: can't use the state folder: %s" % e, file=sys.stderr)
         state = None
 
-    code, crash_line, refused, reason = run(exe, args)
+    code, crash_line, refused, reason, ended_by_user, hung = run(exe, args)
     crashed = code in CRASH_CODES or (crash_line and code not in (0, BLOCKED))
     notice = None
     if state:
         try:
             with state as mine:
                 t = now()
-                mine["crashes"] = [c for c in mine["crashes"] if 0 <= t - c <= WINDOW][-20:] + ([t] if crashed else [])
+                mine["crashes"] = [c for c in mine["crashes"] if 0 <= t - c <= WINDOW][-20:] + ([t] if crashed or hung else [])
                 try:
                     fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     still_open = False
@@ -185,7 +237,7 @@ def start(exe, args, anyway, now=time.time):
     elif refused and code in (1, 2):
         emit("not-started", file=plain(os.path.basename(exe)), code=code)
     else:
-        emit("ended", code=code, crashed=crashed, app=app, notice=notice)
+        emit("ended", code=code, crashed=crashed, ended_by_user=ended_by_user, hung=hung, app=app, notice=notice)
     return code
 
 

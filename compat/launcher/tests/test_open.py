@@ -6,7 +6,7 @@ A small script stands in for wcos-run, so no Windows app runs here. The last cla
 in --dry-run mode with Security's fake broker, to show that a blocked file stays blocked. It skips without dbus.
 Run: python3 compat/launcher/tests/test_open.py     (last line "test_open: OK")
 """
-import contextlib, hashlib, importlib.machinery, importlib.util, io, json, os, pathlib, re, shutil, subprocess, sys
+import contextlib, hashlib, importlib.machinery, importlib.util, io, json, os, pathlib, re, shutil, signal, subprocess, sys
 import tempfile, threading, time, unittest
 from unittest import mock
 
@@ -34,6 +34,7 @@ class Case(unittest.TestCase):
         self.data([self.entry])
         self.now = 1000.0
         for p in (mock.patch.object(O, "WCOS_RUN", str(self.tmp / "run")), mock.patch.object(O, "DATA", str(self.tmp / "data.json")),
+                  mock.patch.object(O, "HUNG", str(self.tmp / "hung.exe")),
                   mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.tmp / "state")}),
                   mock.patch.object(O.signal, "signal")):
             p.start()
@@ -199,6 +200,115 @@ class Crashes(Case):
         self.assertEqual(self.cli("start", self.exe)["event"], "ended")
 
 
+class Hangs(Case):
+    """wcos-open runs as its own process here, and gets real signals."""
+    def setUp(self):
+        super().setUp()
+        self.cli("later", self.exe)
+        (self.tmp / "hung.exe").write_bytes(b"MZ")
+        self.app("exec sleep 30")
+        self.answer("echo 'wcos-hung: hung'")
+
+    def app(self, script):
+        self.app_script = script
+
+    def answer(self, script):
+        self.answer_script = script
+
+    def begin(self, wait=15):
+        self.runner('if [ "$2" = "%s/hung.exe" ]; then %s; exit; fi\ntouch "%s/up"\n%s'
+                    % (self.tmp, self.answer_script, self.tmp, self.app_script))
+        (self.tmp / "up").unlink(missing_ok=True)
+        code = ("import importlib.machinery as m, importlib.util as u, sys\nl = m.SourceFileLoader('o', %r)\no = u.module_from_spec("
+                "u.spec_from_loader('o', l)); l.exec_module(o)\no.WCOS_RUN, o.DATA, o.HUNG, o.HUNG_WAIT = %r, %r, %r, %r\n"
+                "sys.exit(o.main(['start', %r]))" % (str(LAUNCHER / "wcos-open"), O.WCOS_RUN, O.DATA, O.HUNG, wait, str(self.exe)))
+        p = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                             stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(), p.stdout.close()))
+        end = time.monotonic() + 20
+        while not (self.tmp / "up").exists():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.02)
+        return p
+
+    def finish(self, p):
+        return json.loads(p.communicate(timeout=20)[0].splitlines()[-1])
+
+    def end(self, **kw):
+        p = self.begin(**kw)
+        p.send_signal(signal.SIGUSR2)
+        return self.finish(p)
+
+    def test_two_stuck_apps_ended_by_the_user_give_the_notice(self):
+        first, second = self.end(), self.end()
+        self.assertEqual((first["code"], first["crashed"], first["ended_by_user"], first["hung"], first["notice"]),
+                         (143, False, True, True, None))
+        self.assertEqual(second["notice"]["crashes"], 2)
+        self.assertIn("[--][%s/hung.exe][Shaky App.exe]" % self.tmp, self.calls())
+
+    def test_a_hang_and_a_crash_add_up(self):
+        self.end()
+        self.crash()
+        self.now = time.time()
+        self.assertEqual(self.cli("start", self.exe)["notice"]["crashes"], 2)
+
+    def test_ending_a_working_app_never_counts(self):
+        self.answer("echo 'wcos-hung: responding'")
+        for i in range(3):
+            e = self.end()
+            self.assertEqual((e["ended_by_user"], e["hung"], e["notice"]), (True, False, None))
+
+    def test_no_clear_answer_never_counts_but_still_ends_the_app(self):
+        for answer in ("echo 'wcos-hung: unknown'", "exit 0", "echo 'wcos-hung: hung'; exit 1", "echo 'x wcos-hung: hung'",
+                       "echo 'wcos-run: blocked: a: scan failed' >&2; exit 126"):
+            self.answer(answer)
+            e = self.end()
+            self.assertEqual((e["ended_by_user"], e["hung"], e["notice"]), (True, False, None), answer)
+        self.answer("exec sleep 30")
+        self.assertFalse(self.end(wait=0.5)["hung"])
+        (self.tmp / "hung.exe").unlink()
+        self.assertFalse(self.end()["hung"])
+
+    def test_sign_out_never_counts(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            for i in range(2):
+                p = self.begin()
+                p.send_signal(sig)
+                e = self.finish(p)
+                self.assertEqual((e["ended_by_user"], e["hung"], e["notice"]), (False, False, None))
+
+    def test_app_that_closes_by_itself_first_never_counts(self):
+        self.app("sleep 1")
+        self.answer("sleep 3; echo 'wcos-hung: hung'")
+        for i in range(2):
+            e = self.end()
+            self.assertEqual((e["code"], e["ended_by_user"], e["hung"], e["notice"]), (0, False, False, None))
+
+    def test_checking_leaves_the_app_running_and_the_last_check_decides(self):
+        self.answer("if [ -e '%s/better' ]; then echo 'wcos-hung: responding'; else echo 'wcos-hung: hung'; fi" % self.tmp)
+        p = self.begin()
+        p.send_signal(signal.SIGUSR1)
+        self.assertEqual(json.loads(p.stdout.readline()), {"event": "responding", "responding": False})
+        self.assertIsNone(p.poll())
+        (self.tmp / "better").touch()
+        p.send_signal(signal.SIGUSR2)
+        e = self.finish(p)
+        self.assertEqual((e["ended_by_user"], e["hung"]), (True, False))
+
+
+class Probe(unittest.TestCase):
+    def test_builds_and_asks_wine(self):
+        cc = "x86_64-w64-mingw32-gcc"
+        if not shutil.which(cc):
+            self.skipTest("mingw-w64 not installed")
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["make", "-s", "-C", str(LAUNCHER / "hung"), "OUT=" + d], check=True)
+            data = pathlib.Path(d, "wcos-hung.exe").read_bytes()
+        self.assertEqual(data[:2], b"MZ")
+        self.assertIn(b"IsHungAppWindow", data)
+        self.assertNotIn(b"TerminateProcess", data)
+
+
 class Blocked(Case):
     def test_blocked_file_gets_no_compatibility_prompt(self):
         self.runner("echo 'wcos-run: blocked: /x/a: b.exe: detected (Test)' >&2; exit 126")
@@ -221,7 +331,7 @@ class Blocked(Case):
 
     def test_the_code_starts_only_wcos_run(self):
         src = (LAUNCHER / "wcos-open").read_text()
-        self.assertEqual(re.findall(r"Popen\(\[(\w+)", src), ["WCOS_RUN"])
+        self.assertEqual(re.findall(r"Popen\(\[(\w+)", src), ["WCOS_RUN", "WCOS_RUN"])
         self.assertEqual(len(re.findall(r"subprocess\.(?!Popen|PIPE|DEVNULL)|os\.(?:exec|spawn|posix_spawn|system|popen)", src)), 0)
         self.assertNotRegex(src, r"/wine|WINE\b|environ\[|get\(\"WCOS")
 

@@ -299,11 +299,12 @@ and the desktop doesn't call it yet.
 | `event` | Meaning | Other fields |
 |---|---|---|
 | `ask` | The app is Unstable or Doesn't work. **Nothing was started.** | `app` |
-| `ended` | The app has closed. | `code`, `crashed`, `app`, `notice` (`null`, or `crashes` and `text`) |
+| `responding` | Answer to `SIGUSR1`. The app is still running. | `responding` (`true`, `false`, or `null` if it can't tell) |
+| `ended` | The app has closed. | `code`, `crashed`, `ended_by_user`, `hung`, `app`, `notice` (`null`, or `crashes` and `text`). `crashes` includes hangs. |
 | `blocked` | Exit code 126: the scan or the display check refused it. Show only the desktop's own block message. | `file`, `reason` |
 | `not-started` | The launcher refused it for another reason. | `file`, `code` |
 
-`start` prints its line when the app **closes**, except for `ask`, so the desktop must not wait for it. `app` has the
+`start` prints its last line when the app **closes**, except for `ask`, so the desktop must not wait for it. `app` has the
 fields of section 7.2. An untested app has `id` `null` and the label "Not tested yet".
 
 - **The scan can't be skipped.** The only program `wcos-open` starts is `/usr/bin/wcos-run`, and `--anyway` is not passed
@@ -311,14 +312,34 @@ fields of section 7.2. An untested app has `id` `null` and the label "Not tested
 - **`reason` is not proof.** An app can exit with 126 and print the same text (LAUNCHER.md section 5).
 - **The label needs the exact file we tested**, by name and SHA-256. Another version is "Not tested yet".
 - **What counts as a crash:** an exit code for a crash signal, or Wine's "Unhandled ... starting debugger" line together
-  with an exit code other than 0. An ordinary error code doesn't count. Neither does TERM or KILL, which also happen
-  at sign-out, so an app that hangs and is ended by the user is **not counted yet**.
+  with an exit code other than 0. An ordinary error code doesn't count. Neither does TERM or KILL from anywhere else,
+  because those also happen at sign-out. A stuck app that the user ends counts too (below).
 - **The notice** comes at the second crash within 10 minutes, once per app until its status changes, and never while
   another copy started this way is open.
 - **Kept locally** in `~/.local/state/wcos/apps/`, readable only by the user: times of recent crashes and the answers
   given. An untested app is stored under a hash of its path, not the path. If the folder can't be used, apps still start.
 - **Not covered:** "works with issues" never asks, because the data has no list of missing features. An app started
   another way, such as from a terminal, isn't counted.
+
+**Ending a stuck app.** A window that stays open after Close isn't proof of a hang: the app may be asking "Save
+changes?". So the desktop only says what the user did, and `wcos-open` asks Wine. The desktop signals the process it got
+from `wcos-open start`:
+
+| Signal | Meaning |
+|---|---|
+| `SIGUSR1` | "Is it responding?" Send it when a window is still there 5 seconds after Close. If the answer is `true`, show nothing. |
+| `SIGUSR2` | The user chose "End app". `wcos-open` checks once more, then ends the app whatever the answer is. |
+| `SIGTERM` | Sign-out or shutdown. Passed on to the app, never counted. |
+
+- It counts only if that last check says the app is stuck **and** `wcos-open` had to end it. If the app closes by itself
+  first, responds again, or the check fails, it doesn't count.
+- The check is `/usr/lib/wcos/wcos-hung.exe` (source in `compat/launcher/hung/`), started through `wcos-run` and scanned
+  like any other program. It uses Wine's own rule: no window message read for more than 5 seconds, and not waiting for
+  one. A long calculation that freezes the window looks the same as a hang. The check has 15 seconds to answer.
+- Windows are matched by program name, so a stuck copy beside a working copy of the same program gives "can't tell".
+- If the app started another program and closed, its windows have no `wcos-open` process left, so they can't be ended
+  this way.
+- **Not tried in Wine yet.** The unit tests use stand-ins for `wcos-run` and for the check's answer.
 
 ## 8. Phase placement
 
@@ -355,5 +376,6 @@ in [roadmap/PHASES.md](../roadmap/PHASES.md):
 
 - **2026-12-15 12:00 ET:** document created; graceful-alternative flow added as an official part
   of the App Compatibility Center design.
+- **2026-12-22 14:21 ET:** section 7.3: a stuck app that the user ends counts towards the notice.
 - **2026-12-22 12:23 ET:** section 7.3 added (`wcos-open`), and `sha256` in section 7.2.
 - **2026-12-22 10:33 ET:** section 7.2 added: the generated file the desktop reads (format 1, proposed).
