@@ -642,3 +642,41 @@ status = "passes-in-guest (2026-12-21 test PC KVM overlay, 3 boots, each 44 pass
 guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
 guest_log = "testing/evidence/20261221-223120-minipc-kvm-c453/logs/"
 guest_record = "testing/regression/RUN_20261221-minipc-kvm-flac-x64-PASS-ccb315dc.md"
+
+# Repeated runs of the whole corpus on one system image. "passed" counts the runs each app passed, out of "runs".
+# Counted from the serial logs with testing/smoke/corpus_signoff.py. An app missing from "passed" shows as not run.
+[[image_run]]
+label = "Test PC (KVM)"
+date = "2026-12-22"
+image = "wcos-systemd-wine.img"
+image_sha256 = "12fe644e67ca9f6daf257298149ab603b5170136238a7179e1c4cb6afe8afb58"
+commit = "bb8065f"
+runs = 4
+note = "The image itself contains only 7zr.exe; the other apps came from attached disks. These runs say nothing about emulation."
+record = "testing/regression/RUN_20261222-minipc-kvm-signoff-24of24.md"
+
+[image_run.passed]
+"7zip-7zr-26.06" = 4
+"7zip-x64-installer-26.06" = 4
+"7zip-7za-x64-26.06" = 4
+"putty-0.85" = 4
+"plink-0.85" = 4
+"curl-8.24.0_1" = 4
+"sqlite-tools-3.55.0" = 4
+"nasm-3.02" = 4
+"jq-1.8.2" = 4
+"ripgrep-16.0.0" = 4
+"psftp-0.85" = 4
+"sumatrapdf-3.6.1-x64" = 4
+"age-1.4.0-x64" = 4
+"windirstat-2.9.3-x64" = 4
+"syncthing-2.2.0-x64" = 4
+"notepadpp-x64-8.9.9.1" = 4
+"notepadpp-x86-8.9.9.1" = 4
+"winscp-portable-6.7.2" = 4
+"keepassxc-portable-2.7.12" = 4
+"peazip-portable-11.5.0" = 4
+"cpython-3.13.17-x64" = 4
+"sqlitebrowser-3.13.1-x86" = 4
+"qview-7.1-x64" = 4
+"flac-1.5.0-x64" = 4

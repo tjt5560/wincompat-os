@@ -109,8 +109,15 @@ def coverage(rs, arch, kind):
     return "; ".join(f"`{r['id']}` {LABEL[r['tier']]}" for r in hits)
 
 
+def image_result(run, app_id):
+    """How many of an image's corpus runs the app passed. An app the run doesn't list was not run."""
+    n = run.get("passed", {}).get(app_id)
+    return "not run" if n is None else f"{n} of {run['runs']} passed"
+
+
 def generate(corpus, out_path=OUT):
     rs = rows(corpus)
+    runs = corpus.get("image_run", [])
     counts = {k: 0 for k, _ in TIERS}
     for r in rs:
         counts[r["tier"]] += 1
@@ -135,21 +142,26 @@ def generate(corpus, out_path=OUT):
     lines += [
         f"- 32-bit GUI coverage: {coverage(rs, 'x86', 'gui')}",
         f"- 32-bit console coverage: {coverage(rs, 'x86', 'console')}",
-        "- Scope: each row shows the last verified guest result recorded in the corpus, with the rootfs image it",
-        "  passed on. Both the box 3/3 consecutive TCG runs (`RUN_20261217-box-tcg-wine-3x-PASS-ccb315dc.md`) and",
-        "  the test PC 3/3 consecutive non-root KVM runs (`RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc.md`) on",
-        "  rootfs `ccb315dc` are complete for 15 entries; `notepadpp-x86-8.9.9.1` also passed on rootfs `ccb315dc` (box TCG 29/0).",
+        "- The \"Latest verified guest check\" column can cite an older run on an older test disk (named by its rootfs hash).",
+        "  Runs of the whole corpus on a system image have their own columns, described under \"Image runs\".",
         "",
         "## Apps",
         "",
-        "| App ID | Name | Version | Arch | Kind | Status | Latest verified guest check | Evidence |",
-        "|---|---|---|---|---|---|---|---|",
+        "| App ID | Name | Version | Arch | Kind | Status | " + "".join(f"{cell(x['label'])}, `{x['image_sha256'][:8]}` | " for x in runs)
+        + "Latest verified guest check | Evidence |",
+        "|---|---|---|---|---|---|---|---|" + "---|" * len(runs),
     ]
     for r in rs:
         label = LABEL[r["tier"]] + (f" ({r['note']})" if r["note"] else "")
         lines.append("| " + " | ".join([
             f"`{cell(r['id'])}`", cell(r["name"]), cell(r["version"]), cell(r["arch"]), cell(r["kind"]),
-            label, cell(r["summary"]), record_link(r["entry"], out_path)]) + " |")
+            label, *(image_result(x, r["id"]) for x in runs), cell(r["summary"]), record_link(r["entry"], out_path)]) + " |")
+    if runs:
+        lines += ["", "## Image runs", ""]
+        for x in runs:
+            lines.append(f"- **{cell(x['label'])}, {x['date']}:** {x['runs']} runs of the whole corpus on `{cell(x['image'])}` "
+                         f"`{x['image_sha256'][:8]}`, commit `{x['commit']}`. "
+                         f"{cell(x.get('note', ''))} Record: {record_link({'guest_record': x['record']}, out_path)}")
     issues = [r for r in rs if r["entry"].get("open_issue")]
     if issues:
         lines += ["", "## Open issues", ""]

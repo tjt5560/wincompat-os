@@ -127,5 +127,19 @@ for e in entries:
     if e.get("open_issue"):
         ok((ROOT / e.get("open_issue_record", "missing")).is_file(), f"{e['id']}: open_issue names a record that exists")
 
+# image runs: each app shows its own count, a failure is visible, and an unlisted app is never shown as passed
+_run = {"label": "Box", "date": "2026-01-01", "image": "x.img", "image_sha256": "b" * 64, "commit": "abc", "runs": 3,
+        "record": "README.md", "passed": {"t-open": 1}}
+_page = gen.generate({"app": [_base, dict(_base, id="t-new")], "image_run": [_run]})
+_line = {i: next(l for l in _page.splitlines() if l.startswith(f"| `{i}` |")) for i in ("t-open", "t-new")}
+ok("| 1 of 3 passed |" in _line["t-open"], "image run shows how many runs an app passed")
+ok("| not run |" in _line["t-new"] and "passed |" not in _line["t-new"], "an app missing from an image run shows as not run")
+ok("Box, `bbbbbbbb`" in _page and "## Image runs" in _page, "image run names its image")
+ok("## Image runs" not in gen.generate({"app": [_base]}), "no Image runs section without an image_run")
+_ids = {e["id"] for e in entries}
+for x in corpus.get("image_run", []):
+    ok((ROOT / x["record"]).is_file() and len(x["image_sha256"]) == 64, f"{x['label']} {x['date']}: names a record and an image hash")
+    ok(set(x["passed"]) <= _ids and all(0 <= n <= x["runs"] for n in x["passed"].values()), f"{x['label']}: known apps, counts within runs")
+
 print(f"test_compat_center: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)
