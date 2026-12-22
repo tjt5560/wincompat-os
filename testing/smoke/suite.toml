@@ -884,3 +884,14 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 60
+
+# Shell's desktop start script and labwc settings, with a stand-in shell (shell/session/tests/test_session.py).
+# The live tests skip inside unittest when labwc or wtype is missing; the rest still run.
+[[test]]
+name = "shell.session.unit"
+cmd = "python3 shell/session/tests/test_session.py"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
