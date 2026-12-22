@@ -1,6 +1,7 @@
 # ADR-0003: Native Wayland shell, not a Win32 explorer.exe
 
-- Status: proposed, Dec 14, 2026 (decide by end of Shell M1 month 2)
+- Status: **accepted**, Dec 22, 2026, with GTK 4 and gtk4-layer-shell. Approver: Coordinator.
+  Proposed Dec 14, 2026.
 - Options: (a) Win32 shell running on the compat layer (like ReactOS/Wine explorer.exe);
   (b) native Wayland clients using layer-shell for taskbar/Start/desktop plus a native file
   explorer; (c) web-tech shell (as in the mockup) inside a WebView.
@@ -8,17 +9,20 @@
   DPI scaling, and the compositor (Graphics M1) supplies the needed protocols
   (wlr-layer-shell, wlr-foreign-toplevel-management, xdg-activation). The HTML mockup is for UX
   iteration only.
-- Open question: toolkit (Qt 6/QML vs GTK 4 vs Rust Slint/iced). Decided by a 2-week spike that
-  measures startup time, memory, accessibility (AT-SPI) and RTL/IME support.
+- Toolkit question (settled below): toolkit (Qt 6/QML vs GTK 4 vs Rust Slint/iced). Decided by a spike that
+  measured startup time, memory, accessibility (AT-SPI) and RTL/IME support.
 
-## Toolkit choice: recommendation drafted, awaiting decision (Shell, 2026-12-22)
+## Toolkit choice: GTK 4 (accepted 2026-12-22)
 
-The toolkit is **not chosen yet**: this ADR stays proposed. The recommendation below comes from
-the final scores of the spike. Evidence:
+The shell uses **GTK 4 with gtk4-layer-shell**. The choice comes from the final scores of the
+spike, under [Decision](#decision). Evidence:
 [RUBRIC.md](../../shell/spike/RUBRIC.md) (gates and weights) and
 [RESULTS.md](../../shell/spike/RESULTS.md) (numbers and gaps).
 
-### Candidates
+### Candidates (superseded trial results)
+
+**Superseded** by the final run under [Decision](#decision). Kept as a record of the trial stage,
+before iced was built.
 
 | | GTK 4 + gtk4-layer-shell | Qt 6/QML + layer-shell-qt | iced + iced_layershell (Rust) |
 |---|---|---|---|
@@ -37,13 +41,11 @@ job ran, with software rendering. They cannot decide this ADR and say nothing ab
 exit criterion. Slint was ruled out: it has no layer-shell support of its own, and its third-party
 adapters are AGPL or GPL, which the licence allow-list denies.
 
-### What the evidence supports so far
+### What the evidence supports
 
 - The proposal, option (b), holds on labwc: ordinary clients can place a taskbar on any of the
   four edges, reserve its space and open a Start popup beside it.
-- GTK 4 leads provisionally on startup, memory and disk. Qt was faster on search latency.
-- iced's main risk is accessibility. If it does not expose the Start button on AT-SPI it fails
-  gate G4 and cannot be recommended, whatever its score.
+- The final scores are under [Decision](#decision).
 
 ### Consequences to accept with any choice
 
@@ -88,19 +90,10 @@ authorization codes. How we would meet it, **proposed and not built or tested**:
 The same route would serve GTK. Whether it satisfies either licence needs a proper licence review
 before any public release.
 
-### Before this can be decided
-
-1. Build iced and run its gates, including the four-edge gate, before scoring it.
-2. Final runs for every candidate: at least 20 startups, 5 repeats and 30 s idle, with no other
-   heavy job on the box.
-3. Close or record as untested: a maximised window against the reserved space, committed IME
-   text, and listing foreign toplevels.
-4. Score licence fit by the rubric as written, now that the coordinator has ruled.
-
 ### Decision
 
-**Recommendation: GTK 4 with gtk4-layer-shell.** Status stays **proposed**; accepting it is for
-the owner or coordinator.
+**GTK 4 with gtk4-layer-shell**, recommended by Shell and accepted by the coordinator on
+Dec 22, 2026.
 
 Final run final-20261222 (20 startups, 5 repeats, 30 s idle, no other heavy job, software
 rendering):
@@ -120,10 +113,12 @@ uses about 3% of one core while idle. It cannot be recommended while G4 fails.
 
 Consequences:
 
-- The shell is written in C (or Rust through GTK bindings, not tested in the spike).
+- Language: Rust through the GTK bindings if they pass the same gates as the C prototype
+  (ADR-0004); not tested yet. If they fail, the failure is reported before any product code is
+  written in C.
 - GTK 4 is LGPL-2.1+: dynamic linking to unmodified Debian packages, licence texts and source
   provided, and users able to replace the library. How replacement works on a signed read-only
-  image is still unproven.
+  image is still unproven, and a licence review of it **blocks any public release**.
 - The Start menu must size itself to the available height at 150% and 200%.
 
 Still unproven: committed IME text, foreign-toplevel listing, GPU performance and the 60 fps

@@ -8,8 +8,8 @@
   5 repeats, 30 s idle. The harness reported non_final=False for all three candidates: no other
   heavy job was seen at the start or end of any candidate. Raw JSON and screenshots are in the
   git-ignored shell/spike/results/final-20261222/.
-- Recommendation from the scores: **GTK 4**. iced fails gate G4 (no AT-SPI). ADR-0003 stays
-  **proposed**; accepting it is for the owner or coordinator.
+- Recommendation from the scores: **GTK 4**. iced fails gate G4 (no AT-SPI). The
+  coordinator **accepted** ADR-0003 with GTK 4 on Dec 22, 2026.
 
 ## 1. Environment
 

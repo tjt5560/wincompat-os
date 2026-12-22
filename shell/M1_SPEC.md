@@ -68,7 +68,7 @@ the baselines; `--update-baselines` refreshes them after an intentional mockup c
 
 | Risk | Mitigation |
 |---|---|
-| Toolkit choice slips (ADR-0003 open) | 2-week spike in M1 month 1 with fixed scoring rubric |
+| Toolkit choice slips | Closed: ADR-0003 accepted with GTK 4 on Dec 22, 2026 |
 | Depends on compositor protocols (Graphics M1 at M8) | build against an existing wlroots compositor (labwc/sway) until `wcos-compositor` lands |
 | Trade-dress claims if too close to Windows | legal review of every visual baseline before M9 |
 
