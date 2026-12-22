@@ -958,3 +958,14 @@ forbid_stdout = ["FAIL", "Traceback"]
 requires = ["python3"]
 tags = ["slow", "shell"]
 timeout = 300
+
+# The desktop image boots in QEMU to the taskbar and Start, judged by screenshot, then checked inside the guest
+# (Phase 3 exit 1). Set WCOS_DESKTOP_IMAGE to the image, or it skips.
+[[test]]
+name = "boot.qemu.desktop-screenshot"
+cmd = "python3 testing/smoke/desktop_screenshot.py"
+expect_stdout = ["DESKTOP-SCREENSHOT: PASS"]
+forbid_stdout = ["problem:", "Traceback"]
+requires = ["python3", "qemu-system-x86_64"]
+tags = ["slow", "boot", "shell", "needs-image"]
+timeout = 1500

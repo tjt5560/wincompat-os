@@ -2,7 +2,7 @@
 """Boot test for the desktop image (DN-0002) and the screenshot test for Phase 3 exit 1: the session boots in QEMU with
 virtio-gpu to a desktop that shows the taskbar and Start menu.
 
-It has not been run on an image yet, because none exists. What it needs from the session, on the serial console, with
+What it needs from the session, on the serial console, with
 positions in screen pixels:
     WCOS-SHELL-READY X Y W H        once the taskbar has been drawn
     WCOS-SHELL-START-OPEN X Y W H   once the Start menu has been drawn, after the Windows key is pressed

@@ -284,8 +284,8 @@ in between left out. Failures outside that list are printed but don't count towa
 ## Desktop image boot test (`smoke/desktop_screenshot.py`)
 
 For the testing-only desktop image ([DN-0002](../docs/design-notes/DN-0002-desktop-image.md)) and Phase 3's first exit
-criterion. **It has never run on a desktop image, because none has been built yet.** It isn't in the smoke suite until it has
-passed once. Its unit tests run in `make test-ci`, with made-up pictures, a stand-in guest and an empty QEMU.
+criterion. It first passed on December 22, 2026, on an image with an early version of the shell. The smoke suite runs it
+when `WCOS_DESKTOP_IMAGE` names an image. Its unit tests run in `make test-ci`, with made-up pictures, a stand-in guest and an empty QEMU.
 
 ```sh
 QEMU_ACCEL=kvm python3 testing/smoke/desktop_screenshot.py --image IMAGE    # exit 77 without an image
