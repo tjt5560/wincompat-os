@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# Boot the unmodified Wine rootfs under software emulation with an app overlay disk, choosing the CPU model, and judge the log.
+# Heavy job: take the box slot first. Not part of smoke. Images are never written (-snapshot, overlay read-only);
+# every run gets a new results disk, because the guest overwrites it with a tar stream.
+#
+#   overlay-boot.sh --overlay FILE --out DIR [--cpu max,avx2=off] [--timeout 2400] [--kind suite|probe]
+#   overlay-boot.sh --judge LOG [--cpu MODEL] [--kind suite|probe]       judge an existing console log, no boot
+#
+# Prints "OVERLAY-BOOT: PASS|FAIL|INVALID ..." and exits 0, 1 or 2. INVALID means the run says nothing about the apps:
+# no non-root marker, no final line, or the guest's AVX2 state is not what --cpu asked for.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+KERNEL="${WCOS_KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"; IMG="${WINE_IMG:-$ROOT/kernel/boot/work/rootfs-wine.ext4}"
+CPU=max; OVERLAY=; OUT=; LIMIT=2400; KIND=suite; JUDGE=
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || { echo "missing value for $1" >&2; exit 64; }
+  case "$1" in
+    --cpu) CPU=$2;; --overlay) OVERLAY=$2;; --out) OUT=$2;; --timeout) LIMIT=$2;; --kind) KIND=$2;; --judge) JUDGE=$2;;
+    *) echo "unknown option $1" >&2; exit 64;;
+  esac; shift 2
+done
+case "$KIND" in suite|probe) ;; *) echo "bad --kind $KIND" >&2; exit 64;; esac
+
+judge() {  # LOG
+  local log avx want faults last
+  log="$(tr -d '\r' < "$1")"
+  avx="$(sed -n 's/^.*WCOS-CPU avx2 \([0-9][0-9]*\) of [0-9][0-9]*$/\1/p' <<<"$log" | tail -n1)"
+  faults="$(grep -c 'Unhandled page fault' <<<"$log")"
+  if [ "$KIND" = suite ]; then last="$(grep -o 'WCOS-WINE: summary [0-9]* passed, [0-9]* failed.*' <<<"$log" | tail -n1)"
+  else last="$(grep -o 'PROBE total ok=[0-9]* crash=[0-9]* other=[0-9]*' <<<"$log" | tail -n1)"; fi
+  bad() { echo "OVERLAY-BOOT: INVALID $1 (cpu=$CPU)"; exit 2; }
+  case ",$CPU," in *,avx2=off,*|*,-avx2,*) want=off;; ,max,*) want=on;; *) want=any;; esac
+  [ -n "$avx" ] || bad "no WCOS-CPU line"
+  [ "$want" = off ] && [ "$avx" -ne 0 ] && bad "guest still reports AVX2"
+  [ "$want" = on ] && [ "$avx" -eq 0 ] && bad "guest reports no AVX2"
+  if [ "$KIND" = suite ]; then grep -q 'PHASE1-NONROOT: uid [1-9][0-9]* PASS' <<<"$log" || bad "no non-root marker"
+  else grep -q 'PROBE uid=[1-9]' <<<"$log" || bad "no non-root marker"; fi
+  [ -n "$last" ] || bad "no final line"
+  grep -E 'CHECK sqlitebrowser|PROBE launch' <<<"$log"
+  if [[ "$last" =~ (summary\ [1-9][0-9]*\ passed,\ 0\ failed|ok=[1-9][0-9]*\ crash=0\ other=0) ]]
+  then echo "OVERLAY-BOOT: PASS cpu=$CPU avx2-cpus=$avx fault-lines=$faults: $last"; exit 0
+  else echo "OVERLAY-BOOT: FAIL cpu=$CPU avx2-cpus=$avx fault-lines=$faults: $last"; exit 1; fi
+}
+if [ -n "$JUDGE" ]; then judge "$JUDGE"; fi
+
+if [ -z "$OVERLAY" ] || [ -z "$OUT" ]; then echo "--overlay and --out are required" >&2; exit 64; fi
+for f in "$KERNEL" "$IMG" "$OVERLAY"; do [ -f "$f" ] || { echo "OVERLAY-BOOT: INVALID missing $f"; exit 2; }; done
+[ ! -e "$OUT" ] || { echo "$OUT already exists; use a new directory" >&2; exit 64; }
+PATH="$PATH:/usr/sbin:/sbin"
+mkdir -p "$OUT/results"; RES="$OUT/results.disk"
+if ! truncate -s 64M "$RES" || ! mkfs.ext4 -q -F "$RES"; then echo "OVERLAY-BOOT: INVALID cannot make results disk"; exit 2; fi
+sums() { sha256sum "$KERNEL" "$IMG" "$OVERLAY"; }
+sums > "$OUT/inputs.sha256"
+{ echo "cpu=$CPU kind=$KIND start=$(date '+%F %T %Z')"; qemu-system-x86_64 --version | head -n1; } > "$OUT/run.txt"
+# shellcheck disable=SC2016  # $(...) is for the guest's shell
+INIT='mount -t proc p /proc;echo WCOS-CPU avx2 $(grep -cw avx2 /proc/cpuinfo) of $(grep -cw processor /proc/cpuinfo);umount /proc;mount -t devtmpfs d /dev;mkdir -p /mnt/ov;mount -o ro /dev/vdc /mnt/ov;exec /mnt/ov/run-overlay.sh'
+timeout "$LIMIT" qemu-system-x86_64 -M q35 -accel tcg -cpu "$CPU" -smp 4 -m 2048 -nographic -no-reboot -snapshot \
+  -kernel "$KERNEL" \
+  -drive file="$IMG",format=raw,if=virtio \
+  -drive file="$RES",format=raw,if=virtio,snapshot=off \
+  -drive file="$OVERLAY",format=raw,if=virtio,readonly=on \
+  -append "root=/dev/vda rw rootwait console=ttyS0 panic=1 init=/bin/sh -- -c \"$INIT\"" \
+  > "$OUT/console.log" 2>&1 < /dev/null
+echo "qemu-exit=$? end=$(date '+%F %T %Z')" >> "$OUT/run.txt"
+tar -xf "$RES" -C "$OUT/results" 2>/dev/null && rm -f "$RES"
+sums | cmp -s - "$OUT/inputs.sha256" || { echo "OVERLAY-BOOT: INVALID an input file changed during the run" | tee "$OUT/verdict.txt"; exit 2; }
+( judge "$OUT/console.log" ) | tee "$OUT/verdict.txt"
+exit "${PIPESTATUS[0]}"
