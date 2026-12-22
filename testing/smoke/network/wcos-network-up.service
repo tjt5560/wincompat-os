@@ -1,0 +1,11 @@
+[Unit]
+Description=WCOS network test: connect the test card (test-only, injected with --extra-units)
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /usr/local/sbin/wcos-network-check up
+StandardOutput=journal+console
+StandardError=journal+console
