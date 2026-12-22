@@ -1039,3 +1039,10 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
+[[test]]
+name = "kernel.data-partition-unit"
+owner = "kernel"
+speed = "fast"
+command = ["python3", "kernel/systemd-image/tests/test_data_partition.py"]
+timeout_s = 60
+expect_exit = 0
