@@ -281,6 +281,26 @@ Phase 2 exit criterion 2 needs three runs in a row. `--criterion2 DIR DIR DIR` j
 machine without booting. Every app in `smoke/corpus/criterion2.txt` must pass in each run, on the same image, with no run
 in between left out. Failures outside that list are printed but don't count towards the criterion.
 
+## Desktop screenshot, draft (`smoke/desktop_screenshot.py`)
+
+A draft for Phase 3's first exit criterion: the session boots in QEMU with virtio-gpu to a desktop showing the taskbar and
+Start menu. No image has a desktop session yet, so it has never passed on a real desktop and isn't in the smoke suite.
+Only its unit tests run (`make test-ci`). They use made-up pictures and an empty QEMU.
+
+The test boots the image, waits for the taskbar, takes a picture, presses the Windows key, waits for the Start menu and
+takes a second picture. The session must print two lines on the serial console, each after the part has been drawn, with
+its position in screen pixels:
+
+```
+WCOS-DESKTOP: taskbar X Y W H
+WCOS-DESKTOP: start-open X Y W H
+```
+
+The lines alone can't pass it. The taskbar must be a strip along one screen edge with real content in both pictures, and
+opening Start must change the menu's area and leave nearly everything else alone. It doesn't judge whether the desktop
+looks right, so a person still has to look at the two PNG files. Comparing against approved pictures comes later, once
+there is a real desktop to approve.
+
 ## Preview image contents (`preview/check_image_contents.py`)
 
 `kernel/preview/verify-preview-release.sh` proves that a preview archive is intact. It can't tell whether the disk
