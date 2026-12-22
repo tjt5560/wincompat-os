@@ -1,6 +1,6 @@
-# Phase 2 sign-off record (DRAFT, run not done)
+# Phase 2 sign-off record (DRAFT, test PC done, box not done)
 
-**Result:** _blank until the sign-off run finishes_
+**Result:** _blank until the box's runs finish_
 **Decision (Coordinator):** _blank_
 
 The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phase 2", which stays the authority.
@@ -28,7 +28,8 @@ Drafted 2026-12-22 (America/Toronto). "Evidence today" is what existed before th
 
 `trend_report.py --phase2-check` read 10 of 10 PASS earlier on 2026-12-22, using only runs on the older test root disk.
 It now also has one row per machine for the corpus sign-off runs, which fails unless the latest three used the image
-pinned in `testing/smoke/corpus/signoff-image.txt`. Before any sign-off run it reads FAIL: 10 rows pass, 2 fail.
+pinned in `testing/smoke/corpus/signoff-image.txt`. With the test PC's runs in, the test PC row passes. The box row still fails,
+because its runs don't exist yet.
 
 ## Run plan (Coordinator's ruling, 2026-12-22)
 
@@ -73,5 +74,14 @@ run, even if the ten listed apps pass.
 
 ## Sign-off run
 
-_To fill in: run IDs, commit, image hash, CPU setting, suite totals, each skip with its reason, per-app results for all
-six corpus runs, and the two `--criterion2` verdicts._
+**Test PC (KVM, `-cpu max`): done.** Details in
+[the run record](../../testing/regression/RUN_20261222-minipc-kvm-signoff-24of24.md).
+
+- Three runs in a row, plus one inside the suite, on image `12fe644e`: all ten listed apps and all 24 corpus apps passed
+  in every run. `--criterion2`: PASS. This covers WinSCP and `7zr.exe` for criterion 3.
+- Criterion 1: `boot.qemu.wine-7zip` read 25 passed, 0 failed, no skip.
+- Full suite at `e226f1b`: 72 passed, 3 failed, 0 skipped. One failure was font files on that machine, now confirmed. One
+  is a commit without a test. One is open: the Rust check fails on the iced prototype. None involves the image.
+
+**Box (emulation): not done.** _To fill in: three run IDs, image hash, CPU setting, per-app results, the `--criterion2`
+verdict, and the clean fast run for criterion 5._
