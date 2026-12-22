@@ -556,8 +556,28 @@ def _make_tree_user_writable(root):
                 os.chmod(p, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
 
 
+DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
+
+
+def _copy_hit_full_disk(e):
+    """copytree collects its errors as text, so look for the system's own wording."""
+    return any(os.strerror(n) in str(item[2]) for item in e.args[0] for n in DISK_FULL)
+
+
+COPY_MARK = ".wcos-copying"     # present in a prefix while the template copy is unfinished
+
+
+def _fsync_path(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _clear_dir_contents(path):
-    for entry in os.listdir(path):
+    """Empty the directory. The unfinished-copy mark goes last, so a cut-off clean-up is started again."""
+    for entry in sorted(os.listdir(path), key=lambda e: e == COPY_MARK):
         p = os.path.join(path, entry)
         try:
             if os.path.islink(p) or not os.path.isdir(p):
@@ -571,7 +591,11 @@ def _clear_dir_contents(path):
 
 def copy_prefix_template(prefix, template_dir, wine_bin):
     """Copy a version-matched read-only Wine prefix template into an uninitialised prefix (mode 0700,
-    symlinks preserved, non-symlink entries u+w). Must run AS THE APP USER. Returns True on copy."""
+    symlinks preserved, non-symlink entries u+w). Must run AS THE APP USER. Returns True on copy.
+
+    system.reg means "this prefix is finished", so it is put in place last, after everything else is on the disk. Until
+    then COPY_MARK says the copy was cut off (power loss) and prepare_prefix() starts again. A full disk is raised, not
+    hidden: falling back to Wine's own setup would run out of space too and leave a half-made prefix behind."""
     if os.environ.get("WCOS_NO_WINE_TEMPLATE") == "1":
         return False
     if os.path.lexists(os.path.join(prefix, "system.reg")) or os.path.lexists(os.path.join(prefix, "dosdevices")):
@@ -585,11 +609,20 @@ def copy_prefix_template(prefix, template_dir, wine_bin):
     else:
         os.chmod(prefix, 0o700)
     try:
-        shutil.copytree(template_dir, prefix, symlinks=True, dirs_exist_ok=True)
+        mark, reg = os.path.join(prefix, COPY_MARK), os.path.join(prefix, "system.reg")
+        open(mark, "w").close()
+        _fsync_path(prefix)
+        shutil.copytree(template_dir, prefix, symlinks=True, dirs_exist_ok=True,
+                        ignore=lambda d, names: ["system.reg"] if d == template_dir else [])
+        shutil.copy2(os.path.join(template_dir, "system.reg"), reg + ".new")
         _make_tree_user_writable(prefix)
         os.chmod(prefix, 0o700)
+        os.sync()
+        os.rename(reg + ".new", reg)
+        os.unlink(mark)
+        _fsync_path(prefix)
         return True
-    except OSError:
+    except OSError as e:
         if created:
             try:
                 _make_tree_user_writable(prefix)
@@ -598,6 +631,8 @@ def copy_prefix_template(prefix, template_dir, wine_bin):
             shutil.rmtree(prefix, ignore_errors=True)
         else:
             _clear_dir_contents(prefix)
+        if e.errno in DISK_FULL or (isinstance(e, shutil.Error) and _copy_hit_full_disk(e)):
+            raise OSError(errno.ENOSPC, "not enough disk space to set up Windows apps for this account") from e
         return False
 
 
@@ -607,6 +642,8 @@ def prepare_prefix(prefix, template_dir=None, wine_bin=None):
     wineboot -i initialises it on first launch. Must run AS THE APP USER."""
     if os.path.lexists(os.path.join(prefix, "system.reg")):
         return "existing"
+    if os.path.lexists(os.path.join(prefix, COPY_MARK)):
+        _clear_dir_contents(prefix)         # a copy was cut off; no app has run in this prefix yet
     if template_dir and copy_prefix_template(prefix, template_dir, wine_bin):
         return "template"
     prefix_skeleton(prefix)
@@ -637,10 +674,14 @@ def ensure_prefix_skeleton(plan, conf=None):
             os.umask(0o022)
             prepare_prefix(plan["prefix"], tpl, wine_bin)
             code = 0
+        except OSError as e:
+            code = 28 if e.errno == errno.ENOSPC else 1
         except BaseException:
             pass
         os._exit(code)
     _, st = os.waitpid(pid, 0)
+    if os.WIFEXITED(st) and os.WEXITSTATUS(st) == 28:
+        raise OSError(errno.ENOSPC, "not enough disk space to set up Windows apps for this account")
     return os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0
 
 
@@ -656,7 +697,9 @@ def ensure_wineserver(plan, conf):
     # Best effort, never fatal: if it cannot be done, Wine reports its own error on the launch.
     try:
         ok = ensure_prefix_skeleton(plan, conf)
-    except OSError:
+    except OSError as e:
+        if e.errno == errno.ENOSPC:
+            fatal("disk-full", e.strerror, 1)
         ok = False
     if ok is False:
         sys.stderr.write("wcos-run-helper: warning: could not prepare the Wine prefix %s as %s\n"

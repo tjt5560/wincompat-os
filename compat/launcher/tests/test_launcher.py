@@ -1142,7 +1142,7 @@ with tempfile.TemporaryDirectory() as _sk:
         _orig_copytree = H.shutil.copytree
         def _boom_copytree(src, dst, **kw):
             open(os.path.join(dst, "partial.reg"), "w").write("partial")
-            raise OSError(H.errno.ENOSPC, "No space left on device")
+            raise OSError(H.errno.EIO, "Input/output error")
         H.shutil.copytree = _boom_copytree
         try:
             check(H.prepare_prefix(_tp6, _tpl, _fake_wine) == "skeleton"
@@ -1151,6 +1151,49 @@ with tempfile.TemporaryDirectory() as _sk:
                   "failed template copy cleans up partial files and falls back to skeleton")
         finally:
             H.shutil.copytree = _orig_copytree
+
+        # 7b) a full disk is an error, leaves nothing behind, stops the launch, and the next start copies again
+        def _run_full(argv, **kw):
+            return _orig_run(argv, **kw) if argv and argv[0] == _fake_wine else check(False, "server started on a full disk")
+        _txt = [("a", "b", "[Errno 28] No space left on device: 'b'")]
+        for _n, _err in (("plain", OSError(H.errno.ENOSPC, "full")), ("collected", H.shutil.Error(_txt))):
+            _tpf = os.path.join(_sk, "tpf-" + _n); os.mkdir(_tpf, 0o700)
+            def _full_copytree(src, dst, _err=_err, **kw):
+                os.mkdir(os.path.join(dst, "dosdevices"))
+                raise _err
+            H.shutil.copytree, H.subprocess.run = _full_copytree, _run_full
+            try:
+                H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/none.scope",
+                                     "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk, "prefix": _tpf},
+                                    {"cgroup_root": _sk, "wine_prefix_template": _tpl, "wine": _fake_wine})
+                _stopped = False
+            except SystemExit as e:
+                _stopped = e.code == 1
+            finally:
+                H.shutil.copytree, H.subprocess.run = _orig_copytree, _orig_run
+            check(_stopped and os.listdir(_tpf) == [], "full disk (%s): launch refused, prefix left empty" % _n)
+            check(H.prepare_prefix(_tpf, _tpl, _fake_wine) == "template", "full disk (%s): next start copies again" % _n)
+
+        # 7c) killed at any point of the copy: never taken for finished, and the next start makes a whole prefix
+        for _step in ("copytree", "copy2", "sync", "rename", "unlink"):
+            _tpk = os.path.join(_sk, "tpk-" + _step); os.mkdir(_tpk, 0o700)
+            _pid = os.fork()
+            if _pid == 0:
+                _mod = H.shutil if _step in ("copytree", "copy2") else H.os
+                _real = getattr(_mod, _step)
+                def _die(*a, **kw):
+                    if _step in ("copytree", "copy2"):
+                        _real(*a, **kw)
+                    os._exit(9)
+                setattr(_mod, _step, _die)
+                H.prepare_prefix(_tpk, _tpl, _fake_wine)
+                os._exit(0)
+            check(os.WEXITSTATUS(os.waitpid(_pid, 0)[1]) == 9, "copy cut off at %s" % _step)
+            _done = os.path.exists(os.path.join(_tpk, "system.reg"))
+            check(_done == (_step == "unlink"), "cut off at %s: system.reg only once the rest is on the disk" % _step)
+            check(H.prepare_prefix(_tpk, _tpl, _fake_wine) == ("existing" if _done else "template")
+                  and os.path.islink(os.path.join(_tpk, "drive_c", "windows", "system32", "kernel32.dll"))
+                  and os.path.isfile(os.path.join(_tpk, "system.reg")), "cut off at %s: next start is whole" % _step)
 
         # 8) ensure_wineserver uses matching template from conf BEFORE starting wineserver
         _cgr2 = os.path.join(_sk, "cg2"); _tp7 = os.path.join(_sk, "tp7"); os.mkdir(_tp7, 0o700)
