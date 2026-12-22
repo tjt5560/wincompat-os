@@ -141,5 +141,11 @@ for x in corpus.get("image_run", []):
     ok((ROOT / x["record"]).is_file() and len(x["image_sha256"]) == 64, f"{x['label']} {x['date']}: names a record and an image hash")
     ok(set(x["passed"]) <= _ids and all(0 <= n <= x["runs"] for n in x["passed"].values()), f"{x['label']}: known apps, counts within runs")
 
+    # "Works" can't hide a failure: an app that failed any run of a listed image needs another status
+    for e in entries:
+        if x["passed"].get(e["id"], x["runs"]) < x["runs"]:
+            ok(gen.tier_for(e.get("status"))[0] != "works", f"{e['id']}: failed in {x['label']}, so not shown as Works")
+            ok(bool(e.get("open_issue")), f"{e['id']}: failed in {x['label']}, so it has an open issue")
+
 print(f"test_compat_center: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

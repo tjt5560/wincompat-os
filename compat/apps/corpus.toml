@@ -575,11 +575,11 @@ kind = "gui"
 arch = "x86"
 guest_check = "as wcos-app: DB Browser for SQLite.exe (32-bit Qt5) opens a seeded sample.db in read-only mode, main Qt5 window is found by wcos-wintext and startup modal dismissed (sqlitebrowser-x86-window); WM_CLOSE exits DB Browser for SQLite.exe cleanly without a kill (sqlitebrowser-x86-close). SKIP cleanly if absent"
 checks = ["sqlitebrowser-x86-window", "sqlitebrowser-x86-close"]
-status = "passes-in-guest (2026-12-18 17:10 box TCG -snapshot overlay, summary 41 passed 0 failed, 0 skipped: sqlitebrowser-x86-window, sqlitebrowser-x86-close PASS)"
-guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
-guest_log = "testing/evidence/20261218-171048-box-sqlitebrowser-x86-ccb315dc/"
-guest_record = "testing/regression/RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md"
-open_issue = "Crashes at times under emulation with -cpu max: both full box runs on 2026-12-21, and 2 of 6 launches on 2026-12-22. It passed in one box run with AVX2 off, one with no AVX (-cpu Westmere, all 24 apps passed), and 3 of 3 KVM boots. Most likely a QEMU AVX2 emulation fault; no backtrace yet."
+# Last full pass on the older test disk ccb315dc: 2026-12-18, RUN_20261218-box-tcg-sqlitebrowser-x86-PASS-ccb315dc.md
+status = "unstable (2026-12-22 sign-off runs on the preview image 12fe644e, -cpu max: sqlitebrowser-x86-window and sqlitebrowser-x86-close FAIL in 3 of 3 box runs under emulation, page fault at start; both PASS in 4 of 4 KVM runs on the test PC)"
+guest_log = "testing/evidence/20261222-box-signoff/"
+guest_record = "testing/regression/RUN_20261222-box-tcg-signoff-23of24.md"
+open_issue = "Crashes under emulation (QEMU without hardware acceleration) with the default CPU setting: in all 3 sign-off runs on the box, in both full box runs on 2026-12-21, in both emulated boots on the test PC, and in 2 of 6 launches in a separate test. It has passed every recorded run with hardware acceleration. Most likely a QEMU AVX2 emulation fault, not proven; no backtrace yet."
 open_issue_record = "testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md"
 
 # qView 7.1 portable (x64, Qt 6.8.3 GUI image viewer, whole folder).
@@ -680,3 +680,39 @@ record = "testing/regression/RUN_20261222-minipc-kvm-signoff-24of24.md"
 "sqlitebrowser-3.13.1-x86" = 4
 "qview-7.1-x64" = 4
 "flac-1.5.0-x64" = 4
+
+[[image_run]]
+label = "Box (emulation)"
+date = "2026-12-22"
+image = "wcos-systemd-wine.img"
+image_sha256 = "12fe644e67ca9f6daf257298149ab603b5170136238a7179e1c4cb6afe8afb58"
+commit = "bb8065f"
+runs = 3
+note = "The same image as on the test PC, with the default CPU setting. DB Browser crashed in all three, so each counts as a failed corpus run. The other 23 apps passed every time."
+record = "testing/regression/RUN_20261222-box-tcg-signoff-23of24.md"
+
+[image_run.passed]
+"7zip-7zr-26.06" = 3
+"7zip-x64-installer-26.06" = 3
+"7zip-7za-x64-26.06" = 3
+"putty-0.85" = 3
+"plink-0.85" = 3
+"curl-8.24.0_1" = 3
+"sqlite-tools-3.55.0" = 3
+"nasm-3.02" = 3
+"jq-1.8.2" = 3
+"ripgrep-16.0.0" = 3
+"psftp-0.85" = 3
+"sumatrapdf-3.6.1-x64" = 3
+"age-1.4.0-x64" = 3
+"windirstat-2.9.3-x64" = 3
+"syncthing-2.2.0-x64" = 3
+"notepadpp-x64-8.9.9.1" = 3
+"notepadpp-x86-8.9.9.1" = 3
+"winscp-portable-6.7.2" = 3
+"keepassxc-portable-2.7.12" = 3
+"peazip-portable-11.5.0" = 3
+"cpython-3.13.17-x64" = 3
+"sqlitebrowser-3.13.1-x86" = 0
+"qview-7.1-x64" = 3
+"flac-1.5.0-x64" = 3
