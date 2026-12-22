@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Time the broker's self-check scan in the guest. Test-only; never part of the image.
+
+The broker cuts a self-check off after 2 s. If a healthy engine needs longer here, a blocked broker could never
+recover by itself. This starts the installed engine with the installed config, as the broker does, and times the
+scan of the self-check's sample with the normal limit (20 s), so a slow answer is measured instead of cut off.
+"first" is the first scan of a new engine (what a self-check after a crash gets); "warm" is every later one.
+The second round keeps every CPU busy. The engine's start is shown too, but the 2 s don't include it.
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--lib", default="/usr/lib/wcos/security")
+ap.add_argument("--config", default="/etc/wcos/security/broker.json")
+ap.add_argument("--starts", type=int, default=10)
+ap.add_argument("--warm", type=int, default=5)
+a = ap.parse_args()
+sys.path.insert(0, a.lib)
+import time  # noqa: E402
+
+import wcos_broker as wb  # noqa: E402
+import wcos_dbus as wd  # noqa: E402
+
+LIMIT = getattr(wd, "SELF_CHECK_TIMEOUT", 2.0) * 1000
+SAMPLE = getattr(wd, "SELF_CHECK_SAMPLE", b"WCOS broker self-check: harmless sample\n")
+
+
+def say(text):
+    print("WCOS-SELFCHECK: " + text, flush=True)
+
+
+def scan(engine):
+    fd = os.memfd_create("sample", os.MFD_CLOEXEC)
+    try:
+        os.write(fd, SAMPLE)
+        t = time.monotonic()
+        r = engine.scan_fd(fd, "self-check")
+        ms = (time.monotonic() - t) * 1000
+    finally:
+        os.close(fd)
+    if r.get("verdict") != "clean" or r.get("reason_code"):
+        raise RuntimeError("answer %s/%s after %d ms" % (r.get("verdict"), r.get("reason_code"), ms))
+    return ms
+
+
+def show(load, kind, values):
+    values = sorted(values)
+    say("load=%s %s n=%d min_ms=%.1f median_ms=%.1f max_ms=%.1f" % (
+        load, kind, len(values), values[0], values[len(values) // 2], values[-1]))
+
+
+def measure(load, cfg):
+    starts, first, warm = [], [], []
+    for _ in range(a.starts):
+        engine = wb.Engine(rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout,
+                           max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20))
+        try:
+            t = time.monotonic()
+            engine.start()
+            starts.append((time.monotonic() - t) * 1000)
+            first.append(scan(engine))
+            warm += [scan(engine) for _ in range(a.warm)]
+        finally:
+            engine.close()
+    show(load, "start", starts)
+    show(load, "first", first)
+    show(load, "warm", warm)
+    return max(first + warm)
+
+
+def main():
+    with open(a.config, "rb") as f:
+        cfg = wd.Config.parse(f.read())
+    virt = subprocess.run(["systemd-detect-virt", "--vm"], capture_output=True, text=True).stdout.strip() or "none"
+    cpus = os.cpu_count() or 1
+    say("virt=%s cpus=%d limit_ms=%d" % (virt, cpus, LIMIT))
+    worst = {"idle": measure("idle", cfg)}
+    busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(cpus)]
+    try:
+        worst["busy"] = measure("busy", cfg)
+    finally:
+        for p in busy:
+            p.kill()
+            p.wait()
+    ok = max(worst.values()) < LIMIT
+    say("%s idle_max_ms=%.1f busy_max_ms=%.1f limit_ms=%d virt=%s" % (
+        "PASS" if ok else "FAIL", worst["idle"], worst["busy"], LIMIT, virt))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:
+        say("FAIL error=%s: %s" % (type(e).__name__, str(e)[:200]))
+        sys.exit(1)

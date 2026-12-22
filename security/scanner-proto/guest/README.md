@@ -137,3 +137,15 @@ answering, never back or same PID, and broker down before the kill, plus both li
 TCG still fails above 8000 ms, and `none`, another hypervisor, a failing detector or no detector at all get 8000 ms. The broker-restart block is run against stub `date` and `python3` scripts and `poll.py` itself is run against the real service on a private bus. The broker-not-ready block (section 4d) is run against stubs with a drop-in directory in a temp dir and the broker's real `_record_scan` lines. The broker-app-id block (section 4c) is run the same way against stubs, with journal lines produced by the broker's own `_record_scan` (so a format change breaks the test): NOT-RUN without the lookup, PASS (counted once), unreadable cgroup (BLOCKER), wrong app ids, scope not created, missing journal lines, peer pid mismatch, a client claim equal to the derived id, a scan that is not clean and an unhardened unit.
 `tests/test_broker_unit.py` checks the unit
 values (`Restart=on-failure`, `RestartSec=500ms`, start limit 5 in 30 s, no `User=`).
+
+# Self-check timing payload (`guest/selfcheck-units/`)
+
+Test-only. It measures whether a healthy engine answers the broker's self-check within its 2 s limit, in particular
+under software emulation. It needs no EICAR, network or change to the image:
+
+    kernel/systemd-image/systemd-boot-test.sh --extra-units security/scanner-proto/guest/selfcheck-units
+
+It starts the installed engine 10 times and times the first scan and 5 more after each start, first idle and then with
+every CPU busy. Lines start with `WCOS-SELFCHECK:`; the last one is `PASS` or `FAIL` with the slowest idle and busy scan.
+`FAIL` means that a scan took 2 s or longer, or that the engine didn't answer `clean`. The start time is only shown: the
+2 s don't cover it.

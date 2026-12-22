@@ -674,5 +674,43 @@ class AppIdCheck(unittest.TestCase):
         self.assertRegex("sec3probe", r"[a-z0-9][a-z0-9_-]{0,47}")
 
 
+class SelfCheckTiming(unittest.TestCase):
+    """guest/selfcheck-units: runs here with the real engine and small counts. The times on this box aren't judged."""
+    TOP = os.path.join(GUEST, "selfcheck-units")
+    PROG = os.path.join(TOP, "usr", "local", "sbin", "wcos-selfcheck-time")
+
+    def run_it(self, lib):
+        proto = os.path.dirname(HERE)
+        return subprocess.run([sys.executable, "-B", self.PROG, "--lib", lib, "--config",
+                               os.path.join(proto, "dbus", "broker.guest.json"), "--starts", "2", "--warm", "2"],
+                              capture_output=True, text=True, timeout=120)
+
+    def test_measures_idle_and_busy(self):
+        r = self.run_it(os.path.dirname(HERE))
+        for load in ("idle", "busy"):
+            for kind, n in (("start", 2), ("first", 2), ("warm", 4)):
+                self.assertRegex(r.stdout, r"WCOS-SELFCHECK: load=%s %s n=%d min_ms=[\d.]+ median_ms=[\d.]+ max_ms=[\d.]+\n" % (load, kind, n), r.stderr)
+        self.assertRegex(r.stdout, r"WCOS-SELFCHECK: (PASS|FAIL) idle_max_ms=[\d.]+ busy_max_ms=[\d.]+ limit_ms=2000 virt=\w")
+
+    def test_slow_or_dead_engine_is_a_fail(self):
+        for body, want in (("import time; r = {'verdict': 'clean'}; time.sleep(0.03)", "FAIL idle_max_ms="),
+                           ("r = {'verdict': 'error', 'reason_code': 'engine_crash'}", "FAIL error=RuntimeError: answer error/engine_crash")):
+            with tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, "wcos_broker.py"), "w") as f:
+                    f.write("class Engine:\n    def __init__(self, **k): pass\n    def start(self): pass\n    def close(self): pass\n"
+                            "    def scan_fd(self, fd, name):\n        %s\n        return r\n" % body)
+                with open(os.path.join(d, "wcos_dbus.py"), "w") as f:
+                    f.write("SELF_CHECK_TIMEOUT = 0.02\nclass Config:\n    rules = hashes = None\n    engine_timeout = 20.0\n    max_file_size = 1\n"
+                            "    @classmethod\n    def parse(cls, raw): return cls()\n")
+                r = self.run_it(d)
+                self.assertIn(want, r.stdout, r.stderr)
+                self.assertEqual(r.returncode, 1)
+
+    def test_files(self):
+        self.assertTrue(os.stat(self.PROG).st_mode & stat.S_IXUSR)
+        with open(os.path.join(self.TOP, "etc", "systemd", "system", "wcos-selfcheck-time.service")) as f:
+            self.assertIn("ExecStart=/usr/bin/python3 -B /usr/local/sbin/wcos-selfcheck-time\n", f.read())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
