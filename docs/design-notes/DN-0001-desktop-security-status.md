@@ -4,7 +4,7 @@
 - date: 2026-12-22
 - proposing team: Security
 - teams affected: Shell (shows it), Kernel (image config), Testing (contract test), Compat (no change expected)
-- status: in objection round
+- status: accepted
 
 ## Problem
 
@@ -44,6 +44,12 @@ Rules for the broker:
 
 - `engine` is `starting` during any engine start or restart, including a definitions reload. It is `blocked` when `State` is
   `degraded`, and also after 3 engine failures in a row until the engine next answers properly. Otherwise it is `ready`.
+- **Self-check.** After the third failure in a row the broker sends a small harmless sample of its own through the normal engine
+  path. A proper answer sets the status back to `ready`. If it fails, the broker waits 5 s and tries again, doubling the wait each
+  time up to 60 s. Real scans go first: a self-check never delays one, never changes a verdict and never counts as a detection.
+- The same self-check runs when `State` becomes `degraded`, starting after 5 s. Today one failed engine restart blocks every launch
+  for good: the launcher reads `State` first and stops, so the scan that would restart the engine never comes. This was reproduced
+  with the real launcher check and a stand-in engine.
 - Dates come only from a verified manifest, never from file times.
 - A detection is a `malicious` verdict from any scan method. Files that couldn't be inspected don't count.
 - `app_id` is always the one the broker works out from the caller's cgroup, never one the caller sends.
@@ -102,6 +108,8 @@ Not included: a full history, quarantine, scan buttons, firewall, settings, or a
 - Each engine state, including repeated crashes, a reload, recovery after a failed load, and an answer while a scan is running.
 - `builtin` and `signed` definitions; dates never come from file times.
 - One app's scan leaves another app's entry intact. Nine app IDs fill the list, and the total and dropped flag show it.
+- Three files that crash the engine, then a working self-check: `ready` without a launch. An engine that always crashes stays
+  `blocked`, and its retries keep to the limit.
 - Detections survive a broker restart, in the guest too. A damaged or unwritable record never changes a verdict.
 - `wcos-users` can call only `GetStatus`; `wcos-app` and other accounts can't. A test account stands in for them on the private
   bus, and the guest test uses the real ones.
@@ -134,17 +142,18 @@ All are now part of the text above.
 | Compat | newest detection per app ID, up to 8; limited disk writes; app ID labelled as an app name |
 | Kernel | `StateDirectory`; the group number is looked up at build time; save, restart and read back in the guest |
 | Shell | no call when the bus name loses its owner; `app_id` always from the broker; newest first |
-| Coordinator | total that never goes down; dropped flag; nine-ID test |
+| Coordinator | total that never goes down; dropped flag; nine-ID test; self-check timing |
+| Testing | self-check after the third failure; stand-in clocks for the timing tests |
 
 ## Objection round
 
 | Team | Objection or "no objection" | Answer |
 |---|---|---|
-| Shell | no objection once its two points are in | both added |
+| Shell | no objection | both points added, and three more desktop test cases |
 | Kernel | no objection once the state folder is in | added |
-| Testing | not answered yet | |
+| Testing | no objection once the self-check is in | added |
 | Compat | no objection once detections are kept per app | added |
 
 ## Coordinator ruling
 
-Pending. No code until then.
+Accepted on 2026-12-22, once the self-check was in the note, which it now is. The guest tests wait for a later image.

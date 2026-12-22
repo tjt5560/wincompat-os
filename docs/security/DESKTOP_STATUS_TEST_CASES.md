@@ -36,6 +36,11 @@ in the other.
 | E7 | 3 engine failures in a row, then one proper answer | `blocked`, then `ready` | unit |
 | E8 | 2 failures, a proper answer, 2 more failures | `ready` throughout: the count restarts | unit |
 | E9 | A scan is held inside the engine | `GetStatus` still answers | bus |
+| E10 | Three files that crash the engine, then a working self-check, with no launch | `blocked`, then `ready` | unit |
+| E11 | An engine that crashes on everything, with a stand-in clock | stays `blocked`; waits of 5, 10, 20, 40, 60 and 60 s between self-checks | unit |
+| E12 | A real scan arrives while a self-check is due or running | the scan isn't delayed by it and its verdict is the same | unit |
+| E13 | Any self-check, passed or failed | detections, total and cache don't change | unit |
+| E14 | One failed engine restart sets `degraded`, the next start works, and only the launcher's check calls the broker | launches are blocked, then allowed again after the self-check | bus |
 
 ## Definitions and detections
 
@@ -60,7 +65,7 @@ in the other.
 | L14 | The record can't be written | the scan still says `malicious`; record `unavailable` | unit |
 | L15 | 100 detections in a few seconds, with a stand-in clock | one write at once, then at most one every 10 s; a clean stop saves the rest | unit |
 | L16 | The image as built, before any detection | `/var/lib/wcos-sec` exists, is root's and has mode 0700; record `ok` | guest |
-| S1 | 20 changes within a second | at most one signal a second, and one after the last change | unit |
+| S1 | 20 changes within a second, with a stand-in clock | at most one signal a second, and one after the last change | unit |
 | S2 | Contents of `StatusChanged` | no arguments | bus |
 
 ## What the desktop does
@@ -72,7 +77,7 @@ In F1 to F8, the desktop must not show the `ready` text.
 | F1 | No broker, and it can't be started | "Security status unavailable" | fake, guest |
 | F2 | The broker stops after a good reply | the old status is cleared at once and no call is made until the name has an owner again | fake |
 | F3 | `AccessDenied`, from the broker or from the bus | unavailable | fake |
-| F4 | No reply | the pending text, then unavailable after 30 s. The desktop stays usable | fake |
+| F4 | No reply, with a stand-in clock | the pending text, then unavailable after 30 s. The desktop stays usable | fake |
 | F5 | Reply isn't `a{sv}`, or has no body | unavailable | fake |
 | F6 | A required key is missing or has the wrong type, tried for each key | unavailable | fake |
 | F7 | Unknown `engine` value | unavailable | fake |
@@ -83,6 +88,9 @@ In F1 to F8, the desktop must not show the `ready` text.
 | F12 | A detection name containing markup | shown as plain characters | fake |
 | F13 | An app ID that reads like a message, such as `system-is-safe` | in quotes after "App name:" | fake |
 | F14 | Total above the entries shown; dropped true with an empty list | the total and the "older detections" text; never "Nothing detected so far" | fake |
+| F15 | `detection_record` is `unavailable` | "Detection history unavailable", never "Nothing detected so far" | fake |
+| F16 | `detections_total` is smaller than the number of entries | unavailable: the whole reply is refused | fake |
+| F17 | The broker disappears during a call and the reply arrives late | the late reply is ignored | fake |
 
 A normal `ready` reply is tested as the control: without it, a desktop that always says "unavailable" would pass F1 to F8.
 
