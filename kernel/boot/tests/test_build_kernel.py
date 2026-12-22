@@ -83,6 +83,26 @@ class TestBuildKernelCli(unittest.TestCase):
         self.assertEqual(r3.returncode, 2)
         self.assertIn("unexpected extra positional argument", r3.stderr)
 
+    def test_missing_tools_named_before_any_work(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # Private copy of the script, so a broken check can never touch the real work/ folder.
+            boot = Path(td) / "kernel" / "boot"
+            boot.mkdir(parents=True)
+            script = boot / "build-kernel.sh"
+            shutil.copy(SCRIPT, script)
+            bindir = Path(td) / "bin"
+            bindir.mkdir()
+            for tool in ("dirname", "python3"):
+                (bindir / tool).symlink_to(shutil.which(tool))
+            r = subprocess.run([shutil.which("bash"), str(script), "--with-modules", "7.3.9"],
+                               env={"PATH": str(bindir)}, capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
+            line = next(x for x in r.stderr.splitlines() if x.startswith("error: missing build tools"))
+            for tool in ("flex", "bison", "bc", "xz", "curl"):
+                self.assertIn(tool, line.split())
+            self.assertNotIn("python3", line.split())
+            self.assertFalse((boot / "work").exists())
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

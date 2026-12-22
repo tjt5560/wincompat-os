@@ -87,6 +87,24 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Host tools and headers the build needs. All missing ones are named at once, before any download.
+PATH="$PATH:/usr/sbin:/sbin"   # depmod lives here on Debian and is not on a normal user's PATH
+NEED=(make gcc ld flex bison bc perl python3 tar xz)
+if [ -z "$VER" ] || [ ! -f "$WORK/linux-$VER.tar.xz" ]; then NEED+=(curl); fi
+if [ "$WITH_MODULES" = 1 ]; then NEED+=(depmod); fi
+MISSING=()
+for t in "${NEED[@]}"; do command -v "$t" >/dev/null 2>&1 || MISSING+=("$t"); done
+if command -v gcc >/dev/null 2>&1; then
+  for h in gelf.h openssl/evp.h; do
+    printf '#include <%s>\n' "$h" | gcc -E -x c - >/dev/null 2>&1 || MISSING+=("$h")
+  done
+fi
+if [ "$DRY_RUN" = 0 ] && [ "${#MISSING[@]}" -gt 0 ]; then
+  echo "error: missing build tools or headers: ${MISSING[*]}" >&2
+  echo "hint (Debian): apt-get install make gcc binutils flex bison bc perl python3 tar xz-utils curl kmod libelf-dev libssl-dev" >&2
+  exit 1
+fi
+
 BASE_CFG="$ROOT/kernel/config/wcos.config"
 [ -f "$BASE_CFG" ] || { echo "error: missing base config: $BASE_CFG" >&2; exit 1; }
 # Stop early if a fragment asks for forced dm-verity signatures without what they depend on
@@ -102,6 +120,7 @@ if [ "$DRY_RUN" = 1 ]; then
     fi
   fi
   echo "DRY-RUN: version=$VER"
+  echo "DRY-RUN: missing_tools=${MISSING[*]:-none}"
   echo "DRY-RUN: base_config=$BASE_CFG"
   echo "DRY-RUN: extra_fragments=${#EXTRA_FRAGMENTS[@]}"
   for f in "${EXTRA_FRAGMENTS[@]}"; do
