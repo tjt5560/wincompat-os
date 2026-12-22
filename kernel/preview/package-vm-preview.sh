@@ -34,6 +34,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
+TEST_ONLY_CHECK="$HERE/check_test_only.py"   # set before --from-git-ref moves HERE
 
 VARIANT="systemd"
 SRC_IMG=""
@@ -79,7 +80,7 @@ while [ $# -gt 0 ]; do
 done
 
 verify_bundle() {
-  local dir="$1"
+  local dir="$1" q
   [ -d "$dir" ] || { echo "verify: not a directory: $dir" >&2; return 1; }
   for req in SHA256SUMS MANIFEST.json README.md run-wcos-vm.sh run-wcos-vm.ps1; do
     [ -f "$dir/$req" ] || { echo "verify: missing $req in $dir" >&2; return 1; }
@@ -116,6 +117,9 @@ for entry in m["files"]:
     if h.hexdigest() != entry["sha256"]:
         raise SystemExit(f"verify: sha256 mismatch for {entry['name']}")
 PYEOF
+  for q in "$dir"/wcos-*.qcow2 "$dir"/wcos-*.img; do
+    [ ! -f "$q" ] || python3 "$TEST_ONLY_CHECK" "$q" >/dev/null || { echo "verify: refused $q" >&2; return 1; }
+  done
   if command -v qemu-img >/dev/null 2>&1; then
     for q in "$dir"/wcos-*.qcow2; do
       if [ -f "$q" ]; then
@@ -152,6 +156,11 @@ else
   if [ -e "$SRC_IMG" ]; then
     SRC_IMG="$(realpath "$SRC_IMG")"
   fi
+fi
+
+# The desktop image signs in without a password: never package it, whatever its file name (DN-0002).
+if [ -f "$SRC_IMG" ]; then
+  python3 "$TEST_ONLY_CHECK" "$SRC_IMG" >/dev/null || exit 1
 fi
 
 ORIG_ROOT="$ROOT"

@@ -262,5 +262,7 @@ check "generate-release-notes.sh passes WITHOUT --allow-dirty on --from-git-ref 
 check "--from-git-ref rejects invalid git ref" bash -c '! "$1" --from-git-ref nonexistent-ref-0000000 --image "$2" --out-dir "$3" --compress none --raw >/dev/null 2>&1' _ "$PKG" "$IMG" "$OUT_WT"
 check "--from-git-ref leaves no temporary worktrees behind" bash -c '! git -C "$1" worktree list | grep -q "wcos-preview-wt\."' _ "$REPO_ROOT"
 
+check "packaging and both verifiers refuse an image marked test-only" python3 "$HERE/test_check_test_only.py"
+
 echo "test_package_vm_preview: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

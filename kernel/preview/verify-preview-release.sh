@@ -217,6 +217,19 @@ PY
     fail "$label: MANIFEST.json schema or cleanliness check failed"
   fi
 
+  # 3a. No test-only image (the desktop image signs in without a password, DN-0002)
+  local q found=0 refused=0
+  for q in "$dir"/*.qcow2 "$dir"/*.img; do
+    [ -f "$q" ] || continue
+    found=1
+    python3 "$ROOT/kernel/preview/check_test_only.py" "$q" >/dev/null || refused=1
+  done
+  if [ "$found" = 1 ] && [ "$refused" = 0 ]; then
+    ok "$label: disk image isn't marked test-only"
+  else
+    fail "$label: disk image missing, unreadable or a test-only image"
+  fi
+
   # 3b. Opt-in GPU systemd-sysext .raw deep verification (kernel/ABI lockstep + ext4 contents)
   local sysext_info=""
   sysext_info="$(python3 - "$dir/MANIFEST.json" <<'PYINFO' 2>/dev/null || true
