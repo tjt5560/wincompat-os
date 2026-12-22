@@ -14,6 +14,7 @@ import pathlib
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 MAC = "52:54:00:57:43:01"
@@ -39,8 +40,25 @@ def run(*argv, limit=300):
         return -1, "", str(e)
 
 
+def run_to_file(*argv, limit=300):
+    """Run argv without pipes so long-lived background children (e.g. wineserver -p) cannot block EOF."""
+    with tempfile.TemporaryFile("w+b") as out, tempfile.TemporaryFile("w+b") as err:
+        try:
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=limit)
+            rc = r.returncode
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return -1, "", str(e)
+        out.seek(0)
+        err.seek(0)
+        return rc, out.read().decode(errors="replace").strip(), err.read().decode(errors="replace").strip()
+
+
 def as_user(*argv, limit=300):
     return run("runuser", "-u", "wcos-user", "--", *argv, limit=limit)
+
+
+def as_user_file(*argv, limit=300):
+    return run_to_file("runuser", "-u", "wcos-user", "--", *argv, limit=limit)
 
 
 def phase(name):
@@ -120,7 +138,7 @@ def main():
     expect("off-timer", timer_check, "off")
     expect("off-button", button_check, "off")
     other_timers()
-    rc, out, err = as_user("/usr/bin/wcos-run", APP, limit=600)
+    rc, out, err = as_user_file("/usr/bin/wcos-run", APP, limit=600)
     report("windows-app", rc == 0, f"exit {rc}: {out[-120:]} {err[-120:] if rc else ''}")
     time.sleep(60)
 

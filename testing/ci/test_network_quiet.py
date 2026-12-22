@@ -131,5 +131,16 @@ class Wiring(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout[:5]), (77, "SKIP:"))
 
 
+
+    def test_run_to_file_does_not_hang_on_background_child_stdio(self):
+        rc, out, err = g.run_to_file(
+            sys.executable, "-c",
+            "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)']); print('done')",
+            limit=5,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "done")
+
+
 if __name__ == "__main__":
     unittest.main()
