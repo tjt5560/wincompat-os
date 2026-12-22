@@ -25,7 +25,7 @@ struct Palette {
 
 /// Transitions are off so a theme change is complete in the first frame drawn with it.
 const RULES: &str = "
-window.wcos-bar, window.wcos-start { background-color: alpha(@wcos_base,0.96); color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
+window.wcos-bar, window.wcos-start, window.wcos-notice, window.wcos-center { background-color: alpha(@wcos_base,0.96); color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
 button, entry, row { transition: none; }
 button { background: transparent; color: @wcos_text; border: none; border-radius: 6px; padding: 4px 10px; box-shadow: none; }
 button:hover { background-color: alpha(@wcos_accent,0.14); }
@@ -43,6 +43,16 @@ listview.wcos-app-list > row { padding: 6px 8px; border-radius: 6px; }
 listview.wcos-app-list > row:hover { background-color: alpha(@wcos_accent,0.14); }
 listview.wcos-app-list > row:selected { background-color: alpha(@wcos_accent,0.20); color: @wcos_text; }
 listview.wcos-app-list > row:focus-visible { outline: 2px solid @wcos_accent; outline-offset: -2px; }
+window.wcos-notice { border: 1px solid @wcos_line; }
+.wcos-title { font-weight: 600; font-size: 16px; }
+button.wcos-action { background-color: alpha(@wcos_accent,0.14); border: 1px solid @wcos_line; }
+button.wcos-action:hover { background-color: alpha(@wcos_accent,0.20); }
+.wcos-center headerbar { background: @wcos_raised; color: @wcos_text; box-shadow: none; border-bottom: 1px solid @wcos_line; }
+.wcos-center list { background: transparent; color: @wcos_text; }
+.wcos-center list > row { padding: 6px 8px; border-radius: 6px; }
+.wcos-center list > row:hover { background-color: alpha(@wcos_accent,0.14); }
+.wcos-center list > row:selected { background-color: alpha(@wcos_accent,0.20); color: @wcos_text; }
+.wcos-center list > row:focus-visible { outline: 2px solid @wcos_accent; outline-offset: -2px; }
 .wcos-app-note { color: @wcos_muted; font-size: 12px; }
 .wcos-placeholder { color: @wcos_muted; }
 ";

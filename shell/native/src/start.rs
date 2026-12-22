@@ -12,9 +12,13 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 
 use crate::apps::{self, App, Indexed};
+use crate::center;
 use crate::compat::{self, Records};
+use crate::launch::Launcher;
 use crate::text::clean;
 
+/// Not a possible desktop entry ID.
+const CENTER_ID: &str = "/compatibility-center";
 const MAX_NAME_CHARS: usize = 80;
 
 pub struct StartList {
@@ -29,6 +33,7 @@ pub struct StartList {
     records: Rc<RefCell<Option<Records>>>,
     /// An app was added or removed since the list was read.
     stale: Cell<bool>,
+    launcher: Rc<Launcher>,
     _monitor: gio::AppInfoMonitor,
 }
 
@@ -48,6 +53,21 @@ fn entry_file(id: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Every app that Start can show, in no order.
+pub fn installed() -> Vec<App> {
+    gio::AppInfo::all().iter().filter_map(read_app).collect()
+}
+
+/// The Compatibility Center, which is part of the shell and has no desktop entry.
+fn center_app() -> App {
+    App {
+        id: CENTER_ID.into(),
+        name: center::TITLE.into(),
+        words: ["windows", "problems", "labels"].map(String::from).into(),
+        ..App::default()
+    }
 }
 
 fn read_app(info: &gio::AppInfo) -> Option<App> {
@@ -71,7 +91,8 @@ fn read_app(info: &gio::AppInfo) -> Option<App> {
         name,
         ..App::default()
     };
-    app.windows = apps::program(&argv) == Some("wcos-run");
+    app.windows = matches!(apps::program(&argv), Some("wcos-run" | "wcos-open"));
+    app.command = apps::windows_command(&argv);
     // For a Windows app the program is the .exe; both Windows and Linux separators can appear.
     let exe = argv.iter().find(|a| a.to_lowercase().ends_with(".exe"));
     let program = match exe {
@@ -104,7 +125,7 @@ fn read_app(info: &gio::AppInfo) -> Option<App> {
     Some(app)
 }
 
-fn read_records() -> Option<Records> {
+pub fn read_records() -> Option<Records> {
     let path = std::env::var("WCOS_COMPAT_DATA").unwrap_or_else(|_| compat::DATA_FILE.to_string());
     let read = || -> Result<Records, String> {
         let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
@@ -123,7 +144,7 @@ fn read_records() -> Option<Records> {
     }
 }
 
-fn small_label(class: &str) -> gtk::Label {
+pub fn small_label(class: &str) -> gtk::Label {
     let l = gtk::Label::new(None);
     l.add_css_class(class);
     l.set_xalign(0.0);
@@ -135,7 +156,7 @@ fn small_label(class: &str) -> gtk::Label {
 
 impl StartList {
     /// `opened` runs after an app was started.
-    pub fn new(opened: impl Fn() + 'static) -> Rc<StartList> {
+    pub fn new(launcher: Rc<Launcher>, opened: impl Fn() + 'static) -> Rc<StartList> {
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search apps"));
         search.set_search_delay(0);
@@ -220,6 +241,7 @@ impl StartList {
             apps,
             records,
             stale: Cell::new(true),
+            launcher,
             _monitor: monitor.clone(),
         });
         let weak = Rc::downgrade(&me);
@@ -279,7 +301,8 @@ impl StartList {
         if self.stale.replace(false) {
             // Rows point into the app list, so empty the model before replacing it.
             self.model.remove_all();
-            let found = gio::AppInfo::all().iter().filter_map(read_app).collect();
+            let mut found = installed();
+            found.push(center_app());
             *self.records.borrow_mut() = read_records();
             *self.apps.borrow_mut() = apps::index(found);
         }
@@ -320,16 +343,11 @@ impl StartList {
         let Some(entry) = apps.get(*obj.borrow::<usize>()) else {
             return false;
         };
-        let info = gio::AppInfo::all()
-            .into_iter()
-            .find(|i| i.id().as_deref() == Some(entry.app.id.as_str()));
-        let context = gdk::Display::default().map(|d| d.app_launch_context());
-        let result = match info {
-            Some(i) => i.launch(&[], context.as_ref()).map_err(|e| e.to_string()),
-            None => Err("its desktop entry is gone".to_string()),
-        };
-        if let Err(e) = result {
-            eprintln!("wcos-shell: can't open {:?}: {e}", entry.app.id);
+        if entry.app.id == CENTER_ID {
+            self.launcher.show_center(None);
+            return true;
+        }
+        if !self.launcher.open(&entry.app) {
             self.say(&format!("{} couldn't be opened.", entry.app.name));
             return false;
         }

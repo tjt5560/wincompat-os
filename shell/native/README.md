@@ -54,8 +54,18 @@ Not in any image yet. See the status section for what has been run.
   an exact id gets a tested label; any other Windows app says "Not tested yet". An app with known
   problems also shows the summary and the one alternative. An unusable file means "Compatibility
   information unavailable", never a guess.
-- Not in Start yet: settings and files in search, pinned apps, app icons, Install or Open for the
-  alternative, "Try anyway".
+- An entry whose Exec is `wcos-run EXE` (or `wcos-open start EXE`) is started with Compat's `wcos-open`
+  (`WCOS_OPEN` for tests), which runs `wcos-run` and its scan. Its reports become notices by the taskbar,
+  one at a time: the question before an app with known problems, the crash notice, a blocked file, and
+  an app that couldn't be opened. A blocked file can only be dismissed. The alternative gets an Open
+  button only if it is installed. See docs/compat/COMPATIBILITY_CENTER.md section 7.3.
+- If a Windows app's window is still open 5 seconds after "Close window", `wcos-open` is asked whether
+  the app answers (SIGUSR1). Unless it does, a notice offers "End app", which `wcos-open` carries out
+  (SIGUSR2). Windows are matched by app ID and program name; with two matches nothing is offered. A
+  `wcos-open` from before these signals would be stopped by them, so ship both from the same commit.
+- Compatibility Center, opened from Start: every tested app and every installed Windows app, with
+  label, tested version, summary and alternative, and Open for installed ones.
+- Not in Start yet: settings and files in search, pinned apps, app icons, Install for the alternative.
 - Exit: 1 if the compositor closes the display, or if the bar was never built; 2 for an unknown
   option; 0 for a normal end.
 
@@ -108,7 +118,7 @@ futures-channel, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Two failures from the 08:23 ET run are fixed. Escape did not close Start while the search box had
   focus. At 150% scale the ready line was printed before the bar's size settled; it now waits until
   two readings 150 ms apart agree. That cause is a best guess.
-- The close menu, Start's app list and the themes pass lint, unit tests and the release build. Their
+- The close menu, Start's app list, the themes, the notices and the Compatibility Center pass lint, unit tests and the release build. Their
   live checks (tests/live_shell_test.py, testing/smoke/shell_themes.py) have not run yet, and nobody
   has looked at the two new themes or the new dark Aurora on a screen.
 - Not tested: a guest image or virtio-gpu, right-to-left text, P13 (missing or larger fonts), Wine

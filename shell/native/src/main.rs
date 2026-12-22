@@ -11,11 +11,15 @@
 #![forbid(unsafe_code)]
 
 mod apps;
+mod center;
 mod compat;
+mod events;
 mod geometry;
 // Security's strict reader, kept identical to security/rust-verifier/src/json.rs by a test.
 #[allow(dead_code)]
 mod json;
+mod launch;
+mod notice;
 mod ready;
 mod settings;
 mod start;
@@ -40,9 +44,11 @@ use ready::Part;
 use windows::Window;
 
 const APP_ID: &str = "org.wcos.Shell";
+/// From docs/compat/COMPATIBILITY_CENTER.md section 7.3.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const ACTION_TOGGLE_START: &str = "toggle-start";
 
-fn ls_edge(e: Edge) -> LsEdge {
+pub fn ls_edge(e: Edge) -> LsEdge {
     match e {
         Edge::Bottom => LsEdge::Bottom,
         Edge::Top => LsEdge::Top,
@@ -117,6 +123,7 @@ struct Shell {
     menu_close: gtk::Button,
     /// Window the open menu belongs to.
     menu_window: Cell<Option<u64>>,
+    launcher: Rc<launch::Launcher>,
     toplevels: RefCell<Option<Rc<RefCell<toplevels::Toplevels>>>>,
     ready_sent: Cell<bool>,
     provider: gtk::CssProvider,
@@ -358,7 +365,7 @@ impl Shell {
         win.set_namespace(Some("wcos-start"));
 
         let me = self.clone();
-        let list = start::StartList::new(move || me.close_start());
+        let list = start::StartList::new(self.launcher.clone(), move || me.close_start());
         list.root.set_margin_start(10);
         list.root.set_margin_end(10);
         list.root.set_margin_top(10);
@@ -447,6 +454,27 @@ impl Shell {
             });
         });
         *self.settings_watch.borrow_mut() = Some(monitor);
+    }
+
+    /// A window still open some seconds after "Close window" may only be asking to save, so
+    /// `wcos-open` is asked whether the app still answers.
+    fn watch_close(self: &Rc<Self>, id: u64) {
+        let me = self.clone();
+        glib::timeout_add_local_once(CLOSE_WAIT, move || {
+            let find = move |me: &Shell| {
+                let tl = me.toplevels.borrow().clone()?;
+                let w = tl.borrow().window(id);
+                w
+            };
+            if let Some(w) = find(&me) {
+                let me2 = me.clone();
+                me.launcher.check(
+                    &w.app_id,
+                    &text::window_label(&w.title, &w.app_id),
+                    move || find(&me2).is_some(),
+                );
+            }
+        });
     }
 
     fn close_start(&self) {
@@ -619,6 +647,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         clock,
         start: RefCell::new(None),
         start_list: RefCell::new(None),
+        launcher: launch::Launcher::new(app, edge, rtl),
         menu: menu.clone(),
         menu_close: menu_close.clone(),
         menu_window: Cell::new(None),
@@ -640,6 +669,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
             me.menu.popdown();
             if let (Some(id), Some(tl)) = (id, me.toplevels.borrow().as_ref()) {
                 tl.borrow_mut().close(id);
+                me.watch_close(id);
             }
         });
     }

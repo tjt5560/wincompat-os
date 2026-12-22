@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Starts apps. Windows apps go through Compat's `wcos-open`, which starts them with `wcos-run`
+//! and its scan; the shell never runs an .exe itself. Its reports become notices.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use gtk4::{gdk, gio, glib};
+
+use crate::apps::App;
+use crate::center::Center;
+use crate::events::{self, Action, Card, Event};
+use crate::geometry::Edge;
+use crate::notice::{Notice, Notices};
+use crate::start;
+
+const WCOS_OPEN: &str = "/usr/bin/wcos-open";
+
+/// A `wcos-open start` that hasn't ended.
+struct Running {
+    key: u64,
+    exe: String,
+    process: gio::Subprocess,
+    /// Window title and "is it still open?", while a check is being answered.
+    asked: Option<(String, Box<dyn Fn() -> bool>)>,
+}
+
+pub struct Launcher {
+    app: gtk::Application,
+    notices: Rc<Notices>,
+    center: RefCell<Option<Rc<Center>>>,
+    running: RefCell<Vec<Running>>,
+    next_key: Cell<u64>,
+}
+
+fn wcos_open() -> String {
+    std::env::var("WCOS_OPEN").unwrap_or_else(|_| WCOS_OPEN.into())
+}
+
+/// Start an app as its desktop entry says.
+fn open_entry(app: &App) -> Result<(), String> {
+    let info = gio::AppInfo::all()
+        .into_iter()
+        .find(|i| i.id().as_deref() == Some(app.id.as_str()))
+        .ok_or("its desktop entry is gone")?;
+    let context = gdk::Display::default().map(|d| d.app_launch_context());
+    info.launch(&[], context.as_ref())
+        .map_err(|e| e.to_string())
+}
+
+impl Launcher {
+    pub fn new(app: &gtk::Application, edge: Edge, rtl: bool) -> Rc<Launcher> {
+        Rc::new(Launcher {
+            app: app.clone(),
+            notices: Notices::new(app, edge, rtl),
+            center: RefCell::new(None),
+            running: RefCell::new(Vec::new()),
+            next_key: Cell::new(1),
+        })
+    }
+
+    /// False if it couldn't be started. The user has been told by then.
+    pub fn open(self: &Rc<Self>, app: &App) -> bool {
+        let result = if app.command.is_some() {
+            self.open_windows(app, false)
+        } else {
+            open_entry(app)
+        };
+        if let Err(e) = &result {
+            eprintln!("wcos-shell: can't open {:?}: {e}", app.id);
+            self.show(0, events::could_not_open(&app.name), None);
+        }
+        result.is_ok()
+    }
+
+    fn open_windows(self: &Rc<Self>, app: &App, anyway: bool) -> Result<(), String> {
+        let (exe, args) = app.command.clone().ok_or("not a Windows app")?;
+        let program = wcos_open();
+        let mut argv = vec![program.as_str(), "start"];
+        if anyway {
+            argv.push("--anyway");
+        }
+        argv.push(&exe);
+        argv.extend(args.iter().map(String::as_str));
+        let argv: Vec<&OsStr> = argv.into_iter().map(OsStr::new).collect();
+        // Its standard input is /dev/null, and its messages go to the shell's log.
+        let process = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE)
+            .map_err(|e| e.to_string())?;
+        let key = self.next_key.replace(self.next_key.get() + 1);
+        self.running.borrow_mut().push(Running {
+            key,
+            exe,
+            process: process.clone(),
+            asked: None,
+        });
+        let me = self.clone();
+        let app = app.clone();
+        glib::spawn_future_local(async move { me.follow(key, process, app).await });
+        Ok(())
+    }
+
+    /// Read reports until `wcos-open` ends, which is usually when the app closes.
+    async fn follow(self: Rc<Self>, key: u64, process: gio::Subprocess, app: App) {
+        let mut reported = false;
+        if let Some(out) = process.stdout_pipe() {
+            let mut lines = events::Lines::default();
+            while let Ok(bytes) = out.read_bytes_future(4096, glib::Priority::DEFAULT).await {
+                if bytes.is_empty() {
+                    break;
+                }
+                for line in lines.push(&bytes) {
+                    if let Some(event) = events::parse(&line) {
+                        reported = true;
+                        self.report(key, event, &app);
+                    }
+                }
+            }
+        }
+        let _ = process.wait_future().await;
+        self.running.borrow_mut().retain(|r| r.key != key);
+        // "Isn't responding" no longer applies.
+        self.notices.withdraw(key);
+        // For example, the .exe is gone.
+        if !reported && process.has_exited() && process.exit_status() != 0 {
+            self.show(0, events::could_not_open(&app.name), None);
+        }
+    }
+
+    fn report(self: &Rc<Self>, key: u64, event: Event, app: &App) {
+        if let Event::Responding(answer) = event {
+            let asked = self
+                .running
+                .borrow_mut()
+                .iter_mut()
+                .find(|r| r.key == key)
+                .and_then(|r| r.asked.take());
+            // Nothing to say if the app answers, or if the window has closed by now.
+            if let Some((title, open)) = asked {
+                if answer != Some(true) && open() {
+                    self.show(
+                        key,
+                        events::still_open(&title, answer == Some(false)),
+                        Some(app),
+                    );
+                }
+            }
+        } else if let Some(card) = events::card(event) {
+            self.show(0, card, Some(app));
+        }
+    }
+
+    /// Ask whether the app behind a window that didn't close still answers.
+    pub fn check(&self, app_id: &str, title: &str, open: impl Fn() -> bool + 'static) {
+        let mut running = self.running.borrow_mut();
+        let hit = events::match_window(app_id, running.iter().map(|r| r.exe.as_str()));
+        if let Some(r) = hit.map(|i| &mut running[i]) {
+            if r.asked.is_none() {
+                r.asked = Some((title.to_string(), Box::new(open)));
+                r.process.send_signal(events::CHECK_SIGNAL);
+            }
+        }
+    }
+
+    /// `key` is the running app the notice is about, or 0 if it may stay after the app ends.
+    fn show(self: &Rc<Self>, key: u64, mut card: Card, app: Option<&App>) {
+        let installed = start::installed();
+        let find = |id: &str| {
+            let hit = |a: &&App| a.compat_id.as_deref() == Some(id);
+            installed.iter().find(hit).cloned()
+        };
+        // Nothing to open if the alternative isn't on this computer.
+        card.actions.retain(|a| match a {
+            Action::OpenAlternative(alt) => find(&alt.id).is_some(),
+            _ => true,
+        });
+        let me = self.clone();
+        let app = app.cloned();
+        self.notices.show(Notice {
+            key,
+            card,
+            chosen: Box::new(move |action| me.chosen(key, action, app.as_ref())),
+        });
+    }
+
+    fn chosen(self: &Rc<Self>, key: u64, action: &Action, app: Option<&App>) {
+        match (action, app) {
+            (Action::TryAnyway, Some(app)) => {
+                if let Err(e) = self.open_windows(app, true) {
+                    eprintln!("wcos-shell: can't open {:?}: {e}", app.id);
+                    self.show(0, events::could_not_open(&app.name), None);
+                }
+            }
+            (Action::NotNow, Some(app)) => self.remember("later", app),
+            (Action::Mute, Some(app)) => self.remember("mute", app),
+            (Action::OpenAlternative(alt), _) => {
+                let hit = |a: &App| a.compat_id.as_ref() == Some(&alt.id);
+                if let Some(a) = start::installed().into_iter().find(hit) {
+                    self.open(&a);
+                }
+            }
+            (Action::Details(id), _) => self.show_center(id.as_deref()),
+            (Action::EndApp, _) => {
+                if let Some(r) = self.running.borrow().iter().find(|r| r.key == key) {
+                    r.process.send_signal(events::END_SIGNAL);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Store an answer. If that fails, the question only comes back.
+    fn remember(&self, command: &str, app: &App) {
+        let Some((exe, _)) = &app.command else { return };
+        let argv = [wcos_open(), command.into(), exe.clone()];
+        let argv: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
+        if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE) {
+            eprintln!("wcos-shell: can't save the answer: {e}");
+        }
+    }
+
+    /// Open the Compatibility Center, at one app if its Compat ID is given.
+    pub fn show_center(self: &Rc<Self>, id: Option<&str>) {
+        let center = self
+            .center
+            .borrow_mut()
+            .get_or_insert_with(|| Center::new(&self.app, self))
+            .clone();
+        center.show(id);
+    }
+}

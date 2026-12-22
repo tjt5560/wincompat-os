@@ -406,6 +406,55 @@ def fake_apps(tmp):
     return marker
 
 
+def fake_open(tmp):
+    """A stand-in for wcos-open that logs how it was called and answers by program name."""
+    tool, calls = os.path.join(tmp, "wcos-open"), os.path.join(tmp, "open-calls")
+    app = {"id": "sqlitebrowser-3.13.1-x86", "name": "DB Tool", "version": "1", "status": "unstable",
+           "label": "Unstable", "summary": "It closed by itself in our tests.",
+           "alternative": {"id": "sqlite3-cli", "name": "SQLite command line", "reason": "Opens the same files."}}
+    with open(tool, "w") as f:
+        f.write(f"""#!{sys.executable}
+import json, signal, sys, time
+def note(text):
+    with open({calls!r}, "a") as f:
+        f.write(text + "\\n")
+def say(event, **more):
+    print(json.dumps(dict(more, event=event)), flush=True)
+app = {app!r}
+note(" ".join(sys.argv[1:]))
+args = sys.argv[1:]
+if args[0] == "start":
+    if args[-1].endswith("game.exe"):
+        say("blocked", file="game.exe", reason="malicious")
+        sys.exit(126)
+    if args[-1].endswith("stuck.exe"):
+        signal.signal(signal.SIGUSR1, lambda *_: say("responding", responding=False))
+        def end(*_):
+            note("USR2")
+            say("ended", code=137, crashed=False, ended_by_user=True, hung=True, app=app, notice=None)
+            sys.exit(137)
+        signal.signal(signal.SIGUSR2, end)
+        while True:
+            time.sleep(0.1)
+    if "--anyway" in args:
+        say("ended", code=139, crashed=True, app=app,
+            notice={{"crashes": 2, "text": "DB Tool stopped 2 times in the last few minutes."}})
+    else:
+        say("ask", app=app)
+""")
+    os.chmod(tool, 0o755)
+    with open(os.path.join(tmp, "data", "applications", "stuck.desktop"), "w") as f:
+        f.write(f"[Desktop Entry]\nType=Application\nName=Stuck Tool\nExec={tmp}/wcos-run /opt/stuck.exe\n")
+    return tool, calls
+
+
+def press(s, name):
+    """Press a button by name through accessibility: a notice doesn't say where it is on the screen."""
+    r = subprocess.run([sys.executable, os.path.join(HERE, "atspi_nodes.py"), "wcos-shell", "--press", name],
+                       env=s.env, capture_output=True, text=True, timeout=20)
+    return r.returncode == 0
+
+
 ORANGE, GREEN = (255, 136, 0), (0, 170, 68)
 
 
@@ -574,9 +623,9 @@ def main():
         time.sleep(0.6)
         s.shot(os.path.join(args.out, "apps-1-all.png"))
         rows = app_rows(s)
-        check([r.split(",")[0] for r in rows] == ["Alpha Editor", "DB Tool", "Gamma <b>Game</b>"]
-              and "Unstable" in rows[1] and "Alternative: SQLite command line" in rows[1]
-              and rows[2].endswith("Not tested yet"), f"apps: names, labels and one alternative (saw {rows})")
+        check([r.split(",")[0] for r in rows] == ["Alpha Editor", "Compatibility Center", "DB Tool", "Gamma <b>Game</b>"]
+              and "Unstable" in rows[2] and "Alternative: SQLite command line" in rows[2]
+              and rows[3].endswith("Not tested yet"), f"apps: names, labels and one alternative (saw {rows})")
         s.key("db")
         time.sleep(0.5)
         s.shot(os.path.join(args.out, "apps-2-search.png"))
@@ -592,7 +641,7 @@ def main():
         time.sleep(0.4)
         click_named(s, "Start", rect)
         time.sleep(0.6)
-        check(len(app_rows(s)) == 3, "apps: Start opens again with an empty search")
+        check(len(app_rows(s)) == 4, "apps: Start opens again with an empty search")
         before = s.shot(os.path.join(args.out, "apps-3-again.png"))
         s.key("alpha")
         time.sleep(0.4)
@@ -603,6 +652,66 @@ def main():
         if start is not None:
             mid = (start[0] + start[2] // 2, start[1] + start[3] - 20)
             check(differs(pixel(before, *mid), pixel(after, *mid)), "apps: Start closes once the app was started")
+
+    # A stand-in for wcos-open: the question, "Try anyway", the crash notice, a blocked file, a stuck
+    # app, and the Compatibility Center.
+    with Session() as s:
+        log = os.path.join(args.out, "shell-open.log")
+        fake_apps(s.tmp)
+        tool, calls = fake_open(s.tmp)
+        said = lambda: open(calls).read().splitlines() if os.path.exists(calls) else []  # noqa: E731
+        s.spawn([binary], log, WCOS_SHELL_TIME="09:41", XDG_DATA_HOME=os.path.join(s.tmp, "data"),
+                XDG_DATA_DIRS=os.path.join(s.tmp, "none"), WCOS_OPEN=tool,
+                WCOS_COMPAT_DATA=os.path.join(REPO, "compat", "apps", "compat_center.json"))
+        rect = wait_line(lambda: open(log, errors="replace").read(), READY)
+
+        def start_app(typed):
+            click_named(s, "Start", rect)
+            time.sleep(0.6)
+            s.key(typed)
+            time.sleep(0.4)
+            s.key("-k", "Return")
+            time.sleep(1.5)
+            return names_of(shell_nodes(s))
+
+        seen = start_app("db")
+        s.shot(os.path.join(args.out, "open-1-question.png"))
+        check(said() == ["start /opt/db.exe"], f"open: Start uses wcos-open (saw {said()})")
+        check({"Try anyway", "Not now", "Mute for this app"} <= seen, "open: a known problem asks first")
+        check("Open SQLite command line" not in seen, "open: an alternative that isn't installed has no Open button")
+        check(press(s, "Try anyway"), "open: Try anyway can be pressed")
+        time.sleep(1.5)
+        seen = names_of(shell_nodes(s))
+        s.shot(os.path.join(args.out, "open-2-crash.png"))
+        check(said()[-1] == "start --anyway /opt/db.exe", "open: Try anyway goes back to wcos-open")
+        check("DB Tool stopped 2 times in the last few minutes." in seen, "open: the crash notice shows")
+        press(s, "Mute for this app")
+        time.sleep(1.0)
+        check(said()[-1] == "mute /opt/db.exe", "open: Mute is stored by wcos-open")
+        seen = start_app("gamma")
+        s.shot(os.path.join(args.out, "open-3-blocked.png"))
+        check("This file was blocked, so it wasn't opened." in seen and "Dismiss" in seen
+              and "Try anyway" not in seen, "open: a blocked file can only be dismissed")
+        press(s, "Dismiss")
+        start_app("stuck")
+        win = probe(s, "Stuck window", "#ff8800", "--app-id", "stuck.exe", "--ignore-close")
+        time.sleep(1.5)
+        click_named(s, "Stuck window", rect, "right")
+        item = wait_line(lambda: open(log, errors="replace").read(), CLOSE, 5)
+        if item is not None:
+            click_at(s, item[0] + item[2] // 2, item[1] + item[3] // 2)
+        time.sleep(3.0)
+        check("End app" not in names_of(shell_nodes(s)), "open: nothing is offered before 5 seconds")
+        time.sleep(4.0)
+        s.shot(os.path.join(args.out, "open-4-stuck.png"))
+        check(win.poll() is None and "End app" in names_of(shell_nodes(s)), "open: a stuck app can be ended")
+        press(s, "End app")
+        time.sleep(1.0)
+        check(said()[-1] == "USR2", f"open: End app is left to wcos-open (saw {said()[-1:]})")
+        start_app("compat")
+        nodes = shell_nodes(s)
+        s.shot(os.path.join(args.out, "open-5-center.png"))
+        check(sum(n["role"] == "list item" for n in nodes) > 20, "open: the Compatibility Center lists the tested apps")
 
     # Start through the Windows key and the session's labwc settings, plus restart.
     with Session(config=os.path.join(SESSION, "labwc"), session=True, binary=binary) as s:

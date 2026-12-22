@@ -4,6 +4,7 @@
 size and state each time they change: "PROBE <width> <height> maximised|normal".
 
     probe_window.py --title T --color '#rrggbb' [--maximize] [--retitle T2 SECONDS]
+        [--app-id ID] [--ignore-close]
 """
 import argparse
 import sys
@@ -19,8 +20,12 @@ ap.add_argument("--title", default="Probe")
 ap.add_argument("--color", default="#ff8800")
 ap.add_argument("--maximize", action="store_true")
 ap.add_argument("--retitle", nargs=2)
+ap.add_argument("--app-id")
+ap.add_argument("--ignore-close", action="store_true", help="stay open when asked to close")
 args = ap.parse_args()
 
+if args.app_id:
+    GLib.set_prgname(args.app_id)  # GTK uses it as the window's app ID
 Gtk.init()
 css = Gtk.CssProvider()
 css.load_from_string("window.probe { background: %s; border-radius: 0; box-shadow: none; }" % args.color)
@@ -30,7 +35,7 @@ win.add_css_class("probe")
 win.set_decorated(False)
 win.set_default_size(600, 400)
 loop = GLib.MainLoop()
-win.connect("close-request", lambda *_: loop.quit())
+win.connect("close-request", lambda *_: True if args.ignore_close else loop.quit())
 
 
 def report(surface, *_):

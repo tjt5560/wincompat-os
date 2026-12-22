@@ -140,6 +140,10 @@ impl Toplevels {
         found.map(|(h, _)| h.clone())
     }
 
+    pub fn window(&self, id: u64) -> Option<Window> {
+        self.state.list.get(id)
+    }
+
     /// Ask the window to close. The app decides: it can show "save changes?" or stay open.
     pub fn close(&mut self, id: u64) {
         if let Some(h) = self.handle(id) {

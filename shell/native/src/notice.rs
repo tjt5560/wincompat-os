@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Notices in the corner by the taskbar, one at a time. They sit below fullscreen windows and
+//! stay until answered.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use gtk4_layer_shell::{Edge as LsEdge, KeyboardMode, Layer, LayerShell};
+
+use crate::events::{Action, Card};
+use crate::geometry::{Edge, START_GAP};
+use crate::start::small_label;
+
+/// More than this many waiting are dropped, so an app can't fill the screen with them.
+const MAX_WAITING: usize = 8;
+const WIDTH: i32 = 340;
+
+pub struct Notice {
+    /// Running app this is about, or 0.
+    pub key: u64,
+    pub card: Card,
+    pub chosen: Box<dyn Fn(&Action)>,
+}
+
+pub struct Notices {
+    app: gtk::Application,
+    edge: Edge,
+    rtl: bool,
+    waiting: RefCell<VecDeque<Notice>>,
+    window: RefCell<Option<gtk::ApplicationWindow>>,
+    current: Cell<u64>,
+    current_card: RefCell<Option<Card>>,
+}
+
+impl Notices {
+    pub fn new(app: &gtk::Application, edge: Edge, rtl: bool) -> Rc<Notices> {
+        Rc::new(Notices {
+            app: app.clone(),
+            edge,
+            rtl,
+            waiting: RefCell::default(),
+            window: RefCell::default(),
+            current: Cell::new(0),
+            current_card: RefCell::default(),
+        })
+    }
+
+    pub fn show(self: &Rc<Self>, notice: Notice) {
+        let same = self.current_card.borrow().as_ref() == Some(&notice.card)
+            || self.waiting.borrow().iter().any(|n| n.card == notice.card);
+        if same || self.waiting.borrow().len() >= MAX_WAITING {
+            return;
+        }
+        self.waiting.borrow_mut().push_back(notice);
+        if self.window.borrow().is_none() {
+            self.next();
+        }
+    }
+
+    /// Drop the notices about a running app that has ended.
+    pub fn withdraw(self: &Rc<Self>, key: u64) {
+        self.waiting.borrow_mut().retain(|n| n.key != key);
+        if self.window.borrow().is_some() && self.current.get() == key {
+            self.next();
+        }
+    }
+
+    /// Close the notice on screen and show the next one.
+    fn next(self: &Rc<Self>) {
+        let old = self.window.borrow_mut().take();
+        if let Some(w) = old {
+            w.destroy();
+        }
+        *self.current_card.borrow_mut() = None;
+        let notice = self.waiting.borrow_mut().pop_front();
+        if let Some(n) = notice {
+            self.current.set(n.key);
+            *self.current_card.borrow_mut() = Some(n.card.clone());
+            let w = self.build(n);
+            w.present();
+            *self.window.borrow_mut() = Some(w);
+        }
+    }
+
+    fn build(self: &Rc<Self>, notice: Notice) -> gtk::ApplicationWindow {
+        let win = gtk::ApplicationWindow::new(&self.app);
+        win.add_css_class("wcos-notice");
+        win.set_decorated(false);
+        win.set_title(Some(&notice.card.title));
+        win.set_default_size(WIDTH, -1);
+        win.init_layer_shell();
+        win.set_namespace(Some("wcos-notice"));
+        win.set_layer(Layer::Top);
+        // An app that closed on its own must not take the keyboard from other work.
+        let asked = notice.card.actions.contains(&Action::NotNow);
+        win.set_keyboard_mode(if asked {
+            KeyboardMode::OnDemand
+        } else {
+            KeyboardMode::None
+        });
+        let side = if self.edge.vertical() {
+            LsEdge::Bottom
+        } else if self.rtl {
+            LsEdge::Left
+        } else {
+            LsEdge::Right
+        };
+        for e in [crate::ls_edge(self.edge), side] {
+            win.set_anchor(e, true);
+            win.set_margin(e, START_GAP);
+        }
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        body.set_margin_start(14);
+        body.set_margin_end(14);
+        body.set_margin_top(12);
+        body.set_margin_bottom(12);
+        let text = |class: &str, s: &str| {
+            let l = small_label(class);
+            l.set_wrap(true);
+            l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            l.set_max_width_chars(40);
+            l.set_text(s);
+            body.append(&l);
+        };
+        text("wcos-title", &notice.card.title);
+        for line in &notice.card.lines {
+            text("wcos-app-note", line);
+        }
+        let notice = Rc::new(notice);
+        // One button per row, so that no text is cut off in a larger font.
+        for (i, action) in notice.card.actions.iter().enumerate() {
+            let b = gtk::Button::with_label(&action.text());
+            b.add_css_class("wcos-action");
+            if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+                l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            }
+            let me = Rc::downgrade(self);
+            let n = notice.clone();
+            b.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.next();
+                }
+                (n.chosen)(&n.card.actions[i]);
+            });
+            body.append(&b);
+        }
+        win.set_child(Some(&body));
+        win
+    }
+}

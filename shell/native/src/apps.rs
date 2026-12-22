@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The apps in Start and how search orders them. Plain Rust, no GTK.
 
-use crate::compat::{Record, Records, NOT_TESTED, UNAVAILABLE};
+use crate::compat::{Alternative, Record, Records, NOT_TESTED, UNAVAILABLE};
 
 /// One app from an XDG desktop entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -15,6 +15,14 @@ pub struct App {
     pub windows: bool,
     /// Compat's ID for exactly this app and version (`X-WCOS-App`), if the entry has one.
     pub compat_id: Option<String>,
+    /// The `.exe` and its arguments, if the entry starts one in a way `wcos-open` can take over.
+    pub command: Option<(String, Vec<String>)>,
+}
+
+impl Alternative {
+    pub fn line(&self) -> String {
+        format!("Alternative: {}. {}", self.name, self.reason)
+    }
 }
 
 /// What Start shows under a Windows app's name.
@@ -45,10 +53,7 @@ pub fn notes(app: &App, records: Option<&Records>) -> Option<Notes> {
         Some(r) => Notes {
             label: r.label.clone(),
             summary: Some(r.summary.clone()).filter(|_| r.status.has_problems()),
-            alternative: r
-                .alternative
-                .as_ref()
-                .map(|a| format!("Alternative: {}. {}", a.name, a.reason)),
+            alternative: r.alternative.as_ref().map(Alternative::line),
         },
     })
 }
@@ -125,6 +130,83 @@ pub fn program(argv: &[String]) -> Option<&str> {
     it.next().map(|s| &s[s.len() - base(s)..])
 }
 
+/// The `.exe` and arguments in an Exec line that runs `wcos-run EXE` or `wcos-open start EXE`.
+/// None for anything else, including options we don't know, which then starts as written.
+pub fn windows_command(argv: &[String]) -> Option<(String, Vec<String>)> {
+    let rest = match argv.first()?.rsplit('/').next()? {
+        "wcos-run" => match argv.get(1)?.as_str() {
+            "--" => &argv[2..],
+            _ => &argv[1..],
+        },
+        "wcos-open" if argv.get(1)? == "start" => &argv[2..],
+        _ => return None,
+    };
+    // Field codes such as %f stand for files to open; Start has none to pass.
+    let field_code = |a: &&String| a.len() == 2 && a.starts_with('%') && *a != "%%";
+    let mut rest = rest.iter().filter(|a| !field_code(a)).cloned();
+    let exe = rest.next().filter(|e| !e.starts_with('-'))?;
+    Some((exe, rest.collect()))
+}
+
+/// One app in the Compatibility Center.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CenterRow {
+    pub compat_id: Option<String>,
+    pub name: String,
+    /// The version and kind that was tested, or None for an app we haven't tested.
+    pub tested: Option<String>,
+    pub label: String,
+    pub summary: String,
+    pub alternative: Option<Alternative>,
+    /// The app in Start, if it is installed.
+    pub installed: Option<App>,
+}
+
+/// Every tested app, plus the Windows apps on this computer that weren't tested, by name.
+pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRow> {
+    let mut rows: Vec<CenterRow> = records
+        .iter()
+        .flat_map(|r| r.iter())
+        .map(|(id, r)| CenterRow {
+            compat_id: Some(id.clone()),
+            name: r.name.clone(),
+            tested: Some(match r.arch.as_str() {
+                "x86" => format!("Version {}, 32-bit", r.version),
+                "x64" => format!("Version {}, 64-bit", r.version),
+                _ => format!("Version {}", r.version),
+            }),
+            label: r.label.clone(),
+            summary: r.summary.clone(),
+            alternative: r.alternative.clone(),
+            installed: installed
+                .iter()
+                .find(|a| a.compat_id.as_ref() == Some(id))
+                .cloned(),
+        })
+        .collect();
+    for a in installed.iter().filter(|a| a.windows) {
+        let known = |r: &Records| a.compat_id.as_ref().is_some_and(|id| r.contains_key(id));
+        if records.is_some_and(known) {
+            continue;
+        }
+        let (label, summary) = match records {
+            Some(_) => (NOT_TESTED, "WCOS hasn't tested this app yet."),
+            None => (UNAVAILABLE, "The file with our test results can't be read."),
+        };
+        rows.push(CenterRow {
+            compat_id: None,
+            name: a.name.clone(),
+            tested: None,
+            label: label.into(),
+            summary: summary.into(),
+            alternative: None,
+            installed: Some(a.clone()),
+        });
+    }
+    rows.sort_by_cached_key(|r| (r.name.to_lowercase(), r.tested.clone()));
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +224,55 @@ mod tests {
     fn names(apps: &[Indexed], q: &str) -> Vec<String> {
         let hits = search(apps, q);
         hits.iter().map(|&i| apps[i].app.name.clone()).collect()
+    }
+
+    #[test]
+    fn windows_commands() {
+        let cmd = |s: &str| {
+            let argv: Vec<String> = s.split(' ').map(String::from).collect();
+            windows_command(&argv).map(|(e, a)| format!("{e}|{}", a.join(" ")))
+        };
+        for (line, want) in [
+            ("/usr/bin/wcos-run /opt/a.exe", Some("/opt/a.exe|")),
+            ("wcos-run -- /opt/a.exe -x %f", Some("/opt/a.exe|-x")),
+            ("wcos-open start /opt/a.exe 100%", Some("/opt/a.exe|100%")),
+            ("wcos-open start --anyway /opt/a.exe", None),
+            ("wcos-run --dry-run /opt/a.exe", None),
+            ("wcos-open mute /opt/a.exe", None),
+            ("env A=1 wcos-run /opt/a.exe", None),
+            ("wcos-run", None),
+            ("wcos-run --", None),
+            ("/opt/a.exe", None),
+        ] {
+            assert_eq!(cmd(line).as_deref(), want, "{line}");
+        }
+    }
+
+    #[test]
+    fn center_lists_tested_and_installed_apps() {
+        let text = include_str!("../../../compat/apps/compat_center.json");
+        let records = compat::parse(text).unwrap();
+        let win = |name: &str, id: Option<&str>| App {
+            windows: true,
+            compat_id: id.map(String::from),
+            ..app(name, &[])
+        };
+        let (known, _) = records.iter().next().unwrap();
+        let mine = [
+            win("AAA", None),
+            win("Mine", Some(known)),
+            app("Linux", &[]),
+        ];
+        let rows = center_rows(Some(&records), &mine);
+        assert_eq!(rows.len(), records.len() + 1);
+        let own = rows.iter().find(|r| r.name == "AAA").unwrap();
+        assert_eq!((own.label.as_str(), &own.tested), (NOT_TESTED, &None));
+        assert!(!rows.iter().any(|r| r.name == "Linux"));
+        let with_app: Vec<_> = rows.iter().filter(|r| r.installed.is_some()).collect();
+        assert_eq!(with_app.len(), 2);
+        let rows = center_rows(None, &mine);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.label == UNAVAILABLE));
     }
 
     #[test]
@@ -210,7 +341,7 @@ mod tests {
     #[test]
     fn notes_explain_problems() {
         let recs = compat::parse(
-            r#"{"format": 1, "apps": [{"id": "a", "status": "unstable", "label": "Unstable",
+            r#"{"format": 1, "apps": [{"id": "a", "name": "A", "arch": "x64", "status": "unstable", "label": "Unstable",
             "version": "1", "summary": "It stops.",
             "alternative": {"id": "b", "name": "B", "reason": "Same files."}}]}"#,
         )

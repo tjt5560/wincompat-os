@@ -50,12 +50,17 @@ impl Status {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alternative {
+    /// Compat's id, to find it among the installed apps.
+    pub id: String,
     pub name: String,
     pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    pub name: String,
+    /// `x86` or `x64`.
+    pub arch: String,
     pub status: Status,
     /// The label to show, in Compat's words.
     pub label: String,
@@ -67,18 +72,30 @@ pub struct Record {
 
 pub type Records = HashMap<String, Record>;
 
-fn field<'a>(obj: &'a Value, key: &str) -> Option<&'a Value> {
+pub fn field<'a>(obj: &'a Value, key: &str) -> Option<&'a Value> {
     match obj {
         Value::Obj(members) => members.iter().find(|(k, _)| k == key).map(|(_, v)| v),
         _ => None,
     }
 }
 
-fn string(obj: &Value, key: &str, max: usize) -> Option<String> {
+pub fn string(obj: &Value, key: &str, max: usize) -> Option<String> {
     match field(obj, key) {
         Some(Value::Str(s)) => Some(clean(s, max)).filter(|s| !s.is_empty()),
         _ => None,
     }
+}
+
+/// None if the field is missing or malformed, Some(None) if there is no alternative.
+pub fn alternative(app: &Value) -> Option<Option<Alternative>> {
+    Some(match field(app, "alternative")? {
+        Value::Null => None,
+        a => Some(Alternative {
+            id: string(a, "id", 100)?,
+            name: string(a, "name", 80)?,
+            reason: string(a, "reason", 240)?,
+        }),
+    })
 }
 
 fn record(app: &Value) -> Option<(String, Record)> {
@@ -90,16 +107,12 @@ fn record(app: &Value) -> Option<(String, Record)> {
         Some(Value::Str(s)) => Status::parse(s)?,
         _ => return None,
     };
-    let alternative = match field(app, "alternative")? {
-        Value::Null => None,
-        a => Some(Alternative {
-            name: string(a, "name", 80)?,
-            reason: string(a, "reason", 240)?,
-        }),
-    };
+    let alternative = alternative(app)?;
     Some((
         id,
         Record {
+            name: string(app, "name", 80)?,
+            arch: string(app, "arch", 20)?,
             status,
             label: string(app, "label", 40)?,
             version: string(app, "version", 40)?,
@@ -137,7 +150,7 @@ mod tests {
 
     fn one(status: &str, alternative: &str) -> String {
         format!(
-            r#"{{"format": 1, "apps": [{{"id": "a", "status": "{status}", "label": "L",
+            r#"{{"format": 1, "apps": [{{"id": "a", "name": "A", "arch": "x64", "status": "{status}", "label": "L",
                "version": "1", "summary": "S", "alternative": {alternative}}}]}}"#
         )
     }
