@@ -4,7 +4,7 @@
 - date: 2026-12-22
 - proposing team: Kernel
 - teams affected: Security, Compat, Shell, Testing
-- status: draft
+- status: in objection round
 
 ## Problem
 
@@ -21,8 +21,26 @@ watch only the filesystem that apps can write to. Today those folders share the 
 | System (`/`) | 2816 MiB | 1920 MiB | about 1560 MiB |
 | App data (new, last on the disk) | none | 896 MiB | empty in a new image |
 
-The system partition keeps its start position and ID. The new one is `ext4`, has its own fixed ID and is last, so an installer can
-grow it later. The Wine starter folder copied for each account is 43 MiB. About 360 MiB stays free on the system partition; the build stops if less than 200 MiB would be free.
+The system partition keeps its start position and ID. The new one is `ext4`, has its own fixed ID and is last, so it can
+grow. The Wine starter folder copied for each account is 43 MiB. About 360 MiB stays free on the system partition; the build stops
+if less than 200 MiB would be free.
+
+**Growing on a larger disk.** Yes, on first start. 896 MiB is only the size in the image file. Before the partition is mounted, a
+small service checks for unused space after it. If there is more than 64 MiB, it extends the partition and then the filesystem to the
+end of the disk. It runs at every start and normally finds nothing to do, so enlarging a virtual disk later also works. It only
+changes the end of this last partition, never its start or the other two. If growing fails, the start goes on with the old size and
+logs `WCOS-DATA: ERROR grow`. `sfdisk`, `partx` and `resize2fs` are already in the image. The system partition doesn't grow.
+
+**When it fills up.** The system must still start and update, so nothing needed for either is stored there: logs, scanner definitions,
+quarantine, update files and kernels stay on the system and EFI partitions, which apps can't write to. Three details matter:
+
+- Services with `PrivateTmp=yes` make a folder in `/var/tmp` when they start, and that would fail on a full partition. The scanner
+  service, the update check and `systemd-logind` do this today. In this layout they use `PrivateTmp=disconnected`, a private
+  memory folder. (Space reserved for root isn't enough, because an app can also use up the file entries by making many small files.)
+- Apps get a normal "disk full" error, and the desktop must still start so the user can delete files. The session's own small files
+  are in `/run`. The shell must cope with not being able to save its settings (Shell to confirm).
+- Quarantine copies app files onto the system partition, so it needs a size limit and must leave 200 MiB free for updates (Security
+  to confirm the limit). One app can still fill the space for all apps; limits for each app are later work.
 
 **What goes there.** `/home`, `/var/lib/wcos-app` and `/var/tmp`. The partition is mounted once at `/var/wcos-data`, and those three
 paths are bind mounts from it. They are one filesystem, so Security needs one `FAN_MARK_FILESYSTEM` mark. Options are `nosuid,nodev`.
@@ -61,6 +79,10 @@ Host: partition positions, sizes, IDs and the 200 MiB check. Guest, one box slot
 4. With the partition missing, the health check passes, the separate error is logged and an app is refused.
 5. The existing power-loss test, extended to a file on the new partition.
 6. Notepad++ and `7zr` start, and the first-start time is compared with today's image.
+7. On an 8 GiB disk the partition grows on first start and files are kept; the second start changes nothing. Power is cut while it
+   grows, and the next start still works.
+8. With the partition full, once by size and once by number of files, the system starts, the boot is marked good, the scanner and the
+   update check run, the desktop opens and a file can be deleted.
 
 ## Objection round
 
