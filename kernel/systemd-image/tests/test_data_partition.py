@@ -78,7 +78,7 @@ class TestDataPartition(unittest.TestCase):
         )
         self.assertIsNone(re.search(r"\b(e2fsck|fsck)\b", exec_lines))
         self.assertIn("rw,nosuid,nodev", script)
-        self.assertNotIn("noexec", script.split("# 3)")[1])
+        self.assertNotIn("noexec", exec_lines)
         self.assertIn(DATA_UUID, script)
         self.assertIn("WCOS-DATA:", script)
 
