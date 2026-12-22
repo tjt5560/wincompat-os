@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-20 22:45 ET.**
+> **Last updated: 2026-12-21 22:45 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,12 +14,12 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-20 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-21 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
-| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 23/23 corpus entries Works (including two 32-bit GUI apps, 32-bit console, and first Qt 6 GUI app), 3/3 consecutive runs on both machines, Compatibility Center staleness test and per-app `make phase2-check` 10/10 PASS; full non-root test PC suite rerun pending once the test PC is back online. | est. mid-Dec 2026 to late Dec 2026 |
-| 3 | Desktop Shell v1 | Mockup only; early groundwork underway (`virtio-gpu`/DRM/evdev and `wcos-hwcheck` GPU-tier QEMU probes pass; `wcos-hwcheck.service` guest unit, opt-in `--config-fragment`/`--with-gpu-sysext` build flags, Wine Wayland readiness, and `systemd-sysext` scaffold complete) | est. Jan to Mar 2027 |
+| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 23/23 corpus entries Works (24th app FLAC 1.5.0 paused pending TCG rerun), 3/3 consecutive runs on both machines, Compatibility Center staleness test and per-app `make phase2-check` 10/10 PASS; preview broker-installer fix landed, image rebuild and full non-root test PC KVM suite rerun pending. | est. mid-Dec 2026 to late Dec 2026 |
+| 3 | Desktop Shell v1 | Early groundwork and ADR-0003 toolkit spike underway (rubric finalized; GTK 4, Qt 6/QML, and iced prototypes + headless `labwc` harness landed, measurements pending; `virtio-gpu`/DRM/evdev and `wcos-hwcheck` QEMU probes, GPU `systemd-sysext` preview packaging, and Wine Wayland readiness complete) | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
 | 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
 | 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
@@ -28,8 +28,9 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 **Tester preview path** *(estimates)*:
 1. **VM image preview** (a QEMU virtual machine image for technical testers): reproducible `systemd`
    and `wine` bundles, Linux and Windows PowerShell launchers, `--strict-release` preflight verifier,
-   release-notes generator, and `--from-git-ref` clean-worktree packager landed on 2026-12-17 to
-   2026-12-18 and booted under Linux KVM and Windows WHPX. Est. release ~Dec 21 to 23, 2026.
+   release-notes generator, `--from-git-ref` clean-worktree packager, GPU `systemd-sysext` manifest
+   checks, and image-contents vs. manifest-commit verification are built and tested. Clean image
+   rebuild with the fixed security broker installer is next. Est. release ~Dec 22 to 24, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -99,6 +100,21 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   fails if stale-module messages reach the console. Verified by fast entries
   `kernel.initramfs.no-stale-ko` and `kernel.boot.initrd-line`. (done ~2026-12-14 22:50 ET, 0ccb0ff)
 
+- **Opt-in GPU `systemd-sysext` preview packaging and ABI lockstep checks**: added manifest
+  metadata, `--dry-run`, and kernel/ABI lockstep verification to `package-vm-preview.sh` and
+  `verify-preview-release.sh` (`test_preview_gpu_sysext.py` 6/0, `test_package_vm_preview.sh` 55/0,
+  `shellcheck` clean, fast kernel smoke 18/0/0).
+  (done ~2026-12-21 16:40 ET, 277e845)
+- **Forced dm-verity signature build guard, systemd advisory audit, security broker installer fix,
+  and build-tool preflight checks**: added `kernel/config/check_verity_sig.py` (8/0 offline tests)
+  so `build-kernel.sh` stops if a fragment's forced dm-verity signature option would be silently
+  dropped; audited guest Debian `systemd` `257.13-1~deb13u1` and documented two low-severity local
+  denial-of-service bugs as known issues in preview release notes (`test_package_vm_preview.sh`
+  57/0); fixed the guest installer to copy all five modules imported by the current security
+  broker; and updated `build-kernel.sh` and `build-image.sh` to report missing host tools upfront
+  and rebuild damaged cached root folders (unit-tested; rebuilt guest images not yet booted).
+  (done ~2026-12-21 22:20 to 22:30 ET, 94fdaaa, 2528a22, d163ff4, 6c92695, 1e38046)
+
 **Compatibility**
 - **Clean-room PE/COFF loader** with unit tests, sanitizers and a fuzz harness. Verified by
   `peloader.unit+asan+cli` PASS. (done ~2026-12-14 20:20 ET, 2e44de9; fuzz ~21:00 ET, 6437977)
@@ -124,6 +140,16 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 - **Signed definition updates.** (done ~2026-12-14 21:40 ET, cd62c03)
 - **Per-app firewall baseline** (nftables policy parser, ruleset generator, atomic apply and rollback).
   Verified in a running guest by `boot.qemu.fwcheck` 53 passed, 0 failed. (done ~2026-12-14 22:00 ET, fa85757; guest check ~23:20 ET, 24c7427)
+
+- **Single-thread sandbox guard, `io_uring`/Landlock rules, security broker interface contract
+  1.0 (draft), and engine load time correction**: updated `sandbox.py` so the scan worker refuses
+  to start if more than one thread is present or thread count cannot be verified, added live host
+  tests for `io_uring` denial and inherited/ring fds, documented `TSYNC`/`io_uring` rules in
+  `docs/security/ENGINE_BROKER_IPC.md`, published the draft `org.wcos.Security1` contract in
+  `docs/contracts/security-broker.md` with automated contract tests (verified on build machine; not
+  yet re-run in guest), and corrected the misread 15 s engine load figure to report load time
+  without the test delay.
+  (done ~2026-12-21 22:20 to 22:30 ET, da68e75, cf84f00, 85b0378)
 
 **Testing and tooling**
 - **Smoke harness and CI scripts** (TOML suite, JUnit and JSON results; CI runs on GitHub Actions on
@@ -263,7 +289,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (done ~2026-12-15 19:30 ET, 1bbb975)
 - **CI host recorded**: GitHub Actions on the public mirror. (done ~2026-12-15 19:10 ET, 42b857c, ffb0fc2)
 
-### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-20)
+### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-21)
 
 **Kernel, boot and preview**
 - **Pre-baked read-only Wine prefix template** in `rootfs-wine.ext4` (cuts per-boot Wine setup from
@@ -414,6 +440,25 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   missing Rust tools on minimal hosts.
   (done ~2026-12-20 09:10 to 13:10 ET, fc2cf6e, 5d36514)
 
+- **Preview readiness tests, image-contents vs. manifest-commit verification, `gitleaks` PATH fix,
+  test PC cutoff removal, and smoke suite expanded to 72 entries**: fixed `privacy_lint.py` to
+  discover `gitleaks` on `PATH` and support `detect --no-git` (11/11 + 12/12 tests); synced all
+  41 Security M2 sub-suite markers into `suite.toml` and added `test_preview_readiness.py` to
+  `make test-ci`; removed the 21:15 ET test PC job cutoff (19 queue tests passing); added preview
+  disk-image contents vs. manifest-commit verification and broker-install import check; and wired
+  `kernel.preview.gpu-sysext-unit`, `kernel.config.check-verity-sig-unit`, and the security broker
+  contract test into `suite.toml` (72 entries, `suite-lint: OK`).
+  (done ~2026-12-21 16:40 to 22:40 ET, f1fb161, 6ab6903, 3f57f91, 2bed4ca, 6107283, 575814e, 91be065)
+
+**Shell (early Phase 3 groundwork) and research**
+- **ADR-0003 desktop toolkit spike rubric, prototypes, and headless harness**: finalized the
+  100-point scoring rubric (`shell/spike/RUBRIC.md`) and added minimal taskbar + Start popup
+  prototypes for GTK 4, Qt 6/QML, and iced alongside a headless `labwc` measurement harness and
+  offline scoring tests (iced prototype not yet built; prototypes not yet measured).
+  (done ~2026-12-21 22:40 ET, bf8cdd7, a0f33fa, a0a0dff)
+- **First weekly research brief** published (`docs/research/`, 2026-12-21).
+  (done ~2026-12-21 09:20 ET, 67b703f)
+
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
   emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
@@ -421,22 +466,27 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
-- **Phase 2 close-out**: copy the staged `wcos-systemd-wine.img` transfer archive to the test PC
-  once it is back online, rerun the full non-root smoke suite under KVM (covering the updated
-  corpus and late fixes), then review and sign off Phase 2.
-  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 21 to 22)
-- **VM image preview release for technical testers**: packager (`--from-git-ref`), Linux and
-  Windows PowerShell launchers, `--strict-release` verifier, and release-notes generator are built
-  and tested; cut and publish the `0.1.0-preview` release with tester instructions.
-  Owners: Kernel, Testing, Coordinator. (est. ~Dec 21 to 23)
-- **Weekly research brief**, every Monday from Dec 21, with the two or three best opportunities or
-  risks for WCOS. Owner: Coordinator.
+- **Phase 2 close-out**: run the full non-root smoke suite under KVM on the test PC (now running
+  without the 21:15 ET job cutoff), rerun the full QEMU TCG Wine suite for FLAC 1.5.0 (24th corpus
+  app, paused after a 32-bit DB Browser for SQLite Wine page fault), then review and sign off
+  Phase 2.
+  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 22 to 23)
+- **VM image preview release (`0.1.0-preview`)**: rebuild both preview disk images cleanly with
+  fresh root folders and the fixed security broker installer, re-verify image contents against the
+  manifest commit (`--strict-release`), and publish `0.1.0-preview` with tester instructions.
+  Owners: Kernel, Testing, Coordinator. (est. ~Dec 22 to 24)
+- **ADR-0003 desktop toolkit spike**: build the iced prototype and run the headless `labwc`
+  measurements across GTK 4, Qt 6/QML, and iced to select the native shell toolkit.
+  Owner: Shell. (est. ~Dec 22 to 24)
+- **Weekly research brief**, every Monday (first issue published 2026-12-21), with the two or three
+  best opportunities or risks for WCOS. Owner: Coordinator.
 
 ## ⏭️ Next *(estimates are rough)*
 - **Team workflow safeguards**: decisions notes, one-page design notes for cross-team work,
-  versioned interface contracts, automatic checks (lint before commit, right-commit guard,
-  contradicting-docs check), small always-green changes, tried-and-dropped log, weekly review.
-  (est. ~Dec 21 to 23)
+  versioned interface contracts (first draft `security-broker.md` 1.0 landed), automatic checks
+  (lint before commit, right-commit guard, contradicting-docs check), small always-green changes,
+  tried-and-dropped log, weekly review.
+  (est. ~Dec 22 to 24)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
   disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; hardware
   preflight/GPU-tier classifier (`wcos-hwcheck.py`), real-hardware GPU Kconfig fragment
@@ -444,10 +494,10 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `--config-fragment`/`--with-gpu-sysext` build flags are in place; kernel rebuild with
   real-hardware modules and real-hardware testing remain.
   Owners: Kernel, Testing, Compat. (est. early Jan 2027)
-- **Desktop groundwork**: owner decision on who builds the shell, then install the P0
-  Wayland/compositor packages mapped in `docs/compat/WINE_WAYLAND_READINESS.md` and run the native
-  toolkit spike on a Wayland compositor (`virtio-gpu` DRM/evdev probe already passes in QEMU).
-  Owners: Coordinator, Kernel, Compat. (est. start ~early Jan 2027)
+- **Desktop groundwork**: after the ADR-0003 toolkit spike selects the shell toolkit, install the
+  P0 Wayland/compositor packages mapped in `docs/compat/WINE_WAYLAND_READINESS.md` and begin
+  Phase 3 desktop shell v1 (`virtio-gpu` DRM/evdev probe already passes in QEMU).
+  Owners: Shell, Kernel, Compat, Coordinator. (est. start ~early Jan 2027)
 - **Engine load time**: the earlier "about 15 s" was a misread test delay, not real load time. Normal
   starts under KVM took 109 to 119 ms (4 runs, Dec 15 and 17) with the small test rule set. Remaining
   Security item: measure again with a full-size rule set once one is chosen.
@@ -621,6 +671,20 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-21 22:45 ET:**
+  - Hardened the `0.1.0-preview` release pipeline: added GPU `systemd-sysext` manifest and ABI
+    lockstep checks, forced dm-verity signature build guards, host-tool and root-folder preflight
+    checks, image-contents vs. manifest-commit verification, and a fix for five missing security
+    broker modules in the guest installer; clean image rebuild is next before cutting the release.
+  - Hardened the scanner sandbox to fail closed when multi-threaded, documented `TSYNC`/`io_uring`
+    rules, published the draft `org.wcos.Security1` interface contract with automated tests, listed
+    two low-severity Debian `systemd` bugs in preview release notes, and corrected the misread 15 s
+    engine load time figure.
+  - Kicked off the ADR-0003 desktop toolkit spike with a finalized 100-point rubric, GTK 4,
+    Qt 6/QML, and iced prototypes, and a headless `labwc` measurement harness (measurements pending).
+  - Expanded the smoke suite to 72 entries (`suite-lint: OK`), fixed `gitleaks` PATH discovery,
+    removed the 21:15 ET test PC job cutoff, published the first weekly research brief, and rolled
+    remaining Dec 21–23 estimates to Dec 22–24.
 - **2026-12-20 22:45 ET:**
   - Expanded the verified Windows app corpus to 23/23 Works with qView 7.1 (first Qt 6 GUI app on
     Wine 10.0, 43/0 guest checks passing under QEMU TCG; PE coverage 24/24 binaries, 112 DLLs,
