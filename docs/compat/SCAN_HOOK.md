@@ -20,10 +20,16 @@ Pre-exec, before Wine maps the PE:
   and the gate is released only after the scan allows it. Section 10 gives the exact order.
 - **Child processes.** Inside an app scope the recursion guard makes `wcos-run` `exec /usr/bin/wine`
   directly, with no helper. A Windows app that starts another exe would skip the hook, so on this
-  path `wcos-run` scans the child exe itself before `exec`ing wine (section 10.4).
+  path `wcos-run` scans the child exe itself before `exec`ing wine (section 10.4). This only covers a
+  child that the kernel executes, such as from a Unix script. A Windows program started with Wine's own
+  `CreateProcess` most likely never reaches `wcos-run`, so it isn't scanned (see the M2 note below).
 - **Direct Wine in the test guest.** The Wine guest test image runs `wine` directly without the
   launcher. That path has no hook in M1; it is a test image, not the product path.
-- **Later milestones:** M2 adds a `FAN_OPEN_EXEC_PERM` check on the kernel side. Hooks on DLL loads
+- **M2 correction (Dec 22, 2026).** This document used to say that a `FAN_OPEN_EXEC_PERM` check in M2 would
+  close the remaining gaps. It most likely won't: that event is for files the kernel executes, and Wine's loader
+  opens the Windows program as an ordinary file. `FAN_OPEN_PERM` covers ordinary opens (DLLs too) but fires much
+  more often. The choice is open. This comes from how Wine and fanotify work, and has not been tested in our guest.
+- **Later milestones:** M2 adds a kernel-side check, hook not chosen yet (see above). Hooks on DLL loads
   and file opens inside Wine, and an AMSI-style provider for buffers, are future work.
 
 The hook only reads the PE file. It does not change Wine, the prefix or the firewall.
@@ -157,7 +163,7 @@ hook-side cache and its cache-dropping rules are removed from this document.
 | 2 | Verdict shape | `a{sv}` dict; required `verdict`, `sha256`, `detections`, `defs_version`, `reason_code` (may be empty); unknown keys ignored; missing required key = malformed = block |
 | 3 | Degraded reporting | `Degraded(s reason)` signal and read-only `State` property (`"ok"`/`"degraded"`), read at startup; unreadable `State` blocks |
 | 4 | `skipped` | blocks |
-| 5 | fd type | read-only fd is enough for M1; open `O_RDONLY\|O_NOFOLLOW`, `fstat`, send that fd; re-stat the path just before `go` and compare dev, ino, size, mtime_ns, ctime_ns; any change blocks; M2 adds `FAN_OPEN_EXEC_PERM` |
+| 5 | fd type | read-only fd is enough for M1; open `O_RDONLY\|O_NOFOLLOW`, `fstat`, send that fd; re-stat the path just before `go` and compare dev, ino, size, mtime_ns, ctime_ns; any change blocks; M2 adds a kernel-side check (hook open, section 1) |
 | 6 | Exit code | 126, with `wcos-run: blocked: <file>: <reason>` |
 | 7 | Cache owner | broker; hook keeps no cache between launches |
 | 8 | Bus policy for the app uid | `wcos-app` uid and group may call `Scan` and read properties; `ScanPath` and admin methods denied; peer credentials checked on every call |
@@ -265,8 +271,8 @@ section 10.6.
   launch on the system. This is a throughput issue, not a correctness one; moving the scan before
   the lock, or narrowing the lock, is an implementation choice to settle.
 - **Time-of-check gap after `go`.** The recheck is just before `go`, but wine opens the exe after
-  the gate is released. A replacement in that gap is not caught in M1; the agreed M2
-  `FAN_OPEN_EXEC_PERM` check covers it.
+  the gate is released. A replacement in that gap is not caught in M1. The M2
+  check must cover ordinary opens to catch it (section 1).
 - **Signals during the scan.** Signal forwarding is installed only after `go` (line 510). Before
   that, a SIGTERM to the helper ends it without running the cleanup handler, so the FIFO is not
   unlinked and the gate may stay blocked until the scope is stopped. This is existing behaviour, and
@@ -382,7 +388,7 @@ plan-mode scan), `wcos-run` (child-exec path). Line numbers are as of the implem
     progress), the bus policy for `wcos-app`, and runs in the guest.
   - Not built: real JSON output for non-plan launches (10.5).
   - The `Degraded` signal is not listened to. State is re-read under the lock instead.
-  - The gap after `go` remains until M2 (`FAN_OPEN_EXEC_PERM`).
+  - The gap after `go` remains until an M2 check that covers ordinary opens (section 1).
   - The SIGTERM-during-scan note in 10.6 now applies only to the part under the lock, because prescan runs before
     anything is started.
 
@@ -420,7 +426,7 @@ Changes of behaviour, stated plainly:
 
 Known limitation (not possible to fix here): the task is §wine EXE§, so the kernel execs the Wine binary and Wine opens EXE
 by path afterwards. §execveat(fd, "", ..., AT_EMPTY_PATH)§ would exec the scanned file itself, which is not what runs. The
-window between the last re-stat and Wine's own §open()§ stays open until the M2 §FAN_OPEN_EXEC_PERM§ check. A binfmt_misc
+window between the last re-stat and Wine's own §open()§ stays open until an M2 check that covers ordinary opens (section 1). A binfmt_misc
 registration with the open-binary flag would pass the scanned fd to the interpreter; that is a Kernel/Compat change not
 made here. The Wine binary itself is not scanned.
 
