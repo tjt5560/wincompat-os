@@ -3,6 +3,7 @@
 import contextlib
 import io
 import pathlib
+import shlex
 import sys
 import tempfile
 import unittest
@@ -23,7 +24,7 @@ class Desktop:
         self.button = (40, self.bar[1], 60, 20) if edge != "left" else (0, 40, 30, 40)
         self.menu = (60, 100, 50, 30)
         self.win, self.shown, self.exists, self.menu_open = [50, 40, 160, 100], True, False, False
-        self.pointer, self.held, self.minutes = (0, 0), None, 0
+        self.pointer, self.held, self.minutes, self.typed = (0, 0), None, 0, None
         self.say(f"WCOS-SHELL-READY {' '.join(map(str, self.bar))}")
 
     def say(self, line):
@@ -34,6 +35,9 @@ class Desktop:
         if command == "screendump":
             pathlib.Path(a["filename"]).write_bytes(self.picture())
             return
+        if command == "send-key":
+            self.key(a["keys"][0]["data"])
+            return
         for e in a["events"]:
             d = e["data"]
             if e["type"] == "abs":
@@ -42,6 +46,15 @@ class Desktop:
                 self.pointer = (v, self.pointer[1]) if d["axis"] == "x" else (self.pointer[0], v)
             else:
                 self.mouse(d["button"], d["down"])
+
+    def key(self, name):
+        if name == "meta_l" and self.broken != "start":
+            self.typed = ""
+            self.say("WCOS-SHELL-START-OPEN 0 20 100 150")
+        elif name == "ret":
+            self.exists = self.typed == "notepad" and self.broken != "open"
+        elif self.typed is not None:
+            self.typed += name
 
     def mouse(self, which, down):
         x, y = self.pointer
@@ -102,9 +115,8 @@ class Window(unittest.TestCase):
             desktop = Desktop(serial, edge, broken)
 
             def tell(word):
-                if word == "begin":
-                    desktop.exists = broken != "open"
-                desktop.say({"begin": "NPP-GUEST: waiting for moved",
+                desktop.say({"begin": "NPP-GUEST: waiting for opened",
+                             "opened": "NPP-GUEST: waiting for moved",
                              "moved": "NPP-GUEST: waiting for closed"}.get(word, ""))
                 return True
             real, dw.shot.shoot = dw.shot.shoot, lambda *a, tries=2, pause=0: real(*a, tries=2, pause=0)
@@ -125,7 +137,7 @@ class Window(unittest.TestCase):
             self.assertIn("DESKTOP-WINDOW: PASS", text)
 
     def test_each_broken_step_is_named(self):
-        for broken, said in (("open", "open: no window appeared"), ("move", "moved: the window is at"),
+        for broken, said in (("start", "open: no picture"), ("open", "open: no window appeared"), ("move", "moved: the window is at"),
                              ("minimise", "minimised:"), ("minimise-closes", "the taskbar button is gone too"),
                              ("menu", "menu: no picture"), ("close", "closed:")):
             code, text = self.run_with(broken)
@@ -155,6 +167,11 @@ class Parts(unittest.TestCase):
         for name in set(dw.re.findall(r"\bnpp\.(\w+)", source)):
             self.assertTrue(hasattr(dw.npp.guest, name), name)
 
+    def test_nothing_in_the_guest_starts_notepad(self):
+        source = (dw.HERE / "desktop/guest_window.py").read_text()
+        for name in ("open_notepad", "launch", "EXE"):
+            self.assertNotIn(f"npp.{name}", source)
+
     def test_payload_runs_only_this_test(self):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
@@ -168,6 +185,10 @@ class Parts(unittest.TestCase):
                 dw.payload(d / "root")
             finally:
                 dw.npp.payload = real
+            exec_line = dict(ln.split("=", 1) for ln in (d / "root" / dw.ENTRY).read_text().splitlines()[1:])["Exec"]
+            self.assertEqual(shlex.split(exec_line.replace("\\\\", "\\")),
+                             ["/usr/bin/wcos-run", dw.npp.guest.EXE, "-multiInst", "-nosession",
+                              r"Z:\opt\wcos-npp\npp-hello.txt"])
             units = [p.name for p in (d / "root/etc/systemd/system").iterdir()]
             self.assertEqual(units, ["wcos-window-check.service"])
             self.assertTrue((d / "root/usr/local/sbin/wcos-window-check").stat().st_mode & 0o100)

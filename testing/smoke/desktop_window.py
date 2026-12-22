@@ -5,8 +5,9 @@
     QEMU_ACCEL=kvm python3 testing/smoke/desktop_window.py --image IMAGE
     python3 testing/smoke/desktop_window.py --verdict-only DIR
 
-It has not been run on an image yet. Compat's steps open Notepad++ through the launcher and prove that it uses the
-restricted Wayland socket. Then this side works a real mouse from outside the guest and judges each step by the picture:
+It has not been run on an image yet. This side works a real keyboard and mouse from outside the guest. It opens Start with
+the Windows key, types "notepad" and presses Enter; nothing inside the guest starts Notepad++. Compat's steps prove that it
+uses the restricted Wayland socket. Then each step with the mouse is judged by the picture:
 drag the title bar, click the taskbar button (minimise), click it again (restore), right-click it and choose Close.
 Compat's last step checks inside the guest that no Notepad++ process or window is left.
 
@@ -32,7 +33,8 @@ import desktop_screenshot as shot  # noqa: E402
 import npp_desktop_test as npp  # noqa: E402
 
 CLOSE_ITEM = re.compile(r"WCOS-SHELL-CLOSE-ITEM (\d+) (\d+) (\d+) (\d+)\s*$", re.M)
-GUEST_CHECKS = ("files", "window", "text", "account", "environment", "wayland", "no-x11", "compositor", "after-move",
+START_OPEN = re.compile(r"WCOS-SHELL-START-OPEN( \d+){4}\s*$", re.M)
+GUEST_CHECKS = ("files", "clean-start", "window", "text", "account", "environment", "wayland", "no-x11", "compositor", "after-move",
                 "close")
 STEPS = ("desktop", "open", "moved", "minimised", "restored", "menu", "closed")
 MIN_WINDOW = 0.05       # share of the screen
@@ -40,6 +42,7 @@ NEARLY_NONE = 0.005     # share of the screen that may still differ once the win
 SAME = 0.9              # share of the window's pixels that must match after a move (the caret blinks)
 SLACK = 3               # pixels
 MIN_MOVE = 20
+ENTRY = "usr/local/share/applications/wcos-test-notepadpp.desktop"     # the test brings the app, so also its Start entry
 GAP = 16                # changes in the taskbar closer together than this belong to one button
 
 
@@ -201,6 +204,8 @@ def judge(log, data):
             return problems         # later steps start from this one, so they would only repeat it
     if not CLOSE_ITEM.search(log.replace("\r", "")):
         problems.append("closed: the taskbar menu never said where Close is")
+    if not START_OPEN.search(log.replace("\r", "")):
+        problems.append("open: Start never opened, so Notepad++ wasn't opened from it")
     return problems
 
 
@@ -254,6 +259,22 @@ class Mouse:
         self.to(self.w - 1 if bar[0] == 0 else 0, 0 if bar[1] or bar[2] < bar[3] else self.h - 1)
 
 
+def open_from_start(qmp, serial, proc, out, end, pause):
+    """Windows key, type the name, Enter, as a person would. The picture shows what Start offered."""
+    def key(name):
+        qmp("send-key", keys=[{"type": "qcode", "data": name}])
+        time.sleep(pause)
+    key("meta_l")
+    if not shot.wait_until(START_OPEN.search, serial, proc, min(end(), time.monotonic() + 120)):
+        return False
+    for k in "notepad":
+        key(k)
+    time.sleep(pause * 10)
+    qmp("screendump", filename=str(out / "start.ppm"))
+    key("ret")
+    return True
+
+
 def work_window(qmp, serial, proc, out, tell, end, pause=0.3):
     """Every step with the mouse. Stops at the first one that doesn't show on the screen; judge() says which."""
     if not shot.wait_for("taskbar", serial, proc, end()):
@@ -274,7 +295,11 @@ def work_window(qmp, serial, proc, out, tell, end, pause=0.3):
     mouse = Mouse(qmp, size.w, size.h, pause)
     mouse.park(bar)
     take("desktop")
-    if not tell("begin") or not shot.wait_until(lambda log: "NPP-GUEST: waiting for moved" in log, serial, proc, end()):
+    if not tell("begin") or not shot.wait_until(lambda log: "NPP-GUEST: waiting for opened" in log, serial, proc, end()):
+        return
+    if not open_from_start(qmp, serial, proc, out, end, pause) or not tell("opened"):
+        return
+    if not shot.wait_until(lambda log: "NPP-GUEST: waiting for moved" in log, serial, proc, end()):
         return
     if not take("open"):
         return
@@ -311,6 +336,14 @@ def payload(root):
                            ("wcos-window-check.service", "etc/systemd/system/wcos-window-check.service", 0o644)):
         shutil.copyfile(HERE / "desktop" / src, root / dst)
         (root / dst).chmod(mode)
+    entry = root / ENTRY
+    entry.parent.mkdir(parents=True)
+    # In an Exec line a backslash is escaped twice: once for the file format, once inside the quotes.
+    text = "Z:" + str(npp.guest.HERE / "npp-hello.txt").replace("/", "\\" * 4)
+    entry.write_text("[Desktop Entry]\nType=Application\nName=Notepad++\n"
+                     f'Exec=/usr/bin/wcos-run {npp.guest.EXE} -multiInst -nosession "{text}"\n'
+                     f"X-WCOS-App={npp.NPP_ID}\n")
+    entry.chmod(0o644)
 
 
 def boot(image, out, limit):
