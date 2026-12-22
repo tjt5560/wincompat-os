@@ -16,6 +16,9 @@ Crates that are members of a discovered [workspace] are checked through that wor
 (cargo --workspace); every other crate is checked on its own (--manifest-path). A cargo-fuzz
 crate in <crate>/fuzz/ is its own workspace and is checked like any other crate.
 
+One prototype is exempt by exact path (EXEMPT below), and its own licence check runs in the smoke suite instead.
+The exemption ends by itself as soon as another crate exists under shell/ outside shell/spike/.
+
 Gates, per crate or workspace, always offline (no network, vendored or cached deps only):
   fmt      cargo fmt --all --check
   clippy   cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
@@ -63,6 +66,7 @@ TOOLS = [("cargo", ["cargo", "--version"]),
          ("rustfmt", ["cargo", "fmt", "--version"]),
          ("clippy", ["cargo", "clippy", "--version"])]
 GATES = ["fmt", "clippy", "test", "license", "fuzz"]
+EXEMPT = {"shell/spike/gtk-rs/Cargo.toml"}  # Coordinator ruling, 2026-12-22. Prototype only, never product code.
 ALLOWLIST = "docs/LICENSE_ALLOWLIST.md"
 DENY_CONFIG = "testing/rust/deny.toml"
 COVERAGE_FLAGS = ["--cfg", "fuzzing", "-Cpasses=sancov-module",
@@ -99,6 +103,14 @@ def find_manifests(root):
         if "Cargo.toml" in filenames:
             found.append(pathlib.Path(dirpath) / "Cargo.toml")
     return found
+
+
+def split_exempt(root, manifests):
+    """(crates to check, exempt crates)."""
+    rels = {m: m.relative_to(root).as_posix() for m in manifests}
+    product = any(r.startswith("shell/") and not r.startswith("shell/spike/") for r in rels.values())
+    exempt = [] if product else [m for m in manifests if rels[m] in EXEMPT]
+    return [m for m in manifests if m not in exempt], exempt
 
 
 def load(manifest):
@@ -495,6 +507,9 @@ def main():
         for m in manifests:
             print(os.path.relpath(m, root))
         return 0
+    manifests, exempt = split_exempt(root, manifests)
+    for m in exempt:
+        print(f"{tag}: {os.path.relpath(m, root)}: EXEMPT prototype, not checked here")
     if not manifests:
         if a.smoke:
             print(f"SKIP: {tag}: no Rust crates found")
