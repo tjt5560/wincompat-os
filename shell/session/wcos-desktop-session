@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Runs the desktop inside labwc, as the signed-in user:
+#     labwc -C /usr/share/wcos/labwc -S /usr/libexec/wcos/wcos-desktop-session
+#
+# Starts the restricted display for Windows apps (DN-0003), then the shell. A crashed shell is started again.
+# After more than MAX_CRASHES crashes within WINDOW seconds this script gives up with exit 1. When it ends, for
+# any reason, labwc ends too and systemd starts the whole session again (DN-0002). Exit 0: the shell ended normally.
+SHELL_CMD=${WCOS_SHELL_CMD:-/usr/libexec/wcos/wcos-shell}
+APP_DISPLAY_CMD=${WCOS_APP_DISPLAY_CMD:-/usr/libexec/wcos/wcos-app-display}
+MAX_CRASHES=3
+WINDOW=60
+
+say() { echo "wcos-desktop-session: $*" >&2; }
+now() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
+
+# labwc sets DISPLAY for Xwayland. Nothing of ours uses X11, so nothing inherits it.
+unset DISPLAY XAUTHORITY
+if [ -z "$WAYLAND_DISPLAY" ]; then
+    say "WAYLAND_DISPLAY isn't set; this must be started by labwc"
+    exit 1
+fi
+
+app_display= shell=
+stop() {
+    trap - EXIT TERM INT HUP
+    for p in $shell $app_display; do kill "$p" 2>/dev/null; done
+    exit "$1"
+}
+trap 'stop $?' EXIT
+trap 'stop 0' TERM INT HUP
+
+# If this one fails, the desktop still works and Windows apps are refused with a clear message.
+"$APP_DISPLAY_CMD" </dev/null &
+app_display=$!
+
+crashes=
+while :; do
+    "$SHELL_CMD" </dev/null &
+    shell=$!
+    wait "$shell"
+    rc=$?
+    shell=
+    if [ "$rc" -eq 0 ]; then
+        say "the shell ended normally"
+        exit 0
+    fi
+    if ! kill -0 "$PPID" 2>/dev/null; then
+        say "labwc has ended, so the shell isn't started again"
+        exit 1
+    fi
+    t=$(now) recent= n=0
+    for c in $crashes $t; do
+        if [ $((t - c)) -lt "$WINDOW" ]; then recent="$recent $c"; n=$((n + 1)); fi
+    done
+    crashes=$recent
+    if [ "$n" -gt "$MAX_CRASHES" ]; then
+        say "the shell crashed $n times in $WINDOW s (last status $rc); giving up"
+        exit 1
+    fi
+    say "the shell crashed (status $rc); starting it again"
+    sleep 1
+done

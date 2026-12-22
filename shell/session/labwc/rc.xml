@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     labwc settings for the WCOS desktop. Used with -C, so a user's own labwc files are not read. -->
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+  </core>
+  <keyboard>
+    <!-- No <default/>: only the keys listed here do anything. labwc gives its children DISPLAY, so drop it. -->
+    <keybind key="Super_L" onRelease="yes">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --toggle-start"/>
+    </keybind>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-S-Tab"><action name="PreviousWindow"/></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="W-Up"><action name="Maximize"/></keybind>
+    <keybind key="W-Down"><action name="UnMaximize"/></keybind>
+    <keybind key="W-Left"><action name="SnapToEdge" direction="left"/></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge" direction="right"/></keybind>
+  </keyboard>
+  <mouse>
+    <default/>
+  </mouse>
+</labwc_config>

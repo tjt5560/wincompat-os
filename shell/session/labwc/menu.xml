@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: MPL-2.0
+     An empty desktop menu, so labwc doesn't show its built-in one (Reconfigure, Exit). -->
+<openbox_menu>
+  <menu id="root-menu" label=""/>
+</openbox_menu>
