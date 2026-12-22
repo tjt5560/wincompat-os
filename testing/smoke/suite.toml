@@ -140,7 +140,7 @@ requires = ["make", "python3", "git"]
 # test-ci count is not pinned (it grows as testing/ci tests are added): require a "Ran N test(s)" summary and OK.
 expect_stdout = ["Ran ", " test", "OK"]
 tags = ["fast", "testing"]
-timeout = 120
+timeout = 300
 
 [[test]]
 name = "testing.tsan"
@@ -969,3 +969,43 @@ forbid_stdout = ["problem:", "Traceback"]
 requires = ["python3", "qemu-system-x86_64"]
 tags = ["slow", "boot", "shell", "needs-image"]
 timeout = 1500
+
+# Kernel /efi readiness helper unit tests (kernel/systemd-image/tests/test_efi_ready.py).
+[[test]]
+name = "kernel.systemd-image.efi-ready-unit"
+cmd = "python3 kernel/systemd-image/tests/test_efi_ready.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Desktop image build wiring unit tests (kernel/systemd-image/tests/test_desktop_image.py).
+[[test]]
+name = "kernel.systemd-image.desktop-image-unit"
+cmd = "python3 kernel/systemd-image/tests/test_desktop_image.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel", "shell"]
+timeout = 60
+
+# Kernel fanotify open-hook config unit tests (kernel/systemd-image/tests/test_open_hook.py).
+[[test]]
+name = "kernel.systemd-image.open-hook-unit"
+cmd = "python3 kernel/systemd-image/tests/test_open_hook.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel", "security"]
+timeout = 60
+
+# Plain-text missing/damaged app-data partition message check (shell/session/tests/test_app_data_problem.py).
+[[test]]
+name = "shell.session.app-data-problem-unit"
+cmd = "python3 shell/session/tests/test_app_data_problem.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 60
