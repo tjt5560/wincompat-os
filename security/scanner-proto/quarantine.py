@@ -30,6 +30,8 @@ SCRAMBLE_KEY = 0x5A  # prototype only: obfuscation, not encryption
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 QID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,100}$")
 MAX_META_BYTES = 1 << 20
+MAX_STORE_BYTES = 128 << 20      # all quarantined files together
+KEEP_FREE = 200 << 20            # left on the disk for updates
 
 
 class QuarantineError(Exception):
@@ -63,6 +65,20 @@ def ensure_store(store: str) -> None:
 _ensure_store = ensure_store  # old name
 
 
+def check_room(store: str, size: int) -> None:
+    """Refuse what doesn't fit. The caller leaves the file where it is, still detected; nothing older is dropped."""
+    try:
+        with os.scandir(store) as it:
+            used = sum(e.stat(follow_symlinks=False).st_size for e in it)
+        disk = os.statvfs(store)
+    except OSError as e:
+        raise QuarantineError(f"cannot measure quarantine store {store}: {e}") from None
+    if used + size > MAX_STORE_BYTES:
+        raise QuarantineError(f"quarantine is full ({MAX_STORE_BYTES >> 20} MiB limit); the file was left in place")
+    if disk.f_bavail * disk.f_frsize - size < KEEP_FREE:
+        raise QuarantineError(f"less than {KEEP_FREE >> 20} MiB would stay free on the disk; the file was left in place")
+
+
 def _new_id() -> str:
     return datetime.datetime.now().strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(4)
 
@@ -94,15 +110,22 @@ def quarantine_file(path: str, store: str, detections: list | None = None,
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
         raise QuarantineError(f"not a regular file: {path}")
+    try:
+        ensure_store(store)
+        check_room(store, st.st_size)        # before reading, so a huge file can't use up memory
+    except QuarantineError:
+        os.close(fd)
+        raise
     with os.fdopen(fd, "rb") as f:
         try:
-            data = f.read()
+            data = f.read(st.st_size + 1)
         except OSError as e:
             raise QuarantineError(f"cannot read {path}: {e}") from None
+    if len(data) != st.st_size:
+        raise QuarantineError(f"{path} changed while it was being read; not quarantined")
     digest = _sha256(data)
     if expect_sha256 is not None and digest != expect_sha256:
         raise QuarantineError(f"{path} changed after it was scanned (sha256 differs); not quarantined")
-    ensure_store(store)
     created: list = []     # only files THIS call created are ever removed on failure
 
     def cleanup():

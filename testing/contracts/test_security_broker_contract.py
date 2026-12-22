@@ -194,7 +194,10 @@ class Runtime(unittest.TestCase):
                 todo += local_imports(m)
         self.assertEqual(set(doc), need)
         installer = (ROOT / "kernel" / "boot" / "install-security.sh").read_text(encoding="utf-8")
-        self.assertEqual(sorted(re.search(r'^MODS="([^"]+)"', installer, re.M)[1].split()), sorted(doc))
+        mods = re.search(r'^MODS="([^"]+)"', installer, re.M)[1].split()
+        separate = re.findall(r"`(\w+)`", next(p for p in text.split("\n\n") if p.startswith("The same folder may")))
+        self.assertEqual(sorted(set(mods) - set(separate)), sorted(doc))
+        self.assertEqual(len(mods), len(set(mods)))
 
 
 class Launcher(unittest.TestCase):

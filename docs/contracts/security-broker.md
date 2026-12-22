@@ -163,6 +163,8 @@ its imports is missing, and `engine_worker.py` is started as a separate program,
 `wcos_dbus`, `wcos_broker`, `wcos_scan`, `engine_worker`, `ipc`, `sandbox`, `archive_scan`, `quarantine`, `definitions`,
 `crash_rollback`, `amsi_stub`, `behavioural_rules`, `behavioural_cli`
 
+The same folder may also hold separate programs the broker doesn't use: `wcos_update_check`, `wcos_update_install`.
+
 Also needed: the `rules/` folder beside them, `/etc/wcos/security/broker.json`, the systemd unit, the bus activation file
 and the bus policy. From Debian: `python3` and `python3-dbus-next` (required), and `python3-yara` (without it only
 SHA-256 matching runs, and `Capabilities` has no `engine:yara`). `/proc` must be mounted.

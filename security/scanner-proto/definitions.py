@@ -363,6 +363,7 @@ def _fsync_dir(path: str):
 def _write_file(path: str, data: bytes, mode: int = 0o644):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     with os.fdopen(fd, "wb") as f:
+        os.fchmod(f.fileno(), mode)      # whatever the caller's umask is: the update check must be able to read state.json
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
@@ -501,11 +502,15 @@ class DefinitionStore:
     """root/state.json (commit point), root/slots/{A,B}/, root/current -> slot symlink (convenience)."""
 
     def __init__(self, root: str, keys: dict, now=time.time, validator=default_validator,
-                 health_check=None, backend: str | None = None, rust_verifier: RustVerifier | None = None):
+                 health_check=None, backend: str | None = None, rust_verifier: RustVerifier | None = None,
+                 builtin_fallback: bool = False):
         self.root, self.keys, self.now = os.path.abspath(root), keys, now
         self.validator, self.health_check, self.backend = validator, health_check, backend
         self.rust_verifier = rust_verifier       # optional second verdict on apply; None = Python only
         self.slots = os.path.join(self.root, "slots")
+        # The caller has a trusted set outside the store (the image's own rules). A bad first set is then
+        # undone by having no active slot, instead of staying active because there is no previous one.
+        self.builtin_fallback = builtin_fallback
 
     # test hook: tests make this raise to simulate a crash between any two steps
     def _step(self, name: str) -> None:
@@ -585,6 +590,19 @@ class DefinitionStore:
             return verify_set(self.slot_path(name), self.keys, self.backend)
         except (DefinitionsError, OSError):
             return None
+
+    def loadable(self) -> dict | None:
+        """The set a reader should load now: the active slot if it verifies, else the previous one, else
+        None. Takes no lock and writes nothing, so it also works while apply() runs: apply() only ever
+        replaces the inactive slot. Raises DefinitionsError('corrupt') if state.json is damaged."""
+        s = self.load_state()
+        for name in (s["active"], s["previous"]):
+            m = self._try_slot(name) if name else None
+            if m is not None:
+                d = self.slot_path(name)
+                return {"slot": name, "manifest": m, "hashes": os.path.join(d, "hashes.json"),
+                        "rules": sorted(os.path.join(d, f["path"]) for f in m["files"] if f["path"].startswith("rules/"))}
+        return None
 
     def active(self) -> dict:
         """The verified active set; falls back to (and persists) the previous set if the active one
@@ -708,6 +726,12 @@ class DefinitionStore:
         s = self.load_state()
         prev = s["previous"]
         if not prev or self._try_slot(prev) is None:
+            if self.builtin_fallback and s["active"]:
+                bad = s["active"]
+                s["active"], s["previous"], s["slots"] = None, None, {}
+                self._save_state(s)
+                _rm(os.path.join(self.root, "current"))
+                return {"rolled_back": True, "slot": None, "from": bad, "reason": reason}
             raise DefinitionsError("no_definitions", "there is no valid previous definition set to roll back to")
         bad = s["active"]
         s["active"], s["previous"] = prev, None      # highest_sequence is never lowered: replays stay rejected

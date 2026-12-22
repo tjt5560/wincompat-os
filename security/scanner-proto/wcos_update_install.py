@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""wcos-update-install: install a definition set that wcos_update_check.py downloaded. Makes no connection.
+
+Runs as root from wcos-update-install.service. The download folder belongs to an unprivileged account, so
+everything in it is untrusted: DefinitionStore.apply() copies it with bounded reads and checks the
+signature, every hash, the sequence number and the dates, compiles the rules, switches slots, and then
+starts the sandboxed engine on the new set and requires it to detect a test file. If that fails it goes
+back to the last good set, or to the image's own rules if there was none.
+
+Exit codes: 0 installed, or nothing to install; 2 failed (the earlier set stays in use). One JSON object
+on stdout. Doc: docs/security/UPDATE_CHECK.md
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import definitions as d  # noqa: E402
+import wcos_update_check as u  # noqa: E402
+
+DOWNLOAD_DIR = "/var/lib/wcos-update-check"
+
+
+def install(download_dir: str, store: str, keys_dir: str, health_check=d.engine_health_check) -> dict:
+    try:
+        os.remove(os.path.join(download_dir, "ready"))      # first: one download gets one try
+    except FileNotFoundError:
+        return {"state": "nothing_to_install"}
+    s = d.DefinitionStore(store, d.load_keys(keys_dir), health_check=health_check, builtin_fallback=True)
+    source = os.path.join(download_dir, "set")
+    try:
+        return {"state": "installed", "version": s.apply(source)["version"]}
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="wcos-update-install", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--download-dir", default=DOWNLOAD_DIR)
+    ap.add_argument("--store", default=u.STORE)
+    ap.add_argument("--keys", default=u.KEYS)
+    ap.add_argument("--status-file")
+    a = ap.parse_args(argv)
+    try:
+        out, rc = install(a.download_dir, a.store, a.keys), 0
+    except (d.DefinitionsError, OSError) as e:
+        out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": str(e)}, 2
+    out["finished_at"] = d.fmt_ts(time.time())
+    if a.status_file and out["state"] != "nothing_to_install":
+        try:
+            u._write_json(os.path.abspath(a.status_file), out)
+        except OSError as e:
+            print(f"wcos-update-install: cannot save the result: {e}", file=sys.stderr)
+    print(json.dumps(out, sort_keys=True))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,9 @@
+# "Update now" in Settings leaves a request file; this starts the check at once.
+[Unit]
+Description=WCOS update request
+
+[Path]
+PathExists=/var/lib/wcos-update-setting/requested
+
+[Install]
+WantedBy=paths.target

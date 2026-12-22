@@ -1,7 +1,7 @@
 # Anonymous update check (docs/security/UPDATE_CHECK.md). Started by wcos-update-check.timer.
 # The program reads the user's setting first and makes no connection when checks are off.
 [Unit]
-Description=WCOS update check (asks whether newer security definitions exist)
+Description=WCOS update check (asks for newer security definitions and downloads them)
 
 [Service]
 Type=oneshot
@@ -11,15 +11,17 @@ Group=wcos-users
 UMask=0027
 StateDirectory=wcos-update-check
 StateDirectoryMode=0750
-ExecStart=/usr/bin/python3 -I -B /usr/lib/wcos/security/wcos_update_check.py run --status-file /var/lib/wcos-update-check/status.json
-TimeoutStartSec=60s
+ExecStart=/usr/bin/python3 -I -B /usr/lib/wcos/security/wcos_update_check.py run --status-file /var/lib/wcos-update-check/status.json --download-dir /var/lib/wcos-update-check
+TimeoutStartSec=700s
 Slice=system.slice
 
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
+# To remove the "Update now" request; the setting itself is only read.
+ReadWritePaths=-/var/lib/wcos-update-setting
 ProtectHome=yes
-PrivateTmp=yes
+PrivateTmp=disconnected
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

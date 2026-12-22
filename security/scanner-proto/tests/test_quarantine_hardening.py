@@ -281,6 +281,32 @@ class StoreAndListErrors(Env):                                # findings 7, 8, 9
             self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.store, m["id"] + ext)).st_mode), 0o600, ext)
 
 
+class Room(Env):
+    def refused(self, why):
+        with self.assertRaisesRegex(qm.QuarantineError, why):
+            self.quarantined()
+        self.assertEqual((rd(self.f), os.listdir(self.store)), (CONTENT, []))
+
+    def test_full_store_or_disk_leaves_the_file_in_place(self):
+        with mock.patch.object(qm, "MAX_STORE_BYTES", len(CONTENT) - 1):
+            self.refused("quarantine is full")
+        with mock.patch.object(qm, "KEEP_FREE", 1 << 60):
+            self.refused("would stay free")
+
+    def test_earlier_items_count_and_are_kept(self):
+        first = self.quarantined()
+        wr(self.f, CONTENT)
+        with mock.patch.object(qm, "MAX_STORE_BYTES", 2 * len(CONTENT)):     # its record takes room too
+            with self.assertRaisesRegex(qm.QuarantineError, "quarantine is full"):
+                self.quarantined()
+        self.assertEqual([i["id"] for i in qm.list_quarantine(self.store)], [first["id"]])
+
+    def test_huge_file_is_refused_before_it_is_read(self):
+        os.truncate(self.f, 1 << 40)          # sparse
+        with self.assertRaisesRegex(qm.QuarantineError, "quarantine is full"):
+            self.quarantined()
+
+
 class ExitCodes(Env):
     """Project-owner decision 2026-12-14 (fail-closed): per-file error verdicts and failed quarantines exit 2."""
 

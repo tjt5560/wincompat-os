@@ -1163,26 +1163,33 @@ class SecurityService:
         if self.bus is not None and msg is not None:
             self.bus.send(msg)
 
+    def _select_definitions(self) -> bool:
+        """Point the engine at the installed signed set, or at the image's own rules if there is none that
+        verifies. True if a signed set was chosen. The engine still has to be started."""
+        rules, hashes, version = list(self.cfg.rules), self.cfg.hashes, None
+        store, found = getattr(self.crash_guard, "store", None), None
+        if store is not None:
+            try:
+                found = store.loadable()
+                if found is None and store.load_state()["active"]:
+                    wb.log("DEFS no installed set verifies; using the image's own rules")
+            except (defs_mod.DefinitionsError, OSError) as e:
+                wb.log(f"DEFS store unusable, using the image's own rules: {wb.printable(e, 160)}")
+        if found:
+            rules, hashes, version = found["rules"], found["hashes"], found["manifest"]["version"]
+        if hasattr(self.engine, "rules"):
+            self.engine.rules = rules
+        if hasattr(self.engine, "hashes"):
+            self.engine.hashes = hashes
+        self.defs_version = version or self.cfg.defs_version or compute_defs_version(rules, hashes)
+        return found is not None
+
     def _apply_rollback_sync(self, rb: dict) -> None:
         """Switch the broker onto the rolled-back A/B slot, clear cache, and restart engine."""
         self.last_rollback = rb
         self.stats["auto_rollback"] += 1
-        to_ver = rb.get("to_version")
-        if isinstance(to_ver, str) and to_ver:
-            self.defs_version = to_ver
-        store = getattr(self.crash_guard, "store", None)
         to_slot = rb.get("to_slot")
-        if store is not None and to_slot in ("A", "B"):
-            slot_dir = store.slot_path(to_slot)
-            rules_dir = os.path.join(slot_dir, "rules")
-            if os.path.isdir(rules_dir) and hasattr(self.engine, "rules"):
-                rule_files = sorted(
-                    os.path.join(rules_dir, name)
-                    for name in os.listdir(rules_dir)
-                    if name.endswith((".yar", ".yara")) and os.path.isfile(os.path.join(rules_dir, name))
-                )
-                if rule_files:
-                    self.engine.rules = rule_files
+        self._select_definitions()
         self.cache.clear()
         wb.log(
             f"ROLLBACK auto=true from_slot={rb.get('from_slot')} to_slot={to_slot} "
@@ -1221,14 +1228,20 @@ class SecurityService:
 
         def reload_work():
             self.engine.close()
-            self.defs_version = self.cfg.defs_version or compute_defs_version(self.cfg.rules, self.cfg.hashes)
+            signed = self._select_definitions()
             self.cache.clear()
-            try:
-                self.engine.start()
-                self._recover()
-            except wb.BrokerError as e:
-                self._degrade(str(e))
-                self._record_engine_failure_sync(f"reload_start:{type(e).__name__}")
+            # A signed set the engine can't start on is undone now, not after further blocked launches:
+            # try as often as the crash guard needs to roll back.
+            for _ in range(self.crash_guard.crash_threshold if signed else 1):
+                try:
+                    self.engine.start()
+                    self._recover()
+                    break
+                except wb.BrokerError as e:
+                    self._degrade(str(e))
+                    rb = self._record_engine_failure_sync(f"reload_start:{type(e).__name__}")
+                    if rb and rb.get("rolled_back"):
+                        break                       # the rollback has started the engine on the older set
             return self.defs_version
         v = await self._in_pool(work)
         self.cache.clear()
@@ -1993,8 +2006,13 @@ def build_crash_guard(cfg: Config) -> cr.CrashLoopGuard | None:
         return None
     if has_store != has_keys:
         raise ValueError("defs_store_dir and defs_keys_dir must both be set to enable CrashLoopGuard")
-    keys = defs_mod.load_keys(cfg.defs_keys_dir)
-    store = defs_mod.DefinitionStore(cfg.defs_store_dir, keys)
+    try:
+        keys = defs_mod.load_keys(cfg.defs_keys_dir)
+    except defs_mod.DefinitionsError as e:
+        # No usable key means no signed set can be trusted; the image's own rules still can.
+        wb.log(f"DEFS signed definitions are off: {wb.printable(e, 160)}")
+        return None
+    store = defs_mod.DefinitionStore(cfg.defs_store_dir, keys, builtin_fallback=True)
     return cr.CrashLoopGuard(
         store,
         probation_seconds=cfg.crash_probation_seconds,
@@ -2055,6 +2073,7 @@ async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool, co
         alerts_log_path=cfg.alerts_log_path,
     )
     svc.config_path = config_path
+    svc._select_definitions()
     # Test-only knobs, read from the environment of a transient systemd drop-in written by the slot-3 check
     # (guest/sec3-units); nothing sets them in the installed unit. They make the "scan while the engine is
     # loading" case deterministic. Capped, and always announced in the journal.

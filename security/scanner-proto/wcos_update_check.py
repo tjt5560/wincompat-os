@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """wcos-update-check: ask a server whether newer security definitions exist (PHASES.md Phase 4, D-0009).
 
-  wcos_update_check.py run  [--status-file F]   the timer's check; asks only in "automatic" mode
+  wcos_update_check.py run  [--status-file F] [--download-dir D]
+                                                the timer's check; asks only in "automatic" mode, or once after "install"
   wcos_update_check.py now                      the user pressed "Check now"; asks unless the mode is "off"
+  wcos_update_check.py install                  the user pressed "Update now"; the service then checks and installs
   wcos_update_check.py settings                 print the current setting
   wcos_update_check.py automatic|manual|off     change it ("off": no request at all, not even with "now")
   wcos_update_check.py mirror URL|none          use another server, or go back to the official one
 
-It reports; it never downloads definition files or installs anything. Two GETs, for manifest.json and
-manifest.sig, each with exactly the bytes request_bytes() returns: no ID, version, cookie, query, body
+The check is two GETs, for manifest.sig and manifest.json. With --download-dir, a newer set's files are
+then fetched, always all of them, so the server can't tell which set this computer had. This program has
+no rights to install; wcos_update_install.py does that, as a separate service without network access.
+Every request has exactly the bytes request_bytes() returns: no ID, version, cookie, query, body
 or cached-copy header. Redirects are errors. The comparison with the installed set happens here, on
 this computer. The server still sees the IP address, like any server.
 
@@ -24,8 +28,10 @@ import argparse
 import http.client
 import json
 import os
+import hashlib
 import re
 import secrets
+import shutil
 import signal
 import ssl
 import stat
@@ -41,10 +47,13 @@ FILES = (("manifest.sig", d.MAX_SIG), ("manifest.json", d.MAX_MANIFEST))
 MODES = ("automatic", "manual", "off")
 SETTING_DIR = "/var/lib/wcos-update-setting"
 SETTING_NAME = "setting.json"
+REQUEST_NAME = "requested"            # made by "install", removed by "run"
 STORE = "/var/lib/wcos/security/definitions"
 KEYS = "/usr/lib/wcos/security/keys"
 IO_TIMEOUT = 10                     # seconds for one network step
 TOTAL_TIMEOUT = 45                  # seconds for the whole check, however slowly a server answers
+KEEP_FREE = 200 << 20               # bytes left on the disk after a download and its installed copy
+DOWNLOAD_TIMEOUT = 600              # added when files may be downloaded too
 URL_RE = re.compile(r"https://([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::([0-9]{1,5}))?((?:/[A-Za-z0-9._-]+)*)/?")
 
 
@@ -159,11 +168,67 @@ def fetch(source: tuple, name: str, limit: int) -> bytes:
 
 # ----------------------------------------------------------------------------- check
 
-def check(setting_dir: str, store: str, keys_dir: str, pressed: bool = False, now=time.time, get=fetch) -> dict:
+def request_install(setting_dir: str) -> dict:
+    """Ask the service to check and install now. In "off" mode nothing is asked for."""
+    if read_setting(setting_dir)["mode"] == "off":
+        return {"state": "off"}
+    os.close(os.open(os.path.join(setting_dir, REQUEST_NAME), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o660))
+    return {"state": "requested"}
+
+
+def take_request(setting_dir: str) -> bool:
+    try:
+        os.remove(os.path.join(setting_dir, REQUEST_NAME))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def clear_download(download_dir: str) -> None:
+    """The marker goes first, so the installer never sees it beside a half-written set."""
+    try:
+        os.remove(os.path.join(download_dir, "ready"))
+    except FileNotFoundError:
+        pass
+    shutil.rmtree(os.path.join(download_dir, "set"), ignore_errors=True)
+
+
+def download(source: tuple, m: dict, got: dict, download_dir: str, may_ask, get=fetch) -> bool:
+    """Fetch every file of a verified manifest into DIR/set, then create DIR/ready. False: the setting changed."""
+    clear_download(download_dir)
+    top = os.path.join(download_dir, "set")
+    disk = os.statvfs(download_dir)
+    if disk.f_bavail * disk.f_frsize < 2 * sum(f["size"] for f in m["files"]) + KEEP_FREE:
+        raise CheckError("no_space", "there isn't enough free disk space for the update")
+    try:
+        os.makedirs(os.path.join(top, "rules"))
+        for name, data in got.items():
+            d._write_file(os.path.join(top, name), data, 0o640)
+        for f in m["files"]:
+            if not may_ask():
+                clear_download(download_dir)
+                return False
+            data = get(source, f["path"], f["size"])
+            if len(data) != f["size"] or hashlib.sha256(data).hexdigest() != f["sha256"]:
+                raise CheckError("file_mismatch", f"{f['path']} is not the file that was signed")
+            d._write_file(os.path.join(top, f["path"]), data, 0o640)
+        d._write_file(os.path.join(download_dir, "ready"), b"", 0o640)
+        return True
+    except BaseException:
+        clear_download(download_dir)
+        raise
+
+
+def check(setting_dir: str, store: str, keys_dir: str, pressed: bool = False, now=time.time, get=fetch,
+          download_dir: str | None = None) -> dict:
     """-> {"state": ...}. Everything that can fail locally is checked before the first connection."""
     def allowed():
         s = read_setting(setting_dir)
         return s, s["mode"] == "automatic" or (pressed and s["mode"] == "manual")
+
+    def unchanged():
+        again, ok = allowed()
+        return ok and again == setting
 
     setting, ok = allowed()
     if not ok:
@@ -174,11 +239,11 @@ def check(setting_dir: str, store: str, keys_dir: str, pressed: bool = False, no
     source = parse_source(url)
     try:
         keys = d.load_keys(keys_dir)        # without a key no answer could be trusted, so don't ask
-        installed = d.DefinitionStore(store, keys).load_state()["highest_sequence"]
+        state = d.DefinitionStore(store, keys).load_state()
+        installed = state["highest_sequence"]
         got = {}
         for name, limit in FILES:
-            again, ok = allowed()           # turned off a moment ago? then stop here
-            if not ok or again != setting:
+            if not unchanged():             # turned off a moment ago? then stop here
                 return {"state": "setting_changed"}
             got[name] = get(source, name, limit)
         m = d.verify_and_parse(got["manifest.json"], got["manifest.sig"], keys)
@@ -191,7 +256,14 @@ def check(setting_dir: str, store: str, keys_dir: str, pressed: bool = False, no
     if m["sequence"] < installed:
         raise CheckError("rollback", "the server offers an older set than the one already installed")
     if m["sequence"] == installed:
+        in_use = state["slots"].get(state["active"], {}).get("sequence")
+        if in_use != installed:             # it was installed, failed, and was undone; a newer one is needed
+            return {"state": "waiting_for_fixed_update", "version": m["version"]}
         return {"state": "up_to_date"}
+    if download_dir:
+        if not download(source, m, got, download_dir, unchanged, get):
+            return {"state": "setting_changed"}
+        return {"state": "downloaded", "version": m["version"]}
     return {"state": "update_available", "version": m["version"]}
 
 
@@ -202,11 +274,12 @@ def _too_slow(*_):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="wcos-update-check", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=("run", "now", "settings", "mirror") + MODES)
+    ap.add_argument("command", choices=("run", "now", "install", "settings", "mirror") + MODES)
     ap.add_argument("url", nargs="?")
     ap.add_argument("--setting-dir", default=SETTING_DIR)
     ap.add_argument("--store", default=STORE)
     ap.add_argument("--keys", default=KEYS)
+    ap.add_argument("--download-dir", help="run only: fetch a newer set into this folder for the installer")
     ap.add_argument("--status-file", help="also write the result here (run and now)")
     a = ap.parse_args(argv)
     if (a.command == "mirror") != (a.url is not None):
@@ -215,13 +288,17 @@ def main(argv=None) -> int:
     try:
         if a.command == "settings":
             out = read_setting(a.setting_dir)
+        elif a.command == "install":
+            out = request_install(a.setting_dir)
         elif not checking:
             out = change_setting(a.setting_dir, None if a.command == "mirror" else a.command, a.url)
         else:
             signal.signal(signal.SIGALRM, _too_slow)
-            signal.alarm(TOTAL_TIMEOUT)
+            signal.alarm(TOTAL_TIMEOUT + (DOWNLOAD_TIMEOUT if a.download_dir else 0))
             try:
-                out = check(a.setting_dir, a.store, a.keys, pressed=a.command == "now")
+                pressed = take_request(a.setting_dir) if a.command == "run" else True
+                out = check(a.setting_dir, a.store, a.keys, pressed=pressed,
+                            download_dir=a.download_dir if a.command == "run" else None)
             finally:
                 signal.alarm(0)
         rc = 0

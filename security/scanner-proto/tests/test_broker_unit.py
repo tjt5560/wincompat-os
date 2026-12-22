@@ -117,7 +117,7 @@ class StaticChecks(unittest.TestCase):
     def test_hardening(self):
         s = self.unit["Service"]
         for k, v in {"NoNewPrivileges": "yes", "ProtectSystem": "strict", "ProtectHome": "read-only",
-                     "PrivateTmp": "yes", "LockPersonality": "yes", "RestrictRealtime": "yes",
+                     "PrivateTmp": "disconnected", "LockPersonality": "yes", "RestrictRealtime": "yes",
                      "SystemCallArchitectures": "native", "MemoryDenyWriteExecute": "yes"}.items():
             self.assertEqual(s.get(k), v, k)
         fams = s["RestrictAddressFamilies"].split()

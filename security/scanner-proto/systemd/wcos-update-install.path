@@ -1,0 +1,9 @@
+# Starts the installer when the update check has finished a download.
+[Unit]
+Description=WCOS downloaded definitions
+
+[Path]
+PathExists=/var/lib/wcos-update-check/ready
+
+[Install]
+WantedBy=paths.target

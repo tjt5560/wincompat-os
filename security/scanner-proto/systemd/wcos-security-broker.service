@@ -61,7 +61,7 @@ ProtectSystem=strict
 # behavioural alert log (alerts.jsonl). The '-' prefix lets the unit start before the directories exist.
 ReadWritePaths=-/var/lib/wcos-sec -/var/lib/wcos/security
 ProtectHome=read-only
-PrivateTmp=yes
+PrivateTmp=disconnected
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

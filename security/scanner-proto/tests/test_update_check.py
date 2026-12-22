@@ -24,6 +24,7 @@ sys.path[:0] = [SP, HERE]
 import definitions as d  # noqa: E402
 import defs_fixtures as fx  # noqa: E402
 import wcos_update_check as u  # noqa: E402
+import wcos_update_install as i  # noqa: E402
 
 PROG = os.path.join(SP, "wcos_update_check.py")
 HOOKED = """import runpy, sys
@@ -63,7 +64,7 @@ class StandIn:
                             break
                         raw += part
                     self.requests.append(raw)
-                    name = raw.split(b" ")[1].decode().rsplit("/", 1)[-1] if raw else ""
+                    name = raw.split(b" ")[1].decode().removeprefix("/defs/") if raw else ""
                     if self.answer:
                         t.sendall(self.answer(name))
                     else:
@@ -109,7 +110,8 @@ class Base(unittest.TestCase):
 
     def installed(self, seq):
         with open(os.path.join(self.store, "state.json"), "w") as f:
-            json.dump({"v": 1, "active": None, "previous": None, "highest_sequence": seq, "last_time": 0, "slots": {}}, f)
+            json.dump({"v": 1, "active": "A", "previous": None, "highest_sequence": seq, "last_time": 0,
+                       "slots": {"A": {"sequence": seq}}}, f)
 
     def cli(self, *args, env=None, trust=True):
         e = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}
@@ -337,18 +339,21 @@ class TestUnits(unittest.TestCase):
         self.assertRegex(s, r"(?m)^User=wcos-update$")
         self.assertRegex(s, r"(?m)^ExecStart=/usr/bin/python3 -I -B /usr/lib/wcos/security/wcos_update_check\.py run ")
         self.assertRegex(s, r"(?m)^ProtectSystem=strict$")
-        self.assertNotIn("ReadWritePaths", s)
+        self.assertEqual(re.findall(r"(?m)^ReadWritePaths=(.*)$", s), ["-" + u.SETTING_DIR])
+        self.assertIn(f"--download-dir {i.DOWNLOAD_DIR}\n", s)
+        self.assertIn(f"PathExists={u.SETTING_DIR}/{u.REQUEST_NAME}\n", self.read("path"))
         self.assertRegex(t, r"(?m)^RandomizedDelaySec=1h$")
         self.assertIn(f"d {u.SETTING_DIR} 2770 root wcos-users", self.read("tmpfiles.conf"))
         self.assertRegex(self.read("sysusers.conf"), r"(?m)^u wcos-update ")
         limit = int(re.search(r"TimeoutStartSec=(\d+)s", s)[1])
-        self.assertGreater(limit, u.TOTAL_TIMEOUT)
+        self.assertGreater(limit, u.TOTAL_TIMEOUT + u.DOWNLOAD_TIMEOUT)
 
     @unittest.skipUnless(shutil.which("systemd-analyze"), "no systemd-analyze")
     def test_systemd_accepts_them(self):
-        paths = [os.path.join(SP, "systemd", "wcos-update-check." + n) for n in ("service", "timer")]
+        paths = [os.path.join(SP, "systemd", "wcos-update-check." + n) for n in ("service", "timer", "path")]
+        paths += [os.path.join(SP, "systemd", "wcos-update-install." + n) for n in ("service", "path")]
         p = subprocess.run(["systemd-analyze", "verify", "--man=no", *paths], capture_output=True, text=True)
-        self.assertNotIn("wcos-update-check", p.stderr)
+        self.assertNotIn("wcos-update-", p.stderr)
 
 
 if __name__ == "__main__":

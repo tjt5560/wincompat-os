@@ -174,7 +174,7 @@ class CrashLoopGuard:
             gs["crash_count"] = 0
             gs["crash_timestamps"] = []
 
-        if not previous:
+        if not previous and not self.store.builtin_fallback:
             gs["crash_count"] += 1
             gs["crash_timestamps"].append(int(now))
             self._save_guard_state(gs)

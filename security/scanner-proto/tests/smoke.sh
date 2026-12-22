@@ -41,6 +41,7 @@ python3 tests/fuzz_broker_config.py && echo "fuzz_broker_config OK"
 python3 tests/test_definitions.py && echo "definitions_update OK"
 # Anonymous update check against a stand-in HTTPS server on 127.0.0.1; contacts no other host.
 python3 tests/test_update_check.py && echo "update_check OK"
+python3 tests/test_update_install.py && echo "update_install OK"
 WCOS_VERIFY_NO_BUILD=1 python3 tests/test_rust_verifier_backend.py && echo "rust_verifier_backend OK"
 python3 tests/fuzz_manifest.py && echo "fuzz_manifest OK"
 python3 tests/fuzz_event_consumer.py && echo "fuzz_event_consumer OK"

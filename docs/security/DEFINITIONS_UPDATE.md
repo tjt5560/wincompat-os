@@ -88,8 +88,8 @@ against the same vectors. `WCOS_ED25519_BACKEND=openssl|cryptography` forces one
 
 1. **Real signing key:** generate offline (hardware token or an air-gapped machine), keep a second offline recovery key, ship the public keys in the
    image under /usr/lib/wcos/security/keys (read-only, covered by the verified /usr; the client default since Dec 15, 2026, previously /etc/wcos/security/keys). Nothing real exists yet. Rotation: ship a new .pub in an OS update and sign sets with it; revocation is the .revoked file.
-2. **Update hosting:** static HTTPS hosting or a mirror (cost, domain, who operates it). The client has no downloader yet; it applies a directory.
-   Download, TLS policy and the 4-hour schedule are not built.
+2. **Update hosting:** static HTTPS hosting or a mirror (cost, domain, who operates it). Download, install and the 4-hour schedule
+   are built (`UPDATE_CHECK.md`) and tested against a stand-in server only.
 3. **Exit codes: decided (project-owner decision, 2026-12-14).** Every error exits 2, including per-file scan errors and failed quarantines (fail-closed).
 4. **Expired definitions:** warn and keep scanning (current) or refuse. The 120-day maximum validity is a guess.
    Coordinator interim position (pending the project owner, Dec 15, 2026): expired definitions warn and do not block.
