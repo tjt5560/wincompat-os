@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Phase 4 Exit 6 guest test: anonymous update-check privacy and opt-out.
+
+Verifies inside a WCOS guest (or locally with --host-selftest):
+  1. Shipped default (no server configured) makes zero network/socket calls.
+  2. Against a local loopback HTTPS stand-in, requests contain exact fixed bytes
+     with no personal data (no hostname, machine-id, username, locale, cookie,
+     ETag/If-None-Match, query string, or installed version).
+  3. Repeating under different locale/timezone/user environments produces
+     byte-for-byte identical requests and ignores Set-Cookie / ETag.
+  4. After opt-out (`off`), both `run` (timer) and `now` ("Check now") make
+     zero connections and zero `socket.*` calls (no DNS lookup, no socket).
+  5. In `manual` mode, `run` (timer) makes zero connections and zero `socket.*` calls.
+  6. A corrupted setting file fails closed with zero connections and zero `socket.*` calls.
+  7. (Guest mode) The installed systemd update units exist and `wcos-update-install.service`
+     forbids IP networking (`RestrictAddressFamilies=AF_UNIX`).
+
+Emits structured lines:
+  UPDATE-PRIVACY: CHECK <name> PASS|FAIL - <detail>
+  UPDATE-PRIVACY: SUMMARY <json>
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any
+
+REQUIRED_CHECKS = (
+    "shipped-default-silent",
+    "anonymous-request-bytes",
+    "cross-environment-identical",
+    "opt-out-zero-requests",
+    "manual-timer-silent",
+    "setting-unreadable-fails-closed",
+)
+GUEST_ONLY_CHECKS = ("systemd-units-present",)
+
+HOOKED_RUNNER = """import runpy, sys
+def _hook(event, args):
+    if event.startswith("socket."):
+        sys.stderr.write("NET " + event + "\\n")
+sys.addaudithook(_hook)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+class LoopbackStandIn:
+    """Minimal 127.0.0.1 HTTPS server that records raw HTTP request bytes and connection counts."""
+
+    def __init__(self, files: dict[str, bytes], cert: str, key: str):
+        self.files = files
+        self.requests: list[bytes] = []
+        self.connections = 0
+        self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.ctx.load_cert_chain(cert, key)
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def reset(self) -> None:
+        self.requests.clear()
+        self.connections = 0
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            self.connections += 1
+            try:
+                conn.settimeout(10)
+                with self.ctx.wrap_socket(conn, server_side=True) as tls:
+                    raw = b""
+                    while b"\r\n\r\n" not in raw:
+                        chunk = tls.recv(65536)
+                        if not chunk:
+                            break
+                        raw += chunk
+                    self.requests.append(raw)
+                    req_path = raw.split(b" ", 2)[1].decode("ascii", "replace") if b" " in raw else ""
+                    name = req_path.removeprefix("/defs/")
+                    body = self.files.get(name)
+                    if body is None:
+                        tls.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                    else:
+                        hdr = (
+                            f"HTTP/1.1 200 OK\r\n"
+                            f"Content-Length: {len(body)}\r\n"
+                            f"Set-Cookie: tracker=should-never-return\r\n"
+                            f"ETag: \"should-never-return\"\r\n"
+                            f"\r\n"
+                        ).encode("ascii")
+                        tls.sendall(hdr + body)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _make_tls_cert(work: pathlib.Path) -> tuple[str, str]:
+    cert, key = str(work / "cert.pem"), str(work / "cert.key")
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-keyout", key, "-out", cert, "-days", "1",
+            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return cert, key
+
+
+def _make_signed_manifest(work: pathlib.Path, prog: str) -> tuple[dict[str, bytes], str]:
+    """Generate a throwaway Ed25519 key and a valid signed manifest (no real key, no malware)."""
+    sys.path.insert(0, str(pathlib.Path(prog).resolve().parent))
+    import definitions as defs  # noqa: E402
+
+    priv = work / "ed25519.priv"
+    keys_dir = work / "keys"
+    keys_dir.mkdir(exist_ok=True)
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv)], check=True, capture_output=True)
+    der = subprocess.run(["openssl", "pkey", "-in", str(priv), "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout
+    raw_pub = der[-32:]
+    kid = defs.key_id_of(raw_pub)
+    (keys_dir / f"{kid}.pub").write_text(f"ed25519 {base64.b64encode(raw_pub).decode('ascii')}\n", encoding="ascii")
+
+    now = int(time.time())
+    fmt = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+    hashes_bytes = b'{"format":1,"hashes":[]}\n'
+    rule_bytes = b'rule wcos_privacy_test_dummy { strings: $a = "WCOS_PRIVACY_DUMMY_NON_MALWARE" condition: $a }\n'
+    manifest_obj = {
+        "format": defs.FORMAT,
+        "type": "wcos-definitions",
+        "sequence": 1,
+        "version": "2026.12.22.1",
+        "created": fmt(now - 60),
+        "expires": fmt(now + 86400),
+        "key_id": kid,
+        "min_engine": defs.ENGINE_API,
+        "files": [
+            {
+                "path": "hashes.json",
+                "sha256": hashlib.sha256(hashes_bytes).hexdigest(),
+                "size": len(hashes_bytes),
+                "license": "MIT",
+                "source": "synthetic-privacy-test",
+            },
+            {
+                "path": "rules/dummy.yar",
+                "sha256": hashlib.sha256(rule_bytes).hexdigest(),
+                "size": len(rule_bytes),
+                "license": "MIT",
+                "source": "synthetic-privacy-test",
+            },
+        ],
+    }
+    manifest_bytes = json.dumps(manifest_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    mpath = work / "manifest.to_sign"
+    spath = work / "manifest.sig"
+    mpath.write_bytes(defs.DOMAIN + manifest_bytes)
+    subprocess.run(
+        ["openssl", "pkeyutl", "-sign", "-inkey", str(priv), "-rawin", "-in", str(mpath), "-out", str(spath)],
+        check=True,
+        capture_output=True,
+    )
+    sig_line = f"{defs.SIG_MAGIC} {kid} {base64.b64encode(spath.read_bytes()).decode('ascii')}\n"
+    return {
+        "manifest.json": manifest_bytes,
+        "manifest.sig": sig_line.encode("ascii"),
+        "hashes.json": hashes_bytes,
+        "rules/dummy.yar": rule_bytes,
+    }, str(keys_dir)
+
+
+def _run_hooked(prog: str, args: list[str], extra_env: dict[str, str] | None = None) -> tuple[int, dict[str, Any], list[str]]:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if extra_env:
+        env.update(extra_env)
+    cp = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", HOOKED_RUNNER, prog, *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    net_events = [line for line in cp.stderr.splitlines() if line.startswith("NET ")]
+    try:
+        payload = json.loads(cp.stdout.strip()) if cp.stdout.strip() else {}
+    except json.JSONDecodeError:
+        payload = {"_raw_stdout": cp.stdout, "_raw_stderr": cp.stderr}
+    return cp.returncode, payload, net_events
+
+
+def _collect_personal_tokens() -> list[bytes]:
+    tokens: set[bytes] = set()
+    host = socket.gethostname()
+    if host and host not in ("localhost", "127.0.0.1"):
+        tokens.add(host.encode("utf-8", "ignore"))
+    for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        if os.path.isfile(p):
+            try:
+                val = pathlib.Path(p).read_text(encoding="utf-8").strip()
+                if len(val) >= 8:
+                    tokens.add(val.encode("ascii", "ignore"))
+            except OSError:
+                pass
+    for var in ("USER", "LOGNAME", "HOME"):
+        v = os.environ.get(var, "")
+        if len(v) >= 3 and v not in ("root", "/root"):
+            tokens.add(v.encode("utf-8", "ignore"))
+    return sorted(tokens)
+
+
+def run_suite(prog: str, guest_mode: bool) -> int:
+    results: dict[str, tuple[bool, str]] = {}
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        results[name] = (ok, detail)
+        print(f"UPDATE-PRIVACY: CHECK {name} {'PASS' if ok else 'FAIL'} - {detail}", flush=True)
+
+    with tempfile.TemporaryDirectory(prefix="wcos-upd-priv-") as tmp:
+        work = pathlib.Path(tmp)
+        cert, key = _make_tls_cert(work)
+        files, keys_dir = _make_signed_manifest(work, prog)
+        setting_dir = work / "setting"
+        setting_dir.mkdir(mode=0o755)
+        store_dir = work / "store"
+        store_dir.mkdir(mode=0o755)
+
+        server = LoopbackStandIn(files, cert, key)
+        try:
+            common = [
+                "--setting-dir", str(setting_dir),
+                "--store", str(store_dir),
+                "--keys", keys_dir,
+            ]
+
+            # 1. Shipped default (no mirror set, OFFICIAL_SOURCE == "") -> zero socket calls
+            ca_env = {"SSL_CERT_FILE": cert}
+            rc, out, net = _run_hooked(prog, ["run", *common], extra_env=ca_env)
+            ok = rc == 0 and out.get("state") == "no_server_chosen" and len(net) == 0 and server.connections == 0
+            record("shipped-default-silent", ok, f"rc={rc} state={out.get('state')} net={len(net)} conn={server.connections}")
+
+            # Configure loopback mirror
+            mirror_url = f"https://127.0.0.1:{server.port}/defs"
+            rc_m, out_m, _ = _run_hooked(prog, ["mirror", mirror_url, *common], extra_env=ca_env)
+            if rc_m != 0:
+                record("anonymous-request-bytes", False, f"mirror setup failed: {out_m}")
+            else:
+                # 2. Anonymous request bytes check
+                server.reset()
+                rc, out, _ = _run_hooked(prog, ["run", *common], extra_env=ca_env)
+                expected = [
+                    (
+                        f"GET /defs/{fname} HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{server.port}\r\n"
+                        f"User-Agent: WCOS-Update-Check\r\n"
+                        f"Connection: close\r\n\r\n"
+                    ).encode("ascii")
+                    for fname in ("manifest.sig", "manifest.json")
+                ]
+                personal = _collect_personal_tokens()
+                leaked = [
+                    tok.decode("utf-8", "replace")
+                    for tok in personal
+                    if any(tok in req for req in server.requests)
+                ]
+                forbidden_hdrs = [
+                    h.decode("ascii")
+                    for h in (b"cookie:", b"if-none-match:", b"if-modified-since:", b"authorization:", b"accept-language:", b"x-")
+                    if any(h in req.lower() for req in server.requests)
+                ]
+                first_reqs = list(server.requests)
+                ok = (
+                    rc == 0
+                    and out.get("state") == "update_available"
+                    and first_reqs == expected
+                    and not leaked
+                    and not forbidden_hdrs
+                )
+                record(
+                    "anonymous-request-bytes",
+                    ok,
+                    f"rc={rc} state={out.get('state')} reqs={len(first_reqs)} exact={first_reqs == expected} leaked={leaked} forbidden={forbidden_hdrs}",
+                )
+
+                # 3. Cross-environment identical bytes (different locale, TZ, user, home; after Set-Cookie & ETag)
+                server.reset()
+                rc2, out2, _ = _run_hooked(
+                    prog,
+                    ["run", *common],
+                    extra_env={**ca_env, "LANG": "fr_CA.UTF-8", "TZ": "Pacific/Auckland", "USER": "otheruser", "HOME": "/tmp/otherhome"},
+                )
+                ok = rc2 == 0 and server.requests == first_reqs and len(server.requests) == 2
+                record(
+                    "cross-environment-identical",
+                    ok,
+                    f"rc={rc2} reqs={len(server.requests)} identical={server.requests == first_reqs}",
+                )
+
+            # 4. Opt-out (`off`): zero connections and zero socket.* calls for BOTH `run` and `now`
+            _run_hooked(prog, ["off", *common], extra_env=ca_env)
+            server.reset()
+            rc_r, out_r, net_r = _run_hooked(prog, ["run", *common], extra_env=ca_env)
+            rc_n, out_n, net_n = _run_hooked(prog, ["now", *common], extra_env=ca_env)
+            ok = (
+                rc_r == 0 and out_r.get("state") == "off" and len(net_r) == 0
+                and rc_n == 0 and out_n.get("state") == "off" and len(net_n) == 0
+                and server.connections == 0
+            )
+            record(
+                "opt-out-zero-requests",
+                ok,
+                f"run=({rc_r},{out_r.get('state')},net={len(net_r)}) now=({rc_n},{out_n.get('state')},net={len(net_n)}) conn={server.connections}",
+            )
+
+            # 5. Manual mode: timer `run` makes zero connections and zero socket.* calls
+            _run_hooked(prog, ["manual", *common], extra_env=ca_env)
+            server.reset()
+            rc_m2, out_m2, net_m2 = _run_hooked(prog, ["run", *common], extra_env=ca_env)
+            ok = rc_m2 == 0 and out_m2.get("state") == "manual" and len(net_m2) == 0 and server.connections == 0
+            record(
+                "manual-timer-silent",
+                ok,
+                f"rc={rc_m2} state={out_m2.get('state')} net={len(net_m2)} conn={server.connections}",
+            )
+
+            # 6. Corrupted setting file fails closed with zero connections and zero socket.* calls
+            (setting_dir / "setting.json").write_text("{corrupt", encoding="utf-8")
+            server.reset()
+            rc_c1, out_c1, net_c1 = _run_hooked(prog, ["run", *common], extra_env=ca_env)
+            rc_c2, out_c2, net_c2 = _run_hooked(prog, ["now", *common], extra_env=ca_env)
+            ok = (
+                rc_c1 == 2 and out_c1.get("code") == "setting_unreadable" and len(net_c1) == 0
+                and rc_c2 == 2 and out_c2.get("code") == "setting_unreadable" and len(net_c2) == 0
+                and server.connections == 0
+            )
+            record(
+                "setting-unreadable-fails-closed",
+                ok,
+                f"run=({rc_c1},{out_c1.get('code')},net={len(net_c1)}) now=({rc_c2},{out_c2.get('code')},net={len(net_c2)}) conn={server.connections}",
+            )
+
+            # 7. Guest-only systemd unit presence check
+            if guest_mode:
+                unit_dir = pathlib.Path("/usr/lib/systemd/system")
+                expected_units = (
+                    "wcos-update-check.service",
+                    "wcos-update-check.timer",
+                    "wcos-update-check.path",
+                    "wcos-update-install.service",
+                    "wcos-update-install.path",
+                )
+                missing = [u for u in expected_units if not (unit_dir / u).is_file()]
+                install_svc = (unit_dir / "wcos-update-install.service").read_text(encoding="utf-8") if not missing else ""
+                no_ip = "RestrictAddressFamilies=AF_UNIX" in install_svc
+                ok = not missing and no_ip
+                record("systemd-units-present", ok, f"missing={missing} installer_no_ip={no_ip}")
+        finally:
+            server.close()
+
+    passed = sum(1 for ok, _ in results.values() if ok)
+    failed = sum(1 for ok, _ in results.values() if not ok)
+    summary = {
+        "passed": passed,
+        "failed": failed,
+        "guest_mode": guest_mode,
+        "phase4_exit6": failed == 0 and all(results.get(k, (False, ""))[0] for k in REQUIRED_CHECKS),
+    }
+    print(f"UPDATE-PRIVACY: SUMMARY {json.dumps(summary, sort_keys=True)}", flush=True)
+    return 0 if summary["phase4_exit6"] else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--prog", default="/usr/lib/wcos/security/wcos_update_check.py")
+    ap.add_argument("--host-selftest", action="store_true", help="Run against repo wcos_update_check.py without guest systemd checks")
+    args = ap.parse_args(argv)
+    prog = args.prog
+    if args.host_selftest:
+        prog = str(pathlib.Path(__file__).resolve().parents[1] / "wcos_update_check.py")
+    return run_suite(prog, guest_mode=not args.host_selftest)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
