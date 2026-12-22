@@ -286,6 +286,13 @@ echo "rootfs ready in $(( $(date +%s) - start ))s ($(sudo du -sm "$DIR" | cut -f
 S="$HERE/guest"
 sudo install -d "$DIR/efi" "$DIR/var/lib/wcos" "$DIR/etc/systemd/system.conf.d"
 echo wcos | sudo tee "$DIR/etc/hostname" >/dev/null
+sudo tee "$DIR/etc/hosts" >/dev/null <<'EOF'
+127.0.0.1	localhost
+127.0.1.1	wcos
+::1		localhost ip6-localhost ip6-loopback
+ff02::1		ip6-allnodes
+ff02::2		ip6-allrouters
+EOF
 sudo tee "$DIR/etc/fstab" >/dev/null <<EOF
 PARTUUID=$ROOT_UUID / ext4 rw,errors=remount-ro 0 1
 PARTUUID=$ESP_UUID /efi vfat umask=0077,nofail 0 2
@@ -320,6 +327,7 @@ sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wc
 sudo install -m 0644 "${FW_POLICY:-$ROOT/security/firewall/examples/default-allow.toml}" "$DIR/etc/wcos/firewall.toml"
 # Security's scan broker (bus-activated, so the unit is not enabled), copied unchanged
 "$ROOT/kernel/boot/install-security.sh" "$DIR"
+sudo "$ROOT/security/scanner-proto/install-extras.sh" "$DIR" --with-open-gate
 # Security's anonymous update check. No server address is set, so the timer contacts nothing (docs/security/UPDATE_CHECK.md).
 SU="$ROOT/security/scanner-proto/systemd"
 sudo install -o root -g root -m 0644 "$SU/wcos-update-check.service" "$SU/wcos-update-check.timer" "$DIR/usr/lib/systemd/system/"
@@ -365,7 +373,7 @@ if [ "${WCOS_WINE}" = 1 ]; then
     ! id -nG wcos-app | tr " " "\n" | grep -qx wcos-users || { echo "wcos-app is in wcos-users"; exit 1; }
   ' || { echo "WCOS_WINE=1 account check failed"; exit 1; }
 fi
-sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service wcos-hwcheck.service wcos-update-check.timer
+sudo chroot "$DIR" systemctl enable wcos-heartbeat.service wcos-selftest.service wcos-firewall.service wcos-boot-check.service wcos-extra-units.service wcos-hwcheck.service wcos-update-check.timer wcos-update-check.path wcos-update-install.path
 if [ -n "$GPU_SYSEXT" ]; then
   sudo install -d -o root -g root -m 0755 "$DIR/var/lib/extensions"
   sudo install -o root -g root -m 0644 "$GPU_SYSEXT" "$DIR/var/lib/extensions/$(basename "$GPU_SYSEXT")"

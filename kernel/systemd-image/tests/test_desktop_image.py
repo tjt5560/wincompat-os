@@ -77,6 +77,11 @@ class SharedFiles(unittest.TestCase):
             self.assertIn(path, base)
         self.assertRegex(BUILD.read_text(), r"systemctl enable .*wcos-update-check\.timer")
         self.assertIn("wcos_update_check", (ROOT / "kernel/boot/install-security.sh").read_text())
+        build_text = BUILD.read_text()
+        self.assertIn("127.0.1.1\twcos", build_text)
+        self.assertIn('install-extras.sh" "$DIR" --with-open-gate', build_text)
+        self.assertRegex(build_text, r"systemctl enable .*wcos-update-check\.path wcos-update-install\.path")
+        self.assertNotRegex(build_text, r"systemctl enable .*wcos-open-gate")
 
 
 class HungCheck(unittest.TestCase):
