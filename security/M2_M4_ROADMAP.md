@@ -7,7 +7,9 @@ Dates follow the 36-month plan in [docs/PROJECT_PLAN.md](../docs/PROJECT_PLAN.md
 ## M2 (due M18, daily-driver alpha window M14–M18)
 
 Scope:
-- **Real-time protection:** fanotify permission events (`FAN_OPEN_EXEC_PERM`, `FAN_CLOSE_WRITE`)
+- **Real-time protection:** fanotify permission events (`FAN_OPEN_EXEC_PERM` or
+  `FAN_OPEN_PERM`, to be chosen after a guest test, because the first most likely misses programs Wine
+  starts itself; and `FAN_CLOSE_WRITE`)
   dispatched by `wcos-secd` to the sandboxed engine; verdict cache; exclusions.
 - **Process monitor:** BPF-LSM exec/fork/exit/rename/connect events; Wine process map (PID,
   prefix, wineserver, PE path) so Windows apps and native processes appear in one view.

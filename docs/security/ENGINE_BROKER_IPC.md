@@ -255,7 +255,8 @@ and not written yet. Where this section differs from the migration plan above, t
   - `context` keys are allow-listed to `app_id`, `exe_path` and `purpose`; unknown keys are
     ignored. `exe_path` is a label only and is never opened by the broker.
   - The fd is read-only, opened with `O_RDONLY|O_NOFOLLOW`. The hook re-stats dev, ino, size and
-    mtime_ns just before "go"; any change blocks. M2 adds fanotify `FAN_OPEN_EXEC_PERM`.
+    mtime_ns just before "go"; any change blocks. M2 adds a fanotify
+    check; which event is open (see SECURITY_SUITE_ARCHITECTURE.md section 4).
 - **Verdict dict:** required keys `verdict` (s), `sha256` (s), `detections` (as),
   `defs_version` (s) and `reason_code` (s, may be empty). Clients ignore unknown keys. A missing
   required key, a wrong type or an unknown `verdict` value is malformed and blocks. Only `clean`

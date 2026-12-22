@@ -37,7 +37,7 @@ Hard rules:
 | `bpf_lsm` | `inode_unlink` | `unlink` | `unlink` | Carries canonical `path` |
 | `bpf_lsm` | `socket_connect` | `connect` | *(telemetry/firewall hook)* | Local metadata (`dst_addr`, `dst_port`, `proto`) |
 | `fanotify` | `FAN_CLOSE_WRITE` | `write` | `write` | Path resolved via `/proc/self/fd/<fd>` |
-| `fanotify` | `FAN_OPEN_EXEC_PERM` | `open_exec_perm` | `exec` | Synchronous fail-closed scan gate |
+| `fanotify` | `FAN_OPEN_EXEC_PERM` | `open_exec_perm` | `exec` | Synchronous fail-closed scan gate. Most likely fires for Wine's loader, not the Windows program it opens; the M2 hook is open until a guest test |
 
 ## 3. Canonical Record Schema (`wcos.security.event.v1`)
 

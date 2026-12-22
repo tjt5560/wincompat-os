@@ -14,20 +14,26 @@ so today that answer claims too much. The app should still start, but the result
 
 ## Proposal
 
-The verdict stays `clean` and the app starts. Two optional keys carry the extra fact, which makes the contract 1.2.
+The verdict stays `clean` and the app starts. Three new keys carry the extra fact, which makes the contract 1.2.
 
 **1. In a scan reply: `not_inspected` (`as`).** It is present only with `clean`, and only when we recognised something we can't unpack.
 Values come from a fixed list: `nsis`, `inno`, `msi`, `upx`, `tar`, `rar`, `iso`, `gzip`, `xz`, `zstd`. Each appears once.
 
-**2. In `GetStatus`: `not_inspected` (`aa{sv}`).** This is how the desktop learns about it.
+**2. In `GetStatus`: `not_inspected` (`aa{sv}`) and `not_inspected_dropped` (`b`).** This is how the desktop learns about it. Both are
+always present. Each entry in the list holds:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `time` | `t` | when it was last scanned, Unix seconds |
+| `time` | `t` | the app's latest scan that had something to mark, Unix seconds |
 | `app_id` | `s` | worked out by the broker, may be `unknown` |
-| `formats` | `as` | the values above |
+| `formats` | `as` | every value seen for this app ID since the broker started |
 
-- It holds the newest entry for each app ID, newest first, at most 8. It is kept in memory only and starts empty with the broker.
+- There is one entry for each app ID, newest first, at most 8. The list is kept in memory only and starts empty with the broker.
+- `not_inspected_dropped` turns true when a ninth app ID pushes out the oldest entry, and stays true until the broker restarts.
+- **It is a history, like `detections`.** A later scan with nothing to mark doesn't remove the entry. The launch scan runs as the app's
+  own account, so the broker can't tell it from a scan the app asks for. If a clean scan removed the entry, an app could clear its
+  own by scanning a harmless file. For the same reason a new scan adds formats and never removes any.
+- **Apps with the ID `unknown` share one entry**, which collects the formats of all of them. The desktop can't tell them apart.
 - It is separate from `detections` and never changes the detection total. `StatusChanged` is sent as for a detection, within the
   same limit of one a second.
 - Access doesn't change: only root and `wcos-users` can read it. No file name, path or archive member name is included.
@@ -56,10 +62,13 @@ changed, gives no mark. This is information for a person, not protection, and no
 | Case | Suggested text |
 |---|---|
 | Section heading | "Contents not inspected" |
-| An entry | "App name: “setup-exe-…”. Nothing known was found in the file itself, but we couldn't look inside its packed contents (NSIS installer)." |
-| `upx` | "(UPX-packed program)" in place of the installer name |
-| A format the desktop doesn't know | "(packed contents)" |
+| An entry | the time, "App name: “…”", then "This app has packed contents we couldn't open (NSIS installer), so they weren't checked." |
+| A format the desktop doesn't know | the same text without the brackets, never the raw value |
+| `not_inspected_dropped` | "Only the most recent apps are shown" |
 | Empty list or no key | nothing. Never "fully inspected" or "safe" |
+
+The entry doesn't say "nothing harmful was found". It stays in the list, and a later scan may have found something. The desktop doesn't
+use this list to say whether an app was allowed or blocked.
 
 It goes in the security panel, not in a pop-up. Many ordinary installers will have it, and a warning on every install would teach
 people to ignore warnings. The status line for `ready` can stay as it is.
@@ -68,10 +77,10 @@ people to ignore warnings. The status line for `ready` can stay as it is.
 
 | Part | Change |
 |---|---|
-| version | 1.1 to 1.2. MINOR: new optional keys, and callers still do the same thing |
+| version | 1.1 to 1.2. MINOR: new keys only, and callers still do the same thing |
 | `clean` | from "fully scanned, nothing found" to "nothing found in what was inspected; `not_inspected` names contents we recognised but couldn't inspect" |
 | Optional verdict keys | add `not_inspected` and its list of values |
-| `GetStatus` table | add `not_inspected` |
+| `GetStatus` table | add `not_inspected` and `not_inspected_dropped` |
 | "The one rule" | unchanged: only `clean` allows |
 | Methods, errors, access, config | unchanged |
 
@@ -82,9 +91,15 @@ people to ignore warnings. The status line for `ready` can stay as it is.
 ## A bigger gap this doesn't close
 
 The mark says the packed contents weren't checked. It doesn't mean they get checked later. A program that an installer leaves on
-disk is scanned when the desktop starts it through the launcher. If the installer starts it from inside Wine, that start probably
-doesn't go through the launcher, so it probably isn't scanned. DLLs aren't scanned either. We haven't tested the first case, and Compat
-should confirm it. The planned kernel-side check on every program start (M2 in [SCAN_HOOK.md](../compat/SCAN_HOOK.md)) is meant to help here.
+disk is scanned when the desktop starts it through the launcher. If the installer starts it from inside Wine, that start most likely
+isn't scanned, because Wine opens the file itself and our launcher never sees it. DLLs aren't scanned either.
+
+The check planned for M2, `FAN_OPEN_EXEC_PERM`, most likely won't help. It fires when Linux executes a file, and here that is Wine's
+loader. `FAN_OPEN_PERM` covers ordinary opens, DLLs included, but fires far more often, so its cost has to be measured. All of this comes
+from how Wine and fanotify work. Compat and Kernel will test it in the guest, and the M2 hook is chosen after that.
+
+`.msi` files don't reach the scanner through the launcher today, because it refuses anything that isn't a Windows program. The `msi`
+value covers other scans. Opening them through `msiexec` would need its own scan of the package first.
 
 ## Alternatives
 
@@ -100,19 +115,21 @@ should confirm it. The planned kernel-side check on every program start (M2 in [
 - Harmless programs of our own, and an ordinary document in the same container as `msi`, give no key.
 - A test file with both a detection and a marker is `malicious` without the key. An encrypted zip is still `unscannable`.
 - A made-up value, a duplicate, or the key with another verdict from a stand-in engine blocks as `engine_protocol`.
-- A cached answer keeps the key. A ninth app ID drops the oldest entry, and detections stay as they were.
+- A cached answer keeps the key. Detections stay as they were.
+- `not_inspected_dropped` is false with 8 app IDs and true with 9, when the oldest entry goes.
+- A later clean scan with nothing to mark keeps the entry. A scan with another format adds to it. Two `unknown` apps share one entry.
 - `wcos-app` still can't call `GetStatus`. The 1.1 launcher accepts a 1.2 reply.
-- Contract test for both keys. Shell tests an unknown format, an empty list and a missing key with its fake broker.
+- Contract test for all three keys. Shell tests an unknown format, an empty list and a missing key with its fake broker.
 - Before it ships: count how many of our real test apps get marked, and check each one by hand.
 
 ## Objection round
 
 | Team | Objection or "no objection" | Answer |
 |---|---|---|
-| Shell | | |
-| Compat | | |
-| Testing | | |
-| Kernel | | |
+| Shell | no objection with new wording and a flag for more than 8 apps | flag added; wording changed again because entries are a history, so Shell confirms it |
+| Compat | no objection | the M2 text is corrected and the `.msi` limit added |
+| Testing | no objection once two cases are settled | entries stay after a clean scan; `unknown` apps share one entry |
+| Kernel | no objection | the M2 text is corrected |
 
 ## Coordinator ruling
 
