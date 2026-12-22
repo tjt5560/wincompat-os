@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Address bar: turn what the user typed into a folder path.
+//!
+//! Accepts POSIX paths (`/home/me/Documents`, `~/Documents`, or relative to the folder shown),
+//! and Windows paths (`C:\Users\me`, `c:/users/me`). A Windows drive maps through the Wine
+//! prefix: `<prefix>/dosdevices/<letter>:` if that exists, otherwise `<prefix>/drive_c` for C:.
+//! The prefix is `$WINEPREFIX` if set, otherwise `<home>/.wcos/prefix`, which is the one prefix
+//! per account that Compat's launcher uses (docs/compat/LAUNCHER.md).
+//!
+//! Windows paths ignore letter case when there is no exact match. `..` is resolved before the
+//! path is used, and for a drive letter it can't go above the drive's root.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddressError {
+    Empty,
+    NotFound(String),
+    NotAFolder(String),
+    /// `..` went above the root of a drive.
+    AboveDriveRoot,
+    NoSuchDrive(char),
+    NoHome,
+    NetworkPath,
+}
+
+impl AddressError {
+    pub fn message(&self) -> String {
+        match self {
+            AddressError::Empty => "Type a folder location.".into(),
+            AddressError::NotFound(p) => {
+                format!("\"{p}\" can't be found. Check the spelling and try again.")
+            }
+            AddressError::NotAFolder(p) => format!("\"{p}\" is a file, not a folder."),
+            AddressError::AboveDriveRoot => {
+                "That location goes above the top of the drive. Check it and try again.".into()
+            }
+            AddressError::NoSuchDrive(c) => {
+                format!("There is no drive {c}: on this computer.")
+            }
+            AddressError::NoHome => "Your home folder can't be found.".into(),
+            AddressError::NetworkPath => {
+                "Network locations can't be opened here.".into()
+            }
+        }
+    }
+}
+
+/// Where to look for the Wine prefix and the home folder.
+#[derive(Clone, Debug, Default)]
+pub struct Locations {
+    pub home: Option<PathBuf>,
+    pub prefix: Option<PathBuf>,
+}
+
+impl Locations {
+    pub fn from_env() -> Locations {
+        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        let prefix = std::env::var_os("WINEPREFIX")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home.as_ref().map(|h| h.join(".wcos/prefix")));
+        Locations { home, prefix }
+    }
+
+    /// The folder for a drive letter, if it is set up.
+    pub fn drive(&self, letter: char) -> Option<PathBuf> {
+        let prefix = self.prefix.as_ref()?;
+        let letter = letter.to_ascii_lowercase();
+        let link = prefix.join("dosdevices").join(format!("{letter}:"));
+        if link.is_dir() {
+            return Some(link);
+        }
+        if letter == 'c' {
+            let c = prefix.join("drive_c");
+            if c.is_dir() {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    /// Drive letters that are set up, in order.
+    pub fn drives(&self) -> Vec<(char, PathBuf)> {
+        ('a'..='z').filter_map(|c| self.drive(c).map(|p| (c, p))).collect()
+    }
+}
+
+/// Windows drive path? Returns (letter, rest).
+fn windows_drive(input: &str) -> Option<(char, &str)> {
+    let b = input.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let rest = &input[2..];
+        if rest.is_empty() || rest.starts_with(['\\', '/']) {
+            return Some((b[0] as char, rest));
+        }
+    }
+    None
+}
+
+/// Split on both separators, dropping empty parts and ".". Returns Err if `..` goes above the
+/// start, when `rooted`.
+fn split_parts(rest: &str, rooted: bool) -> Result<Vec<&str>, AddressError> {
+    let mut out: Vec<&str> = Vec::new();
+    for part in rest.split(['\\', '/']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if out.last().is_some_and(|p| *p != "..") {
+                    out.pop();
+                } else if rooted {
+                    return Err(AddressError::AboveDriveRoot);
+                } else {
+                    out.push("..");
+                }
+            }
+            p => out.push(p),
+        }
+    }
+    Ok(out)
+}
+
+/// Find `name` in `dir`: exact first, then the only case-insensitive match (ASCII and Unicode
+/// lower case). Non-UTF-8 names are compared as lossy text.
+fn find_child(dir: &Path, name: &str, ignore_case: bool) -> Option<OsString> {
+    if fs::symlink_metadata(dir.join(name)).is_ok() {
+        return Some(OsString::from(name));
+    }
+    if !ignore_case {
+        return None;
+    }
+    let want = name.to_lowercase();
+    let mut found = None;
+    for e in fs::read_dir(dir).ok()? {
+        let Ok(e) = e else { continue };
+        let n = e.file_name();
+        if n.to_string_lossy().to_lowercase() == want {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(n);
+        }
+    }
+    found
+}
+
+fn walk(mut at: PathBuf, parts: &[&str], ignore_case: bool, typed: &str) -> Result<PathBuf, AddressError> {
+    for part in parts {
+        if *part == ".." {
+            at.pop();
+            continue;
+        }
+        match find_child(&at, part, ignore_case) {
+            Some(n) => at.push(n),
+            None => return Err(AddressError::NotFound(typed.to_string())),
+        }
+    }
+    Ok(at)
+}
+
+fn finish(path: PathBuf, typed: &str) -> Result<PathBuf, AddressError> {
+    match fs::metadata(&path) {
+        Ok(m) if m.is_dir() => Ok(path),
+        // A file: open its folder? No: say plainly that it is a file.
+        Ok(_) => Err(AddressError::NotAFolder(typed.to_string())),
+        Err(_) => Err(AddressError::NotFound(typed.to_string())),
+    }
+}
+
+/// Resolve what was typed in the address bar. `current` is the folder shown now.
+pub fn resolve(input: &str, current: &Path, loc: &Locations) -> Result<PathBuf, AddressError> {
+    let typed = input.trim();
+    // Users sometimes paste a quoted path.
+    let typed_unquoted = typed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(typed)
+        .trim();
+    if typed_unquoted.is_empty() {
+        return Err(AddressError::Empty);
+    }
+    let shown = typed_unquoted;
+
+    if shown.starts_with("\\\\") || shown.starts_with("//") {
+        return Err(AddressError::NetworkPath);
+    }
+
+    if let Some((letter, rest)) = windows_drive(shown) {
+        let root = loc
+            .drive(letter)
+            .ok_or(AddressError::NoSuchDrive(letter.to_ascii_uppercase()))?;
+        let parts = split_parts(rest, true)?;
+        let path = walk(root, &parts, true, shown)?;
+        return finish(path, shown);
+    }
+
+    if shown == "~" || shown.starts_with("~/") {
+        let home = loc.home.clone().ok_or(AddressError::NoHome)?;
+        let parts = split_parts(&shown[1..], false)?;
+        let path = walk(home, &parts, false, shown)?;
+        return finish(path, shown);
+    }
+
+    if let Some(rest) = shown.strip_prefix('/') {
+        // POSIX: ".." above "/" stays at "/".
+        let mut parts = split_parts(rest, false)?;
+        parts.retain(|p| *p != "..");
+        let path = walk(PathBuf::from("/"), &parts, false, shown)?;
+        return finish(path, shown);
+    }
+
+    let parts = split_parts(shown, false)?;
+    let path = walk(current.to_path_buf(), &parts, false, shown)?;
+    finish(path, shown)
+}
+/// Text shown in the address bar for a folder.
+pub fn display_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct Fixture {
+        root: PathBuf,
+        loc: Locations,
+    }
+
+    impl Fixture {
+        fn new() -> Fixture {
+            let root = std::env::temp_dir().join(format!(
+                "wcos-address-test-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let prefix = root.join("prefix");
+            for d in [
+                "home/Documents",
+                "prefix/drive_c/Users/me/Documents",
+                "prefix/dosdevices",
+                "prefix/drive_d/Stuff",
+                "cur/sub",
+            ] {
+                fs::create_dir_all(root.join(d)).expect("dirs");
+            }
+            symlink("../drive_c", prefix.join("dosdevices/c:")).expect("link");
+            symlink("../drive_d", prefix.join("dosdevices/d:")).expect("link");
+            fs::write(root.join("cur/file.txt"), "x").expect("file");
+            Fixture {
+                loc: Locations {
+                    home: Some(root.join("home")),
+                    prefix: Some(prefix),
+                },
+                root,
+            }
+        }
+        fn cur(&self) -> PathBuf {
+            self.root.join("cur")
+        }
+        fn go(&self, s: &str) -> Result<PathBuf, AddressError> {
+            resolve(s, &self.cur(), &self.loc)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn posix_paths() {
+        let f = Fixture::new();
+        assert_eq!(f.go(f.cur().join("sub").to_str().expect("utf8")).expect("abs"), f.cur().join("sub"));
+        assert_eq!(f.go("sub").expect("rel"), f.cur().join("sub"));
+        assert_eq!(f.go("sub/..").expect("rel"), f.cur());
+        assert_eq!(f.go("/../..").expect("root"), PathBuf::from("/"));
+        assert_eq!(f.go("~").expect("home"), f.root.join("home"));
+        assert_eq!(f.go("~/Documents").expect("home"), f.root.join("home/Documents"));
+        assert_eq!(f.go("  sub  ").expect("trim"), f.cur().join("sub"));
+        assert_eq!(f.go("\"sub\"").expect("quoted"), f.cur().join("sub"));
+        assert_eq!(f.go(""), Err(AddressError::Empty));
+        assert_eq!(f.go("nope"), Err(AddressError::NotFound("nope".into())));
+        assert_eq!(f.go("file.txt"), Err(AddressError::NotAFolder("file.txt".into())));
+        assert_eq!(f.go("SUB"), Err(AddressError::NotFound("SUB".into())), "POSIX is case-sensitive");
+        assert_eq!(f.go("//server/share"), Err(AddressError::NetworkPath));
+    }
+
+    #[test]
+    fn windows_paths() {
+        let f = Fixture::new();
+        let docs = f.root.join("prefix/dosdevices/c:/Users/me/Documents");
+        assert_eq!(f.go("C:\\Users\\me\\Documents").expect("c"), docs);
+        assert_eq!(f.go("c:/users/ME/documents").expect("case"), docs);
+        assert_eq!(f.go("C:\\").expect("root"), f.root.join("prefix/dosdevices/c:"));
+        assert_eq!(f.go("C:").expect("root"), f.root.join("prefix/dosdevices/c:"));
+        assert_eq!(f.go("C:/Users/me/../me/Documents/").expect("dots"), docs);
+        assert_eq!(f.go("D:\\stuff").expect("d"), f.root.join("prefix/dosdevices/d:/Stuff"));
+        assert_eq!(f.go("E:\\"), Err(AddressError::NoSuchDrive('E')));
+        assert_eq!(f.go("C:\\Users\\nobody"), Err(AddressError::NotFound("C:\\Users\\nobody".into())));
+    }
+
+    #[test]
+    fn windows_paths_cannot_escape_the_drive() {
+        let f = Fixture::new();
+        for bad in ["C:\\..", "C:\\Users\\..\\..", "C:/../../etc", "c:\\Users\\..\\..\\prefix"] {
+            assert_eq!(f.go(bad), Err(AddressError::AboveDriveRoot), "{bad}");
+        }
+        // Going up to the root is fine.
+        assert!(f.go("C:\\Users\\..").is_ok());
+    }
+
+    #[test]
+    fn exact_match_wins_over_case_match() {
+        let f = Fixture::new();
+        fs::create_dir(f.root.join("prefix/drive_c/Case")).expect("dir");
+        fs::create_dir(f.root.join("prefix/drive_c/case")).expect("dir");
+        let got = f.go("C:\\case").expect("exact");
+        assert_eq!(got.file_name(), Some(std::ffi::OsStr::new("case")));
+    }
+
+    #[test]
+    fn missing_prefix_means_no_c_drive() {
+        let f = Fixture::new();
+        let loc = Locations {
+            home: f.loc.home.clone(),
+            prefix: Some(f.root.join("no-prefix")),
+        };
+        assert_eq!(resolve("C:\\", &f.cur(), &loc), Err(AddressError::NoSuchDrive('C')));
+        assert!(loc.drives().is_empty());
+        assert_eq!(f.loc.drives().len(), 2);
+    }
+}

@@ -7,6 +7,10 @@ rust-version = "1.85"
 publish = false
 license = "MPL-2.0"
 
+[lib]
+name = "wcos_shell"
+path = "src/lib.rs"
+
 [[bin]]
 name = "wcos-shell"
 path = "src/main.rs"
