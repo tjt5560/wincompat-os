@@ -5,7 +5,7 @@
 | version | 1.0 |
 | owner | Security |
 | consumers | Compat (the launcher's scan hook), Kernel (image install list), Testing (import and image checks) |
-| status | draft: written from the code as it is; becomes active after one objection round |
+| status | active since 2026-12-22, after one objection round (Compat, Kernel and Testing: no objections) |
 | test | `testing/contracts/test_security_broker_contract.py` |
 | source | [wcos_dbus.py](../../security/scanner-proto/wcos_dbus.py), [bus policy](../../security/scanner-proto/dbus/org.wcos.Security1.conf), [install-security.sh](../../kernel/boot/install-security.sh) |
 
