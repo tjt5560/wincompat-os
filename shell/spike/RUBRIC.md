@@ -68,11 +68,11 @@ Each criterion gets 0-10 points per candidate; the weighted score is
 
 | # | Criterion | Weight | Measurement | Points |
 |---|---|---|---|---|
-| C1 | Startup time | 12 | process spawn to `SPIKE_READY`, ms, median of >= 20 cold starts (fresh process each time) | 10 if <= 300; 7 if <= 600; 4 if <= 1200; 1 if <= 2500; 0 above |
-| C2 | Memory, PSS | 12 | PSS of the prototype process (plus children) from `/proc/<pid>/smaps_rollup`, 10 s after start, taskbar only, median | 10 if <= 60 MiB; 7 if <= 100; 4 if <= 160; 1 if <= 250; 0 above |
+| C1 | Startup time | 13 | process spawn to `SPIKE_READY`, ms, median of >= 20 cold starts (fresh process each time) | 10 if <= 300; 7 if <= 600; 4 if <= 1200; 1 if <= 2500; 0 above |
+| C2 | Memory, PSS | 13 | PSS of the prototype process (plus children) from `/proc/<pid>/smaps_rollup`, 10 s after start, taskbar only, median | 10 if <= 60 MiB; 7 if <= 100; 4 if <= 160; 1 if <= 250; 0 above |
 | C3 | Memory, RSS | 4 | RSS at the same moment, median | 10 if <= 90 MiB; 7 if <= 150; 4 if <= 220; 1 if <= 350; 0 above |
 | C4 | Idle CPU | 8 | CPU time used over a 30 s idle period with the clock running, as % of one core, median | 10 if <= 0.2%; 7 if <= 1% (Shell M1 idle target); 4 if <= 3%; 0 above |
-| C5 | Frame timing | 10 | frame intervals of the Start list while it is scrolled programmatically (or by synthetic scroll events) for 5 s, from `wl_surface` frame callbacks / presentation feedback logged by the client; p95 interval and share of intervals > 33.3 ms | 10 if p95 <= 20 ms; 7 if p95 <= 33.3 ms; 4 if p95 <= 66.7 ms; 0 above. Headless software rendering only: **not** evidence for the 60 fps exit criterion |
+| C5 | Frame timing | 11 | frame intervals of the Start list while it is scrolled programmatically (or by synthetic scroll events) for 5 s, from `wl_surface` frame callbacks / presentation feedback logged by the client; p95 interval and share of intervals > 33.3 ms | 10 if p95 <= 20 ms; 7 if p95 <= 33.3 ms; 4 if p95 <= 66.7 ms; 0 above. Headless software rendering only: **not** evidence for the 60 fps exit criterion |
 | C6 | Search latency | 6 | time from a keystroke in the search field to the filtered list being presented, over a fixed 12-keystroke script, p95 | 10 if <= 50 ms; 7 if <= 100 ms (P8); 4 if <= 250 ms; 0 above |
 | C7 | AT-SPI exposure | 8 | share of these exposed with correct role and name: Start button, 3 window buttons, clock text, search field, list, list items (>= 1 visible) | 10 x share, rounded |
 | C8 | RTL | 5 | with `WCOS_SPIKE_RTL=1`: layout mirrored (Start on the right, clock on the left), Arabic label rendered joined and right-to-left | 10 both; 5 one; 0 none; judged from screenshots |
@@ -85,6 +85,12 @@ Each criterion gets 0-10 points per candidate; the weighted score is
 
 Ties: if the top two candidates are within 3 weighted points, prefer the one with the better
 AT-SPI + RTL + IME subtotal (accessibility), then lower PSS.
+
+## Change log
+
+- 2026-12-21, before any measurement: the weights as first committed (bf8cdd7) added up to 97,
+  not 100 as the text said. C1, C2 and C5 were each raised by 1 (to 13, 13 and 11). Nothing else
+  changed, and no prototype had been measured at that point.
 
 ## 5. Measurement conditions
 
