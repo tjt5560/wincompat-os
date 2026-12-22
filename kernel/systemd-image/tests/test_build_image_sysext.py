@@ -254,8 +254,50 @@ class TestBuildImageGpuSysext(unittest.TestCase):
         self.assertFalse((fake_root / "var" / "lib" / "extensions" / raw.name).exists())
 
 
+class TestBuildImagePreflight(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="wcos-build-image-preflight-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_missing_tools_named_before_any_change(self) -> None:
+        # Private copy with no sudo on PATH: even a broken check could not build or touch the real work/.
+        img = self.tmp / "kernel" / "systemd-image"
+        img.mkdir(parents=True)
+        script = Path(shutil.copy(BUILD_IMAGE, img / "build-image.sh"))
+        kernel = self.tmp / "bzImage-fake"
+        kernel.write_bytes(b"fake-bzimage")
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        for tool in ("dirname", "cat", "python3"):
+            (bindir / tool).symlink_to(shutil.which(tool))
+        r = subprocess.run([shutil.which("bash"), str(script)], env={"PATH": str(bindir), "KERNEL": str(kernel)},
+                           capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
+        line = next((x for x in r.stderr.splitlines() if x.startswith("error: missing image build tools")), "")
+        for tool in ("sudo", "mmdebstrap", "truncate", "dd"):
+            self.assertIn(tool, line.split(), msg=r.stderr)
+        self.assertNotIn("python3", line.split())
+        self.assertFalse((img / "work").exists())
+
+    def test_cached_root_folder_needs_root_owner_and_setuid(self) -> None:
+        text = BUILD_IMAGE.read_text(encoding="utf-8")
+        func = next(x for x in text.splitlines() if x.startswith("rootfs_perms_ok()"))
+        self.assertLess(text.index('! rootfs_perms_ok "$DIR"'), text.index("sudo mmdebstrap --mode=root"))
+
+        def check(stat_output: str) -> int:
+            # stand-in for stat, so the test needs neither root nor a real root folder
+            code = f"stat() {{ echo '{stat_output}'; }}\n{func}\nrootfs_perms_ok /x"
+            return subprocess.run(["bash", "-c", code], check=False).returncode
+
+        self.assertEqual(check("0 4755"), 0)
+        self.assertNotEqual(check("1000 4755"), 0)
+        self.assertNotEqual(check("0 755"), 0)
+        self.assertNotEqual(check("1000 755"), 0)
+        self.assertNotEqual(check(""), 0)
+
+
 def main() -> int:
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestBuildImageGpuSysext)
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     total = result.testsRun
     skipped = len(result.skipped)

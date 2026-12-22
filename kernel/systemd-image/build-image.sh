@@ -141,10 +141,6 @@ if [ "$WCOS_WINE" = 1 ]; then
   SHA7=$(python3 -c 'import sys,tomllib; a=[x for x in tomllib.load(open(sys.argv[1],"rb"))["app"] if x["id"]=="7zip-7zr-26.06"]; print(a[0]["sha256"])' "$ROOT/compat/apps/corpus.toml")
   [ -f "$APP7" ] || { echo "no $APP7 (run compat/apps/fetch-apps.sh, official pinned source)"; exit 1; }
   [ "$(sha256sum "$APP7" | cut -d' ' -f1)" = "$SHA7" ] || { echo "7zr.exe sha256 does not match corpus.toml pin $SHA7"; exit 1; }
-  # PE debug strip (below, before mkfs) needs the mingw-w64 binutils; fail early if they are missing
-  for t in x86_64-w64-mingw32-strip i686-w64-mingw32-strip x86_64-w64-mingw32-objdump i686-w64-mingw32-objdump; do
-    command -v "$t" >/dev/null 2>&1 || { echo "WCOS_WINE=1: missing $t (mingw-w64 binutils, needed to strip Wine PE debug info)"; exit 1; }
-  done
   if [ "$WCOS_WINE_TEMPLATE" = 1 ]; then
     [ -x "$WINE_TPL" ] || { echo "WCOS_WINE=1: missing executable ${WINE_TPL#"$ROOT"/}"; exit 1; }
   fi
@@ -206,8 +202,26 @@ if [ -n "$STAGE_SYSEXT_ONLY" ]; then
   exit 0
 fi
 
+# Host tools the build needs. All missing ones are named at once, before anything is changed.
+PATH="$PATH:/usr/sbin:/sbin"   # mkfs.ext4 and chroot live here and are not on a normal user's PATH
+NEED=(sudo mmdebstrap chroot mkfs.ext4 truncate dd python3)
+# The Wine variant strips PE debug info (below, before mkfs) with the mingw-w64 binutils
+[ "$WCOS_WINE" != 1 ] || NEED+=(x86_64-w64-mingw32-strip i686-w64-mingw32-strip x86_64-w64-mingw32-objdump i686-w64-mingw32-objdump)
+MISSING=()
+for t in "${NEED[@]}"; do command -v "$t" >/dev/null 2>&1 || MISSING+=("$t"); done
+if [ "$DRY_RUN" = 0 ] && [ "${#MISSING[@]}" -gt 0 ]; then
+  echo "error: missing image build tools: ${MISSING[*]}" >&2
+  echo "hint (Debian): apt-get install sudo mmdebstrap e2fsprogs python3 binutils-mingw-w64-x86-64 binutils-mingw-w64-i686" >&2
+  exit 1
+fi
+
+# A cached root folder that was copied or restored without root loses file owners and setuid bits, and
+# an image made from it would have broken permissions. su must still be root-owned and setuid.
+rootfs_perms_ok() { [ "$(stat -c '%u %a' "$1/usr/bin/su" 2>/dev/null)" = "0 4755" ]; }
+
 if [ "$DRY_RUN" = 1 ]; then
   echo "BUILD-IMAGE-DRY-RUN:"
+  echo "  missing_tools=${MISSING[*]:-none}"
   echo "  image=$IMG"
   echo "  kernel=$KERNEL"
   echo "  krelease=$GPU_SYSEXT_KRELEASE"
@@ -227,6 +241,10 @@ start=$(date +%s)
 
 # 1) rootfs (cached; downloaded .debs cached in work/apt-cache so rebuilds don't refetch)
 # The package list is recorded in .complete; a changed list reruns mmdebstrap.
+if [ -f "$DIR/.complete" ] && ! rootfs_perms_ok "$DIR"; then
+  echo "cached root folder has lost its file owners or setuid bits: rebuilding it"
+  REBUILD_ROOTFS=1
+fi
 if [ "${REBUILD_ROOTFS:-0}" = 1 ] || [ ! -f "$DIR/.complete" ] || [ "$(sudo cat "$DIR/.complete")" != "$PKGS" ]; then
   sudo rm -rf "$DIR"
   sudo mmdebstrap --mode=root --variant=apt --include="$PKGS" ${ARCHS:+"--architectures=$ARCHS"} \

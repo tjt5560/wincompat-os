@@ -42,11 +42,11 @@ ok("build-image.sh defaults WCOS_WINE_TEMPLATE=1 and validates 0|1",
 ok("build-image.sh checks WINE_TPL executable before sudo mmdebstrap",
    'WINE_TPL="$ROOT/kernel/boot/build-wine-prefix-template.sh"' in bi
    and '[ -x "$WINE_TPL" ]' in bi
-   and bi.index('[ -x "$WINE_TPL" ]') < bi.index("sudo mmdebstrap"))
+   and bi.index('[ -x "$WINE_TPL" ]') < bi.index("sudo mmdebstrap --mode=root"))
 ok("build-image.sh invokes WINE_TPL after PE debug strip and before mkfs.ext4",
    'FORCE_WINE_TEMPLATE="${FORCE_WINE_TEMPLATE:-$stripped_any}" "$WINE_TPL" "$DIR"' in bi
    and bi.index("--strip-debug") < bi.index('"$WINE_TPL" "$DIR"')
-   and bi.index('"$WINE_TPL" "$DIR"') < bi.index("mkfs.ext4"))
+   and bi.index('"$WINE_TPL" "$DIR"') < bi.index("sudo mkfs.ext4"))
 ok("build-image.sh does not populate per-user /var/lib/wcos-app/.wcos/prefix at build time",
    "/var/lib/wcos-app/.wcos/prefix" not in bi)
 
