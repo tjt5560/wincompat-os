@@ -949,5 +949,38 @@ print("PY_OK", sys.version.split()[0], platform.machine(), "pid=" + str(pid), "s
 else
   t0; skip cpython-stdlib-ctypes-roundtrip "no $PYEXE in this rootfs"
 fi
+# --- 18. FLAC 1.5.0 (x64 audio codec): lossless WAV -> FLAC -> WAV round-trip + metaflac ---
+FLACDIR=/opt/wcos/appdirs/flac-x64/flac-1.5.0-win/Win64
+FLACEXE="$FLACDIR/flac.exe"
+METAFLACEXE="$FLACDIR/metaflac.exe"
+if [ -f "$FLACEXE" ] && [ -f "$METAFLACEXE" ]; then
+  t0
+  FLACWORK=/tmp/flacwork
+  rm -rf "$FLACWORK"; mkdir -p "$FLACWORK"
+  # Deterministic 4140-byte 16-bit mono 44.1 kHz PCM WAV (44B header + 2048 samples = 4096B, PCM MD5 d06bf1a8b30686f399a1a3939c26e3eb)
+  printf '\122\111\106\106\044\020\000\000\127\101\126\105\146\155\164\040\020\000\000\000\001\000\001\000\104\254\000\000\210\130\001\000\002\000\020\000\144\141\164\141\000\020\000\000' > "$FLACWORK/sample.wav"
+  _fi=0
+  while [ "$_fi" -lt 256 ]; do
+    printf '\000\000\000\040\000\100\000\040\000\000\000\340\000\300\000\340'
+    _fi=$((_fi + 1))
+  done >> "$FLACWORK/sample.wav"
+  run flac-version.log wine "$FLACEXE" --version; FLVRC=$?
+  run flac-encode.log wine "$FLACEXE" --silent --verify -8 -f -o 'Z:\tmp\flacwork\sample.flac' 'Z:\tmp\flacwork\sample.wav'; FLERC=$?
+  run flac-meta.log wine "$METAFLACEXE" --show-sample-rate --show-channels --show-bps --show-total-samples --show-md5sum 'Z:\tmp\flacwork\sample.flac'; FLMRC=$?
+  run flac-decode.log wine "$FLACEXE" --silent -d -f -o 'Z:\tmp\flacwork\decoded.wav' 'Z:\tmp\flacwork\sample.flac'; FLDRC=$?
+  FLVER=$(tr -d '\r' < "$R/flac-version.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -m1 'flac 1\.' || true)
+  FLMETA=$(tr -d '\r' < "$R/flac-meta.log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+  FLOK=0
+  case "$FLVER" in *'flac 1.5.0'*) ;; *) FLOK=1 ;; esac
+  case "$FLMETA" in *'44100 1 16 2048 d06bf1a8b30686f399a1a3939c26e3eb'*) ;; *) FLOK=1 ;; esac
+  [ -s "$FLACWORK/sample.flac" ] && [ -s "$FLACWORK/decoded.wav" ] && cmp -s "$FLACWORK/sample.wav" "$FLACWORK/decoded.wav" || FLOK=1
+  if [ $(( FLVRC + FLERC + FLMRC + FLDRC + FLOK )) -eq 0 ]; then
+    check flac-x64-roundtrip 0 "ver='$FLVER' enc/meta/dec rc=0/0/0 wav=$(wc -c < "$FLACWORK/sample.wav" | tr -d ' ')B flac=$(wc -c < "$FLACWORK/sample.flac" | tr -d ' ')B cmp=identical meta='$FLMETA'"
+  else
+    check flac-x64-roundtrip 1 "rc=$FLVRC/$FLERC/$FLMRC/$FLDRC ok=$FLOK ver='$FLVER' meta='$FLMETA' enc: $(tail_log flac-encode.log) dec: $(tail_log flac-decode.log)"
+  fi
+else
+  t0; skip flac-x64-roundtrip "no $FLACEXE in this rootfs"
+fi
 summary
 echo "WCOS-WINE: done"

@@ -609,3 +609,34 @@ status = "passes-in-guest (2026-12-19 09:26 box TCG -snapshot overlay, summary 4
 guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
 guest_log = "testing/evidence/20261219-092618-box-qview-x64-ccb315dc/"
 guest_record = "testing/regression/RUN_20261219-box-tcg-qview-x64-PASS-ccb315dc.md"
+
+# FLAC 1.5.0 (x64 lossless audio codec: flac.exe + metaflac.exe + libFLAC.dll, whole folder).
+# First audio/media codec in the WCOS corpus: exercises C/MinGW Win64 CLI, custom DLL loading
+# (libFLAC.dll), lossless compression with --verify, metaflac STREAMINFO/MD5 inspection, and
+# byte-for-byte WAV decode round-trip under Wine 10.0 on WCOS.
+# Downloaded from the official GitHub release (https://github.com/xiph/flac/releases/tag/1.5.0).
+# Licence: GPL-2.0-or-later (flac/metaflac CLI) / BSD-3-Clause (libFLAC; COPYING.GPL + COPYING.Xiph in archive).
+[[bundle]]
+id = "flac-1.5.0-x64"
+name = "FLAC lossless audio codec, 64-bit (flac.exe + metaflac.exe + libFLAC.dll)"
+version = "1.5.0"
+license = "GPL-2.0-or-later (CLI) / BSD-3-Clause (libFLAC)"
+release_page = "https://github.com/xiph/flac/releases/tag/1.5.0"
+url = "https://github.com/xiph/flac/releases/download/1.5.0/flac-1.5.0-win.zip"
+sha256 = "53f1500f0d6e7c61379d7fee50d4a9f7f504c650009506d9ba015530d76c0dde"
+archive = "zip"
+install_dir = "flac-x64"
+install_layout = "whole folder -> /opt/wcos/appdirs/flac-x64 (flac-1.5.0-win/Win64/flac.exe + metaflac.exe + libFLAC.dll); 20 files, 3.09 MB unpacked"
+exe = "flac-1.5.0-win/Win64/flac.exe"
+exe_sha256 = "ff23d9cbc11d18c02f262c3ee455830ea13fbe8d9876249f0bdf101e3ad66709"
+files_manifest = "compat/apps/manifests/flac-1.5.0-win.files.sha256"
+files = 20
+plugins = 0
+kind = "console"
+arch = "x64"
+guest_check = "as wcos-app: flac.exe --version prints flac 1.5.0, encodes a deterministic 44.1 kHz 16-bit mono PCM WAV (--verify -8) to sample.flac, metaflac.exe verifies sample-rate/channels/bps/samples/PCM-MD5, and flac.exe -d decodes back to a byte-identical WAV (flac-x64-roundtrip). SKIP cleanly if absent"
+checks = ["flac-x64-roundtrip"]
+status = "passes-in-guest (2026-12-21 test PC KVM overlay, 3 boots, each 44 passed 0 failed: flac-x64-roundtrip PASS; also PASS in both box TCG runs, which were 42 passed 2 failed, both DB Browser, most likely a QEMU AVX2 emulation fault)"
+guest_rootfs_sha256 = "ccb315dcb23dc71553a4b99e0cdc7d91076f0cd8f6a10a94402eaec030bb5493"
+guest_log = "testing/evidence/20261221-223120-minipc-kvm-c453/logs/"
+guest_record = "testing/regression/RUN_20261221-minipc-kvm-flac-x64-PASS-ccb315dc.md"

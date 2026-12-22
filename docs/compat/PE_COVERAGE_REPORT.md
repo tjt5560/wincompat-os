@@ -14,10 +14,10 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 ## Summary
 
-- Entries parsed: 24/24 (skipped: 0, parse errors: 0)
-- Total ordinary imports: 14890 (156 resolved by M0 shim); total delay imports: 231
-- Unique imported DLLs: 112
-- Unique imported Win32 APIs: 10539 (12 resolved by M0 shim)
+- Entries parsed: 25/25 (skipped: 0, parse errors: 0)
+- Total ordinary imports: 15176 (161 resolved by M0 shim); total delay imports: 231
+- Unique imported DLLs: 113
+- Unique imported Win32 APIs: 10721 (12 resolved by M0 shim)
 
 ## Per-binary import and directory summary
 
@@ -46,13 +46,14 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `cpython-3.13.17-x64` | CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL) | python.exe | PE32+ | 0/44 (0.0%) | 0 | 0 | - | none |
 | `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite portable, 32-bit (whole folder, Qt5) | DB Browser for SQLite.exe | PE32 | 0/3257 (0.0%) | 0 | 0 | 0 | none |
 | `qview-7.1-x64` | qView portable image viewer, 64-bit (whole folder, Qt 6.8) | qView/qView.exe | PE32+ | 0/1675 (0.0%) | 0 | 0 | 0 | none |
+| `flac-1.5.0-x64` | FLAC lossless audio codec, 64-bit (flac.exe + metaflac.exe + libFLAC.dll) | flac-1.5.0-win/Win64/flac.exe | PE32+ | 5/286 (1.7%) | 0 | 0 | 3 | none |
 | `wcos-wintext` | wcos-wintext.exe | wcos-wintext.exe | PE32+ | 2/73 (2.7%) | 0 | 0 | 2 | none |
 
 ## Imported DLLs across the corpus
 
 | DLL | binaries | ordinary imports | delay imports |
 |---|---:|---:|---:|
-| `kernel32.dll` | 24 | 2499 | 8 |
+| `kernel32.dll` | 25 | 2568 | 8 |
 | `user32.dll` | 16 | 1418 | 11 |
 | `advapi32.dll` | 11 | 203 | 1 |
 | `shell32.dll` | 9 | 109 | 2 |
@@ -69,10 +70,10 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `comdlg32.dll` | 7 | 23 | 3 |
 | `comctl32.dll` | 6 | 134 | 0 |
 | `msimg32.dll` | 6 | 3 | 4 |
+| `msvcrt.dll` | 5 | 237 | 0 |
 | `uxtheme.dll` | 5 | 59 | 11 |
 | `crypt32.dll` | 5 | 36 | 11 |
 | `dwmapi.dll` | 5 | 7 | 6 |
-| `msvcrt.dll` | 4 | 139 | 0 |
 | `vcruntime140.dll` | 4 | 49 | 0 |
 | `imm32.dll` | 4 | 23 | 8 |
 | `api-ms-win-crt-convert-l1-1-0.dll` | 4 | 26 | 0 |
@@ -107,6 +108,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 | `qt6widgets.dll` | 1 | 891 | 0 |
 | `qt6core.dll` | 1 | 454 | 0 |
 | `qt6gui.dll` | 1 | 237 | 0 |
+| `libflac.dll` | 1 | 119 | 0 |
 | `botan-3.dll` | 1 | 92 | 0 |
 | `sqlite3.dll` | 1 | 51 | 0 |
 | `qt5printsupport.dll` | 1 | 28 | 0 |
@@ -169,36 +171,36 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 
 | API (`dll!symbol`) | binaries | M0 shim |
 |---|---:|---|
-| `kernel32.dll!GetCurrentThreadId` | 21 | Wine |
-| `kernel32.dll!QueryPerformanceCounter` | 20 | Wine |
-| `kernel32.dll!CloseHandle` | 19 | Wine |
-| `kernel32.dll!DeleteCriticalSection` | 19 | Wine |
-| `kernel32.dll!EnterCriticalSection` | 19 | Wine |
-| `kernel32.dll!GetCurrentProcess` | 19 | Wine |
-| `kernel32.dll!GetLastError` | 19 | yes |
-| `kernel32.dll!GetProcAddress` | 19 | Wine |
-| `kernel32.dll!LeaveCriticalSection` | 19 | Wine |
-| `kernel32.dll!GetCurrentProcessId` | 18 | Wine |
-| `kernel32.dll!GetSystemTimeAsFileTime` | 18 | Wine |
-| `kernel32.dll!MultiByteToWideChar` | 18 | Wine |
-| `kernel32.dll!WideCharToMultiByte` | 18 | Wine |
+| `kernel32.dll!GetCurrentThreadId` | 22 | Wine |
+| `kernel32.dll!QueryPerformanceCounter` | 21 | Wine |
+| `kernel32.dll!CloseHandle` | 20 | Wine |
+| `kernel32.dll!DeleteCriticalSection` | 20 | Wine |
+| `kernel32.dll!EnterCriticalSection` | 20 | Wine |
+| `kernel32.dll!GetCurrentProcess` | 20 | Wine |
+| `kernel32.dll!GetLastError` | 20 | yes |
+| `kernel32.dll!GetProcAddress` | 20 | Wine |
+| `kernel32.dll!LeaveCriticalSection` | 20 | Wine |
+| `kernel32.dll!GetCurrentProcessId` | 19 | Wine |
+| `kernel32.dll!GetSystemTimeAsFileTime` | 19 | Wine |
+| `kernel32.dll!MultiByteToWideChar` | 19 | Wine |
+| `kernel32.dll!WideCharToMultiByte` | 19 | Wine |
+| `kernel32.dll!GetStdHandle` | 18 | yes |
+| `kernel32.dll!SetUnhandledExceptionFilter` | 18 | Wine |
+| `kernel32.dll!WaitForSingleObject` | 18 | Wine |
 | `kernel32.dll!WriteFile` | 18 | yes |
 | `kernel32.dll!GetConsoleMode` | 17 | Wine |
 | `kernel32.dll!GetModuleHandleW` | 17 | Wine |
-| `kernel32.dll!GetStdHandle` | 17 | yes |
-| `kernel32.dll!SetUnhandledExceptionFilter` | 17 | Wine |
-| `kernel32.dll!WaitForSingleObject` | 17 | Wine |
-| `kernel32.dll!IsProcessorFeaturePresent` | 16 | Wine |
-| `kernel32.dll!TerminateProcess` | 16 | Wine |
-| `kernel32.dll!CreateFileW` | 15 | Wine |
+| `kernel32.dll!IsProcessorFeaturePresent` | 17 | Wine |
+| `kernel32.dll!TerminateProcess` | 17 | Wine |
+| `kernel32.dll!CreateFileW` | 16 | Wine |
+| `kernel32.dll!SetEvent` | 16 | Wine |
+| `kernel32.dll!SetLastError` | 16 | yes |
 | `kernel32.dll!GetCommandLineW` | 15 | Wine |
+| `kernel32.dll!InitializeCriticalSection` | 15 | Wine |
+| `kernel32.dll!IsDebuggerPresent` | 15 | Wine |
 | `kernel32.dll!LocalFree` | 15 | Wine |
 | `kernel32.dll!ReadFile` | 15 | Wine |
-| `kernel32.dll!SetEvent` | 15 | Wine |
-| `kernel32.dll!SetLastError` | 15 | yes |
-| `kernel32.dll!CreateThread` | 14 | Wine |
-| `kernel32.dll!FindClose` | 14 | Wine |
-| `kernel32.dll!GetModuleFileNameW` | 14 | Wine |
+| `kernel32.dll!WriteConsoleW` | 15 | Wine |
 
 ## Bundle helper/plugin images (`--all-images`)
 
@@ -209,6 +211,7 @@ and `docs/compat/COMPATIBILITY_STATUS.md`).
 - `cpython-3.13.17-x64` (python.exe): 9 extra images (9 parsed cleanly)
 - `sqlitebrowser-3.13.1-x86` (DB Browser for SQLite.exe): 38 extra images (38 parsed cleanly)
 - `qview-7.1-x64` (qView/qView.exe): 143 extra images (71 parsed cleanly)
+- `flac-1.5.0-x64` (flac-1.5.0-win/Win64/flac.exe): 7 extra images (7 parsed cleanly)
 
 Re-run with `--json` for the machine-readable form (schema `wcos-peload/corpus-coverage-v1`,
 includes per-DLL import counts, corpus summary, and SHA-256 of each main executable).

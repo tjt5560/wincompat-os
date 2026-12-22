@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 GUEST = ROOT / "kernel/boot/guest/wcos-wine-tests.sh"
 OFFICIAL_HOSTS = {"github.com", "the.earth.li", "curl.se", "www.sqlite.org", "www.nasm.us", "winscp.net", "www.sumatrapdfreader.org", "www.python.org"}
-OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip", "syncthing", "sqlitebrowser", "jurplel"}
+OFFICIAL_GITHUB_ORGS = {"ip7z", "jqlang", "BurntSushi", "notepad-plus-plus", "FiloSottile", "keepassxreboot", "windirstat", "peazip", "syncthing", "sqlitebrowser", "jurplel", "xiph"}
 BANNED = re.compile(r"(microsoft|windowsupdate|msdn|visualstudio|live)\.(com|net)", re.I)
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 fails = 0
@@ -248,6 +248,10 @@ for _cname in ("qview-x64-window", "qview-x64-close"):
     ok(f"check {_cname} 0" in _qvblk and f"skip {_cname}" in _qvblk, f"{_cname}: has PASS and SKIP paths in wcos-wine-tests.sh")
 _qvgate = _qvblk[:_qvblk.index("check qview-x64-close 0")]
 ok('kill "$QVPID"' not in _qvgate and "wineserver -k" not in _qvgate, "qview-x64-close: no kill before the PASS verdict")
+
+# flac-x64 contract: 64-bit audio codec lossless round-trip + metaflac and clean skip when absent.
+_flblk = guest[guest.index("# --- 18. FLAC"):]
+ok("check flac-x64-roundtrip 0" in _flblk and "skip flac-x64-roundtrip" in _flblk, "flac-x64-roundtrip: has PASS and SKIP paths in wcos-wine-tests.sh")
 
 # Explicit checks=[...] contract: every [[app]] and [[bundle]] declares its exact WCOS-WINE check names
 # so trend_report.py --phase2-check never has to guess check names from prose.
