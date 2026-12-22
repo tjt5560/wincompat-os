@@ -59,6 +59,7 @@ A candidate that fails any gate cannot be recommended, whatever its score.
 | G2 Layer-shell + exclusive zone | Taskbar is a layer-shell surface anchored bottom with exclusive zone 48 | `WAYLAND_DEBUG=1` log shows `zwlr_layer_shell_v1.get_layer_surface` and `set_exclusive_zone(48)`; a maximised test window (`foot`/`weston-terminal` if available, else skipped and noted) does not overlap the bar |
 | G3 Licence fit | Toolkit and its layer-shell binding usable from an MPL-2.0 shell: dynamic linking of LGPL libraries is acceptable with a coordinator OK noted; statically linked GPL/AGPL, proprietary-only or unknown licences fail | licence texts of the packages/crates used |
 | G4 AT-SPI basics | The Start button is exposed on the accessibility bus with a name and a button role | pyatspi walk of the candidate's tree |
+| G6 All four edges (Shell M1 P1-P3) | With `WCOS_SPIKE_EDGE` = `bottom`, `top`, `left`, `right` the taskbar is a layer-shell surface anchored to that edge and spanning it, with an exclusive zone (48 horizontal, 160 vertical); Start, window buttons and clock are inside the bar; the Start popup opens beside the bar, fully on screen | `spike_harness.py --edges`: `set_anchor` and `set_exclusive_zone` in the `WAYLAND_DEBUG=1` log for each edge, plus one screenshot per edge inspected by eye |
 | G5 No network | The prototype opens no IP sockets while running | `ss -tunap` for the process and its children, plus `/proc/<pid>/net` view |
 
 ## 4. Scored criteria (weights sum to 100)
@@ -91,6 +92,12 @@ AT-SPI + RTL + IME subtotal (accessibility), then lower PSS.
 - 2026-12-21, before any measurement: the weights as first committed (bf8cdd7) added up to 97,
   not 100 as the text said. C1, C2 and C5 were each raised by 1 (to 13, 13 and 11). Nothing else
   changed, and no prototype had been measured at that point.
+
+- 2026-12-22, **after** the non-final GTK 4 and Qt trial runs, before the iced build and before any
+  final run: gate **G6** (all four screen edges) added. It was a stated requirement for the spike
+  that the first version of the rubric missed; the prototypes only did the bottom edge. It applies
+  to every candidate alike and changes no weight or band. The harness's search script was also
+  corrected to the 12 keystrokes C6 asks for; the trial runs used 9.
 
 ## 5. Measurement conditions
 
