@@ -753,6 +753,17 @@ requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 60
 
+# Security broker contract (docs/contracts/security-broker.md): the document, broker source, bus policy, image
+# install list and launcher client must agree. Reads files only; starts no bus, engine or image.
+[[test]]
+name = "testing.contracts.security-broker"
+cmd = "python3 -m unittest discover -s testing/contracts -p test_security_broker_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "Traceback", "NO TESTS RAN", "skipped"]
+requires = ["python3"]
+tags = ["fast", "testing", "security"]
+timeout = 60
+
 # Testing's offline smoke trend and flake report (testing/smoke/trend_report.py): unit tests on synthetic
 # results dirs (counts/rates, p50/p95, flaky rule, --recent, --runner, --fail-on-flaky, pc-jobs, malformed JSON).
 # unittest writes its summary to stderr; smoke.py checks stdout and stderr combined, so "Ran "/"OK" match.
