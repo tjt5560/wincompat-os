@@ -377,3 +377,21 @@ bit-identical to the committed ones (`fixtures_rebuilt_bit_identical` in the sum
 has run on GitHub Actions on the public GitHub mirror, run by the nightly public sync: runs 49462928740
 and 49664281901 both failed on `build-test` (Compat's peloader CLI test, being fixed). Only the new
 `rust` job hasn't run there yet; its first run comes after tonight's push (2026-12-15). `ci.yml` does not run `make smoke` (the shell render test needs Playwright + Chrome).
+
+## Notepad++ worked from the taskbar (`smoke/desktop_window.py`)
+
+Phase 3 exit 2. Compat's steps open Notepad++ and prove it uses the restricted Wayland socket; this test then works the
+mouse from outside the guest (move, minimise, restore, Close) and judges each step by the picture. It opens Notepad++
+through the launcher, not from Start. It needs the real taskbar with a Close item that reports its place on the serial
+console (`WCOS-SHELL-CLOSE-ITEM X Y W H`). It has not run on an image yet, so it is not in the smoke suite; only its
+unit tests run.
+
+```
+QEMU_ACCEL=kvm python3 testing/smoke/desktop_window.py --image IMAGE    # exit 77 without an image
+```
+
+## No ads and no network requests by the shell (`smoke/shell_quiet.py`)
+
+Phase 3 exit 5. `--scan-only` reads the shell's source text and is in the fast suite. Without it, the real shell runs in
+a headless session where every attempt to open a network socket is refused and reported. That part needs the built
+shell (`--bin PATH`), and a person must still look at the pictures it saves.

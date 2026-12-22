@@ -1,0 +1,12 @@
+[Unit]
+Description=Notepad++ worked from the WCOS taskbar (test-only, injected with --extra-units)
+After=multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/wcos-window-check
+StandardInput=null
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=7200

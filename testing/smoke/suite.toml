@@ -906,3 +906,24 @@ forbid_stdout = ["FAIL", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 120
+
+# Compat's Notepad++ desktop test, judged on made-up evidence (compat/apps/desktop/). The real run needs a desktop image.
+[[test]]
+name = "compat.npp-desktop-unit"
+cmd = "python3 compat/apps/tests/test_npp_desktop.py"
+expect_stdout = ["test_npp_desktop: OK"]
+forbid_stdout = ["FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 120
+
+# Shell M1 P11: no ad wording or web addresses in the desktop shell's own text. Only half of Phase 3 exit 5: the network
+# half runs the real shell (testing/smoke/shell_quiet.py without --scan-only). Exit 77 until shell/native is committed.
+[[test]]
+name = "shell.no-ads-text"
+cmd = "python3 testing/smoke/shell_quiet.py --scan-only"
+expect_stdout = ["SHELL-QUIET-TEXT: PASS"]
+forbid_stdout = ["FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 60
