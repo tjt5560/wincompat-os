@@ -84,6 +84,8 @@ Rectangle {
                 width: ListView.view.width
                 height: 27
                 radius: 6
+                Accessible.role: Accessible.ListItem
+                Accessible.name: modelData
                 color: index === 0 ? "#3584e4" : (hover.hovered ? Qt.rgba(95/255, 179/255, 161/255, 0.18) : "transparent")
                 HoverHandler { id: hover }
                 Text {
