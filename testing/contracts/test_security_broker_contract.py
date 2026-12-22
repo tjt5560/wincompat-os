@@ -199,6 +199,17 @@ class Runtime(unittest.TestCase):
         self.assertEqual(sorted(set(mods) - set(separate)), sorted(doc))
         self.assertEqual(len(mods), len(set(mods)))
 
+    def test_separate_programs_exist_and_match_packaging_manifest(self):
+        import json
+        text = section("Runtime files")
+        separate = set(re.findall(r"`(\w+)`", next(p for p in text.split("\n\n") if p.startswith("The same folder may"))))
+        for name in separate:
+            self.assertTrue((SP / f"{name}.py").is_file(), name)
+        manifest = json.loads((SP / "packaging.json").read_text(encoding="utf-8"))
+        for comp in manifest["components"].values():
+            for mod in comp["modules"]:
+                self.assertIn(mod, separate)
+
 
 class Launcher(unittest.TestCase):
     """The launcher's client, read as source so that nothing of Compat's runs here."""

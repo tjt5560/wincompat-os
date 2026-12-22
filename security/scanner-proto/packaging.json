@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "description": "Packaging manifest for Security extras beyond the base scan broker (copied unchanged from security/scanner-proto/).",
+  "components": {
+    "update_installer": {
+      "enabled_by_default": true,
+      "modules": ["wcos_update_install"],
+      "files": [
+        {"src": "wcos_update_install.py", "dest": "/usr/lib/wcos/security/wcos_update_install.py", "mode": "0644"},
+        {"src": "systemd/wcos-update-install.service", "dest": "/usr/lib/systemd/system/wcos-update-install.service", "mode": "0644"},
+        {"src": "systemd/wcos-update-install.path", "dest": "/usr/lib/systemd/system/wcos-update-install.path", "mode": "0644"},
+        {"src": "systemd/wcos-update-check.path", "dest": "/usr/lib/systemd/system/wcos-update-check.path", "mode": "0644"}
+      ],
+      "enable_units": [
+        "wcos-update-check.path",
+        "wcos-update-install.path"
+      ]
+    },
+    "open_gate": {
+      "enabled_by_default": false,
+      "modules": ["wcos_open_gate"],
+      "files": [
+        {"src": "wcos_open_gate.py", "dest": "/usr/lib/wcos/security/wcos_open_gate.py", "mode": "0644"},
+        {"src": "dbus/open-gate.json", "dest": "/etc/wcos/security/open-gate.json", "mode": "0644"},
+        {"src": "systemd/wcos-open-gate.service", "dest": "/usr/lib/systemd/system/wcos-open-gate.service", "mode": "0644"}
+      ],
+      "enable_units": []
+    }
+  }
+}
