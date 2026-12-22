@@ -23,3 +23,4 @@ WCOS Build Room. Contract tests live in Testing's area and are reviewed by Testi
 | Contract | Version | Owner | Consumers | Status | Test |
 |---|---|---|---|---|---|
 | [verifier-cli](verifier-cli.md) | 1.0 | Security | Security (broker), Testing | active | `testing/contracts/test_verifier_cli_contract.py` |
+| [security-broker](security-broker.md) | 1.0 | Security | Compat (launcher), Kernel (image), Testing | draft | `testing/contracts/test_security_broker_contract.py` |
