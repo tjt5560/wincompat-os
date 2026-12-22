@@ -1195,6 +1195,105 @@ with tempfile.TemporaryDirectory() as _sk:
                   and os.path.islink(os.path.join(_tpk, "drive_c", "windows", "system32", "kernel32.dll"))
                   and os.path.isfile(os.path.join(_tpk, "system.reg")), "cut off at %s: next start is whole" % _step)
 
+        # 7d) full disk on prefix mkdir or COPY_MARK creation (0 free inodes) refuses with disk-full and starts nothing
+        import io as _io
+        _orig_mkdir, _orig_open = H.os.mkdir, H.open if hasattr(H, "open") else open
+        _tp_nodir = os.path.join(_sk, "tpf-nodir")
+        def _enospc_mkdir(path, *a, **kw):
+            if path == _tp_nodir:
+                raise OSError(H.errno.ENOSPC, "No space left on device")
+            return _orig_mkdir(path, *a, **kw)
+        H.os.mkdir, H.subprocess.run = _enospc_mkdir, _run_full
+        _buf = _io.StringIO()
+        _orig_err = H.sys.stderr
+        H.sys.stderr = _buf
+        try:
+            try:
+                H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/none.scope",
+                                     "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk, "prefix": _tp_nodir},
+                                    {"cgroup_root": _sk, "wine_prefix_template": _tpl, "wine": _fake_wine})
+                _stopped = False
+            except SystemExit as e:
+                _stopped = e.code == 1
+        finally:
+            H.os.mkdir, H.subprocess.run, H.sys.stderr = _orig_mkdir, _orig_run, _orig_err
+        check(_stopped and "disk-full:" in _buf.getvalue() and not os.path.exists(_tp_nodir),
+              "full disk on prefix mkdir: disk-full refusal and no dir left behind")
+        check(H.prepare_prefix(_tp_nodir, _tpl, _fake_wine) == "template",
+              "full disk on prefix mkdir: next start succeeds once space is free")
+
+        # 7e) EDQUOT (plain and collected by copytree) is also refused as disk-full
+        _qtxt = [("a", "b", "[Errno 122] %s: 'b'" % os.strerror(H.errno.EDQUOT))]
+        for _qn, _qerr in (("edquot-plain", OSError(H.errno.EDQUOT, os.strerror(H.errno.EDQUOT))),
+                           ("edquot-collected", H.shutil.Error(_qtxt))):
+            _tpq = os.path.join(_sk, "tpf-" + _qn); os.mkdir(_tpq, 0o700)
+            def _quot_copytree(src, dst, _qerr=_qerr, **kw):
+                os.mkdir(os.path.join(dst, "dosdevices"))
+                raise _qerr
+            H.shutil.copytree, H.subprocess.run = _quot_copytree, _run_full
+            try:
+                H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/none.scope",
+                                     "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk, "prefix": _tpq},
+                                    {"cgroup_root": _sk, "wine_prefix_template": _tpl, "wine": _fake_wine})
+                _stopped = False
+            except SystemExit as e:
+                _stopped = e.code == 1
+            finally:
+                H.shutil.copytree, H.subprocess.run = _orig_copytree, _orig_run
+            check(_stopped and os.listdir(_tpq) == [], "full disk (%s): launch refused, prefix left empty" % _qn)
+
+        # 7f) newly created prefix hitting ENOSPC on system.reg copy2 removes the whole created dir (even read-only subdirs)
+        _tp_new = os.path.join(_sk, "tpf-created-copy2")
+        _orig_copy2 = H.shutil.copy2
+        def _enospc_copy2(src, dst, *a, **kw):
+            raise OSError(H.errno.ENOSPC, "No space left on device")
+        H.shutil.copy2, H.subprocess.run = _enospc_copy2, _run_full
+        try:
+            H.ensure_wineserver({"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/none.scope",
+                                 "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": _sk, "prefix": _tp_new},
+                                {"cgroup_root": _sk, "wine_prefix_template": _tpl, "wine": _fake_wine})
+            _stopped = False
+        except SystemExit as e:
+            _stopped = e.code == 1
+        finally:
+            H.shutil.copy2, H.subprocess.run = _orig_copy2, _orig_run
+        check(_stopped and not os.path.exists(_tp_new),
+              "full disk on system.reg copy2 with created prefix: whole prefix dir removed and launch refused")
+        check(H.prepare_prefix(_tp_new, _tpl, _fake_wine) == "template",
+              "full disk on copy2: next start creates and copies cleanly")
+
+        # 7g) cut-off copy leaving read-only subdirs + symlinks + COPY_MARK is wiped and redone on next start
+        _tp_ro = os.path.join(_sk, "tpk-readonly"); os.mkdir(_tp_ro, 0o700)
+        open(os.path.join(_tp_ro, H.COPY_MARK), "w").close()
+        os.makedirs(os.path.join(_tp_ro, "drive_c", "windows", "system32"), exist_ok=True)
+        os.symlink("/usr/lib/wine/kernel32.dll", os.path.join(_tp_ro, "drive_c", "windows", "system32", "kernel32.dll"))
+        open(os.path.join(_tp_ro, "drive_c", "windows", "system32", "stale.txt"), "w").write("partial")
+        os.chmod(os.path.join(_tp_ro, "drive_c", "windows", "system32", "stale.txt"), 0o444)
+        os.chmod(os.path.join(_tp_ro, "drive_c", "windows", "system32"), 0o555)
+        check(H.prepare_prefix(_tp_ro, _tpl, _fake_wine) == "template"
+              and not os.path.exists(os.path.join(_tp_ro, H.COPY_MARK))
+              and not os.path.exists(os.path.join(_tp_ro, "drive_c", "windows", "system32", "stale.txt"))
+              and os.path.isfile(os.path.join(_tp_ro, "system.reg")),
+              "cut-off copy with read-only subdirs and symlinks is wiped and redone cleanly")
+
+        # 7h) _clear_dir_contents removes COPY_MARK strictly last so an interrupted clean-up resumes next boot
+        _tp_ord = os.path.join(_sk, "tpk-order"); os.mkdir(_tp_ord, 0o700)
+        open(os.path.join(_tp_ord, H.COPY_MARK), "w").close()
+        open(os.path.join(_tp_ord, "aaa"), "w").close()
+        open(os.path.join(_tp_ord, "zzz"), "w").close()
+        _unlinked = []
+        _orig_unlink = H.os.unlink
+        def _rec_unlink(path, *a, **kw):
+            _unlinked.append(os.path.basename(path))
+            return _orig_unlink(path, *a, **kw)
+        H.os.unlink = _rec_unlink
+        try:
+            H._clear_dir_contents(_tp_ord)
+        finally:
+            H.os.unlink = _orig_unlink
+        check(_unlinked and _unlinked[-1] == H.COPY_MARK and os.listdir(_tp_ord) == [],
+              "_clear_dir_contents removes COPY_MARK last: %r" % _unlinked)
+
         # 8) ensure_wineserver uses matching template from conf BEFORE starting wineserver
         _cgr2 = os.path.join(_sk, "cg2"); _tp7 = os.path.join(_sk, "tp7"); os.mkdir(_tp7, 0o700)
         _seen_reg = []

@@ -308,6 +308,185 @@ class Probe(unittest.TestCase):
         self.assertIn(b"IsHungAppWindow", data)
         self.assertNotIn(b"TerminateProcess", data)
 
+    def test_pe_imports_are_read_only_and_reproducible(self):
+        cc, objdump = "x86_64-w64-mingw32-gcc", "x86_64-w64-mingw32-objdump"
+        if not (shutil.which(cc) and shutil.which(objdump)):
+            self.skipTest("mingw-w64 toolchain not installed")
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+            subprocess.run(["make", "-s", "-C", str(LAUNCHER / "hung"), "OUT=" + d1], check=True)
+            subprocess.run(["make", "-s", "-C", str(LAUNCHER / "hung"), "OUT=" + d2], check=True)
+            b1 = pathlib.Path(d1, "wcos-hung.exe").read_bytes()
+            b2 = pathlib.Path(d2, "wcos-hung.exe").read_bytes()
+            self.assertEqual(b1, b2, "two builds should produce identical bytes")
+            out = subprocess.check_output([objdump, "-p", str(pathlib.Path(d1, "wcos-hung.exe"))], text=True)
+        by_dll = {}
+        cur = None
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("DLL Name:"):
+                cur = s.split(":", 1)[1].strip()
+                by_dll[cur] = set()
+            elif cur and s and s[0] in "0123456789abcdef":
+                parts = s.split()
+                if len(parts) >= 4:
+                    by_dll[cur].add(parts[3])
+            elif not s:
+                cur = None
+        self.assertEqual(by_dll.get("USER32.dll"),
+                         {"EnumWindows", "GetWindowThreadProcessId", "IsHungAppWindow", "IsWindowVisible"})
+        for sym in ("OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "CompareStringOrdinal"):
+            self.assertIn(sym, by_dll.get("KERNEL32.dll", set()))
+        all_syms = set().union(*by_dll.values())
+        for forbidden in ("TerminateProcess", "SendMessageA", "SendMessageW", "PostMessageA", "PostMessageW",
+                          "DestroyWindow", "EndTask"):
+            self.assertNotIn(forbidden, all_syms)
+
+    def test_c_decision_logic_with_win32_stubs(self):
+        if not shutil.which("gcc"):
+            self.skipTest("host gcc not installed")
+        stub_h = r"""
+#ifndef STUB_WINDOWS_H
+#define STUB_WINDOWS_H
+#include <wchar.h>
+#include <wctype.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int BOOL;
+typedef unsigned int DWORD;
+typedef intptr_t LPARAM;
+typedef void *HANDLE;
+typedef void *HWND;
+typedef BOOL (*WNDENUMPROC)(HWND, LPARAM);
+#define CALLBACK
+#define TRUE 1
+#define FALSE 0
+#define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
+#define CSTR_EQUAL 2
+
+struct fake_win { int visible, pid, open_ok, query_ok, hung; wchar_t path[1024]; };
+static struct fake_win g_wins[32];
+static int g_nwins = 0, g_enum_ok = 1, g_open_handles = 0;
+
+static BOOL IsWindowVisible(HWND w) { return g_wins[(intptr_t)w - 1].visible; }
+static DWORD GetWindowThreadProcessId(HWND w, DWORD *pid) {
+    int p = g_wins[(intptr_t)w - 1].pid;
+    if (pid) *pid = (DWORD)p;
+    return p ? 1 : 0;
+}
+static HANDLE OpenProcess(DWORD access, BOOL inherit, DWORD pid) {
+    (void)access; (void)inherit;
+    for (int i = 0; i < g_nwins; i++)
+        if ((DWORD)g_wins[i].pid == pid && g_wins[i].open_ok) { g_open_handles++; return (HANDLE)(intptr_t)(i + 1); }
+    return NULL;
+}
+static BOOL QueryFullProcessImageNameW(HANDLE h, DWORD flags, wchar_t *buf, DWORD *size) {
+    (void)flags;
+    struct fake_win *w = &g_wins[(intptr_t)h - 1];
+    if (!w->query_ok) return FALSE;
+    wcsncpy(buf, w->path, *size - 1);
+    buf[*size - 1] = 0;
+    *size = (DWORD)wcslen(buf);
+    return TRUE;
+}
+static BOOL CloseHandle(HANDLE h) { (void)h; g_open_handles--; return TRUE; }
+static int CompareStringOrdinal(const wchar_t *a, int ca, const wchar_t *b, int cb, BOOL ignore_case) {
+    (void)ca; (void)cb;
+    while (*a && *b) {
+        wint_t xa = ignore_case ? towlower((wint_t)*a) : (wint_t)*a;
+        wint_t xb = ignore_case ? towlower((wint_t)*b) : (wint_t)*b;
+        if (xa != xb) return xa < xb ? 1 : 3;
+        a++; b++;
+    }
+    return *a == *b ? CSTR_EQUAL : (*a < *b ? 1 : 3);
+}
+static BOOL IsHungAppWindow(HWND w) { return g_wins[(intptr_t)w - 1].hung; }
+static BOOL EnumWindows(WNDENUMPROC fn, LPARAM lp) {
+    if (!g_enum_ok) return FALSE;
+    for (int i = 0; i < g_nwins; i++)
+        if (!fn((HWND)(intptr_t)(i + 1), lp)) break;
+    return TRUE;
+}
+#endif
+"""
+        driver_c = r"""
+#include "wcos-hung.c"
+int main(int argc, char **argv) {
+    const char *spec = getenv("STUB_WINS");
+    if (spec && strcmp(spec, "FAIL_ENUM") == 0) {
+        g_enum_ok = 0;
+    } else if (spec && *spec) {
+        char buf[8192];
+        strncpy(buf, spec, sizeof(buf) - 1);
+        buf[sizeof(buf) - 1] = 0;
+        for (char *tok = strtok(buf, "\n"); tok && g_nwins < 32; tok = strtok(NULL, "\n")) {
+            struct fake_win *w = &g_wins[g_nwins++];
+            char pbuf[1024] = "";
+            sscanf(tok, "%d,%d,%d,%d,%d,%1023[^\n]", &w->visible, &w->pid, &w->open_ok, &w->query_ok, &w->hung, pbuf);
+            mbstowcs(w->path, pbuf, 1023);
+            w->path[1023] = 0;
+        }
+    }
+    wchar_t *wargv[8];
+    wchar_t storage[8][256];
+    for (int i = 0; i < argc && i < 8; i++) {
+        mbstowcs(storage[i], argv[i], 255);
+        storage[i][255] = 0;
+        wargv[i] = storage[i];
+    }
+    int rc = wmain(argc, wargv);
+    if (g_open_handles != 0) { fprintf(stderr, "leaked handles: %d\n", g_open_handles); return 99; }
+    return rc;
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            td = pathlib.Path(d)
+            (td / "windows.h").write_text(stub_h)
+            (td / "driver.c").write_text(driver_c)
+            bin_path = td / "wcos-hung-host"
+            subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(td), "-I", str(LAUNCHER / "hung"),
+                            str(td / "driver.c"), "-o", str(bin_path)], check=True)
+            def run_case(args, spec=""):
+                env = dict(os.environ, STUB_WINS=spec)
+                return subprocess.run([str(bin_path), *args], env=env, capture_output=True, text=True)
+
+            # 1) wrong argc -> exit 2
+            for bad in ([], ["a.exe", "b.exe"]):
+                r = run_case(bad)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (2, "", ""), bad)
+            # 2) EnumWindows failure -> exit 1
+            r = run_case(["notepad++.exe"], "FAIL_ENUM")
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", ""))
+            # 3) no windows -> unknown
+            r = run_case(["notepad++.exe"], "")
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: unknown", ""))
+            # 4) only hidden windows -> unknown
+            r = run_case(["notepad++.exe"], "0,10,1,1,1,C:\\Apps\\notepad++.exe")
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: unknown", ""))
+            # 5) visible hung (case-insensitive full path + bare name) -> hung
+            for path in ("C:\\Program Files\\Notepad++\\NOTEPAD++.EXE", "notepad++.exe"):
+                r = run_case(["notepad++.exe"], f"1,10,1,1,1,{path}")
+                self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: hung", ""), path)
+            # 6) visible responding -> responding
+            r = run_case(["notepad++.exe"], "1,10,1,1,0,C:\\Apps\\notepad++.exe")
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: responding", ""))
+            # 7) mixed hung + responding for same exe -> unknown
+            r = run_case(["notepad++.exe"], "1,10,1,1,1,C:\\Apps\\notepad++.exe\n1,11,1,1,0,C:\\Apps\\notepad++.exe")
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: unknown", ""))
+            # 8) unrelated exe hung + target responding -> responding
+            r = run_case(["notepad++.exe"], "1,10,1,1,1,C:\\Apps\\other.exe\n1,11,1,1,0,C:\\Apps\\notepad++.exe")
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: responding", ""))
+            # 9) OpenProcess/QueryFullProcessImageNameW failures skipped, handles closed
+            r = run_case(["notepad++.exe"],
+                         "1,10,0,1,1,C:\\Apps\\notepad++.exe\n1,11,1,0,1,C:\\Apps\\notepad++.exe\n1,12,1,1,1,C:\\Apps\\notepad++.exe")
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: hung", ""))
+            # 10) hidden hung + visible responding -> responding
+            r = run_case(["notepad++.exe"], "0,10,1,1,1,C:\\Apps\\notepad++.exe\n1,11,1,1,0,C:\\Apps\\notepad++.exe")
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "wcos-hung: responding", ""))
+
 
 class Blocked(Case):
     def test_blocked_file_gets_no_compatibility_prompt(self):
