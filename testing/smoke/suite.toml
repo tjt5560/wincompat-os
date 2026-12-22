@@ -1019,3 +1019,23 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 60
+
+# Security definition-update installer unit tests (security/scanner-proto/tests/test_update_install_unit.py).
+[[test]]
+name = "security.update-install-unit"
+cmd = "python3 -W error::ResourceWarning security/scanner-proto/tests/test_update_install_unit.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
+
+# DN-0005 real-installer gate host unit tests (compat/apps/tests/test_gate_installer.py).
+[[test]]
+name = "compat.gate-installer-unit"
+cmd = "python3 -m unittest compat/apps/tests/test_gate_installer.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
