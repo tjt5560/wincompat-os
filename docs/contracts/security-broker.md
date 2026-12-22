@@ -95,8 +95,10 @@ be started. All of them block.
 | new config is missing or invalid on reload | the old config stays in force |
 | broker crashes | systemd restarts it, up to 5 starts in 30 s, then it stays down; callers block meanwhile |
 
-The launcher gives up after 30 s. The broker's waits can add up to more than that, in which case the launch is
-blocked by the launcher's own timeout.
+The launcher gives up after 30 s on each D-Bus call, not on the whole launch. The broker's waits can add up to more
+than that, in which case the call times out and the launch is blocked. The launcher retries `Busy` once, and
+`NotReady` for up to 5 s counted from the first `NotReady` reply, so a blocked launch can take longer than 30 s.
+It still never starts the app without `clean`.
 
 ## Runtime files
 

@@ -174,7 +174,9 @@ class Launcher(unittest.TestCase):
         self.assertEqual(c["REQUIRED"], wd.REQUIRED_KEYS)
         self.assertEqual(set(c["VERDICTS"]), {r[0].strip("`") for r in rows("Verdict")})
         self.assertLessEqual(set(c["CONTEXT_KEYS"]), set(wd.CONTEXT_LIMITS))
-        self.assertIn(f"gives up after {c['SCAN_TIMEOUT']:g} s", section("Failure behaviour"))
+        text = section("Failure behaviour")
+        self.assertIn(f"gives up after {c['SCAN_TIMEOUT']:g} s on each D-Bus call", text)
+        self.assertIn(f"for up to {c['NOTREADY_BUDGET']:g} s", text)
 
 
 if __name__ == "__main__":
