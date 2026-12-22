@@ -1009,3 +1009,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 60
+
+# DN-0005 scan-on-open gate unit tests (security/scanner-proto/tests/test_open_gate.py).
+[[test]]
+name = "security.open-gate-unit"
+cmd = "python3 security/scanner-proto/tests/test_open_gate.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
