@@ -519,7 +519,7 @@ impl Copier<'_, '_> {
                 fs::create_dir(dst).map_err(|e| Error::io(dst, &e))?;
                 self.copy_children(src, dst)?;
                 // Keep the folder's permissions.
-                let _ = fs::set_permissions(dst, fs::Permissions::from_mode(m.mode() & 0o7777));
+                let _ = fs::set_permissions(dst, fs::Permissions::from_mode(m.mode() & 0o777));
                 self.prog.items_done += 1;
                 Ok(())
             }
@@ -574,7 +574,7 @@ impl Copier<'_, '_> {
         })();
         drop(output);
         result?;
-        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(m.mode() & 0o7777));
+        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(m.mode() & 0o777));
         self.prog.items_done += 1;
         self.tick(0, true);
         Ok(())
@@ -603,16 +603,14 @@ fn measure(src: &Path, cancel: &Cancel, total: &mut (u64, u64)) -> Result<()> {
 
 /// Remove a file, link or folder tree. Links are removed, never followed.
 pub fn remove_tree(p: &Path) -> Result<()> {
-    let m = lstat(p)?;
-    if kind_of(&m) == Kind::Dir {
-        for e in fs::read_dir(p).map_err(|e| Error::io(p, &e))? {
-            let e = e.map_err(|e| Error::io(p, &e))?;
-            remove_tree(&e.path())?;
-        }
-        fs::remove_dir(p).map_err(|e| Error::io(p, &e))
+    // The standard library works from open folder handles, so a program that swaps a folder for a link
+    // halfway through can't send the delete somewhere else.
+    let r = if kind_of(&lstat(p)?) == Kind::Dir {
+        fs::remove_dir_all(p)
     } else {
-        fs::remove_file(p).map_err(|e| Error::io(p, &e))
-    }
+        fs::remove_file(p)
+    };
+    r.map_err(|e| Error::io(p, &e))
 }
 
 fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
