@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Guest check, TEST ONLY: how much a blocking open check slows a Windows program's start (see README.md)."""
+import os
 import re
 import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 DIR = "/opt/wcos-open-hook"
 AS_USER = ["/usr/sbin/runuser", "-u", "wcos-user", "--"]
 CASES = {"7zr": ["/usr/bin/wcos-run", "/opt/wcos/apps/7zr.exe"], "parent": ["/usr/bin/wcos-run", DIR + "/parent.exe"]}
 ROUNDS = 5
+TICK = ["/usr/bin/wcos-run", DIR + "/ticker.exe", "60"]
 LINE = re.compile(r"^HOOK mode=(\w+) ms=(\d+) events=(\d+) pe=(\d+) rc=(\d+)$", re.M)
 
 
@@ -41,6 +44,33 @@ def run(case, mode):
     return out, int(m[2]), m[0]
 
 
+def second_app(mode):
+    """Start parent.exe in this mode while ticker.exe is already running. Returns ticker's result line."""
+    with tempfile.TemporaryFile() as f:
+        def text():
+            return os.pread(f.fileno(), 65536, 0).decode(errors="replace").replace("\r", "")
+        p = subprocess.Popen(AS_USER + TICK, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, cwd="/")
+        try:
+            limit = time.monotonic() + 300
+            while "TICK READY" not in text():
+                if p.poll() is not None or time.monotonic() > limit:
+                    raise RuntimeError("ticker didn't start: " + text()[-300:])
+                time.sleep(0.2)
+            time.sleep(2)
+            out, _, line = run("parent", mode)
+            if "TICK DONE" in text():
+                raise RuntimeError("ticker ended before parent.exe did")
+            p.wait(timeout=300)
+        finally:
+            if p.poll() is None:
+                p.kill()
+        done = re.search(r"^TICK DONE .*$", text(), re.M)
+        held = re.search(r"^HOOK-HELD .*$", out, re.M)
+        if not done or (mode == "hold" and (not held or held[0].endswith("=-1"))):
+            raise RuntimeError("second app: no result: " + text()[-300:] + out[-300:])
+        return "%s | %s%s" % (done[0], line, " | " + held[0] if held else "")
+
+
 def main():
     try:
         for case in CASES:
@@ -56,6 +86,9 @@ def main():
                         say("%s %s %s" % (case, mode, f))
         for line in summary(rows):
             say(line)
+        for i in range(3):
+            for mode in ("open", "hold"):
+                say("second-app %d %s" % (i + 1, second_app(mode)))
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         say("RESULT FAIL %s" % e)
         return 1

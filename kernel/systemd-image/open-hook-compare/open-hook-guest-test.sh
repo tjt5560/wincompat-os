@@ -11,6 +11,7 @@ rm -rf "$STAGE"; cp -r "$HERE/guest-root" "$STAGE"
 [ -z "${CHILD_START_ROOT:-}" ] || cp -r "$CHILD_START_ROOT/." "$STAGE/"
 mkdir -p "$B"
 gcc -static -O2 -Wall -Wextra -Werror -o "$B/open_hook" "$HERE/open_hook.c"
+x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -s -Wl,--no-insert-timestamp -o "$B/ticker.exe" "$HERE/ticker.c"
 make -s -C "$ROOT/compat/launcher/guest/child-start" OUT="$B"
 chmod -R u=rwX,go=rX "$STAGE"; chmod 0755 "$B"/*.exe
 rc=0; QEMU_LOG="$OUT/serial.log" QEMU_TIMEOUT="${QEMU_TIMEOUT:-5400}" "$HERE/../run-uefi-qemu.sh" --extra-units "$STAGE" "$IMG" || rc=$?

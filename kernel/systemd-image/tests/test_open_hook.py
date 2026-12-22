@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,13 @@ class OpenHook(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 5)
             self.assertIn("hi\n", out)
             self.assertIn("mode=none", line)
+
+    def test_second_app_builds(self):
+        if not shutil.which("x86_64-w64-mingw32-gcc"):
+            self.skipTest("no mingw-w64")
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["x86_64-w64-mingw32-gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", t + "/t.exe",
+                            D / "ticker.c"], check=True)
 
     def test_summary(self):
         rows = {("a", "none"): [100, 300, 200], ("a", "open"): [250, 210, 220]}
