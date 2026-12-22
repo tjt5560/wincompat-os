@@ -96,9 +96,12 @@ class TestGpuHardwareConfig(unittest.TestCase):
         self.assertNotIn("CONFIG_DRM_VIRTIO_GPU", gpu)
         self.assertNotIn("CONFIG_DRM_BOCHS", gpu)
 
-        # If local linux-7.3.9 tree is present, confirm every symbol exists in Kconfig
-        if LINUX_TREE.is_dir():
-            kconfig_files = list(LINUX_TREE.rglob("Kconfig*"))
+        # Confirm every symbol exists in Kconfig when the kernel source is here. A folder without
+        # Kconfig files (for example one holding only a .config) is not the source, so no lookup.
+        kconfig_files = list(LINUX_TREE.rglob("Kconfig*")) if LINUX_TREE.is_dir() else []
+        if not kconfig_files:
+            print(f"note: no Kconfig files under {LINUX_TREE.name}, symbol lookup not done")
+        else:
             kconfig_blob = "\n".join(
                 p.read_text(encoding="utf-8", errors="ignore")
                 for p in kconfig_files
