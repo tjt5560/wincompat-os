@@ -74,6 +74,18 @@ class ScanThroughSandbox(Shared):
             self.assertEqual(r["verdict"], "malicious", name)
             self.assertTrue(r["detections"], name)
 
+    def test_detects_the_synthetic_marker_plain_and_in_archives(self):
+        b = self.broker()
+        for name, data in (("m.bin", fx.marker()), ("m.zip", fx.make_zip([("m.bin", fx.marker())])),
+                           ("m.7z", fx.real_tool("7z-lzma2")), ("m.cab", fx.real_tool("cab-mszip"))):
+            r = b.scan_path(self.write(name, data))
+            self.assertEqual(r["verdict"], "malicious", name)
+            self.assertIn("WCOS_Synthetic_Test_Marker", str(r["detections"]), name)
+
+    def test_archive_with_a_hidden_entry_is_never_clean(self):
+        r = self.broker().scan_path(self.write("h.zip", fx.make_zip([("e.com", EICAR)]) + fx.make_zip([("ok", b"hi")])))
+        self.assertEqual((r["verdict"], r["reason_code"]), ("unscannable", "corrupt"))
+
     def test_clean_and_unscannable_archive(self):
         b = self.broker()
         self.assertEqual(b.scan_path(self.write("c.txt", b"hello"))["verdict"], "clean")

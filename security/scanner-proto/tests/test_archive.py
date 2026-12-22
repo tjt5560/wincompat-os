@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for bounded archive scanning (zip, 7z, cab). All archives are generated here, in memory."""
+import io
 import os
 import struct
 import sys
@@ -11,9 +12,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import archive_fixtures as fx  # noqa: E402
+import yara  # noqa: E402
 from archive_scan import Limits, scan_archive, detect_format  # noqa: E402
 
 EICAR = fx.eicar()
+RULES = yara.compile(os.path.join(os.path.dirname(HERE), "rules", "wcos-test.yar"))
 
 
 def blob_scan(blob: bytes):
@@ -22,6 +25,10 @@ def blob_scan(blob: bytes):
 
 def run(data, **limits):
     return scan_archive(data, blob_scan, Limits(**limits) if limits else None)
+
+
+def rule_scan(blob: bytes):
+    return [{"engine": "yara", "name": m.rule} for m in RULES.match(data=blob)]
 
 
 def codes(res):
@@ -241,6 +248,92 @@ class CabTests(Common, unittest.TestCase):
 
     def test_block_size_mismatch_is_corrupt(self):
         self.assertIn("corrupt", codes(run(fx.make_cab(FILES, bad_block=True))))
+
+
+class HiddenMemberTests(unittest.TestCase):
+    """Archives another tool could read differently from us. They used to come out clean."""
+    BAD = fx.make_zip([("e.com", EICAR)])
+    OK = fx.make_zip([("ok.txt", b"hello")])
+
+    def assertRefused(self, data):
+        res = run(data)
+        self.assertEqual((codes(res), res["detections"]), (["corrupt"], []))
+
+    def test_zip_split_markers_are_still_a_zip(self):
+        for mark in (b"PK\x07\x08", b"PK00"):
+            self.assertEqual([d["member"] for d in run(mark + self.BAD)["detections"]], ["e.com"])
+            self.assertEqual(run(mark + self.OK)["problems"], [])
+        self.assertIsNone(detect_format(b"PK00 is how this text file starts"))
+
+    def test_zip_directory_entry_with_data_is_scanned(self):
+        self.assertEqual(len(run(fx.make_zip([("e.com/", EICAR)]))["detections"]), 1)
+        self.assertEqual(run(fx.make_zip([("d/", b""), ("d/ok.txt", b"hi")]))["problems"], [])
+
+    def test_zip_entry_left_out_of_the_directory(self):
+        for drop in (0, 1, 2):
+            files = [("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")]
+            files[drop] = ("e.com", EICAR)
+            buf = io.BytesIO(fx.make_zip(files))
+            with zipfile.ZipFile(buf, "a") as z:
+                del z.filelist[drop]
+                z._didModify = True
+            self.assertRefused(buf.getvalue())
+
+    def test_zip_headers_that_disagree_on_the_method(self):
+        data = bytearray(fx.make_zip([("e.com", EICAR)], zipfile.ZIP_STORED))
+        struct.pack_into("<H", data, 8, 8)
+        self.assertEqual(codes(run(bytes(data))), ["corrupt"])
+
+    def test_second_archive_outside_the_members(self):
+        bad = {"zip": self.BAD, "7z": fx.make_7z([("e.com", EICAR)]), "cab": fx.make_cab([("e.com", EICAR)])}
+        good = {"7z": fx.make_7z([("ok", b"hi")]), "cab": fx.make_cab([("ok", b"hi")])}
+        for g, front in good.items():
+            for b, back in bad.items():
+                with self.subTest(front=g, back=b):
+                    self.assertRefused(front + back)
+        self.assertRefused(self.BAD + self.OK)               # zip readers use the last directory
+
+    def test_cab_that_claims_the_appended_archive_as_its_own(self):
+        data = bytearray(fx.make_cab([("ok", b"hi")]) + self.BAD)
+        struct.pack_into("<I", data, 8, len(data))
+        self.assertRefused(bytes(data))
+
+    def test_harmless_trailing_bytes_stay_clean(self):
+        for data in (fx.make_7z([("ok", b"hi")]), fx.make_cab([("ok", b"hi")])):
+            self.assertEqual(run(data + b"signature or padding" + bytes(64))["problems"], [])
+
+    def test_archive_behind_other_data_is_a_known_limit(self):
+        # Self-extractors: not unpacked yet (README, Limits). Change this test when they are.
+        for data in (self.BAD, fx.make_7z([("e.com", EICAR)]), fx.make_cab([("e.com", EICAR)])):
+            self.assertIsNone(detect_format(b"MZ" + bytes(500) + data))
+
+
+class SyntheticSampleTests(unittest.TestCase):
+    """The project's own marker, with the real rules, in every format and compression we support."""
+
+    def members(self, data):
+        res = scan_archive(data, rule_scan)
+        self.assertEqual(res["problems"], [])
+        return [(d["member"].split("\\")[-1], d["name"]) for d in res["detections"]]
+
+    HIT = [("m.bin", "WCOS_Synthetic_Test_Marker")]
+
+    def test_every_supported_method(self):
+        files = [("m.bin", fx.marker()), ("readme.txt", b"hello\n" * 20)]
+        built = {f"zip-{m}": fx.make_zip(files, m) for m in
+                 (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)}
+        built.update({f"7z-{m}": fx.make_7z(files, m) for m in ("copy", "lzma", "lzma2")})
+        built.update({f"cab-{m}": fx.make_cab(files, m) for m in ("store", "mszip")})
+        for name, data in built.items():
+            with self.subTest(name):
+                self.assertEqual(self.members(data), self.HIT)
+
+    def test_archives_written_by_other_tools(self):
+        for name in fx.REAL_TOOLS:
+            with self.subTest(name):
+                data = fx.real_tool(name)
+                self.assertNotIn(fx.marker(), data)          # so a hit proves it was unpacked
+                self.assertEqual(self.members(data), self.HIT)
 
 
 class CrossFormatTests(unittest.TestCase):

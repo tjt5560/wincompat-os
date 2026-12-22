@@ -76,7 +76,8 @@ D-Bus front only (`wcos_dbus.py`): `file_changed` (the caller's file changed siz
 
 Other codes: `encrypted` (encrypted member or header; contents not inspected), `unsupported`
 (valid archive using a feature this prototype does not implement: see README), `corrupt`
-(malformed, truncated, overlapping zip entries, checksum mismatch, parser failure),
+(malformed, truncated, overlapping zip entries, checksum mismatch, parser failure, zip headers that
+disagree, or another archive hidden outside the listed members),
 `engine_error` (rule engine failed on a member).
 
 A limit code aborts the scan of that top-level file (detections found before it are kept). The

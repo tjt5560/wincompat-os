@@ -1,9 +1,11 @@
-"""Archive writers for tests. Archives are generated at test time, in memory; nothing is committed.
+"""Archive writers for tests. Archives are generated at test time, in memory. Only the four small
+REAL_TOOLS samples at the end are committed; they hold a harmless marker.
 
 zip uses the standard library. 7z and cab have no writer in the standard library, so minimal
 writers are implemented here from the public format descriptions (stored/LZMA/LZMA2/BCJ for 7z,
 stored/MSZIP for cab). They exist only to produce test inputs for archive_scan.py.
 """
+import base64
 import io
 import lzma
 import struct
@@ -14,6 +16,11 @@ import zlib
 def eicar() -> bytes:
     """EICAR test string from split pieces (the contiguous string is never in a source file)."""
     return b"".join((b"X5O!P%@AP[4\\PZX54(P^)7CC)7}", b"$EICAR-STANDARD-", b"ANTIVIRUS-TEST-FILE!$H+H*"))
+
+
+def marker() -> bytes:
+    """The project's own harmless marker, joined at run time so this file does not match its rule."""
+    return b"xx " + b"WCOS-" + b"SYNTHETIC-MALWARE-" + b"MARKER-001" + b" yy\n"
 
 
 def make_zip(files, method=zipfile.ZIP_DEFLATED) -> bytes:
@@ -165,3 +172,36 @@ def make_cab(files, method="mszip", ctype=None, flags=0, bad_block=False) -> byt
     total = coff_data + len(data)
     head = b"MSCF" + struct.pack("<IIIIIBBHHHHH", 0, total, 0, coff_files, 0, 3, 1, 1, len(files), flags, 1234, 0)
     return head + struct.pack("<IHH", coff_data, len(blocks), tc) + bytes(ftab) + bytes(data)
+
+
+# Archives written by 7-Zip 25.01 and gcab 1.6, not by the writers above, so a mistake shared by our writer
+# and our reader can't hide. Each holds m.bin (the harmless marker above, never EICAR) and readme.txt.
+REAL_TOOLS = {
+    "7z-lzma2": (
+        "N3q8ryccAAT9Req/pgAAAAAAAAAgAAAAAAAAAB5XL0rgAJ8AM10APGB8rkMnS3Z9DsP5yFTujJpWUmIvte6NqtqJmjPkLIIB"
+        "cVvTWzw3snOU3Suuf0AATAAAAAAAgTMHrg/Rp0+UoJCgd17FQBifEm4ogiQf0WbIClNzTxPlSwCW0LbETD9MBBiiISV+Akuw"
+        "JqlLVg2i+x1UXgH8ko9mQvGwWqSHEQA1pLl71PCW1rF8EWMozO38AvGzME3S39TpBMdZAAAAFwY7AQlrAAcLAQABIwMBAQVd"
+        "ABAAAAx2CgHbath6AAA="
+    ),
+    "7z-deflate": (
+        "N3q8ryccAARwh41epQAAAAAAAAAgAAAAAAAAAGBTv7LFxUsKABAQANC9U7jAFEeQpsivhpIDKAtly+25hc17e/OqU4bcYjFY"
+        "rIagfFWEb3JIIITk57DR51wfvAAAgTMHrg/Rp0+UoJCgckPUWaivTQvf7eB2pJ+63yIGSCKcTLetPZiv3jNsJwXlNv/7FhCx"
+        "bz1SirCYQuSWsutwgddxWXvyf5F+q20woRXhVCjO/yjbDd6EIEDhaXFOf34U0g6NOwQAAAAXBjsBCWoABwsBAAEjAwEBBV0A"
+        "EAAADHYKAXKueg4AAA=="
+    ),
+    "7z-bzip2": (
+        "N3q8ryccAAQjUZ5kxwAAAAAAAAAgAAAAAAAAAOK29/tCWmg5MUFZJlNZTt61zgAATt+AABBAAmAAKm+coAJEgGAgAECUoaNG"
+        "TQ9I2jUKAAABg+AQeNZT9lMW2Xme6rY0rwNSkBtWgzLgELghgEHAQvo8fxdyRThQkE7etc4AAIEzB64P02kuPUDAkM7ly3b2"
+        "U4CaHsDVXM/D/1sa9+izNky0YQtJw66k4h2efjfAaN8cQzfkhQ6B44mru0FSG16EyOJFUTfZZk5P2+jtXDId7SdnElTL/Xw/"
+        "FZOzOelGoq0TKgkm6wAAFwZdAQlqAAcLAQABIwMBAQVdABAAAAx2CgF3tBLzAAA="
+    ),
+    "cab-mszip": (
+        "TVNDRgAAAACbAAAAAAAAACwAAAAAAAAAAwEBAAIAAAAAAAAAYQAAAAEAAQAoAAAAAAAAAAAAll2VSiAAbVxtLmJpbgB4AAAA"
+        "KAAAAAAAll2VSiAAbVxyZWFkbWUudHh0ACUFlT4yAKAAQ0urqFAId/YP1g2O9AvxcA3xdNb1dfQJdwxyBdJB3q5BugYGhgqV"
+        "lVwZqTk5+QNAAgA="
+    ),
+}
+
+
+def real_tool(name: str) -> bytes:
+    return base64.b64decode(REAL_TOOLS[name])

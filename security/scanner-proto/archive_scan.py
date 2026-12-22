@@ -35,7 +35,9 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 
-ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
+ZIP_LOCAL = b"PK\x03\x04"
+ZIP_MAGICS = (ZIP_LOCAL, b"PK\x05\x06")
+ZIP_SPLIT_MARKERS = (b"PK\x07\x08", b"PK00")   # may precede the first entry (APPNOTE 8.5.3, 8.5.4)
 SEVENZ_MAGIC = b"7z\xbc\xaf\x27\x1c"
 CAB_MAGIC = b"MSCF"
 CHUNK = 64 * 1024
@@ -101,13 +103,21 @@ class Ctx:
 
 
 def detect_format(data: bytes) -> str | None:
-    if data[:4] in ZIP_MAGICS:
+    if data[:4] in ZIP_MAGICS or (data[:4] in ZIP_SPLIT_MARKERS and data[4:8] == ZIP_LOCAL):
         return "zip"
     if data[:6] == SEVENZ_MAGIC:
         return "7z"
     if data[:4] == CAB_MAGIC:
         return "cab"
     return None
+
+
+def check_unread(data: bytes, start: int, end: int, fmt: str):
+    """Fail closed when bytes that fmt's reader never looks at hold the start of another archive.
+    Another tool could open that one instead (a zip is found from its end, for example)."""
+    for magic in (ZIP_LOCAL, SEVENZ_MAGIC, CAB_MAGIC):
+        if data.find(magic, start, end) >= 0:
+            raise ArchiveProblem("corrupt", f"{fmt}: another archive is hidden outside the listed members")
 
 
 def clean_name(raw: str, limit: int) -> str:
@@ -230,8 +240,8 @@ def _zip_members(ctx: Ctx, data: bytes):
     for info in infos:
         ctx.tick()
         name = clean_name(info.filename, lim.max_name_len)
-        if info.is_dir():
-            continue
+        if info.is_dir() and not (info.file_size or info.compress_size):
+            continue                       # a "directory" that carries data is scanned like a file
         ctx.add_member()
         if info.flag_bits & 0x1:
             ctx.problem("encrypted", "encrypted member, content not inspected", name)
@@ -253,6 +263,24 @@ def _zip_members(ctx: Ctx, data: bytes):
             ctx.problem("corrupt", f"zip member unreadable: {e}", name)
             continue
         yield name, blob
+    _zip_check_layout(ctx, data, infos, zf.start_dir)
+
+
+def _zip_check_layout(ctx: Ctx, data: bytes, infos, start_dir: int):
+    """Only the central directory was read. Refuse entries it leaves out, and entries whose own header
+    names another compression method, because a tool that reads from the front would see those."""
+    pos = 0
+    for info in sorted(infos, key=lambda i: i.header_offset):
+        ctx.tick()
+        off = info.header_offset
+        if off < 0 or off + 30 > len(data) or data[off:off + 4] != ZIP_LOCAL:
+            raise ArchiveProblem("corrupt", "zip: entry header missing")
+        if struct.unpack_from("<H", data, off + 8)[0] != info.compress_type:
+            raise ArchiveProblem("corrupt", "zip: entry headers disagree on the compression method")
+        check_unread(data, pos, off, "zip")
+        nlen, xlen = struct.unpack_from("<HH", data, off + 26)
+        pos = max(pos, off + 30 + nlen + xlen + info.compress_size)
+    check_unread(data, pos, len(data), "zip")
 
 
 # --------------------------------------------------------------------------- 7z
@@ -727,6 +755,7 @@ def _7z_members(ctx: Ctx, data: bytes):
                 raise ArchiveProblem("limit_member", "7z member over size limit", True)
         if si != n_streams:
             raise ArchiveProblem("corrupt", "7z: folder ended before all members")
+    check_unread(data, 32 + nh_off + nh_size, len(data), "7z")
 
 
 # --------------------------------------------------------------------------- cab
@@ -805,6 +834,17 @@ def _cab_members(ctx: Ctx, data: bytes):
             del buf[:skip + size]
             base = off + size
             yield name, blob
+    # cbCabinet can claim any length, so the end is taken from the data blocks themselves
+    end = pos
+    for coff, ndata, _ctype in folders:
+        ctx.tick()
+        at = coff
+        for _ in range(ndata):
+            if at + 8 + cb_data_res > len(data):
+                raise ArchiveProblem("corrupt", "cab: data block truncated")
+            at += 8 + cb_data_res + struct.unpack_from("<H", data, at + 4)[0]
+        end = max(end, at)
+    check_unread(data, end, len(data), "cab")
 
 
 def _cab_blocks(ctx: Ctx, data: bytes, coff: int, ndata: int, method: int, res: int):
