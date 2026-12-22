@@ -47,6 +47,7 @@ button.wcos-minimized { color: #5b6475; }
 #wcos-start-mark { background-color: #3b82f6; border-radius: 3px; min-width: 14px; min-height: 14px; }
 .wcos-clock { padding: 0 10px; }
 entry { background-color: #ffffff; color: #1b2333; border: 1px solid #cbd5e1; border-radius: 6px; }
+popover.wcos-menu > contents { background-color: #fafbff; color: #1b2333; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
 .wcos-placeholder { color: #5b6475; }
 ";
 
@@ -63,6 +64,54 @@ fn label_accessible(w: &impl IsA<gtk::Accessible>, name: &str) {
     w.update_property(&[gtk::accessible::Property::Label(name)]);
 }
 
+/// Run `done` once a window or popover that was just shown has been drawn. It can get a new frame
+/// clock each time it is shown, so the clock is looked up on the first frame.
+fn after_next_paint(w: &impl IsA<gtk::Widget>, done: impl Fn() + 'static) {
+    let done = Rc::new(done);
+    w.add_tick_callback(move |w, clock| {
+        if !w.is_visible() {
+            return ControlFlow::Break;
+        }
+        if w.width() == 0 || w.height() == 0 {
+            return ControlFlow::Continue;
+        }
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let own = handler.clone();
+        let done = done.clone();
+        let id = clock.connect_after_paint(move |clock| {
+            if let Some(id) = own.borrow_mut().take() {
+                clock.disconnect(id);
+                done();
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+        ControlFlow::Break
+    });
+}
+
+/// The menu for window buttons: a popover with one entry, opening away from the screen edge.
+fn build_menu(edge: Edge, parent: &gtk::Box) -> (gtk::Popover, gtk::Button) {
+    let close = gtk::Button::builder()
+        .accessible_role(gtk::AccessibleRole::MenuItem)
+        .label("Close window")
+        .build();
+    label_accessible(&close, "Close window");
+    let menu = gtk::Popover::builder()
+        .accessible_role(gtk::AccessibleRole::Menu)
+        .has_arrow(false)
+        .child(&close)
+        .position(match edge {
+            Edge::Bottom => gtk::PositionType::Top,
+            Edge::Top => gtk::PositionType::Bottom,
+            Edge::Left => gtk::PositionType::Right,
+            Edge::Right => gtk::PositionType::Left,
+        })
+        .build();
+    menu.add_css_class("wcos-menu");
+    menu.set_parent(parent);
+    (menu, close)
+}
+
 struct Shell {
     edge: Edge,
     rtl: bool,
@@ -71,6 +120,12 @@ struct Shell {
     clock: gtk::Label,
     start: RefCell<Option<gtk::ApplicationWindow>>,
     start_search: RefCell<Option<gtk::SearchEntry>>,
+    /// The menu of a window button. One menu, reused; it hangs off the bar, not off the button,
+    /// because the buttons are made again whenever the window list changes.
+    menu: gtk::Popover,
+    menu_close: gtk::Button,
+    /// Window the open menu belongs to.
+    menu_window: Cell<Option<u64>>,
     toplevels: RefCell<Option<Rc<RefCell<toplevels::Toplevels>>>>,
     ready_sent: Cell<bool>,
 }
@@ -146,6 +201,11 @@ impl Shell {
     }
 
     fn rebuild_tasks(self: &Rc<Self>, list: &[Window]) {
+        if let Some(id) = self.menu_window.get() {
+            if !list.iter().any(|w| w.id == id) {
+                self.menu.popdown();
+            }
+        }
         while let Some(child) = self.tasks.first_child() {
             self.tasks.remove(&child);
         }
@@ -172,8 +232,84 @@ impl Shell {
                     tl.borrow_mut().click(id);
                 }
             });
+            // Right-click, the Menu key or Shift+F10 opens the button's menu.
+            let right = gtk::GestureClick::builder()
+                .button(gdk::BUTTON_SECONDARY)
+                .build();
+            let me = self.clone();
+            right.connect_released(move |g, _, _, _| {
+                if let Some(b) = g.widget() {
+                    me.open_menu(&b, id);
+                }
+            });
+            b.add_controller(right);
+            let keys = gtk::EventControllerKey::new();
+            let me = self.clone();
+            keys.connect_key_pressed(move |c, key, _, mods| {
+                let menu_key = key == gdk::Key::Menu
+                    || (key == gdk::Key::F10 && mods.contains(gdk::ModifierType::SHIFT_MASK));
+                match c.widget() {
+                    Some(b) if menu_key => {
+                        me.open_menu(&b, id);
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            b.add_controller(keys);
             self.tasks.append(&b);
         }
+    }
+
+    fn open_menu(self: &Rc<Self>, button: &gtk::Widget, id: u64) {
+        let Some(at) = self
+            .menu
+            .parent()
+            .and_then(|parent| button.compute_bounds(&parent))
+        else {
+            return;
+        };
+        self.menu.set_pointing_to(Some(&gdk::Rectangle::new(
+            at.x() as i32,
+            at.y() as i32,
+            at.width() as i32,
+            at.height() as i32,
+        )));
+        self.menu_window.set(Some(id));
+        self.menu.popup();
+        self.menu_close.grab_focus();
+        let me = self.clone();
+        after_next_paint(&self.menu, move || {
+            if let Some(r) = me.close_item_rect() {
+                ready::emit(Part::CloseItem, r);
+            }
+        });
+    }
+
+    /// Where the menu's Close entry is on the screen.
+    fn close_item_rect(&self) -> Option<Rect> {
+        let (mx, my, mw, mh, scale) = self.monitor_geometry(&self.bar)?;
+        let popup = self.menu.surface().and_downcast::<gdk::Popup>()?;
+        let (tx, ty) = self.menu.surface_transform();
+        let item = self.menu_close.compute_bounds(&self.menu)?;
+        let mon = Rect {
+            x: mx,
+            y: my,
+            w: mw,
+            h: mh,
+        };
+        Some(geometry::popup_item_rect(
+            self.edge,
+            mon,
+            (self.bar.width(), self.bar.height()),
+            (
+                popup.position_x() as f64 + tx + item.x() as f64,
+                popup.position_y() as f64 + ty + item.y() as f64,
+                item.width() as f64,
+                item.height() as f64,
+            ),
+            scale,
+        ))
     }
 
     /// The screen edge Start sits against, besides the taskbar.
@@ -203,30 +339,13 @@ impl Shell {
         win.set_default_size(place.width, place.height);
     }
 
-    /// Print the ready line once this opening of Start has been drawn. A window can get a new
-    /// frame clock each time it is shown, so the clock is looked up on the first frame.
+    /// Print the ready line once this opening of Start has been drawn.
     fn announce_start(self: &Rc<Self>, win: &gtk::ApplicationWindow) {
         let me = self.clone();
-        win.add_tick_callback(move |win, clock| {
-            if !win.is_visible() {
-                return ControlFlow::Break;
+        after_next_paint(win, move || {
+            if let Some(r) = me.start_rect() {
+                ready::emit(Part::StartOpen, r);
             }
-            if win.width() == 0 || win.height() == 0 {
-                return ControlFlow::Continue;
-            }
-            let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
-            let own = handler.clone();
-            let me = me.clone();
-            let id = clock.connect_after_paint(move |clock| {
-                if let Some(id) = own.borrow_mut().take() {
-                    clock.disconnect(id);
-                    if let Some(r) = me.start_rect() {
-                        ready::emit(Part::StartOpen, r);
-                    }
-                }
-            });
-            *handler.borrow_mut() = Some(id);
-            ControlFlow::Break
         });
     }
 
@@ -438,6 +557,8 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
 
     bar.set_child(Some(&row));
 
+    let (menu, menu_close) = build_menu(edge, &row);
+
     let shell = Rc::new(Shell {
         edge,
         rtl,
@@ -446,10 +567,25 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         clock,
         start: RefCell::new(None),
         start_search: RefCell::new(None),
+        menu: menu.clone(),
+        menu_close: menu_close.clone(),
+        menu_window: Cell::new(None),
         toplevels: RefCell::new(None),
         ready_sent: Cell::new(false),
     });
     shell.update_clock();
+    {
+        let me = shell.clone();
+        menu.connect_closed(move |_| me.menu_window.set(None));
+        let me = shell.clone();
+        menu_close.connect_clicked(move |_| {
+            let id = me.menu_window.get();
+            me.menu.popdown();
+            if let (Some(id), Some(tl)) = (id, me.toplevels.borrow().as_ref()) {
+                tl.borrow_mut().close(id);
+            }
+        });
+    }
     {
         let me = shell.clone();
         glib::timeout_add_seconds_local(1, move || {

@@ -178,9 +178,78 @@ pub fn start_rect(
     Rect { x, y, w, h }
 }
 
+/// Where an item in a popup of the taskbar is, in physical pixels.
+///
+/// `mon` is the output's logical origin and size, `bar_size` the taskbar's drawn logical size, and
+/// `item` the item's logical rectangle relative to the taskbar's top-left corner. An item above or
+/// left of the bar has negative offsets.
+pub fn popup_item_rect(
+    edge: Edge,
+    mon: Rect,
+    bar_size: (i32, i32),
+    item: (f64, f64, f64, f64),
+    scale: f64,
+) -> Rect {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let ox = if edge == Edge::Right {
+        mon.x + mon.w - bar_size.0
+    } else {
+        mon.x
+    };
+    let oy = if edge == Edge::Bottom {
+        mon.y + mon.h - bar_size.1
+    } else {
+        mon.y
+    };
+    let px = |v: f64| (v * s).round() as i32;
+    let (x, y, w, h) = item;
+    let (x0, y0) = (px(ox as f64 + x), px(oy as f64 + y));
+    Rect {
+        x: x0,
+        y: y0,
+        w: px(ox as f64 + x + w) - x0,
+        h: px(oy as f64 + y + h) - y0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_items_are_placed_from_the_bar() {
+        let mon = Rect {
+            x: 0,
+            y: 0,
+            w: 1280,
+            h: 720,
+        };
+        let at = |edge, size, item, scale| {
+            let r = popup_item_rect(edge, mon, size, item, scale);
+            (r.x, r.y, r.w, r.h)
+        };
+        let above = (100.0, -40.0, 120.0, 32.0);
+        assert_eq!(
+            at(Edge::Bottom, (1280, 52), above, 1.0),
+            (100, 628, 120, 32)
+        );
+        assert_eq!(
+            at(Edge::Bottom, (1280, 52), above, 1.5),
+            (150, 942, 180, 48)
+        );
+        assert_eq!(
+            at(Edge::Top, (1280, 52), (100.0, 60.0, 120.0, 32.0), 1.0),
+            (100, 60, 120, 32)
+        );
+        assert_eq!(
+            at(Edge::Right, (64, 720), (-130.0, 50.0, 120.0, 32.0), 1.0),
+            (1086, 50, 120, 32)
+        );
+    }
 
     #[test]
     fn edge_parsing() {

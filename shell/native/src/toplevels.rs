@@ -135,18 +135,25 @@ impl Toplevels {
         }
     }
 
+    fn handle(&self, id: u64) -> Option<handle::ZwlrForeignToplevelHandleV1> {
+        let found = self.state.ids.iter().find(|(_, v)| **v == id);
+        found.map(|(h, _)| h.clone())
+    }
+
+    /// Ask the window to close. The app decides: it can show "save changes?" or stay open.
+    pub fn close(&mut self, id: u64) {
+        if let Some(h) = self.handle(id) {
+            h.close();
+            let _ = self.conn.flush();
+        }
+    }
+
     /// Click on a window button: activate it, or minimise it if it is the active one.
     pub fn click(&mut self, id: u64) {
         let Some(action) = self.state.list.click_action(id) else {
             return;
         };
-        let Some(h) = self
-            .state
-            .ids
-            .iter()
-            .find(|(_, v)| **v == id)
-            .map(|(h, _)| h.clone())
-        else {
+        let Some(h) = self.handle(id) else {
             return;
         };
         match action {

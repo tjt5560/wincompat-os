@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Ready lines for the screenshot test (testing/smoke/desktop_screenshot.py), physical pixels.
+//! Ready lines for the screenshot test (testing/smoke/desktop_screenshot.py and
+//! desktop_window.py), physical pixels.
 
 use crate::geometry::Rect;
 use std::io::Write;
@@ -8,12 +9,15 @@ use std::io::Write;
 pub enum Part {
     Taskbar,
     StartOpen,
+    /// The Close entry in a window button's menu.
+    CloseItem,
 }
 
 pub fn ready_line(part: Part, r: Rect) -> String {
     let name = match part {
         Part::Taskbar => "WCOS-SHELL-READY",
         Part::StartOpen => "WCOS-SHELL-START-OPEN",
+        Part::CloseItem => "WCOS-SHELL-CLOSE-ITEM",
     };
     format!("{name} {} {} {} {}", r.x, r.y, r.w, r.h)
 }
@@ -52,6 +56,10 @@ mod tests {
                 }
             ),
             "WCOS-SHELL-START-OPEN 6 182 420 560"
+        );
+        assert_eq!(
+            ready_line(Part::CloseItem, r),
+            "WCOS-SHELL-CLOSE-ITEM 0 748 1280 52"
         );
     }
 }

@@ -10,7 +10,7 @@ Not in any image yet. See the status section for what has been run.
 | src/settings.rs | `~/.config/wcos/shell.conf` parsing, per-key fallback (unit tests) |
 | src/windows.rs | window-list state (unit tests) |
 | src/text.rs | untrusted titles and app IDs as bounded plain text (unit tests) |
-| src/ready.rs | `WCOS-SHELL-READY` / `WCOS-SHELL-START-OPEN` lines (unit tests) |
+| src/ready.rs | `WCOS-SHELL-READY`, `-START-OPEN` and `-CLOSE-ITEM` lines (unit tests) |
 | src/toplevels.rs | zwlr_foreign_toplevel_manager_v1 on GTK's Wayland connection |
 | tests/test_ready_format.py | ready-line format matches testing/smoke/desktop_screenshot.py; no unsafe |
 | tests/live_shell_test.py | live headless labwc checks, exit 77 if something is missing |
@@ -23,6 +23,9 @@ Not in any image yet. See the status section for what has been run.
   `WCOS_SHELL_TIME` fixes the clock text for screenshots.
 - Window buttons: click activates the window, or minimises it if it is the active one. A click on
   a minimised window restores and activates it.
+- Right-click a window button, or press the Menu key or Shift+F10 on it, for a menu with "Close window". It
+  asks the window to close; the app can still ask to save, or stay open. Once drawn, the menu prints
+  `WCOS-SHELL-CLOSE-ITEM X Y W H`.
 - Titles and app IDs are shown with `set_text`/`Label::new`, never markup. Control characters,
   bidi overrides and isolates are removed, whitespace is collapsed, length is bounded, and labels
   ellipsize, so a larger fallback font shortens rather than overflows (P13, not yet measured).
@@ -87,5 +90,7 @@ futures-channel, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Two failures from the 08:23 ET run are fixed. Escape did not close Start while the search box had
   focus. At 150% scale the ready line was printed before the bar's size settled; it now waits until
   two readings 150 ms apart agree. That cause is a best guess.
+- The close menu passes lint, unit tests and the release build. Its live checks are written but have
+  not run yet.
 - Not tested: a guest image or virtio-gpu, right-to-left text, P13 (missing or larger fonts), Wine
   or X11 windows, fullscreen windows, more than one screen, input-method text.

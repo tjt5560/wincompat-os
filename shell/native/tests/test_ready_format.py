@@ -39,6 +39,7 @@ class TestReadyFormat(unittest.TestCase):
             src = f.read()
         self.assertIn('Part::Taskbar => "WCOS-SHELL-READY"', src)
         self.assertIn('Part::StartOpen => "WCOS-SHELL-START-OPEN"', src)
+        self.assertIn('Part::CloseItem => "WCOS-SHELL-CLOSE-ITEM"', src)
         self.assertIn('format!("{name} {} {} {} {}", r.x, r.y, r.w, r.h)', src)
 
     def test_lines_are_parsed(self):
@@ -47,6 +48,13 @@ class TestReadyFormat(unittest.TestCase):
             rust_ready_line("start", 6, 182, 420, 560) + "\n"
         got = {m[1]: tuple(int(v) for v in m.groups()[1:]) for m in rx.finditer(log)}
         self.assertEqual(got, {"READY": (0, 748, 1280, 52), "START-OPEN": (6, 182, 420, 560)})
+
+    def test_close_item_line_is_the_one_testing_reads(self):
+        with open(os.path.join(ROOT, "testing", "smoke", "desktop_window.py"), encoding="utf-8") as f:
+            m = re.search(r'^CLOSE_ITEM = re\.compile\(r"(.*)", re\.M\)', f.read(), re.M)
+        self.assertIsNotNone(m)
+        self.assertEqual(re.findall(m.group(1), "WCOS-SHELL-CLOSE-ITEM 100 628 120 32\n", re.M),
+                         [("100", "628", "120", "32")])
 
     def test_serial_console_carriage_returns(self):
         rx = parser_regex()

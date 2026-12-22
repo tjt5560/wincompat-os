@@ -34,6 +34,7 @@ INSTALLED = "/usr/libexec/wcos/wcos-shell"
 SKIP = 77
 READY = re.compile(r"WCOS-SHELL-READY (\d+) (\d+) (\d+) (\d+)")
 START = re.compile(r"WCOS-SHELL-START-OPEN (\d+) (\d+) (\d+) (\d+)")
+CLOSE = re.compile(r"WCOS-SHELL-CLOSE-ITEM (\d+) (\d+) (\d+) (\d+)")
 
 
 def missing(binary):
@@ -350,18 +351,18 @@ def node_centre(s, name):
     return None
 
 
-def click_at(s, x, y):
+def click_at(s, x, y, button="left"):
     """A real pointer click at screen pixel x, y. The pointer goes to the top-left corner first."""
-    for argv in (["move", "-5000", "-5000"], ["move", str(x), str(y)], ["click", "left"]):
+    for argv in (["move", "-5000", "-5000"], ["move", str(x), str(y)], ["click", button]):
         subprocess.run(["wlrctl", "pointer", *argv], env=s.env, capture_output=True, timeout=10)
         time.sleep(0.15)
 
 
-def click_named(s, name, bar_rect):
+def click_named(s, name, bar_rect, button="left"):
     pos = node_centre(s, name)
     if pos is None:
         return False
-    click_at(s, bar_rect[0] + pos[0], bar_rect[1] + pos[1])
+    click_at(s, bar_rect[0] + pos[0], bar_rect[1] + pos[1], button)
     return True
 
 
@@ -485,10 +486,53 @@ def main():
             time.sleep(0.4)
             s.shot(os.path.join(args.out, "click-5-start.png"))
             check(start is not None, "click: the Start button opens Start")
+            s.key("-k", "Escape")
+            time.sleep(0.5)
+            check(click_named(s, "Window B renamed", rect, "right"), "close: Window B's button right-clicked")
+            item = wait_line(lambda: open(log, errors="replace").read(), CLOSE, 5)
+            menu = s.shot(os.path.join(args.out, "click-6-menu.png"))
+            check(item is not None, "close: the menu says where Close is")
+            if item is not None:
+                cx, cy = item[0] + item[2] // 2, item[1] + item[3] // 2
+                check(cy < rect[1] and close_to(pixel(menu, item[0] + 3, cy), (250, 251, 255)),
+                      f"close: Close {item} is drawn above the taskbar")
+                s.key("-k", "Escape")
+                time.sleep(0.5)
+                gone = s.shot(os.path.join(args.out, "click-7-menu-closed.png"))
+                check(differs(pixel(menu, item[0] + 3, cy), pixel(gone, item[0] + 3, cy)), "close: Escape closes the menu")
+                check(b.poll() is None, "close: Escape leaves the window open")
+                click_named(s, "Window B renamed", rect, "right")
+                time.sleep(0.8)
+                item = tuple(int(v) for v in CLOSE.findall(open(log, errors="replace").read())[-1])
+                click_at(s, item[0] + item[2] // 2, item[1] + item[3] // 2)
+                time.sleep(1.5)
+                check(b.poll() == 0, f"close: Window B was asked to close and ended by itself (exit {b.poll()})")
+                check(a.poll() is None, "close: Window A stays open")
+                names = names_of(shell_nodes(s))
+                check("Window A" in names and "Window B renamed" not in names,
+                      f"close: only Window B's button is gone (saw {sorted(names)})")
             a.terminate()
             time.sleep(1.5)
             check("Window A" not in names_of(shell_nodes(s)), "window list drops a closed window")
-            b.terminate()
+            if b.poll() is None:
+                b.terminate()
+
+    # The same menu on the other edges.
+    for edge in ("top", "left", "right"):
+        with Session() as s:
+            log = os.path.join(args.out, f"shell-close-{edge}.log")
+            s.spawn([binary], log, WCOS_SHELL_EDGE=edge, WCOS_SHELL_TIME="09:41")
+            rect = wait_line(lambda: open(log, errors="replace").read(), READY)
+            win = probe(s, "Window A", "#ff8800")
+            time.sleep(1.5)
+            check(rect is not None and click_named(s, "Window A", rect, "right"), f"{edge}: window button right-clicked")
+            item = wait_line(lambda: open(log, errors="replace").read(), CLOSE, 5)
+            s.shot(os.path.join(args.out, f"menu-{edge}.png"))
+            check(item is not None, f"{edge}: the menu says where Close is")
+            if item is not None:
+                click_at(s, item[0] + item[2] // 2, item[1] + item[3] // 2)
+                time.sleep(1.0)
+                check(win.poll() == 0, f"{edge}: clicking Close {item} closes the window (exit {win.poll()})")
 
     # Start through the Windows key and the session's labwc settings, plus restart.
     with Session(config=os.path.join(SESSION, "labwc"), session=True, binary=binary) as s:
