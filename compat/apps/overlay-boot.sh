@@ -54,7 +54,7 @@ sums() { sha256sum "$KERNEL" "$IMG" "$OVERLAY"; }
 sums > "$OUT/inputs.sha256"
 { echo "cpu=$CPU kind=$KIND start=$(date '+%F %T %Z')"; qemu-system-x86_64 --version | head -n1; } > "$OUT/run.txt"
 # shellcheck disable=SC2016  # $(...) is for the guest's shell
-INIT='mount -t proc p /proc;echo WCOS-CPU avx2 $(grep -cw avx2 /proc/cpuinfo) of $(grep -cw processor /proc/cpuinfo);umount /proc;mount -t devtmpfs d /dev;mkdir -p /mnt/ov;mount -o ro /dev/vdc /mnt/ov;exec /mnt/ov/run-overlay.sh'
+INIT='mount -t proc p /proc;echo WCOS-CPU avx2 $(grep -cw avx2 /proc/cpuinfo) of $(grep -cw processor /proc/cpuinfo);echo WCOS-FLAGS $(grep -m1 flags /proc/cpuinfo);umount /proc;mount -t devtmpfs d /dev;mkdir -p /mnt/ov;mount -o ro /dev/vdc /mnt/ov;exec /mnt/ov/run-overlay.sh'
 timeout "$LIMIT" qemu-system-x86_64 -M q35 -accel tcg -cpu "$CPU" -smp 4 -m 2048 -nographic -no-reboot -snapshot \
   -kernel "$KERNEL" \
   -drive file="$IMG",format=raw,if=virtio \
