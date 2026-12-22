@@ -1,0 +1,85 @@
+# Desktop security status: test cases
+
+Status, 2026-12-22: **on paper only.** None of these tests exist yet, and neither does `GetStatus`. They follow
+[DN-0001](../design-notes/DN-0001-desktop-security-status.md), including its "Changes during the round", and may change with
+the ruling.
+
+**Where:** *unit* is the service with a stub engine, *bus* is a private `dbus-daemon`, *fake* is a scripted broker for the
+desktop's own tests, and *guest* is a boot of the image. Shell owns the *fake* cases that check what is displayed.
+
+## Who may call it
+
+| # | Case | Expected | Where |
+|---|---|---|---|
+| A1 | Caller in a `status_gids` group | a reply | bus |
+| A2 | Same caller tries `Scan`, `ScanPath`, `ScanMemfd`, `ScanBuffer`, `ReportEvent`, `Get`, `GetAll` | broker answers `org.wcos.Security1.Error.AccessDenied` to each | bus |
+| A3 | Caller only in `allow_gids` (the `wcos-app` case) | `AccessDenied` for `GetStatus`; `Scan` still works | bus |
+| A4 | Caller in neither list | `AccessDenied`, with no status data in the error text | bus |
+| A5 | Caller's credentials can't be read | `AccessDenied` | unit |
+| A6 | Bus policy, with our account standing in for each named account or group | only `GetStatus` passes for `wcos-users`; `wcos-app` and others are refused by the bus | bus |
+| A7 | A refused account calls while the broker is stopped | refused, and the broker isn't started | guest |
+| A8 | Real accounts: `wcos-user`, then `wcos-app` | a reply; then refused | guest |
+| A9 | `status_gids` missing from the config, or not a list of ids | missing: only root may call. Wrong type: config rejected, as for the other keys | unit |
+
+A2 to A4 use a permissive bus so that the broker's own check is tested. A6 tests the policy separately. Neither may hide a fault
+in the other.
+
+## Engine state
+
+| # | Case | Expected | Where |
+|---|---|---|---|
+| E1 | First load held by a gate | `starting`, answered before the gate opens; the caller doesn't start or wait for a scan | bus |
+| E2 | Gate opens and the load works | `ready`, after one `StatusChanged` | bus |
+| E3 | The load fails | `blocked`, after a `StatusChanged` | bus |
+| E4 | A failed load, then a scan that restarts the engine and gets a proper answer | `ready` | unit |
+| E5 | Definitions reload held by a gate | `starting`, then `ready` | unit |
+| E6 | 1 or 2 engine failures in a row | still `ready` | unit |
+| E7 | 3 engine failures in a row, then one proper answer | `blocked`, then `ready` | unit |
+| E8 | 2 failures, a proper answer, 2 more failures | `ready` throughout: the count restarts | unit |
+| E9 | A scan is held inside the engine | `GetStatus` still answers | bus |
+
+## Definitions and last detection
+
+| # | Case | Expected | Where |
+|---|---|---|---|
+| D1 | Built-in rules | `builtin`; `defs_created` and `defs_expires` absent, whatever the file times are | unit |
+| D2 | Signed set | `signed`, with both times equal to the verified manifest | unit |
+| D3 | Rollback to the previous set | version and both times change together | unit |
+| L1 | Nothing detected yet | no `last_detection`, record `ok` | unit |
+| L2 | EICAR made at test time, sent through each scan method | `time`, `names` and `app_id` are set each time | bus |
+| L3 | The same file again, answered from the cache | `time` moves forward | unit |
+| L4 | `clean`, `unscannable`, `skipped` and `error` verdicts | the last detection doesn't change | unit |
+| L5 | Detection inside an archive whose member name is a made-up message | the member name, file name and path appear nowhere in the reply | unit |
+| L6 | 9 detections, one with a very long name | 8 names, each at most 128 characters, printable only | unit |
+| L7 | Broker restarted after a detection | same `last_detection` | bus |
+| L8 | Saved record cut short, not JSON, wrong types, a symlink, or too large | record `unavailable`, no `last_detection`, and the broker still starts | unit |
+| L9 | The record can't be written | the scan still says `malicious`; record `unavailable` | unit |
+| S1 | 20 changes within a second | at most one signal a second, and one after the last change | unit |
+| S2 | Contents of `StatusChanged` | no arguments | bus |
+
+## What the desktop does
+
+In every row except F9, the desktop must not show the `ready` text.
+
+| # | Case | Expected on the desktop | Where |
+|---|---|---|---|
+| F1 | No broker, and it can't be started | "Security status unavailable" | fake, guest |
+| F2 | The broker stops after a good reply | the old status is cleared at once, when the bus name loses its owner | fake |
+| F3 | `AccessDenied`, from the broker or from the bus | unavailable | fake |
+| F4 | No reply | the pending text, then unavailable after 30 s. The desktop stays usable | fake |
+| F5 | Reply isn't `a{sv}`, or has no body | unavailable | fake |
+| F6 | A required key is missing or has the wrong type, tried for each key | unavailable | fake |
+| F7 | Unknown `engine` value | unavailable | fake |
+| F8 | `last_detection` malformed; or `signed` with a date missing | unavailable: the whole reply is refused | fake |
+| F9 | Extra unknown keys | ignored; the rest is shown | fake |
+| F10 | Two calls overlap and the older reply arrives last | the older reply is ignored | fake |
+| F11 | `defs_created` in the future; `defs_expires` passes while the desktop is open | "Age unknown"; "Out of date" without a new call | fake |
+| F12 | A detection name containing markup | shown as plain characters | fake |
+
+F11 is about the age text only, so its engine is `starting`. A normal `ready` reply is tested separately as the control: without
+it, a desktop that always says "unavailable" would pass F1 to F8.
+
+## Not covered
+
+- Whether the text is clear to people: that needs Shell's screens.
+- A `ready` engine that only has SHA-256 matching. The plain image is built that way, and the status doesn't show the difference.

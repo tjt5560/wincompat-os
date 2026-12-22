@@ -87,6 +87,21 @@ Not included: history lists, quarantine, scan buttons, firewall, settings, or an
 - Contract test for the keys, types and signal. Shell tests the unavailable, malformed and unknown-value cases with a fake.
 - In the guest: `wcos-user` reads the status, and `wcos-app` is refused.
 
+Full list: [DESKTOP_STATUS_TEST_CASES.md](../security/DESKTOP_STATUS_TEST_CASES.md).
+
+## Changes during the round
+
+Writing the test cases showed four gaps. These rules replace the text above where they differ.
+
+1. **Repeated crashes.** `State` stays `ok` when the engine crashes on every scan (checked with five in a row), so the desktop
+   would say `ready` while every launch is blocked. New rule: `engine` is also `blocked` after 3 engine failures in a row, until
+   the engine next answers properly. Verdicts don't change.
+2. **Reloading definitions.** `State` also stays `ok` while the engine restarts for new definitions. New rule: `engine` is
+   `starting` during any engine restart, not just the first.
+3. **Archive member names.** Detection text in a verdict can end with the name of a file inside an archive, which the archive's
+   author chooses. New rule: `names` holds only the engine and detection name, printable, at most 128 characters each.
+4. **Policy test.** The real accounts exist only in the guest. On the private bus, a test account stands in for them.
+
 ## Objection round
 
 | Team | Objection or "no objection" | Answer |
