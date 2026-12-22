@@ -21,10 +21,51 @@ if [ -z "$WAYLAND_DISPLAY" ]; then
     exit 1
 fi
 
-app_display= shell=
+orig_ppid=$PPID
+case "$WAYLAND_DISPLAY" in
+    /*) wayland_sock=$WAYLAND_DISPLAY ;;
+    *)  wayland_sock=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/}$WAYLAND_DISPLAY ;;
+esac
+orig_sock_id=
+if [ -n "$wayland_sock" ] && [ -S "$wayland_sock" ]; then
+    orig_sock_id=$(stat -c '%d:%i:%y:%z' "$wayland_sock" 2>/dev/null || true)
+fi
+
+# Verify that the original labwc parent and (when started under a real compositor) its exact Wayland
+# socket are still alive. Checking /proc/$$/stat catches reparenting to PID 1, /proc/$orig_ppid/stat
+# catches a zombie parent, and matching the socket's device:inode catches a restarted labwc reusing
+# the same WAYLAND_DISPLAY name.
+compositor_alive() {
+    [ -n "$orig_ppid" ] || return 1
+    kill -0 "$orig_ppid" 2>/dev/null || return 1
+    if [ -r "/proc/$$/stat" ]; then
+        stat_rest=$(cat "/proc/$$/stat" 2>/dev/null) || return 1
+        stat_rest=${stat_rest##*) }
+        # shellcheck disable=SC2086
+        set -- $stat_rest
+        [ "$2" = "$orig_ppid" ] || return 1
+    fi
+    if [ -r "/proc/$orig_ppid/stat" ]; then
+        pstat=$(cat "/proc/$orig_ppid/stat" 2>/dev/null) || return 1
+        pstat=${pstat##*) }
+        # shellcheck disable=SC2086
+        set -- $pstat
+        [ "$1" != "Z" ] && [ "$1" != "X" ] || return 1
+    fi
+    if [ -n "$orig_sock_id" ]; then
+        [ -S "$wayland_sock" ] || return 1
+        cur_sock_id=$(stat -c '%d:%i:%y:%z' "$wayland_sock" 2>/dev/null) || return 1
+        [ "$cur_sock_id" = "$orig_sock_id" ] || return 1
+    fi
+    return 0
+}
+
+app_display=''
+shell=''
+sleeper=''
 stop() {
     trap - EXIT TERM INT HUP
-    for p in $shell $app_display; do kill "$p" 2>/dev/null; done
+    for p in $shell $app_display $sleeper; do kill "$p" 2>/dev/null; done
     exit "$1"
 }
 trap 'stop $?' EXIT
@@ -45,11 +86,18 @@ while :; do
         say "the shell ended normally"
         exit 0
     fi
-    if ! kill -0 "$PPID" 2>/dev/null; then
+    # 129=HUP, 130=INT, 143=TERM: session shutdown (e.g. systemctl restart wcos-desktop.service), not a crash.
+    if [ "$rc" -eq 129 ] || [ "$rc" -eq 130 ] || [ "$rc" -eq 143 ]; then
+        say "the shell was stopped by signal (status $rc)"
+        exit 0
+    fi
+    if ! compositor_alive; then
         say "labwc has ended, so the shell isn't started again"
         exit 1
     fi
-    t=$(now) recent= n=0
+    t=$(now)
+    recent=''
+    n=0
     for c in $crashes $t; do
         if [ $((t - c)) -lt "$WINDOW" ]; then recent="$recent $c"; n=$((n + 1)); fi
     done
@@ -59,5 +107,13 @@ while :; do
         exit 1
     fi
     say "the shell crashed (status $rc); starting it again"
-    sleep 1
+    # Background sleep + wait lets TERM/INT/HUP traps run immediately during backoff.
+    sleep 1 &
+    sleeper=$!
+    wait "$sleeper"
+    sleeper=
+    if ! compositor_alive; then
+        say "labwc ended during restart delay, so the shell isn't started again"
+        exit 1
+    fi
 done

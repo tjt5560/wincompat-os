@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -123,6 +124,65 @@ class Script(Base):
         self.assertEqual(p.wait(10), 0)
         for pid in pids:
             self.assert_gone(pid)
+
+    def test_shell_sigterm_does_not_restart(self):
+        self.shell('echo "shell $$" >> "$LOG"; exec sleep 300')
+        p = subprocess.Popen([SCRIPT], env={**self.env, "WAYLAND_DISPLAY": "wayland-9"}, stderr=subprocess.DEVNULL)
+        shell_pid = int(self.wait_for("^shell ")[0].split()[1])
+        appd_pid = self.appd_pid()
+        os.kill(shell_pid, signal.SIGTERM)
+        self.assertEqual(p.wait(10), 0)
+        self.assertEqual(len([x for x in self.lines() if x.startswith("shell ")]), 1)
+        self.assert_gone(appd_pid)
+
+    def test_term_during_restart_backoff_stops_immediately(self):
+        self.shell('echo "shell $$" >> "$LOG"; exit 3')
+        p = subprocess.Popen([SCRIPT], env={**self.env, "WAYLAND_DISPLAY": "wayland-9"}, stderr=subprocess.DEVNULL)
+        self.wait_for("^shell ", 1)
+        time.sleep(0.25)
+        p.send_signal(signal.SIGTERM)
+        t0 = time.monotonic()
+        self.assertEqual(p.wait(10), 0)
+        self.assertLess(time.monotonic() - t0, 0.7)
+        self.assertEqual(len([x for x in self.lines() if x.startswith("shell ")]), 1)
+
+    def test_reparented_parent_exit_during_backoff_stops_restart(self):
+        # Simulate labwc exiting while wcos-desktop-session is in its 1s restart delay.
+        self.shell('echo "shell $$" >> "$LOG"; exit 3')
+        launcher = self.program(
+            "fake_labwc",
+            "\n".join([
+                f'WAYLAND_DISPLAY=wayland-9 "{SCRIPT}" 2>>"$LOG.err" &',
+                'child=$!',
+                'echo "session $child" >> "$LOG"',
+                'sleep 0.35',
+                'exit 0',
+            ]),
+        )
+        r = subprocess.run([launcher], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        session_pid = int(self.wait_for("^session ")[0].split()[1])
+        self.assert_gone(session_pid)
+        time.sleep(1.3)
+        self.assertEqual(len([x for x in self.lines() if x.startswith("shell ")]), 1)
+
+    def test_replaced_wayland_socket_stops_restart(self):
+        # Simulate a new labwc starting on the same WAYLAND_DISPLAY name (new inode) during backoff.
+        sock_path = os.path.join(self.tmp, "wayland-9")
+        s1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s1.bind(sock_path)
+        self.addCleanup(s1.close)
+        self.shell('echo "shell $$" >> "$LOG"; exit 3')
+        p = subprocess.Popen([SCRIPT], env={**self.env, "WAYLAND_DISPLAY": "wayland-9"}, stderr=subprocess.DEVNULL)
+        self.wait_for("^shell ", 1)
+        time.sleep(0.25)
+        s1.close()
+        os.unlink(sock_path)
+        s2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s2.bind(sock_path)
+        self.addCleanup(s2.close)
+        self.assertEqual(p.wait(10), 1)
+        self.assertEqual(len([x for x in self.lines() if x.startswith("shell ")]), 1)
 
 
 class Settings(unittest.TestCase):
