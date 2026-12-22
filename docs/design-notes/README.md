@@ -23,4 +23,4 @@ the trailer "No-Test: docs only".
 
 | Note | Title | Proposing team | Status |
 |---|---|---|---|
-| (none yet) | | | |
+| [DN-0001](DN-0001-desktop-security-status.md) | Security status for the desktop | Security | in objection round |

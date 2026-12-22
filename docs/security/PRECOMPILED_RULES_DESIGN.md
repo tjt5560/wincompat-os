@@ -1,7 +1,7 @@
 # Precompiled YARA rules: design note
 
-Status, 2026-12-22: **proposal for review. No product code exists.** Build it only once a full-size rule set exists and
-its start time in the WCOS guest is a real problem.
+Status, 2026-12-22: **approved as a design only. No product code exists.** Build it only once a full-size rule set exists
+and the engine takes more than 10 s to start with it, measured in the WCOS guest.
 
 ## Why
 
@@ -81,12 +81,17 @@ A pack is two files plus the compiled rules: `pack.json`, `pack.sig` and `rules.
 | YARA version or build changed | `yara_build` differs: ignore the pack and compile the source |
 | Pack damaged, cut short or altered | hash or signature fails: ignore the pack, log it, compile the source |
 | Pack missing | compile the source |
-| Pack is valid but the worker crashes or fails while loading it | restart once without the pack, and don't try that pack again until the definitions, the pack or YARA change |
+| Pack is valid but the worker crashes or fails while loading it | restart once without the pack, and don't try that pack again until the definitions, the pack or YARA change. This is remembered across restarts (below) |
 | Source rules also fail to verify or compile | existing behaviour: previous definition set, or no engine, and launches stay blocked |
 
 No case scans with fewer rules or allows a launch because a pack failed. Falling back costs time: at 50,000 rules the start
 goes back to about 10 s on the build box, and an emulated guest could pass the broker's 20 s wait or 60 s start limit.
 Launches would then be blocked, not allowed. The fallback time in the guest must therefore be measured before this ships.
+
+**Remembering a bad pack.** The broker saves a record in `/var/lib/wcos-sec/` (root only) before it tries a pack, and clears
+it once the worker has loaded the pack. The record names the pack hash, the definitions manifest hash and `yara_build`. If a
+matching record is still there at the next start, that pack is skipped, even after a broker crash or a reboot. If the record
+can't be read or written, the pack is skipped too. The cost is that a power cut during loading also makes that pack skipped.
 
 `yara_build` is the CPU architecture plus the SHA-256 of the `libyara` library file. A version number isn't enough: a
 distribution can patch the library without changing it. The cost is that every `libyara` package update needs new packs.
@@ -97,20 +102,21 @@ For A/B system updates, the publisher ships one pack for each image still in use
 - Every row of the table above, each checking that the full rule set is still active.
 - A pack for another definition set, one signed with the definitions prefix, and one signed by a revoked key.
 - `rules.bin` swapped on disk after the check.
+- A pack that crashes the worker is not tried again after a worker restart, a broker restart or a broker crash mid-load.
 - Cut-short and bit-flipped packs never reach the YARA library.
 - The same detections from the pack and from the source, over a fixed set of synthetic files.
 
-## Questions for review
+## Review outcome (coordinator, 2026-12-22)
 
-1. Is a separate signed pack acceptable, given that the publisher must rebuild it for every `libyara` update?
-2. Is one retry without the pack right after a crash, or should that wait for the crash-loop guard?
-3. What start time in the guest makes this worth building? Proposal: more than 10 s with the full rule set.
+1. Rebuilding the pack for every `libyara` update is accepted.
+2. One retry without the pack is right, and the "don't try again" record must survive an engine restart.
+3. The trigger for building this is a start of more than 10 s, measured in the guest with the full rule set.
 
 The real signing key and update hosting are still open
 ([DEFINITIONS_UPDATE.md](DEFINITIONS_UPDATE.md), section 6). This note adds no new key, but nothing can ship before them.
 
-## Related finding
+## Related finding, fixed
 
-The current source loader accepts YARA's `include` directive. In a check, a rule file pulled in a second file from outside the
-rules folder. An attacker can't add an `include` without breaking the signature, but a signed rule file containing one
-would load content that the signature doesn't cover. Proposed separate fix: compile with `includes=False`, with a test.
+The source loader used to accept YARA's `include`, so a signed rule file could load content from outside the signed set.
+Rules now compile with `includes=False`: an update containing an `include` is rejected and the old set stays. A compiled
+pack must be built the same way.
