@@ -1,6 +1,7 @@
-# Phase 2 sign-off record (DRAFT, test PC done, box not done)
+# Phase 2 sign-off record (runs done, waiting for the Coordinator's decision)
 
-**Result:** _blank until the box's runs finish_
+**Result:** all ten listed apps passed in all six runs, three on each machine, on the same image. All 24 corpus apps passed
+on the test PC. On the box 23 of 24 did: DB Browser crashed in all three runs.
 **Decision (Coordinator):** _blank_
 
 The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phase 2", which stays the authority.
@@ -28,8 +29,8 @@ Drafted 2026-12-22 (America/Toronto). "Evidence today" is what existed before th
 
 `trend_report.py --phase2-check` read 10 of 10 PASS earlier on 2026-12-22, using only runs on the older test root disk.
 It now also has one row per machine for the corpus sign-off runs, which fails unless the latest three used the image
-pinned in `testing/smoke/corpus/signoff-image.txt`. With the test PC's runs in, the test PC row passes. The box row still fails,
-because its runs don't exist yet.
+pinned in `testing/smoke/corpus/signoff-image.txt`. Both rows now pass. The check as a whole still reads FAIL, on one row: it wants
+0 failures in the latest fast run, which is stricter than criterion 5. See the box results below.
 
 ## Run plan (Coordinator's ruling, 2026-12-22)
 
@@ -83,5 +84,22 @@ run, even if the ten listed apps pass.
 - Full suite at `e226f1b`: 72 passed, 3 failed, 0 skipped. One failure was font files on that machine, now confirmed. One
   is a commit without a test. One is open: the Rust check fails on the iced prototype. None involves the image.
 
-**Box (emulation): not done.** _To fill in: three run IDs, image hash, CPU setting, per-app results, the `--criterion2`
-verdict, and the clean fast run for criterion 5._
+**Box (emulation, default `-cpu max`): done.** Details in
+[the run record](../../testing/regression/RUN_20261222-box-tcg-signoff-23of24.md).
+
+- Three runs in a row on image `12fe644e`: `20261222-061845-904334`, `20261222-063059-930259` and `20261222-064303-941283`.
+  All ten listed apps passed in every run, including WinSCP and `7zr.exe` for criterion 3. `--criterion2`: PASS.
+- Each is recorded as a failed corpus run, 23 of 24, because DB Browser crashed with the same page fault every time.
+- Criterion 5: in the clean fast run at `e226f1b` (`20261222-065556-box-95f6`), `compat.corpus` and `compat.launcher-unit`
+  passed. The whole run had 48 passed, 1 failed, 3 skipped. The failure is `testing.change-gate.head~1`: that commit has
+  no test and no `No-Test:` line. The Coordinator ruled before the run that criterion 5 is judged on those two tests only.
+
+## Where each criterion stands
+
+| # | State |
+|---|---|
+| 1 | Met on the test PC at the sign-off commit, on the older test root disk. Not rerun on the box |
+| 2 | Met, with the list fixed beforehand |
+| 3 | Met on both machines, on the preview image |
+| 4 | The staleness test passes and all 24 apps are listed. The rows still need the sign-off results, see "Open gap" |
+| 5 | Met, with one unrelated failure in the same run |
