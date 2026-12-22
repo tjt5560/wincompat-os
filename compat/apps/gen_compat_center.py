@@ -150,6 +150,12 @@ def generate(corpus, out_path=OUT):
         lines.append("| " + " | ".join([
             f"`{cell(r['id'])}`", cell(r["name"]), cell(r["version"]), cell(r["arch"]), cell(r["kind"]),
             label, cell(r["summary"]), record_link(r["entry"], out_path)]) + " |")
+    issues = [r for r in rs if r["entry"].get("open_issue")]
+    if issues:
+        lines += ["", "## Open issues", ""]
+        for r in issues:
+            e = {"guest_record": r["entry"].get("open_issue_record")}
+            lines.append(f"- `{r['id']}`: {cell(r['entry']['open_issue'])} Record: {record_link(e, out_path)}")
     return "\n".join(lines) + "\n"
 
 

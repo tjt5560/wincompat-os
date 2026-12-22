@@ -118,5 +118,14 @@ for e in entries:
     if e.get("status") == "not-run":
         ok("| Not tested yet |" in line, f"{e['id']}: not-run shown as Not tested yet")
 
+# open issues: a passing app with a recorded problem has it listed, and no section appears without one
+_base = {"id": "t-open", "status": "passes-in-guest (x)"}
+_issue = gen.generate({"app": [dict(_base, open_issue="crashes when emulated", open_issue_record="README.md")]})
+ok("## Open issues" in _issue and "- `t-open`: crashes when emulated Record: [README.md]" in _issue, "open_issue is listed with its record")
+ok("## Open issues" not in gen.generate({"app": [_base]}), "no Open issues section without an open_issue")
+for e in entries:
+    if e.get("open_issue"):
+        ok((ROOT / e.get("open_issue_record", "missing")).is_file(), f"{e['id']}: open_issue names a record that exists")
+
 print(f"test_compat_center: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)
