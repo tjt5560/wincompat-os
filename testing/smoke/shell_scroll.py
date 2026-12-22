@@ -105,7 +105,7 @@ def why_not_real(facts):
     return reasons
 
 
-def judge(facts):
+def judge(facts, why=why_not_real):
     """Returns (problems, reasons it isn't proof). Slow frames are a problem only where the numbers count."""
     problems = list(facts.get("problems", ["the run left no record"]))
     if "numbers" not in facts:
@@ -117,7 +117,7 @@ def judge(facts):
         problems.append(f"only {n['frames']} frames of Start were shown while scrolling")
     if facts["clock"] != time.CLOCK_MONOTONIC:
         problems.append(f"the frame times use clock {facts['clock']}, so they can't be matched to the scrolling")
-    reasons = why_not_real(facts)
+    reasons = why(facts)
     if problems or reasons:
         return problems, reasons
     for bad, text in ((n["fps"] < MIN_FPS, f"{n['fps']} frames a second, at least {MIN_FPS} needed"),
@@ -220,6 +220,27 @@ def add_apps(folder):
             f"[Desktop Entry]\nType=Application\nName=Scroll test {i:03}\nExec=/bin/true\n")
 
 
+def scroll_for(pad, seconds):
+    """Scroll for that long. Returns when it began and ended (ns)."""
+    begin, i = time.monotonic_ns(), 0
+    while time.monotonic_ns() - begin < seconds * 10**9:
+        pad.stroke(i % 6 < 3)                   # three strokes down, three up
+        time.sleep(0.4)
+        i += 1
+    end = time.monotonic_ns()
+    time.sleep(0.5)
+    return begin, end
+
+
+def summary(log, begin, end):
+    """The frame times and what they come to. log: the shell's Wayland log."""
+    shown, dropped, clock = frames(log)
+    begin += 10**8      # 100 ms for the first stroke to show. The last coast is cut off before it could end.
+    return {"clock": clock, "not_shown": dropped, "flags": sorted({f for _, _, f in shown}),
+            "refresh_ns": sorted({r for _, r, _ in shown}), "numbers": measure([t for t, _, _ in shown], begin, end),
+            "window_ns": [begin, end], "frame_times_ns": [t for t, _, _ in shown]}
+
+
 def run(binary, out, seconds, real_display):
     facts = {"problems": [], **machine(real_display)}
     try:
@@ -238,22 +259,11 @@ def run(binary, out, seconds, real_display):
             time.sleep(1.5)
             facts["moved"] = themes.differing(shot.read_ppm(before), shot.read_ppm(desk.picture()), rect)
             time.sleep(0.5)
-            begin, i = time.monotonic_ns(), 0
-            while time.monotonic_ns() - begin < seconds * 10**9:
-                pad.stroke(i % 6 < 3)           # three strokes down, three up
-                time.sleep(0.4)
-                i += 1
-            end = time.monotonic_ns()
-            time.sleep(0.5)
+            begin, end = scroll_for(pad, seconds)
             pad.close()
             if len(desk.lines(session.STARTED)) != 1:
                 facts["problems"].append("the shell restarted during the run")
-        shown, dropped, clock = frames(desk.err.read_text(errors="replace"))
-        # 100 ms for the first stroke to show. The last coast is cut off before it could end.
-        facts.update(clock=clock, not_shown=dropped, flags=sorted({f for _, _, f in shown}),
-                     refresh_ns=sorted({r for _, r, _ in shown}),
-                     numbers=measure([t for t, _, _ in shown], begin + 10**8, end),
-                     window_ns=[begin + 10**8, end], frame_times_ns=[t for t, _, _ in shown])
+        facts.update(summary(desk.err.read_text(errors="replace"), begin, end))
     except (OSError, StopIteration, ValueError, subprocess.SubprocessError) as e:
         facts["problems"].append(str(e) or repr(e))
     (out / "results.json").write_text(json.dumps(facts, indent=1))

@@ -1,0 +1,12 @@
+[Unit]
+Description=WCOS theme and scrolling test (test-only, injected with --extra-units)
+After=multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/lib/wcos-test/desktop/guest_shell_live.py
+StandardInput=null
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=3600
