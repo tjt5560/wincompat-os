@@ -36,7 +36,9 @@ import json
 import math
 import os
 import signal
+import socket
 import stat
+import struct
 import sys
 import threading
 import time
@@ -52,6 +54,7 @@ import behavioural_cli as bcli  # noqa: E402
 import behavioural_rules as br  # noqa: E402
 import crash_rollback as cr  # noqa: E402
 import definitions as defs_mod  # noqa: E402
+import ipc  # noqa: E402
 
 try:
     from dbus_next import BusType, Message, MessageType, Variant
@@ -160,6 +163,7 @@ class Config:
         "alerts_log_path": str,    # optional local JSONL path for M2 behavioural alerts
         "status_gids": list,       # groups that may call GetStatus (DN-0001); absent: only root
         "status_dir": str,         # folder of the saved detection record; default /var/lib/wcos-sec
+        "gate_socket": str,        # optional private AF_UNIX socket for wcos_open_gate (DN-0005); "" = off
     }
 
     def __init__(self, **kw):
@@ -183,6 +187,7 @@ class Config:
         self.alerts_log_path: str | None = None
         self.status_gids: set = set()
         self.status_dir: str = STATUS_DIR
+        self.gate_socket: str = ""
         for k, v in kw.items():
             self._set(k, v)
 
@@ -207,6 +212,9 @@ class Config:
         elif k == "status_dir":
             if not v.startswith("/") or "\x00" in v:
                 raise ValueError("config key 'status_dir' must be an absolute path")
+        elif k == "gate_socket":
+            if v and (not v.startswith("/") or "\x00" in v):
+                raise ValueError("config key 'gate_socket' must be empty or an absolute path")
         elif want is str:
             if "\x00" in v:
                 raise ValueError(f"config key {k!r} must not contain NUL bytes")
@@ -995,6 +1003,15 @@ class SecurityService:
         self._last_engine_view = None
         self._flush_task = None
         self._stopping = False
+        # DN-0005 dedicated scan-on-open engine + private AF_UNIX socket (off unless cfg.gate_socket is set)
+        self.gate_engine = wb.Engine(
+            rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout,
+            max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20)) if cfg.gate_socket else None
+        self.gate_pool = concurrent.futures.ThreadPoolExecutor(
+            1, thread_name_prefix="wcos-gate-engine") if cfg.gate_socket else None
+        self._gate_server: socket.socket | None = None
+        self._gate_task = None
+        self._gate_sock_path = ""
 
     # -- lifecycle
     async def start(self, address: str | None = None, system: bool = False, background_engine: bool = False) -> None:
@@ -1029,6 +1046,8 @@ class SecurityService:
                 except Exception:
                     pass
             raise
+        if self.cfg.gate_socket:
+            await self.start_gate_socket()
         self.name_ms = _ms_since_start()
         if background_engine:
             wb.log(f"BUS-NAME owned ms={self.name_ms} engine={self.engine_state}")
@@ -1095,6 +1114,121 @@ class SecurityService:
             self.stats["not_ready"] += 1
             raise ScanError("NotReady", "the scan engine is still loading; retry shortly")
 
+    async def start_gate_socket(self) -> None:
+        """Start the private AF_UNIX scan socket and dedicated engine for wcos_open_gate (DN-0005)."""
+        if not self.cfg.gate_socket:
+            return
+        if self.gate_engine is None:
+            self.gate_engine = wb.Engine(
+                rules=self.cfg.rules, hashes=self.cfg.hashes, timeout=self.cfg.engine_timeout,
+                max_file_mb=max(1, (self.cfg.max_file_size + (1 << 20) - 1) >> 20))
+        if self.gate_pool is None:
+            self.gate_pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="wcos-gate-engine")
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(self.gate_pool, self._start_gate_engine)
+        path = self.cfg.gate_socket
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        os.chmod(path, 0o600)
+        srv.listen(64)
+        srv.setblocking(False)
+        self._gate_server = srv
+        self._gate_sock_path = path
+        self._gate_task = loop.create_task(self._gate_accept_loop(srv))
+
+    def _start_gate_engine(self) -> None:
+        if self.gate_engine is None:
+            return
+        try:
+            self.gate_engine.start()
+        except wb.BrokerError as e:
+            wb.log(f"GATE-ENGINE start_failed={wb.printable(e, 160)}")
+
+    async def _gate_accept_loop(self, srv: socket.socket) -> None:
+        loop = asyncio.get_running_loop()
+        while not self._stopping:
+            try:
+                conn, _ = await loop.sock_accept(srv)
+            except (OSError, asyncio.CancelledError):
+                break
+            loop.create_task(self._handle_gate_conn(conn))
+
+    async def _handle_gate_conn(self, conn: socket.socket) -> None:
+        loop = asyncio.get_running_loop()
+        try:
+            cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            _pid, uid, _gid = struct.unpack("3i", cred)
+            if uid not in (0, self.cfg.broker_uid):
+                conn.close()
+                return
+            await loop.run_in_executor(self.gate_pool, self._serve_gate_request_sync, conn)
+        except Exception:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _serve_gate_request_sync(self, conn: socket.socket) -> None:
+        fds = []
+        try:
+            conn.setblocking(True)
+            conn.settimeout(min(5.0, max(1.0, self.cfg.engine_timeout)))
+            obj, fds = ipc.recv_msg(conn, expect_fds=1)
+            if obj.get("op") != "scan_fd":
+                ipc.send_msg(conn, {"v": ipc.PROTO, "verdict": "error", "defs_version": self.defs_version})
+                return
+            fd = fds[0]
+            is_bg = bool(obj.get("bg"))
+            res = self._gate_scan_fd_sync(fd, is_bg)
+            ipc.send_msg(conn, res)
+        except (OSError, ipc.IpcError):
+            pass
+        finally:
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _gate_scan_fd_sync(self, fd: int, is_bg: bool) -> dict:
+        if self.gate_engine is None:
+            return {"v": ipc.PROTO, "verdict": "error", "defs_version": self.defs_version}
+        try:
+            mfd, _sha, _st, changed = copy_fd(fd, self.cfg.max_file_size)
+        except (OSError, ScanError):
+            return {"v": ipc.PROTO, "verdict": "error", "defs_version": self.defs_version}
+        try:
+            if changed:
+                return {"v": ipc.PROTO, "verdict": "error", "defs_version": self.defs_version}
+            try:
+                eng = self.gate_engine.scan_fd(mfd, "gate-open")
+            except wb.BrokerError:
+                try:
+                    self.gate_engine.close()
+                    self.gate_engine.start()
+                    eng = self.gate_engine.scan_fd(mfd, "gate-open")
+                except wb.BrokerError:
+                    return {"v": ipc.PROTO, "verdict": "error", "defs_version": self.defs_version}
+            verdict = str(eng.get("verdict", "error"))
+            dets = eng.get("detections") or []
+            if verdict == "malicious" and not is_bg:
+                names = status_names(dets)
+                self.record.add(UNKNOWN, names)
+            return {"v": ipc.PROTO, "verdict": verdict, "defs_version": self.defs_version, "detections": dets}
+        finally:
+            try:
+                os.close(mfd)
+            except OSError:
+                pass
+
     async def stop(self) -> None:
         self._stopping = True
         self._cancel_self_check()
@@ -1104,6 +1238,28 @@ class SecurityService:
             pass
         bus, self.bus = self.bus, None
         await close_bus(bus)
+        if self._gate_task is not None:
+            self._gate_task.cancel()
+            try:
+                await self._gate_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._gate_task = None
+        if self._gate_server is not None:
+            try:
+                self._gate_server.close()
+            except OSError:
+                pass
+            self._gate_server = None
+        if self._gate_sock_path:
+            try:
+                os.unlink(self._gate_sock_path)
+            except OSError:
+                pass
+            self._gate_sock_path = ""
+        if self.gate_engine is not None and self.gate_pool is not None:
+            await asyncio.get_running_loop().run_in_executor(self.gate_pool, self.gate_engine.close)
+            self.gate_pool.shutdown(wait=True)
         await self._in_pool(self.engine.close)
         self.pool.shutdown(wait=True)
 
@@ -1181,6 +1337,9 @@ class SecurityService:
             self.engine.rules = rules
         if hasattr(self.engine, "hashes"):
             self.engine.hashes = hashes
+        if self.gate_engine is not None:
+            self.gate_engine.rules = rules
+            self.gate_engine.hashes = hashes
         self.defs_version = version or self.cfg.defs_version or compute_defs_version(rules, hashes)
         return found is not None
 
@@ -1244,6 +1403,11 @@ class SecurityService:
                         break                       # the rollback has started the engine on the older set
             return self.defs_version
         v = await self._in_pool(work)
+        if self.gate_engine is not None and self.gate_pool is not None:
+            def _reload_gate():
+                self.gate_engine.close()
+                self._start_gate_engine()
+            await asyncio.get_running_loop().run_in_executor(self.gate_pool, _reload_gate)
         self.cache.clear()
         self._signal("DefinitionsChanged", "s", [v])
         return v

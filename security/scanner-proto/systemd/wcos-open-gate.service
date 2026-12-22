@@ -1,0 +1,31 @@
+[Unit]
+Description=WCOS scan-on-open gate (DN-0005, switched off by default)
+After=wcos-security-broker.service var-wcos\x2ddata.mount
+Wants=wcos-security-broker.service
+# DN-0005: keep retrying without a start limit so systemd never drops the stored fanotify fd.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+Slice=system.slice
+ExecStart=/usr/bin/python3 /usr/lib/wcos/security/wcos_open_gate.py run --config /etc/wcos/security/open-gate.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=1s
+FileDescriptorStoreMax=4
+RuntimeDirectory=wcos-sec
+RuntimeDirectoryMode=0700
+
+# Hardening (needs CAP_SYS_ADMIN for fanotify and CAP_DAC_READ_SEARCH for /proc/<pid>/cgroup)
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=disconnected
+PrivateDevices=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes

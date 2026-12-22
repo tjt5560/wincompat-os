@@ -1,0 +1,887 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""DN-0005 scan-on-open gate (fanotify FAN_OPEN_PERM + background FAN_CLOSE_WRITE).
+
+  wcos_open_gate.py run [--config FILE] [--enable] [--deadline SEC]
+
+Switched OFF by default (`enabled: false`) until the separate app-data partition (DN-0006)
+exists and all DN-0005 guest tests pass.
+
+Design (docs/design-notes/DN-0005-scan-on-open.md):
+- Separate process outside wcos.slice. Opens nothing on marked filesystems after startup.
+- Rule 1: only opens from wcos.slice (verified via pidfd + /proc/<pid>/cgroup); all others
+  are allowed at once.
+- Rule 2: only PE ("MZ") and ELF ("\\x7fELF") files, recognised by their first bytes, never
+  by file name; everything else is allowed at once.
+- Rule 3: on the system filesystem only, root-owned files that nobody else can write are
+  skipped. Never applies to the app-data partition, removable media, tmpfs or network drives.
+- Rule 4: marks filesystems with FAN_MARK_FILESYSTEM (never FAN_MARK_MOUNT, never ignore marks).
+- Clean cache: keyed by (dev, ino, size, mtime_ns, ctime_ns, defs_version), used and stored
+  only when a read lease (F_SETLEASE/F_RDLCK) succeeds and the filesystem is not tmpfs/network.
+- Background scan on FAN_CLOSE_WRITE populates the clean cache before the file is opened.
+- Fail-closed: malicious, deadline_passed, or scanner_down all answer FAN_DENY and log the
+  reason. Supports systemd FDSTORE=1 / LISTEN_FDS and pending-fd denial on restart.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import ctypes
+import dataclasses
+import errno
+import fcntl
+import json
+import math
+import os
+import selectors
+import signal
+import socket
+import stat
+import struct
+import sys
+import time
+from typing import Callable
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import ipc  # noqa: E402
+
+# ----------------------------------------------------------------------------- fanotify constants
+FAN_CLOEXEC = 0x00000001
+FAN_NONBLOCK = 0x00000002
+FAN_CLASS_CONTENT = 0x00000004
+FAN_REPORT_PIDFD = 0x00000080
+
+FAN_CLOSE_WRITE = 0x00000008
+FAN_OPEN_PERM = 0x00010000
+
+FAN_MARK_ADD = 0x00000001
+FAN_MARK_FILESYSTEM = 0x00000100
+
+FAN_ALLOW = 0x01
+FAN_DENY = 0x02
+
+FAN_NOFD = -1
+FAN_NOPIDFD = -1
+FAN_EPIDFD = -2
+
+FANOTIFY_METADATA_VERSION = 3
+FAN_EVENT_INFO_TYPE_PIDFD = 4
+
+AT_FDCWD = -100
+
+EVENT_STRUCT = struct.Struct("=IBBHQii")   # 24 bytes: fanotify_event_metadata
+INFO_HDR_STRUCT = struct.Struct("=BBH")     # 4 bytes: fanotify_event_info_header
+PIDFD_STRUCT = struct.Struct("=BBHi")       # 8 bytes: fanotify_event_info_pidfd
+RESP_STRUCT = struct.Struct("=iI")          # 8 bytes: fanotify_response
+
+# Filesystems where clean results are NEVER cached (DN-0005: tmpfs, ramfs, network, fuse/overlay)
+TMPFS_MAGIC = 0x01021994
+RAMFS_MAGIC = 0x858458F6
+NFS_SUPER_MAGIC = 0x6969
+SMB_SUPER_MAGIC = 0x517B
+SMB2_SUPER_MAGIC = 0xFE534D42
+CIFS_SUPER_MAGIC = 0xFF534D42
+FUSE_SUPER_MAGIC = 0x65735546
+OVERLAYFS_SUPER_MAGIC = 0x794C7630
+
+UNCACHEABLE_FS_TYPES = frozenset({
+    TMPFS_MAGIC,
+    RAMFS_MAGIC,
+    NFS_SUPER_MAGIC,
+    SMB_SUPER_MAGIC,
+    SMB2_SUPER_MAGIC,
+    CIFS_SUPER_MAGIC,
+    FUSE_SUPER_MAGIC,
+    OVERLAYFS_SUPER_MAGIC,
+})
+
+DEFAULT_DEADLINE_S = 20.0
+DEFAULT_CACHE_ENTRIES = 4096
+DEFAULT_MAX_BG_SCANS = 4
+DEFAULT_MARK_PATHS = ("/var/wcos-data", "/tmp", "/dev/shm", "/run")
+DEFAULT_BROKER_SOCKET = "/run/wcos-sec/gate.sock"
+DEFAULT_SLICE = "wcos.slice"
+SD_LISTEN_FDS_START = 3
+
+DENY_REASONS = frozenset({"malicious", "deadline_passed", "scanner_down"})
+
+_LIBC = None
+
+
+def _libc():
+    global _LIBC
+    if _LIBC is None:
+        _LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
+        _LIBC.fanotify_init.argtypes = [ctypes.c_uint, ctypes.c_uint]
+        _LIBC.fanotify_init.restype = ctypes.c_int
+        _LIBC.fanotify_mark.argtypes = [
+            ctypes.c_int, ctypes.c_uint, ctypes.c_uint64, ctypes.c_int, ctypes.c_char_p,
+        ]
+        _LIBC.fanotify_mark.restype = ctypes.c_int
+        _LIBC.fstatfs.argtypes = [ctypes.c_int, ctypes.c_void_p]
+        _LIBC.fstatfs.restype = ctypes.c_int
+    return _LIBC
+
+
+# ----------------------------------------------------------------------------- config
+@dataclasses.dataclass
+class GateConfig:
+    enabled: bool = False                  # OFF by default (DN-0005 ruling)
+    mark_paths: tuple[str, ...] = DEFAULT_MARK_PATHS
+    broker_socket: str = DEFAULT_BROKER_SOCKET
+    slice_name: str = DEFAULT_SLICE
+    deadline_s: float = DEFAULT_DEADLINE_S
+    cache_entries: int = DEFAULT_CACHE_ENTRIES
+    max_bg_scans: int = DEFAULT_MAX_BG_SCANS
+    system_root: str = "/"
+    pending_file: str = ""
+    deny_log: str = ""
+
+    FIELDS = {
+        "enabled": bool,
+        "mark_paths": list,
+        "broker_socket": str,
+        "slice_name": str,
+        "deadline_s": float,
+        "cache_entries": int,
+        "max_bg_scans": int,
+        "system_root": str,
+        "pending_file": str,
+        "deny_log": str,
+    }
+
+    @classmethod
+    def parse(cls, data: bytes) -> "GateConfig":
+        doc = json.loads(data.decode("utf-8"))
+        if not isinstance(doc, dict):
+            raise ValueError("gate config must be a JSON object")
+        kw = {}
+        for k, v in doc.items():
+            want = cls.FIELDS.get(k)
+            if want is None:
+                raise ValueError(f"unknown gate config key {k!r}")
+            if want is bool:
+                if not isinstance(v, bool):
+                    raise ValueError(f"gate config key {k!r} must be bool")
+            elif want is float:
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ValueError(f"gate config key {k!r} must be float")
+                v = float(v)
+                if not math.isfinite(v) or v <= 0:
+                    raise ValueError(f"gate config key {k!r} must be > 0")
+            elif want is int:
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                    raise ValueError(f"gate config key {k!r} must be non-negative int")
+            elif want is list:
+                if not isinstance(v, list) or not all(isinstance(x, str) and x.startswith("/") and "\x00" not in x for x in v):
+                    raise ValueError(f"gate config key {k!r} must be a list of absolute paths")
+                v = tuple(v)
+            elif want is str:
+                if not isinstance(v, str) or "\x00" in v:
+                    raise ValueError(f"gate config key {k!r} must be a string without NUL")
+            kw[k] = v
+        return cls(**kw)
+
+    @classmethod
+    def load(cls, path: str) -> "GateConfig":
+        with open(path, "rb") as f:
+            return cls.parse(f.read(1 << 20))
+
+
+# ----------------------------------------------------------------------------- fanotify helpers
+@dataclasses.dataclass
+class FanEvent:
+    mask: int
+    fd: int
+    pid: int
+    pidfd: int = FAN_NOPIDFD
+
+
+def parse_events(buf: bytes) -> list[FanEvent]:
+    """Parse one or more fanotify_event_metadata records (with optional PIDFD info)."""
+    events: list[FanEvent] = []
+    off = 0
+    n = len(buf)
+    while off + EVENT_STRUCT.size <= n:
+        event_len, vers, _res, meta_len, mask, fd, pid = EVENT_STRUCT.unpack_from(buf, off)
+        if event_len < meta_len or meta_len < EVENT_STRUCT.size or off + event_len > n:
+            break
+        if vers != FANOTIFY_METADATA_VERSION:
+            off += event_len
+            continue
+        pidfd = FAN_NOPIDFD
+        info_off = off + meta_len
+        end = off + event_len
+        while info_off + INFO_HDR_STRUCT.size <= end:
+            itype, _pad, ilen = INFO_HDR_STRUCT.unpack_from(buf, info_off)
+            if ilen < INFO_HDR_STRUCT.size or info_off + ilen > end:
+                break
+            if itype == FAN_EVENT_INFO_TYPE_PIDFD and ilen >= PIDFD_STRUCT.size:
+                _, _, _, pidfd = PIDFD_STRUCT.unpack_from(buf, info_off)
+            info_off += ilen
+        events.append(FanEvent(mask=mask, fd=fd, pid=pid, pidfd=pidfd))
+        off += event_len
+    return events
+
+
+def encode_response(fd: int, allow: bool) -> bytes:
+    return RESP_STRUCT.pack(fd, FAN_ALLOW if allow else FAN_DENY)
+
+
+def fanotify_init(report_pidfd: bool = True) -> int:
+    flags = FAN_CLASS_CONTENT | FAN_CLOEXEC | FAN_NONBLOCK
+    if report_pidfd:
+        flags |= FAN_REPORT_PIDFD
+    ev_flags = os.O_RDONLY | getattr(os, "O_LARGEFILE", 0) | os.O_CLOEXEC
+    fd = _libc().fanotify_init(flags, ev_flags)
+    if fd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return fd
+
+
+def fanotify_mark_filesystem(fan_fd: int, path: str,
+                             mask: int = FAN_OPEN_PERM | FAN_CLOSE_WRITE) -> None:
+    """Mark *path*'s entire filesystem. Never uses FAN_MARK_IGNORED_MASK."""
+    rc = _libc().fanotify_mark(
+        fan_fd,
+        FAN_MARK_ADD | FAN_MARK_FILESYSTEM,
+        mask,
+        AT_FDCWD,
+        os.fsencode(path),
+    )
+    if rc < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"fanotify_mark({path}): {os.strerror(err)}")
+
+
+def fstatfs_type(fd: int) -> int | None:
+    """Return statfs.f_type for *fd*, or None on failure."""
+    buf = ctypes.create_string_buffer(128)
+    if _libc().fstatfs(fd, buf) != 0:
+        return None
+    # On Linux (x86_64/arm64), f_type is the first C long in struct statfs.
+    return ctypes.c_long.from_buffer_copy(buf.raw[:ctypes.sizeof(ctypes.c_long)]).value & 0xFFFFFFFFFFFFFFFF
+
+
+def has_no_writers(fd: int) -> bool:
+    """Ask the kernel for a read lease and release it at once.
+    Refused (EAGAIN/EACCES) while any writer or writable memory mapping exists."""
+    try:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+    except OSError:
+        return False
+    try:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+    except OSError:
+        pass
+    return True
+
+
+def _close_quiet(fd: int) -> None:
+    if fd is not None and fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def fd_path_best_effort(fd: int, proc_root: str = "/proc") -> str:
+    try:
+        return os.readlink(os.path.join(proc_root, "self", "fd", str(fd)))
+    except OSError:
+        return ""
+
+
+# ----------------------------------------------------------------------------- DN-0005 rules
+def _pid_from_pidfd(pidfd: int, proc_root: str = "/proc") -> int | None:
+    try:
+        with open(os.path.join(proc_root, "self", "fdinfo", str(pidfd)), "rb") as f:
+            data = f.read(4096)
+    except OSError:
+        return None
+    for line in data.splitlines():
+        if line.startswith(b"Pid:"):
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                try:
+                    return int(parts[1])
+                except ValueError:
+                    return None
+    return None
+
+
+def in_app_slice(pid: int, pidfd: int = FAN_NOPIDFD,
+                 proc_root: str = "/proc", slice_name: str = DEFAULT_SLICE) -> bool:
+    """Rule 1: only opens from wcos.slice. Uses pidfd when supplied so PID reuse can't fool us."""
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if pidfd >= 0:
+        real_pid = _pid_from_pidfd(pidfd, proc_root)
+        if real_pid is None or real_pid <= 0 or real_pid != pid:
+            return False
+    try:
+        with open(os.path.join(proc_root, str(pid), "cgroup"), "rb") as f:
+            cg = f.read(8192)
+    except OSError:
+        return False
+    needle = f"/{slice_name}".encode("ascii")
+    for line in cg.splitlines():
+        parts = line.split(b":", 2)
+        if len(parts) != 3:
+            continue
+        path = parts[2]
+        if path.endswith(needle) or (needle + b"/") in path:
+            return True
+    return False
+
+
+def is_executable_header(fd: int) -> bool:
+    """Rule 2: PE ('MZ') or ELF ('\\x7fELF') by first bytes, never by file name."""
+    try:
+        head = os.pread(fd, 4, 0)
+    except OSError:
+        return False
+    return head.startswith(b"MZ") or head.startswith(b"\x7fELF")
+
+
+def is_trusted_system_file(st: os.stat_result, system_dev: int | None) -> bool:
+    """Rule 3: on the system filesystem only, root-owned and not group/world writable."""
+    if system_dev is None or st.st_dev != system_dev:
+        return False
+    return st.st_uid == 0 and (st.st_mode & 0o022) == 0
+
+
+def stat_key_base(st: os.stat_result) -> tuple:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+# ----------------------------------------------------------------------------- clean cache
+class CleanCache:
+    """Bounded LRU mapping (dev, ino, size, mtime_ns, ctime_ns, defs_version) -> True."""
+
+    def __init__(self, max_entries: int = DEFAULT_CACHE_ENTRIES):
+        self.max_entries = max(0, int(max_entries))
+        self._items: collections.OrderedDict[tuple, bool] = collections.OrderedDict()
+
+    def contains(self, base_key: tuple, defs_version: str) -> bool:
+        if self.max_entries <= 0 or not defs_version:
+            return False
+        k = base_key + (defs_version,)
+        if k in self._items:
+            self._items.move_to_end(k)
+            return True
+        return False
+
+    def put(self, base_key: tuple, defs_version: str) -> None:
+        if self.max_entries <= 0 or not defs_version:
+            return
+        k = base_key + (defs_version,)
+        self._items[k] = True
+        self._items.move_to_end(k)
+        while len(self._items) > self.max_entries:
+            self._items.popitem(last=False)
+
+    def clear(self) -> None:
+        self._items.clear()
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+# ----------------------------------------------------------------------------- pending fd store & sd_notify
+class PendingStore:
+    """Tracks in-flight FAN_OPEN_PERM event fds across a gate crash + systemd fdstore restart."""
+
+    def __init__(self, path: str = ""):
+        self.path = path
+        self._fds: set[int] = set()
+
+    def load_leftovers(self) -> list[int]:
+        if not self.path:
+            return []
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, list):
+                return [int(x) for x in raw if isinstance(x, int) and x >= 0]
+        except (OSError, ValueError):
+            pass
+        return []
+
+    def add(self, fd: int) -> None:
+        self._fds.add(fd)
+        self._flush()
+
+    def remove(self, fd: int) -> None:
+        if fd in self._fds:
+            self._fds.discard(fd)
+            self._flush()
+
+    def clear(self) -> None:
+        self._fds.clear()
+        self._flush()
+
+    def _flush(self) -> None:
+        if not self.path:
+            return
+        tmp = f"{self.path}.tmp.{os.getpid()}"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(sorted(self._fds), f)
+            os.replace(tmp, self.path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def sd_notify(state: str, fds: list[int] | None = None) -> bool:
+    addr = os.environ.get("NOTIFY_SOCKET", "")
+    if not addr:
+        return False
+    if addr.startswith("@"):
+        addr = "\x00" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            payload = state.encode("utf-8")
+            if fds:
+                socket.send_fds(s, [payload], fds, 0, addr)
+            else:
+                s.sendto(payload, addr)
+        return True
+    except OSError:
+        return False
+
+
+def inherited_fanotify_fd() -> int | None:
+    try:
+        pid = int(os.environ.get("LISTEN_PID", "0"))
+        nfds = int(os.environ.get("LISTEN_FDS", "0"))
+    except ValueError:
+        return None
+    if pid == os.getpid() and nfds >= 1:
+        return SD_LISTEN_FDS_START
+    return None
+
+
+# ----------------------------------------------------------------------------- gate engine
+@dataclasses.dataclass
+class _InFlight:
+    event_fd: int
+    is_perm: bool
+    base_key: tuple
+    cacheable: bool
+    deadline: float
+    sock: socket.socket
+    path: str
+    pid: int
+    recv_buf: bytearray = dataclasses.field(default_factory=bytearray)
+    expected_len: int | None = None
+
+
+class OpenGate:
+    """Non-blocking fanotify event loop talking to the broker over a private AF_UNIX socket."""
+
+    def __init__(
+        self,
+        cfg: GateConfig,
+        fan_fd: int,
+        *,
+        system_dev: int | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        proc_root: str = "/proc",
+        fs_type_fn: Callable[[int], int | None] = fstatfs_type,
+        lease_fn: Callable[[int], bool] = has_no_writers,
+        deny_callback: Callable[[dict], None] | None = None,
+        write_response_fn: Callable[[int, bytes], None] | None = None,
+    ):
+        self.cfg = cfg
+        self.fan_fd = fan_fd
+        self.system_dev = system_dev
+        self.clock = clock
+        self.proc_root = proc_root
+        self.fs_type_fn = fs_type_fn
+        self.lease_fn = lease_fn
+        self.deny_callback = deny_callback
+        self._write_response_fn = write_response_fn or self._default_write_response
+        self.cache = CleanCache(cfg.cache_entries)
+        self.pending_store = PendingStore(cfg.pending_file)
+        self.defs_version = ""
+        self.sel = selectors.DefaultSelector()
+        self.sel.register(self.fan_fd, selectors.EVENT_READ, data="fan")
+        self.in_flight: dict[socket.socket, _InFlight] = {}
+        self.bg_count = 0
+        self.stats: collections.Counter = collections.Counter()
+        self.denied_events: list[dict] = []
+        self._stop = False
+
+    def _default_write_response(self, fan_fd: int, payload: bytes) -> None:
+        os.write(fan_fd, payload)
+
+    def _respond(self, event_fd: int, allow: bool) -> None:
+        try:
+            self._write_response_fn(self.fan_fd, encode_response(event_fd, allow))
+        except OSError:
+            pass
+        self.pending_store.remove(event_fd)
+
+    def _log_deny(self, reason: str, path: str, pid: int, detections: list | None = None) -> None:
+        assert reason in DENY_REASONS, reason
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "action": "deny",
+            "reason": reason,
+            "path": path,
+            "pid": pid,
+        }
+        if detections:
+            rec["detections"] = detections
+        self.denied_events.append(rec)
+        if len(self.denied_events) > 512:
+            del self.denied_events[:-512]
+        line = json.dumps(rec, separators=(",", ":"))
+        print(f"WCOS-GATE {line}", file=sys.stderr, flush=True)
+        if self.cfg.deny_log:
+            try:
+                with open(self.cfg.deny_log, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
+        if self.deny_callback is not None:
+            self.deny_callback(rec)
+
+    def deny_leftover_pending(self) -> int:
+        """After a restart with an inherited fanotify fd, deny any opens the old gate hadn't answered."""
+        leftovers = self.pending_store.load_leftovers()
+        for old_fd in leftovers:
+            try:
+                self._write_response_fn(self.fan_fd, encode_response(old_fd, False))
+            except OSError:
+                pass
+            self.stats["deny_restart"] += 1
+            self._log_deny("scanner_down", "", 0)
+        self.pending_store.clear()
+        return len(leftovers)
+
+    def clear_cache(self) -> None:
+        self.cache.clear()
+
+    def _can_cache_fd(self, fd: int) -> bool:
+        ft = self.fs_type_fn(fd)
+        return ft is not None and ft not in UNCACHEABLE_FS_TYPES
+
+    def _handle_event(self, ev: FanEvent) -> None:
+        is_perm = bool(ev.mask & FAN_OPEN_PERM)
+        is_close_write = bool(ev.mask & FAN_CLOSE_WRITE)
+        fd = ev.fd
+        pidfd = ev.pidfd
+        try:
+            if fd < 0:
+                return
+            if is_perm:
+                self.pending_store.add(fd)
+            # Rule 1: only wcos.slice
+            if not in_app_slice(ev.pid, pidfd, self.proc_root, self.cfg.slice_name):
+                if is_perm:
+                    self._respond(fd, True)
+                    self.stats["allow_outside_slice"] += 1
+                _close_quiet(fd)
+                return
+            try:
+                st = os.fstat(fd)
+            except OSError:
+                if is_perm:
+                    self._respond(fd, False)
+                    self.stats["deny_scanner_down"] += 1
+                    self._log_deny("scanner_down", "", ev.pid)
+                _close_quiet(fd)
+                return
+            if not stat.S_ISREG(st.st_mode):
+                if is_perm:
+                    self._respond(fd, True)
+                    self.stats["allow_non_regular"] += 1
+                _close_quiet(fd)
+                return
+            # Rule 3: root-owned non-writable file on system filesystem
+            if is_trusted_system_file(st, self.system_dev):
+                if is_perm:
+                    self._respond(fd, True)
+                    self.stats["allow_system_file"] += 1
+                _close_quiet(fd)
+                return
+            # Rule 2: only MZ or ELF by magic bytes
+            if not is_executable_header(fd):
+                if is_perm:
+                    self._respond(fd, True)
+                    self.stats["allow_non_exec"] += 1
+                _close_quiet(fd)
+                return
+
+            base_key = stat_key_base(st)
+            cacheable = self._can_cache_fd(fd)
+
+            if is_perm:
+                # Cache lookup only if fs is cacheable AND nobody holds a writer/writable mmap
+                if cacheable and self.defs_version and self.cache.contains(base_key, self.defs_version):
+                    if self.lease_fn(fd):
+                        self._respond(fd, True)
+                        self.stats["allow_cached"] += 1
+                        _close_quiet(fd)
+                        return
+                    self.stats["cache_bypass_writer"] += 1
+                self._dispatch_broker(fd, True, base_key, cacheable, ev.pid)
+            elif is_close_write:
+                if self.bg_count >= self.cfg.max_bg_scans:
+                    self.stats["bg_dropped_busy"] += 1
+                    _close_quiet(fd)
+                    return
+                self._dispatch_broker(fd, False, base_key, cacheable, ev.pid)
+            else:
+                _close_quiet(fd)
+        finally:
+            _close_quiet(pidfd)
+
+    def _dispatch_broker(self, event_fd: int, is_perm: bool, base_key: tuple,
+                         cacheable: bool, pid: int) -> None:
+        path = fd_path_best_effort(event_fd, self.proc_root)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        try:
+            try:
+                sock.connect(self.cfg.broker_socket)
+            except BlockingIOError:
+                pass
+            sock.setblocking(True)
+            sock.settimeout(min(1.0, max(0.05, self.cfg.deadline_s)))
+            ipc.send_msg(sock, {"v": ipc.PROTO, "op": "scan_fd", "bg": not is_perm, "pid": pid}, fds=[event_fd])
+            sock.setblocking(False)
+        except (OSError, ipc.IpcError):
+            sock.close()
+            if is_perm:
+                self._respond(event_fd, False)
+                self.stats["deny_scanner_down"] += 1
+                self._log_deny("scanner_down", path, pid)
+            else:
+                self.stats["bg_error"] += 1
+            _close_quiet(event_fd)
+            return
+
+        req = _InFlight(
+            event_fd=event_fd,
+            is_perm=is_perm,
+            base_key=base_key,
+            cacheable=cacheable,
+            deadline=self.clock() + self.cfg.deadline_s,
+            sock=sock,
+            path=path,
+            pid=pid,
+        )
+        self.in_flight[sock] = req
+        if not is_perm:
+            self.bg_count += 1
+        self.sel.register(sock, selectors.EVENT_READ, data=req)
+
+    def _finish_inflight(self, req: _InFlight, verdict: str, defs_version: str = "",
+                         detections: list | None = None, reason: str = "") -> None:
+        try:
+            self.sel.unregister(req.sock)
+        except (KeyError, ValueError):
+            pass
+        self.in_flight.pop(req.sock, None)
+        if not req.is_perm:
+            self.bg_count = max(0, self.bg_count - 1)
+        try:
+            req.sock.close()
+        except OSError:
+            pass
+
+        if defs_version:
+            if self.defs_version and defs_version != self.defs_version:
+                self.cache.clear()
+            self.defs_version = defs_version
+
+        try:
+            if verdict == "clean":
+                if req.is_perm:
+                    self._respond(req.event_fd, True)
+                    self.stats["allow_scanned"] += 1
+                else:
+                    self.stats["bg_clean"] += 1
+                # Store in cache only if fs is cacheable, key unchanged, and read lease succeeds
+                if req.cacheable and self.defs_version:
+                    try:
+                        st_after = os.fstat(req.event_fd)
+                        if stat_key_base(st_after) == req.base_key and self.lease_fn(req.event_fd):
+                            self.cache.put(req.base_key, self.defs_version)
+                            self.stats["cache_put"] += 1
+                    except OSError:
+                        pass
+            elif verdict == "malicious":
+                if req.is_perm:
+                    self._respond(req.event_fd, False)
+                    self.stats["deny_malicious"] += 1
+                    self._log_deny("malicious", req.path, req.pid, detections or [])
+                else:
+                    self.stats["bg_malicious"] += 1
+            else:
+                deny_reason = reason if reason in DENY_REASONS else "scanner_down"
+                if req.is_perm:
+                    self._respond(req.event_fd, False)
+                    self.stats[f"deny_{deny_reason}"] += 1
+                    self._log_deny(deny_reason, req.path, req.pid)
+                else:
+                    self.stats["bg_error"] += 1
+        finally:
+            _close_quiet(req.event_fd)
+
+    def _on_broker_readable(self, req: _InFlight) -> None:
+        try:
+            chunk = req.sock.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            self._finish_inflight(req, "error", reason="scanner_down")
+            return
+        if not chunk:
+            self._finish_inflight(req, "error", reason="scanner_down")
+            return
+        req.recv_buf.extend(chunk)
+        if req.expected_len is None and len(req.recv_buf) >= 4:
+            (n,) = struct.unpack(">I", req.recv_buf[:4])
+            if not (0 < n <= ipc.MAX_MSG):
+                self._finish_inflight(req, "error", reason="scanner_down")
+                return
+            req.expected_len = n
+        if req.expected_len is not None and len(req.recv_buf) >= 4 + req.expected_len:
+            raw = bytes(req.recv_buf[4:4 + req.expected_len])
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("not dict")
+            except (ValueError, UnicodeDecodeError):
+                self._finish_inflight(req, "error", reason="scanner_down")
+                return
+            verdict = str(obj.get("verdict", "error"))
+            defs_v = str(obj.get("defs_version", ""))
+            dets = obj.get("detections") if isinstance(obj.get("detections"), list) else []
+            self._finish_inflight(req, verdict, defs_version=defs_v, detections=dets)
+
+    def _check_deadlines(self) -> None:
+        now = self.clock()
+        expired = [r for r in self.in_flight.values() if now >= r.deadline]
+        for req in expired:
+            self._finish_inflight(req, "error", reason="deadline_passed")
+
+    def step(self, timeout: float = 0.1) -> int:
+        """Process one selector cycle and deadlines. Returns number of events handled."""
+        now = self.clock()
+        wait = timeout
+        for req in self.in_flight.values():
+            rem = max(0.0, req.deadline - now)
+            if rem < wait:
+                wait = rem
+        ready = self.sel.select(timeout=wait)
+        handled = 0
+        for key, _mask in ready:
+            if key.data == "fan":
+                try:
+                    buf = os.read(self.fan_fd, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError as e:
+                    if e.errno in (errno.EAGAIN, errno.EINTR):
+                        continue
+                    self._stop = True
+                    break
+                if not buf:
+                    self._stop = True
+                    break
+                for ev in parse_events(buf):
+                    self._handle_event(ev)
+                    handled += 1
+            else:
+                self._on_broker_readable(key.data)
+                handled += 1
+        self._check_deadlines()
+        return handled
+
+    def close(self) -> None:
+        for req in list(self.in_flight.values()):
+            self._finish_inflight(req, "error", reason="scanner_down")
+        try:
+            self.sel.unregister(self.fan_fd)
+        except (KeyError, ValueError):
+            pass
+        self.sel.close()
+
+
+# ----------------------------------------------------------------------------- CLI
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="wcos_open_gate.py")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="run the scan-on-open gate (exits 0 immediately if disabled)")
+    r.add_argument("--config", default="", help="JSON config file")
+    r.add_argument("--enable", action="store_true", help="override enabled=false (for testing)")
+    r.add_argument("--deadline", type=float, default=None, help="override open deadline in seconds")
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    cfg = GateConfig.load(args.config) if args.config else GateConfig()
+    if args.enable:
+        cfg.enabled = True
+    if args.deadline is not None:
+        if not math.isfinite(args.deadline) or args.deadline <= 0:
+            print("WCOS-GATE error: --deadline must be > 0", file=sys.stderr)
+            return 2
+        cfg.deadline_s = float(args.deadline)
+    if not cfg.enabled:
+        print("WCOS-GATE disabled (off by default); exiting without setting fanotify marks", file=sys.stderr)
+        return 0
+
+    try:
+        system_dev = os.stat(cfg.system_root).st_dev if cfg.system_root else None
+    except OSError:
+        system_dev = None
+
+    fan_fd = inherited_fanotify_fd()
+    inherited = fan_fd is not None
+    if fan_fd is None:
+        fan_fd = fanotify_init(report_pidfd=True)
+        for p in cfg.mark_paths:
+            if os.path.exists(p):
+                fanotify_mark_filesystem(fan_fd, p)
+        sd_notify("FDSTORE=1\nFDNAME=fanotify", fds=[fan_fd])
+
+    gate = OpenGate(cfg, fan_fd, system_dev=system_dev)
+    if inherited:
+        gate.deny_leftover_pending()
+
+    def _on_term(_sig, _frame):
+        gate._stop = True
+
+    def _on_hup(_sig, _frame):
+        gate.clear_cache()
+
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
+    signal.signal(signal.SIGHUP, _on_hup)
+    sd_notify("READY=1\nSTATUS=marks set")
+    try:
+        while not gate._stop:
+            gate.step(timeout=0.5)
+    finally:
+        gate.close()
+        if not inherited:
+            _close_quiet(fan_fd)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

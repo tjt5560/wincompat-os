@@ -1,0 +1,11 @@
+{
+  "enabled": false,
+  "mark_paths": ["/var/wcos-data", "/tmp", "/dev/shm", "/run"],
+  "broker_socket": "/run/wcos-sec/gate.sock",
+  "slice_name": "wcos.slice",
+  "deadline_s": 20.0,
+  "cache_entries": 4096,
+  "max_bg_scans": 4,
+  "system_root": "/",
+  "pending_file": "/run/wcos-sec/gate-pending.json"
+}
