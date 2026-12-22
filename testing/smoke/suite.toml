@@ -1039,10 +1039,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
+
+# DN-0006 app-data partition host unit tests (kernel/systemd-image/tests/test_data_partition.py).
 [[test]]
 name = "kernel.data-partition-unit"
-owner = "kernel"
-speed = "fast"
-command = ["python3", "kernel/systemd-image/tests/test_data_partition.py"]
-timeout_s = 60
-expect_exit = 0
+cmd = "python3 kernel/systemd-image/tests/test_data_partition.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
