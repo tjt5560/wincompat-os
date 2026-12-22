@@ -31,6 +31,7 @@ ROOT_TYPE = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"
 LINUX_FS_TYPE = "0fc63daf-8483-4772-8e79-3d69d8477de4"
 ESP_UUID = "c12a7328-0000-4000-8000-00000000e5b0"
 ROOT_UUID = "4f68bce3-0000-4000-8000-0000000000a1"
+DATA_UUID = "0fc63daf-0000-4000-8000-00000000da7a"
 ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 
 
@@ -118,7 +119,7 @@ def read_ext4_superblock(path, byte_offset):
     }
 
 
-def check_layout(path, data_uuid=None, min_free_mib=DEFAULT_MIN_FREE_MIB):
+def check_layout(path, data_uuid=DATA_UUID, min_free_mib=DEFAULT_MIN_FREE_MIB):
     """Validate DN-0006 layout. Returns (problems, summary_dict)."""
     problems = []
     info = {}
@@ -196,7 +197,7 @@ def check_layout(path, data_uuid=None, min_free_mib=DEFAULT_MIN_FREE_MIB):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="DN-0006 host layout check for WCOS_DATA=1 images.")
     ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DATA_IMAGE"))
-    ap.add_argument("--data-uuid", default=os.environ.get("WCOS_DATA_PARTUUID"),
+    ap.add_argument("--data-uuid", default=os.environ.get("WCOS_DATA_PARTUUID", DATA_UUID),
                     help="expected fixed PARTUUID for the app-data partition")
     ap.add_argument("--min-free-mib", type=float, default=DEFAULT_MIN_FREE_MIB)
     args = ap.parse_args(argv)
