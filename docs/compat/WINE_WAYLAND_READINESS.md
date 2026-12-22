@@ -134,6 +134,24 @@ under `Xvfb :99` across 7 distinct UI toolkits:
    `winex11.drv`) actually handles native-Wayland runs, plus a separate XWayland fallback
    check with `WAYLAND_DISPLAY` unset / `DISPLAY` set so both paths stay regression-tested.
 
+### Notepad++ on the desktop image (written 2026-12-22, never run on an image)
+
+`python3 compat/apps/desktop/npp_desktop_test.py --image IMAGE` decides whether Windows apps may go on the desktop
+(DN-0003). It starts Notepad++ 8.9.9.1 (x64) through `wcos-run` as `wcos-user`, and passes only if all of these hold:
+
+- the window opens with the right title and the editor shows the file's text;
+- Notepad++ runs as `wcos-app` in an app scope, with `WAYLAND_DISPLAY` set to the restricted socket, and no app process
+  has `DISPLAY`;
+- Notepad++ has Wine's Wayland driver loaded and not the X11 one, and its open connection leads to the restricted
+  socket. No app process is connected to an X server or to the desktop's own socket;
+- the compositor lists the window, and a picture taken from outside the guest shows it;
+- it closes when asked, leaving no process or window.
+
+Apps are always started with the launcher that is in the image. For other tests, `wcos-npp open`, `prove` and `gone`
+(`compat/apps/desktop/guest_npp.py`) are separate steps, and `prove` works however Notepad++ was started.
+**Not covered:** the 32-bit version, moving and minimising, and anything started from the taskbar.
+Host test: `python3 compat/apps/tests/test_npp_desktop.py`.
+
 ---
 
 ## 4. Repeatable Verification Command
