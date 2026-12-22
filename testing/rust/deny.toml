@@ -19,7 +19,10 @@ allow = [
     "NCSA",
 ]
 confidence-threshold = 0.8
-exceptions = []
+exceptions = [
+    # Build-time only, never linked into the shell. One version, approved in section 3.
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon@0.13.5" },
+]
 
 [licenses.private]
 # Workspace crates are our own code, not third-party dependencies.
