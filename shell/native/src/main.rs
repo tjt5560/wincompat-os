@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! wcos-shell: the WCOS taskbar and Start's app list and search (Shell M1).
 //!
-//! GTK 4 + gtk4-layer-shell, in Rust (ADR-0003, ADR-0004). Original look from the Aurora mockup
-//! tokens; no Microsoft assets. No network access. No unsafe code in this crate.
+//! GTK 4 + gtk4-layer-shell, in Rust (ADR-0003, ADR-0004). Original look in three
+//! themes (theme.rs); no Microsoft assets. No network access. No unsafe code in this crate.
 //!
 //! `wcos-shell`                start the taskbar (single instance on the session bus)
 //! `wcos-shell --toggle-start` open or close Start in the running instance
@@ -20,6 +20,7 @@ mod ready;
 mod settings;
 mod start;
 mod text;
+mod theme;
 mod toplevels;
 mod windows;
 
@@ -40,28 +41,6 @@ use windows::Window;
 
 const APP_ID: &str = "org.wcos.Shell";
 const ACTION_TOGGLE_START: &str = "toggle-start";
-
-/// Aurora mockup tokens (shell/mockup/shell.css).
-const CSS: &str = "
-window.wcos-bar, window.wcos-start { background-color: rgba(250,251,255,0.96); color: #1b2333; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
-button { background: transparent; color: #1b2333; border: none; border-radius: 6px; padding: 4px 10px; box-shadow: none; }
-button:hover { background-color: rgba(59,130,246,0.14); }
-button:focus-visible { outline: 2px solid #3b82f6; }
-button.wcos-active { background-color: rgba(59,130,246,0.20); }
-button.wcos-minimized { color: #5b6475; }
-#wcos-start-button { font-weight: 600; }
-#wcos-start-mark { background-color: #3b82f6; border-radius: 3px; min-width: 14px; min-height: 14px; }
-.wcos-clock { padding: 0 10px; }
-entry { background-color: #ffffff; color: #1b2333; border: 1px solid #cbd5e1; border-radius: 6px; }
-popover.wcos-menu > contents { background-color: #fafbff; color: #1b2333; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
-listview.wcos-app-list { background: transparent; color: #1b2333; }
-listview.wcos-app-list > row { padding: 6px 8px; border-radius: 6px; }
-listview.wcos-app-list > row:hover { background-color: rgba(59,130,246,0.14); }
-listview.wcos-app-list > row:selected { background-color: rgba(59,130,246,0.20); color: #1b2333; }
-listview.wcos-app-list > row:focus-visible { outline: 2px solid #3b82f6; outline-offset: -2px; }
-.wcos-app-note { color: #4b5464; font-size: 12px; }
-.wcos-placeholder { color: #5b6475; }
-";
 
 fn ls_edge(e: Edge) -> LsEdge {
     match e {
@@ -140,6 +119,10 @@ struct Shell {
     menu_window: Cell<Option<u64>>,
     toplevels: RefCell<Option<Rc<RefCell<toplevels::Toplevels>>>>,
     ready_sent: Cell<bool>,
+    provider: gtk::CssProvider,
+    theme: Cell<theme::Theme>,
+    /// Kept only so the settings file stays watched.
+    settings_watch: RefCell<Option<gio::FileMonitor>>,
 }
 
 impl Shell {
@@ -412,6 +395,60 @@ impl Shell {
             .unwrap_or(false)
     }
 
+    /// Restyle everything the shell shows, and say so once it has been drawn.
+    fn show_theme(self: &Rc<Self>, theme: theme::Theme) {
+        self.theme.set(theme);
+        if let Some(s) = gtk::Settings::default() {
+            s.set_gtk_application_prefer_dark_theme(theme.is_dark());
+        }
+        self.provider.load_from_string(&theme.css());
+        let me = self.clone();
+        after_redraw(&self.bar, move || {
+            let me2 = me.clone();
+            // A newer change says so itself.
+            let say = move || {
+                if me2.theme.get() == theme {
+                    ready::emit_theme(theme);
+                }
+            };
+            let start = me.start.borrow().clone();
+            match start {
+                Some(w) if w.is_visible() => after_redraw(&w, say),
+                _ => say(),
+            }
+        });
+    }
+
+    /// Apply a changed theme while running. The taskbar's edge is still read only at start.
+    fn watch_settings(self: &Rc<Self>) {
+        let file = gio::File::for_path(settings_path());
+        let monitor =
+            match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("wcos-shell: settings changes won't show until the next start: {e}");
+                    return;
+                }
+            };
+        let me = self.clone();
+        let waiting = Rc::new(Cell::new(false));
+        monitor.connect_changed(move |_, _, _, _| {
+            // One replaced file gives several events; read it once they have settled.
+            if waiting.replace(true) {
+                return;
+            }
+            let (me, waiting) = (me.clone(), waiting.clone());
+            glib::timeout_add_local_once(Duration::from_millis(50), move || {
+                waiting.set(false);
+                let theme = load_settings().theme;
+                if theme != me.theme.get() {
+                    me.show_theme(theme);
+                }
+            });
+        });
+        *self.settings_watch.borrow_mut() = Some(monitor);
+    }
+
     fn close_start(&self) {
         if let Some(w) = self.start.borrow().as_ref() {
             w.set_visible(false);
@@ -446,12 +483,20 @@ impl Shell {
     }
 }
 
+/// Call `done` after the next frame of a window that is already on screen.
+fn after_redraw(w: &gtk::ApplicationWindow, done: impl Fn() + 'static) {
+    w.queue_draw();
+    after_next_paint(w, done);
+}
+
+fn settings_path() -> std::path::PathBuf {
+    glib::user_config_dir().join("wcos").join("shell.conf")
+}
+
 fn load_settings() -> settings::Settings {
-    let mut path = glib::user_config_dir();
-    path.push("wcos");
-    path.push("shell.conf");
+    let path = settings_path();
     let text = match std::fs::metadata(&path) {
-        Ok(m) if m.len() as usize <= settings::MAX_SETTINGS_BYTES => {
+        Ok(m) if m.is_file() && m.len() as usize <= settings::MAX_SETTINGS_BYTES => {
             std::fs::read_to_string(&path).unwrap_or_default()
         }
         _ => String::new(),
@@ -467,7 +512,6 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     let rtl = gtk::Widget::default_direction() == gtk::TextDirection::Rtl;
 
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
@@ -580,7 +624,12 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         menu_window: Cell::new(None),
         toplevels: RefCell::new(None),
         ready_sent: Cell::new(false),
+        provider,
+        theme: Cell::new(cfg.theme),
+        settings_watch: RefCell::new(None),
     });
+    shell.show_theme(cfg.theme);
+    shell.watch_settings();
     shell.update_clock();
     {
         let me = shell.clone();

@@ -3,6 +3,7 @@
 //! desktop_window.py), physical pixels.
 
 use crate::geometry::Rect;
+use crate::theme::Theme;
 use std::io::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,10 +23,22 @@ pub fn ready_line(part: Part, r: Rect) -> String {
     format!("{name} {} {} {} {}", r.x, r.y, r.w, r.h)
 }
 
-/// Print a ready line and flush, so a reader of the serial console sees it at once.
+pub fn theme_line(theme: Theme) -> String {
+    format!("WCOS-SHELL-THEME {}", theme.name())
+}
+
 pub fn emit(part: Part, r: Rect) {
+    print(&ready_line(part, r));
+}
+
+pub fn emit_theme(theme: Theme) {
+    print(&theme_line(theme));
+}
+
+/// Print a line and flush, so a reader of the serial console sees it at once.
+fn print(line: &str) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{}", ready_line(part, r));
+    let _ = writeln!(out, "{line}");
     let _ = out.flush();
 }
 
@@ -61,5 +74,6 @@ mod tests {
             ready_line(Part::CloseItem, r),
             "WCOS-SHELL-CLOSE-ITEM 0 748 1280 52"
         );
+        assert_eq!(theme_line(Theme::GlassSilk), "WCOS-SHELL-THEME glass-silk");
     }
 }

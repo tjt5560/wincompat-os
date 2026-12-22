@@ -2,9 +2,10 @@
 //! Shell settings. The file is untrusted input: an unreadable or hostile file falls back to
 //! defaults per key and never stops the shell (M1_SPEC section 6, "Settings are validated input").
 //!
-//! Format: one `key = value` per line, `#` starts a comment. Only `taskbar` is used yet.
+//! Format: one `key = value` per line, `#` starts a comment. Used: `taskbar`, `theme`.
 
 use crate::geometry::Edge;
+use crate::theme::Theme;
 
 /// Largest settings file read, in bytes. Anything longer is ignored as a whole.
 pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
@@ -12,12 +13,14 @@ pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub taskbar: Edge,
+    pub theme: Theme,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             taskbar: Edge::Bottom,
+            theme: Theme::Aurora,
         }
     }
 }
@@ -36,10 +39,10 @@ pub fn parse(text: &str) -> Settings {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim() == "taskbar" {
-            if let Some(edge) = Edge::parse(value) {
-                s.taskbar = edge;
-            }
+        match key.trim() {
+            "taskbar" => s.taskbar = Edge::parse(value).unwrap_or(s.taskbar),
+            "theme" => s.theme = Theme::parse(value).unwrap_or(s.theme),
+            _ => {}
         }
     }
     s
@@ -62,6 +65,15 @@ mod tests {
         assert_eq!(parse("").taskbar, Edge::Bottom);
         assert_eq!(parse("taskbar = left\n").taskbar, Edge::Left);
         assert_eq!(parse("# comment\n  taskbar=TOP  # c\n").taskbar, Edge::Top);
+    }
+
+    #[test]
+    fn theme() {
+        assert_eq!(parse("theme = glass-silk\n").theme, Theme::GlassSilk);
+        assert_eq!(parse("theme=dusk-ridges # c").theme, Theme::DuskRidges);
+        for missing_or_bad in ["", "theme =", "theme = neon", "theme"] {
+            assert_eq!(parse(missing_or_bad).theme, Theme::Aurora);
+        }
     }
 
     #[test]

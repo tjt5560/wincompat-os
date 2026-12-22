@@ -11,6 +11,7 @@ Not in any image yet. See the status section for what has been run.
 | src/windows.rs | window-list state (unit tests) |
 | src/text.rs | untrusted titles and app IDs as bounded plain text (unit tests) |
 | src/ready.rs | `WCOS-SHELL-READY`, `-START-OPEN` and `-CLOSE-ITEM` lines (unit tests) |
+| src/theme.rs | the three themes' colours and the one style sheet, with contrast tests |
 | src/start.rs | Start's search box and app list, desktop entries, opening apps |
 | src/apps.rs | search order and compatibility notes (unit tests) |
 | src/compat.rs | reads Compat's `compat_center.json`, format 1 (unit tests) |
@@ -39,6 +40,11 @@ Not in any image yet. See the status section for what has been run.
   primary one, no shell was running: it prints "no running shell" and exits 1 without showing a
   taskbar. If the session bus is missing, instances cannot find each other, so `--toggle-start`
   reports no running shell even if one runs. The taskbar itself still starts.
+- `theme = aurora`, `glass-silk` or `dusk-ridges` in `~/.config/wcos/shell.conf` sets the look of the
+  taskbar, Start and the close menu. A missing or bad value means `aurora`. The running shell applies
+  a change when the file is replaced, and prints `WCOS-SHELL-THEME <name>` once it is drawn, also at
+  startup. It does not change the desktop background or window title bars yet. The taskbar's edge is
+  still read only at start.
 - Start lists the apps from XDG desktop entries by name. Typing searches names, generic names,
   keywords and program names on this computer only; Enter opens the highlighted app, Down moves into
   the list, Escape closes Start. Entries with `NoDisplay` or `Terminal` are left out, because there is
@@ -102,7 +108,8 @@ futures-channel, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Two failures from the 08:23 ET run are fixed. Escape did not close Start while the search box had
   focus. At 150% scale the ready line was printed before the bar's size settled; it now waits until
   two readings 150 ms apart agree. That cause is a best guess.
-- The close menu and Start's app list pass lint, unit tests and the release build. Their live checks
-  are written but have not run yet.
+- The close menu, Start's app list and the themes pass lint, unit tests and the release build. Their
+  live checks (tests/live_shell_test.py, testing/smoke/shell_themes.py) have not run yet, and nobody
+  has looked at the two new themes or the new dark Aurora on a screen.
 - Not tested: a guest image or virtio-gpu, right-to-left text, P13 (missing or larger fonts), Wine
   or X11 windows, fullscreen windows, more than one screen, input-method text.
