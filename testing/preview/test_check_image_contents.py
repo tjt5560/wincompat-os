@@ -181,6 +181,26 @@ class ImageContents(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("uncommitted changes", out)
 
+    def test_status_gids_added_by_the_build(self):
+        conf, group = "/etc/wcos/security/broker.json", {"/etc/group": "root:x:0:\nwcos-users:x:991:\n"}
+
+        def run(text, files=group, commit=None):
+            return self.check(self.bundle({**GUEST, **files, conf: text}, commit=commit))
+        self.assertEqual(run('{"status_gids": [991]}')[0], 0)
+        for text, files, want in (('{"status_gids": [990]}', group, "wcos-users group is [991]"),
+                                  ('{"status_gids": [991]}', {}, "wcos-users group is missing"),
+                                  ('{"status_gids": [991], "max_pending": 9}', group, "differs from commit"),
+                                  ('{', group, "is not valid JSON")):
+            rc, out = run(text, files)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(want, out)
+        self.assertEqual(run("{}")[0], 0, "older commits don't set it")
+        newer = self.commit_files({cic.BUILD: BUILD_SH + 'sudo python3 "$HERE/set_status_gids.py" "$DIR"\n'})
+        rc, out = run("{}", commit=newer)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("only root can read the security status", out)
+        self.assertEqual(run('{"status_gids": [991]}', commit=newer)[0], 0)
+
     def test_unusable_input_is_an_error_not_a_pass(self):
         self.assertEqual(self.check(self.bundle(GUEST, commit="0" * 40))[0], 2)
         self.assertEqual(self.check(self.bundle(GUEST, gpt=False))[0], 2)

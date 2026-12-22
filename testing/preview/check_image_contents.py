@@ -8,7 +8,8 @@ install with the same file at that commit.
 
 The list of installed files is read from kernel/systemd-image/build-image.sh and
 kernel/boot/install-security.sh *at that commit*, so it follows the scripts. It also checks that every
-sibling module the installed security broker imports, at start-up or later, is in the image.
+sibling module the installed security broker imports, at start-up or later, is in the image. In broker.json it
+allows the one value the build adds, status_gids, if that is the number of the image's own wcos-users group.
 
 Not checked: the kernel in the ESP, Debian packages, generated files, and install sources that are not
 in git (listed as "not checked"). A pass does not mean the image boots.
@@ -32,6 +33,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BUILD = "kernel/systemd-image/build-image.sh"
 INSTALL_SEC = "kernel/boot/install-security.sh"
 SCANNER = "security/scanner-proto"
+BROKER_CONF = "/etc/wcos/security/broker.json"
 BROKER_DIR = "/usr/lib/wcos/security"
 ROOT_PARTITION = "root-x86-64"
 
@@ -170,13 +172,41 @@ def sibling_imports(source):
             yield node.module.split(".")[0]
 
 
+def broker_config_problem(got, want, groups, needs_status):
+    """None when the image's broker.json is the commit's plus the build's status_gids, which must name wcos-users."""
+    try:
+        got, want = json.loads(got), json.loads(want)
+    except ValueError:
+        return "is not valid JSON"
+    if not isinstance(got, dict) or not isinstance(want, dict):
+        return "is not a JSON object"
+    if "status_gids" not in want:
+        gids = got.pop("status_gids", None)
+        rows = [ln.split(":") for ln in groups.decode("utf-8", "replace").splitlines()]
+        users = [int(r[2]) for r in rows if len(r) == 4 and r[0] == "wcos-users" and r[2].isdigit()]
+        if gids is None and needs_status:
+            return "has no status_gids, so only root can read the security status"
+        if gids is not None and (len(users) != 1 or gids != users):
+            return f"has status_gids {gids}, but the image's wcos-users group is {users or 'missing'}"
+    return None if got == want else "differs from commit"
+
+
 def compare(guest, repo, commit, variant):
     """Return (number of files that match, problems, unchecked)."""
     wanted, unchecked = expected_files(repo, commit, variant)
-    found, problems, good = guest.read(sorted(wanted)), [], 0
+    found, problems, good = guest.read(sorted(wanted) + ["/etc/group"]), [], 0
+    groups = found.pop("/etc/group", b"")
+    needs_status = b"set_status_gids.py" in git(repo, "show", f"{commit}:{BUILD}")
     for path, src in sorted(wanted.items()):
         if path not in found:
             problems.append(f"missing from image: {path} ({src})")
+        elif path == BROKER_CONF:
+            # The build adds status_gids here, because the group's number is only known then.
+            bad = broker_config_problem(found[path], git(repo, "show", f"{commit}:{src}"), groups, needs_status)
+            if bad:
+                problems.append(f"{path} {bad} ({src})")
+            else:
+                good += 1
         elif found[path] != git(repo, "show", f"{commit}:{src}"):
             problems.append(f"differs from commit: {path} ({src})")
         else:
