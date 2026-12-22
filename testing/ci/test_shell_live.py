@@ -154,6 +154,21 @@ class GuestSide(unittest.TestCase):
             self.assertIn("measure", r.stdout, r.stderr)
             self.assertEqual(len(list((t / live.APPS).glob("*.desktop"))), live.scroll.APPS)
 
+
+    def test_ask_skips_preboot_noise_and_blank_lines(self):
+        import socket
+        a, b = socket.socketpair()
+        try:
+            a.sendall(b"\x00\r\n\n")
+            g = live.Guest(None, b, None, None, 5)
+            g.drain()
+            a.sendall(b"\x00\r\n{\"answer\": \"ok\"}\n")
+            self.assertEqual(g.ask("theme", "glass-silk"), "ok")
+            self.assertEqual(json.loads(a.recv(4096)), ["theme", "glass-silk"])
+        finally:
+            a.close()
+            b.close()
+
     def test_lines_of_an_earlier_session_do_not_count(self):
         with tempfile.TemporaryDirectory() as t:
             log = pathlib.Path(t, "serial.log")

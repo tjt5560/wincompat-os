@@ -98,6 +98,9 @@ def main():
             while b"\n" not in data:
                 data += port.read(4096)
             line, _, data = data.partition(b"\n")
+            line = line.replace(b"\x00", b"").strip()
+            if not line:
+                continue
             name, *args = json.loads(line)
             if name == "done":
                 return 0

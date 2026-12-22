@@ -57,7 +57,7 @@ class Guest:
     """The serial log, the control port and the screen of one running guest."""
 
     def __init__(self, qmp, port, serial, proc, limit):
-        self.qmp, self.port, self.serial, self.proc, self.limit, self.start = qmp, port, serial, proc, limit, 0
+        self.qmp, self.port, self.serial, self.proc, self.limit, self.start, self._buf = qmp, port, serial, proc, limit, 0, b""
 
     def text(self):
         return self.serial.read_text(errors="replace").replace("\r", "")
@@ -80,19 +80,35 @@ class Guest:
     def rect(self, pattern, count=1):
         return [int(v) for v in self.wait(pattern, count).split()[-4:]]
 
+    def drain(self):
+        """Drop any pre-boot UART noise sitting on the second serial port before the guest starts listening."""
+        self.port.settimeout(0.0)
+        try:
+            while self.port.recv(65536):
+                pass
+        except BlockingIOError:
+            pass
+        finally:
+            self.port.settimeout(self.limit)
+        self._buf = b""
+
     def ask(self, *command, limit=180):
         self.port.settimeout(limit)
         self.port.sendall(json.dumps(command).encode() + b"\n")
-        data = b""
-        while not data.endswith(b"\n"):
-            more = self.port.recv(65536)
-            if not more:
-                raise OSError("the guest closed the control port")
-            data += more
-        answer = json.loads(data)
-        if "error" in answer:
-            raise OSError(f"{command[0]}: {answer['error']}")
-        return answer["answer"]
+        while True:
+            while b"\n" not in self._buf:
+                more = self.port.recv(65536)
+                if not more:
+                    raise OSError("the guest closed the control port")
+                self._buf += more
+            line, _, self._buf = self._buf.partition(b"\n")
+            line = line.replace(b"\x00", b"").strip()
+            if not line:
+                continue
+            answer = json.loads(line)
+            if "error" in answer:
+                raise OSError(f"{command[0]}: {answer['error']}")
+            return answer["answer"]
 
     def open_start(self):
         n = len(self.lines(OPEN))
@@ -113,6 +129,7 @@ class Guest:
 
 def drive(guest, out, facts, seconds):
     guest.wait("SHELL-LIVE-GUEST: waiting")
+    guest.drain()
     try:
         steps(guest, out, facts, seconds)
     finally:
