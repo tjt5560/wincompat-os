@@ -1,0 +1,17 @@
+
+  WCOS can't open your files and apps
+
+  The part of the disk that holds them is missing or can't be read, so
+  the desktop can't start. WCOS hasn't erased or repaired anything.
+
+  What to do:
+
+  1. Wait a few minutes. If the disk is only slow, the desktop will
+     open by itself.
+  2. If nothing changes, turn the computer off, check that the disk is
+     connected, and turn it on again.
+  3. If you still see this message, don't reinstall or erase the disk
+     if you need your files. Get help copying them off it first.
+
+  Details for whoever helps you: WCOS-DATA: ERROR (in the system log)
+
