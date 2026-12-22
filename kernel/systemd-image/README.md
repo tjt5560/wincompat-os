@@ -97,6 +97,22 @@ checks the record contains "Kernel panic - not syncing: sysrq triggered crash").
 - No Wine in this image, so no binfmt_misc registration for Wine here (the Wine rootfs is kernel/boot/).
 - Runs without KVM (TCG); timings above are from the shared box.
 
+## systemd security check (2026-12-21)
+Both guest images (`wcos-systemd.img`, `wcos-systemd-wine.img`) contain Debian systemd
+`257.13-1~deb13u1`, read from the package database inside each image. That was also the newest
+version in trixie; trixie-security, trixie-updates and trixie-proposed-updates had none.
+
+| Issue | In 257.13? | In our images |
+|---|---|---|
+| oomd process kill, CVE-2026-15059 | Yes; Debian lists trixie as vulnerable, no DSA planned | Not exposed: `systemd-oomd` is not installed |
+| homed privilege escalation, CVE-2026-16742 | Yes; Debian lists trixie as vulnerable, no DSA planned | Not exposed: `systemd-homed` is not installed |
+| machined process kill, CVE-2026-15060 | No; Debian lists trixie as not affected | `systemd-machined` is not installed |
+| PID 1 / networkd stall by a local user, GHSA-3jgj-3phh-hx5j (low) | Yes: affects < 261, and the 257.13 source has no `ListUnitsByNames` limit | PID 1 is present; not tested in the guest |
+| Memory growth from nested JSON, GHSA-5rm9-cc37-35gq (low) | Yes: affects >= 243, and the 257.13 parser has no stack limit | Shared systemd code is present; not tested in the guest |
+
+Do not add `systemd-oomd`, `systemd-homed` or `systemd-container` to `PKGS` in `build-image.sh`
+without repeating this check.
+
 ## Firewall unit and the self-test verdict
 - `wcos-firewall.service` runs with `ProtectSystem=strict`, which makes `/var` and `/run` read-only.
   It therefore sets `ReadWritePaths=-/var/lib/wcos/fw -/run/wcos`: Security's `wcos_fw` writes its

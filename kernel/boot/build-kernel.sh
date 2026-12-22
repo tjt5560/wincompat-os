@@ -89,6 +89,9 @@ done
 
 BASE_CFG="$ROOT/kernel/config/wcos.config"
 [ -f "$BASE_CFG" ] || { echo "error: missing base config: $BASE_CFG" >&2; exit 1; }
+# Stop early if a fragment asks for forced dm-verity signatures without what they depend on
+VERITY_CHECK="$ROOT/kernel/config/check_verity_sig.py"
+python3 "$VERITY_CHECK" "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}"
 
 if [ "$DRY_RUN" = 1 ]; then
   if [ -z "$VER" ]; then
@@ -107,6 +110,7 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "DRY-RUN: with_modules=$WITH_MODULES"
   echo "DRY-RUN: modules_out=$MODULES_OUT"
   echo "DRY-RUN: cmd_merge=./scripts/kconfig/merge_config.sh -m .config $BASE_CFG${EXTRA_FRAGMENTS:+ ${EXTRA_FRAGMENTS[*]}}"
+  echo "DRY-RUN: cmd_verity_check=$VERITY_CHECK --kconfig drivers/md/Kconfig --resolved .config $BASE_CFG${EXTRA_FRAGMENTS:+ ${EXTRA_FRAGMENTS[*]}}"
   echo "DRY-RUN: cmd_build=make -s -j\$(nproc) bzImage"
   if [ "$WITH_MODULES" = 1 ]; then
     echo "DRY-RUN: cmd_modules=make -s -j\$(nproc) modules"
@@ -128,6 +132,8 @@ cd "linux-$VER"
 make -s x86_64_defconfig
 ./scripts/kconfig/merge_config.sh -m .config "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}" >/dev/null
 make -s olddefconfig
+# Kconfig drops unknown or unmet options silently, so check the resolved config before compiling
+python3 "$VERITY_CHECK" --kconfig drivers/md/Kconfig --resolved .config "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}"
 start=$(date +%s)
 make -s -j"$(nproc)" bzImage
 if [ "$WITH_MODULES" = 1 ]; then
