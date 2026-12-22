@@ -146,7 +146,7 @@ Shipped with the code, all in the guest:
 | Team | Objection or "no objection" | Answer |
 |---|---|---|
 | Kernel | No objection. App-writable places can go on a third partition: `/home`, `/var/lib/wcos-app` and `/var/tmp`. `/tmp`, `/dev/shm` and `/run` are already separate `tmpfs` mounts and need marks too. Programs shipped in the image stay on the system filesystem, so rule 3 must cover them. Nothing is built yet | |
-| Compat | | |
+| Compat | No objection. From reading Wine 10.0's source, not measured. **Slow:** `wineserver` opens Windows files in its one main loop, so one waiting open should stall every app that needs the server. The open has no timeout: the app waits, but an installer with its own time limit may give up. **Denied:** the app gets "access denied". For a DLL, Wine stops there and doesn't try the next folder. Wine's `.msi` code retries a denied copy once, then reports the error. Wine also opens a file to delete or rename it, so an installer can't clean up a blocked file. Creating a new file should be fine, because it is still empty when opened. How common installers cope is unknown until we run some | |
 | Shell | | |
 | Testing | | |
 
