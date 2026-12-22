@@ -30,7 +30,7 @@ the recommendation are filled in after the final runs. Evidence:
 | Disk not shared with the other C/C++ toolkit (MiB) | 22.8 | 117.7 | untested |
 | Named controls on AT-SPI | yes | yes, list items needed an explicit role | untested; no accessibility dependency found in iced 0.13 |
 | Right-to-left bar and popup | yes | yes | untested |
-| Licence | LGPL-2.1+ / MIT: needs a coordinator OK | LGPL-3.0 / LGPL-3.0+: needs a coordinator OK | MIT; one dependency is CC0-1.0 and needs a coordinator OK |
+| Licence | LGPL-2.1+ / MIT: OK with conditions | LGPL-3.0 / LGPL-3.0+: OK with conditions | MIT; one CC0-1.0 dependency, OK for that version |
 
 Trial numbers are **non-final**: 3 startups, 1 run of everything else, taken while another heavy
 job ran, with software rendering. They cannot decide this ADR and say nothing about the 60 fps
@@ -54,14 +54,48 @@ adapters are AGPL or GPL, which the licence allow-list denies.
   code is C or uses Rust bindings, and the bindings were not tested. With Qt it is C++ and QML.
   With iced it is Rust, the project's systems language (ADR-0004).
 
+### Licence conditions (coordinator OK, 2026-12-22)
+
+Recorded in [LICENSE_ALLOWLIST.md](../LICENSE_ALLOWLIST.md) section 3. No candidate is blocked by
+licensing. This is project policy, not legal advice.
+
+- GTK 4, Qt 6 and layer-shell-qt: link dynamically to unmodified Debian packages, never
+  statically; ship the licence texts and notices; provide the matching source; and let users
+  replace the library and still run the shell.
+- Qt: only modules offered under the LGPL. The prototype loads these, as seen in its memory map:
+  Core, DBus, Gui, Network, OpenGL, Qml, QmlMeta, QmlModels, QmlWorkerScript, Quick,
+  QuickControls2 (with Basic and Impl), QuickLayouts, QuickTemplates2, WaylandClient and its EGL
+  client integration, plus layer-shell-qt. In Debian's copyright files, the GPL-only source paths
+  are tests, build tools, QML compiler and debug client code, the WebAssembly plugin and the
+  Wayland **compositor** module; none of the loaded libraries is one of those. Any new module
+  must be checked and added here first.
+- Qt Network is loaded because Qt Qml links to it. The prototype opened no IP sockets, but the
+  library is present, so the no-network test (P12) matters more with Qt.
+- iced: `hexf-parse` 0.2.1 only. CC0 does not grant patent rights.
+
+**Replaceability is a real cost for Qt.** Our planned system image is signed and read-only, so a
+user cannot simply swap a library file. LGPL-2.1 (GTK) asks that users can run the shell with a
+modified library. LGPL-3.0 (Qt, layer-shell-qt) is stricter: for consumer devices it can also
+require the information needed to install the modified library, including any keys or
+authorization codes. How we would meet it, **proposed and not built or tested**:
+
+1. Let the machine's owner enrol their own signing key, which the clean-room guidelines already
+   ask Secure Boot to allow.
+2. Publish the build scripts and steps to rebuild the image, or a signed system extension, with
+   a changed library.
+3. Test it: replace the library with a rebuilt one, boot, and check that the shell runs.
+
+The same route would serve GTK. Whether it satisfies either licence needs a proper licence review
+before any public release.
+
 ### Before this can be decided
 
-1. Build iced and run its gates.
+1. Build iced and run its gates, including the four-edge gate, before scoring it.
 2. Final runs for every candidate: at least 20 startups, 5 repeats and 30 s idle, with no other
    heavy job on the box.
 3. Close or record as untested: a maximised window against the reserved space, committed IME
    text, and listing foreign toplevels.
-4. Coordinator ruling on the licences above.
+4. Score licence fit by the rubric as written, now that the coordinator has ruled.
 
 ### Decision
 

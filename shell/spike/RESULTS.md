@@ -100,6 +100,8 @@ by the other toolkit. This is a proxy for "beyond a base Wayland system".
 
 Licences: GTK 4 is LGPL-2.1+, gtk4-layer-shell MIT; Qt 6 is LGPL-3.0 (or GPL), layer-shell-qt
 LGPL-3.0-or-later. Both are dynamically linked, so both need a coordinator OK under the allow-list.
+That OK was given on 2026-12-22 with conditions (docs/LICENSE_ALLOWLIST.md section 3). It also covers
+hexf-parse 0.2.1 for iced. C13 is still scored by the rubric as written.
 
 ## 7. Gaps
 
