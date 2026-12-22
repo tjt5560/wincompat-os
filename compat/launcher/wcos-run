@@ -19,7 +19,8 @@ HELPER = "/usr/libexec/wcos/wcos-run-helper"
 SCAN_MODULE = "/usr/libexec/wcos/wcos_scan.py"
 SUDO = "/usr/bin/sudo"
 WINE = "/usr/bin/wine"
-ALLOW = ("WINEPREFIX", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "LANG", "WINEDEBUG")
+# No display variables: the helper sets the app's display itself and ignores the caller's (DN-0003).
+ALLOW = ("WINEPREFIX", "LANG", "WINEDEBUG")
 APP_SCOPE = re.compile(r"^0::/wcos\.slice/app-[a-z0-9_-]+\.scope$", re.M)
 
 

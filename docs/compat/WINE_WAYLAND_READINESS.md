@@ -36,7 +36,7 @@ Both guest Wine images are built from **Debian 13 (Trixie, `amd64` + `i386`)** w
 | `Xwayland` (`/usr/bin/Xwayland`) | **Missing** | **Missing** | Only `xvfb` (`2:21.1.16`) in `rootfs-wine.ext4` |
 | Seat manager (`systemd-logind` / `seatd`) | **Missing** | **Present** (`systemd-logind` 257.13) | Needed for KMS `/dev/dri/card0` + `evdev` non-root access |
 | Screenshot tool | `xwd` + `netpbm` (`Xvfb` only) | **Missing** | Wayland needs `grim` or compositor screencopy |
-| Launcher env allow-list (`compat/launcher/wcos-run{,-helper}`) | **Ready** | **Ready** | Already allows `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR=/run/user/<uid>` |
+| Launcher env allow-list (`compat/launcher/wcos-run{,-helper}`) | **Ready** | **Ready** | Ignores the caller's display variables and sets the app's own socket (DN-0003, `LAUNCHER.md` section 5) |
 
 ### Verified Binary Details (`winewayland.so` & `explorer.exe`)
 
@@ -62,6 +62,8 @@ Both guest Wine images are built from **Debian 13 (Trixie, `amd64` + `i386`)** w
        first and XWayland is automatic fallback; and/or
     2. For per-app XWayland fallback (AppDB flag), launch with `WAYLAND_DISPLAY` unset and
        `DISPLAY` set (or per-prefix `Graphics="x11"`).
+  - **Superseded on 2026-12-22 by DN-0003:** apps on the desktop get only the restricted Wayland socket. The launcher
+    never passes `DISPLAY`, so there is no XWayland fallback there, and the x11-first order no longer matters.
 
 ---
 

@@ -61,7 +61,7 @@ Flow of a real launch (client = user, helper = root through sudo):
 Both Python programs use `#!/usr/bin/python3` (not `env`) and the standard library only (Python 3.11+ for
 `tomllib`; Debian trixie has 3.13). Config keys: `run_as` (`"wcos-app"`, the default, or `"invoker"` or another account name), `min_uid`, `slice`,
 `cgroup_root`, `firewall_policy`, `wcos_fw`, `wine`, `wineserver`, `systemd_run`, `gate`, `run_dir`,
-`allow_world_writable_dirs`, `allow_winedebug`, `use_gate`, `on_firewall_failure`. Unknown keys and wrong types are
+`allow_world_writable_dirs`, `allow_winedebug`, `use_gate`, `on_firewall_failure`, `display`, `display_socket`, `display_user`. Unknown keys and wrong types are
 rejected. In real mode the config must be root-owned and not group/world writable; `--config` is only honoured with
 `--plan`.
 
@@ -122,12 +122,31 @@ fd, because Wine wants a path, and it does not matter for the boundary because t
 
 ## 5. Environment
 
-Client forwards only these names (the helper re-filters, it does not trust the client): `WINEPREFIX, WAYLAND_DISPLAY,
-DISPLAY, XDG_RUNTIME_DIR, LANG, LC_*, WINEDEBUG`. Values are validated by pattern: `DISPLAY` `[A-Za-z0-9_.:-]{1,64}`,
-`WAYLAND_DISPLAY` without `/`, `LANG/LC_*` `[A-Za-z0-9_.@-]{1,64}`, `WINEDEBUG` `[-+A-Za-z0-9_,]{0,256}` (switchable
-off), `XDG_RUNTIME_DIR` exactly `/run/user/<uid>`, `WINEPREFIX` exactly the fixed prefix. Unlisted names (`LD_PRELOAD`,
+Client forwards only these names (the helper re-filters, it does not trust the client): `WINEPREFIX,
+LANG, LC_*, WINEDEBUG`. Values are validated by pattern: `LANG/LC_*` `[A-Za-z0-9_.@-]{1,64}`, `WINEDEBUG` `[-+A-Za-z0-9_,]{0,256}` (switchable
+off), `WINEPREFIX` exactly the fixed prefix. Unlisted names (`LD_PRELOAD`,
 `WINEDLLOVERRIDES`, `WINESERVER`, `BASH_ENV`, caller `PATH`/`HOME`…) are **dropped**; an allow-listed name with a bad
 value **rejects the launch** (`bad-env`, `prefix-not-allowed`).
+
+**Display (DN-0003).** The caller's `DISPLAY`, `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` and `XDG_RUNTIME_DIR` are always
+dropped, whatever they hold. The helper decides from its own config:
+
+* `display = "none"` (default): the app gets no display variable. Console programs work; windows can't open.
+* `display = "wayland"`: the helper sets `WAYLAND_DISPLAY` to `display_socket` (default
+  `/run/wcos-app-display/wayland-0`, a full path, so no `XDG_RUNTIME_DIR` is needed). This applies to every launch,
+  console programs too, because the helper can't tell them apart. There is no X11 fallback.
+
+With `wayland`, before anything starts, the folder and the socket must belong to `display_user` (default `wcos-user`),
+have the app account's group, give that group only passage through the folder (`2710`) and connection to the socket
+(`0660`), give other accounts nothing, involve no symlink, and have a program listening. Otherwise the launch ends with
+exit code 126 and two lines on stderr:
+
+    wcos-run: blocked: <file>: desktop unavailable
+    wcos-run-helper: display: <technical reason, for the log>
+
+An app can exit with 126 and print the same text itself, so the desktop may show this as information but must not treat
+it as proof. The socket can also go away between this check and Wine connecting; then Wine reports its own error.
+Tested so far only with `--plan` and stand-in sockets: no Windows app has opened a window through this path yet.
 
 The helper then sets fixed values that the caller cannot override: `HOME` (run-as user's home), `USER`, `LOGNAME`,
 `PATH=/usr/local/bin:/usr/bin:/bin`, `WINEPREFIX=<home>/.wcos/prefix` (one prefix per account in M1; this is also
@@ -285,7 +304,7 @@ Not run yet on a real system bus, under systemd, or in the guest.
 ## 11. Exit code, stdio, signals
 
 * stdio: sudo with `!use_pty` → helper → `systemd-run` → gate → wine, all inherit fds 0/1/2 unchanged.
-* exit code: wine's code; killed by signal N → 128+N. Helper failures: 1 (runtime, e.g. firewall), 2 (rejected input).
+* exit code: wine's code; killed by signal N → 128+N. Helper failures: 1 (runtime, e.g. firewall), 2 (rejected input), 126 (blocked by the scan, or no safe display, section 5).
   `wcos-run --dry-run` exits 2 and prints `error=<code>` on a rejected input.
 * signals: INT/TERM/HUP/QUIT/USR1/USR2 are forwarded to the child (pid of systemd-run, which becomes gate then wine).
   A terminal ^C already reaches the child through the process group, so INT/QUIT are not forwarded again when we share
@@ -312,8 +331,8 @@ Assume the Windows app is hostile and runs arbitrary code, as the run-as uid U, 
   even with `wcos-app`, everything that account can read or write;
 * talk to the shared wineserver and every other process in the prefix; spawn children (they stay in its scope and are
   limited by `TasksMax`/`MemoryMax` if the kernel side sets them; without limits, fork bombs and memory hogs hit the box);
-* reach any UNIX socket U may open (X11/Wayland, D-Bus, etc.). **X11 has no isolation**: an app on the shared display
-  can read other windows' contents and inject keystrokes. The firewall only governs IP sockets;
+* reach any UNIX socket U may open (the app display socket, D-Bus, etc.). The launcher never passes on an X11 display,
+  because X11 has no isolation; what a Wayland app can reach is set by the restricted socket (DN-0003). The firewall only governs IP sockets;
 * exploit kernel bugs (no seccomp/no user-namespace restrictions are set by this launcher);
 * grind an id collision to inherit another app's firewall rule. Options for the security suite and the coordinator:
   longer hash (`[:16]` in both implementations, a one-line change each; the test will catch a mismatch) or pin the

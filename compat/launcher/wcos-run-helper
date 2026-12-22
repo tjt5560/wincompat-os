@@ -18,7 +18,7 @@ missing = launch blocked). See docs/compat/SCAN_HOOK.md section 10.
 Python 3.11+ (tomllib); standard library only, except dbus-next for the scan hook.
 """
 import argparse, errno, fcntl, importlib.util, json, os, pwd, re, shlex, shutil, signal
-import stat, subprocess, sys, time, tomllib
+import socket, stat, subprocess, sys, time, tomllib
 
 CONF_PATH = "/etc/wcos/launcher.conf"
 DEFAULTS = {
@@ -40,6 +40,9 @@ DEFAULTS = {
     "allow_winedebug": True,
     "use_gate": True,             # decided: gate on, fails closed. False = tests only (bare shape, firewall applies late)
     "on_firewall_failure": "block",   # "block" | "allow"
+    "display": "none",            # "none": apps get no display. "wayland": the socket below, or the app doesn't open (DN-0003)
+    "display_socket": "/run/wcos-app-display/wayland-0",
+    "display_user": "wcos-user",  # the signed-in desktop account, which owns the socket and its folder
 }
 ARG_MAX_COUNT, ARG_MAX_BYTES = 1024, 128 * 1024
 PATH_MAX = 4096
@@ -122,6 +125,10 @@ def load_conf(path, plan_mode):
         raise Reject("conf-wineserver", "wineserver_scope must be wineserver or wineserver-uid")
     if conf["on_firewall_failure"] not in ("block", "allow"):
         raise Reject("conf-fw", "on_firewall_failure must be block or allow")
+    if conf["display"] not in ("none", "wayland"):
+        raise Reject("conf-display", "display must be none or wayland")
+    if not re.fullmatch(r"(/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}", conf["display_socket"]) or len(conf["display_socket"]) > 100:
+        raise Reject("conf-display", "display_socket must be a plain absolute path of at most 100 characters")
     conf["_config_path"] = path
     return conf
 
@@ -268,9 +275,11 @@ def validate_exe(path, conf, uid, owner_uids=None):
     return path
 
 
+# The caller never chooses the display (DN-0003). These are dropped whatever their value; make_plan sets
+# WAYLAND_DISPLAY itself. XDG_RUNTIME_DIR goes too: a desktop caller has its own folder there, not the app's.
+DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR")
+
 ENV_RULES = {
-    "DISPLAY": r"[A-Za-z0-9_.:\-]{1,64}",
-    "WAYLAND_DISPLAY": r"[A-Za-z0-9_.\-]{1,64}",
     "LANG": r"[A-Za-z0-9_.@\-]{1,64}",
     "WINEDEBUG": r"[-+A-Za-z0-9_,]{0,256}",
 }
@@ -284,14 +293,14 @@ def filter_env(pairs, conf, pw, prefix):
         if "=" not in item:
             raise Reject("bad-env", "malformed --env %r" % item)
         k, v = item.split("=", 1)
+        if k in DISPLAY_VARS:
+            dropped.append(k)
+            continue
         if "\0" in v or "\n" in v or len(v) > 4096:
             raise Reject("bad-env", "bad value for %s" % k)
         if k == "WINEPREFIX":
             if v != prefix:
                 raise Reject("prefix-not-allowed", "WINEPREFIX must be %s" % prefix)
-        elif k == "XDG_RUNTIME_DIR":
-            if v != "/run/user/%d" % pw.pw_uid:
-                raise Reject("bad-env", "XDG_RUNTIME_DIR must be /run/user/%d" % pw.pw_uid)
         elif re.fullmatch(r"LC_[A-Z_]{1,30}", k):
             if not re.fullmatch(r"[A-Za-z0-9_.@\-]{1,64}", v):
                 raise Reject("bad-env", "bad value for %s" % k)
@@ -306,6 +315,53 @@ def filter_env(pairs, conf, pw, prefix):
             continue
         env[k] = v
     return env, dropped
+
+
+class NoDisplay(Exception):
+    """The app's display socket is missing or not safe to use. The app must not start."""
+
+
+DISPLAY_REASON = "desktop unavailable"
+
+
+def app_display(conf, pw, plan_mode):
+    """-> value for WAYLAND_DISPLAY, or None with display = "none". Raises NoDisplay; there is no fallback.
+
+    The folder and the socket belong to the desktop account. The app account's group may pass through the
+    folder and connect, and nothing more, so an app can't put its own socket there or remove this one."""
+    if conf["display"] == "none":
+        return None
+    sock = conf["display_socket"]
+    folder = os.path.dirname(sock)
+    try:
+        owner = pwd.getpwnam(conf["display_user"]).pw_uid
+    except KeyError:
+        raise NoDisplay("no account %r" % conf["display_user"])
+    if owner == pw.pw_uid and not plan_mode:
+        raise NoDisplay("apps would run as the desktop account %r" % conf["display_user"])
+    try:
+        if os.path.realpath(folder) != folder:
+            raise NoDisplay("%s is reached through a symlink" % folder)
+        d, s = os.lstat(folder), os.lstat(sock)
+    except OSError as e:
+        raise NoDisplay("%s: %s" % (e.filename, e.strerror))
+    if not stat.S_ISDIR(d.st_mode) or not stat.S_ISSOCK(s.st_mode):
+        raise NoDisplay("%s is not a socket in a folder" % sock)
+    for what, st, need, never in ((folder, d, 0o010, 0o027), (sock, s, 0o060, 0o007)):
+        mode = stat.S_IMODE(st.st_mode)
+        if st.st_uid != owner:
+            raise NoDisplay("%s belongs to uid %d, not %s" % (what, st.st_uid, conf["display_user"]))
+        if st.st_gid != pw.pw_gid or mode & need != need or mode & never:
+            raise NoDisplay("%s has the wrong group or mode (gid %d, %04o)" % (what, st.st_gid, mode))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+        c.setblocking(False)
+        try:
+            c.connect(sock)
+        except BlockingIOError:
+            pass     # listening, with a full queue
+        except OSError as e:
+            raise NoDisplay("nobody is listening on %s: %s" % (sock, e.strerror))
+    return sock
 
 
 def systemd_run_base(conf, pw, unit, extra_props=()):
@@ -331,6 +387,9 @@ def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
     env = dict(allowed)
     env.update({"HOME": pw.pw_dir, "USER": pw.pw_name, "LOGNAME": pw.pw_name,
                 "PATH": FIXED_PATH, "WINEPREFIX": prefix})
+    display = app_display(conf, pw, plan_mode)
+    if display:
+        env["WAYLAND_DISPLAY"] = display
     ident = app_id(exe, conf)
     unit = "app-" + ident
     cg = "%s/%s.scope" % (conf["slice"], unit)
@@ -873,6 +932,14 @@ def main(argv):
             return 126
         pw = resolve_user(conf, ns.plan)
         plan = make_plan(conf, pw, ns.exe, ns.cwd, ns.env, args, ns.plan)
+    except NoDisplay as e:
+        # Same line and exit code as a scan block; nothing was started.
+        if ns.json:
+            print(json.dumps({"ok": False, "error": "no-display", "blocked": True, "block_reason": DISPLAY_REASON,
+                              "message": str(e)}, sort_keys=True))
+        sys.stderr.write(S.blocked_line(ns.exe, DISPLAY_REASON))
+        sys.stderr.write("wcos-run-helper: display: %s\n" % S.printable(str(e), 300))
+        return 126
     except Reject as e:
         if ns.json:
             print(json.dumps({"ok": False, "error": e.code, "message": e.msg}, sort_keys=True))

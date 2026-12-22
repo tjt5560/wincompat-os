@@ -63,9 +63,15 @@ def main() -> int:
     for needle in ("winewayland.drv", "libEGL.so.1", "Xwayland", "mac,x11,wayland", "virtio_gpu_dri.so", "wcos-wintext.exe"):
         check(needle in doc_text, f"WINE_WAYLAND_READINESS.md documents {needle}")
 
-    # 2. Launcher env allow-list check passes on real repo
+    # 2. The launcher keeps the caller's display away from apps and sets its own; an old launcher fails the check
     launcher = wr.check_launcher_env(REPO_ROOT)
-    check(launcher["ok"], "compat/launcher allow-lists WAYLAND_DISPLAY, DISPLAY, and XDG_RUNTIME_DIR")
+    check(launcher["ok"], "compat/launcher ignores the caller's display variables and sets the app's own")
+    with tempfile.TemporaryDirectory(prefix="wcos-wl-old-") as td:
+        old = Path(td) / "compat" / "launcher"
+        old.mkdir(parents=True)
+        (old / "wcos-run").write_text('ALLOW = ("WINEPREFIX", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR")\n')
+        (old / "wcos-run-helper").write_text('ENV_RULES = {"DISPLAY": "", "WAYLAND_DISPLAY": "", "XDG_RUNTIME_DIR": ""}\n')
+        check(not wr.check_launcher_env(Path(td))["ok"], "a launcher that forwards the caller's display fails the check")
 
     with tempfile.TemporaryDirectory(prefix="wcos-wl-test-") as td:
         # 3. Empty/minimal rootfs fails --require-wayland-ready and reports P0/P1/P2 gaps

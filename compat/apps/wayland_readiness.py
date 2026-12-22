@@ -122,7 +122,9 @@ class RootfsInspector:
 
 
 def check_launcher_env(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
-    """Verify compat/launcher allow-lists WAYLAND_DISPLAY, DISPLAY, and XDG_RUNTIME_DIR."""
+    """Verify the launcher never forwards the caller's display and sets the app's own (DN-0003).
+
+    Each entry is True when the program keeps that variable away from the app."""
     wcos_run = repo_root / "compat" / "launcher" / "wcos-run"
     wcos_helper = repo_root / "compat" / "launcher" / "wcos-run-helper"
     result: dict[str, Any] = {"ok": False, "wcos_run": {}, "wcos_run_helper": {}}
@@ -130,10 +132,14 @@ def check_launcher_env(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         return result
     run_text = wcos_run.read_text(encoding="utf-8", errors="replace")
     helper_text = wcos_helper.read_text(encoding="utf-8", errors="replace")
+    allow = re.search(r"^ALLOW = \((.*?)\)", run_text, re.M | re.S)
+    ignored = re.search(r"^DISPLAY_VARS = \((.*?)\)", helper_text, re.M | re.S)
     for var in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR"):
-        result["wcos_run"][var] = bool(re.search(rf'["\']{var}["\']', run_text))
-        result["wcos_run_helper"][var] = bool(re.search(rf'["\']{var}["\']', helper_text))
-    result["ok"] = all(result["wcos_run"].values()) and all(result["wcos_run_helper"].values())
+        result["wcos_run"][var] = bool(allow) and f'"{var}"' not in allow.group(1)
+        result["wcos_run_helper"][var] = bool(ignored) and f'"{var}"' in ignored.group(1)
+    result["sets_app_display"] = 'env["WAYLAND_DISPLAY"] = display' in helper_text
+    result["ok"] = (all(result["wcos_run"].values()) and all(result["wcos_run_helper"].values())
+                    and result["sets_app_display"])
     return result
 
 
@@ -195,7 +201,7 @@ def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     if not bins["grim"]:
         gaps.append({"severity": "P2", "item": "grim", "detail": "Wayland screenshot tool to replace xwd in automated guest GUI checks"})
     if not launcher["ok"]:
-        gaps.append({"severity": "P0", "item": "compat/launcher env allow-list", "detail": "WAYLAND_DISPLAY / DISPLAY / XDG_RUNTIME_DIR missing from allow-list"})
+        gaps.append({"severity": "P0", "item": "compat/launcher app display", "detail": "the launcher forwards the caller's display variables or doesn't set the app's own (DN-0003)"})
 
     p0_gaps = [g for g in gaps if g["severity"] == "P0"]
     return {
@@ -225,7 +231,7 @@ def format_text(report: dict[str, Any]) -> str:
         f"  Vulkan ICDs: {report['vulkan_icds'] or ['NONE']}",
         f"  DRI amd64={len(report['dri']['amd64'])}, i386={len(report['dri']['i386'])}",
         f"  compositors={report['binaries']['compositors'] or ['NONE']}, Xwayland={report['binaries']['Xwayland']}, Xvfb={report['binaries']['Xvfb']}, grim={report['binaries']['grim']}",
-        f"  launcher env allow-list OK: {report['launcher_env']['ok']}",
+        f"  launcher app display OK: {report['launcher_env']['ok']}",
     ]
     if report["gaps"]:
         lines.append(f"  Gaps ({len(report['gaps'])}):")

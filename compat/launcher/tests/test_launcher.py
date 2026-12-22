@@ -7,7 +7,7 @@ private dbus-daemon and SKIP with a reason when dbus-daemon or dbus-next is miss
 
     test_launcher: OK
 """
-import json, os, re, shlex, shutil, stat, subprocess, sys, tempfile
+import json, os, pwd, re, shlex, shutil, socket, stat, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
@@ -182,19 +182,98 @@ if pl:
     check(env["WINEPREFIX"] == pl["home"] + "/.wcos/prefix", "WINEPREFIX fixed under the user's home")
     check(not any(k in env for k in ("LD_PRELOAD", "LD_LIBRARY_PATH", "WINEDLLOVERRIDES", "WINESERVER", "BASH_ENV", "SHELL")),
           "dangerous variables never reach the app")
-    check(env.get("LC_ALL") == "C.UTF-8" and env.get("LANG") == "C.UTF-8" and env.get("DISPLAY") == ":99"
-          and env.get("WAYLAND_DISPLAY") == "wayland-0" and env.get("WINEDEBUG") == "-all", "allow-listed variables pass")
-    allowed = {"HOME", "USER", "LOGNAME", "PATH", "WINEPREFIX", "LANG", "LC_ALL", "LC_CTYPE", "DISPLAY",
-               "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "WINEDEBUG"}
+    check(env.get("LC_ALL") == "C.UTF-8" and env.get("LANG") == "C.UTF-8"
+          and env.get("WINEDEBUG") == "-all", "allow-listed variables pass")
+    allowed = {"HOME", "USER", "LOGNAME", "PATH", "WINEPREFIX", "LANG", "LC_ALL", "LC_CTYPE", "WINEDEBUG"}
     check(set(env) <= allowed, "env has only allow-listed names: %s" % sorted(set(env) - allowed))
 # the helper must not trust the client's filtering
 pp, pl = run_helper(exe, env_pairs=["LD_PRELOAD=/tmp/evil.so", "HOME=/tmp/evil-home", "PATH=/tmp", "LANG=C"])
 check(pl and sorted(pl["dropped_env"]) == ["HOME", "LD_PRELOAD", "PATH"] and pl["env"]["HOME"] != "/tmp/evil-home",
       "helper re-filters: unlisted names are dropped, fixed ones are not overridable")
-for bad in ["WINEPREFIX=/tmp/other", "DISPLAY=:0;rm -rf /", "XDG_RUNTIME_DIR=/tmp/x", "WINEDEBUG=+all rm",
+for bad in ["WINEPREFIX=/tmp/other", "WINEDEBUG=+all rm",
             "LANG=a b", "LC_ALL=" + "x" * 100, "noequals", "LANG=a\nb"]:
     pp, pl = run_helper(exe, env_pairs=[bad])
     check(pl and not pl["ok"] and pl["error"] in ("bad-env", "prefix-not-allowed"), "bad env rejected: %r" % bad)
+
+# --- 3b. the app's display (DN-0003) -------------------------------------------
+# The caller's values never reach the app: not through the client, and not when the helper is called directly.
+CALLER = {"DISPLAY": ":99", "WAYLAND_DISPLAY": "wayland-evil", "WAYLAND_SOCKET": "7", "XDG_RUNTIME_DIR": "/run/user/4242"}
+
+
+def no_caller_display(pl, what, expect=None):
+    ok = bool(pl and pl.get("ok"))
+    check(ok, "%s: launch is planned: %r" % (what, pl))
+    if ok:
+        got = {k: v for k, v in pl["env"].items() if k in CALLER}
+        check(got == ({"WAYLAND_DISPLAY": expect} if expect else {}), "%s: display variables for the app: %r" % (what, got))
+        argv = pl["steps"][2]["argv"]
+        check(not any(v in a for a in argv for v in (":99", "wayland-evil", "/run/user/4242", "WAYLAND_SOCKET")),
+              "%s: no caller display value in the start command" % what)
+
+
+def display_conf(name, sock, user=None):
+    path = os.path.join(tmp, name)
+    with open(path, "w") as f:
+        f.write('run_as = "invoker"\nallow_world_writable_dirs = true\ndisplay = "wayland"\n'
+                'display_socket = "%s"\ndisplay_user = "%s"\n' % (sock, user or pwd.getpwuid(os.getuid()).pw_name))
+    return path
+
+
+def refused(conf, what, detail):
+    pp, pl = run_client(exe, env=clean_env(WCOS_RUN_CONFIG=conf, **CALLER))
+    lines = pp.stderr.splitlines()
+    check(pp.returncode == 126 and pl and pl.get("ok") is False and pl.get("block_reason") == "desktop unavailable",
+          "%s: refused with 126: rc=%d %r" % (what, pp.returncode, pl))
+    check(lines[:1] == ["wcos-run: blocked: %s: desktop unavailable" % os.path.realpath(exe)],
+          "%s: first line is the agreed message: %r" % (what, lines))
+    check(len(lines) == 2 and lines[1].startswith("wcos-run-helper: display: ") and detail in lines[1],
+          "%s: second line has the reason %r: %r" % (what, detail, lines))
+
+
+no_caller_display(run_client(exe, env=clean_env(**CALLER))[1], "display off, client")
+pairs = ["%s=%s" % kv for kv in CALLER.items()] + ["DISPLAY=:0;rm -rf /"]
+pl = run_helper(exe, env_pairs=pairs)[1]
+no_caller_display(pl, "display off, helper called directly")
+check(set((pl or {}).get("dropped_env", ())) == set(CALLER), "the helper reports the dropped names: %r" % (pl or {}).get("dropped_env"))
+
+ddir = os.path.join(tmp, "app-display")
+dsock = os.path.join(ddir, "wayland-0")
+DCONF = display_conf("display.toml", dsock)
+refused(DCONF, "no folder", "No such file")
+os.mkdir(ddir)
+os.chown(ddir, -1, os.getgid())
+os.chmod(ddir, 0o710)
+refused(DCONF, "no socket", "No such file")
+with open(dsock, "w"):
+    pass
+refused(DCONF, "a plain file instead of a socket", "is not a socket")
+os.unlink(dsock)
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(dsock)
+os.chown(dsock, -1, os.getgid())
+os.chmod(dsock, 0o660)
+refused(DCONF, "nobody listening", "nobody is listening")
+listener.listen(8)
+no_caller_display(run_client(exe, env=clean_env(WCOS_RUN_CONFIG=DCONF, **CALLER))[1], "display on, client", dsock)
+no_caller_display(run_helper(exe, env_pairs=pairs, config=DCONF)[1], "display on, helper called directly", dsock)
+no_caller_display(run_client(exe, env=clean_env(WCOS_RUN_CONFIG=DCONF))[1], "display on, caller sends nothing", dsock)
+refused(display_conf("display-root.toml", dsock, "root"), "wrong owner", "belongs to uid")
+refused(display_conf("display-nouser.toml", dsock, "wcos-no-such-user"), "no desktop account", "no account")
+for path, mode, good in ((dsock, 0o666, 0o660), (dsock, 0o600, 0o660), (ddir, 0o770, 0o710), (ddir, 0o711, 0o710), (ddir, 0o700, 0o710)):
+    os.chmod(path, mode)
+    refused(DCONF, "%s with mode %04o" % (os.path.basename(path), mode), "wrong group or mode")
+    os.chmod(path, good)
+os.symlink(ddir, os.path.join(tmp, "display-link"))
+refused(display_conf("display-link.toml", os.path.join(tmp, "display-link", "wayland-0")), "folder through a symlink", "symlink")
+os.symlink(dsock, os.path.join(ddir, "link-0"))
+refused(display_conf("display-link2.toml", os.path.join(ddir, "link-0")), "socket through a symlink", "is not a socket")
+listener.close()
+for line in ('display = "x11"', 'display = "wayland"\ndisplay_socket = "wayland-0"', 'display_socket = "/run/../tmp/x"'):
+    bad_conf = os.path.join(tmp, "display-bad.toml")
+    with open(bad_conf, "w") as f:
+        f.write('run_as = "invoker"\n' + line + "\n")
+    pl = run_helper(exe, config=bad_conf)[1]
+    check(pl and pl.get("error") == "conf-display", "config rejected: %r: %r" % (line, pl))
 
 # --- 4. path validation rejects (helper called directly, as a hostile caller could)
 def rejects(code, exe_path, **kw):
