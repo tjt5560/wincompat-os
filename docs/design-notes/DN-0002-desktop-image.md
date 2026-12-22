@@ -5,7 +5,7 @@
 - proposing team: Kernel
 - teams affected: Shell (session command, packages), Compat (Windows app windows), Security (what apps may reach on the
   desktop), Testing (screenshot test)
-- status: approved in direction; in objection round; not to be built yet (see the ruling)
+- status: approved in direction; all four teams have answered; not to be built yet (see the ruling)
 
 ## Problem
 
@@ -83,8 +83,8 @@ screenshot briefly, because a frame can reach the screen slightly after its line
 - **Xwayland** is a hard dependency of `labwc`. It sets `DISPLAY=:0` itself, so Shell's start command unsets it for
   the shell and the apps it starts. That is not a security barrier: Xwayland is still there.
 - **Licences:** `labwc` is approved (see the ruling). The other new packages are listed in
-  [DESKTOP_PACKAGES.md](../../kernel/systemd-image/DESKTOP_PACKAGES.md) for the coordinator to check. One needs a decision:
-  GTK 4 loads `liblzo2`, which is GPL-2-or-later.
+  [DESKTOP_PACKAGES.md](../../kernel/systemd-image/DESKTOP_PACKAGES.md), accepted for this testing-only image.
+  GTK 4 loads `liblzo2`, which is GPL-2-or-later and accepted for this image only.
 - **Terminal input:** the kernel has `CONFIG_LEGACY_TIOCSTI=y`, which lets a process type into its own controlling terminal. We turn it
   off at the next kernel rebuild, as a second barrier. That `labwc` and `logind` work with `StandardInput=null` is expected from
   the documentation and has to be shown at the first boot.
@@ -110,8 +110,8 @@ screenshot briefly, because a frame can reach the screen slightly after its line
    `input`.
 4. Screenshot with the taskbar, then with Start open, opened by a key press sent through QEMU.
 5. Kill labwc, then separately end the shell command normally: the session comes back both times, and nothing else fails.
-6. Terminal check: a process started from the desktop as `wcos-app`, through the launcher, has no controlling terminal and no
-   open terminal, and can't type into `tty1`. A control case on a scratch terminal, where typing works, shows the test can tell
+6. Terminal check: a process started from the desktop as `wcos-app`, through the launcher, can't open `/dev/tty`, has no open
+   terminal, and can't type into `tty1`. A control case on a scratch terminal, where typing works, shows the test can tell
    the difference. With `CONFIG_LEGACY_TIOCSTI` off, the control has to run on a kernel that still has it.
 
 **Order:** this note accepted, licences approved, Phase 2 sign-off runs done, then a first boot with labwc and the spike's
@@ -136,3 +136,4 @@ the coordinator gives the final go-ahead.
 - `grim` stays out; the test uses QEMU's `screendump`.
 - The image is for testing only. Release packaging must refuse it, with a test.
 - Windows apps get no display access in this version. The isolation note comes first.
+- `liblzo2` is accepted for this testing-only image. It joins the GTK licence review that blocks a public release.

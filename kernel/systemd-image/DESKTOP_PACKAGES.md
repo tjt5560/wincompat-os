@@ -1,6 +1,7 @@
 # New packages in the desktop image, and their licences
 
-For the coordinator to check before the desktop image ([DN-0002](../../docs/design-notes/DN-0002-desktop-image.md)) is built.
+For the desktop image ([DN-0002](../../docs/design-notes/DN-0002-desktop-image.md)). The coordinator accepted this list for the
+testing-only image on Dec 22, 2026. Anything new in the real build goes back to the coordinator.
 It covers 95 new packages from 67 Debian source packages, from an `apt` simulation against the built Wine image on
 Dec 22, 2026. `fonts-dejavu-core` is already in that image. Versions can change with Debian updates, so the list must be
 regenerated from the real build.
@@ -8,19 +9,20 @@ regenerated from the real build.
 Licences come from each package's Debian copyright file. Those files describe the whole source package, so a GPL entry
 there doesn't always mean that the installed file is GPL. This is a reading of those files, not legal advice.
 
-## Needs a decision: GTK 4 loads a GPL library
+## GTK 4 loads a GPL library: accepted for the testing-only image
 
 `libgtk-4.so.1` is linked to `libcairo-script-interpreter.so.2`, which is linked to `liblzo2.so.2`. LZO is GPL-2-or-later. So
 every GTK 4 program, including our shell, has a GPL library in its process. This was checked in the Debian binaries, and
 the approval of GTK 4 as LGPL doesn't mention it.
 
 Our code is MPL-2.0, which allows combining with GPL code unless a file opts out, and a search of `shell/`, `docs/` and `kernel/`
-found no such notice. The choices:
+found no such notice.
 
-1. Accept it: ship LZO's licence text and source, and treat the running shell as subject to the GPL when we publish it.
-2. Build cairo without LZO. That breaks the "unmodified Debian packages" condition, and gives us a package to maintain.
+Coordinator ruling, Dec 22, 2026: `liblzo2` is accepted for the testing-only desktop image, and nowhere else. We don't build
+our own cairo without it.
 
-Either way it belongs in the GTK licence review that already blocks a public release.
+The GTK licence review, which blocks any public release, has to answer this: `libcloudproviders` is LGPL-3-or-later and LZO is
+GPL-2-or-later, so does the combined shell process have to follow GPL-3 terms?
 
 ## Not on the plain allowed list, or mixed
 
@@ -51,7 +53,7 @@ Either way it belongs in the GTK licence review that already blocks a public rel
 | wlroots 0.18.2-3 | `libwlroots-0.18` | MIT; the source also has LGPL-2.1+, GPL-2+ and CC0 files |
 | xorg 1:7.7+24+deb13u1 | `x11-common` | GPL-2+ (scripts and folders) |
 
-- `labwc` is approved in DN-0002.
+- `labwc` and `liblzo2` have rows in [the allow-list](../../docs/LICENSE_ALLOWLIST.md), section 3.
 - `hicolor-icon-theme` and `x11-common` are data and scripts, not code linked into anything of ours.
 - `libcolord2` and `libcups2t64` are loaded by GTK's printing module only.
 - Any image we ship needs these licence texts and the matching source for the GPL and LGPL packages.
@@ -103,9 +105,3 @@ Either way it belongs in the GTK licence review that already blocks a public rel
 | xorg-server 2:21.1.16-1.3+deb13u4 | `xserver-common` | MIT or similar X11-style |
 | xwayland 2:24.1.6-1 | `xwayland` | MIT or similar X11-style |
 | z3 4.13.3-1 | `libz3-4` | MIT or similar X11-style |
-
-## Row for `docs/LICENSE_ALLOWLIST.md`, section 3
-
-```
-| labwc (Debian package, 0.8.3 in trixie) | GPL-2.0-only | Coordinator, 2026-12-22 | The desktop image only, as a separate, unmodified Debian program that is never linked into our code. Its licence text and matching source must be available with any image we ship. |
-```

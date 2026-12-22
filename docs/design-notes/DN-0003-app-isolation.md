@@ -5,7 +5,7 @@
 - proposing team: Kernel
 - teams affected: Security (review, launch policy), Compat (launcher, Wine display driver, prefixes), Shell (session start),
   Testing (guest tests)
-- status: in objection round
+- status: accepted (see the ruling)
 
 ## Problem
 
@@ -48,9 +48,9 @@ guest image, or virtio-gpu.** "Restricted socket" means one made with the `secur
 
 - A small program in the `wcos-user` session creates one restricted socket for Windows apps. Shell's session script starts it
   before the shell, and it keeps running if only the shell restarts, so open Windows apps aren't affected. Only
-  `wcos-app` can open it. The normal socket stays in `/run/user/<uid>`, closed to other accounts.
-- Wine uses its Wayland driver. The launcher sets `WAYLAND_DISPLAY` to that socket and never passes `DISPLAY`, because Wine
-  picks X11 when both are available. Today the launcher accepts `DISPLAY` from its caller; it must refuse it.
+  `wcos-app` and `wcos-user` can open it. The normal socket stays in `/run/user/<uid>`, closed to other accounts.
+- Wine uses its Wayland driver. The launcher ignores `DISPLAY` and `WAYLAND_DISPLAY` from its caller and sets the socket path
+  itself. It never passes `DISPLAY`, because Wine picks X11 when both are available. Today it still accepts `DISPLAY`.
 - If the restricted socket can't be made, Windows apps don't open. There is no fallback to the normal socket. The
   launcher passes the reason to the desktop; Shell and Compat agree that message before criterion 2.
 - A Windows app chooses its own window title and app ID. The taskbar shows both as plain text and never uses them to decide
@@ -58,8 +58,14 @@ guest image, or virtio-gpu.** "Restricted socket" means one made with the `secur
 - An app that only works through X11 gets its own Xwayland on the restricted socket, never labwc's shared one. That Xwayland shows
   the app inside one plain outer window, so it is a stopgap and waits until an app needs it.
 
-The launcher accepts only a plain name for `WAYLAND_DISPLAY`, looked up in `/run/user/<uid of wcos-app>`. Compat and Kernel need to
-agree where the socket lives: make it available under that folder, or have the launcher allow one fixed path.
+**The socket is `/run/wcos-app-display/wayland-0`.** The system creates the folder at boot, because `wcos-user` can't create it in
+`/run`. `wcos-user` owns it. `wcos-app` can connect to the socket but can't add, replace or delete anything there. The launcher
+checks that the path is a socket owned by `wcos-user`; if not, the app doesn't open and the desktop gets the reason. One fixed
+path supports one signed-in desktop user for now.
+
+The folder is `wcos-user:wcos-app`, mode `2710`, and the socket is mode `0660` with group `wcos-app`. The launcher refuses anything
+looser, or a socket nobody is listening on. Only the desktop image sets `display = "wayland"` in `/etc/wcos/launcher.conf`. Without
+it, apps get no display at all.
 
 **Step 2: separate Windows apps from each other. Needs its own note.** It takes a separate Wine prefix for each app or trust group,
 and a separate account or an equally strong sandbox. That costs disk space and start-up time, and breaks apps that expect
@@ -67,6 +73,9 @@ to share data. A restricted socket for each app only helps once this exists.
 
 **Until step 2 is done, we can say "Windows apps can't capture or control the desktop", once the guest tests pass. We can't say
 "Windows apps are isolated from each other".**
+
+**Known gaps.** Windows apps probably aren't isolated from each other. Copy and paste with the desktop probably won't work. A
+full-screen app can imitate the desktop:
 
 **Imitation stays a known gap in both steps.** A full-screen app can still copy the desktop or a login prompt, so "can't capture
 or control" must not be read as "can't imitate". Shell will look at a key that always brings back the real desktop. Nothing
@@ -85,11 +94,14 @@ like that has been tested.
 1. **In the guest, as `wcos-app`:** the normal socket and labwc's X11 display are refused, all the interfaces above are hidden
    and refused, and the same requests from `wcos-user` succeed, so the test can tell the difference.
 2. **With Wine:** Notepad++ opens through its Wayland driver on the restricted socket, with no `DISPLAY` set.
-3. **Launcher:** a caller that passes `DISPLAY` is refused, and the app doesn't start.
-4. **Terminal:** the terminal check from [DN-0002](DN-0002-desktop-image.md) (test 6) passes for a Windows app opened from the desktop.
-5. **Fail closed:** without the restricted socket, the app doesn't open and the user gets a reason.
-6. **Pin the hidden list:** the build fails if a labwc update offers restricted apps an interface not on our list.
-7. **Known gap:** a test records whether one Windows program can read and type into another in the same prefix. It is
+3. **Launcher:** `DISPLAY` and `WAYLAND_DISPLAY` from the caller are ignored: the app gets the fixed path and no `DISPLAY`. A path
+   that isn't a socket owned by `wcos-user` stops the app from opening.
+4. **Terminal:** `wcos-app`, started from the desktop, can't open `/dev/tty`, and the rest of the terminal check from
+   [DN-0002](DN-0002-desktop-image.md) (test 6) passes for a Windows app opened from the desktop.
+5. **Socket folder:** `wcos-app` can't add, replace or delete anything in `/run/wcos-app-display`.
+6. **Fail closed:** without the restricted socket, the app doesn't open and the user gets a reason.
+7. **Pin the hidden list:** the build fails if a labwc update offers restricted apps an interface not on our list.
+8. **Known gap:** a test records whether one Windows program can read and type into another in the same prefix. It is
    reported as a gap, not a pass, until step 2.
 
 The scripts and raw output from the tests above are in the git-ignored `kernel/systemd-image/work/desktop-isolation-probe/`.
@@ -98,11 +110,17 @@ The scripts and raw output from the tests above are in the git-ignored `kernel/s
 
 | Team | Objection or "no objection" | Answer |
 |---|---|---|
-| Security | No objection once the launcher refuses `DISPLAY`, with a test, and the guest tests include the terminal check | Both added |
-| Compat | | |
+| Security | No objection once apps never get `DISPLAY`, with a test, and the guest tests include the terminal check | Both added |
+| Compat | No objection with one fixed socket path in a folder `wcos-app` can't change, checked by the launcher. Wine without `DISPLAY` should work but is untested | Added |
 | Shell | No objection. Add who starts the socket, that names can't be trusted, and imitation as a known gap | All three added |
 | Testing | No objection | |
 
 ## Coordinator ruling
 
-Pending. No code is written until then.
+Accepted on Dec 22, 2026.
+
+- Windows apps stay off the desktop until Notepad++ opens in the guest through this socket with no `DISPLAY`. If that fails, the
+  result comes back to the coordinator. We never fall back to X11.
+- The socket program is `kernel/systemd-image/desktop/wcos-app-display`, with unit tests. Building it into an image waits for the final go-ahead on
+  [DN-0002](DN-0002-desktop-image.md).
+- Security reviews the socket program and the launcher change before either goes into an image.
