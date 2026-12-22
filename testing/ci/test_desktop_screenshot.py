@@ -125,6 +125,39 @@ class JudgeGuest(unittest.TestCase):
         self.bad("no failed units", GUEST_LOG.replace("[]", "[wcos-desktop.service ]"))
 
 
+def quarters(colours=shot.QUARTERS):
+    rows = [b"".join(bytes(c) * (W // 2) for c in colours[i:i + 2]) * (H // 2) for i in (0, 2)]
+    return b"P6\n%d %d\n255\n" % (W, H) + b"".join(rows)
+
+
+class Placeholder(unittest.TestCase):
+    LINE = "WCOS-SHELL-PLACEHOLDER-READY 80 60\r\n"
+
+    def test_four_colours_pass(self):
+        self.assertEqual(shot.judge_placeholder(self.LINE, quarters()), [])
+
+    def test_wrong_screens_fail(self):
+        q = shot.QUARTERS
+        self.assertEqual(len(shot.judge_placeholder(self.LINE, picture())), 4)
+        self.assertEqual(len(shot.judge_placeholder(self.LINE, quarters((q[1], q[0], q[2], q[3])))), 2)
+        self.assertIn("on a 80x60", shot.judge_placeholder(self.LINE.replace("80", "90"), quarters())[0])
+        self.assertIn("never reported", shot.judge_placeholder("", quarters())[0])
+        self.assertIn("no desktop", shot.judge_placeholder(self.LINE, None)[0])
+
+    def test_colours_match_the_real_placeholder(self):
+        source = (shot.ROOT / "kernel/systemd-image/desktop/wcos-shell-placeholder").read_text()
+        self.assertIn("COLOURS = (" + ", ".join("0x" + bytes(c).hex().upper() for c in shot.QUARTERS) + ")", source)
+
+    def test_never_counts_as_the_real_desktop(self):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+            d = pathlib.Path(d)
+            (d / "serial.log").write_text(self.LINE + GUEST_LOG)
+            (d / "desktop.ppm").write_bytes(quarters())
+            self.assertEqual(shot.main(["--verdict-only", str(d), "--placeholder"]), 0)
+            self.assertNotIn("DESKTOP-SCREENSHOT", out.getvalue())
+            self.assertEqual(shot.main(["--verdict-only", str(d)]), 1)
+
+
 FAKE_UEFI = r"""#!/usr/bin/env python3
 # Stands in for run-uefi-qemu.sh: a guest that draws, waits for "go", then reports its checks.
 import json, os, pathlib, re, socket, sys, threading, time
@@ -161,24 +194,28 @@ time.sleep(1)
 class Boot(unittest.TestCase):
     """boot() from start to end against a stand-in guest: the order, the two sockets and the files handed over."""
 
-    def boot(self, start_line, limit):
+    def boot(self, start_line, limit, desktop=DESKTOP, ready="WCOS-SHELL-READY 0 54 80 6\r\n", placeholder=False):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
-            (d / "a.ppm").write_bytes(DESKTOP)
+            (d / "a.ppm").write_bytes(desktop)
             (d / "b.ppm").write_bytes(START)
             (d / "uefi").write_text(FAKE_UEFI)
             (d / "uefi").chmod(0o755)
             fake = json.dumps({"desktop": str(d / "a.ppm"), "start": str(d / "b.ppm"), "guest": GUEST_LOG,
-                               "ready_line": "WCOS-SHELL-READY 0 54 80 6\r\n", "start_line": start_line})
+                               "ready_line": ready, "start_line": start_line})
             with unittest.mock.patch.object(shot, "UEFI", d / "uefi"), \
                     unittest.mock.patch.dict("os.environ", FAKE=fake), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
-                shot.boot(d / "image", d, limit)
-                code = shot.verdict(d)
+                shot.boot(d / "image", d, limit, placeholder)
+                code = shot.verdict(d, placeholder)
             return code, out.getvalue() + (d / "qemu.out").read_text()
 
     def test_good_boot(self):
         code, out = self.boot("WCOS-SHELL-START-OPEN 0 14 40 40\r\n", 30)
+        self.assertEqual(code, 0, out)
+
+    def test_placeholder_boot(self):
+        code, out = self.boot("", 30, quarters(), Placeholder.LINE, True)
         self.assertEqual(code, 0, out)
 
     def test_guest_checks_run_even_when_start_never_opens(self):

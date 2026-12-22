@@ -284,7 +284,7 @@ in between left out. Failures outside that list are printed but don't count towa
 ## Desktop image boot test (`smoke/desktop_screenshot.py`)
 
 For the testing-only desktop image ([DN-0002](../docs/design-notes/DN-0002-desktop-image.md)) and Phase 3's first exit
-criterion. **It has never run on a desktop image, because none exists yet.** It isn't in the smoke suite until it has
+criterion. **It has never run on a desktop image, because none has been built yet.** It isn't in the smoke suite until it has
 passed once. Its unit tests run in `make test-ci`, with made-up pictures, a stand-in guest and an empty QEMU.
 
 ```sh
@@ -313,6 +313,9 @@ python3 testing/smoke/desktop_screenshot.py --verdict-only DIR              # ju
 
 `terminal-app` puts a stand-in at the launcher's `wine` setting, so everything before Wine is real but no Windows code runs.
 The session's `WCOS_APP_DISPLAY_CMD` points to a small wrapper that starts the real program and opens that app.
+
+Until the real shell is in the image, `--placeholder` tests the four-colour stand-in instead: one picture, the same guest
+checks, and its own verdict line (`DESKTOP-PLACEHOLDER`). It says nothing about Phase 3's exit criterion.
 
 Not covered yet: restarting the session after labwc or the shell ends (DN-0002 test 5), the hidden Wayland interfaces
 (DN-0003 test 1) and a real Windows app. The test doesn't judge whether the desktop looks right, so a person still has to

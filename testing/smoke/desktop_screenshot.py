@@ -12,6 +12,9 @@ the image's own self-test has to pass.
 
     QEMU_ACCEL=kvm python3 testing/smoke/desktop_screenshot.py --image IMAGE
     python3 testing/smoke/desktop_screenshot.py --verdict-only DIR
+
+Until the real shell is in the image, a placeholder fills the screen with four colours. --placeholder tests that: one
+picture and the same checks in the guest. It has its own verdict line and says nothing about Phase 3 exit 1.
 """
 import argparse
 import json
@@ -38,6 +41,9 @@ from guest_desktop import CHECKS  # noqa: E402
 CHECK = re.compile(r"DESKTOP-GUEST: CHECK (\S+) (PASS|FAIL) - (.*)")
 NAMES = {"READY": "taskbar", "START-OPEN": "start-open"}
 LINE = re.compile(r"WCOS-SHELL-(READY|START-OPEN) (\d+) (\d+) (\d+) (\d+)\s*$", re.M)
+PLACEHOLDER = re.compile(r"WCOS-SHELL-PLACEHOLDER-READY (\d+) (\d+)\s*$", re.M)
+# kernel/systemd-image/desktop/wcos-shell-placeholder: top left, top right, bottom left, bottom right
+QUARTERS = ((0x1F, 0x6F, 0xEB), (0xE8, 0xA3, 0x3D), (0x2D, 0xA4, 0x4E), (0xBF, 0x39, 0x89))
 MIN_COLOURS = 8     # a flat or two-colour strip isn't a taskbar with a Start button, icons and a clock
 START_CHANGED = 0.5   # share of the Start menu's area that must differ from the desktop picture
 OUTSIDE_CHANGED = 0.05  # share of everything else that may differ (clock, highlighted Start button)
@@ -119,6 +125,26 @@ def judge(log, desktop, start):
     return problems
 
 
+def judge_placeholder(log, desktop):
+    said = PLACEHOLDER.search(log.replace("\r", ""))
+    if not said or desktop is None:
+        return ["the placeholder never reported that it had drawn" if not said else "no desktop picture"]
+    try:
+        w, h, rgb = read_ppm(desktop)
+    except ValueError as e:
+        return [str(e)]
+    problems = []
+    if (w, h) != (int(said[1]), int(said[2])):
+        problems.append(f"the placeholder drew {said[1]}x{said[2]} on a {w}x{h} screen")
+    for i, want in enumerate(QUARTERS):     # the middle of each quarter; a mouse pointer covers far less than half
+        x, y = w * (1 + 4 * (i % 2)) // 8, h * (1 + 4 * (i // 2)) // 8
+        rows = (rgb[(row * w + x) * 3:(row * w + x + w // 4) * 3] for row in range(y, y + h // 4))
+        good = sum(p == want for row in rows for p in zip(row[::3], row[1::3], row[2::3]))
+        if good < 0.9 * (w // 4) * (h // 4):
+            problems.append(f"quarter {i + 1} of the screen isn't the placeholder's colour")
+    return problems
+
+
 def judge_guest(log):
     """Problems from the checks inside the guest. A check that didn't run is a problem too."""
     log = log.replace("\r", "")
@@ -188,8 +214,12 @@ def shoot(qmp, path, ready, tries=10, pause=0.5):
 
 
 def wait_for(name, serial, proc, deadline):
+    return wait_until(lambda log: name in rects(log), serial, proc, deadline)
+
+
+def wait_until(seen, serial, proc, deadline):
     while time.monotonic() < deadline:
-        if serial.exists() and name in rects(serial.read_text(errors="replace")):
+        if serial.exists() and seen(serial.read_text(errors="replace").replace("\r", "")):
             return True
         if proc.poll() is not None:
             return False
@@ -212,7 +242,12 @@ def payload(root):
         path.chmod(mode)
 
 
-def pictures(qmp, serial, proc, out, deadline):
+def pictures(qmp, serial, proc, out, deadline, placeholder):
+    if placeholder:
+        if wait_until(PLACEHOLDER.search, serial, proc, deadline):
+            log = serial.read_text(errors="replace")
+            shoot(qmp, out / "desktop.ppm", lambda p: not judge_placeholder(log, p))
+        return
     if not wait_for("taskbar", serial, proc, deadline):
         return
     bar = rects(serial.read_text(errors="replace"))["taskbar"]
@@ -248,7 +283,7 @@ def connect(path, proc, tries=120):
     return s
 
 
-def boot(image, out, limit):
+def boot(image, out, limit, placeholder=False):
     """Boot the image, take both pictures into out, run the guest checks, then stop the guest."""
     serial = out / "serial.log"
     with tempfile.TemporaryDirectory(prefix="wcos-shot-") as tmp, open(out / "qemu.out", "w") as err:
@@ -267,7 +302,7 @@ def boot(image, out, limit):
             port = connect(go, proc)
             qmp = Qmp(sock)
             try:
-                pictures(qmp, serial, proc, out, time.monotonic() + limit)
+                pictures(qmp, serial, proc, out, time.monotonic() + limit, placeholder)
             except (OSError, RuntimeError, ValueError) as e:
                 print(f"  problem: {e}")
             guest_checks(port, serial, proc, time.monotonic() + limit)   # also without pictures: they say why
@@ -291,14 +326,16 @@ def boot(image, out, limit):
                 proc.wait()
 
 
-def verdict(out):
+def verdict(out, placeholder=False):
     def load(name):
         return (out / name).read_bytes() if (out / name).is_file() else None
     log = (out / "serial.log").read_text(errors="replace") if (out / "serial.log").is_file() else ""
-    problems = judge(log, load("desktop.ppm"), load("start.ppm")) + judge_guest(log)
+    problems = judge_placeholder(log, load("desktop.ppm")) if placeholder else \
+        judge(log, load("desktop.ppm"), load("start.ppm"))
+    problems += judge_guest(log)
     for p in problems:
         print(f"  problem: {p}")
-    print(f"DESKTOP-SCREENSHOT: {'FAIL' if problems else 'PASS'}")
+    print(f"DESKTOP-{'PLACEHOLDER' if placeholder else 'SCREENSHOT'}: {'FAIL' if problems else 'PASS'}")
     return 1 if problems else 0
 
 
@@ -308,9 +345,10 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=600,
                     help="seconds to wait for the desktop, and again for the checks inside the guest (default 600)")
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--placeholder", action="store_true", help="the image has the four-colour stand-in")
     args = ap.parse_args(argv)
     if args.verdict_only:
-        return verdict(args.verdict_only)
+        return verdict(args.verdict_only, args.placeholder)
     if not args.image:
         print("SKIP: no image with a desktop session was given, so Phase 3 exit 1 is not shown")
         return 77
@@ -319,14 +357,14 @@ def main(argv=None):
         return 1
     out = ROOT / "testing/results/desktop-screenshot" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     out.mkdir(parents=True)
-    boot(args.image.resolve(), out, args.timeout)
+    boot(args.image.resolve(), out, args.timeout, args.placeholder)
     for ppm in out.glob("*.ppm"):
         try:
             ppm.with_suffix(".png").write_bytes(png(*read_ppm(ppm.read_bytes())))
         except ValueError:
             pass  # judge() reports it
     print(f"DESKTOP-SCREENSHOT: pictures and logs in {out.relative_to(ROOT)}")
-    return verdict(out)
+    return verdict(out, args.placeholder)
 
 
 if __name__ == "__main__":
