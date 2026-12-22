@@ -14,7 +14,7 @@ python3 tests/test_seccomp_filter.py && echo "seccomp_filter OK"
 python3 tests/test_guest_payload.py && echo "guest_payload OK"
 python3 tests/test_broker_caps.py && echo "broker_caps OK"
 # D-Bus front on a private dbus-daemon; skips (and still prints the marker) without dbus-daemon/python3-dbus-next.
-python3 tests/test_dbus_broker.py && echo "dbus_broker OK"
+python3 tests/test_dbus_broker.py && python3 tests/test_desktop_status.py && echo "dbus_broker OK"
 python3 tests/test_verdict_cache_and_exclusions.py && echo "verdict_cache_exclusions OK"
 python3 tests/test_behavioural_rules.py && echo "behavioural_rules OK"
 python3 tests/test_behavioural_cli.py && echo "behavioural_cli OK"

@@ -91,6 +91,8 @@ INTROSPECTION = """<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Intro
     <signal name="Degraded"><arg name="reason" type="s"/></signal>
     <signal name="DefinitionsChanged"><arg name="defs_version" type="s"/></signal>
     <signal name="BehaviouralAlert"><arg name="alert_json" type="s"/></signal>
+    <method name="GetStatus"><arg name="status" type="a{sv}" direction="out"/></method>
+    <signal name="StatusChanged"/>
   </interface>
   <interface name="org.freedesktop.DBus.Properties">
     <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
@@ -156,6 +158,8 @@ class Config:
         "crash_probation_seconds": float,  # post-activation probation window (default 300.0s)
         "crash_threshold": int,    # engine crashes during probation before rollback (default 3, >= 1)
         "alerts_log_path": str,    # optional local JSONL path for M2 behavioural alerts
+        "status_gids": list,       # groups that may call GetStatus (DN-0001); absent: only root
+        "status_dir": str,         # folder of the saved detection record; default /var/lib/wcos-sec
     }
 
     def __init__(self, **kw):
@@ -177,6 +181,8 @@ class Config:
         self.crash_probation_seconds: float = cr.DEFAULT_PROBATION_SECONDS
         self.crash_threshold: int = cr.DEFAULT_CRASH_THRESHOLD
         self.alerts_log_path: str | None = None
+        self.status_gids: set = set()
+        self.status_dir: str = STATUS_DIR
         for k, v in kw.items():
             self._set(k, v)
 
@@ -186,7 +192,7 @@ class Config:
             raise ValueError(f"unknown config key {k!r}")
         if isinstance(v, bool) or not (isinstance(v, want) or (want is float and isinstance(v, int))):
             raise ValueError(f"config key {k!r} must be {want.__name__}")
-        if k in ("allow_uids", "allow_gids"):
+        if k in ("allow_uids", "allow_gids", "status_gids"):
             if not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 2**32 for x in v):
                 raise ValueError(f"config key {k!r} must be a list of ids")
             v = set(v)
@@ -198,6 +204,9 @@ class Config:
                 raise ValueError("config key 'rules' must be a list of paths")
         elif k == "exclusions":
             v = normalize_exclusions(v)
+        elif k == "status_dir":
+            if not v.startswith("/") or "\x00" in v:
+                raise ValueError("config key 'status_dir' must be an absolute path")
         elif want is str:
             if "\x00" in v:
                 raise ValueError(f"config key {k!r} must not contain NUL bytes")
@@ -279,6 +288,208 @@ def compute_defs_version(rules, hashes) -> str:
         except OSError:
             h.update(b"missing\0")
     return "local-" + h.hexdigest()[:16]
+
+
+# ----------------------------------------------------------------------------- DN-0001 status (contract 1.1)
+
+STATUS_DIR = "/var/lib/wcos-sec"
+RECORD_NAME = "detections.json"
+RECORD_MAX = 64 << 10
+MAX_STATUS_APPS = 8
+MAX_STATUS_NAMES = 8
+MAX_STATUS_NAME_LEN = 128
+RECORD_WRITE_INTERVAL = 10.0
+STATUS_SIGNAL_INTERVAL = 1.0
+SELF_CHECK_AFTER = 3                 # engine failures in a row before the status says blocked
+SELF_CHECK_BACKOFF = (5.0, 10.0, 20.0, 40.0, 60.0)
+SELF_CHECK_TIMEOUT = 2.0             # seconds; caps how long a hung engine can hold up a real scan
+SELF_CHECK_SAMPLE = b"WCOS broker self-check: harmless sample\n"
+
+
+class RealClock:
+    monotonic = staticmethod(time.monotonic)
+    wall = staticmethod(time.time)
+
+
+def status_names(dets) -> list:
+    """Engine and detection name only, never an archive member name."""
+    out = []
+    for d in dets if isinstance(dets, list) else []:
+        if isinstance(d, dict) and isinstance(d.get("engine"), str) and isinstance(d.get("name"), str):
+            out.append(wb.printable(f"{d['engine']}:{d['name']}", MAX_STATUS_NAME_LEN))
+        if len(out) == MAX_STATUS_NAMES:
+            break
+    return out
+
+
+def _valid_app_id(a) -> bool:
+    return isinstance(a, str) and (a == UNKNOWN or APP_ID_RE.fullmatch(a) is not None)
+
+
+class DetectionRecord:
+    """Saved detections for GetStatus: newest entry per app ID (at most 8, newest first), the total and the
+    dropped flag, in <dir>/detections.json. Written at once, then at most every 10 s while detections continue,
+    and on a clean stop. A damaged file is moved aside and the record is 'unavailable' until the next detection."""
+
+    def __init__(self, directory: str, clock=None):
+        self.dir = directory
+        self.path = os.path.join(directory, RECORD_NAME)
+        self.clock = clock or RealClock()
+        self.lock = threading.Lock()
+        self.entries: list = []
+        self.total = 0
+        self.dropped = False
+        self.ok = True
+        self.restart_dropped = False       # next detection starts a new record with dropped set
+        self.dirty = False
+        self.last_write: float | None = None
+        self.writes = 0                    # for tests
+        self.on_change = None              # called (from any thread) when the saved view changes
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            st = os.lstat(self.path)
+        except FileNotFoundError:
+            if not self._dir_writable():
+                self.ok = False
+            return
+        except OSError:
+            self.ok = False
+            return
+        try:
+            if not stat.S_ISREG(st.st_mode) or st.st_size > RECORD_MAX:
+                raise ValueError("not a regular file, or too large")
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            try:
+                data = os.read(fd, RECORD_MAX + 1)
+            finally:
+                os.close(fd)
+            doc = json.loads(data.decode("utf-8"))
+            self._check(doc)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, RecursionError):
+            self._set_aside()
+            self.ok = False
+            self.restart_dropped = True
+            return
+        self.entries = [{"time": e["time"], "names": list(e["names"]), "app_id": e["app_id"]} for e in doc["entries"]]
+        self.total, self.dropped = doc["total"], doc["dropped"]
+
+    @staticmethod
+    def _check(doc) -> None:
+        def is_int(x):
+            return isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 2**64
+        if not isinstance(doc, dict) or doc.get("v") != 1:
+            raise ValueError("bad record")
+        entries = doc.get("entries")
+        if not isinstance(entries, list) or len(entries) > MAX_STATUS_APPS:
+            raise ValueError("bad entries")
+        if not is_int(doc.get("total")) or not isinstance(doc.get("dropped"), bool):
+            raise ValueError("bad total or dropped")
+        seen = set()
+        for e in entries:
+            if not isinstance(e, dict) or not is_int(e.get("time")) or not _valid_app_id(e.get("app_id")):
+                raise ValueError("bad entry")
+            names = e.get("names")
+            if (not isinstance(names, list) or len(names) > MAX_STATUS_NAMES
+                    or not all(isinstance(n, str) and len(n) <= MAX_STATUS_NAME_LEN for n in names)):
+                raise ValueError("bad names")
+            if e["app_id"] in seen:
+                raise ValueError("repeated app id")
+            seen.add(e["app_id"])
+        if doc["total"] < len(entries):
+            raise ValueError("total below the entries")
+
+    def _dir_writable(self) -> bool:
+        try:
+            st = os.stat(self.dir)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return False
+        return stat.S_ISDIR(st.st_mode) and os.access(self.dir, os.W_OK | os.X_OK)
+
+    def _set_aside(self) -> None:
+        try:
+            os.replace(self.path, f"{self.path}.damaged-{int(self.clock.wall())}")
+        except OSError:
+            pass
+
+    def add(self, app_id: str, names: list) -> None:
+        now = self.clock.monotonic()
+        with self.lock:
+            if not _valid_app_id(app_id):
+                app_id = UNKNOWN
+            if self.restart_dropped:
+                self.entries, self.total, self.dropped = [], 0, True
+                self.restart_dropped = False
+                self.ok = True
+            t = int(self.clock.wall())
+            self.entries = [e for e in self.entries if e["app_id"] != app_id]
+            self.entries.insert(0, {"time": max(0, t), "names": list(names)[:MAX_STATUS_NAMES], "app_id": app_id})
+            if len(self.entries) > MAX_STATUS_APPS:
+                del self.entries[MAX_STATUS_APPS:]
+                self.dropped = True
+            self.total = min(self.total + 1, 2**64 - 1)
+            self.dirty = True
+            if self.last_write is None or now - self.last_write >= RECORD_WRITE_INTERVAL:
+                self._write_locked(now)
+            due = None if not self.dirty else max(0.0, RECORD_WRITE_INTERVAL - (now - self.last_write))
+        self._changed()
+        return due
+
+    def flush_if_due(self) -> None:
+        with self.lock:
+            if self.dirty:
+                self._write_locked(self.clock.monotonic())
+
+    def flush(self) -> None:
+        self.flush_if_due()
+
+    def _write_locked(self, now: float) -> None:
+        self.last_write = now
+        doc = {"v": 1, "entries": self.entries, "total": self.total, "dropped": self.dropped}
+        data = json.dumps(doc, separators=(",", ":")).encode()
+        tmp = os.path.join(self.dir, f".{RECORD_NAME}.{os.getpid()}.tmp")
+        ok = False
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, self.path)
+            ok = True
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            wb.log(f"STATUS record not saved: {type(e).__name__}")
+        self.writes += ok
+        if ok:
+            self.dirty = False
+        if ok != self.ok:
+            self.ok = ok
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:
+                pass
+
+    def view(self) -> dict:
+        with self.lock:
+            if not self.ok:
+                return {"detection_record": "unavailable", "detections": [], "detections_dropped": True}
+            return {"detection_record": "ok",
+                    "detections": [{"time": e["time"], "names": list(e["names"]), "app_id": e["app_id"]}
+                                   for e in self.entries],
+                    "detections_total": self.total, "detections_dropped": self.dropped}
 
 
 # ----------------------------------------------------------------------------- cache
@@ -691,8 +902,9 @@ class SecurityService:
     """org.wcos.Security1 on one bus connection. All scans run on one worker thread (one engine)."""
 
     def __init__(self, cfg: Config, engine=None, crash_guard=None,
-                 behavioural_evaluator=None, alerts_log_path: str | None = None):
+                 behavioural_evaluator=None, alerts_log_path: str | None = None, clock=None):
         self.cfg = cfg
+        self.clock = clock or RealClock()
         self.engine = engine if engine is not None else wb.Engine(
             rules=cfg.rules, hashes=cfg.hashes, timeout=cfg.engine_timeout,
             max_file_mb=max(1, (cfg.max_file_size + (1 << 20) - 1) >> 20))
@@ -724,6 +936,29 @@ class SecurityService:
         self.stats: collections.Counter = collections.Counter()
         self.config_path: str | None = None         # --config FILE, re-read on SIGHUP (None: built-in defaults)
         self.ready_wait_override = None             # test hook (WCOS_BROKER_TEST_READY_WAIT_MS), kept across reloads
+        # DN-0001 status
+        self._starts = 0                            # engine starts/restarts in progress (engine.start wrapped)
+        self._reloading = False
+        self._fail_streak = 0
+        self._defs_seen = None                      # (loaded set, its status keys)
+        self._streak_blocked = False                # 3 failures in a row, until a proper answer
+        self._orig_start = getattr(self.engine, "start", None)
+        if self._orig_start is not None:
+            self.engine.start = self._tracked_start
+        self.record = DetectionRecord(cfg.status_dir, self.clock)
+        self.record.on_change = self._status_changed_threadsafe
+        self._sc_task = None                        # asyncio task waiting for the next self-check
+        self._sc_due = None                         # monotonic time of the next self-check
+        self._sc_backoff = 0                        # index into SELF_CHECK_BACKOFF for the wait after a failure
+        self._sc_running = False
+        self.self_checks: list = []                 # for tests: (monotonic time, passed)
+        self._sig_last = None                       # monotonic time of the last StatusChanged
+        self._sig_task = None
+        self._sig_pending = False
+        self.status_signals = 0
+        self._last_engine_view = None
+        self._flush_task = None
+        self._stopping = False
 
     # -- lifecycle
     async def start(self, address: str | None = None, system: bool = False, background_engine: bool = False) -> None:
@@ -762,6 +997,15 @@ class SecurityService:
         if background_engine:
             wb.log(f"BUS-NAME owned ms={self.name_ms} engine={self.engine_state}")
 
+    def _tracked_start(self, *a, **kw):
+        self._starts += 1
+        self._status_changed_threadsafe()
+        try:
+            return self._orig_start(*a, **kw)
+        finally:
+            self._starts -= 1
+            self._status_changed_threadsafe()
+
     def _load_engine_bg(self) -> None:
         """Worker thread: load the engine, then publish the result on the loop. Any failure is a failed load."""
         ok = False
@@ -774,6 +1018,8 @@ class SecurityService:
             self._degrade(str(e))
         except Exception as e:                      # e.g. the worker could not even be spawned
             self._degrade(f"engine load failed: {type(e).__name__}")
+        if not ok:
+            self._engine_failed()
         self._on_loop(self._engine_loaded, ok)
 
     def _engine_loaded(self, ok: bool) -> None:
@@ -814,6 +1060,12 @@ class SecurityService:
             raise ScanError("NotReady", "the scan engine is still loading; retry shortly")
 
     async def stop(self) -> None:
+        self._stopping = True
+        self._cancel_self_check()
+        try:
+            await self._in_pool(self.record.flush)
+        except Exception:
+            pass
         bus, self.bus = self.bus, None
         await close_bus(bus)
         await self._in_pool(self.engine.close)
@@ -862,6 +1114,10 @@ class SecurityService:
         if changed:
             self._emit(Message.new_signal(PATH, PROPS_IFACE, "PropertiesChanged", "sa{sv}as",
                                           [IFACE, {"State": Variant("s", state)}, []]) if HAVE_DBUS else None)
+        if changed and state == "degraded" and not self._streak_blocked:
+            self._arm_self_check(SELF_CHECK_BACKOFF[0], True)     # first self-check after 5 s
+        if changed:
+            self._status_changed()
 
     def _signal(self, member: str, sig: str, body: list) -> None:
         if HAVE_DBUS:
@@ -919,6 +1175,15 @@ class SecurityService:
     async def reload_definitions(self) -> str:
         """New engine, new defs_version, cache dropped, DefinitionsChanged emitted."""
         def work():
+            self._reloading = True
+            self._status_changed_threadsafe()
+            try:
+                return reload_work()
+            finally:
+                self._reloading = False
+                self._status_changed_threadsafe()
+
+        def reload_work():
             self.engine.close()
             self.defs_version = self.cfg.defs_version or compute_defs_version(self.cfg.rules, self.cfg.hashes)
             self.cache.clear()
@@ -978,6 +1243,226 @@ class SecurityService:
         except Exception as e:                      # never let a failed reload take the broker down
             print(f"RELOAD signal={name} failed: {type(e).__name__}: {wb.printable(e)}", flush=True)
 
+    # -- DN-0001 status
+    def engine_status(self) -> str:
+        if self._starts > 0 or self._reloading or self.engine_state == "loading":
+            return "starting"
+        if self.state == "degraded" or self._streak_blocked:
+            return "blocked"
+        return "ready"
+
+    def _defs_status(self) -> dict:
+        """Answers from memory: the slot is verified once for each loaded set, not on every call."""
+        key = (self.defs_version, tuple(getattr(self.engine, "rules", None) or ()))
+        if self._defs_seen is None or self._defs_seen[0] != key:
+            self._defs_seen = (key, self._read_defs_status())
+        return dict(self._defs_seen[1])
+
+    def _read_defs_status(self) -> dict:
+        """builtin, or signed with the dates of the verified manifest of the slot whose rules are loaded."""
+        out = {"defs_version": self.defs_version, "defs_source": "builtin"}
+        store = getattr(self.crash_guard, "store", None)
+        rules = getattr(self.engine, "rules", None)
+        if store is None or not rules:
+            return out
+        try:
+            loaded = sorted(os.path.realpath(r) for r in rules)
+            state = store.load_state()
+            for slot in (state.get("active"), state.get("previous")):
+                if slot not in ("A", "B"):
+                    continue
+                m = store._try_slot(slot)          # verifies signature and files; writes nothing
+                if m is None:
+                    continue
+                d = store.slot_path(slot)
+                slot_rules = sorted(os.path.realpath(os.path.join(d, f["path"])) for f in m["files"]
+                                    if f["path"].startswith("rules/"))
+                if slot_rules and slot_rules == loaded:
+                    return {"defs_version": m["version"], "defs_source": "signed",
+                            "defs_created": int(m["created_ts"]), "defs_expires": int(m["expires_ts"])}
+        except Exception:
+            pass
+        return out
+
+    def status_dict(self) -> dict:
+        out = {"engine": self.engine_status()}
+        out.update(self._defs_status())
+        out.update(self.record.view())
+        return out
+
+    @staticmethod
+    def status_variants(d: dict) -> dict:
+        sig = {"engine": "s", "defs_version": "s", "defs_source": "s", "defs_created": "t", "defs_expires": "t",
+               "detection_record": "s", "detections_total": "t", "detections_dropped": "b"}
+        out = {k: Variant(sig[k], v) for k, v in d.items() if k in sig}
+        out["detections"] = Variant("aa{sv}", [
+            {"time": Variant("t", e["time"]), "names": Variant("as", list(e["names"])), "app_id": Variant("s", e["app_id"])}
+            for e in d["detections"]])
+        return out
+
+    def _status_changed_threadsafe(self) -> None:
+        self._on_loop(self._status_changed)
+
+    def _status_changed(self) -> None:
+        """Coalesce: at most one StatusChanged per second, and one after the last change."""
+        if self.loop is None or self._stopping:
+            return
+        now = self.clock.monotonic()
+        if self._sig_last is None or now - self._sig_last >= STATUS_SIGNAL_INTERVAL:
+            self._send_status_changed()
+        elif self._sig_task is None:
+            self._sig_pending = True
+            self._sig_task = self.loop.create_task(self._sig_later(self._sig_last + STATUS_SIGNAL_INTERVAL - now))
+
+    def _send_status_changed(self) -> None:
+        self._sig_last = self.clock.monotonic()
+        self._sig_pending = False
+        self.status_signals += 1
+        self._signal("StatusChanged", "", [])
+
+    async def _sleep(self, delay: float) -> None:
+        if delay <= 0:
+            return
+        sleeper = getattr(self.clock, "sleep", None)
+        if sleeper is not None:
+            await sleeper(delay)
+        else:
+            await asyncio.sleep(delay)
+
+    async def _sig_later(self, delay: float) -> None:
+        try:
+            await self._sleep(delay)
+        except asyncio.CancelledError:
+            return
+        self._sig_task = None
+        if self._sig_pending and not self._stopping:
+            self._send_status_changed()
+
+    # engine results, called on the worker thread
+    def _engine_failed(self) -> None:
+        self._fail_streak += 1
+        if self._fail_streak >= SELF_CHECK_AFTER and not self._streak_blocked:
+            self._streak_blocked = True
+            self._on_loop(self._arm_self_check, 0.0, True)
+        self._status_changed_threadsafe()
+
+    def _engine_answered(self) -> None:
+        was = self._streak_blocked or self._fail_streak
+        self._fail_streak = 0
+        self._streak_blocked = False
+        if was:
+            self._on_loop(self._disarm_if_ok)
+            self._status_changed_threadsafe()       # an ordinary scan changes nothing, so it sends nothing
+
+    def _disarm_if_ok(self) -> None:
+        if self.state != "degraded" and not self._streak_blocked:
+            self._cancel_self_check()
+
+    def _note_detection(self, v: dict, app_id: str) -> None:
+        if v.get("verdict") != "malicious":
+            return
+        try:
+            names = v.get("_status_names")
+            if names is None:
+                names = []                          # never fall back to the verdict strings: they can hold member names
+            due = self.record.add(app_id, names)
+            if due is not None:
+                self._on_loop(self._schedule_flush, due)
+        except Exception as e:                      # recording never changes a verdict
+            wb.log(f"STATUS record error: {type(e).__name__}")
+
+    def _schedule_flush(self, due: float) -> None:
+        if self._flush_task is None and self.loop is not None:
+            self._flush_task = self.loop.create_task(self._flush_later(due))
+
+    async def _flush_later(self, due: float) -> None:
+        try:
+            await self._sleep(due)
+            await self._in_pool(self.record.flush_if_due)
+        except asyncio.CancelledError:
+            return
+        finally:
+            self._flush_task = None
+
+    # self-check
+    def _arm_self_check(self, delay: float, reset: bool) -> None:
+        if self.loop is None or self._stopping:
+            return
+        due = self.clock.monotonic() + delay
+        if reset:
+            self._sc_backoff = 0
+        if self._sc_due is not None and self._sc_due <= due and not reset:
+            return
+        if self._sc_task is not None:
+            self._sc_task.cancel()
+        self._sc_due = due
+        self._sc_task = self.loop.create_task(self._self_check_wait(due))
+
+    def _cancel_self_check(self) -> None:
+        if self._sc_task is not None:
+            self._sc_task.cancel()
+            self._sc_task = None
+        self._sc_due = None
+
+    async def _self_check_wait(self, due: float) -> None:
+        try:
+            await self._sleep(max(0.0, due - self.clock.monotonic()))
+            while self.pending > 0 or self.engine_state == "loading":
+                await asyncio.sleep(0.05)           # real scans go first
+            self._sc_task = None
+            self._sc_due = None
+            if self._stopping or not (self.state == "degraded" or self._streak_blocked):
+                return
+            self._sc_running = True
+            try:
+                passed = await self._in_pool(self._self_check_sync)
+            finally:
+                self._sc_running = False
+            if passed is not None:
+                self.self_checks.append((self.clock.monotonic(), passed))
+            if passed is None:
+                self._arm_self_check(0.2, False)
+            elif passed:
+                self._fail_streak = 0
+                self._streak_blocked = False
+                self._sc_backoff = 0
+                self._status_changed()
+                if self.state == "degraded" or self._streak_blocked:
+                    self._arm_self_check(SELF_CHECK_BACKOFF[0], False)
+            else:
+                delay = SELF_CHECK_BACKOFF[min(self._sc_backoff, len(SELF_CHECK_BACKOFF) - 1)]
+                self._sc_backoff += 1
+                self._arm_self_check(delay, False)
+        except asyncio.CancelledError:
+            return
+        except Exception as e:
+            print(f"wcos-dbus: self-check error: {type(e).__name__}", file=sys.stderr)
+
+    def _self_check_sync(self) -> bool:
+        """Worker thread. Scans a small harmless sample through the normal engine path. Never touches the
+        cache, the detection record or the crash guard, and gives up if a real scan is waiting."""
+        if self.pending > 0:
+            return None                             # a real scan is waiting: try again shortly, no backoff
+        mfd = os.memfd_create("wcos-self-check", os.MFD_CLOEXEC)
+        try:
+            os.write(mfd, SELF_CHECK_SAMPLE)
+            normal = getattr(self.engine, "timeout", None)
+            try:
+                if normal is not None:
+                    self.engine.timeout = min(normal, SELF_CHECK_TIMEOUT)
+                res = self.engine.scan_fd(mfd, "self-check")
+            except Exception:
+                return False
+            finally:
+                if normal is not None:
+                    self.engine.timeout = normal
+        finally:
+            os.close(mfd)
+        if not isinstance(res, dict) or res.get("verdict") != "clean" or res.get("reason_code"):
+            return False                            # the sample is harmless, so only "clean" is a proper answer
+        self._recover()
+        return True
+
     # -- properties
     def capabilities(self) -> list:
         engines = self.engine.status.get("engines", []) if isinstance(getattr(self.engine, "status", None), dict) else []
@@ -993,11 +1478,12 @@ class SecurityService:
             self._close_fds(msg)
             return False
         iface, member = msg.interface, msg.member
-        if iface is None and member in ("Scan", "ScanPath", "ScanMemfd", "ScanBuffer", "ReportEvent"):
+        if iface is None and member in ("Scan", "ScanPath", "ScanMemfd", "ScanBuffer", "ReportEvent", "GetStatus"):
             iface = IFACE
         handler = {(IFACE, "Scan"): self._scan, (IFACE, "ScanPath"): self._scan_path,
                    (IFACE, "ScanMemfd"): self._scan_memfd, (IFACE, "ScanBuffer"): self._scan_buffer,
                    (IFACE, "ReportEvent"): self._report_event,
+                   (IFACE, "GetStatus"): self._get_status,
                    (PROPS_IFACE, "Get"): self._get, (PROPS_IFACE, "GetAll"): self._get_all,
                    (PROPS_IFACE, "Set"): self._set, (INTROSPECT_IFACE, "Introspect"): self._introspect}.get((iface, member))
         if handler is None:
@@ -1021,7 +1507,12 @@ class SecurityService:
     async def _dispatch(self, msg, handler) -> None:
         try:
             try:
-                if handler is not self._introspect:
+                if handler == self._get_status:
+                    uid, gids, pid = await self._peer(msg.sender)
+                    if not (uid == 0 or gids & self.cfg.status_gids):
+                        self.stats["denied"] += 1
+                        raise ScanError("AccessDenied", "caller may not read the status")
+                elif handler is not self._introspect:
                     uid, gids, pid = await self._peer(msg.sender)
                     if not (uid == self.cfg.broker_uid or uid in self.cfg.allow_uids or gids & self.cfg.allow_gids):
                         self.stats["denied"] += 1
@@ -1059,6 +1550,11 @@ class SecurityService:
         pid = creds.get("ProcessID")          # same SO_PEERCRED data; used only to label the scan
         pid = pid.value if pid is not None and pid.signature == "u" else None
         return uid.value, set(gids.value) if gids is not None and gids.signature == "au" else set(), pid
+
+    async def _get_status(self, msg, uid):
+        if msg.signature:
+            raise ScanError(DBUS_ERR + "InvalidArgs", "GetStatus takes no arguments")
+        return Message.new_method_return(msg, "a{sv}", [self.status_variants(self.status_dict())])
 
     async def _introspect(self, msg, uid):
         return Message.new_method_return(msg, "s", [INTROSPECTION])
@@ -1278,6 +1774,7 @@ class SecurityService:
                 self.stats["engine_unavailable"] += 1
                 self._degrade(str(e))
                 self._record_engine_failure_sync(f"amsi_engine_unavailable:{type(e).__name__}")
+                self._engine_failed()
                 raise ScanError("EngineUnavailable", "the scan engine could not be started") from None
             self.stats["engine_scans"] += 1
             if res.get("sha256") not in (None, sha):
@@ -1286,8 +1783,11 @@ class SecurityService:
             rc_code = res.get("reason_code", "")
             if rc_code.startswith("engine_"):
                 self._record_engine_failure_sync(f"amsi:{rc_code}")
+                self._engine_failed()
             else:
                 self._recover()
+                self._engine_answered()
+                self._note_detection({**v, "_status_names": status_names(res.get("detections"))}, app_id)
                 if self.crash_guard is not None:
                     try:
                         self.crash_guard.record_healthy_scan()
@@ -1383,6 +1883,7 @@ class SecurityService:
                     return {**make_verdict("unscannable", sha, defs, reason_code="cache_error",
                                            reason="verdict cache entry corrupt", size=st.st_size), "cached": False}
                 self.stats["cache_hit"] += 1
+                self._note_detection(hit, app_id)
                 return {**hit, "cached": True}
             self.stats["cache_miss"] += 1
             try:
@@ -1391,16 +1892,20 @@ class SecurityService:
                 self.stats["engine_unavailable"] += 1
                 self._degrade(str(e))
                 self._record_engine_failure_sync(f"engine_unavailable:{type(e).__name__}")
+                self._engine_failed()
                 raise ScanError("EngineUnavailable", "the scan engine could not be started") from None
             self.stats["engine_scans"] += 1
             if res.get("sha256") not in (None, sha):
                 res = wb.failed(label, "engine_protocol", "engine reported a different sha256")
             v = from_engine(res, sha, defs, st.st_size)
             rc_code = res.get("reason_code", "")
+            v["_status_names"] = status_names(res.get("detections"))
             if rc_code.startswith("engine_"):
                 self._record_engine_failure_sync(rc_code)
+                self._engine_failed()
             else:
                 self._recover()             # the engine answered properly again
+                self._engine_answered()
                 if self.crash_guard is not None:
                     try:
                         self.crash_guard.record_healthy_scan()
@@ -1414,6 +1919,7 @@ class SecurityService:
                     wb.log(f"CACHE error=put {type(e).__name__}: {wb.printable(e, 160)}")
                     return {**make_verdict("unscannable", sha, defs, reason_code="cache_error",
                                            reason="verdict cache write fault", size=st.st_size), "cached": False}
+            self._note_detection(v, app_id)
             return {**v, "cached": False}
         finally:
             os.close(mfd)

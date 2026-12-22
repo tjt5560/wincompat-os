@@ -1,7 +1,9 @@
 # Desktop security status: test cases
 
-Status, 2026-12-22: **on paper only.** None of these tests exist yet, and neither does `GetStatus`. They follow
-[DN-0001](../design-notes/DN-0001-desktop-security-status.md) and may change with the ruling.
+Status, 2026-12-22: `GetStatus`, `StatusChanged` and the self-check are implemented (contract 1.1). The unit and
+bus cases are in `security/scanner-proto/tests/test_desktop_status.py`, run by the security smoke test. The guest
+cases (A7, A8, L7, L11 in the guest, L16) wait for a later image. The fake cases are Shell's. They follow
+[DN-0001](../design-notes/DN-0001-desktop-security-status.md).
 
 **Where:** *unit* is the service with a stub engine, *bus* is a private `dbus-daemon`, *fake* is a scripted broker for the
 desktop's own tests, and *guest* is a boot of the image. Shell owns the *fake* cases that check what is displayed.

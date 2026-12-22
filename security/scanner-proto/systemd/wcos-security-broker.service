@@ -45,6 +45,9 @@ RestartSec=500ms
 # removes CAP_SETUID from the process for good before it execs the service, and NoNewPrivileges stops the exec
 # from getting it back. The engine then fails at setuid(65534) with EPERM. See ENGINE_BROKER_IPC.md.
 UMask=0077
+# Saved detection record for GetStatus: /var/lib/wcos-sec, root only, created at start if missing.
+StateDirectory=wcos-sec
+StateDirectoryMode=0700
 # The broker is a system service, not an app: it stays in system.slice, never in wcos.slice
 # or an app-<id>.scope.
 Slice=system.slice

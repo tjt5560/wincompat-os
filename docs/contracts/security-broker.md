@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| version | 1.0 |
+| version | 1.1 |
 | owner | Security |
-| consumers | Compat (the launcher's scan hook), Kernel (image install list), Testing (import and image checks) |
+| consumers | Compat (the launcher's scan hook), Kernel (image install list), Testing (import and image checks), Shell (desktop status) |
 | status | active since 2026-12-22, after one objection round (Compat, Kernel and Testing: no objections) |
 | test | `testing/contracts/test_security_broker_contract.py` |
 | source | [wcos_dbus.py](../../security/scanner-proto/wcos_dbus.py), [bus policy](../../security/scanner-proto/dbus/org.wcos.Security1.conf), [install-security.sh](../../kernel/boot/install-security.sh) |
@@ -31,6 +31,7 @@ is `1` and changes only with this contract's MAJOR version.
 | `ScanMemfd` | `ha{sv}` | `a{sv}` | root |
 | `ScanBuffer` | `aya{sv}` | `a{sv}` | root |
 | `ReportEvent` | `s` | `s` | root |
+| `GetStatus` | `` | `a{sv}` | root, `wcos-users` |
 
 Two checks apply: the bus policy (the last column), then the broker's own allow-list on the caller's uid and
 groups, on every call except `Introspect`. The broker's allow-list does not separate `Scan` from `ScanMemfd`,
@@ -46,7 +47,50 @@ groups, on every call except `Introspect`. The broker's allow-list does not sepa
 Properties, all read-only: `Version` (`u`), `Capabilities` (`as`), `State` (`s`, `ok` or `degraded`). `State` stays
 `ok` while the engine is still loading; `NotReady` covers that case.
 
-Signals: `Degraded` (`s`, reason), `DefinitionsChanged` (`s`, new version), `BehaviouralAlert` (`s`, JSON).
+Signals: `Degraded` (`s`, reason), `DefinitionsChanged` (`s`, new version), `BehaviouralAlert` (`s`, JSON),
+`StatusChanged` (no arguments).
+
+## Status (`GetStatus`, since 1.1)
+
+From [DN-0001](../design-notes/DN-0001-desktop-security-status.md). Read-only: it answers from memory, never
+waits for the engine or a scan, and starts no scan. Only root and the groups in `status_gids` may call it. If
+`status_gids` is missing, only root may. `wcos-app` may not, even though it can scan. Anyone else gets
+`AccessDenied`. The bus policy says the same for the group `wcos-users`. If that group does not exist,
+dbus-daemon 1.16 logs `Unknown group` and still starts; the rule then matches nobody.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `engine` | `s` | `starting` during any engine start, restart or definitions reload; `blocked` when `State` is `degraded`, or after 3 engine failures in a row until the engine answers properly; otherwise `ready` |
+| `defs_version` | `s` | version in use |
+| `defs_source` | `s` | `builtin` or `signed` |
+| `defs_created`, `defs_expires` | `t` | Unix seconds from the verified manifest; both absent for `builtin` |
+| `detection_record` | `s` | `ok`, or `unavailable` if the saved record can't be read or written |
+| `detections` | `aa{sv}` | newest detection for each app ID, newest first, at most 8; each has `time` (`t`), `names` (`as`, at most 8) and `app_id` (`s`, may be `unknown`) |
+| `detections_total` | `t` | every detection so far, repeats included; absent when the record is `unavailable` |
+| `detections_dropped` | `b` | true once an entry was dropped to make room or an older record was lost; never goes back to false |
+
+- `signed` only when the loaded rule files are those of a slot in the definitions store that passes verification.
+  Dates come from that manifest, never from file times.
+- A detection is a `malicious` verdict from any scan method, cache hits included. `app_id` comes from the
+  caller's cgroup. `names` holds `engine:name`, printable, at most 128 characters, without archive member names.
+- The record is `/var/lib/wcos-sec/detections.json` (`status_dir` in tests), root only, replaced atomically.
+  It is written at once, then at most every 10 s while detections continue, and on a clean stop.
+- A damaged record is moved aside and the status says `unavailable`. The next detection starts a new record
+  with `detections_dropped` set. A failed save never changes a verdict.
+- `StatusChanged` has no arguments and only asks the desktop to call `GetStatus` again. At most one per
+  second, and one after the last change.
+- New config keys: `status_gids` (list of ids) and `status_dir` (absolute path). Both optional.
+
+**Self-check.** The broker scans a small harmless sample of its own through the normal engine path: at once
+after the third engine failure in a row, and 5 s after `State` becomes `degraded`. After a failed self-check it
+waits 5, 10, 20, 40, then 60 s between tries, and keeps 60 s. A proper answer sets `State` to `ok` and the
+status to `ready`. Only `clean` counts as a proper answer. A real scan that is
+waiting or running goes first. One that arrives during a self-check waits for it, at most 2 s once the engine is up. A self-check never changes a verdict,
+never counts as a detection, never touches the cache, and does not feed the crash guard. Scans stay
+fail-closed throughout: while `State` is `degraded` the launcher blocks, and a scan that fails still answers
+`unscannable` or `EngineUnavailable`.
+
+The unit sets `StateDirectory=wcos-sec` and `StateDirectoryMode=0700`, so the folder exists.
 
 ## Verdict
 

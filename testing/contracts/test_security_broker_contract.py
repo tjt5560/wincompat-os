@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Contract test for docs/contracts/security-broker.md (org.wcos.Security1, version 1.0).
+"""Contract test for docs/contracts/security-broker.md (org.wcos.Security1, version 1.1).
 
 Checks that the contract, the broker source, the bus policy, the image's install list and the launcher's client
 agree. It reads files and imports the broker module; it starts no bus, engine or image. Behaviour (fail closed on
@@ -85,7 +85,10 @@ class Interface(unittest.TestCase):
         signals = text[text.index("Signals:"):]
         for tag, part in (("property", props), ("signal", signals)):
             code = {(e.get("name"), e.get("type") or "".join(a.get("type") for a in e)) for e in interface() if e.tag == tag}
-            self.assertEqual(set(re.findall(r"`([A-Z]\w+)` \(`(\w+)`", part)), code)
+            # a signal with no arguments is written `Name` (no arguments)
+            doc = set(re.findall(r"`([A-Z]\w+)` \(`(\w+)`", part)) \
+                | {(n, "") for n in re.findall(r"`([A-Z]\w+)` \(no arguments\)", part)}
+            self.assertEqual(doc, code)
 
     def test_callers_match_the_bus_policy(self):
         policy = ET.parse(SP / "dbus" / "org.wcos.Security1.conf").getroot()
@@ -93,6 +96,12 @@ class Interface(unittest.TestCase):
             allowed = {a.get("send_member") for p in policy.findall("policy") if p.get(who) == "wcos-app"
                        for a in p.findall("allow") if a.get("send_interface") == wd.IFACE}
             self.assertEqual(allowed, {r[0].strip("`") for r in rows("Methods") if "wcos-app" in r[3]}, who)
+        users = [p for p in policy.findall("policy") if p.get("group") == "wcos-users"]
+        self.assertEqual(len(users), 1)
+        self.assertEqual([tuple(sorted(e.attrib.items())) for e in users[0]],
+                         [(("send_destination", "org.wcos.Security1"), ("send_interface", "org.wcos.Security1"),
+                           ("send_member", "GetStatus"), ("send_type", "method_call"))])
+        self.assertIn("wcos-users", {r[0].strip(chr(96)): r[3] for r in rows("Methods")}["GetStatus"])
         default = next(p for p in policy.findall("policy") if p.get("context") == "default")
         self.assertIn(wd.NAME, [d.get("send_destination") for d in default.findall("deny")])
 
@@ -136,6 +145,30 @@ class Verdicts(unittest.TestCase):
         cfg, text = wd.Config(), section("Failure behaviour")
         for key in ("ready_wait", "engine_timeout"):
             self.assertIn(f"`{key}` ({getattr(cfg, key):g} s)", text)
+
+
+class Status(unittest.TestCase):
+    def test_status_keys_and_types(self):
+        B = chr(96)
+        doc = {r[0].strip(B): r[1].strip(B) for r in rows("Status (" + B + "GetStatus" + B + ", since 1.1)")}
+        self.assertEqual(doc, {"engine": "s", "defs_version": "s", "defs_source": "s",
+                               "defs_created" + B + ", " + B + "defs_expires": "t", "detection_record": "s",
+                               "detections": "aa{sv}", "detections_total": "t", "detections_dropped": "b"})
+        cfg = wd.Config()
+        self.assertEqual((cfg.status_gids, cfg.status_dir), (set(), "/var/lib/wcos-sec"))
+        unit = (SP / "systemd" / "wcos-security-broker.service").read_text(encoding="utf-8")
+        self.assertRegex(unit, r"(?m)^StateDirectory=wcos-sec$")
+        self.assertRegex(unit, r"(?m)^StateDirectoryMode=0700$")
+
+    def test_status_reply_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            svc = wd.SecurityService(wd.Config(status_dir=d))
+            rep = svc.status_variants(svc.status_dict())
+        self.assertEqual({k: v.signature for k, v in rep.items()},
+                         {"engine": "s", "defs_version": "s", "defs_source": "s", "detection_record": "s",
+                          "detections": "aa{sv}", "detections_total": "t", "detections_dropped": "b"})
+        self.assertEqual(rep["engine"].value, "ready")
 
 
 class Runtime(unittest.TestCase):
