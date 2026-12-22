@@ -7,9 +7,10 @@
 - every [[app]] and [[bundle]] in corpus.toml appears in the generated list
 - status tiers: passes-in-guest -> Works, not-run -> Not tested yet, unknown -> Not tested yet,
   and unknown is never shown as Works
+- the desktop's compat_center.json is fresh, agrees with the page, and only suggests an app that passed every image run
 Run: python3 compat/apps/tests/test_compat_center.py
 """
-import importlib.util, pathlib, shutil, subprocess, sys, tempfile, tomllib
+import copy, importlib.util, json, pathlib, shutil, subprocess, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 GEN = ROOT / "compat/apps/gen_compat_center.py"
@@ -146,6 +147,51 @@ for x in corpus.get("image_run", []):
         if x["passed"].get(e["id"], x["runs"]) < x["runs"]:
             ok(gen.tier_for(e.get("status"))[0] != "works", f"{e['id']}: failed in {x['label']}, so not shown as Works")
             ok(bool(e.get("open_issue")), f"{e['id']}: failed in {x['label']}, so it has an open issue")
+
+# the desktop's data: fresh, same labels as the page, and no alternative that our runs don't back up
+DATA = ROOT / "compat/apps/compat_center.json"
+data = json.loads(DATA.read_text())
+apps = {a["id"]: a for a in data["apps"]}
+ok(DATA.read_text() == gen.desktop_data(corpus), "compat_center.json is up to date")
+ok(data["format"] == 1 and len(apps) == len(data["apps"]) and set(apps) == _ids, "compat_center.json has every app once")
+ok(all(e.get("display_name") for e in entries), "every app has a display_name for search results")
+ok(len({a["name"].casefold() for a in apps.values()}) == len(apps), "no two apps share a display name")
+for i, a in apps.items():
+    line = next((l for l in rows if l.startswith(f"| `{i}` |")), "")
+    ok(f"| {a['label']} |" in line and all(a[k] for k in ("name", "version", "exe", "summary")), f"{i}: same label as the page, no empty text")
+with tempfile.TemporaryDirectory() as td:
+    old = pathlib.Path(td) / "old.json"
+    old.write_text(DATA.read_text().replace('"label": "Unstable"', '"label": "Works"'))
+    rc, out = run("--check", "--data", old)
+    ok(rc == 1 and "STALE" in out and '+   "label": "Unstable"' in out, "--check fails when only the desktop data is stale")
+    rc, out = run("--check", "--data", old.with_name("missing.json"))
+    ok(rc == 1 and "STALE" in out, "--check fails when the desktop data is missing")
+
+
+def _refused(change):
+    c = copy.deepcopy({"app": [
+        {"id": "bad", "display_name": "Bad", "version": "1", "file": "bad.exe", "status": "unstable (x)",
+         "status_summary": "It crashes.", "alternative": {"app": "good", "reason": "Same job."}},
+        {"id": "good", "display_name": "Good", "version": "1", "file": "good.exe", "status": "passes-in-guest (x)"}],
+        "image_run": [{"runs": 3, "passed": {"good": 3}}]})
+    change(c)
+    try:
+        return json.loads(gen.desktop_data(c))["apps"]
+    except ValueError:
+        return "refused"
+
+
+_good = _refused(lambda c: None)
+ok(_good != "refused" and _good[0]["alternative"] == {"id": "good", "name": "Good", "reason": "Same job."}, "a tested alternative is listed")
+for what, change in (
+        ("that failed a run", lambda c: c["image_run"][0]["passed"].update(good=2)),
+        ("missing from a run", lambda c: c["image_run"][0]["passed"].clear()),
+        ("with no image run", lambda c: c.pop("image_run")),
+        ("that was never tested", lambda c: c["app"][1].update(status="not-run")),
+        ("we don't know", lambda c: c["app"].pop()),
+        ("for an app that Works", lambda c: c["app"][0].update(status="passes-in-guest (x)"))):
+    ok(_refused(change) == "refused", f"an alternative {what} is refused")
+ok(_refused(lambda c: c["app"][0].pop("status_summary")) == "refused", "an app with problems needs a summary for users")
 
 print(f"test_compat_center: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)

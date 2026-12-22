@@ -8,6 +8,9 @@ user-facing status tier from docs/compat/COMPATIBILITY_CENTER.md section 2 (Work
 issues, Unstable, Not working, Not tested yet), the latest verified guest check summary and the
 evidence record.
 
+It also writes compat/apps/compat_center.json, the same labels for the desktop's Start search and
+Compatibility Center (fields: docs/compat/COMPATIBILITY_CENTER.md section 7.2). --write and --check cover both.
+
 The output depends only on corpus.toml, so it is the same on every machine (no git-ignored run
 logs). testing/appdb/gen_list.py is Testing's separate list built from local smoke runs.
 
@@ -23,11 +26,12 @@ Status mapping (honest: an app is only "Works" if its recorded status says it pa
   not-run, skip, no-check   -> Not tested yet
   anything else             -> Not tested yet (unrecognised status), shown with the raw status
 """
-import argparse, difflib, os, pathlib, re, sys, tomllib
+import argparse, difflib, json, os, pathlib, re, sys, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "compat/apps/corpus.toml"
 OUT = ROOT / "docs/compat/COMPATIBILITY_STATUS.md"
+DATA = ROOT / "compat/apps/compat_center.json"
 
 TIERS = [  # (key, label) in display order
     ("works", "Works"),
@@ -171,37 +175,83 @@ def generate(corpus, out_path=OUT):
     return "\n".join(lines) + "\n"
 
 
+def alternative(corpus, r, by_id):
+    """The one app to suggest instead. Raises ValueError unless our own runs back it up."""
+    alt = r["entry"].get("alternative")
+    if not alt:
+        return None
+    a = by_id.get(alt["app"])
+    if r["tier"] in ("works", "unknown"):
+        raise ValueError(f"{r['id']}: has an alternative, but its status is {LABEL[r['tier']]}")
+    if not a or a["tier"] != "works":
+        raise ValueError(f"{r['id']}: the alternative {alt['app']} isn't a corpus app that Works")
+    runs = corpus.get("image_run", [])
+    if not runs or any(x["passed"].get(a["id"]) != x["runs"] for x in runs):
+        raise ValueError(f"{r['id']}: the alternative {alt['app']} didn't pass every recorded image run")
+    return {"id": a["id"], "name": a["entry"].get("display_name") or a["name"], "reason": alt["reason"]}
+
+
+def desktop_data(corpus):
+    """compat_center.json: what the desktop shows for each app. No paths, logs or machine names."""
+    rs = rows(corpus)
+    by_id, apps = {r["id"]: r for r in rs}, []
+    for r in rs:
+        e, v = r["entry"], r["version"]
+        if r["tier"] not in ("works", "unknown") and not e.get("status_summary"):
+            raise ValueError(f"{r['id']}: is {LABEL[r['tier']]}, so it needs a status_summary for users")
+        default = {"works": f"Version {v} passed our automatic checks.", "unknown": "WCOS hasn't tested this app yet."}
+        apps.append({
+            "id": r["id"], "name": e.get("display_name") or r["name"], "version": v, "arch": r["arch"], "kind": r["kind"],
+            "exe": pathlib.PurePosixPath(e.get("exe") or e.get("file", "")).name,
+            "status": r["tier"], "label": LABEL[r["tier"]],
+            "summary": e.get("status_summary") or default[r["tier"]],
+            "alternative": alternative(corpus, r, by_id)})
+    apps.sort(key=lambda a: (a["name"].casefold(), a["id"]))
+    return json.dumps({"format": 1, "source": "compat/apps/corpus.toml", "apps": apps}, indent=1, ensure_ascii=False) + "\n"
+
+
+def stale(path, text):
+    """True if the file differs from what corpus.toml gives, after saying how."""
+    try:
+        have = path.read_text()
+    except FileNotFoundError:
+        print(f"compat-center: STALE: {path} does not exist; run gen_compat_center.py --write", file=sys.stderr)
+        return True
+    if have == text:
+        print(f"compat-center: {path} is up to date")
+        return False
+    sys.stdout.writelines(difflib.unified_diff(have.splitlines(True), text.splitlines(True),
+                                               fromfile=f"{path} (committed)", tofile="generated from corpus.toml"))
+    print(f"compat-center: STALE: {path} differs from corpus.toml (see diff above); "
+          "run python3 compat/apps/gen_compat_center.py --write", file=sys.stderr)
+    return True
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Generate the App Compatibility Center status list from corpus.toml")
+    ap = argparse.ArgumentParser(description="Generate the App Compatibility Center files from corpus.toml")
     ap.add_argument("--corpus", default=str(CORPUS))
-    ap.add_argument("--out", default=str(OUT), help="status file to write or check")
+    ap.add_argument("--out", help="status page to write or check, instead of both committed files")
+    ap.add_argument("--data", help="desktop data file to write or check, instead of both committed files")
     g = ap.add_mutually_exclusive_group()
-    g.add_argument("--write", action="store_true", help="write the generated list to --out")
-    g.add_argument("--check", action="store_true", help="exit 1 if --out differs from the generated list")
+    g.add_argument("--write", action="store_true", help="write the generated files")
+    g.add_argument("--check", action="store_true", help="exit 1 if a file differs from what would be generated")
     a = ap.parse_args(argv)
     corpus = tomllib.loads(pathlib.Path(a.corpus).read_text())
-    out = pathlib.Path(a.out)
-    text = generate(corpus, out)
+    both = not (a.out or a.data)
+    files = []
+    if both or a.out:
+        out = pathlib.Path(a.out or OUT)
+        files.append((out, generate(corpus, out)))
+    if both or a.data:
+        files.append((pathlib.Path(a.data or DATA), desktop_data(corpus)))
     if a.check:
-        try:
-            have = out.read_text()
-        except FileNotFoundError:
-            print(f"compat-center: STALE: {a.out} does not exist; run gen_compat_center.py --write", file=sys.stderr)
-            return 1
-        if have == text:
-            print(f"compat-center: {a.out} is up to date")
-            return 0
-        diff = difflib.unified_diff(have.splitlines(True), text.splitlines(True),
-                                    fromfile=f"{a.out} (committed)", tofile="generated from corpus.toml")
-        sys.stdout.writelines(diff)
-        print(f"compat-center: STALE: {a.out} differs from corpus.toml (see diff above); "
-              "run python3 compat/apps/gen_compat_center.py --write", file=sys.stderr)
-        return 1
-    if a.write:
-        out.write_text(text)
-        print(f"compat-center: wrote {a.out}")
-        return 0
-    sys.stdout.write(text)
+        return 1 if any([stale(p, text) for p, text in files]) else 0
+    for p, text in files:
+        if a.write:
+            p.write_text(text)
+            print(f"compat-center: wrote {p}")
+        elif p != DATA:
+            sys.stdout.write(text)
     return 0
 
 

@@ -17,6 +17,7 @@
 [[app]]
 id = "7zip-7zr-26.06"
 name = "7-Zip standalone console, 7z format only (7zr.exe, x86)"
+display_name = "7-Zip command line (7zr)"
 version = "26.06"
 license = "LGPL-2.1-or-later (7-Zip; see https://www.7-zip.org/license.txt)"
 release_page = "https://www.7-zip.org/download.html"
@@ -45,6 +46,7 @@ launch_scan_kvm_record = "testing/regression/RUN_20261215-1851-minipc-kvm-7zip-l
 [[app]]
 id = "7zip-x64-installer-26.06"
 name = "7-Zip 64-bit installer (7z2606-x64.exe) and the installed 7z.exe"
+display_name = "7-Zip installer"
 version = "26.06"
 license = "LGPL-2.1-or-later with unRAR restriction (7-Zip; see https://www.7-zip.org/license.txt)"
 release_page = "https://www.7-zip.org/download.html"
@@ -63,6 +65,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "7zip-7za-x64-26.06"
 name = "7-Zip standalone console (7za.exe, x64) from 7z2606-extra.7z"
+display_name = "7-Zip command line (7za)"
 version = "26.06"
 license = "LGPL-2.1-or-later (7-Zip; see https://www.7-zip.org/license.txt)"
 release_page = "https://www.7-zip.org/download.html"
@@ -84,6 +87,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "putty-0.85"
 name = "PuTTY SSH/Telnet client (putty.exe, x64)"
+display_name = "PuTTY"
 version = "0.85"
 license = "MIT"
 release_page = "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"
@@ -102,6 +106,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "plink-0.85"
 name = "PuTTY command-line connection tool (plink.exe, x64)"
+display_name = "Plink (PuTTY command line)"
 version = "0.85"
 license = "MIT"
 release_page = "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"
@@ -120,6 +125,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "curl-8.24.0_1"
 name = "curl for Windows (curl.exe, x64, mingw build)"
+display_name = "curl"
 version = "8.24.0_1"
 license = "curl (MIT-style)"
 release_page = "https://curl.se/windows/"
@@ -141,6 +147,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "sqlite-tools-3.55.0"
 name = "SQLite command-line shell (sqlite3.exe, x64)"
+display_name = "SQLite command line (sqlite3)"
 version = "3.55.0"
 license = "Public domain"
 release_page = "https://www.sqlite.org/download.html"
@@ -162,6 +169,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "nasm-3.02"
 name = "Netwide Assembler (nasm.exe, x64)"
+display_name = "NASM"
 version = "3.02"
 license = "BSD-2-Clause"
 release_page = "https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/"
@@ -183,6 +191,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "jq-1.8.2"
 name = "jq JSON processor (jq-windows-amd64.exe)"
+display_name = "jq"
 version = "1.8.2"
 license = "MIT"
 release_page = "https://github.com/jqlang/jq/releases/tag/jq-1.8.2"
@@ -201,6 +210,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "ripgrep-16.0.0"
 name = "ripgrep (rg.exe, x64 MSVC build)"
+display_name = "ripgrep"
 version = "16.0.0"
 license = "MIT OR Unlicense"
 release_page = "https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0"
@@ -222,6 +232,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "psftp-0.85"
 name = "PuTTY SFTP client (psftp.exe, x64)"
+display_name = "PSFTP (PuTTY file transfer)"
 version = "0.85"
 license = "MIT"
 release_page = "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"
@@ -248,6 +259,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "sumatrapdf-3.6.1-x64"
 name = "SumatraPDF portable PDF reader (SumatraPDF.exe, x64)"
+display_name = "SumatraPDF"
 version = "3.6.1"
 license = "GPL-3.0 (SumatraPDF, COPYING); src/base and src/mui are BSD; the MuPDF engine is AGPL-3.0, so AGPL section 13 applies to the whole program; see AUTHORS at https://github.com/sumatrapdfreader/sumatrapdf"
 release_page = "https://www.sumatrapdfreader.org/download-free-pdf-viewer"
@@ -280,6 +292,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[bundle]]
 id = "notepadpp-x64-8.9.9.1"
 name = "Notepad++ portable, x64 (whole folder)"
+display_name = "Notepad++"
 version = "8.9.9.1"
 license = "GPL-3.0-or-later (Notepad++; license.txt in the archive)"
 release_page = "https://notepad-plus-plus.org/downloads/v8.9.9.1/"
@@ -311,6 +324,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[bundle]]
 id = "notepadpp-x86-8.9.9.1"
 name = "Notepad++ portable, 32-bit (whole folder)"
+display_name = "Notepad++ (32-bit)"
 version = "8.9.9.1"
 license = "GPL-3.0-or-later (Notepad++; license.txt in the archive)"
 release_page = "https://notepad-plus-plus.org/downloads/v8.9.9.1/"
@@ -349,6 +363,7 @@ guest_record = "testing/regression/RUN_20261217-box-tcg-notepadpp-x86-PASS-ccb31
 [[app]]
 id = "age-1.4.0-x64"
 name = "age file encryption tool (age.exe, x64, Go)"
+display_name = "age"
 version = "1.4.0"
 license = "BSD-3-Clause (age; LICENSE in the zip, which also includes the Go Authors' BSD-3-Clause notice)"
 release_page = "https://github.com/FiloSottile/age/releases/tag/v1.4.0"
@@ -373,6 +388,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[app]]
 id = "windirstat-2.9.3-x64"
 name = "WinDirStat portable (WinDirStat.exe, x64)"
+display_name = "WinDirStat"
 version = "2.9.3"
 license = "GPL-2.0-only (WinDirStat)"
 release_page = "https://github.com/windirstat/windirstat/releases/tag/release/v2.9.3"
@@ -398,6 +414,7 @@ guest_record = "testing/regression/RUN_20261217-box-tcg-windirstat-PASS-ccb315dc
 [[app]]
 id = "syncthing-2.2.0-x64"
 name = "Syncthing (syncthing.exe, x64, Go)"
+display_name = "Syncthing"
 version = "2.2.0"
 license = "MPL-2.0 (Syncthing; LICENSE.txt in the archive)"
 release_page = "https://github.com/syncthing/syncthing/releases/tag/v2.2.0"
@@ -442,6 +459,7 @@ purpose = "scriptable GUI window check (title, Edit/Scintilla text, WM_CLOSE, wi
 [[bundle]]
 id = "winscp-portable-6.7.2"
 name = "WinSCP portable, 32-bit (whole folder)"
+display_name = "WinSCP"
 version = "6.7.2"
 license = "GPL-3.0-or-later (WinSCP; license.txt in the archive)"
 release_page = "https://winscp.net/eng/downloads.php"
@@ -472,6 +490,7 @@ guest_record = "testing/regression/RUN_20261217-minipc-kvm-wine-3x-PASS-ccb315dc
 [[bundle]]
 id = "keepassxc-portable-2.7.12"
 name = "KeePassXC portable, 64-bit (whole folder)"
+display_name = "KeePassXC"
 version = "2.7.12"
 license = "GPL-2.0-or-later / GPL-3.0-or-later (KeePassXC)"
 release_page = "https://github.com/keepassxreboot/keepassxc/releases/tag/2.7.12"
@@ -501,6 +520,7 @@ guest_record = "testing/regression/RUN_20261217-box-tcg-keepassxc-PASS-ccb315dc.
 [[bundle]]
 id = "peazip-portable-11.5.0"
 name = "PeaZip portable, 64-bit (whole folder, LCL)"
+display_name = "PeaZip"
 version = "11.5.0"
 license = "LGPL-3.0-or-later (PeaZip)"
 release_page = "https://github.com/peazip/PeaZip/releases/tag/11.5.0"
@@ -530,6 +550,7 @@ guest_record = "testing/regression/RUN_20261217-box-tcg-peazip-PASS-ccb315dc.md"
 [[bundle]]
 id = "cpython-3.13.17-x64"
 name = "CPython 3.13 embeddable, 64-bit (whole folder, C/ctypes/SQLite/OpenSSL)"
+display_name = "Python 3.13"
 version = "3.13.17"
 license = "PSF-2.0 (CPython)"
 release_page = "https://www.python.org/downloads/release/python-31317/"
@@ -558,6 +579,7 @@ guest_record = "testing/regression/RUN_20261218-box-tcg-cpython-PASS-ccb315dc.md
 [[bundle]]
 id = "sqlitebrowser-3.13.1-x86"
 name = "DB Browser for SQLite portable, 32-bit (whole folder, Qt5)"
+display_name = "DB Browser for SQLite"
 version = "3.13.1"
 license = "MPL-2.0 / GPL-3.0 (DB Browser for SQLite)"
 release_page = "https://github.com/sqlitebrowser/sqlitebrowser/releases/tag/v3.13.1"
@@ -579,6 +601,8 @@ checks = ["sqlitebrowser-x86-window", "sqlitebrowser-x86-close"]
 status = "unstable (2026-12-22 sign-off runs on the preview image 12fe644e, -cpu max: sqlitebrowser-x86-window and sqlitebrowser-x86-close FAIL in 3 of 3 box runs under emulation, page fault at start; both PASS in 4 of 4 KVM runs on the test PC)"
 guest_log = "testing/evidence/20261222-box-signoff/"
 guest_record = "testing/regression/RUN_20261222-box-tcg-signoff-23of24.md"
+status_summary = "It crashed in some of our tests, depending on the machine. Save your work often."
+alternative = { app = "sqlite-tools-3.55.0", reason = "Works with the same database files, but you type commands instead of using a window." }
 open_issue = "Crashes under emulation (QEMU without hardware acceleration) with the default CPU setting: in all 3 sign-off runs on the box, in both full box runs on 2026-12-21, in both emulated boots on the test PC, and in 2 of 6 launches in a separate test. It has passed every recorded run with hardware acceleration. Most likely a QEMU AVX2 emulation fault, not proven; no backtrace yet."
 open_issue_record = "testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md"
 
@@ -590,6 +614,7 @@ open_issue_record = "testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md"
 [[bundle]]
 id = "qview-7.1-x64"
 name = "qView portable image viewer, 64-bit (whole folder, Qt 6.8)"
+display_name = "qView"
 version = "7.1"
 license = "GPL-3.0 (qView)"
 release_page = "https://github.com/jurplel/qView/releases/tag/7.1"
@@ -621,6 +646,7 @@ guest_record = "testing/regression/RUN_20261219-box-tcg-qview-x64-PASS-ccb315dc.
 [[bundle]]
 id = "flac-1.5.0-x64"
 name = "FLAC lossless audio codec, 64-bit (flac.exe + metaflac.exe + libFLAC.dll)"
+display_name = "FLAC command line"
 version = "1.5.0"
 license = "GPL-2.0-or-later (CLI) / BSD-3-Clause (libFLAC)"
 release_page = "https://github.com/xiph/flac/releases/tag/1.5.0"

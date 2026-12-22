@@ -1,8 +1,8 @@
 # WCOS App Compatibility Center: the graceful-alternative flow
 
 > **Design document.** It makes the "graceful alternative" flow an official part of the App
-> Compatibility Center design. It describes intended behaviour. **Nothing in it is implemented
-> or tested yet.** It follows the product direction in
+> Compatibility Center design. It describes intended behaviour. **Only the
+> generated status page and data file exist so far (section 7.2).** It follows the product direction in
 > [PRODUCT_DIRECTION.md](../PRODUCT_DIRECTION.md), the privacy defaults in
 > [ADR-0005](../adr/0005-privacy-defaults.md), the trademark and asset rules in
 > [CLEAN_ROOM_AND_IP_GUIDELINES.md](../CLEAN_ROOM_AND_IP_GUIDELINES.md) (sections 5 and 6), and
@@ -263,6 +263,25 @@ Format is not decided; TOML or JSON are both fine. Field names are proposals.
 | Coordinator | Shell surfaces (prompts, search results, Compatibility Center UI) once a shell owner is decided; this design document. |
 | Kernel | Nothing specific to this flow; the hybrid package manager owner is not decided yet. |
 
+### 7.2 The file the desktop reads (format 1, proposed)
+
+`compat/apps/compat_center.json` is generated from `corpus.toml` by `gen_compat_center.py --write`. It holds the tested
+apps only. It isn't in any image yet, and Shell hasn't agreed to the format yet.
+
+| Field, per app | Meaning |
+|---|---|
+| `id`, `name`, `version`, `arch`, `kind` | `name` is plain text for search results. `kind` is `gui`, `console` or `installer`. |
+| `exe` | File name of the program, for recognising an installed app. Two apps can share one (32-bit and 64-bit Notepad++). |
+| `status`, `label` | Tier key and the label to show (section 2). They describe the tested `version`, not every version. |
+| `summary` | One sentence to show under the label. |
+| `alternative` | `null`, or `id`, `name` and `reason` of **one** app to suggest. |
+
+- An app that isn't in the file is "Not tested yet". Never guess a label from a similar name.
+- An alternative is only listed for an app with known problems, and only if it Works and passed every recorded image run.
+  So it is always another app in this file, a Windows app today. There are no native ones until one has been tested.
+- There is no install information, because the package manager doesn't exist yet.
+- A reader must refuse a `format` it doesn't know, and show no labels rather than wrong ones.
+
 ## 8. Phase placement
 
 The owner's expected split (Phase 2 skeleton, Phase 3 and 6 polish) fits the phase definitions
@@ -298,3 +317,4 @@ in [roadmap/PHASES.md](../roadmap/PHASES.md):
 
 - **2026-12-15 12:00 ET:** document created; graceful-alternative flow added as an official part
   of the App Compatibility Center design.
+- **2026-12-22 10:33 ET:** section 7.2 added: the generated file the desktop reads (format 1, proposed).
