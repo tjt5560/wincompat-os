@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-22 (Tuesday)
+
+- 12:20 AM ET · Testing — The full smoke suite ran on the test PC without root and with hardware virtualization: 67 passed, 1 failed, 3 skipped. The failure was our own setup mistake, a kernel source folder that held only a config file, and the test passes with that folder out of the way. DB Browser for SQLite, which crashed under software emulation, opened and closed cleanly in three separate boots there, but we still don't know what caused the crash. This is a baseline on the older image, so Phase 2 still needs a run on the rebuilt one.
+
 ## 2026-12-21 (Monday)
 
 - 4:37 PM ET · Testing — Fixed `testing/privacy/privacy_lint.py` so it discovers `/usr/bin/gitleaks` on `PATH` (instead of looking only at `/tmp/gobin/gitleaks`) and falls back from `gitleaks dir` to `gitleaks detect --no-git --source` on older gitleaks releases; live repo scans now run gitleaks for real (`0 leaks in staged tracked content`) and all 11 `test_privacy_lint.py` + 12 `test_hooks.py` tests pass.
