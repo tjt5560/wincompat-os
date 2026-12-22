@@ -211,6 +211,11 @@ lines += [
     "- **Performance:** Hardware virtualization (`kvm` on Linux/WSL2, `whpx` on Windows) boots in",
     "  under 10 seconds; software emulation (`tcg`) works without hardware virtualization but is",
     "  significantly slower.",
+    "- **Windows apps are not included:** the `wine` image contains Wine and one Windows program,",
+    "  7-Zip's console tool `7zr.exe`. The other apps in our test list are attached from a separate",
+    "  disk for testing and do not ship in the image.",
+    "- **Scanning differs between the images:** the `wine` image scans with YARA rules and SHA-256",
+    "  hashes. The `systemd` image has no YARA package, so it matches SHA-256 hashes only.",
     # Known security issues: re-check when the guest's systemd package changes (kernel/systemd-image/README.md).
     "- **Known security issues (`systemd` 257.13, both low severity):** the Debian `systemd` package in",
     "  these images lacks the upstream fixes for two denial-of-service bugs. A program already running",

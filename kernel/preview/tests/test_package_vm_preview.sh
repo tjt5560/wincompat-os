@@ -233,6 +233,8 @@ check "generate-release-notes.sh succeeds with --allow-dirty on test archive" ba
 for ghsa in GHSA-3jgj-3phh-hx5j GHSA-5rm9-cc37-35gq; do
   check "release notes list known systemd issue $ghsa" grep -qF "https://github.com/systemd/systemd/security/advisories/$ghsa" "$NOTES_OUT"
 done
+check "release notes say the Windows apps are not included" grep -qF "**Windows apps are not included:**" "$NOTES_OUT"
+check "release notes say the systemd image has no YARA rules" grep -qF "no YARA package" "$NOTES_OUT"
 check "generated release notes contain archive, sha256, and both launchers" python3 - "$NOTES_OUT" "$OUT1/wcos-vm-preview-systemd-0.0.1-test.tar.gz.sha256" <<'PY'
 import sys
 md = open(sys.argv[1], encoding="utf-8").read()
