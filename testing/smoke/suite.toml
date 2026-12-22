@@ -248,6 +248,16 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
 
+# Compat's script for emulated app runs with a chosen CPU model. Uses a stand-in for QEMU; boots nothing.
+[[test]]
+name = "compat.overlay-boot"
+cmd = "{ command -v mkfs.ext4 >/dev/null 2>&1 || test -x /sbin/mkfs.ext4; } || { echo 'SKIP: mkfs.ext4 missing'; exit 77; }; python3 compat/apps/tests/test_overlay_boot.py"
+expect_stdout = ["test_overlay_boot: OK"]
+forbid_stdout = ["  FAIL ", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
 # Compat's Phase 3 Wine Wayland / compositor readiness auditor unit tests (stdlib only, no QEMU).
 [[test]]
 name = "compat.wayland-readiness"

@@ -1,0 +1,47 @@
+# Phase 2 sign-off record (DRAFT, run not done)
+
+**Result:** _blank until the sign-off run finishes_
+**Decision (Coordinator):** _blank_
+
+The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phase 2", which stays the authority.
+Drafted 2026-12-22 (America/Toronto). "Evidence today" is what existed before the sign-off run.
+
+## What is being signed off
+
+- Image: the rebuilt preview Wine image from commit `46f9ecf`, taken from the preview archive.
+  SHA-256 of the unpacked image: _to fill in_. Commit under test: _to fill in_.
+- The claim is **"this image runs the 24 corpus apps"**, not "these apps ship in it". Of the corpus, the image contains
+  only `7zr.exe`. The sign-off test attaches the other apps on a separate disk, and borrows the X server, the window
+  tools and the `openssl` command from the older test root disk. Nothing in the image is replaced.
+- FLAC joined the corpus after `46f9ecf`. It is on the attached disk like the others.
+
+## Exit criteria
+
+| # | Criterion | Evidence today | Still missing |
+|---|---|---|---|
+| 1 | `boot.qemu.wine-7zip` at 23 passed, 0 failed or better; no skip among psftp and WinSCP | Met on the older test root disk `ccb315dc`: 25/0 in 3 of 3 runs on both machines (2026-12-17), and 25/0 again in the 2026-12-21 KVM baseline | A pass in the sign-off suite run. This test never boots the preview image |
+| 2 | 5 to 10 apps green in 3 consecutive runs, same image, on the box and on the test PC | Met on `ccb315dc`: 15 apps, 3 of 3 on both machines (2026-12-17) | **Nothing yet on the preview image.** One sign-off run is not three. See gap A |
+| 3 | A 32-bit GUI app (WinSCP) and a 32-bit console app pass in the guest | Met on `ccb315dc`: WinSCP and `7zr.exe`, both machines | The same two in the corpus sign-off test |
+| 4 | The compatibility page lists every corpus app with its latest status, and a test fails if it is stale | `compat.compat-center` passes; the page lists 24 of 24 | See gap B |
+| 5 | `compat.corpus` and `compat.launcher-unit` pass in `make smoke` | Both passed in a full fast run on the box, 50 passed, 0 failed (`20261221-224152-box-b9b8`, tree not clean) | A full fast run on a clean tree at the sign-off commit |
+
+`trend_report.py --phase2-check` read 10 of 10 PASS on 2026-12-22. It takes criteria 1 to 3 from `boot.qemu.wine-7zip`
+runs of 2026-12-17 and does not read the corpus sign-off test, so that result says nothing about the preview image.
+
+## Gaps to settle before the run
+
+- **A. Criterion 2 on the preview image.** As written, it needs three runs in a row on each machine. DB Browser crashes
+  under software emulation, so the whole-corpus test is expected to FAIL on the box, although criterion 2 needs only
+  5 to 10 apps. Such a run must be recorded as a FAIL with its per-app results, never as a pass.
+- **B. "Latest status".** The page's rows cite older runs on `ccb315dc`. It lists DB Browser as "Works", with the
+  emulation crash under "Open issues". The rows need updating from the sign-off run.
+
+## Known limits, whatever the result
+
+- The apps are checked by short scripts, not by daily use.
+- KVM results do not cover the DB Browser crash under emulation.
+- "Graceful alternatives" is a Phase 2 deliverable that PHASES.md records as design only. It is not an exit criterion.
+
+## Sign-off run
+
+_To fill in: run IDs, commit, image hashes before and after, suite totals, each skip with its reason, and per-app results._

@@ -15,7 +15,8 @@ the size differs. Failures print one line per image, and a diff PNG (baseline fa
 pixels in red) is written next to the run's screenshots. When the mockup changes on purpose,
 rerun with --update-baselines to replace the baselines with this run's screenshots.
 
-Exit codes: 0 = pass, 1 = failure, 77 = SKIP (Playwright, a browser, or Pillow missing)."""
+Exit codes: 0 = pass, 1 = failure, 77 = SKIP (Playwright, a browser, Pillow, or a font the
+baselines were made with is missing)."""
 import argparse, datetime, functools, http.server, json, os, pathlib, random, shutil, sys, threading
 
 SKIP_EXIT = 77
@@ -43,6 +44,11 @@ try:
     from PIL import Image, ImageChops
 except ImportError:
     skip("Pillow (PIL) is not installed, needed for the baseline comparison")
+
+import fonts  # shell/mockup/fonts.py
+font_problem = fonts.problem()
+if font_problem:  # before anything renders: a setup gap must not look like a layout bug
+    skip(font_problem)
 
 def find_browser(p):
     """Return the browser executable to launch, or None when no browser is available."""
