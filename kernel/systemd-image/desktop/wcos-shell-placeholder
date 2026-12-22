@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Stands in for wcos-shell in the testing-only desktop image until the real one may go in.
+
+It is not a shell: it fills the screen with four colours, so a screenshot shows that the session, labwc and
+drawing work. Prints WCOS-SHELL-PLACEHOLDER-READY W H once the compositor has the picture. It never prints the
+real shell's ready lines. Any argument (labwc's Windows key runs it with --toggle-start) makes it exit at once.
+"""
+import mmap
+import os
+import socket
+import struct
+import sys
+
+COLOURS = (0x1F6FEB, 0xE8A33D, 0x2DA44E, 0xBF3989)       # top left, top right, bottom left, bottom right
+
+
+class Client:
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), os.environ["WAYLAND_DISPLAY"]))
+        self.buf, self.last, self.globals = b"", 1, {}
+        self.registry = self.new()
+        self.send(1, 1, struct.pack("=I", self.registry))                  # wl_display.get_registry
+        self.sync()
+
+    def new(self):
+        self.last += 1
+        return self.last
+
+    def send(self, obj, op, body=b"", fd=None):
+        anc = [] if fd is None else [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("=i", fd))]
+        self.sock.sendmsg([struct.pack("=II", obj, (len(body) + 8) << 16 | op) + body], anc)
+
+    def make(self, obj, op, *args):
+        n = self.new()
+        self.send(obj, op, struct.pack(f"={1 + len(args)}I", n, *args))
+        return n
+
+    def event(self):
+        while len(self.buf) < 8 or len(self.buf) < struct.unpack_from("=I", self.buf, 4)[0] >> 16:
+            more = self.sock.recv(65536)
+            if not more:
+                sys.exit("wcos-shell-placeholder: the compositor ended")
+            self.buf += more
+        obj, word = struct.unpack_from("=II", self.buf)
+        body, self.buf = self.buf[8:word >> 16], self.buf[word >> 16:]
+        if (obj, word & 0xffff) == (1, 0):
+            sys.exit(f"wcos-shell-placeholder: the compositor refused: {body[12:]!r}")
+        if (obj, word & 0xffff) == (self.registry, 0):
+            name, n = struct.unpack_from("=II", body)
+            self.globals[body[8:7 + n].decode()] = name
+        return obj, word & 0xffff, body
+
+    def sync(self, handle=lambda *e: None):
+        done = self.make(1, 0)
+        while (e := self.event())[0] != done:
+            handle(*e)
+
+    def bind(self, interface):
+        n, raw = self.new(), interface.encode() + b"\0"
+        self.send(self.registry, 0, struct.pack("=II", self.globals[interface], len(raw))
+                  + raw + b"\0" * (-len(raw) % 4) + struct.pack("=II", 1, n))
+        return n
+
+
+def main():
+    if len(sys.argv) > 1:
+        return
+    c = Client()
+    compositor, shm, base = c.bind("wl_compositor"), c.bind("wl_shm"), c.bind("xdg_wm_base")
+    surface = c.make(compositor, 0)
+    xdg = c.make(base, 2, surface)                                         # get_xdg_surface
+    top = c.make(xdg, 1)                                                   # get_toplevel
+    c.send(top, 11, struct.pack("=I", 0))                                  # set_fullscreen, any output
+    c.send(surface, 6)                                                     # commit
+    size, drawn = [0, 0], None
+
+    def handle(obj, op, body):
+        nonlocal drawn
+        if (obj, op) == (base, 0):
+            c.send(base, 3, body)                                          # pong
+        elif (obj, op) == (top, 0):
+            size[:] = struct.unpack_from("=II", body)
+        elif (obj, op) == (top, 1):
+            sys.exit(0)
+        elif (obj, op) == (xdg, 0):
+            c.send(xdg, 4, body)                                           # ack_configure
+            w, h = size[0] or 640, size[1] or 360
+            if drawn != (w, h):
+                draw(w, h)
+                drawn = (w, h)
+                return
+            c.send(surface, 6)
+
+    def draw(w, h):
+        fd = os.memfd_create("wcos-placeholder")
+        os.ftruncate(fd, w * h * 4)
+        with mmap.mmap(fd, w * h * 4) as m:
+            for left, right, rows in ((COLOURS[0], COLOURS[1], h // 2), (COLOURS[2], COLOURS[3], h - h // 2)):
+                m.write((struct.pack("=I", left) * (w // 2) + struct.pack("=I", right) * (w - w // 2)) * rows)
+        pool = c.new()
+        c.send(shm, 0, struct.pack("=II", pool, w * h * 4), fd)            # create_pool
+        os.close(fd)
+        buffer = c.make(pool, 0, 0, w, h, w * 4, 1)                        # XRGB8888
+        c.send(surface, 1, struct.pack("=III", buffer, 0, 0))
+        c.send(surface, 2, struct.pack("=IIII", 0, 0, w, h))
+        c.send(surface, 6)
+
+    while drawn is None:
+        handle(*c.event())
+    c.sync(handle)
+    print(f"WCOS-SHELL-PLACEHOLDER-READY {drawn[0]} {drawn[1]}", flush=True)
+    while True:
+        handle(*c.event())
+
+
+if __name__ == "__main__":
+    main()

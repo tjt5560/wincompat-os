@@ -1,0 +1,8 @@
+# The desktop's automatic sign-in (testing-only image, DN-0002). No password step exists here: systemd starts
+# the session for wcos-user directly. pam_systemd registers it with logind and creates /run/user/<uid>.
+auth     requisite pam_deny.so
+password requisite pam_deny.so
+account  required  pam_unix.so
+session  required  pam_limits.so
+session  required  pam_unix.so
+session  required  pam_systemd.so

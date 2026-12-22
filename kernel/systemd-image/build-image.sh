@@ -17,6 +17,10 @@
 #      amd64+i386, Debian Wine + python3-yara, Compat's launcher, sudo rule, wcos-wine binfmt entry,
 #      7zr.exe, read-only /usr/share/wcos/wine-prefix-template; ROOT_MB default 2816; keeps one .prev;
 #      see WINE_IN_SYSTEMD_IMAGE.md). Default: 0.
+#      WCOS_DESKTOP=1 (with WCOS_WINE=1) builds the testing-only desktop variant work/wcos-systemd-desktop.img
+#      (own rootfs dir work/rootfs-desktop, labwc session for wcos-user, no password; DN-0002). Its root
+#      label is WCOS-TEST-ONLY, which release packaging refuses. WCOS_SHELL_BIN=<path> installs that
+#      program as wcos-shell; without it a coloured placeholder is installed. Default: 0.
 #      WCOS_WINE_TEMPLATE=0 skips building /usr/share/wcos/wine-prefix-template (default: 1 when WCOS_WINE=1).
 #      IMG_OUT=<path> writes the image somewhere else (the Wine variant refuses the base/abtest names).
 set -euo pipefail
@@ -92,6 +96,9 @@ case "$AB_TEST" in ""|bootcheck|watchdog) ;; *) echo "AB_TEST must be bootcheck 
 [ -z "$AB_TEST" ] || IMG="$WORK/wcos-systemd-abtest.img"
 WCOS_WINE="${WCOS_WINE:-0}"
 case "$WCOS_WINE" in 0|1) ;; *) echo "WCOS_WINE must be 0 or 1"; exit 1;; esac
+WCOS_DESKTOP="${WCOS_DESKTOP:-0}"
+case "$WCOS_DESKTOP" in 0|1) ;; *) echo "WCOS_DESKTOP must be 0 or 1"; exit 1;; esac
+[ "$WCOS_DESKTOP$WCOS_WINE" != 10 ] || { echo "WCOS_DESKTOP=1 needs WCOS_WINE=1"; exit 1; }
 WCOS_WINE_TEMPLATE="${WCOS_WINE_TEMPLATE:-1}"
 case "$WCOS_WINE_TEMPLATE" in 0|1) ;; *) echo "WCOS_WINE_TEMPLATE must be 0 or 1"; exit 1;; esac
 ESP_PART="$WORK/esp.part"; ROOT_PART="$WORK/root.part"; ARCHS=""; DEF_ROOT_MB=1536
@@ -100,11 +107,21 @@ if [ "$WCOS_WINE" = 1 ]; then
   DIR="$WORK/rootfs-wine"; IMG="$WORK/wcos-systemd-wine.img"; DEF_ROOT_MB=2816
   ESP_PART="$WORK/esp-wine.part"; ROOT_PART="$WORK/root-wine.part"; ARCHS="amd64,i386"
 fi
+ROOT_LABEL=wcosroot
+if [ "$WCOS_DESKTOP" = 1 ]; then
+  DIR="$WORK/rootfs-desktop"; IMG="$WORK/wcos-systemd-desktop.img"
+  ESP_PART="$WORK/esp-desktop.part"; ROOT_PART="$WORK/root-desktop.part"
+  ROOT_LABEL=WCOS-TEST-ONLY   # kernel/preview/check_test_only.py refuses this label
+fi
 IMG="${IMG_OUT:-$IMG}"
 case "$IMG" in /*) ;; *) IMG="$PWD/$IMG";; esac
 if [ "$WCOS_WINE" = 1 ]; then
   case "$(basename "$IMG")" in wcos-systemd.img|wcos-systemd-abtest.img)
     echo "refusing: WCOS_WINE=1 must not write $IMG (base/abtest image)"; exit 1;; esac
+fi
+if [ "$WCOS_DESKTOP" = 1 ]; then
+  case "$(basename "$IMG")" in *desktop*) ;; *)
+    echo "refusing: WCOS_DESKTOP=1 needs \"desktop\" in the image name, not $IMG"; exit 1;; esac
 fi
 KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
 SUITE="${DEBIAN_SUITE:-trixie}"; MIRROR="${MIRROR:-http://deb.debian.org/debian}"
@@ -126,6 +143,7 @@ PKGS="systemd,systemd-sysv,udev,systemd-boot-efi,systemd-boot,dbus,util-linux,mo
 # launcher rule, python3-yara so Security's rules (already installed by install-security.sh) are used.
 WINE_PKGS="wine,wine64,wine32:i386,fonts-dejavu-core,sudo,python3-yara"
 [ "$WCOS_WINE" != 1 ] || PKGS="$PKGS,$WINE_PKGS"
+[ "$WCOS_DESKTOP" != 1 ] || PKGS="$PKGS,$("$HERE/desktop/install-desktop.sh" --packages)"
 WD="$HERE/wine"; L="$ROOT/compat/launcher"; APP7="$ROOT/kernel/boot/work/apps/7zr.exe"
 WINE_TPL="$ROOT/kernel/boot/build-wine-prefix-template.sh"
 if [ "$WCOS_WINE" = 1 ]; then
@@ -226,6 +244,9 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  kernel=$KERNEL"
   echo "  krelease=$GPU_SYSEXT_KRELEASE"
   echo "  wcos_wine=$WCOS_WINE"
+  echo "  wcos_desktop=$WCOS_DESKTOP"
+  echo "  root_label=$ROOT_LABEL"
+  echo "  packages=$PKGS"
   if [ -n "$GPU_SYSEXT" ]; then
     echo "  gpu_sysext=$GPU_SYSEXT"
     echo "  gpu_sysext_dest=/var/lib/extensions/$(basename "$GPU_SYSEXT")"
@@ -338,6 +359,7 @@ if [ -n "$GPU_SYSEXT" ]; then
   sudo install -o root -g root -m 0644 "$GPU_SYSEXT" "$DIR/var/lib/extensions/$(basename "$GPU_SYSEXT")"
   sudo chroot "$DIR" systemctl enable systemd-sysext.service
 fi
+[ "$WCOS_DESKTOP" != 1 ] || "$HERE/desktop/install-desktop.sh" "$DIR"
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 # Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf
 sudo chroot "$DIR" systemctl mask nftables.service
@@ -426,9 +448,9 @@ fi
 sudo rm -f "$ROOT_PART"; sudo truncate -s "${ROOT_MB}M" "$ROOT_PART"
 # Wine variant only: 1% reserved blocks instead of 5% (about 113 MiB more usable by wcos-app)
 if [ "$WCOS_WINE" = 1 ]; then
-  sudo mkfs.ext4 -q -F -m 1 -L wcosroot -d "$DIR" "$ROOT_PART"
+  sudo mkfs.ext4 -q -F -m 1 -L "$ROOT_LABEL" -d "$DIR" "$ROOT_PART"
 else
-  sudo mkfs.ext4 -q -F -L wcosroot -d "$DIR" "$ROOT_PART"
+  sudo mkfs.ext4 -q -F -L "$ROOT_LABEL" -d "$DIR" "$ROOT_PART"
 fi
 
 # 5) GPT disk: 1 MiB, ESP, root (x86-64 root type from the discoverable partitions spec), 1 MiB.
@@ -449,7 +471,15 @@ sudo dd if="$ESP_PART" of="$IMG" bs=1M seek=1 conv=notrunc,sparse status=none
 sudo dd if="$ROOT_PART" of="$IMG" bs=1M seek=$((1+ESP_MB)) conv=notrunc,sparse status=none
 sudo rm -f "$ESP_PART" "$ROOT_PART"
 sudo chown "$(id -u):$(id -g)" "$IMG"
+if [ "$WCOS_DESKTOP" = 1 ]; then
+  sudo chroot "$DIR" dpkg-query -W -f '${source:Package} ${source:Version} ${binary:Package}\n' | sort > "$IMG.packages.txt"
+fi
 if [ "${KEEP_ROOTFS:-1}" != 1 ]; then sudo rm -rf "$DIR"; fi
 echo "image: $IMG (${TOTAL_MB} MB apparent, $(du -sm "$IMG" | cut -f1) MB on disk), work/ total $(sudo du -sm "$WORK" | cut -f1) MB, built in $(( $(date +%s) - start ))s"
 echo "cmdline: $CMDLINE"
 [ "$WCOS_WINE" != 1 ] || echo "wine image sha256: $(sha256sum "$IMG" | cut -d' ' -f1)"
+if [ "$WCOS_DESKTOP" = 1 ]; then
+  # Never finish with an unmarked desktop image: release packaging relies on the label.
+  rc=0; python3 "$ROOT/kernel/preview/check_test_only.py" "$IMG" || rc=$?
+  [ "$rc" = 1 ] || { echo "the desktop image isn't marked test-only (check returned $rc): deleting it"; rm -f "$IMG"; exit 1; }
+fi

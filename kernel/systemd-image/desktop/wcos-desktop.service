@@ -1,0 +1,29 @@
+# Testing-only desktop session: signs wcos-user in without a password (DN-0002).
+[Unit]
+Description=WCOS desktop (testing only)
+Documentation=file:///usr/share/wcos/labwc/rc.xml
+After=systemd-user-sessions.service systemd-logind.service dbus.service getty@tty1.service plymouth-quit.service
+Wants=systemd-logind.service dbus.service
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+User=wcos-user
+WorkingDirectory=~
+PAMName=wcos-desktop
+# tty1 only names the screen for logind. Input is null, so it never becomes a controlling terminal that a
+# Windows app could inherit and type into.
+TTYPath=/dev/tty1
+StandardInput=null
+StandardOutput=journal+console
+StandardError=journal
+Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=1
+Environment=LIBSEAT_BACKEND=logind WLR_RENDERER=pixman GSK_RENDERER=cairo
+ExecStart=/usr/bin/labwc -C /usr/share/wcos/labwc -S /usr/libexec/wcos/wcos-desktop-session
+# labwc exits 0 when its -S command ends, so on-failure wouldn't bring the desktop back.
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=graphical.target
