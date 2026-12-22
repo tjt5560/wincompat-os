@@ -22,13 +22,15 @@ Pre-exec, before Wine maps the PE:
   directly, with no helper. A Windows app that starts another exe would skip the hook, so on this
   path `wcos-run` scans the child exe itself before `exec`ing wine (section 10.4). This only covers a
   child that the kernel executes, such as from a Unix script. A Windows program started with Wine's own
-  `CreateProcess` most likely never reaches `wcos-run`, so it isn't scanned (see the M2 note below).
+  `CreateProcess` never reaches `wcos-run`, so it isn't scanned (see the M2 note below).
 - **Direct Wine in the test guest.** The Wine guest test image runs `wine` directly without the
   launcher. That path has no hook in M1; it is a test image, not the product path.
 - **M2 correction (Dec 22, 2026).** This document used to say that a `FAN_OPEN_EXEC_PERM` check in M2 would
-  close the remaining gaps. It most likely won't: that event is for files the kernel executes, and Wine's loader
-  opens the Windows program as an ordinary file. `FAN_OPEN_PERM` covers ordinary opens (DLLs too) but fires much
-  more often. The choice is open. This comes from how Wine and fanotify work, and has not been tested in our guest.
+  close the remaining gaps. It won't: that event is for files the kernel executes, and Wine's loader opens the
+  Windows program as an ordinary file. `FAN_OPEN_PERM` covers ordinary opens (DLLs too) but fires much more often.
+  The choice is open. Measured on the test PC's Debian with our Wine version (10.0~repack-6) and the matching
+  notify-only events: a program, the program it started and a DLL it loaded all got ordinary opens and no execute
+  opens, in 3 of 3 runs. See `compat/launcher/guest/child-start/`. Not yet repeated on our kernel in the guest.
 - **Later milestones:** M2 adds a kernel-side check, hook not chosen yet (see above). Hooks on DLL loads
   and file opens inside Wine, and an AMSI-style provider for buffers, are future work.
 

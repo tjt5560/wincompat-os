@@ -212,14 +212,17 @@ so if the clean-room `wcos-pe` handler is also registered for MZ, whichever was 
 (see `docs/compat/WINE_INTEGRATION.md`); disable one with `echo 0 > …/<name>`. Every exe launched from a shell is a
 separate scope, `app-<id>.scope` per exe path.
 
-Recursion guard: a Windows app that starts another program (Wine `CreateProcess` → exec of a Unix path, or a user
-script run from inside the app) hits binfmt again, now inside `/wcos.slice/app-X.scope`. `wcos-run` reads
+Recursion guard: a Windows app that makes the kernel execute an exe (for example through a Unix script it runs)
+hits binfmt again, now inside `/wcos.slice/app-X.scope`. `wcos-run` reads
 `/proc/self/cgroup` — set by the kernel, not spoofable like an environment variable — and when it matches
 `^0::/wcos.slice/app-[a-z0-9_-]+\.scope$` it `exec`s `/usr/bin/wine <exe> args` at once: no sudo, no new scope, same
 uid, same firewall rules as the parent. Child processes thus **inherit the parent's confinement**, which is the right
 default (a sandboxed app must not get a different, possibly looser id by spawning a sibling). The wineserver scope and
 ordinary login sessions do not match the guard. (Inside the scope, `WCOS_RUN_PROC_CGROUP` is ignored; it only exists
 for `--dry-run` tests.)
+
+A Windows program started with Wine's own `CreateProcess` doesn't hit binfmt, so `wcos-run` never sees it and it isn't
+scanned. It should stay in the parent's scope, but we haven't checked that in the guest (`SCAN_HOOK.md` section 1).
 
 ## 8. Firewall ordering (for the security suite)
 
