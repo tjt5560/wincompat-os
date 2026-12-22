@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.dont_write_bytecode = True
@@ -25,6 +26,16 @@ class OpenHook(unittest.TestCase):
                 m = g.LINE.search(r.stdout)
                 self.assertEqual((r.returncode, m[1], m[5]), (rc, "none", str(rc)))
             self.assertEqual(subprocess.run([exe, "wrong", t, "/bin/true"], capture_output=True).returncode, 100)
+
+    def test_background_process_does_not_hold_up_a_run(self):
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["gcc", "-O2", "-o", t + "/open_hook", D / "open_hook.c"], check=True)
+            g.DIR, g.AS_USER, g.CASES = t, [], {"bg": ["/bin/sh", "-c", "sleep 8 & echo hi"]}
+            start = time.monotonic()
+            out, ms, line = g.run("bg", "none")
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertIn("hi\n", out)
+            self.assertIn("mode=none", line)
 
     def test_summary(self):
         rows = {("a", "none"): [100, 300, 200], ("a", "open"): [250, 210, 220]}

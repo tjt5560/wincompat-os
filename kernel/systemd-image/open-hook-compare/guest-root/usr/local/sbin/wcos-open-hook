@@ -5,6 +5,7 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 
 DIR = "/opt/wcos-open-hook"
 AS_USER = ["/usr/sbin/runuser", "-u", "wcos-user", "--"]
@@ -28,12 +29,16 @@ def summary(rows):
 
 
 def run(case, mode):
-    r = subprocess.run([DIR + "/open_hook", mode, DIR] + AS_USER + CASES[case], capture_output=True, text=True,
-                       cwd="/", timeout=600)
-    m = LINE.search(r.stdout)
+    # A file, not a pipe: Wine's background processes keep a pipe open after the program has ended.
+    with tempfile.TemporaryFile() as f:
+        r = subprocess.run([DIR + "/open_hook", mode, DIR] + AS_USER + CASES[case], stdin=subprocess.DEVNULL,
+                           stdout=f, stderr=subprocess.STDOUT, cwd="/", timeout=600)
+        f.seek(0)
+        out = f.read().decode(errors="replace").replace("\r", "")
+    m = LINE.search(out)
     if not m or r.returncode:
-        raise RuntimeError("%s %s failed rc=%s: %s" % (case, mode, r.returncode, (r.stdout + r.stderr)[-400:]))
-    return r.stdout, int(m[2]), m[0]
+        raise RuntimeError("%s %s failed rc=%s: %s" % (case, mode, r.returncode, out[-400:]))
+    return out, int(m[2]), m[0]
 
 
 def main():
