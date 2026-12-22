@@ -1,8 +1,11 @@
-# Phase 2 sign-off record (runs done, waiting for the Coordinator's decision)
+# Phase 2 sign-off record (signed off 2026-12-22)
 
 **Result:** all ten listed apps passed in all six runs, three on each machine, on the same image. All 24 corpus apps passed
 on the test PC. On the box 23 of 24 did: DB Browser crashed in all three runs.
-**Decision (Coordinator):** _blank_
+**Decision (Coordinator), 2026-12-22 08:24 ET: Phase 2 is signed off.** All five exit criteria are met as recorded below.
+What was signed off is that this image runs the corpus apps under the conditions stated here, not that they ship in it.
+DB Browser is "Unstable": it passes with hardware acceleration and crashed in 3 of 3 emulated runs. That stays an open
+issue. Criterion 1 rests on the older test root disk and was not rerun on the box at the sign-off commit.
 
 The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phase 2", which stays the authority.
 Drafted 2026-12-22 (America/Toronto). "Evidence today" is what existed before the sign-off run.
@@ -64,6 +67,9 @@ run, even if the ten listed apps pass.
 
 ## Open gap
 
+- **Closed 2026-12-22 by `aecbeab`.** The page now has a column per machine with the sign-off results, DB Browser is
+  "Unstable", and the test fails if an app that failed a listed image run still shows as "Works". The "latest verified
+  guest check" text for the other apps still cites older runs, and the page says so. The original gap was:
 - **"Latest status".** The page's rows cite older runs on `ccb315dc`. It lists DB Browser as "Works", with the
   emulation crash under "Open issues". The rows need updating from the sign-off run.
 
@@ -101,5 +107,5 @@ run, even if the ten listed apps pass.
 | 1 | Met on the test PC at the sign-off commit, on the older test root disk. Not rerun on the box |
 | 2 | Met, with the list fixed beforehand |
 | 3 | Met on both machines, on the preview image |
-| 4 | The staleness test passes and all 24 apps are listed. The rows still need the sign-off results, see "Open gap" |
+| 4 | Met. All 24 apps are listed with both machines' sign-off results (`aecbeab`), and the staleness test passes |
 | 5 | Met, with one unrelated failure in the same run |

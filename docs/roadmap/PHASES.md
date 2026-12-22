@@ -91,7 +91,12 @@ Tracked as a next action in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md) (after the tea
 
 ---
 
-## Current Status (as of 2026-12-16 20:45 EST)
+## Current Status (as of 2026-12-22 08:24 ET)
+
+**WCOS is in Phase 3 (Desktop Shell v1). Phase 2 (Core Compatibility Expansion) was closed on 2026-12-22** with the
+Coordinator's sign-off. Evidence and known limits: [PHASE2_SIGNOFF.md](PHASE2_SIGNOFF.md).
+
+### Status as of 2026-12-16 20:45 EST (kept for history)
 
 **WCOS is in Phase 2 (Core Compatibility Expansion). Phase 1 (Reliable Guest Environment) was
 closed on 2026-12-16** with the Coordinator's sign-off ([decision note D-0038](../decisions/D-0038-phase1-closed.md)).
@@ -189,8 +194,8 @@ Started early (Phase 2 work):
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
-| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 20/20 corpus entries Works (incl. 32-bit GUI & console), 3/3 consecutive runs on both machines, Compatibility Center staleness test & `make phase2-check` 8/8 PASS; full non-root test PC suite rerun pending after late-evening fixes | est. mid-Dec 2026 to late Dec 2026 |
-| 3 | Desktop Shell v1 | Not started (mockup only; KDE Plasma research in progress) | est. Jan to Mar 2027 |
+| 2 | Core Compatibility Expansion | **Closed 2026-12-22**: ten listed apps passed 3 of 3 runs on the same image on both machines; all 24 on the test PC, 23 of 24 on the box (DB Browser crashes under emulation). See [PHASE2_SIGNOFF.md](PHASE2_SIGNOFF.md) | mid-Dec 2026 to 2026-12-22 |
+| 3 | Desktop Shell v1 | **Current** since 2026-12-22: toolkit chosen (GTK 4 from Rust); first taskbar and desktop test image in progress, no exit criterion met yet | est. Jan to Mar 2027 |
 | 4 | Security & Updates Hardening | Not started as a phase (prototypes run in the test image) | est. Feb to Apr 2027 |
 | 5 | Installer & Dual-Boot Excellence | Not started (spec only) | est. Apr to Jun 2027 |
 | 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
@@ -281,7 +286,7 @@ for outside testers after Phase 5 (est. ~mid 2027).
 
 ---
 
-## Phase 2: Core Compatibility Expansion (current)
+## Phase 2: Core Compatibility Expansion (closed 2026-12-22)
 
 **Goal:** the everyday Windows apps in the decided order run reliably, 32-bit support is
 confirmed, and users can see compatibility status.
@@ -321,7 +326,7 @@ checks may run earlier in the root guest.
 
 ---
 
-## Phase 3: Desktop Shell v1
+## Phase 3: Desktop Shell v1 (current)
 
 **Goal:** a usable daily desktop that feels Windows-like and polished.
 
@@ -506,3 +511,4 @@ starting point.
 - **2026-12-15 21:00 ET:** Phase 1 exit 1 recorded as met under KVM on the test PC and exit 6 as met
   on both machines; all six Phase 1 exits now have recorded runs, with the formal close still to be
   confirmed. Status tables and Phase 1 status line updated.
+- **2026-12-22 08:24 ET:** Phase 2 closed; Phase 3 marked as the current phase.
