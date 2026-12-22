@@ -56,6 +56,7 @@ class Options(unittest.TestCase):
     def test_no_screen_capture_or_x_server(self):
         names = EXTRA.split(",")
         self.assertIn("labwc", names)
+        self.assertIn("fonts-wine", names)
         self.assertFalse({"grim", "xwayland", "xserver-xorg", "seatd"} & set(names))
 
 

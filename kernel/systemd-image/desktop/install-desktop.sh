@@ -8,7 +8,7 @@
 # screen with colours so that a screenshot test can tell a drawn screen from a blank one.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
-PKGS="libpam-systemd,dbus-user-session,labwc,libegl1,libgles2,libgl1-mesa-dri,libgtk-4-1,libgtk4-layer-shell0,at-spi2-core,fonts-inter"
+PKGS="libpam-systemd,dbus-user-session,labwc,libegl1,libgles2,libgl1-mesa-dri,libgtk-4-1,libgtk4-layer-shell0,at-spi2-core,fonts-inter,fonts-wine"
 if [ "${1:-}" = --packages ]; then echo "$PKGS"; exit 0; fi
 DIR="${1:?usage: install-desktop.sh --packages | --check | ROOTFS}"
 die() { echo "install-desktop: $*" >&2; exit 1; }
