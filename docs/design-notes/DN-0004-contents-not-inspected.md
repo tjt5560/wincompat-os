@@ -97,7 +97,8 @@ Wine opens the file itself and our launcher never sees it. DLLs aren't scanned e
 The check planned for M2, `FAN_OPEN_EXEC_PERM`, wouldn't catch it. It fires when Linux executes a file, and Compat measured that Wine
 only opens these files: a program, the program it started and a DLL got ordinary opens and no execute opens in 3 of 3 runs, with our
 Wine version on the test PC's own kernel ([scan hook notes](../compat/SCAN_HOOK.md)). `FAN_OPEN_PERM` covers ordinary opens, DLLs
-included, but fires far more often. The test still has to be repeated on our kernel and the cost measured before the M2 hook is chosen.
+included, but fires far more often. The guest showed the same on our kernel. The cost still has to be measured before the M2 hook is
+chosen ([DN-0005](DN-0005-scan-on-open.md)).
 
 `.msi` files don't reach the scanner through the launcher today, because it refuses anything that isn't a Windows program. The `msi`
 value covers other scans. Opening them through `msiexec` would need its own scan of the package first.

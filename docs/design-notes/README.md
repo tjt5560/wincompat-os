@@ -27,3 +27,4 @@ the trailer "No-Test: docs only".
 | [DN-0002](DN-0002-desktop-image.md) | Image that boots to a desktop | Kernel | in objection round |
 | [DN-0003](DN-0003-app-isolation.md) | Keeping Windows apps apart on the desktop | Kernel | accepted |
 | [DN-0004](DN-0004-contents-not-inspected.md) | Saying when a file's contents weren't inspected | Security | accepted |
+| [DN-0005](DN-0005-scan-on-open.md) | Scanning programs and DLLs as they are opened | Security | in objection round |
