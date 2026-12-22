@@ -53,4 +53,4 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 
 ## Open issues
 
-- `sqlitebrowser-3.13.1-x86`: Crashes under emulation (box TCG, -cpu max) in 2 of 2 full runs on 2026-12-21, failing sqlitebrowser-x86-window and sqlitebrowser-x86-close. The same overlay passed in 3 of 3 KVM boots. Most likely a QEMU AVX2 emulation fault; not confirmed yet. Record: [testing/regression/RUN_20261221-box-tcg-flac-x64-42of44-ccb315dc.md](../../testing/regression/RUN_20261221-box-tcg-flac-x64-42of44-ccb315dc.md)
+- `sqlitebrowser-3.13.1-x86`: Crashes at times under emulation with -cpu max: both full box runs on 2026-12-21, and 2 of 6 launches on 2026-12-22. It passed in one box run with AVX2 off, one with no AVX (-cpu Westmere, all 24 apps passed), and 3 of 3 KVM boots. Most likely a QEMU AVX2 emulation fault; no backtrace yet. Record: [testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md](../../testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md)
