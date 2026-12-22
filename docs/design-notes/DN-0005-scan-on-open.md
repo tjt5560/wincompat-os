@@ -4,7 +4,7 @@
 - date: 2026-12-22
 - proposing team: Security
 - teams affected: Kernel, Compat, Shell, Testing
-- status: in objection round
+- status: accepted 2026-12-22
 
 ## Problem
 
@@ -122,7 +122,7 @@ against a gate crash. The interim choice would be to let the opens through and f
   Wine, and it runs inside the app's own process, so a hostile app can skip it. It is the fallback if `FAN_OPEN_PERM` is too slow.
 - **`FAN_PRE_ACCESS`** (waits on read or memory mapping instead of open). `wineserver` also reads program headers, so it would freeze
   in the same way, with more events.
-- **Scan only after a file is written.** Never freezes an app, but a file can be used before its scan ends. Kept as preparation only.
+- **Scan only after a file is written.** Never freezes an app, but a file can be used before its scan ends. Required as preparation (see the ruling), not as a replacement.
 - **BPF-LSM.** It can deny quickly from a list but can't wait for a scan.
 
 ## Tests
@@ -157,4 +157,11 @@ Shipped with the code, all in the guest:
 
 ## Coordinator ruling
 
-Pending.
+Accepted, Dec 22, 2026, with `FAN_OPEN_PERM`. It is the only hook that sees the second program and the DLL.
+
+- **Measured in an emulated guest, median start time:** 7-Zip +4.1%, the parent and child test +7.7%. This doesn't include scanning.
+- **The freeze is real:** holding one DLL open for 2 s froze a second app for about 2 s in all three tries. Scanning files in the
+  background after they are written is therefore required, not optional.
+- **Self-check:** at most 6.2 ms idle and 10.7 ms busy in the emulated guest, against the 2,000 ms limit.
+- **Folders apps can write to move to a third partition**, as Kernel proposed.
+- **The gate stays off by default** until that partition exists and every test above passes, including all 24 apps and a real installer.
