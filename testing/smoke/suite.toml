@@ -259,6 +259,16 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
 
+# Compat's wcos-open: "Try anyway", and the notice after two crashes in 10 minutes. Starts no Windows app.
+[[test]]
+name = "compat.wcos-open-unit"
+cmd = "python3 compat/launcher/tests/test_open.py"
+expect_stdout = ["test_open: OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
 # Compat's script for emulated app runs with a chosen CPU model. Uses a stand-in for QEMU; boots nothing.
 [[test]]
 name = "compat.overlay-boot"
@@ -918,7 +928,7 @@ tags = ["fast", "compat"]
 timeout = 120
 
 # Shell M1 P11: no ad wording or web addresses in the desktop shell's own text. Only half of Phase 3 exit 5: the network
-# half runs the real shell (testing/smoke/shell_quiet.py without --scan-only). Exit 77 until shell/native is committed.
+# half is shell.quiet-live below.
 [[test]]
 name = "shell.no-ads-text"
 cmd = "python3 testing/smoke/shell_quiet.py --scan-only"
@@ -927,3 +937,24 @@ forbid_stdout = ["FAIL", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 60
+
+# The real shell in a session without a screen. Both need the built shell: set WCOS_SHELL_BIN to its path, or they skip.
+# No network request in a desktop session, and no ad text in the taskbar, Start or search (Phase 3 exit 5).
+[[test]]
+name = "shell.quiet-live"
+cmd = "python3 testing/smoke/shell_quiet.py"
+expect_stdout = ["SHELL-QUIET: PASS"]
+forbid_stdout = ["FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["slow", "shell"]
+timeout = 300
+
+# The three themes switch without a restart, compared by screenshot (Phase 3 exit 3).
+[[test]]
+name = "shell.themes-live"
+cmd = "python3 testing/smoke/shell_themes.py"
+expect_stdout = ["SHELL-THEMES: PASS"]
+forbid_stdout = ["FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["slow", "shell"]
+timeout = 300

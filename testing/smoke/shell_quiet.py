@@ -29,15 +29,11 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "shell/native/src"
-SESSION = ROOT / "shell/session"
-BINARY = ROOT / "shell/native/target/release/wcos-shell"
-INSTALLED = "/usr/libexec/wcos/wcos-shell"
-TOOLS = ("labwc", "dbus-daemon", "wtype")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import shell_session as session  # noqa: E402
+from shell_session import BINARY, ROOT, SESSION, SOURCE  # noqa: E402
 
 # The Start menu's optional "Recommended" section isn't an ad: P4 and P5 cover it, so that word isn't here.
 AD = re.compile(r"\b(ads?|advert\w*|sponsor\w*|promot\w+|suggested|tips?|did you know|upgrade|premium|subscri\w+|"
@@ -175,81 +171,45 @@ json.dump(out, sys.stdout)
 
 def inside(binary, out, idle):
     """Runs the session. Everything started here is under the guard."""
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix="wcos-quiet-"))
-    problems, procs, log = [], [], out / "session.log"
-    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
-    env.update(HOME=str(tmp), XDG_RUNTIME_DIR=str(tmp), XDG_CONFIG_HOME=str(tmp / "config"), WLR_BACKENDS="headless",
-               WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman", GSK_RENDERER="cairo", WCOS_SHELL_CMD=str(binary),
-               WCOS_APP_DISPLAY_CMD="/bin/true", DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={tmp}/no-system-bus")
-
-    def wait(pattern, limit=20):
-        for _ in range(limit * 10):
-            if re.search(pattern, log.read_text(errors="replace"), re.M):
-                return True
-            time.sleep(0.1)
-        problems.append(f"never saw {pattern} in the session's output")
-        return False
+    problems = []
 
     def look(state, must_have):
         time.sleep(1)
-        r = subprocess.run([sys.executable, "-c", READ_TEXT, pathlib.Path(binary).name], env=env, capture_output=True,
+        r = subprocess.run([sys.executable, "-c", READ_TEXT, binary.name], env=desk.env, capture_output=True,
                            text=True, timeout=30)
         texts = json.loads(r.stdout) if r.returncode == 0 and r.stdout else []
         if shutil.which("grim"):
-            subprocess.run(["grim", str(out / f"{state}.png")], env=env, capture_output=True, timeout=30)
+            desk.run("grim", out / f"{state}.png")
         if must_have not in texts:
             problems.append(f"{state}: {must_have!r} isn't in the shell's text: {texts[:12]} {r.stderr[-200:]}")
         problems.extend(f"{state}: {p}" for p in ad_words(texts))
         print(f"  {state}: read {len(texts)} texts", flush=True)
     try:
-        bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], env=env, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        procs.append(bus)
-        env["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().strip()
-        shutil.copytree(SESSION / "labwc", tmp / "labwc")
-        with open(log, "w") as f:
-            labwc = subprocess.Popen(["labwc", "-C", str(tmp / "labwc"), "-S", str(SESSION / "wcos-desktop-session")],
-                                     env=env, stdout=f, stderr=subprocess.STDOUT)
-        procs.append(labwc)
-        if wait(r"^WCOS-SHELL-READY \d+ \d+ \d+ \d+\s*$"):
-            env["WAYLAND_DISPLAY"] = next(p.name for p in tmp.glob("wayland-*") if p.suffix != ".lock")
+        with session.Session(binary, out) as desk:
+            desk.ready()
             look("taskbar", "Start")
-            subprocess.run([str(binary), "--toggle-start"], env=env, timeout=20)
-            if wait(r"^WCOS-SHELL-START-OPEN \d+ \d+ \d+ \d+\s*$"):
-                look("start", "Search")
-                # The keyboard exists only while wtype runs, so give the shell a moment to notice it before typing.
-                subprocess.run(["wtype", "-s", "1000", "weather"], env=env, timeout=20)
-                look("search", "weather")
-                subprocess.run(["wtype", "-s", "500", "-k", "Escape"], env=env, timeout=20)
-            window = subprocess.Popen([sys.executable, "-c", "import gi; gi.require_version('Gtk', '4.0')\n"
-                                       "from gi.repository import Gtk, GLib\nGtk.init()\n"
-                                       "Gtk.Window(title='Quiet check').present()\nGLib.MainLoop().run()"], env=env)
-            procs.append(window)
+            desk.open_start()
+            look("start", "Search apps")
+            # The keyboard exists only while wtype runs, so give the shell a moment to notice it before typing.
+            desk.run("wtype", "-s", "1000", "weather")
+            look("search", "weather")
+            desk.run("wtype", "-s", "500", "-k", "Escape")
+            desk.open_window("Quiet check")
             time.sleep(2)
             look("window", "Quiet check")
             time.sleep(idle)
-            if labwc.poll() is not None:
+            if desk.labwc.poll() is not None:
                 problems.append("the session ended while it was being watched")
     except (OSError, StopIteration, ValueError, subprocess.SubprocessError) as e:
         problems.append(repr(e))
-    finally:
-        for p in reversed(procs):
-            p.terminate()
-            try:
-                p.wait(5)
-            except subprocess.TimeoutExpired:
-                p.kill()
-        shutil.rmtree(tmp, ignore_errors=True)
     for p in problems:
         print(f"  problem: {p}", flush=True)
     return 1 if problems else 0
 
 
 def missing():
-    found = [t for t in TOOLS if not shutil.which(t)]
-    r = subprocess.run([sys.executable, "-c", "import pyatspi, gi; gi.require_version('Gtk', '4.0')"],
-                       capture_output=True)
-    return found + (["python3-pyatspi and GTK 4 for Python"] if r.returncode else [])
+    r = subprocess.run([sys.executable, "-c", "import pyatspi"], capture_output=True)
+    return session.missing("wtype") + (["python3-pyatspi"] if r.returncode else [])
 
 
 def live(binary, out, idle):

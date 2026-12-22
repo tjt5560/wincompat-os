@@ -390,6 +390,20 @@ unit tests run.
 QEMU_ACCEL=kvm python3 testing/smoke/desktop_window.py --image IMAGE    # exit 77 without an image
 ```
 
+## Switching themes and scrolling (`smoke/shell_themes.py`, `smoke/shell_scroll.py`)
+
+Phase 3 exits 3 and 4. Their unit tests use small stand-in shells.
+
+`shell_themes.py` runs the shell in a session without a screen and switches Aurora, Glass Silk, Dusk Ridges and back to
+Aurora by replacing `shell.conf`, with Start open. The taskbar and Start must look clearly different in each theme, look
+the same after switching back, and match a shell that starts in that theme. The shell may start only once. It needs a
+shell that reads `theme = aurora`, `glass-silk` or `dusk-ridges` and prints `WCOS-SHELL-THEME <name>` once it is drawn.
+
+`shell_scroll.py` scrolls Start's app list with a virtual touchpad and records when each frame reached the screen, as
+the display server reports it. Without a real screen it only tries out the measurement and exits 77: an emulated or
+virtual screen can't prove 60 fps. For proof, run it with `--real-display` from a text console on a real machine. That
+mode hasn't been tried yet. `results.json` keeps the machine, graphics driver, screen mode and every frame time.
+
 ## No ads and no network requests by the shell (`smoke/shell_quiet.py`)
 
 Phase 3 exit 5. `--scan-only` reads the shell's source text and is in the fast suite. Without it, the real shell runs in

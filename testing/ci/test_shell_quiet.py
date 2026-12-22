@@ -26,8 +26,8 @@ def show(title, *widgets):
     w.set_child(box); w.present(); return w
 def run(app, cmd):
     if "--toggle-start" in cmd.get_arguments():
-        entry = Gtk.SearchEntry(placeholder_text="Search")
-        entry.update_property([Gtk.AccessibleProperty.LABEL], ["Search"])
+        entry = Gtk.SearchEntry(placeholder_text="Search apps")
+        entry.update_property([Gtk.AccessibleProperty.LABEL], ["Search apps"])
         show("Start menu", entry, Gtk.Label(label="Upgrade to Premium" if MODE == "ad" else "Apps"))
         entry.grab_focus()
         print("WCOS-SHELL-START-OPEN 0 0 10 10", flush=True)
