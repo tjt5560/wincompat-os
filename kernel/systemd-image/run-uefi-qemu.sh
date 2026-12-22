@@ -14,6 +14,7 @@
 #      QEMU_STALL_SECS=N (default 0 = off): if the serial log has not grown for N s, dump the CPU
 #      state to "$QEMU_LOG.stall" via a private HMP socket and send system_reset (at most
 #      QEMU_STALL_MAX times, default 3). Added after one rare post-watchdog-reset boot stall under TCG.
+# Every run also writes "$QEMU_LOG.host" if the host paused, or the serial log was quiet for 15 s (host-watch.py).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 EXTRA_UNITS="${WCOS_EXTRA_UNITS:-}"
@@ -31,8 +32,8 @@ if [ "${WCOS_LOG_LOCKED:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
 fi
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 RUN="$WORK/run-$(date +%Y%m%d-%H%M%S)-$$"; mkdir -p "$RUN"
-WATCHER=""
-cleanup() { [ -z "$WATCHER" ] || kill "$WATCHER" 2>/dev/null || true; [ "${KEEP_RUN:-0}" = 1 ] || rm -rf "$RUN"; }
+WATCHER=""; HOSTWATCH=""
+cleanup() { [ -z "$WATCHER" ] || kill "$WATCHER" 2>/dev/null || true; [ -z "$HOSTWATCH" ] || kill "$HOSTWATCH" 2>/dev/null || true; [ "${KEEP_RUN:-0}" = 1 ] || rm -rf "$RUN"; }
 trap cleanup EXIT
 cp "$VARS" "$RUN/OVMF_VARS_4M.fd"
 qemu-img create -q -f qcow2 -b "$IMG" -F raw "$RUN/overlay.qcow2"
@@ -57,6 +58,10 @@ if [ "$STALL" -gt 0 ]; then
   python3 "$HERE/stall-watch.py" "$RUN/mon.sock" "$LOG" "$STALL" "${QEMU_STALL_MAX:-3}" "$LOG.stall" &
   WATCHER=$!
 fi
+# Host-side record of odd moments (machine paused, QEMU blocked or spinning), so a guest stall can be explained.
+rm -f "$LOG.host"; SOCK=""; [ "$STALL" -gt 0 ] && SOCK="$RUN/mon.sock"
+python3 "$HERE/host-watch.py" "$RUN/overlay.qcow2" "$LOG" "$LOG.host" ${SOCK:+"$SOCK"} &
+HOSTWATCH=$!
 # shellcheck disable=SC2086
 timeout "${QEMU_TIMEOUT:-900}" qemu-system-x86_64 \
   -machine q35,accel="${QEMU_ACCEL:-tcg}" -cpu max -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-2G}" \
