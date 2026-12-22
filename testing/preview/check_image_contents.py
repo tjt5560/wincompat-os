@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Check that a preview bundle's disk image holds the files of the commit its MANIFEST.json names.
+
+verify-preview-release.sh proves an archive is intact. It cannot tell whether the image was built from
+the named commit: the packager records its own checkout, not the image's. This check reads the guest
+root filesystem (no QEMU boot, no sudo, no mount) and compares every repo file that the image scripts
+install with the same file at that commit.
+
+The list of installed files is read from kernel/systemd-image/build-image.sh and
+kernel/boot/install-security.sh *at that commit*, so it follows the scripts. It also checks that every
+sibling module the installed security broker imports, at start-up or later, is in the image.
+
+Not checked: the kernel in the ESP, Debian packages, generated files, and install sources that are not
+in git (listed as "not checked"). A pass does not mean the image boots.
+
+Usage: check_image_contents.py [--commit REV] [--repo DIR] <bundle-dir|archive.tar.zst|archive.tar.gz> [...]
+Exit 0 all match, 1 mismatch, 2 usage or environment error.
+"""
+import argparse
+import ast
+import json
+import pathlib
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+BUILD = "kernel/systemd-image/build-image.sh"
+INSTALL_SEC = "kernel/boot/install-security.sh"
+SCANNER = "security/scanner-proto"
+BROKER_DIR = "/usr/lib/wcos/security"
+ROOT_PARTITION = "root-x86-64"
+
+
+class CheckError(Exception):
+    """The check could not be carried out (exit 2)."""
+
+
+def tool(name):
+    p = shutil.which(name) or shutil.which(name, path="/usr/sbin:/sbin")
+    if not p:
+        raise CheckError(f"required tool not found: {name}")
+    return p
+
+
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    if r.returncode:
+        raise CheckError(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+def expand(text, env):
+    """Expand $VAR, ${VAR} and ${VAR:-default}. Unknown variables stay as they are."""
+    text = re.sub(r"\$\{(\w+):-([^{}]*)\}", lambda m: env.get(m[1], m[2]), text)
+    return re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: env.get(m[1] or m[2], m[0]), text)
+
+
+def parse_installs(script, env, tracked, variant="wine"):
+    """Return (wanted {guest path: repo path}, unchecked [source]); Wine-only installs need variant wine."""
+    env, wanted, unchecked, in_wine = dict(env), {}, [], False
+    for raw in script.replace("\\\n", " ").splitlines():
+        line = raw.strip()
+        if raw.startswith("if ") and "WCOS_WINE" in raw:
+            in_wine = True
+        elif raw == "fi":
+            in_wine = False
+        for m in re.finditer(r'(?:^|;\s*)(\w+)="?(\$\w+/[^";\s]*)"?(?=\s*(?:;|#|$))', line):
+            env.setdefault(m[1], expand(m[2], env))
+        if not line.startswith("sudo install ") or (in_wine and variant != "wine"):
+            continue
+        words = shlex.split(line, comments=True)[2:]
+        args, i, directory = [], 0, False
+        while i < len(words):
+            if words[i] in ("-m", "-o", "-g"):
+                i += 1
+            elif words[i] == "-d":
+                directory = True
+            elif not words[i].startswith("-"):
+                args.append(expand(words[i], env))
+            i += 1
+        if directory or len(args) < 2 or not args[-1].startswith("@DIR@/"):
+            continue
+        dest = args[-1][len("@DIR@"):]
+        for src in args[:-1]:
+            if "$" in src or "$" in dest or src not in tracked:
+                unchecked.append(src)
+                continue
+            target = dest + src.rsplit("/", 1)[-1] if dest.endswith("/") or len(args) > 2 else dest
+            wanted[target] = src
+    return wanted, unchecked
+
+
+def expected_files(repo, commit, variant):
+    tracked = set(git(repo, "ls-tree", "-r", "--name-only", commit).decode().splitlines())
+    for p in (BUILD, INSTALL_SEC):
+        if p not in tracked:
+            raise CheckError(f"{p} does not exist at {commit}")
+    build = git(repo, "show", f"{commit}:{BUILD}").decode()
+    # Repo-relative values: $ROOT/x -> x once the leading "@ROOT@/" is dropped below.
+    env = {"ROOT": "@ROOT@", "HERE": "@ROOT@/kernel/systemd-image", "DIR": "@DIR@"}
+    wanted, unchecked = parse_installs(build, env, {f"@ROOT@/{t}" for t in tracked}, variant)
+    wanted = {g: s[len("@ROOT@/"):] for g, s in wanted.items()}
+
+    sec = git(repo, "show", f"{commit}:{INSTALL_SEC}").decode()
+    mods = re.search(r'^MODS="([^"]+)"', sec, re.M)
+    if not mods or not wanted:
+        raise CheckError("could not read the install list from the image scripts; update this check")
+    for name in mods[1].split():
+        wanted[f"{BROKER_DIR}/{name}.py"] = f"{SCANNER}/{name}.py"
+    for t in tracked:
+        if t.startswith(f"{SCANNER}/rules/"):
+            wanted[f"{BROKER_DIR}/{t[len(SCANNER) + 1:]}"] = t
+    sec_env = {"ROOT": "@ROOT@", "D": "@DIR@", "SP": f"@ROOT@/{SCANNER}"}
+    more, _ = parse_installs(sec, sec_env, {f"@ROOT@/{t}" for t in tracked})
+    wanted.update({g: s[len("@ROOT@/"):] for g, s in more.items()})
+    return wanted, sorted({u.replace("@ROOT@/", "") for u in unchecked})
+
+
+def root_offset(raw):
+    """Byte offset of the guest root partition in a GPT disk image."""
+    with open(raw, "rb") as f:
+        f.seek(512)
+        head = f.read(92)
+        if head[:8] != b"EFI PART":
+            raise CheckError("image has no GPT partition table")
+        lba, count, size = struct.unpack_from("<QII", head, 72)
+        f.seek(lba * 512)
+        table = f.read(min(count, 1024) * size)
+    for i in range(0, len(table), size):
+        entry = table[i:i + size]
+        if entry[56:128].decode("utf-16-le", "replace").rstrip("\0") == ROOT_PARTITION:
+            return struct.unpack_from("<Q", entry, 32)[0] * 512
+    raise CheckError(f"image has no {ROOT_PARTITION} partition")
+
+
+class Guest:
+    def __init__(self, raw, tmp):
+        self.dev, self.tmp, self.debugfs = f"{raw}?offset={root_offset(raw)}", tmp, tool("debugfs")
+        if not self.ls("/"):
+            raise CheckError("could not read the guest root filesystem")
+
+    def run(self, commands):
+        script = self.tmp / "debugfs.cmd"
+        script.write_text("\n".join(commands) + "\n")
+        return subprocess.run([self.debugfs, "-f", str(script), self.dev], capture_output=True, text=True).stdout
+
+    def ls(self, path):
+        names = [ln.split("/")[5] for ln in self.run([f"ls -p {path}"]).splitlines() if re.match(r"/\d+/", ln)]
+        return [n for n in names if n not in ("", ".", "..")]
+
+    def read(self, paths):
+        """Return {path: bytes}; missing files are left out."""
+        out = self.tmp / "files"
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir()
+        self.run([f"dump {p} {out / str(i)}" for i, p in enumerate(paths)])
+        return {p: (out / str(i)).read_bytes() for i, p in enumerate(paths) if (out / str(i)).exists()}
+
+
+def sibling_imports(source):
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            yield from (a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            yield node.module.split(".")[0]
+
+
+def compare(guest, repo, commit, variant):
+    """Return (number of files that match, problems, unchecked)."""
+    wanted, unchecked = expected_files(repo, commit, variant)
+    found, problems, good = guest.read(sorted(wanted)), [], 0
+    for path, src in sorted(wanted.items()):
+        if path not in found:
+            problems.append(f"missing from image: {path} ({src})")
+        elif found[path] != git(repo, "show", f"{commit}:{src}"):
+            problems.append(f"differs from commit: {path} ({src})")
+        else:
+            good += 1
+    present = {n for n in guest.ls(BROKER_DIR) if n.endswith(".py")}
+    for name in sorted(present):
+        if f"{BROKER_DIR}/{name}" not in wanted:
+            problems.append(f"not installed by this commit: {BROKER_DIR}/{name}")
+    ours = {pathlib.PurePosixPath(p).stem for p in git(repo, "ls-tree", "--name-only", commit, f"{SCANNER}/")
+            .decode().splitlines() if p.endswith(".py")}
+    for path, data in sorted(guest.read([f"{BROKER_DIR}/{n}" for n in sorted(present)]).items()):
+        for mod in sorted(set(sibling_imports(data)) & ours):
+            if f"{mod}.py" not in present:
+                problems.append(f"broker module not in image: {mod} (imported by {path})")
+    return good, problems, unchecked
+
+
+def unpack(target, tmp):
+    if target.is_dir():
+        return target
+    names = target.name
+    flag = f"--use-compress-program={tool('zstd')}" if names.endswith(".tar.zst") else "-z"
+    if not names.endswith((".tar.zst", ".tar.gz", ".tgz")):
+        raise CheckError(f"unsupported target: {target}")
+    r = subprocess.run(["tar", flag, "-xf", str(target), "-C", str(tmp)], capture_output=True, text=True)
+    if r.returncode:
+        raise CheckError(f"cannot unpack {target.name}: {r.stderr.strip()}")
+    dirs = [d for d in tmp.iterdir() if (d / "MANIFEST.json").is_file()]
+    if len(dirs) != 1:
+        raise CheckError(f"{target.name}: expected one bundle directory with a MANIFEST.json")
+    return dirs[0]
+
+
+def check_target(target, repo, override=None):
+    with tempfile.TemporaryDirectory(prefix="wcos-image-contents-") as t:
+        tmp = pathlib.Path(t)
+        (tmp / "bundle").mkdir()
+        bundle = unpack(target, tmp / "bundle")
+        try:
+            man = json.loads((bundle / "MANIFEST.json").read_text())
+            variant, named, image = man["variant"], man["git_commit"], man["packaged_image"]["name"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise CheckError(f"{target.name}: unusable MANIFEST.json ({e!r})") from e
+        if not re.fullmatch(r"[0-9a-f]{7,40}", str(named)) and not override:
+            raise CheckError(f"{target.name}: MANIFEST.json git_commit is not a commit hash: {named!r}")
+        if pathlib.PurePath(image).name != image:
+            raise CheckError(f"{target.name}: unsafe image name in MANIFEST.json")
+        commit = git(repo, "rev-parse", "--verify", f"{override or named}^{{commit}}").decode().strip()
+        print(f"=== {target.name}: {variant} image against {commit[:12]} ===", flush=True)
+        raw = tmp / "image.raw"
+        r = subprocess.run([tool("qemu-img"), "convert", "-O", "raw", str(bundle / image), str(raw)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise CheckError(f"qemu-img convert failed: {r.stderr.strip()}")
+        good, problems, unchecked = compare(Guest(raw, tmp), repo, commit, variant)
+        if man.get("git_dirty") is not False:
+            problems.insert(0, "manifest says the checkout had uncommitted changes")
+        for p in problems:
+            print(f"  FAIL {p}")
+        for u in unchecked:
+            print(f"  not checked (not in git): {u}")
+        print(f"image-contents: {'FAIL' if problems else 'PASS'} {target.name}: "
+              f"{good} files match, {len(problems)} problem(s)")
+        return not problems
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Check preview image contents against the manifest's commit")
+    ap.add_argument("targets", nargs="+", type=pathlib.Path)
+    ap.add_argument("--repo", type=pathlib.Path, default=ROOT)
+    ap.add_argument("--commit", help="compare with this commit instead of the manifest's (diagnosis only)")
+    args = ap.parse_args(argv)
+    try:
+        results = [check_target(t, args.repo, args.commit) for t in args.targets]
+    except CheckError as e:
+        print(f"image-contents: ERROR {e}", file=sys.stderr)
+        return 2
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

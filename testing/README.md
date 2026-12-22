@@ -258,6 +258,25 @@ criteria 6 and 7 fail. Unit tests: `testing/ci/test_smoke_trend.py`.
   `LEGACY_PINNED_COUNTS` is now empty; do not add to it, use a count-free expect such as `" passed, 0 failed"` instead. It runs in
   `make test-ci` and as the `testing.smoke.suite-lint` smoke entry. `--lint [SUITE]` prints findings.
 
+## Preview image contents (`preview/check_image_contents.py`)
+
+`kernel/preview/verify-preview-release.sh` proves that a preview archive is intact. It can't tell whether the disk
+image inside was built from the commit named in `MANIFEST.json`, because the packager records its own checkout. This
+check reads the image and compares the files:
+
+```sh
+python3 testing/preview/check_image_contents.py kernel/preview/work/*.tar.zst   # archives or unpacked folders
+```
+
+It needs `qemu-img`, `debugfs` (e2fsprogs) and `zstd`, and uses no sudo, mount or QEMU boot. Exit 0 means every
+checked file matches, 1 means a mismatch, 2 means the check couldn't run. The list of files comes from
+`build-image.sh` and `install-security.sh` at the named commit. It also fails if the installed broker imports one of
+our modules that isn't in the image, or if the manifest says the checkout had uncommitted changes. The kernel, Debian
+packages, generated files and sources that aren't in git are not checked, and a pass doesn't show that the image boots.
+
+Run it on every rebuilt archive, next to `verify-preview-release.sh --strict-release`. The archives are git-ignored,
+so the suite runs only the unit tests: `testing.preview.image-contents-unit` and `testing.preview.broker-install`.
+
 ## Local CI mirror (`ci_local.sh`)
 
 ```sh

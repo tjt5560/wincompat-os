@@ -334,6 +334,28 @@ requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 60
 
+# Checks that a preview image holds the files of the commit its manifest names: unit tests of
+# testing/preview/check_image_contents.py on small throwaway images (no QEMU boot, no sudo). Exit 77 = tools missing.
+[[test]]
+name = "testing.preview.image-contents-unit"
+cmd = "python3 testing/preview/test_check_image_contents.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3", "git", "qemu-img"]
+tags = ["fast", "testing"]
+timeout = 60
+
+# The security broker loads from exactly the modules install-security.sh puts in the image, and the install lists
+# in the image scripts are still readable by the check above. Does not start the service or boot an image.
+[[test]]
+name = "testing.preview.broker-install"
+cmd = "python3 testing/preview/test_broker_install.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3", "git"]
+tags = ["fast", "testing"]
+timeout = 60
+
 # Kernel's hardware-baseline measurement script: offline unit tests of kernel/baseline/measure-hardware-baseline.py
 # (serial log parsing, no QEMU). unittest output plus the summary line below. Count-agnostic expect.
 # About 0.1 s on the box.
