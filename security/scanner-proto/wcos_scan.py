@@ -53,6 +53,11 @@ class RuleError(Exception):
 HEX64 = set("0123456789abcdef")
 
 
+# Firm cap on the hash list file, about 300,000 entries. It leaves 8 MiB for rules inside the 32 MiB that
+# offline_bundle.py unpacks. A larger list is refused, never cut short.
+MAX_HASH_LIST_BYTES = 24 * 1024 * 1024
+
+
 def load_hashes(path: str, required: bool = False) -> dict:
     """Strict loader for the SHA-256 block list. Returns {sha256: name}; raises RuleError."""
     if not path or not os.path.isfile(path):
@@ -61,9 +66,9 @@ def load_hashes(path: str, required: bool = False) -> dict:
         return {}
     try:
         with open(path, "rb") as f:
-            raw = f.read(16 * 1024 * 1024 + 1)
-        if len(raw) > 16 * 1024 * 1024:
-            raise RuleError(f"hash list too large: {path}")
+            raw = f.read(MAX_HASH_LIST_BYTES + 1)
+        if len(raw) > MAX_HASH_LIST_BYTES:
+            raise RuleError(f"hash list too large: {path} (limit {MAX_HASH_LIST_BYTES >> 20} MiB)")
         doc = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as e:  # ValueError covers JSONDecodeError and UnicodeDecodeError
         raise RuleError(f"cannot read hash list {path}: {e}") from None

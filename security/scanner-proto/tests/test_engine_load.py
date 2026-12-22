@@ -53,10 +53,14 @@ class EngineLoad(unittest.TestCase):
             self.assertEqual(first, read(m.write_set(b, 50, 50)))
             self.assertNotEqual(first, read(m.write_set(c, 50, 50, seed=1)))
 
+    def test_worker_loads_200_000_hashes(self):
+        r = m.measure(1, 200_000, runs=1)      # fails unless the last hash detects its marker
+        self.assertEqual(r["hashes"], 200_000)
+
     def test_hash_list_over_the_size_limit_is_refused_by_the_worker(self):
         rules, hashes = m.write_set(self.tmp, 1, 1)
         with open(hashes, "a") as f:
-            f.write(" " * (16 << 20))
+            f.write(" " * ws.MAX_HASH_LIST_BYTES)
         eng = wb.Engine(rules=[rules], hashes=hashes)
         self.addCleanup(eng.close)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(wb.BrokerError, "hash list too large"):

@@ -26,7 +26,7 @@ rules/NAME.yar    YARA rules (NAME: letters, digits, . _ -, up to 100 chars; .ya
 | created, expires | UTC timestamps like 2026-12-14T12:00:00Z; expires is after created and at most 120 days later |
 | key_id | 16 hex characters: first 8 bytes of SHA-256 of the raw public key. Must equal the key that signed |
 | min_engine | integer; the client refuses a set that needs a newer engine API than it has (currently 1) |
-| files | 1..1000 objects with exactly path, size (0..64 MiB), sha256 (64 lowercase hex), license, source. Paths unique, only the shapes above. Total at most 256 MiB. hashes.json must be listed |
+| files | 1..1000 objects with exactly path, size (0..64 MiB), sha256 (64 lowercase hex), license, source. Paths unique, only the shapes above. Total at most 256 MiB. hashes.json must be listed, and the engine refuses one over 24 MiB (about 300,000 entries), so such a set fails step 7 below |
 
 `license` and `source` are required for every file so the provenance of each rule file is recorded
 (CLEAN_ROOM_AND_IP_GUIDELINES section 13).

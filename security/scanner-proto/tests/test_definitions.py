@@ -441,6 +441,15 @@ class AtomicityAndFaults(Env):
         self.assertEqual(self.code(s.apply, bad), "validation_failed")
         self.assertEqual(self.check_invariant(1).status()["highest_sequence"], 1)
 
+    def test_oversized_hash_list_is_rejected_before_install(self):
+        import wcos_scan as ws
+        s = self.store()
+        s.apply(self.src(sequence=1))
+        body = '{"sha256": {}}'
+        big = self.src(sequence=2, hashes=body + " " * (ws.MAX_HASH_LIST_BYTES + 1 - len(body)))
+        self.assertEqual(self.code(s.apply, big), "validation_failed")
+        self.assertEqual(self.check_invariant(1).status()["highest_sequence"], 1)
+
     def test_failed_health_check_rolls_back_automatically(self):
         s = self.store(health_check=lambda path: (_ for _ in ()).throw(d.DefinitionsError("health_check_failed", "boom")))
         s0 = self.store()

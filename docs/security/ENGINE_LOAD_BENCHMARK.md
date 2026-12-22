@@ -22,8 +22,9 @@ Times are milliseconds, median of 5 starts, with the fastest and slowest in brac
   doesn't do this today. Saved rules would have to be trusted as much as the signed definitions they came from.
 - The broker makes a scan wait up to 20 s (`ready_wait`) for a starting engine, and gives the engine 60 s to start
   (`startup_timeout`). Every size here fits on this machine. A slower machine or an emulated guest may not fit.
-- **Limit found:** the hash list file is capped at 16 MiB. 180,000 synthetic entries (14.42 MiB) load; 200,000
-  (16.02 MiB) are refused outright, not cut short. That is why the last two rows both use 180,000 hashes.
+- **Limit found, then raised:** at the time of these runs the hash list file was capped at 16 MiB, which is why the last
+  two rows both use 180,000 hashes. The cap is now 24 MiB (`MAX_HASH_LIST_BYTES`). 200,000 synthetic entries
+  (16.02 MiB) and 299,000 (23.95 MiB) load; 300,000 (24.03 MiB) are refused outright, not cut short.
 
 ## Method
 

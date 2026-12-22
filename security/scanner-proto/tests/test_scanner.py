@@ -250,6 +250,21 @@ class CorruptRuleTests(unittest.TestCase):
         self.assertNotIn("Traceback", err)
         self.assertIn("hash list", err)
 
+    def test_hash_list_size_limit_both_sides(self):
+        import offline_bundle
+        import wcos_scan as ws
+        self.assertLess(ws.MAX_HASH_LIST_BYTES, offline_bundle.MAX_TOTAL_EXTRACTED_BYTES)
+        body = json.dumps({"sha256": {"ab" * 32: "last"}}).encode()
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "hashes.json")
+            with open(p, "wb") as f:
+                f.write(body + b" " * (ws.MAX_HASH_LIST_BYTES - len(body)))
+            self.assertEqual(ws.load_hashes(p, required=True), {"ab" * 32: "last"})   # exactly at the limit
+            with open(p, "ab") as f:
+                f.write(b" ")
+            with self.assertRaisesRegex(ws.RuleError, "hash list too large"):         # one byte over
+                ws.load_hashes(p, required=True)
+
     def test_bad_hash_entry_exits_2(self):
         rc, _, err = self._scan_with("--hashes", b'{"sha256": {"abc": "x"}}')
         self.assertEqual(rc, 2)
