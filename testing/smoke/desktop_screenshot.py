@@ -4,8 +4,8 @@ taskbar and Start menu.
 
 No image has a desktop session yet, so nothing has passed this test. What it needs from the session, on the serial
 console, with positions in screen pixels:
-    WCOS-DESKTOP: taskbar X Y W H      once the taskbar has been drawn
-    WCOS-DESKTOP: start-open X Y W H   once the Start menu has been drawn, after the Windows key is pressed
+    WCOS-SHELL-READY X Y W H        once the taskbar has been drawn
+    WCOS-SHELL-START-OPEN X Y W H   once the Start menu has been drawn, after the Windows key is pressed
 The test doesn't trust those lines alone. It takes both pictures from outside the guest and checks the pixels.
 
     QEMU_ACCEL=kvm python3 testing/smoke/desktop_screenshot.py --image IMAGE
@@ -27,7 +27,8 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 UEFI = ROOT / "kernel/systemd-image/run-uefi-qemu.sh"
-LINE = re.compile(r"WCOS-DESKTOP: (taskbar|start-open) (\d+) (\d+) (\d+) (\d+)\s*$", re.M)
+NAMES = {"READY": "taskbar", "START-OPEN": "start-open"}
+LINE = re.compile(r"WCOS-SHELL-(READY|START-OPEN) (\d+) (\d+) (\d+) (\d+)\s*$", re.M)
 MIN_COLOURS = 8     # a flat or two-colour strip isn't a taskbar with a Start button, icons and a clock
 START_CHANGED = 0.5   # share of the Start menu's area that must differ from the desktop picture
 OUTSIDE_CHANGED = 0.05  # share of everything else that may differ (clock, highlighted Start button)
@@ -57,7 +58,7 @@ def rects(log):
     """The first reported position of each part."""
     found = {}
     for m in LINE.finditer(log.replace("\r", "")):
-        found.setdefault(m[1], tuple(int(v) for v in m.groups()[1:]))
+        found.setdefault(NAMES[m[1]], tuple(int(v) for v in m.groups()[1:]))
     return found
 
 
@@ -134,6 +135,28 @@ class Qmp:
         self.sock.close()
 
 
+def drawn(rgb_ppm, rect):
+    """True once the area holds a real picture rather than a blank strip."""
+    try:
+        w, h, rgb = read_ppm(rgb_ppm)
+    except ValueError:
+        return False
+    x, y, rw, rh = rect
+    rows = (rgb[(row * w + x) * 3:(row * w + x + rw) * 3] for row in range(y, min(y + rh, h)))
+    return len({p for r in rows for p in zip(r[::3], r[1::3], r[2::3])}) >= MIN_COLOURS
+
+
+def shoot(qmp, path, ready, tries=10, pause=0.5):
+    """Take the picture until ready(picture) is true: a frame can reach the screen just after its line is printed.
+    The last picture is kept either way, and judge() decides."""
+    for _ in range(tries):
+        time.sleep(pause)
+        qmp("screendump", filename=str(path))
+        if ready(path.read_bytes()):
+            return True
+    return False
+
+
 def wait_for(name, serial, proc, deadline):
     while time.monotonic() < deadline:
         if serial.exists() and name in rects(serial.read_text(errors="replace")):
@@ -158,12 +181,12 @@ def boot(image, out, limit):
         try:
             if wait_for("taskbar", serial, proc, deadline):
                 qmp = Qmp(sock)
-                time.sleep(1)  # let the frame reach the screen
-                qmp("screendump", filename=str(out / "desktop.ppm"))
+                bar = rects(serial.read_text(errors="replace"))["taskbar"]
+                shoot(qmp, out / "desktop.ppm", lambda p: drawn(p, bar))
                 qmp("send-key", keys=[{"type": "qcode", "data": "meta_l"}])
                 if wait_for("start-open", serial, proc, deadline):
-                    time.sleep(1)
-                    qmp("screendump", filename=str(out / "start.ppm"))
+                    log, desktop = serial.read_text(errors="replace"), (out / "desktop.ppm").read_bytes()
+                    shoot(qmp, out / "start.ppm", lambda p: not judge(log, desktop, p))
         except (OSError, RuntimeError, ValueError) as e:
             print(f"  problem: {e}")
         finally:

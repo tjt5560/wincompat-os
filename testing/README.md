@@ -292,8 +292,8 @@ takes a second picture. The session must print two lines on the serial console, 
 its position in screen pixels:
 
 ```
-WCOS-DESKTOP: taskbar X Y W H
-WCOS-DESKTOP: start-open X Y W H
+WCOS-SHELL-READY X Y W H
+WCOS-SHELL-START-OPEN X Y W H
 ```
 
 The lines alone can't pass it. The taskbar must be a strip along one screen edge with real content in both pictures, and

@@ -15,7 +15,7 @@ import desktop_screenshot as shot  # noqa: E402
 
 W, H = 80, 60
 BAR, MENU = (0, 54, 80, 6), (0, 14, 40, 40)
-LOG = "boot\r\nWCOS-DESKTOP: taskbar 0 54 80 6\r\nWCOS-DESKTOP: start-open 0 14 40 40\r\n"
+LOG = "boot\r\nWCOS-SHELL-READY 0 54 80 6\r\nWCOS-SHELL-START-OPEN 0 14 40 40\r\n"
 
 
 def picture(*areas, w=W, h=H):
@@ -94,6 +94,33 @@ class Command(unittest.TestCase):
             (d / "desktop.ppm").write_bytes(DESKTOP)
             (d / "start.ppm").write_bytes(START)
             self.assertEqual(self.run_main("--verdict-only", str(d))[0], 0)
+
+
+class Retry(unittest.TestCase):
+    def shoot(self, frames, ready):
+        """Returns (result, pictures taken, the picture kept) for a screen that shows these frames in turn."""
+        taken = []
+
+        def screendump(command, filename):
+            taken.append(command)
+            pathlib.Path(filename).write_bytes(frames[min(len(taken), len(frames)) - 1])
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d, "s.ppm")
+            got = shot.shoot(screendump, path, ready, tries=4, pause=0)
+            return got, len(taken), path.read_bytes()
+
+    def test_late_taskbar_frame_is_caught(self):
+        self.assertEqual(self.shoot([picture(), picture(), DESKTOP], lambda p: shot.drawn(p, BAR)), (True, 3, DESKTOP))
+
+    def test_late_menu_frame_is_caught(self):
+        self.assertEqual(self.shoot([DESKTOP, START], lambda p: not shot.judge(LOG, DESKTOP, p)), (True, 2, START))
+
+    def test_blank_screen_gives_up_and_keeps_the_picture(self):
+        self.assertEqual(self.shoot([picture()], lambda p: shot.drawn(p, BAR)), (False, 4, picture()))
+
+    def test_unreadable_or_off_screen_is_not_drawn(self):
+        self.assertFalse(shot.drawn(b"junk", BAR))
+        self.assertFalse(shot.drawn(DESKTOP, (0, 100, 80, 6)))
 
 
 @unittest.skipUnless(shutil.which("qemu-system-x86_64"), "qemu-system-x86_64 not found")
