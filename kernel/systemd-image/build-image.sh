@@ -225,6 +225,7 @@ PATH="$PATH:/usr/sbin:/sbin"   # mkfs.ext4 and chroot live here and are not on a
 NEED=(sudo mmdebstrap chroot mkfs.ext4 truncate dd python3)
 # The Wine variant strips PE debug info (below, before mkfs) with the mingw-w64 binutils
 [ "$WCOS_WINE" != 1 ] || NEED+=(x86_64-w64-mingw32-strip i686-w64-mingw32-strip x86_64-w64-mingw32-objdump i686-w64-mingw32-objdump)
+[ "$WCOS_DESKTOP" != 1 ] || NEED+=(make x86_64-w64-mingw32-gcc)   # install-desktop.sh builds wcos-hung.exe
 MISSING=()
 for t in "${NEED[@]}"; do command -v "$t" >/dev/null 2>&1 || MISSING+=("$t"); done
 if [ "$DRY_RUN" = 0 ] && [ "${#MISSING[@]}" -gt 0 ]; then
@@ -257,6 +258,7 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
+[ "$WCOS_DESKTOP" != 1 ] || "$HERE/desktop/install-desktop.sh" --check || exit 1   # before any slow step
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
 

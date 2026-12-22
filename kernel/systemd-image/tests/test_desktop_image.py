@@ -78,6 +78,41 @@ class SharedFiles(unittest.TestCase):
         self.assertIn("wcos_update_check", (ROOT / "kernel/boot/install-security.sh").read_text())
 
 
+class HungCheck(unittest.TestCase):
+    """The desktop image needs wcos-hung.exe and a wcos-open that knows its signals; without them the build stops."""
+
+    def check(self, change=None, **env):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            shutil.copytree(D, t / "kernel/systemd-image/desktop")
+            shutil.copytree(ROOT / "shell/session", t / "shell/session")
+            (t / "compat").mkdir()
+            shutil.copytree(ROOT / "compat/launcher", t / "compat/launcher", ignore=shutil.ignore_patterns("work"))
+            if change:
+                change(t / "compat/launcher")
+            r = subprocess.run([t / "kernel/systemd-image/desktop/install-desktop.sh", "--check"], capture_output=True,
+                               text=True, env={**os.environ, "WCOS_SHELL_BIN": "", **env})
+        return r.returncode, r.stdout + r.stderr
+
+    @unittest.skipUnless(shutil.which("x86_64-w64-mingw32-gcc"), "mingw-w64 isn't installed")
+    def test_files_are_ready(self):
+        self.assertEqual(self.check(), (0, "install-desktop: files ok\n"))
+        self.assertIn('put 0644 "$HUNG/wcos-hung.exe" /usr/lib/wcos/wcos-hung.exe', (D / "install-desktop.sh").read_text())
+        text = BUILD.read_text()
+        self.assertLess(text.index('install-desktop.sh" --check || exit 1'), text.index("\nstart=$(date"))
+
+    def test_stops_when_something_is_missing(self):
+        def old(l):
+            p = l / "wcos-open"
+            p.write_text(p.read_text().replace("signal.SIGUSR1", "signal.SIGHUP"))
+        for change, env, want in ((lambda l: (l / "hung/wcos-hung.c").unlink(), {}, "missing "),
+                                  (lambda l: (l / "wcos-open").unlink(), {}, "missing "),
+                                  (old, {}, "too old"), (None, {"CC64": "false"}, "doesn't build")):
+            rc, out = self.check(change, **env)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(want, out)
+
+
 class Session(unittest.TestCase):
     def setUp(self):
         self.u = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
