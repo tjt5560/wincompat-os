@@ -57,6 +57,8 @@ button.wcos-action:hover { background-color: alpha(@wcos_accent,0.20); }
 .wcos-status-badge { background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; border-radius: 999px; padding: 1px 8px; font-size: 12px; font-weight: 600; }
 button.wcos-filter-active { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }
 .wcos-placeholder { color: @wcos_muted; }
+.wcos-security-btn { font-size: 13px; padding: 4px 8px; }
+button.wcos-security-alert { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }
 ";
 
 impl Theme {
@@ -197,6 +199,27 @@ mod tests {
                 let define = format!("@define-color wcos_{} #", &used[..end]);
                 assert!(css.contains(&define), "{define}");
             }
+        }
+    }
+
+    #[test]
+    fn security_panel_and_taskbar_indicator_styles_meet_contrast() {
+        for t in ALL {
+            let css = t.css();
+            assert!(css.contains(".wcos-security-btn"), "{t:?}");
+            assert!(css.contains("button.wcos-security-alert"), "{t:?}");
+            assert!(css.contains("window.wcos-center"), "{t:?}");
+            let p = t.palette();
+            let base = rgb(p.base);
+            let alert_bg = mix(rgb(p.accent), base, 0.20);
+            assert!(
+                contrast(rgb(p.text), alert_bg) >= 4.5,
+                "{t:?}: security alert button text contrast below 4.5"
+            );
+            assert!(
+                contrast(rgb(p.line), base) >= 3.0,
+                "{t:?}: security alert button border contrast below 3.0"
+            );
         }
     }
 }

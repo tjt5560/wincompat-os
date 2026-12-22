@@ -21,9 +21,7 @@ mod json;
 mod launch;
 mod notice;
 mod ready;
-#[allow(dead_code)]
 mod security_panel;
-#[allow(dead_code)]
 mod security_status;
 mod settings;
 mod start;
@@ -51,6 +49,7 @@ const APP_ID: &str = "org.wcos.Shell";
 /// From docs/compat/COMPATIBILITY_CENTER.md section 7.3.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const ACTION_TOGGLE_START: &str = "toggle-start";
+const ACTION_SHOW_SECURITY: &str = "show-security";
 
 pub fn ls_edge(e: Edge) -> LsEdge {
     match e {
@@ -118,6 +117,10 @@ struct Shell {
     rtl: bool,
     bar: gtk::ApplicationWindow,
     tasks: gtk::Box,
+    security_btn: gtk::Button,
+    security_label: gtk::Label,
+    security_client: Rc<security_status::SecurityClient>,
+    security_panel: Rc<security_panel::SecurityPanel>,
     clock: gtk::Label,
     start: RefCell<Option<gtk::ApplicationWindow>>,
     start_list: RefCell<Option<Rc<start::StartList>>>,
@@ -204,6 +207,28 @@ impl Shell {
         if let Some(date) = now.and_then(|d| d.format("%A %-d %B").ok()) {
             self.clock.set_tooltip_text(Some(&date));
         }
+    }
+
+    fn update_security_indicator(&self, state: &security_status::ClientState) {
+        let ind = security_status::taskbar_indicator(state, security_panel::now_unix());
+        let text = if self.edge.vertical() {
+            ind.compact_label
+        } else {
+            ind.label
+        };
+        self.security_label.set_text(text);
+        self.security_btn.set_tooltip_text(Some(&ind.tooltip));
+        label_accessible(&self.security_btn, &ind.accessible_name);
+        if ind.attention {
+            self.security_btn.add_css_class("wcos-security-alert");
+        } else {
+            self.security_btn.remove_css_class("wcos-security-alert");
+        }
+    }
+
+    fn show_security(&self) {
+        self.close_start();
+        self.security_panel.show();
     }
 
     fn rebuild_tasks(self: &Rc<Self>, list: &[Window]) {
@@ -368,8 +393,13 @@ impl Shell {
         win.set_keyboard_mode(KeyboardMode::OnDemand);
         win.set_namespace(Some("wcos-start"));
 
+        let me_sec = self.clone();
         let me = self.clone();
-        let list = start::StartList::new(self.launcher.clone(), move || me.close_start());
+        let list = start::StartList::new(
+            self.launcher.clone(),
+            move || me_sec.show_security(),
+            move || me.close_start(),
+        );
         list.root.set_margin_start(10);
         list.root.set_margin_end(10);
         list.root.set_margin_top(10);
@@ -633,6 +663,20 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     scroll.set_vexpand(vertical);
     row.append(&scroll);
 
+    let security_label = gtk::Label::new(Some(if vertical { "Sec" } else { "Security" }));
+    security_label.set_use_markup(false);
+    security_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let security_btn = gtk::Button::new();
+    security_btn.set_widget_name("wcos-security-button");
+    security_btn.add_css_class("wcos-security-btn");
+    if vertical {
+        security_btn.set_halign(gtk::Align::Center);
+    } else {
+        security_btn.set_valign(gtk::Align::Center);
+    }
+    security_btn.set_child(Some(&security_label));
+    row.append(&security_btn);
+
     let clock = gtk::Label::new(None);
     clock.add_css_class("wcos-clock");
     clock.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -643,11 +687,18 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
 
     let (menu, menu_close) = build_menu(edge, &row);
 
+    let security_client = security_status::SecurityClient::connect_system();
+    let security_panel = security_panel::SecurityPanel::new(app, security_client.clone());
+
     let shell = Rc::new(Shell {
         edge,
         rtl,
         bar: bar.clone(),
         tasks,
+        security_btn: security_btn.clone(),
+        security_label,
+        security_client: security_client.clone(),
+        security_panel,
         clock,
         start: RefCell::new(None),
         start_list: RefCell::new(None),
@@ -664,6 +715,19 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     shell.show_theme(cfg.theme);
     shell.watch_settings();
     shell.update_clock();
+    shell.update_security_indicator(&security_client.state());
+    {
+        let me = Rc::downgrade(&shell);
+        security_client.add_on_change(move |state| {
+            if let Some(s) = me.upgrade() {
+                s.update_security_indicator(state);
+            }
+        });
+    }
+    {
+        let me = shell.clone();
+        security_btn.connect_clicked(move |_| me.show_security());
+    }
     {
         let me = shell.clone();
         menu.connect_closed(move |_| me.menu_window.set(None));
@@ -679,8 +743,15 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     }
     {
         let me = shell.clone();
+        let mut sec_ticks: u8 = 0;
         glib::timeout_add_seconds_local(1, move || {
             me.update_clock();
+            // Local-only 60s expiry refresh (F11) without any D-Bus call.
+            sec_ticks = sec_ticks.wrapping_add(1);
+            if sec_ticks >= 60 {
+                sec_ticks = 0;
+                me.update_security_indicator(&me.security_client.state());
+            }
             // GTK reads the shared socket too, so events for the window list may already be queued.
             if let Some(tl) = me.toplevels.borrow().as_ref() {
                 tl.borrow_mut().pump();
@@ -704,6 +775,8 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         });
     }
     bar.present();
+    // Single login-time GetStatus call after the bar is shown so startup painting never waits.
+    shell.security_client.start();
 
     // Window list, after the bar exists. Missing protocol: no list, bar still works.
     {
@@ -726,14 +799,23 @@ fn main() -> glib::ExitCode {
         let slot = slot.clone();
         app.connect_startup(move |app| {
             let toggle = gio::SimpleAction::new(ACTION_TOGGLE_START, None);
-            let slot = slot.clone();
+            let slot_toggle = slot.clone();
             let app2 = app.clone();
             toggle.connect_activate(move |_, _| {
-                if let Some(s) = slot.borrow().as_ref() {
+                if let Some(s) = slot_toggle.borrow().as_ref() {
                     s.toggle_start(&app2);
                 }
             });
             app.add_action(&toggle);
+
+            let show_sec = gio::SimpleAction::new(ACTION_SHOW_SECURITY, None);
+            let slot_sec = slot.clone();
+            show_sec.connect_activate(move |_, _| {
+                if let Some(s) = slot_sec.borrow().as_ref() {
+                    s.show_security();
+                }
+            });
+            app.add_action(&show_sec);
         });
     }
     {
@@ -747,15 +829,24 @@ fn main() -> glib::ExitCode {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
             let toggle = args.iter().any(|a| a == "--toggle-start");
-            let unknown: Vec<&String> = args.iter().filter(|a| *a != "--toggle-start").collect();
+            let show_sec = args.iter().any(|a| a == "--show-security");
+            let unknown: Vec<&String> = args
+                .iter()
+                .filter(|a| *a != "--toggle-start" && *a != "--show-security")
+                .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
-                eprintln!("Usage: wcos-shell [--toggle-start]");
+                eprintln!("Usage: wcos-shell [--toggle-start | --show-security]");
                 return glib::ExitCode::from(2);
             }
-            if toggle {
+            if toggle || show_sec {
                 if cmd.is_remote() {
-                    app.activate_action(ACTION_TOGGLE_START, None);
+                    if toggle {
+                        app.activate_action(ACTION_TOGGLE_START, None);
+                    }
+                    if show_sec {
+                        app.activate_action(ACTION_SHOW_SECURITY, None);
+                    }
                     return glib::ExitCode::SUCCESS;
                 }
                 eprintln!("wcos-shell: no running shell to open Start in");

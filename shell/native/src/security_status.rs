@@ -122,6 +122,88 @@ pub struct DisplayModel {
     pub not_inspected: Option<NotInspectedSection>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskbarIndicator {
+    pub label: &'static str,
+    pub compact_label: &'static str,
+    pub tooltip: String,
+    pub accessible_name: String,
+    pub attention: bool,
+}
+
+/// Pure-Rust taskbar button summary for the security status entrypoint (DN-0001).
+/// Never shows the "ready" wording when unavailable, pending, starting, or blocked.
+pub fn taskbar_indicator(state: &ClientState, now_unix: u64) -> TaskbarIndicator {
+    match state {
+        ClientState::Pending => TaskbarIndicator {
+            label: "Security",
+            compact_label: "Sec",
+            tooltip: "Checking security status.".into(),
+            accessible_name: "Security: checking status".into(),
+            attention: false,
+        },
+        ClientState::Unavailable => TaskbarIndicator {
+            label: "Security ?",
+            compact_label: "Sec ?",
+            tooltip: MSG_UNAVAILABLE.into(),
+            accessible_name: MSG_UNAVAILABLE.into(),
+            attention: true,
+        },
+        ClientState::Loaded(st) => match st.engine {
+            EngineState::Starting => TaskbarIndicator {
+                label: "Security...",
+                compact_label: "Sec...",
+                tooltip: MSG_STARTING.into(),
+                accessible_name: MSG_STARTING.into(),
+                attention: false,
+            },
+            EngineState::Blocked => TaskbarIndicator {
+                label: "Security !",
+                compact_label: "Sec !",
+                tooltip: MSG_BLOCKED.into(),
+                accessible_name: MSG_BLOCKED.into(),
+                attention: true,
+            },
+            EngineState::Ready => {
+                let expired = matches!(
+                    st.defs_source,
+                    DefsSource::Signed { expires, .. } if now_unix >= expires
+                );
+                let has_detections = !st.detections.is_empty()
+                    || st.detections_dropped
+                    || matches!(st.detection_record, DetectionRecord::Unavailable)
+                    || matches!(st.detection_record, DetectionRecord::Ok { total } if total > 0);
+                if expired {
+                    let msg = format!("{MSG_READY} {MSG_OUT_OF_DATE}.");
+                    TaskbarIndicator {
+                        label: "Security !",
+                        compact_label: "Sec !",
+                        tooltip: msg.clone(),
+                        accessible_name: msg,
+                        attention: true,
+                    }
+                } else if has_detections {
+                    TaskbarIndicator {
+                        label: "Security !",
+                        compact_label: "Sec !",
+                        tooltip: MSG_READY.into(),
+                        accessible_name: MSG_READY.into(),
+                        attention: true,
+                    }
+                } else {
+                    TaskbarIndicator {
+                        label: "Security",
+                        compact_label: "Sec",
+                        tooltip: MSG_READY.into(),
+                        accessible_name: MSG_READY.into(),
+                        attention: false,
+                    }
+                }
+            }
+        },
+    }
+}
+
 fn known_format_label(code: &str) -> Option<&'static str> {
     match code {
         "nsis" => Some("NSIS installer"),
@@ -551,6 +633,7 @@ impl StatusTracker {
     }
 
     /// Stand-in clock tick for the 30-second reply deadline (F4).
+    #[allow(dead_code)]
     pub fn on_tick(&mut self, now_ms: u64) -> bool {
         if let Some((seq, deadline)) = self.in_flight_deadline_ms {
             if now_ms >= deadline {
@@ -571,25 +654,50 @@ impl StatusTracker {
 type ChangeCallback = Box<dyn Fn(&ClientState)>;
 
 pub struct SecurityClient {
-    conn: gio::DBusConnection,
+    conn: Option<gio::DBusConnection>,
     tracker: Rc<RefCell<StatusTracker>>,
-    on_change: Rc<RefCell<Option<ChangeCallback>>>,
+    on_change: Rc<RefCell<Vec<ChangeCallback>>>,
     started_once: Cell<bool>,
     _signal: RefCell<Option<gio::SignalSubscription>>,
 }
 
 impl SecurityClient {
+    /// Connect to the system D-Bus, falling back to `ClientState::Unavailable` if no system bus
+    /// exists (for example, in a headless test session). Never opens any network socket.
+    pub fn connect_system() -> Rc<Self> {
+        match gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) {
+            Ok(conn) => Self::connect(conn),
+            Err(_) => Self::unavailable(),
+        }
+    }
+
+    pub fn unavailable() -> Rc<Self> {
+        let mut tracker = StatusTracker::new();
+        tracker.on_name_vanished();
+        Rc::new(Self {
+            conn: None,
+            tracker: Rc::new(RefCell::new(tracker)),
+            on_change: Rc::new(RefCell::new(Vec::new())),
+            started_once: Cell::new(true),
+            _signal: RefCell::new(None),
+        })
+    }
+
     pub fn connect(conn: gio::DBusConnection) -> Rc<Self> {
         let client = Rc::new(Self {
-            conn,
+            conn: Some(conn),
             tracker: Rc::new(RefCell::new(StatusTracker::new())),
-            on_change: Rc::new(RefCell::new(None)),
+            on_change: Rc::new(RefCell::new(Vec::new())),
             started_once: Cell::new(false),
             _signal: RefCell::new(None),
         });
 
+        let Some(conn_ref) = client.conn.as_ref() else {
+            return client;
+        };
+
         let c_sig = Rc::downgrade(&client);
-        let sig_id = client.conn.subscribe_to_signal(
+        let sig_id = conn_ref.subscribe_to_signal(
             Some(BUS_NAME),
             Some(INTERFACE),
             Some(SIGNAL_STATUS_CHANGED),
@@ -609,7 +717,7 @@ impl SecurityClient {
         let c_appear = Rc::downgrade(&client);
         let c_vanish = Rc::downgrade(&client);
         let _watch_id = gio::bus_watch_name_on_connection(
-            &client.conn,
+            conn_ref,
             BUS_NAME,
             gio::BusNameWatcherFlags::NONE,
             move |_conn, _name, _owner| {
@@ -633,8 +741,8 @@ impl SecurityClient {
         client
     }
 
-    pub fn set_on_change(&self, f: impl Fn(&ClientState) + 'static) {
-        *self.on_change.borrow_mut() = Some(Box::new(f));
+    pub fn add_on_change(&self, f: impl Fn(&ClientState) + 'static) {
+        self.on_change.borrow_mut().push(Box::new(f));
     }
 
     pub fn state(&self) -> ClientState {
@@ -643,19 +751,22 @@ impl SecurityClient {
 
     /// Perform the single login-time `GetStatus` call (which may auto-start the broker once).
     pub fn start(self: &Rc<Self>) {
-        if !self.started_once.replace(true) {
+        if self.conn.is_some() && !self.started_once.replace(true) {
             self.fetch(true);
         }
     }
 
     fn notify(&self) {
         let state = self.tracker.borrow().state().clone();
-        if let Some(cb) = self.on_change.borrow().as_ref() {
+        for cb in self.on_change.borrow().iter() {
             cb(&state);
         }
     }
 
     fn fetch(self: &Rc<Self>, allow_auto_start: bool) {
+        let Some(conn) = self.conn.as_ref() else {
+            return;
+        };
         let seq = self.tracker.borrow_mut().begin_call(0);
         let flags = if allow_auto_start {
             gio::DBusCallFlags::NONE
@@ -663,7 +774,7 @@ impl SecurityClient {
             gio::DBusCallFlags::NO_AUTO_START
         };
         let weak = Rc::downgrade(self);
-        self.conn.call(
+        conn.call(
             Some(BUS_NAME),
             OBJECT_PATH,
             INTERFACE,
@@ -1082,5 +1193,75 @@ mod tests {
             .engine_line
             .to_lowercase()
             .contains("fully inspected"));
+    }
+
+    #[test]
+    fn taskbar_indicator_covers_all_states_and_never_fakes_ready() {
+        let pending = taskbar_indicator(&ClientState::Pending, NOW);
+        assert_eq!(pending.label, "Security");
+        assert!(!pending.attention);
+        assert!(!pending.tooltip.to_lowercase().contains("ready"));
+
+        let unavail = taskbar_indicator(&ClientState::Unavailable, NOW);
+        assert_eq!(unavail.label, "Security ?");
+        assert_eq!(unavail.compact_label, "Sec ?");
+        assert!(unavail.attention);
+        assert_eq!(unavail.tooltip, MSG_UNAVAILABLE);
+        assert!(!unavail.tooltip.to_lowercase().contains("ready"));
+
+        let mut f_start = base_ready_dict();
+        f_start.retain(|(k, _)| *k != "engine");
+        f_start.push(("engine", "starting".to_variant()));
+        let st_start = parse_variant(&wrap_tuple(entry_dict(f_start))).unwrap();
+        let ind_start = taskbar_indicator(&ClientState::Loaded(st_start), NOW);
+        assert_eq!(ind_start.label, "Security...");
+        assert!(!ind_start.attention);
+        assert_eq!(ind_start.tooltip, MSG_STARTING);
+
+        let mut f_blk = base_ready_dict();
+        f_blk.retain(|(k, _)| *k != "engine");
+        f_blk.push(("engine", "blocked".to_variant()));
+        let st_blk = parse_variant(&wrap_tuple(entry_dict(f_blk))).unwrap();
+        let ind_blk = taskbar_indicator(&ClientState::Loaded(st_blk), NOW);
+        assert_eq!(ind_blk.label, "Security !");
+        assert!(ind_blk.attention);
+        assert_eq!(ind_blk.tooltip, MSG_BLOCKED);
+
+        // Ready clean
+        let st_ready = parse_variant(&wrap_tuple(entry_dict(base_ready_dict()))).unwrap();
+        let ind_ready = taskbar_indicator(&ClientState::Loaded(st_ready.clone()), NOW);
+        assert_eq!(ind_ready.label, "Security");
+        assert_eq!(ind_ready.compact_label, "Sec");
+        assert!(!ind_ready.attention);
+        assert_eq!(ind_ready.tooltip, MSG_READY);
+
+        // Ready + F11 expired definitions
+        let mut st_exp = st_ready.clone();
+        st_exp.defs_source = DefsSource::Signed {
+            created: NOW - 86_400,
+            expires: NOW - 1,
+        };
+        let ind_exp = taskbar_indicator(&ClientState::Loaded(st_exp), NOW);
+        assert_eq!(ind_exp.label, "Security !");
+        assert!(ind_exp.attention);
+        assert!(ind_exp.tooltip.contains(MSG_OUT_OF_DATE));
+
+        // Ready + detection
+        let mut st_det = st_ready;
+        st_det.detections.push(Detection {
+            time: NOW,
+            app_id: "sample".into(),
+            names: vec!["EICAR".into()],
+        });
+        st_det.detection_record = DetectionRecord::Ok { total: 1 };
+        let ind_det = taskbar_indicator(&ClientState::Loaded(st_det), NOW);
+        assert_eq!(ind_det.label, "Security !");
+        assert!(ind_det.attention);
+
+        // Unavailable fallback client has no system bus and reports Unavailable
+        let fallback = SecurityClient::unavailable();
+        assert_eq!(fallback.state(), ClientState::Unavailable);
+        fallback.start();
+        assert_eq!(fallback.state(), ClientState::Unavailable);
     }
 }

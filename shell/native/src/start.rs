@@ -15,10 +15,12 @@ use crate::apps::{self, App, Indexed};
 use crate::center;
 use crate::compat::{self, Records};
 use crate::launch::Launcher;
+use crate::security_panel;
 use crate::text::clean;
 
 /// Not a possible desktop entry ID.
 const CENTER_ID: &str = "/compatibility-center";
+const SECURITY_ID: &str = "/security-status";
 const MAX_NAME_CHARS: usize = 80;
 
 pub struct StartList {
@@ -34,6 +36,7 @@ pub struct StartList {
     /// An app was added or removed since the list was read.
     stale: Cell<bool>,
     launcher: Rc<Launcher>,
+    open_security: Box<dyn Fn()>,
     _monitor: gio::AppInfoMonitor,
 }
 
@@ -66,6 +69,25 @@ fn center_app() -> App {
         id: CENTER_ID.into(),
         name: center::TITLE.into(),
         words: ["windows", "problems", "labels"].map(String::from).into(),
+        ..App::default()
+    }
+}
+
+/// The read-only Security Status panel, which is part of the shell and has no desktop entry.
+fn security_app() -> App {
+    App {
+        id: SECURITY_ID.into(),
+        name: security_panel::TITLE.into(),
+        words: [
+            "security",
+            "scanner",
+            "status",
+            "detections",
+            "definitions",
+            "malware",
+        ]
+        .map(String::from)
+        .into(),
         ..App::default()
     }
 }
@@ -156,7 +178,11 @@ pub fn small_label(class: &str) -> gtk::Label {
 
 impl StartList {
     /// `opened` runs after an app was started.
-    pub fn new(launcher: Rc<Launcher>, opened: impl Fn() + 'static) -> Rc<StartList> {
+    pub fn new(
+        launcher: Rc<Launcher>,
+        open_security: impl Fn() + 'static,
+        opened: impl Fn() + 'static,
+    ) -> Rc<StartList> {
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search apps"));
         search.set_search_delay(0);
@@ -242,6 +268,7 @@ impl StartList {
             records,
             stale: Cell::new(true),
             launcher,
+            open_security: Box::new(open_security),
             _monitor: monitor.clone(),
         });
         let weak = Rc::downgrade(&me);
@@ -303,6 +330,7 @@ impl StartList {
             self.model.remove_all();
             let mut found = installed();
             found.push(center_app());
+            found.push(security_app());
             *self.records.borrow_mut() = read_records();
             *self.apps.borrow_mut() = apps::index(found);
         }
@@ -347,10 +375,31 @@ impl StartList {
             self.launcher.show_center(None);
             return true;
         }
+        if entry.app.id == SECURITY_ID {
+            (self.open_security)();
+            return true;
+        }
         if !self.launcher.open(&entry.app) {
             self.say(&format!("{} couldn't be opened.", entry.app.name));
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn security_status_is_searchable_in_start() {
+        let idx = apps::index(vec![center_app(), security_app()]);
+        for q in ["security", "scanner", "detections", "Security Status"] {
+            let hits = apps::search(&idx, q);
+            assert!(
+                hits.iter().any(|&i| idx[i].app.id == SECURITY_ID),
+                "query {q:?} did not match Security Status"
+            );
+        }
     }
 }

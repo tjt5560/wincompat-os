@@ -17,7 +17,7 @@ use crate::start::small_label;
 
 pub const TITLE: &str = "Security Status";
 
-fn now_unix() -> u64 {
+pub(crate) fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -68,7 +68,7 @@ impl SecurityPanel {
         });
 
         let weak = Rc::downgrade(&panel);
-        client.set_on_change(move |state| {
+        client.add_on_change(move |state| {
             if let Some(p) = weak.upgrade() {
                 p.render(state);
             }
@@ -91,7 +91,6 @@ impl SecurityPanel {
         panel
     }
 
-    #[allow(dead_code)]
     pub fn show(&self) {
         self.render(&self.client.state());
         self.win.present();
