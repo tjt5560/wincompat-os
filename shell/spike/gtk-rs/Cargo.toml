@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "spike-gtk-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+# field-offset is locked at 0.3.6: 0.3.7 needs Rust 1.87.
+license = "MPL-2.0"
+
+[dependencies]
+gtk4 = { version = "=0.10.3", features = ["v4_18"] }
+gtk4-layer-shell = "=0.7.1"
+
+[profile.release]
+lto = false

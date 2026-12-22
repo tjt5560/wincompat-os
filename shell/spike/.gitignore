@@ -3,3 +3,8 @@ gtk/spike-gtk
 qt/spike-build/
 iced/iced-build/
 results/
+gtk-rs-build/
+toplevels/toplevels
+toplevels/shared_conn
+toplevels/gen-*
+toplevels/dev_driver.py

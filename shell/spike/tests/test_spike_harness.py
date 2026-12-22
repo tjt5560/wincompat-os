@@ -178,5 +178,35 @@ class TestProcHelpers(unittest.TestCase):
         self.assertEqual(len(set(items)), 2000)
 
 
+
+class TestGtkRsCandidate(unittest.TestCase):
+    """Added 2026-12-22 with the Rust rewrite of the GTK prototype (gtk-rs)."""
+
+    def test_gtk_rs_binary_is_registered(self):
+        self.assertIn("gtk-rs", spike_harness.BINARIES)
+        self.assertTrue(spike_harness.BINARIES["gtk-rs"].endswith(
+            os.path.join("gtk-rs", "gtk-rs-build", "release", "spike-gtk-rs")))
+        for cand in ("gtk", "qt", "iced"):
+            self.assertIn(cand, spike_harness.BINARIES)
+
+    def _heavy(self, lines):
+        from unittest import mock
+        out = "  PID ARGS\n" + "\n".join(lines) + "\n"
+        fake = mock.Mock(stdout=out)
+        with mock.patch.object(spike_harness.subprocess, "run", return_value=fake):
+            return spike_harness.heavy_jobs()
+
+    def test_builds_count_as_heavy_jobs(self):
+        for line in ("12 cargo build --release", "13 /home/u/.rustup/toolchains/x/bin/rustc --crate-name a",
+                     "14 /usr/libexec/gcc/x86_64-linux-gnu/14/cc1 -quiet a.c", "15 cc -O2 a.c",
+                     "16 ninja -C build", "17 cmake --build build", "18 qemu-system-x86_64 -m 1G"):
+            self.assertEqual(len(self._heavy([line])), 1, line)
+
+    def test_idle_processes_are_not_heavy_jobs(self):
+        lines = ["20 labwc", "21 python3 shell/spike/harness/spike_harness.py --candidates gtk",
+                 "22 bash -c echo success", "23 /usr/bin/xfce4-terminal" ]
+        self.assertEqual(self._heavy(lines), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

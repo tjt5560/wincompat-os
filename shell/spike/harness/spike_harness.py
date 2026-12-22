@@ -6,7 +6,7 @@ Starts labwc with the wlroots headless backend in a private XDG_RUNTIME_DIR, wit
 D-Bus session and AT-SPI bus, runs each prototype, takes grim screenshots and writes raw JSON
 to the git-ignored shell/spike/results/<run-id>/.
 
-    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt[,iced] --startup-runs 20
+    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt[,iced][,gtk-rs] --startup-runs 20
     python3 shell/spike/harness/spike_harness.py --score shell/spike/results/<run-id>
 
 Only the Python standard library is used (plus dbus/pyatspi for the AT-SPI check, optional).
@@ -36,6 +36,8 @@ BINARIES = {
     "gtk": os.path.join(SPIKE, "gtk", "spike-gtk"),
     "qt": os.environ.get("WCOS_SPIKE_QT_BIN", os.path.join(SPIKE, "qt", "spike-build", "spike-qt")),
     "iced": os.path.join(SPIKE, "iced", "iced-build", "release", "spike-iced"),
+    # Rust rewrite of the GTK 4 prototype (ADR-0003 follow-up, step 1). Not a rubric candidate.
+    "gtk-rs": os.path.join(SPIKE, "gtk-rs", "gtk-rs-build", "release", "spike-gtk-rs"),
 }
 CLOCK_MONO = time.CLOCK_MONOTONIC
 
@@ -56,7 +58,8 @@ def heavy_jobs() -> list:
     except OSError:
         return out
     for line in ps.splitlines()[1:]:
-        if re.search(r"qemu-system|make (smoke-all|test-ci|kernel|check)|cargo build|smoke\.py", line) \
+        if re.search(r"qemu-system|make (smoke-all|test-ci|kernel|check)|cargo (build|test|check|clippy)|"
+                    r"smoke\.py|(^|[\/ ])(rustc|cc1|cc1plus)( |$)|(^|[\/ ])(cc|gcc|clang|cmake|ninja)( |$)", line) \
                 and "spike_harness" not in line:
             out.append(line.strip()[:160])
     return out
