@@ -1,0 +1,56 @@
+{
+  "gtk": {
+    "gates": {
+      "G1": true,
+      "G2": true,
+      "G3": true,
+      "G4": true,
+      "G5": true,
+      "G6": true
+    },
+    "atspi_share": 1,
+    "rtl_points": 10,
+    "ime_points": 0,
+    "foreign_toplevel_points": 5,
+    "scaling_share": 1,
+    "footprint_mib": 22.8,
+    "licence_points": 6,
+    "maintenance_points": 8
+  },
+  "qt": {
+    "gates": {
+      "G1": true,
+      "G2": true,
+      "G3": true,
+      "G4": true,
+      "G5": true,
+      "G6": true
+    },
+    "atspi_share": 1,
+    "rtl_points": 10,
+    "ime_points": 0,
+    "foreign_toplevel_points": 5,
+    "scaling_share": 1,
+    "footprint_mib": 117.7,
+    "licence_points": 6,
+    "maintenance_points": 7
+  },
+  "iced": {
+    "gates": {
+      "G1": true,
+      "G2": true,
+      "G3": true,
+      "G4": false,
+      "G5": true,
+      "G6": true
+    },
+    "atspi_share": 0,
+    "rtl_points": 0,
+    "ime_points": 0,
+    "foreign_toplevel_points": 5,
+    "scaling_share": 1,
+    "footprint_mib": 16.5,
+    "licence_points": 6,
+    "maintenance_points": 4
+  }
+}

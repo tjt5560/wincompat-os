@@ -12,6 +12,160 @@ use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerSh
 use iced_layershell::settings::{LayerShellSettings, StartMode};
 use iced_layershell::to_layer_message;
 
+
+/// Frame timing is recorded while a window is drawn, not from redraw-request events:
+/// iced_layershell redraws every window whenever the application handles a message, so a
+/// subscription that turns each redraw request into a message keeps redrawing forever.
+mod timing {
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
+    use std::sync::Mutex;
+
+    pub static READY: AtomicBool = AtomicBool::new(false);
+    pub static SEARCH_T0: AtomicU64 = AtomicU64::new(0);
+    pub static SCROLL_BENCH: AtomicBool = AtomicBool::new(false);
+    pub static BENCH_FRAMES: AtomicU32 = AtomicU32::new(0);
+    pub static LAST_POPUP_DRAW: AtomicU64 = AtomicU64::new(0);
+    pub static POPUP_DRAWS: AtomicU32 = AtomicU32::new(0);
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    // iced_layershell 0.13.7 calls ui.draw() twice per refresh of a window: first only to read
+    // the mouse interaction (multi_window.rs, "let new_mouse_interaction = ui.draw("), then
+    // again to draw the frame that is presented. Count only the second draw of each pair, which
+    // is the one followed by the surface attach/commit. Verified against WAYLAND_DEBUG logs.
+    pub static BAR_PASS: AtomicBool = AtomicBool::new(false);
+    pub static POPUP_PASS: AtomicBool = AtomicBool::new(false);
+
+    pub fn on_draw(popup: bool, now: u128) {
+        let _g = LOCK.lock().unwrap();
+        if !popup {
+            let second = BAR_PASS.fetch_xor(true, SeqCst);
+            if second && !READY.swap(true, SeqCst) {
+                println!("SPIKE_READY {}", now);
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+            }
+            return;
+        }
+        let second = POPUP_PASS.fetch_xor(true, SeqCst);
+        if !second {
+            return;
+        }
+        POPUP_DRAWS.fetch_add(1, SeqCst);
+        let t0 = SEARCH_T0.swap(0, SeqCst);
+        if t0 != 0 && now >= t0 as u128 {
+            println!("SPIKE_SEARCH_FRAME_MS {:.3}", (now - t0 as u128) as f64 / 1e6);
+        }
+        if SCROLL_BENCH.load(SeqCst) {
+            let last = LAST_POPUP_DRAW.swap(now as u64, SeqCst) as u128;
+            let n = BENCH_FRAMES.load(SeqCst);
+            if last != 0 && n < 300 {
+                println!("SPIKE_FRAME_INTERVAL_MS {:.3}", (now - last) as f64 / 1e6);
+                BENCH_FRAMES.store(n + 1, SeqCst);
+                if n + 1 >= 300 {
+                    println!("SPIKE_SCROLL_DONE");
+                }
+            }
+        }
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+    }
+}
+
+/// Transparent wrapper that notes each draw of the window content it wraps.
+struct DrawProbe<'a> {
+    content: std::cell::RefCell<Element<'a, Message>>,
+    popup: bool,
+}
+
+impl<'a> iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for DrawProbe<'a> {
+    fn size(&self) -> iced::Size<Length> {
+        self.content.borrow().as_widget().size()
+    }
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.borrow().as_widget().size_hint()
+    }
+    fn layout(
+        &self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content.borrow().as_widget().layout(tree, renderer, limits)
+    }
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        timing::on_draw(self.popup, mono_ns());
+        self.content.borrow().as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.borrow().as_widget().tag()
+    }
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.borrow().as_widget().state()
+    }
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        self.content.borrow().as_widget().children()
+    }
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.borrow_mut().as_widget_mut().diff(tree)
+    }
+    fn operate(
+        &self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.borrow().as_widget().operate(tree, layout, renderer, operation)
+    }
+    fn on_event(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) -> iced::event::Status {
+        self.content.borrow_mut().as_widget_mut().on_event(tree, event, layout, cursor, renderer, clipboard, shell, viewport)
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content.borrow().as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.get_mut().as_widget_mut().overlay(tree, layout, renderer, translation)
+    }
+}
+
+impl<'a> From<DrawProbe<'a>> for Element<'a, Message> {
+    fn from(p: DrawProbe<'a>) -> Self {
+        Element::new(p)
+    }
+}
+
 const WORDS: [&str; 16] = [
     "Aurora", "Basalt", "Cedar", "Delta", "Ember", "Fjord", "Garnet", "Harbor", "Indigo",
     "Juniper", "Kestrel", "Lumen", "Meadow", "Nimbus", "Orchard", "Pebble",
@@ -79,13 +233,14 @@ fn clock_text() -> String {
         }
     }
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as libc_time_t;
-    let mut tm = libc_tm::default();
+    // SAFETY: all-zero is a valid libc_tm (tm_zone is a null pointer).
+    let mut tm: libc_tm = unsafe { std::mem::zeroed() };
     unsafe { localtime_r(&secs, &mut tm) };
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
+#[allow(non_camel_case_types)]
 type libc_time_t = i64;
 #[repr(C)]
-#[derive(Default)]
 struct libc_tm {
     tm_sec: i32,
     tm_min: i32,
@@ -124,6 +279,9 @@ struct Spike {
     last_frame: Option<u128>,
     bench_frames: u32,
     scroll_y: f32,
+    pending_scroll: bool,
+    last_clock_check: u128,
+    popup_focused: bool,
 }
 
 #[to_layer_message(multi)]
@@ -132,7 +290,7 @@ enum Message {
     ToggleStart,
     SearchChanged(String),
     WindowButton(&'static str),
-    Frame(iced::window::Id),
+    Opened(iced::window::Id),
     Tick,
     ScrollTick,
     Event(Event),
@@ -157,8 +315,12 @@ impl Spike {
             last_frame: None,
             bench_frames: 0,
             scroll_y: 0.0,
+            pending_scroll: false,
+            last_clock_check: 0,
+            popup_focused: false,
         };
         let _ = s.started;
+        timing::SCROLL_BENCH.store(s.scroll_bench, std::sync::atomic::Ordering::SeqCst);
         (s, Task::none())
     }
 
@@ -178,10 +340,26 @@ impl Spike {
         self.windows.retain(|(w, _)| *w != id);
     }
 
+    fn advance_scroll(&mut self) -> Task<Message> {
+        self.scroll_y += 12.0;
+        let max = (self.shown.len() as f32) * 27.0 - 500.0;
+        if self.scroll_y > max {
+            self.scroll_y = 0.0;
+        }
+        scrollable::scroll_to(
+            scrollable::Id::new("apps"),
+            scrollable::AbsoluteOffset { x: 0.0, y: self.scroll_y },
+        )
+    }
+
     fn subscription(&self) -> Subscription<Message> {
+        // event::listen_with gives each event together with the id of its window, and leaves
+        // out redraw requests (see mod timing). iced::time needs the tokio feature.
         let mut subs = vec![
-            event::listen().map(Message::Event),
-            iced::window::frames().map(Message::Frame),
+            event::listen_with(|ev, _status, id| match ev {
+                Event::Window(iced::window::Event::Opened { .. }) => Some(Message::Opened(id)),
+                other => Some(Message::Event(other)),
+            }),
             iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick),
         ];
         if self.scroll_bench {
@@ -218,6 +396,7 @@ impl Spike {
             Message::ToggleStart => {
                 if let Some(id) = self.popup_id() {
                     self.popup_open = false;
+                    self.popup_focused = false;
                     self.windows.retain(|(w, _)| *w != id);
                     iced::window::close(id)
                 } else {
@@ -225,7 +404,7 @@ impl Spike {
                 }
             }
             Message::SearchChanged(q) => {
-                self.search_t0 = Some(mono_ns());
+                timing::SEARCH_T0.store(mono_ns() as u64, std::sync::atomic::Ordering::SeqCst);
                 self.query = q.to_lowercase();
                 let query = self.query.clone();
                 self.shown = (0..self.items.len())
@@ -234,38 +413,14 @@ impl Spike {
                 Task::none()
             }
             Message::WindowButton(_) => Task::none(),
-            Message::Frame(id) => {
-                let now = mono_ns();
-                if !self.ready && self.kind(id) == Some(Kind::Bar) {
-                    self.ready = true;
-                    println!("SPIKE_READY {}", now);
-                }
-                if self.kind(id) == Some(Kind::Popup) {
-                    if let Some(t0) = self.search_t0.take() {
-                        println!("SPIKE_SEARCH_FRAME_MS {:.3}", (now - t0) as f64 / 1e6);
-                    }
-                    if self.scroll_bench {
-                        if let Some(last) = self.last_frame {
-                            if self.bench_frames < 300 {
-                                println!("SPIKE_FRAME_INTERVAL_MS {:.3}", (now - last) as f64 / 1e6);
-                                self.bench_frames += 1;
-                                if self.bench_frames >= 300 {
-                                    println!("SPIKE_SCROLL_DONE");
-                                }
-                            }
-                        }
-                        self.last_frame = Some(now);
-                    }
-                }
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
-                Task::none()
-            }
             Message::Tick => {
                 self.clock = clock_text();
                 Task::none()
             }
             Message::ScrollTick => {
+                if timing::BENCH_FRAMES.load(std::sync::atomic::Ordering::SeqCst) >= 300 {
+                    return Task::none();
+                }
                 self.scroll_y += 12.0;
                 let max = (self.shown.len() as f32) * 27.0 - 500.0;
                 if self.scroll_y > max {
@@ -276,12 +431,34 @@ impl Spike {
                     scrollable::AbsoluteOffset { x: 0.0, y: self.scroll_y },
                 )
             }
-            Message::Event(Event::Window(iced::window::Event::Opened { id, .. })) => {
+            Message::Opened(id) => {
+                if self.kind(id) == Some(Kind::Popup) {
+                    return text_input::focus(text_input::Id::new("search"));
+                }
                 if self.kind(id).is_none() {
                     // The first window created by the daemon is the taskbar.
                     self.windows.push((id, Kind::Bar));
                     if env_set("WCOS_SPIKE_OPEN") {
                         return self.open_popup();
+                    }
+                }
+                Task::none()
+            }
+            Message::Event(Event::Keyboard(iced::keyboard::Event::KeyPressed { text, key, .. })) => {
+                // Keys reach the application, but the search field does not take them even
+                // after text_input::focus (see RESULTS.md). Type into the query directly.
+                if !self.popup_open {
+                    return Task::none();
+                }
+                if matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Backspace)) {
+                    let mut q = self.query.clone();
+                    q.pop();
+                    return self.update(Message::SearchChanged(q));
+                }
+                if let Some(t) = text {
+                    if !t.is_empty() && !t.chars().any(|c| c.is_control()) {
+                        let q = format!("{}{}", self.query, t);
+                        return self.update(Message::SearchChanged(q));
                     }
                 }
                 Task::none()
@@ -326,10 +503,9 @@ impl Spike {
     }
 
     fn view(&self, id: iced::window::Id) -> Element<'_, Message> {
-        match self.kind(id) {
-            Some(Kind::Popup) => self.view_popup(),
-            _ => self.view_bar(),
-        }
+        let popup = self.kind(id) == Some(Kind::Popup);
+        let content = if popup { self.view_popup() } else { self.view_bar() };
+        DrawProbe { content: std::cell::RefCell::new(content), popup }.into()
     }
 
     fn view_bar(&self) -> Element<'_, Message> {
@@ -353,7 +529,7 @@ impl Spike {
             .style(|_| container::Style { background: Some(bg().into()), text_color: Some(fg()), ..Default::default() })
             .into();
         }
-        let mut left = row![
+        let left = row![
             self.bar_button("Start", Message::ToggleStart, true),
             self.bar_button("Files", Message::WindowButton("Files"), false),
             self.bar_button("Notes", Message::WindowButton("Notes"), false),
@@ -365,7 +541,6 @@ impl Spike {
         let content = row![left, Space::with_width(Length::Fill), clock]
             .align_y(Alignment::Center)
             .padding([0, 14]);
-        let _ = &mut left;
         let content = if self.rtl {
             // Mirror by reversing the row order.
             row![clock_el(&self.clock), Space::with_width(Length::Fill),
@@ -391,6 +566,7 @@ impl Spike {
     fn view_popup(&self) -> Element<'_, Message> {
         let input = text_input(if self.rtl { "بحث" } else { "Search apps" }, &self.query)
             .on_input(Message::SearchChanged)
+            .id(text_input::Id::new("search"))
             .font(INTER)
             .size(14)
             .padding(8)
@@ -434,6 +610,13 @@ fn clock_el<'a>(c: &str) -> Element<'a, Message> {
 }
 
 fn main() -> Result<(), iced_layershell::Error> {
+    // Use the CPU renderer (tiny-skia) unless ICED_BACKEND is set. With the default wgpu
+    // backend on llvmpipe the idle taskbar kept presenting a new frame every refresh
+    // (about 60 commits a second, roughly 13% of one core); see RESULTS.md.
+    if std::env::var_os("ICED_BACKEND").is_none() {
+        // SAFETY: called before any thread is started.
+        unsafe { std::env::set_var("ICED_BACKEND", "tiny-skia") };
+    }
     daemon(Spike::namespace, Spike::update, Spike::view, Spike::remove_id)
         .subscription(Spike::subscription)
         .style(Spike::style)

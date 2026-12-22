@@ -11,10 +11,10 @@
 - Open question: toolkit (Qt 6/QML vs GTK 4 vs Rust Slint/iced). Decided by a 2-week spike that
   measures startup time, memory, accessibility (AT-SPI) and RTL/IME support.
 
-## Toolkit choice: DRAFT, left open (Shell, 2026-12-22)
+## Toolkit choice: recommendation drafted, awaiting decision (Shell, 2026-12-22)
 
-The toolkit is **not chosen yet**. The text below is drafted from interim evidence. The scores and
-the recommendation are filled in after the final runs. Evidence:
+The toolkit is **not chosen yet**: this ADR stays proposed. The recommendation below comes from
+the final scores of the spike. Evidence:
 [RUBRIC.md](../../shell/spike/RUBRIC.md) (gates and weights) and
 [RESULTS.md](../../shell/spike/RESULTS.md) (numbers and gaps).
 
@@ -99,5 +99,32 @@ before any public release.
 
 ### Decision
 
-_Open. To be written from the final scores. Status stays **proposed**; accepting it is for the
-owner or coordinator._
+**Recommendation: GTK 4 with gtk4-layer-shell.** Status stays **proposed**; accepting it is for
+the owner or coordinator.
+
+Final run final-20261222 (20 startups, 5 repeats, 30 s idle, no other heavy job, software
+rendering):
+
+| | GTK 4 | Qt 6/QML | iced |
+|---|---|---|---|
+| Gates G1-G6 | all pass | all pass | **G4 fails**: no application, no Start button on AT-SPI |
+| Startup median (ms) | 131.5 | 224.6 | 61.9 |
+| PSS median (MiB) | 83.1 | 128.8 | 19.8 |
+| Idle CPU median (%) | 0.0 | 0.0 | 3.17 |
+| Weighted score | **84.6** | 76.5 | 66.3, ineligible |
+
+GTK 4 leads Qt by 8.1 weighted points, more than the 3-point tie margin, and agrees with the
+earlier GTK leaning. iced is the fastest to start and uses the least memory, but it exposes no
+controls on the accessibility bus, crashes when drawing Arabic text with its CPU renderer, and
+uses about 3% of one core while idle. It cannot be recommended while G4 fails.
+
+Consequences:
+
+- The shell is written in C (or Rust through GTK bindings, not tested in the spike).
+- GTK 4 is LGPL-2.1+: dynamic linking to unmodified Debian packages, licence texts and source
+  provided, and users able to replace the library. How replacement works on a signed read-only
+  image is still unproven.
+- The Start menu must size itself to the available height at 150% and 200%.
+
+Still unproven: committed IME text, foreign-toplevel listing, GPU performance and the 60 fps
+exit criterion, and iced frame timing on presented frames.

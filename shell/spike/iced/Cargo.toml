@@ -10,7 +10,7 @@ publish = false
 # iced_layershell 0.13.7 is the newest release whose dependency tree resolves with only
 # crates that build on the box's Rust 1.85.1 (0.14 and later pull in iced 0.14, MSRV 1.88).
 iced_layershell = "=0.13.7"
-iced = { version = "=0.13.1", default-features = false, features = ["tiny-skia"] }
+iced = { version = "=0.13.1", default-features = false, features = ["tiny-skia", "tokio", "advanced"] }
 
 [profile.release]
 opt-level = 3
