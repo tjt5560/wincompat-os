@@ -41,9 +41,7 @@ impl AddressError {
                 format!("There is no drive {c}: on this computer.")
             }
             AddressError::NoHome => "Your home folder can't be found.".into(),
-            AddressError::NetworkPath => {
-                "Network locations can't be opened here.".into()
-            }
+            AddressError::NetworkPath => "Network locations can't be opened here.".into(),
         }
     }
 }
@@ -57,7 +55,9 @@ pub struct Locations {
 
 impl Locations {
     pub fn from_env() -> Locations {
-        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
         let prefix = std::env::var_os("WINEPREFIX")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -84,7 +84,9 @@ impl Locations {
 
     /// Drive letters that are set up, in order.
     pub fn drives(&self) -> Vec<(char, PathBuf)> {
-        ('a'..='z').filter_map(|c| self.drive(c).map(|p| (c, p))).collect()
+        ('a'..='z')
+            .filter_map(|c| self.drive(c).map(|p| (c, p)))
+            .collect()
     }
 }
 
@@ -146,7 +148,12 @@ fn find_child(dir: &Path, name: &str, ignore_case: bool) -> Option<OsString> {
     found
 }
 
-fn walk(mut at: PathBuf, parts: &[&str], ignore_case: bool, typed: &str) -> Result<PathBuf, AddressError> {
+fn walk(
+    mut at: PathBuf,
+    parts: &[&str],
+    ignore_case: bool,
+    typed: &str,
+) -> Result<PathBuf, AddressError> {
     for part in parts {
         if *part == ".." {
             at.pop();
@@ -276,18 +283,32 @@ mod tests {
     #[test]
     fn posix_paths() {
         let f = Fixture::new();
-        assert_eq!(f.go(f.cur().join("sub").to_str().expect("utf8")).expect("abs"), f.cur().join("sub"));
+        assert_eq!(
+            f.go(f.cur().join("sub").to_str().expect("utf8"))
+                .expect("abs"),
+            f.cur().join("sub")
+        );
         assert_eq!(f.go("sub").expect("rel"), f.cur().join("sub"));
         assert_eq!(f.go("sub/..").expect("rel"), f.cur());
         assert_eq!(f.go("/../..").expect("root"), PathBuf::from("/"));
         assert_eq!(f.go("~").expect("home"), f.root.join("home"));
-        assert_eq!(f.go("~/Documents").expect("home"), f.root.join("home/Documents"));
+        assert_eq!(
+            f.go("~/Documents").expect("home"),
+            f.root.join("home/Documents")
+        );
         assert_eq!(f.go("  sub  ").expect("trim"), f.cur().join("sub"));
         assert_eq!(f.go("\"sub\"").expect("quoted"), f.cur().join("sub"));
         assert_eq!(f.go(""), Err(AddressError::Empty));
         assert_eq!(f.go("nope"), Err(AddressError::NotFound("nope".into())));
-        assert_eq!(f.go("file.txt"), Err(AddressError::NotAFolder("file.txt".into())));
-        assert_eq!(f.go("SUB"), Err(AddressError::NotFound("SUB".into())), "POSIX is case-sensitive");
+        assert_eq!(
+            f.go("file.txt"),
+            Err(AddressError::NotAFolder("file.txt".into()))
+        );
+        assert_eq!(
+            f.go("SUB"),
+            Err(AddressError::NotFound("SUB".into())),
+            "POSIX is case-sensitive"
+        );
         assert_eq!(f.go("//server/share"), Err(AddressError::NetworkPath));
     }
 
@@ -297,18 +318,35 @@ mod tests {
         let docs = f.root.join("prefix/dosdevices/c:/Users/me/Documents");
         assert_eq!(f.go("C:\\Users\\me\\Documents").expect("c"), docs);
         assert_eq!(f.go("c:/users/ME/documents").expect("case"), docs);
-        assert_eq!(f.go("C:\\").expect("root"), f.root.join("prefix/dosdevices/c:"));
-        assert_eq!(f.go("C:").expect("root"), f.root.join("prefix/dosdevices/c:"));
+        assert_eq!(
+            f.go("C:\\").expect("root"),
+            f.root.join("prefix/dosdevices/c:")
+        );
+        assert_eq!(
+            f.go("C:").expect("root"),
+            f.root.join("prefix/dosdevices/c:")
+        );
         assert_eq!(f.go("C:/Users/me/../me/Documents/").expect("dots"), docs);
-        assert_eq!(f.go("D:\\stuff").expect("d"), f.root.join("prefix/dosdevices/d:/Stuff"));
+        assert_eq!(
+            f.go("D:\\stuff").expect("d"),
+            f.root.join("prefix/dosdevices/d:/Stuff")
+        );
         assert_eq!(f.go("E:\\"), Err(AddressError::NoSuchDrive('E')));
-        assert_eq!(f.go("C:\\Users\\nobody"), Err(AddressError::NotFound("C:\\Users\\nobody".into())));
+        assert_eq!(
+            f.go("C:\\Users\\nobody"),
+            Err(AddressError::NotFound("C:\\Users\\nobody".into()))
+        );
     }
 
     #[test]
     fn windows_paths_cannot_escape_the_drive() {
         let f = Fixture::new();
-        for bad in ["C:\\..", "C:\\Users\\..\\..", "C:/../../etc", "c:\\Users\\..\\..\\prefix"] {
+        for bad in [
+            "C:\\..",
+            "C:\\Users\\..\\..",
+            "C:/../../etc",
+            "c:\\Users\\..\\..\\prefix",
+        ] {
             assert_eq!(f.go(bad), Err(AddressError::AboveDriveRoot), "{bad}");
         }
         // Going up to the root is fine.
@@ -331,7 +369,10 @@ mod tests {
             home: f.loc.home.clone(),
             prefix: Some(f.root.join("no-prefix")),
         };
-        assert_eq!(resolve("C:\\", &f.cur(), &loc), Err(AddressError::NoSuchDrive('C')));
+        assert_eq!(
+            resolve("C:\\", &f.cur(), &loc),
+            Err(AddressError::NoSuchDrive('C'))
+        );
         assert!(loc.drives().is_empty());
         assert_eq!(f.loc.drives().len(), 2);
     }

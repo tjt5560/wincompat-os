@@ -123,3 +123,84 @@ futures-channel, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
   has looked at the two new themes or the new dark Aurora on a screen.
 - Not tested: a guest image or virtio-gpu, right-to-left text, P13 (missing or larger fonts), Wine
   or X11 windows, fullscreen windows, more than one screen, input-method text.
+
+## Files: the file manager (`wcos-explorer`), first slice
+
+A second program in the same crate, built by the same `cargo build`. It shares the shell's text
+cleaning, themes and settings through the library target `src/lib.rs`, which compiles the same
+source files. App ID `org.wcos.Explorer`. Installed later as `/usr/bin/wcos-explorer`; not in any
+image yet.
+
+| File | What |
+|---|---|
+| src/bin/wcos-explorer.rs | starts the GTK application; `wcos-explorer [FOLDER]` |
+| src/explorer.rs | the Files window |
+| src/fsops.rs | file operations, plain Rust, no GTK (unit tests) |
+| src/address.rs | address bar: POSIX paths and Windows drive paths (unit tests) |
+| ../session/applications/org.wcos.Explorer.desktop | desktop entry, name "Files"; the image owner installs it later |
+
+### Window
+
+- Back, Forward, Up, and an address bar. Enter in the address bar goes to what was typed.
+- Places on the left: Home, Recycle Bin, the Windows drives set up in the Wine prefix (C: and any
+  other letter in `dosdevices`), "This computer (/)", and drives mounted under `/media`, `/mnt` or
+  `/run/media`.
+- A virtual column view (GtkColumnView) with Name, Size and Modified. Activating a folder opens it.
+  Hidden files (names starting with a dot) are hidden; Ctrl+H shows them.
+- Other files open with the default app through GIO. `.exe`, `.msi`, `.bat`, `.cmd`, `.com` and `.lnk`
+  files are only started with `/usr/bin/wcos-open start <file>` (`WCOS_OPEN` overrides the path for
+  tests). The file manager does not read `wcos-open`'s JSON reports yet, so the shell's notices
+  ("ask", blocked, crash) are not shown from here.
+- Keys: Delete moves to the Recycle Bin, Shift+Delete deletes permanently after a confirmation,
+  Ctrl+Z undo, F2 rename, Ctrl+Shift+N new folder, Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste,
+  Alt+Left / Alt+Right / Alt+Up, Backspace up, Enter open, Menu key or right-click for the menu.
+- Operations run on a worker thread with a progress bar and Stop. Name conflicts ask: Skip, Keep
+  both, Replace, or Stop. Closing the window stops a running operation.
+- In the Recycle Bin: Restore, Delete permanently, Empty Recycle Bin (both after a confirmation).
+- The theme comes from `theme` in `~/.config/wcos/shell.conf`, read at start.
+- File names are untrusted: shown with plain labels (`use_markup(false)`), cleaned like window
+  titles. Non-UTF-8 names are shown lossy but opened, copied and moved by their real bytes.
+
+### File operations (src/fsops.rs)
+
+- Symbolic links are never followed when copying, moving, recycling or deleting a tree: a link is
+  copied or removed as a link. Files are opened with `O_NOFOLLOW`.
+- A folder is never copied or moved into itself or one of its own folders, checked by device and
+  inode, so symbolic links and bind mounts in the path don't hide it.
+- Nothing that exists is replaced unless Replace was chosen. A copy is written under a hidden
+  temporary name (`.wcos-files-tmp-...`) and renamed into place at the end, so a failed or stopped
+  copy leaves nothing under the final name. Replace renames the old item aside first and puts it
+  back if the new one can't be placed. The source is never deleted by a copy.
+- A move that can't be a rename (EXDEV, also between bind mounts) copies, compares the copy with
+  the source, puts it in place, and only then deletes the source.
+- Recycle Bin: the home trash of the freedesktop.org Trash specification
+  (`$XDG_DATA_HOME/Trash`, otherwise `~/.local/share/Trash`), with `files/` and `info/*.trashinfo`,
+  the info file created first with a unique name. Items on another file system are copied in,
+  checked, then removed. Restore refuses if something is now at the original place. Trash folders
+  on other file systems (`$topdir/.Trash-$uid`) are not used or shown yet.
+- If moving to the Recycle Bin fails because the disk is full, the item stays where it was and the
+  window offers "Delete permanently" separately; it happens only if chosen.
+- Undo for copy, move, rename, recycle and new folder. It refuses if anything it would touch
+  changed since (device, inode, size, modification time, and the contents of folders), and after a
+  Replace, because what was replaced can't be brought back. Permanent delete can't be undone.
+- A full disk (ENOSPC) gives "There isn't enough space on the disk".
+
+### Address bar
+
+- POSIX: `/path`, `~/path`, or relative to the folder shown. `..` above `/` stays at `/`.
+- Windows: `C:\Users\me`, `c:/users/me`, `C:`. The drive folder is `<prefix>/dosdevices/<letter>:`
+  if it exists, otherwise `<prefix>/drive_c` for C:. The prefix is `$WINEPREFIX` if set, otherwise
+  `<home>/.wcos/prefix` (docs/compat/LAUNCHER.md: one prefix per account).
+- For Windows paths, if a part has no exact match, a match that differs only in letter case is used
+  (not if several match). POSIX paths are case-sensitive.
+- `..` that would go above the top of a drive is refused with a message.
+- Not decided yet: Wine registry drive mappings beyond `dosdevices`, and `C:folder` (relative to
+  the current folder on C:) is treated as a relative POSIX path. Network paths (`\\server\share`)
+  are refused.
+
+### Status
+
+- Compile, lint and unit tests only. The window has not been opened: no live check has run.
+- Not in this slice: properties, open-with, drag and drop, file search, thumbnails, sorting by
+  column, cut/copy through the system clipboard (copy and cut are remembered inside the window),
+  and notices from `wcos-open`.

@@ -198,7 +198,6 @@ pub struct Control<'a> {
 }
 
 impl Control<'_> {
-
     fn check(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
             Err(Error::Cancelled)
@@ -366,9 +365,16 @@ impl Entry {
     /// A Windows program, which is only ever started through wcos-open.
     pub fn is_windows_program(&self) -> bool {
         let b = self.name.as_bytes().to_ascii_lowercase();
-        [b".exe".as_slice(), b".msi", b".bat", b".cmd", b".com", b".lnk"]
-            .iter()
-            .any(|ext| b.len() > ext.len() && b.ends_with(ext))
+        [
+            b".exe".as_slice(),
+            b".msi",
+            b".bat",
+            b".cmd",
+            b".com",
+            b".lnk",
+        ]
+        .iter()
+        .any(|ext| b.len() > ext.len() && b.ends_with(ext))
     }
 }
 
@@ -431,7 +437,9 @@ pub fn check_name(name: &OsStr) -> Result<()> {
         return Err(Error::InvalidName("A name can't contain \"/\".".into()));
     }
     if b.contains(&0) {
-        return Err(Error::InvalidName("A name can't contain that character.".into()));
+        return Err(Error::InvalidName(
+            "A name can't contain that character.".into(),
+        ));
     }
     if b == b"." || b == b".." {
         return Err(Error::InvalidName(
@@ -555,7 +563,9 @@ impl Copier<'_, '_> {
                 if n == 0 {
                     break;
                 }
-                output.write_all(&buf[..n]).map_err(|e| Error::io(dst, &e))?;
+                output
+                    .write_all(&buf[..n])
+                    .map_err(|e| Error::io(dst, &e))?;
                 self.tick(n as u64, false);
             }
             output.flush().map_err(|e| Error::io(dst, &e))?;
@@ -781,10 +791,7 @@ enum UndoKind {
     /// Restore from the Recycle Bin.
     Recycle(Vec<Trashed>),
     /// Remove the new folder, if still empty.
-    NewFolder {
-        path: PathBuf,
-        after: Option<Stamp>,
-    },
+    NewFolder { path: PathBuf, after: Option<Stamp> },
 }
 
 #[derive(Clone, Debug)]
@@ -798,7 +805,6 @@ impl Undo {
     pub fn label(&self) -> &str {
         &self.label
     }
-
 }
 
 fn items_word(n: usize) -> String {
@@ -1000,7 +1006,9 @@ fn move_one(cp: &mut Copier, src: &Path, dst: &Path, replace: bool) -> Result<()
             cp.prog.items_done += 1;
             return Ok(());
         }
-        if Id::of(&old).dev == before.dev() && kind_of(&old) == Kind::Dir && kind_of(&before) == Kind::Dir
+        if Id::of(&old).dev == before.dev()
+            && kind_of(&old) == Kind::Dir
+            && kind_of(&before) == Kind::Dir
         {
             // Swap: old folder aside, source into place, then delete the old folder.
             let backup = free_temp_in(dst.parent().unwrap_or(Path::new(".")));
@@ -1025,7 +1033,13 @@ fn move_one(cp: &mut Copier, src: &Path, dst: &Path, replace: bool) -> Result<()
 }
 
 /// Copy to a temporary name, check the copy, place it, then delete the source.
-fn move_by_copy(cp: &mut Copier, src: &Path, dst: &Path, replace: bool, before: &Metadata) -> Result<()> {
+fn move_by_copy(
+    cp: &mut Copier,
+    src: &Path,
+    dst: &Path,
+    replace: bool,
+    before: &Metadata,
+) -> Result<()> {
     let parent = dst.parent().unwrap_or(Path::new("/")).to_path_buf();
     let tmp = free_temp_in(&parent);
     let copied = cp.copy_item(src, &tmp).and_then(|()| {
@@ -1843,9 +1857,7 @@ fn undo_one(u: &Undo, trash: Option<&Trash>, ctl: &mut Control) -> Result<()> {
                     )));
                 }
                 if !d.src.parent().map(|p| p.is_dir()).unwrap_or(false) {
-                    return Err(Error::Changed(
-                        "the folder it came from is gone.".into(),
-                    ));
+                    return Err(Error::Changed("the folder it came from is gone.".into()));
                 }
             }
             for d in done.iter().rev() {
@@ -2014,17 +2026,16 @@ mod tests {
         write(&t.join("src/sub/two.txt"), "two");
         symlink("one.txt", t.join("src/link")).expect("link");
         fs::create_dir(t.join("dst")).expect("dir");
-        let out = run(Conflict::Ask, |c| {
-            copy(&[t.join("src")], &t.join("dst"), c)
-        })
-        .expect("copy");
+        let out = run(Conflict::Ask, |c| copy(&[t.join("src")], &t.join("dst"), c)).expect("copy");
         assert_eq!(out.done, 1);
         assert_eq!(read(&t.join("dst/src/sub/two.txt")), "two");
         assert_eq!(
             fs::read_link(t.join("dst/src/link")).expect("link copied as link"),
             PathBuf::from("one.txt")
         );
-        assert!(!names(&t.join("dst")).iter().any(|n| n.starts_with(TEMP_PREFIX)));
+        assert!(!names(&t.join("dst"))
+            .iter()
+            .any(|n| n.starts_with(TEMP_PREFIX)));
         let mut stack = UndoStack::default();
         stack.push(out.undo);
         run(Conflict::Ask, |c| stack.undo(None, c)).expect("undo");
@@ -2050,11 +2061,17 @@ mod tests {
         write(&t.join("a/f.txt"), "new");
         write(&t.join("b/f.txt"), "old");
         // Ask, answered by the default (skip): nothing changes.
-        let out = run(Conflict::Ask, |c| copy(&[t.join("a/f.txt")], &t.join("b"), c)).expect("copy");
+        let out = run(Conflict::Ask, |c| {
+            copy(&[t.join("a/f.txt")], &t.join("b"), c)
+        })
+        .expect("copy");
         assert_eq!((out.done, out.skipped), (0, 1));
         assert_eq!(read(&t.join("b/f.txt")), "old");
         // Keep both.
-        run(Conflict::KeepBoth, |c| copy(&[t.join("a/f.txt")], &t.join("b"), c)).expect("copy");
+        run(Conflict::KeepBoth, |c| {
+            copy(&[t.join("a/f.txt")], &t.join("b"), c)
+        })
+        .expect("copy");
         assert_eq!(read(&t.join("b/f (2).txt")), "new");
         assert_eq!(read(&t.join("b/f.txt")), "old");
         // Ask answered with Replace.
@@ -2088,10 +2105,15 @@ mod tests {
     fn folder_into_itself_is_refused() {
         let t = Temp::new();
         write(&t.join("d/sub/x.txt"), "x");
-        let e = run(Conflict::KeepBoth, |c| copy(&[t.join("d")], &t.join("d/sub"), c))
-            .expect_err("refused");
+        let e = run(Conflict::KeepBoth, |c| {
+            copy(&[t.join("d")], &t.join("d/sub"), c)
+        })
+        .expect_err("refused");
         assert!(matches!(e, Error::IntoItself(_)), "{e:?}");
-        let e = run(Conflict::KeepBoth, |c| copy(&[t.join("d")], &t.join("d"), c)).expect_err("refused");
+        let e = run(Conflict::KeepBoth, |c| {
+            copy(&[t.join("d")], &t.join("d"), c)
+        })
+        .expect_err("refused");
         assert!(matches!(e, Error::IntoItself(_)), "{e:?}");
         let e = run(Conflict::KeepBoth, |c| {
             move_into(&[t.join("d")], &t.join("d/sub"), c)
@@ -2100,8 +2122,10 @@ mod tests {
         assert!(matches!(e, Error::IntoItself(_)), "{e:?}");
         // Through a symbolic link to the folder.
         symlink(t.join("d/sub"), t.join("alias")).expect("link");
-        let e = run(Conflict::KeepBoth, |c| copy(&[t.join("d")], &t.join("alias"), c))
-            .expect_err("refused");
+        let e = run(Conflict::KeepBoth, |c| {
+            copy(&[t.join("d")], &t.join("alias"), c)
+        })
+        .expect_err("refused");
         assert!(matches!(e, Error::IntoItself(_)), "{e:?}");
         assert_eq!(names(&t.join("d/sub")), vec!["x.txt"]);
     }
@@ -2127,7 +2151,11 @@ mod tests {
         };
         let e = copy(&[t.join("big.bin")], &t.join("dst"), &mut ctl).expect_err("cancelled");
         assert_eq!(e, Error::Cancelled);
-        assert!(names(&t.join("dst")).is_empty(), "{:?}", names(&t.join("dst")));
+        assert!(
+            names(&t.join("dst")).is_empty(),
+            "{:?}",
+            names(&t.join("dst"))
+        );
         assert!(t.join("big.bin").exists());
     }
 
@@ -2136,24 +2164,39 @@ mod tests {
         let t = Temp::new();
         write(&t.join("a/x.txt"), "x");
         fs::create_dir(t.join("b")).expect("dir");
-        let out = run(Conflict::Ask, |c| move_into(&[t.join("a/x.txt")], &t.join("b"), c)).expect("move");
+        let out = run(Conflict::Ask, |c| {
+            move_into(&[t.join("a/x.txt")], &t.join("b"), c)
+        })
+        .expect("move");
         assert!(!t.join("a/x.txt").exists());
         assert_eq!(read(&t.join("b/x.txt")), "x");
         let mut stack = UndoStack::default();
         stack.push(out.undo);
 
-        let out = run(Conflict::Ask, |c| rename(&t.join("b/x.txt"), OsStr::new("y.txt"), false, c))
-            .expect("rename");
+        let out = run(Conflict::Ask, |c| {
+            rename(&t.join("b/x.txt"), OsStr::new("y.txt"), false, c)
+        })
+        .expect("rename");
         assert_eq!(read(&t.join("b/y.txt")), "x");
         stack.push(out.undo);
         write(&t.join("b/z.txt"), "z");
         assert!(matches!(
-            run(Conflict::Ask, |c| rename(&t.join("b/y.txt"), OsStr::new("z.txt"), false, c)),
+            run(Conflict::Ask, |c| rename(
+                &t.join("b/y.txt"),
+                OsStr::new("z.txt"),
+                false,
+                c
+            )),
             Err(Error::AlreadyExists(_))
         ));
         for bad in ["", "..", ".", "a/b"] {
             assert!(matches!(
-                run(Conflict::Ask, |c| rename(&t.join("b/y.txt"), OsStr::new(bad), false, c)),
+                run(Conflict::Ask, |c| rename(
+                    &t.join("b/y.txt"),
+                    OsStr::new(bad),
+                    false,
+                    c
+                )),
                 Err(Error::InvalidName(_))
             ));
         }
@@ -2174,10 +2217,16 @@ mod tests {
 
         // A change to what is inside a moved folder is noticed.
         write(&t.join("a/d/in.txt"), "1");
-        let out = run(Conflict::Ask, |c| move_into(&[t.join("a/d")], &t.join("b"), c)).expect("move");
+        let out = run(Conflict::Ask, |c| {
+            move_into(&[t.join("a/d")], &t.join("b"), c)
+        })
+        .expect("move");
         write(&t.join("b/d/in.txt"), "changed");
         stack.push(out.undo);
-        assert!(matches!(run(Conflict::Ask, |c| stack.undo(None, c)), Err(Error::Changed(_))));
+        assert!(matches!(
+            run(Conflict::Ask, |c| stack.undo(None, c)),
+            Err(Error::Changed(_))
+        ));
         assert!(t.join("b/d/in.txt").exists());
         assert_eq!(read(&t.join("a/x.txt")), "x");
         assert!(stack.is_empty());
@@ -2226,8 +2275,14 @@ mod tests {
 
         // Same name again gets a new trash name.
         write(&t.join("docs/other/my file.txt"), "same name");
-        run(Conflict::Ask, |c| trash.recycle(&[t.join("docs/other/my file.txt")], c)).expect("recycle");
-        assert!(t.join("data/Trash/info/my file.txt.1.trashinfo").exists(), "unique trash name");
+        run(Conflict::Ask, |c| {
+            trash.recycle(&[t.join("docs/other/my file.txt")], c)
+        })
+        .expect("recycle");
+        assert!(
+            t.join("data/Trash/info/my file.txt.1.trashinfo").exists(),
+            "unique trash name"
+        );
         assert_eq!(trash.list().expect("list").len(), 3);
         write(&t.join("docs/my file.txt"), "again");
 
@@ -2250,7 +2305,12 @@ mod tests {
         assert_eq!(read(&t.join("docs/dir/inside.txt")), "inside");
 
         // Permanent delete inside the trash.
-        let left: Vec<OsString> = trash.list().expect("list").into_iter().map(|e| e.name).collect();
+        let left: Vec<OsString> = trash
+            .list()
+            .expect("list")
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
         run(Conflict::Ask, |c| trash.empty(c)).expect("empty");
         assert_eq!(left.len(), 2);
         assert!(trash.list().expect("list").is_empty());
@@ -2279,7 +2339,10 @@ mod tests {
         let odd = OsString::from_vec(b"caf\xe9.txt".to_vec());
         fs::write(t.path().join(&odd), "x").expect("write");
         fs::create_dir(t.join("dst")).expect("dir");
-        run(Conflict::Ask, |c| copy(&[t.path().join(&odd)], &t.join("dst"), c)).expect("copy");
+        run(Conflict::Ask, |c| {
+            copy(&[t.path().join(&odd)], &t.join("dst"), c)
+        })
+        .expect("copy");
         assert!(t.join("dst").join(&odd).exists());
         let trash = Trash::at(t.join("Trash"));
         run(Conflict::Ask, |c| trash.recycle(&[t.path().join(&odd)], c)).expect("recycle");
@@ -2309,10 +2372,19 @@ mod tests {
         let t = Temp::new();
         write(&other.join("tree/a.txt"), "aaa");
         symlink("a.txt", other.join("tree/l")).expect("link");
-        let out = run(Conflict::Ask, |c| move_into(&[other.join("tree")], t.path(), c)).expect("move");
-        assert!(!other.join("tree").exists(), "source removed after the copy");
+        let out = run(Conflict::Ask, |c| {
+            move_into(&[other.join("tree")], t.path(), c)
+        })
+        .expect("move");
+        assert!(
+            !other.join("tree").exists(),
+            "source removed after the copy"
+        );
         assert_eq!(read(&t.join("tree/a.txt")), "aaa");
-        assert!(fs::symlink_metadata(t.join("tree/l")).expect("l").file_type().is_symlink());
+        assert!(fs::symlink_metadata(t.join("tree/l"))
+            .expect("l")
+            .file_type()
+            .is_symlink());
         // Undo moves it back across the file systems.
         let mut stack = UndoStack::default();
         stack.push(out.undo);
@@ -2329,7 +2401,10 @@ mod tests {
         // Replace across file systems.
         write(&t.join("a.txt"), "old");
         write(&other.join("a.txt"), "new");
-        run(Conflict::Replace, |c| move_into(&[other.join("a.txt")], t.path(), c)).expect("move");
+        run(Conflict::Replace, |c| {
+            move_into(&[other.join("a.txt")], t.path(), c)
+        })
+        .expect("move");
         assert_eq!(read(&t.join("a.txt")), "new");
         assert!(!other.join("a.txt").exists());
     }
@@ -2349,15 +2424,22 @@ mod tests {
         let (a, b) = (t.join("a"), t.join("b"));
         fs::create_dir(&a).expect("dir");
         fs::create_dir(&b).expect("dir");
-        let (sa, sb) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+        let (sa, sb) = (
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        );
         if !sudo(&["mount", "--bind", &sa, &sb]) {
             eprintln!("skipped: can't bind mount");
             return;
         }
         write(&a.join("f.txt"), "data");
         // Across to the original is EXDEV, so the move below has to copy.
-        let exdev = fs::rename(b.join("f.txt"), t.join("h.txt")).err().map(|e| e.raw_os_error());
-        let result = run(Conflict::Ask, |c| move_into(&[b.join("f.txt")], t.path(), c));
+        let exdev = fs::rename(b.join("f.txt"), t.join("h.txt"))
+            .err()
+            .map(|e| e.raw_os_error());
+        let result = run(Conflict::Ask, |c| {
+            move_into(&[b.join("f.txt")], t.path(), c)
+        });
         let after = (t.join("f.txt").exists(), a.join("f.txt").exists());
         let _ = sudo(&["umount", &sb]);
         assert_eq!(exdev, Some(Some(18)), "bind mount gives EXDEV");
@@ -2377,7 +2459,15 @@ mod tests {
             let dir = t.path().to_path_buf();
             std::mem::forget(t); // unmounted and removed in drop below
             let d = dir.to_string_lossy().into_owned();
-            if !sudo(&["mount", "-t", "tmpfs", "-o", &format!("size={size}"), "tmpfs", &d]) {
+            if !sudo(&[
+                "mount",
+                "-t",
+                "tmpfs",
+                "-o",
+                &format!("size={size}"),
+                "tmpfs",
+                &d,
+            ]) {
                 let _ = fs::remove_dir(&dir);
                 return None;
             }
@@ -2408,10 +2498,17 @@ mod tests {
         let t = Temp::new();
         fs::write(t.join("big.bin"), vec![1u8; 2 * 1024 * 1024]).expect("write");
         write(&small.dir.join("big.bin"), "old small file");
-        let e = run(Conflict::Replace, |c| copy(&[t.join("big.bin")], &small.dir, c)).expect_err("full");
+        let e = run(Conflict::Replace, |c| {
+            copy(&[t.join("big.bin")], &small.dir, c)
+        })
+        .expect_err("full");
         assert_eq!(e, Error::DiskFull);
         assert!(e.message().contains("isn't enough space"));
-        assert_eq!(read(&small.dir.join("big.bin")), "old small file", "replace keeps old file");
+        assert_eq!(
+            read(&small.dir.join("big.bin")),
+            "old small file",
+            "replace keeps old file"
+        );
         assert_eq!(names(&small.dir), vec!["big.bin"], "no temp file left");
 
         // Moving to the Recycle Bin on a full disk: TrashDiskFull, source kept.
@@ -2427,7 +2524,10 @@ mod tests {
 
     #[test]
     fn time_formats() {
-        assert_eq!(split_time(0), ("1970-01-01".to_string(), "00:00".to_string()));
+        assert_eq!(
+            split_time(0),
+            ("1970-01-01".to_string(), "00:00".to_string())
+        );
         assert_eq!(split_time(1_798_000_000).0.len(), 10);
         let s = local_time(UNIX_EPOCH + std::time::Duration::from_secs(1_798_000_000));
         assert_eq!(s.len(), 19, "{s}");
