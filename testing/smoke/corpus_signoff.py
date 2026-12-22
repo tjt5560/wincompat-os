@@ -6,6 +6,8 @@
   corpus_signoff.py --image IMG          boot another image
   corpus_signoff.py --image-sha256 HEX   also fail unless the image has this hash
   corpus_signoff.py --verdict-only LOG   judge an existing serial log, no boot
+  corpus_signoff.py --criterion2 DIR DIR DIR   judge 3 or more finished runs from one machine, no boot: did every app in
+                                         corpus/criterion2.txt pass in each, in a row, on one image?
 
 PASS needs every app and bundle in the corpus to be present with its pinned hash, every check the corpus names for it
 to have run and passed, no failed or skipped check at all, a healthy image boot, and an unchanged image file.
@@ -18,6 +20,7 @@ Environment: QEMU_ACCEL (tcg or kvm), WCOS_CORPUS_IMAGE, WCOS_CORPUS_IMAGE_SHA25
 import argparse
 import datetime
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -111,6 +114,48 @@ def report(problems, rows):
     return 1 if problems else 0
 
 
+def criterion2(corpus, wanted, dirs):
+    """Problems that stop these run folders from being 3 runs in a row with every wanted app passing."""
+    dirs = sorted({pathlib.Path(d).resolve() for d in dirs}, key=lambda d: d.name)
+    problems, images, modes = [], set(), set()
+    known = {a["id"] for a in entries(corpus)}
+    problems += [f"{w}: not in the corpus" for w in wanted if w not in known]
+    if not 5 <= len(set(wanted)) <= 10:
+        problems.append(f"the list has {len(set(wanted))} apps, the criterion asks for 5 to 10")
+    if len(dirs) < 3:
+        problems.append(f"{len(dirs)} different runs given, 3 needed")
+    if len({d.parent for d in dirs}) > 1:
+        problems.append("the runs are in different folders, so a run left out would not be noticed")
+    elif dirs:  # every run leaves a folder, so a failed or killed run in between cannot be passed over
+        between = [d for d in dirs[0].parent.iterdir() if d.is_dir() and dirs[0].name < d.name < dirs[-1].name]
+        problems += [f"{d.name}: ran in between but was left out" for d in sorted(between) if d not in dirs]
+    for d in dirs:
+        try:
+            info = json.loads((d / "run.json").read_text())
+            found, rows = judge(corpus, (d / "serial.log").read_text(errors="replace"))
+        except (OSError, ValueError) as e:
+            problems.append(f"{d.name}: unreadable ({type(e).__name__})")
+            continue
+        images.add(info.get("image_sha256"))
+        modes.add(info.get("accel"))
+        if info.get("image_unchanged") is not True:
+            problems.append(f"{d.name}: did not finish, or the image file changed")
+        others = {i for i, ok, _ in rows if not ok and i not in wanted}
+        problems += [f"{d.name}: {p}" for p in found if p.split(": ")[0] not in others]
+        print(f"  {d.name}: {sum(ok for i, ok, _ in rows if i in wanted)} of {len(set(wanted))} listed apps, "
+              f"{sum(ok for _, ok, _ in rows)} of {len(rows)} in the whole corpus"
+              + (f"; failed outside the list: {', '.join(sorted(others))}" if others else ""))
+    if len(images) > 1:
+        problems.append("the runs used different images")
+    if len(modes) > 1:
+        problems.append("the runs mix KVM and emulation")
+    return problems
+
+
+def wanted_apps(path=HERE / "criterion2.txt"):
+    return [ln.strip() for ln in path.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+
+
 def skip(why):
     print(f"CORPUS-SIGNOFF: SKIP {why}")
     return 77
@@ -158,10 +203,17 @@ def main(argv=None):
     ap.add_argument("--image", type=pathlib.Path, default=pathlib.Path(os.environ.get("WCOS_CORPUS_IMAGE") or IMAGE))
     ap.add_argument("--image-sha256", default=os.environ.get("WCOS_CORPUS_IMAGE_SHA256"))
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="LOG")
+    ap.add_argument("--criterion2", nargs="+", metavar="DIR")
     args = ap.parse_args(argv)
     corpus = tomllib.loads((ROOT / "compat/apps/corpus.toml").read_text())
     if args.verdict_only:
         return report(*judge(corpus, args.verdict_only.read_text(errors="replace")))
+    if args.criterion2:
+        problems = criterion2(corpus, wanted_apps(), args.criterion2)
+        for p in problems:
+            print(f"  problem: {p}")
+        print(f"CORPUS-CRITERION2: {'FAIL' if problems else 'PASS'}")
+        return 1 if problems else 0
     for path in (args.image, DONOR, pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd")):
         if not path.is_file():
             return skip(f"{path.name} not found")
@@ -180,9 +232,15 @@ def main(argv=None):
         return 1
     out = ROOT / "testing/results/corpus-signoff" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
     out.mkdir(parents=True)
+    git = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=ROOT, capture_output=True, text=True)
+    info = {"image_sha256": before, "accel": os.environ.get("QEMU_ACCEL", "tcg"), "commit": git.stdout.strip(),
+            "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "image_unchanged": None}
+    (out / "run.json").write_text(json.dumps(info, indent=1) + "\n")
     log = boot(args.image.resolve(), corpus, out)
     problems, rows = judge(corpus, log)
-    if sha256(args.image) != before:
+    info["image_unchanged"] = sha256(args.image) == before
+    (out / "run.json").write_text(json.dumps(info, indent=1) + "\n")
+    if not info["image_unchanged"]:
         problems.append("the image file changed during the run")
     print(f"CORPUS-SIGNOFF: logs in {out.relative_to(ROOT)}")
     return report(problems, rows)

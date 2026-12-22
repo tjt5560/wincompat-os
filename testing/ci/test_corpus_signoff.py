@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Unit tests for testing/smoke/corpus_signoff.py and its guest script. No boot, temp dirs only."""
+import contextlib
 import hashlib
+import io
+import json
 import pathlib
 import sys
 import tempfile
@@ -63,6 +66,66 @@ class Judge(unittest.TestCase):
     def test_real_corpus_names_a_check_for_every_app(self):
         corpus = tomllib.loads((cs.ROOT / "compat/apps/corpus.toml").read_text())
         self.assertEqual([a["id"] for a in cs.entries(corpus) if not a.get("checks")], [])
+
+
+class Criterion2(unittest.TestCase):
+    """Five listed apps, plus one outside the list."""
+    WANTED = [f"w{i}" for i in range(5)]
+    CORPUS = {"app": [{"id": i, "checks": [i + "-c"]} for i in WANTED + ["extra"]]}
+    LOG = GOOD.replace("a-one", "x-one") + "".join(f"WCOS-WINE: CHECK {i}-c PASS (1s)\n" for i in WANTED + ["extra"])
+
+    def judge(self, edit=lambda d: None, use=("1", "2", "3"), wanted=None):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            for n in ("1", "2", "3"):
+                (root / n).mkdir()
+                (root / n / "serial.log").write_text(self.LOG)
+                (root / n / "run.json").write_text(json.dumps({"image_sha256": "aa", "accel": "kvm", "image_unchanged": True}))
+            edit(root)
+            with contextlib.redirect_stdout(io.StringIO()) as self.out:
+                return cs.criterion2(self.CORPUS, wanted or self.WANTED, [root / n for n in use])
+
+    def set(self, root, **kw):
+        f = root / "2/run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text()), **kw}))
+
+    def swap(self, root, old, new):
+        f = root / "2/serial.log"
+        f.write_text(f.read_text().replace(old, new))
+
+    def test_three_good_runs_pass(self):
+        self.assertEqual(self.judge(), [])
+
+    def test_app_outside_the_list_is_shown_but_does_not_count(self):
+        self.assertEqual(self.judge(lambda r: self.swap(r, "extra-c PASS", "extra-c FAIL")), [])
+        self.assertIn("failed outside the list: extra", self.out.getvalue())
+
+    def test_listed_app_failing_once_fails(self):
+        self.assertEqual(self.judge(lambda r: self.swap(r, "w3-c PASS", "w3-c FAIL")), ["2: w3: w3-c FAIL"])
+
+    def test_unhealthy_boot_fails(self):
+        self.assertEqual(len(self.judge(lambda r: self.swap(r, "Power down", "x"))), 1)
+
+    def test_run_left_out_or_repeated_fails(self):
+        self.assertIn("2: ran in between but was left out", self.judge(use=("1", "3")))
+        self.assertEqual(self.judge(use=("1", "1", "2")), ["2 different runs given, 3 needed"])
+
+    def test_killed_run_different_image_and_mixed_mode_fail(self):
+        for kw in ({"image_unchanged": None}, {"image_unchanged": False}, {"image_sha256": "bb"}, {"accel": "tcg"}):
+            with self.subTest(kw):
+                self.assertEqual(len(self.judge(lambda r: self.set(r, **kw))), 1)
+        self.assertEqual(self.judge(lambda r: (r / "2/serial.log").unlink()), ["2: unreadable (FileNotFoundError)"])
+
+    def test_list_size_and_unknown_app(self):
+        self.assertEqual(len(self.judge(wanted=self.WANTED[:4])), 1)
+        self.assertIn("nope: not in the corpus", self.judge(wanted=self.WANTED + ["nope"]))
+
+    def test_real_list(self):
+        corpus = tomllib.loads((cs.ROOT / "compat/apps/corpus.toml").read_text())
+        apps = {a["id"]: a for a in cs.entries(corpus)}
+        wanted = cs.wanted_apps()
+        self.assertTrue(5 <= len(set(wanted)) == len(wanted) <= 10)
+        self.assertLessEqual({("gui", "x86"), ("console", "x86")}, {(apps[w]["kind"], apps[w]["arch"]) for w in wanted})
 
 
 class Files(unittest.TestCase):

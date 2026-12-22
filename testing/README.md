@@ -270,6 +270,10 @@ therefore proves the image can run the apps, not that they ship in it.
 QEMU_ACCEL=kvm WCOS_CORPUS_IMAGE_SHA256=<hash> python3 testing/smoke/corpus_signoff.py
 ```
 
+Phase 2 exit criterion 2 needs three runs in a row. `--criterion2 DIR DIR DIR` judges finished run folders from one
+machine without booting. Every app in `smoke/corpus/criterion2.txt` must pass in each run, on the same image, with no run
+in between left out. Failures outside that list are printed but don't count towards the criterion.
+
 ## Preview image contents (`preview/check_image_contents.py`)
 
 `kernel/preview/verify-preview-release.sh` proves that a preview archive is intact. It can't tell whether the disk

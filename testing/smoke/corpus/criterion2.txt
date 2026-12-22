@@ -1,0 +1,12 @@
+# Phase 2 exit criterion 2: these apps must all pass in 3 runs in a row on one image, on each machine.
+# Chosen on 2026-12-22, before the first run on the rebuilt image. Do not change it afterwards to fit a result.
+7zip-x64-installer-26.06
+7zip-7zr-26.06
+notepadpp-x64-8.9.9.1
+putty-0.85
+winscp-portable-6.7.2
+sumatrapdf-3.6.1-x64
+keepassxc-portable-2.7.12
+windirstat-2.9.3-x64
+curl-8.24.0_1
+sqlite-tools-3.55.0
