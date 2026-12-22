@@ -339,10 +339,10 @@ Kernel (graphics boot), Testing.
 - Compatibility Center UI in the desktop ([Compatibility Center: graceful alternatives](../compat/COMPATIBILITY_CENTER.md)): status labels and one alternative line in
   Start search results, a quiet notification after repeated crashes or failures (default: 2
   within 10 minutes, dismissible and mutable per app), and the first graphical Compatibility
-  Center view. Waits for the shell owner decision below. *(Updated 2026-12-15 12:02 ET.)*
+  Center view. Owned by the Shell team; not started. *(Updated 2026-12-15 12:02 ET.)*
 - Native toolkit spike (ADR-0003) against a wlroots compositor; GUI Windows apps under a real
-  compositor (NEXT_ACTIONS 0.5 and top step 1.6). Shell work is held until the owner decides on
-  a shell owner.
+  compositor (NEXT_ACTIONS 0.5 and top step 1.6). Shell work started on Dec 21, 2026 with the
+  Shell team as owner; installer work stays on hold.
 - UX lessons to apply: [OS UX lessons](../research/OS_UX_LESSONS.md).
 
 **Exit criteria:**
