@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Give Windows apps a restricted connection to the desktop (docs/design-notes/DN-0003-app-isolation.md).
+
+Runs in the desktop session as wcos-user, before the shell. It makes one socket and asks the compositor,
+through the security-context-v1 protocol, to treat everyone who connects there as restricted: no screenshots,
+no fake input, no control of other windows. Before the socket gets its public name, this program connects to
+it and checks what is offered. Anything not listed in ALLOWED means no socket, so Windows apps don't open.
+
+It then stays running. When it or the compositor stops, the socket goes away and new apps are refused.
+Prints WCOS-APP-DISPLAY-READY once apps can connect. One fixed path, so one signed-in desktop user for now.
+
+Usage: wcos-app-display [--path PATH] [--timeout SECONDS]
+Exit 0 stopped by a signal or by the compositor ending, 1 the socket couldn't be made safely.
+"""
+import argparse
+import fcntl
+import os
+import signal
+import socket
+import stat
+import struct
+import sys
+
+PATH = "/run/wcos-app-display/wayland-0"
+MANAGER = "wp_security_context_manager_v1"
+NEEDED = {"wl_compositor", "wl_shm", "wl_seat", "xdg_wm_base"}
+# What labwc 0.8.3 offers on a restricted socket, tested on 2026-12-22. A new name needs a review first.
+ALLOWED = NEEDED | {
+    "org_kde_kwin_server_decoration_manager", "wl_data_device_manager", "wl_output", "wl_subcompositor",
+    "wp_cursor_shape_manager_v1", "wp_fractional_scale_manager_v1", "wp_presentation",
+    "wp_single_pixel_buffer_manager_v1", "wp_tearing_control_manager_v1", "wp_viewporter", "xdg_activation_v1",
+    "zwp_idle_inhibit_manager_v1", "zwp_pointer_constraints_v1", "zwp_pointer_gestures_v1",
+    "zwp_primary_selection_device_manager_v1", "zwp_relative_pointer_manager_v1", "zwp_tablet_manager_v2",
+    "zwp_text_input_manager_v3", "zxdg_decoration_manager_v1", "zxdg_exporter_v1", "zxdg_exporter_v2",
+    "zxdg_importer_v1", "zxdg_importer_v2", "zxdg_output_manager_v1"}
+
+
+class Refused(Exception):
+    """The restricted socket can't be made safely."""
+
+
+def text(s):
+    b = s.encode() + b"\0"
+    return struct.pack("=I", len(b)) + b.ljust((len(b) + 3) & ~3, b"\0")
+
+
+class Wayland:
+    """The few Wayland messages needed here, over a connected socket."""
+
+    def __init__(self, path, timeout):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
+        self.sock.connect(path)
+        self.buf, self.last_id, self.globals = b"", 1, {}
+        self.registry = self.new_id()
+        self.send(1, 1, struct.pack("=I", self.registry))        # wl_display.get_registry
+        self.sync()
+
+    def new_id(self):
+        self.last_id += 1
+        return self.last_id
+
+    def send(self, obj, opcode, body=b"", fds=()):
+        data = struct.pack("=II", obj, (len(body) + 8) << 16 | opcode) + body
+        anc = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack(f"={len(fds)}i", *fds))] if fds else []
+        if self.sock.sendmsg([data], anc) != len(data):
+            raise Refused("short write to the compositor")
+
+    def event(self):
+        """Handle one event and return (object, opcode), or None when the compositor has gone."""
+        while len(self.buf) < 8 or len(self.buf) < struct.unpack_from("=I", self.buf, 4)[0] >> 16:
+            more = self.sock.recv(65536)
+            if not more:
+                return None
+            self.buf += more
+        obj, word = struct.unpack_from("=II", self.buf)
+        size, opcode = word >> 16, word & 0xffff
+        if size < 8:
+            raise Refused("malformed message from the compositor")
+        body, self.buf = self.buf[8:size], self.buf[size:]
+        if (obj, opcode) == (1, 0):                              # wl_display.error
+            n = struct.unpack_from("=I", body, 8)[0]
+            raise Refused("the compositor refused: " + body[12:12 + n].rstrip(b"\0").decode(errors="replace"))
+        if (obj, opcode) == (self.registry, 0):                  # wl_registry.global
+            name, n = struct.unpack_from("=II", body)
+            self.globals[body[8:8 + n].rstrip(b"\0").decode(errors="replace")] = name
+        return obj, opcode
+
+    def sync(self):
+        """Wait until the compositor has handled everything sent so far."""
+        done = self.new_id()
+        self.send(1, 0, struct.pack("=I", done))                 # wl_display.sync
+        while True:
+            e = self.event()
+            if e is None:
+                raise Refused("the compositor closed the connection")
+            if e == (done, 0):
+                return
+
+    def bind(self, interface, name=None):
+        new = self.new_id()
+        name = self.globals[interface] if name is None else name
+        self.send(self.registry, 0, struct.pack("=I", name) + text(interface) + struct.pack("=II", 1, new))
+        return new
+
+
+def check_folder(folder):
+    s = os.lstat(folder)
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.geteuid() or s.st_mode & 0o022:
+        raise Refused(f"{folder} must be a folder that belongs to this account and that nobody else can write to")
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise Refused("already running") from None
+    return fd      # keeps the lock until this program ends
+
+
+def clear(path):
+    """Remove a leftover socket. Anything else at that name is not ours to delete."""
+    try:
+        if not stat.S_ISSOCK(os.lstat(path).st_mode):
+            raise Refused(f"{path} exists and isn't a socket")
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def serve(path, timeout):
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    if not display:
+        raise Refused("WAYLAND_DISPLAY isn't set")
+    display = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), display)
+    lock = check_folder(os.path.dirname(path))
+    draft = path + ".new"
+    clear(path)
+    clear(draft)
+    made = None
+    try:
+        desktop = Wayland(display, timeout)
+        if MANAGER not in desktop.globals:
+            raise Refused(f"the compositor doesn't offer {MANAGER}")
+        os.umask(0o177)                                          # nobody else connects until it has been checked
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(draft)
+        made = os.lstat(draft).st_ino
+        listener.listen(64)
+        gone, alive = os.pipe()                                  # the compositor stops listening when `alive` closes
+        manager, context = desktop.bind(MANAGER), desktop.new_id()
+        desktop.send(manager, 1, struct.pack("=I", context), (listener.fileno(), gone))
+        for opcode, value in ((1, "org.wcos"), (2, "windows-apps"), (3, "shared")):
+            desktop.send(context, opcode, text(value))           # sandbox engine, app id, instance id
+        desktop.send(context, 4)                                 # commit
+        desktop.sync()
+        listener.close()
+        os.close(gone)
+
+        app = Wayland(draft, timeout)
+        offered = set(app.globals)
+        app.sock.close()
+        if offered - ALLOWED:
+            raise Refused("restricted apps would be offered: " + ", ".join(sorted(offered - ALLOWED)))
+        if NEEDED - offered:
+            raise Refused("restricted apps would be missing: " + ", ".join(sorted(NEEDED - offered)))
+        os.chmod(draft, 0o660)                                   # the group is wcos-app, from the folder
+        os.rename(draft, path)
+        print("WCOS-APP-DISPLAY-READY", flush=True)
+
+        desktop.sock.settimeout(None)
+        while desktop.event():
+            pass
+        print("wcos-app-display: the compositor ended", file=sys.stderr)
+    finally:
+        for p in (draft, path):
+            try:
+                if made is not None and os.lstat(p).st_ino == made:
+                    os.unlink(p)
+            except FileNotFoundError:
+                pass
+        os.close(lock)
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    a.add_argument("--path", default=PATH)
+    a.add_argument("--timeout", type=float, default=10.0)
+    o = a.parse_args()
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda *_: sys.exit(0))
+    try:
+        serve(o.path, o.timeout)
+    except (Refused, OSError, struct.error) as e:
+        print(f"wcos-app-display: no display for Windows apps: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
