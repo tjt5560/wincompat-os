@@ -272,6 +272,7 @@ apps only. It isn't in any image yet, and Shell hasn't agreed to the format yet.
 |---|---|
 | `id`, `name`, `version`, `arch`, `kind` | `name` is plain text for search results. `kind` is `gui`, `console` or `installer`. |
 | `exe` | File name of the program, for recognising an installed app. Two apps can share one (32-bit and 64-bit Notepad++). |
+| `sha256` | SHA-256 of the exact program file we tested. |
 | `status`, `label` | Tier key and the label to show (section 2). They describe the tested `version`, not every version. |
 | `summary` | One sentence to show under the label. |
 | `alternative` | `null`, or `id`, `name` and `reason` of **one** app to suggest. |
@@ -281,6 +282,43 @@ apps only. It isn't in any image yet, and Shell hasn't agreed to the format yet.
   So it is always another app in this file, a Windows app today. There are no native ones until one has been tested.
 - There is no install information, because the package manager doesn't exist yet.
 - A reader must refuse a `format` it doesn't know, and show no labels rather than wrong ones.
+
+### 7.3 Starting an app from the desktop (`wcos-open`)
+
+`compat/launcher/wcos-open` holds the logic for the question before a start, **Try anyway**, and the crash notice. The
+desktop runs it as the desktop user, reads one JSON object from stdout and draws the window. It isn't in any image yet,
+and the desktop doesn't call it yet.
+
+| Command | Use |
+|---|---|
+| `wcos-open start EXE [ARGS...]` | Every normal start. |
+| `wcos-open start --anyway EXE [ARGS...]` | The user chose **Try anyway**. |
+| `wcos-open later EXE` | The user chose "Not now". Don't ask again until the status changes. |
+| `wcos-open mute EXE`, `unmute EXE` | Turn the question and the crash notice off or on for this app. |
+
+| `event` | Meaning | Other fields |
+|---|---|---|
+| `ask` | The app is Unstable or Doesn't work. **Nothing was started.** | `app` |
+| `ended` | The app has closed. | `code`, `crashed`, `app`, `notice` (`null`, or `crashes` and `text`) |
+| `blocked` | Exit code 126: the scan or the display check refused it. Show only the desktop's own block message. | `file`, `reason` |
+| `not-started` | The launcher refused it for another reason. | `file`, `code` |
+
+`start` prints its line when the app **closes**, except for `ask`, so the desktop must not wait for it. `app` has the
+fields of section 7.2. An untested app has `id` `null` and the label "Not tested yet".
+
+- **The scan can't be skipped.** The only program `wcos-open` starts is `/usr/bin/wcos-run`, and `--anyway` is not passed
+  on. A blocked file stays blocked however often it is tried, gets no label or alternative, and never counts as a crash.
+- **`reason` is not proof.** An app can exit with 126 and print the same text (LAUNCHER.md section 5).
+- **The label needs the exact file we tested**, by name and SHA-256. Another version is "Not tested yet".
+- **What counts as a crash:** an exit code for a crash signal, or Wine's "Unhandled ... starting debugger" line together
+  with an exit code other than 0. An ordinary error code doesn't count. Neither does TERM or KILL, which also happen
+  at sign-out, so an app that hangs and is ended by the user is **not counted yet**.
+- **The notice** comes at the second crash within 10 minutes, once per app until its status changes, and never while
+  another copy started this way is open.
+- **Kept locally** in `~/.local/state/wcos/apps/`, readable only by the user: times of recent crashes and the answers
+  given. An untested app is stored under a hash of its path, not the path. If the folder can't be used, apps still start.
+- **Not covered:** "works with issues" never asks, because the data has no list of missing features. An app started
+  another way, such as from a terminal, isn't counted.
 
 ## 8. Phase placement
 
@@ -317,4 +355,5 @@ in [roadmap/PHASES.md](../roadmap/PHASES.md):
 
 - **2026-12-15 12:00 ET:** document created; graceful-alternative flow added as an official part
   of the App Compatibility Center design.
+- **2026-12-22 12:23 ET:** section 7.3 added (`wcos-open`), and `sha256` in section 7.2.
 - **2026-12-22 10:33 ET:** section 7.2 added: the generated file the desktop reads (format 1, proposed).

@@ -203,6 +203,7 @@ def desktop_data(corpus):
         apps.append({
             "id": r["id"], "name": e.get("display_name") or r["name"], "version": v, "arch": r["arch"], "kind": r["kind"],
             "exe": pathlib.PurePosixPath(e.get("exe") or e.get("file", "")).name,
+            "sha256": e.get("exe_sha256") or e.get("member_sha256") or e.get("sha256", ""),
             "status": r["tier"], "label": LABEL[r["tier"]],
             "summary": e.get("status_summary") or default[r["tier"]],
             "alternative": alternative(corpus, r, by_id)})

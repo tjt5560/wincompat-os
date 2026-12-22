@@ -155,6 +155,9 @@ apps = {a["id"]: a for a in data["apps"]}
 ok(DATA.read_text() == gen.desktop_data(corpus), "compat_center.json is up to date")
 ok(data["format"] == 1 and len(apps) == len(data["apps"]) and set(apps) == _ids, "compat_center.json has every app once")
 ok(all(e.get("display_name") for e in entries), "every app has a display_name for search results")
+_archives = {e["sha256"] for e in entries if e.get("archive")}
+_hashes = {a["sha256"] for a in apps.values()}
+ok(len(_hashes) == len(apps) and all(len(h) == 64 for h in _hashes) and not _hashes & _archives, "every app has its program's own SHA-256")
 ok(len({a["name"].casefold() for a in apps.values()}) == len(apps), "no two apps share a display name")
 for i, a in apps.items():
     line = next((l for l in rows if l.startswith(f"| `{i}` |")), "")

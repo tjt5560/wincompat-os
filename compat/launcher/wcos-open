@@ -1,0 +1,219 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
+"""wcos-open: how the desktop starts a Windows app (docs/compat/COMPATIBILITY_CENTER.md section 7.3).
+
+  wcos-open start EXE [ARGS...]            ask first if the app has known problems, otherwise start it
+  wcos-open start --anyway EXE [ARGS...]   "Try anyway": start it without asking
+  wcos-open later EXE                      "Not now": don't ask again until the app's status changes
+  wcos-open mute EXE | unmute EXE          never show the question or the crash notice for this app
+
+Prints one JSON object per line on stdout. Runs as the desktop user. It never starts Wine: every start goes
+through wcos-run, so the scan runs every time, and nothing here can skip it or answer for it.
+What it remembers stays in the user's state folder, without file paths.
+"""
+import fcntl, hashlib, json, os, re, selectors, signal, subprocess, sys, time
+
+WCOS_RUN = "/usr/bin/wcos-run"
+DATA = "/usr/share/wcos/compat_center.json"
+WINDOW, LIMIT = 600, 2                      # a notice after 2 crashes within 10 minutes
+ASK = ("unstable", "not_working")
+BLOCKED = 126
+# Signals that mean a crash. TERM, INT, HUP and KILL also happen at sign-out or when someone stops the app.
+CRASH_CODES = {128 + s for s in (signal.SIGILL, signal.SIGTRAP, signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGSEGV)}
+CRASH_LINE = re.compile(rb"^wine: Unhandled .*, starting debugger\.\.\.\s*$")
+REFUSED_LINE = re.compile(rb"^(wcos-run|wcos-run-helper|sudo): ")
+BLOCKED_LINE = re.compile(rb"^wcos-run: blocked: .*: ([^:]*)$")
+
+
+def plain(text, limit=100):
+    return "".join(c if c.isprintable() else " " for c in text)[:limit]
+
+
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields)), flush=True)
+
+
+def load_apps(path):
+    """The tested apps, or nothing if the file is missing, broken or a format we don't know."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data["apps"] if data["format"] == 1 else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def find_app(exe, apps):
+    """The entry for exactly this tested file. Another version or a renamed file is "Not tested yet"."""
+    same_name = [a for a in apps if a.get("exe", "").casefold() == os.path.basename(exe).casefold()]
+    if same_name:
+        with open(exe, "rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        for a in same_name:
+            if a.get("sha256") == digest:
+                return a
+    return {"id": None, "name": plain(os.path.basename(exe)), "status": "unknown", "label": "Not tested yet",
+            "summary": "WCOS hasn't tested this app yet.", "alternative": None}
+
+
+class State:
+    """What this user was asked and which apps crashed lately. One JSON file, changed under a lock."""
+    def __init__(self, exe, app):
+        self.dir = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "wcos", "apps")
+        self.key = app["id"] or "file-" + hashlib.sha256(os.fsencode(exe)).hexdigest()[:16]
+        os.makedirs(self.dir, 0o700, exist_ok=True)
+
+    def open(self, name):
+        return os.open(os.path.join(self.dir, name), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+
+    def __enter__(self):
+        self.lock = self.open("lock")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try:
+            with open(os.path.join(self.dir, "state.json"), encoding="utf-8") as f:
+                self.all = json.load(f)
+            self.app = self.all.setdefault(self.key, {})
+            self.app["crashes"] = [t for t in self.app.get("crashes", []) if isinstance(t, (int, float))]
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.all = {self.key: {"crashes": []}}      # missing or damaged: start again
+            self.app = self.all[self.key]
+        return self.app
+
+    def __exit__(self, kind, *_):
+        try:
+            if kind is None:
+                tmp = os.path.join(self.dir, "state.new")
+                with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                    json.dump(self.all, f)
+                os.replace(tmp, os.path.join(self.dir, "state.json"))
+        finally:
+            os.close(self.lock)
+
+
+def run(exe, args):
+    """Start the app through wcos-run and wait. -> (exit code, crashed, refused, block reason)"""
+    child = subprocess.Popen([WCOS_RUN, "--", exe] + args, stdin=subprocess.DEVNULL, stdout=2, stderr=subprocess.PIPE)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda n, _: child.poll() is None and child.send_signal(n))
+    seen = {"crashed": False, "refused": False, "reason": ""}
+    fd, rest = child.stderr.fileno(), b""
+    os.set_blocking(fd, False)
+
+    def line(raw):
+        seen["crashed"] |= bool(CRASH_LINE.match(raw))
+        seen["refused"] |= bool(REFUSED_LINE.match(raw))
+        m = BLOCKED_LINE.match(raw)
+        if m:
+            seen["reason"] = plain(m[1].decode("utf-8", "replace").strip())
+
+    def drain():
+        """Pass on what is there now. False once every writer has closed the pipe."""
+        nonlocal rest
+        while True:
+            try:
+                data = os.read(fd, 65536)
+            except BlockingIOError:
+                return True
+            if not data:
+                return False
+            try:
+                os.write(2, data)
+            except OSError:
+                pass
+            *lines, rest = (rest + data).split(b"\n")
+            rest = rest[-8192:]
+            for raw in lines:
+                line(raw)
+
+    # Wine's background processes can keep the pipe open after the app is gone, so wait for the app, not for the pipe.
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_READ)
+        while child.poll() is None:
+            if sel.get_map():
+                if sel.select(0.2) and not drain():
+                    sel.unregister(fd)
+            else:
+                child.wait()
+    drain()
+    line(rest)
+    child.stderr.close()
+    code = child.returncode if child.returncode >= 0 else 128 - child.returncode
+    return code, seen["crashed"], seen["refused"], seen["reason"]
+
+
+def start(exe, args, anyway, now=time.time):
+    app = find_app(exe, load_apps(DATA))
+    running = state = None
+    try:
+        state = State(exe, app)
+        with state as mine:
+            if app["status"] in ASK and not anyway and not mine.get("muted") and mine.get("asked") != app["status"]:
+                emit("ask", app=app)
+                return 0
+            if anyway:
+                mine["asked"] = app["status"]
+            running = state.open("running-" + state.key)
+            fcntl.flock(running, fcntl.LOCK_SH)
+    except OSError as e:
+        # A full or read-only disk must not stop apps from starting. We only lose the notices.
+        print("wcos-open: can't use the state folder: %s" % e, file=sys.stderr)
+        state = None
+
+    code, crash_line, refused, reason = run(exe, args)
+    crashed = code in CRASH_CODES or (crash_line and code not in (0, BLOCKED))
+    notice = None
+    if state:
+        try:
+            with state as mine:
+                t = now()
+                mine["crashes"] = [c for c in mine["crashes"] if 0 <= t - c <= WINDOW][-20:] + ([t] if crashed else [])
+                try:
+                    fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    still_open = False
+                except BlockingIOError:
+                    still_open = True               # another copy is open: it checks again when it ends
+                if len(mine["crashes"]) >= LIMIT and not still_open and code != BLOCKED \
+                        and not mine.get("muted") and mine.get("noticed") != app["status"]:
+                    mine["noticed"] = app["status"]
+                    notice = {"crashes": len(mine["crashes"]), "text": "%s stopped %d times in the last few minutes."
+                              % (app["name"], len(mine["crashes"]))}
+                os.close(running)                   # inside the state lock, so the last copy to end sees no other
+        except OSError as e:
+            print("wcos-open: can't use the state folder: %s" % e, file=sys.stderr)
+    if code == BLOCKED:
+        emit("blocked", file=plain(os.path.basename(exe)), reason=reason)
+    elif refused and code in (1, 2):
+        emit("not-started", file=plain(os.path.basename(exe)), code=code)
+    else:
+        emit("ended", code=code, crashed=crashed, app=app, notice=notice)
+    return code
+
+
+def main(argv):
+    cmd, argv = (argv[0], argv[1:]) if argv else ("", [])
+    anyway = cmd == "start" and argv[:1] == ["--anyway"]
+    argv = argv[1:] if anyway else argv
+    if cmd not in ("start", "later", "mute", "unmute") or not argv or (cmd != "start" and len(argv) != 1):
+        print(__doc__, file=sys.stderr)
+        return 2
+    exe = os.path.realpath(argv[0])
+    if not os.path.isfile(exe):
+        print("wcos-open: no such file: %s" % plain(argv[0], 4096), file=sys.stderr)
+        return 2
+    try:
+        if cmd == "start":
+            return start(exe, argv[1:], anyway)
+        app = find_app(exe, load_apps(DATA))
+        with State(exe, app) as mine:
+            if cmd == "later":
+                mine["asked"] = app["status"]
+            else:
+                mine["muted"] = cmd == "mute"
+    except OSError as e:
+        print("wcos-open: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
