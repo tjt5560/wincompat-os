@@ -281,25 +281,42 @@ Phase 2 exit criterion 2 needs three runs in a row. `--criterion2 DIR DIR DIR` j
 machine without booting. Every app in `smoke/corpus/criterion2.txt` must pass in each run, on the same image, with no run
 in between left out. Failures outside that list are printed but don't count towards the criterion.
 
-## Desktop screenshot, draft (`smoke/desktop_screenshot.py`)
+## Desktop image boot test (`smoke/desktop_screenshot.py`)
 
-A draft for Phase 3's first exit criterion: the session boots in QEMU with virtio-gpu to a desktop showing the taskbar and
-Start menu. No image has a desktop session yet, so it has never passed on a real desktop and isn't in the smoke suite.
-Only its unit tests run (`make test-ci`). They use made-up pictures and an empty QEMU.
+For the testing-only desktop image ([DN-0002](../docs/design-notes/DN-0002-desktop-image.md)) and Phase 3's first exit
+criterion. **It has never run on a desktop image, because none exists yet.** It isn't in the smoke suite until it has
+passed once. Its unit tests run in `make test-ci`, with made-up pictures, a stand-in guest and an empty QEMU.
 
-The test boots the image, waits for the taskbar, takes a picture, presses the Windows key, waits for the Start menu and
-takes a second picture. The session must print two lines on the serial console, each after the part has been drawn, with
-its position in screen pixels:
-
-```
-WCOS-SHELL-READY X Y W H
-WCOS-SHELL-START-OPEN X Y W H
+```sh
+QEMU_ACCEL=kvm python3 testing/smoke/desktop_screenshot.py --image IMAGE    # exit 77 without an image
+python3 testing/smoke/desktop_screenshot.py --verdict-only DIR              # judge a finished run again
 ```
 
-The lines alone can't pass it. The taskbar must be a strip along one screen edge with real content in both pictures, and
-opening Start must change the menu's area and leave nearly everything else alone. It doesn't judge whether the desktop
-looks right, so a person still has to look at the two PNG files. Comparing against approved pictures comes later, once
-there is a real desktop to approve.
+1. **Pictures.** It waits for the taskbar, takes a picture with QEMU's `screendump`, presses the Windows key, waits for the
+   Start menu and takes a second picture. The session prints two lines on the serial console, each after the part has been
+   drawn, with its position in screen pixels: `WCOS-SHELL-READY X Y W H` and `WCOS-SHELL-START-OPEN X Y W H`. The lines alone
+   can't pass it: the taskbar must be a strip along one screen edge with real content, and opening Start must change the
+   menu's area and leave nearly everything else alone.
+2. **Checks in the guest** (`smoke/desktop/guest_desktop.py`, copied in for that one boot):
+
+| Check | What has to be true |
+|---|---|
+| `label` | The root filesystem is labelled `WCOS-TEST-ONLY` |
+| `session`, `groups` | labwc and everything under it run as `wcos-user`, active on `seat0`, without the `video`, `input` or `tty` groups |
+| `session-terminal` | Nothing in the session has a controlling terminal |
+| `socket-owner`, `socket-folder` | `wcos-app` can connect to its display socket, but can't list, add, replace, delete or change anything in the folder |
+| `desktop-socket`, `x11` | `wcos-app` is refused by labwc's own socket and by its X11 display |
+| `terminal-app` | A program the session opens through the real launcher can't open `/dev/tty`, has no terminal and can't type into `tty1` |
+| `terminal-control` | The same probe on a scratch terminal does find it, and can type into it while the kernel allows that |
+
+3. **The image's own self-test** has to pass, with no failed units.
+
+`terminal-app` puts a stand-in at the launcher's `wine` setting, so everything before Wine is real but no Windows code runs.
+The session's `WCOS_APP_DISPLAY_CMD` points to a small wrapper that starts the real program and opens that app.
+
+Not covered yet: restarting the session after labwc or the shell ends (DN-0002 test 5), the hidden Wayland interfaces
+(DN-0003 test 1) and a real Windows app. The test doesn't judge whether the desktop looks right, so a person still has to
+look at the two PNG files. Comparing against approved pictures comes once there is a real desktop to approve.
 
 ## Preview image contents (`preview/check_image_contents.py`)
 

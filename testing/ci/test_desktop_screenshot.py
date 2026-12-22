@@ -1,6 +1,7 @@
-"""Unit tests for testing/smoke/desktop_screenshot.py on made-up pictures. No guest is booted."""
+"""Unit tests for testing/smoke/desktop_screenshot.py on made-up pictures and logs. No guest is booted."""
 import contextlib
 import io
+import json
 import pathlib
 import shutil
 import subprocess
@@ -16,6 +17,10 @@ import desktop_screenshot as shot  # noqa: E402
 W, H = 80, 60
 BAR, MENU = (0, 54, 80, 6), (0, 14, 40, 40)
 LOG = "boot\r\nWCOS-SHELL-READY 0 54 80 6\r\nWCOS-SHELL-START-OPEN 0 14 40 40\r\n"
+
+
+GUEST_LOG = "".join(f"DESKTOP-GUEST: CHECK {n} PASS - as expected\r\n" for n in shot.CHECKS) + \
+    "WCOS-SELFTEST: failed-units=[]\r\nWCOS-SYSTEMD-OK\r\n"
 
 
 def picture(*areas, w=W, h=H):
@@ -90,10 +95,97 @@ class Command(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             self.assertEqual(self.run_main("--verdict-only", str(d))[0], 1)
-            (d / "serial.log").write_text(LOG)
+            (d / "serial.log").write_text(LOG + GUEST_LOG)
             (d / "desktop.ppm").write_bytes(DESKTOP)
             (d / "start.ppm").write_bytes(START)
             self.assertEqual(self.run_main("--verdict-only", str(d))[0], 0)
+            (d / "serial.log").write_text(LOG)      # good pictures alone aren't enough
+            self.assertEqual(self.run_main("--verdict-only", str(d))[0], 1)
+
+
+class JudgeGuest(unittest.TestCase):
+    def bad(self, text, log):
+        problems = shot.judge_guest(log)
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_all_checks_pass(self):
+        self.assertEqual(shot.judge_guest(GUEST_LOG), [])
+
+    def test_missing_failed_repeated_or_unknown_check(self):
+        line = "DESKTOP-GUEST: CHECK socket-folder PASS - as expected\r\n"
+        self.bad("socket-folder: did not run", GUEST_LOG.replace(line, ""))
+        self.bad("socket-folder: wcos-app add: ok", GUEST_LOG.replace(line, line.replace("PASS - as expected",
+                                                                                         "FAIL - wcos-app add: ok")))
+        self.bad("more than once", GUEST_LOG + line)
+        self.bad("unknown guest check: new", GUEST_LOG + line.replace("socket-folder", "new"))
+
+    def test_self_test_counts(self):
+        self.bad("own self-test", GUEST_LOG.replace("WCOS-SYSTEMD-OK", ""))
+        self.bad("own self-test", GUEST_LOG + "WCOS-SYSTEMD-FAIL: nproc\r\n")
+        self.bad("no failed units", GUEST_LOG.replace("[]", "[wcos-desktop.service ]"))
+
+
+FAKE_UEFI = r"""#!/usr/bin/env python3
+# Stands in for run-uefi-qemu.sh: a guest that draws, waits for "go", then reports its checks.
+import json, os, pathlib, re, socket, sys, threading, time
+extra, log = os.environ["QEMU_EXTRA"], pathlib.Path(os.environ["QEMU_LOG"])
+root = pathlib.Path(os.environ["WCOS_EXTRA_UNITS"])
+assert (root / "usr/local/libexec/wcos-test/wine").stat().st_mode & 0o111
+assert (root / "opt/wcos-test/probe.exe").read_bytes()[:2] == b"MZ"
+def listen(option):
+    s = socket.socket(socket.AF_UNIX); s.bind(re.search(option + r" unix:([^,]+)", extra)[1]); s.listen(1); return s
+def say(text):
+    with log.open("a") as f: f.write(text)
+data = json.loads(os.environ["FAKE"])
+qmp, serial = listen("-qmp"), listen("-serial")
+shown = ["desktop"]
+def control():
+    f = qmp.accept()[0].makefile("rw"); f.write("{}\n"); f.flush()
+    for line in f:
+        c = json.loads(line)
+        if c["execute"] == "screendump":
+            pathlib.Path(c["arguments"]["filename"]).write_bytes(pathlib.Path(data[shown[0]]).read_bytes())
+        if c["execute"] == "send-key":
+            shown[0] = "start"; say(data["start_line"])
+        f.write('{"return": {}}\n'); f.flush()
+        if c["execute"] == "quit": os._exit(0)
+threading.Thread(target=control, daemon=True).start()
+port = serial.accept()[0]
+say(data["ready_line"] + "DESKTOP-GUEST: waiting\r\n")
+assert port.recv(8).startswith(b"go")
+say("DESKTOP-GUEST: go\r\n" + data["guest"])
+time.sleep(1)
+"""
+
+
+class Boot(unittest.TestCase):
+    """boot() from start to end against a stand-in guest: the order, the two sockets and the files handed over."""
+
+    def boot(self, start_line, limit):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "a.ppm").write_bytes(DESKTOP)
+            (d / "b.ppm").write_bytes(START)
+            (d / "uefi").write_text(FAKE_UEFI)
+            (d / "uefi").chmod(0o755)
+            fake = json.dumps({"desktop": str(d / "a.ppm"), "start": str(d / "b.ppm"), "guest": GUEST_LOG,
+                               "ready_line": "WCOS-SHELL-READY 0 54 80 6\r\n", "start_line": start_line})
+            with unittest.mock.patch.object(shot, "UEFI", d / "uefi"), \
+                    unittest.mock.patch.dict("os.environ", FAKE=fake), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                shot.boot(d / "image", d, limit)
+                code = shot.verdict(d)
+            return code, out.getvalue() + (d / "qemu.out").read_text()
+
+    def test_good_boot(self):
+        code, out = self.boot("WCOS-SHELL-START-OPEN 0 14 40 40\r\n", 30)
+        self.assertEqual(code, 0, out)
+
+    def test_guest_checks_run_even_when_start_never_opens(self):
+        code, out = self.boot("", 5)
+        self.assertEqual(code, 1, out)
+        self.assertIn("never reported start-open", out)
+        self.assertNotIn("guest check", out)
 
 
 class Retry(unittest.TestCase):

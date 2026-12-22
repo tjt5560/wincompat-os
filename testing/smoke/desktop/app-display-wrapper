@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Test only. Runs in the desktop session in front of the real wcos-app-display, so that the session itself opens an
+# app when guest_desktop.py asks for it. The session's own start script and shell command stay as they are.
+D=/run/wcos-desktop-test
+(
+    while [ ! -e "$D/start" ]; do sleep 1; done
+    cd /
+    /usr/bin/wcos-run /opt/wcos-test/probe.exe > "$D/out" 2>&1
+    echo $? > "$D/rc.new" && mv "$D/rc.new" "$D/rc"
+) &
+exec /usr/libexec/wcos/wcos-app-display "$@"

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""DRAFT screenshot test for Phase 3 exit 1: the session boots in QEMU with virtio-gpu to a desktop that shows the
-taskbar and Start menu.
+"""Boot test for the desktop image (DN-0002) and the screenshot test for Phase 3 exit 1: the session boots in QEMU with
+virtio-gpu to a desktop that shows the taskbar and Start menu.
 
-No image has a desktop session yet, so nothing has passed this test. What it needs from the session, on the serial
-console, with positions in screen pixels:
+It has not been run on an image yet, because none exists. What it needs from the session, on the serial console, with
+positions in screen pixels:
     WCOS-SHELL-READY X Y W H        once the taskbar has been drawn
     WCOS-SHELL-START-OPEN X Y W H   once the Start menu has been drawn, after the Windows key is pressed
 The test doesn't trust those lines alone. It takes both pictures from outside the guest and checks the pixels.
+Then smoke/desktop/guest_desktop.py checks the session, the terminals and the app display folder inside the guest, and
+the image's own self-test has to pass.
 
     QEMU_ACCEL=kvm python3 testing/smoke/desktop_screenshot.py --image IMAGE
     python3 testing/smoke/desktop_screenshot.py --verdict-only DIR
@@ -27,6 +29,13 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 UEFI = ROOT / "kernel/systemd-image/run-uefi-qemu.sh"
+GUEST = pathlib.Path(__file__).resolve().parent / "desktop"
+# Any clean program will do: the stand-in for Wine never runs it.
+PROBE_EXE = ROOT / "compat/peloader/fixtures/bin/hello_min.exe"
+sys.path.insert(0, str(GUEST))
+from guest_desktop import CHECKS  # noqa: E402
+
+CHECK = re.compile(r"DESKTOP-GUEST: CHECK (\S+) (PASS|FAIL) - (.*)")
 NAMES = {"READY": "taskbar", "START-OPEN": "start-open"}
 LINE = re.compile(r"WCOS-SHELL-(READY|START-OPEN) (\d+) (\d+) (\d+) (\d+)\s*$", re.M)
 MIN_COLOURS = 8     # a flat or two-colour strip isn't a taskbar with a Start button, icons and a clock
@@ -110,6 +119,27 @@ def judge(log, desktop, start):
     return problems
 
 
+def judge_guest(log):
+    """Problems from the checks inside the guest. A check that didn't run is a problem too."""
+    log = log.replace("\r", "")
+    seen = {}
+    for name, result, detail in CHECK.findall(log):
+        seen.setdefault(name, []).append((result, detail))
+    problems = []
+    for name in CHECKS:
+        got = seen.pop(name, [])
+        if len(got) != 1:
+            problems.append(f"guest check {name}: {'did not run' if not got else 'ran more than once'}")
+        elif got[0][0] != "PASS":
+            problems.append(f"guest check {name}: {got[0][1]}")
+    problems += [f"unknown guest check: {name}" for name in seen]
+    if not re.search(r"WCOS-SYSTEMD-OK\s*$", log, re.M) or "WCOS-SYSTEMD-FAIL" in log:
+        problems.append("the image's own self-test didn't pass")
+    if "failed-units=[]" not in log:
+        problems.append("not confirmed: no failed units")
+    return problems
+
+
 class Qmp:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX)
@@ -167,35 +197,93 @@ def wait_for(name, serial, proc, deadline):
     return False
 
 
+def payload(root):
+    """The files the image's test hook copies in for this one boot."""
+    for src, dst, mode in ((GUEST / "guest_desktop.py", "usr/local/sbin/wcos-desktop-check", 0o755),
+                           (GUEST / "guest_desktop.py", "usr/local/libexec/wcos-test/wine", 0o755),
+                           (GUEST / "app-display-wrapper", "usr/local/libexec/wcos-test/app-display", 0o755),
+                           (GUEST / "wcos-desktop-check.service", "etc/systemd/system/wcos-desktop-check.service",
+                            0o644),
+                           (GUEST / "session-test.conf", "etc/systemd/system/wcos-desktop.service.d/test.conf", 0o644),
+                           (PROBE_EXE, "opt/wcos-test/probe.exe", 0o644)):
+        path = root / dst
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, path)
+        path.chmod(mode)
+
+
+def pictures(qmp, serial, proc, out, deadline):
+    if not wait_for("taskbar", serial, proc, deadline):
+        return
+    bar = rects(serial.read_text(errors="replace"))["taskbar"]
+    shoot(qmp, out / "desktop.ppm", lambda p: drawn(p, bar))
+    qmp("send-key", keys=[{"type": "qcode", "data": "meta_l"}])
+    if wait_for("start-open", serial, proc, deadline):
+        log, desktop = serial.read_text(errors="replace"), (out / "desktop.ppm").read_bytes()
+        shoot(qmp, out / "start.ppm", lambda p: not judge(log, desktop, p))
+
+
+def guest_checks(port, serial, proc, deadline):
+    """Tell the guest to start its checks, then wait for the self-test, which ends by turning the guest off."""
+    told = False
+    while proc.poll() is None and time.monotonic() < deadline:
+        log = serial.read_text(errors="replace")
+        if re.search(r"WCOS-SYSTEMD-(OK|FAIL)", log):
+            return
+        if not told and "DESKTOP-GUEST: waiting" in log:
+            told = "DESKTOP-GUEST: go" in log
+            if not told:                # repeated: the guest may not be listening yet
+                port.sendall(b"go\n")
+        time.sleep(1)
+
+
+def connect(path, proc, tries=120):
+    for _ in range(tries):
+        if path.exists() or proc.poll() is not None:
+            break
+        time.sleep(0.5)
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(30)
+    s.connect(str(path))
+    return s
+
+
 def boot(image, out, limit):
-    """Boot the image, take both pictures into out, then stop the guest."""
+    """Boot the image, take both pictures into out, run the guest checks, then stop the guest."""
     serial = out / "serial.log"
     with tempfile.TemporaryDirectory(prefix="wcos-shot-") as tmp, open(out / "qemu.out", "w") as err:
-        sock = pathlib.Path(tmp) / "qmp"  # not in out: a socket path can't be longer than about 100 characters
+        # not in out: a socket path can't be longer than about 100 characters
+        tmp = pathlib.Path(tmp)
+        sock, go = tmp / "qmp", tmp / "go"
+        payload(tmp / "payload")
         extra = f"-vga none -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci " \
-                f"-qmp unix:{sock},server=on,wait=off"
-        env = dict(os.environ, QEMU_LOG=str(serial), QEMU_TIMEOUT=str(limit + 60),
+                f"-qmp unix:{sock},server=on,wait=off -serial unix:{go},server=on,wait=off"
+        env = dict(os.environ, QEMU_LOG=str(serial), QEMU_TIMEOUT=str(2 * limit + 120),
+                   WCOS_EXTRA_UNITS=str(tmp / "payload"),
                    QEMU_EXTRA=f"{os.environ.get('QEMU_EXTRA', '')} {extra}".strip())
         proc = subprocess.Popen([str(UEFI), str(image)], env=env, stdout=err, stderr=subprocess.STDOUT)
-        qmp, deadline = None, time.monotonic() + limit
+        qmp = port = None
         try:
-            if wait_for("taskbar", serial, proc, deadline):
-                qmp = Qmp(sock)
-                bar = rects(serial.read_text(errors="replace"))["taskbar"]
-                shoot(qmp, out / "desktop.ppm", lambda p: drawn(p, bar))
-                qmp("send-key", keys=[{"type": "qcode", "data": "meta_l"}])
-                if wait_for("start-open", serial, proc, deadline):
-                    log, desktop = serial.read_text(errors="replace"), (out / "desktop.ppm").read_bytes()
-                    shoot(qmp, out / "start.ppm", lambda p: not judge(log, desktop, p))
+            port = connect(go, proc)
+            qmp = Qmp(sock)
+            try:
+                pictures(qmp, serial, proc, out, time.monotonic() + limit)
+            except (OSError, RuntimeError, ValueError) as e:
+                print(f"  problem: {e}")
+            guest_checks(port, serial, proc, time.monotonic() + limit)   # also without pictures: they say why
         except (OSError, RuntimeError, ValueError) as e:
             print(f"  problem: {e}")
         finally:
             try:
-                (qmp or Qmp(sock))("quit")
-            except (OSError, RuntimeError, ValueError):
-                proc.terminate()
-            if qmp:
-                qmp.close()
+                proc.wait(60 if qmp and "WCOS-SYSTEMD-" in serial.read_text(errors="replace") else 0)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    qmp("quit") if qmp else proc.terminate()
+                except (OSError, RuntimeError, ValueError):
+                    proc.terminate()
+            for s in (qmp, port):
+                if s:
+                    s.close()
             try:
                 proc.wait(30)
             except subprocess.TimeoutExpired:
@@ -207,7 +295,7 @@ def verdict(out):
     def load(name):
         return (out / name).read_bytes() if (out / name).is_file() else None
     log = (out / "serial.log").read_text(errors="replace") if (out / "serial.log").is_file() else ""
-    problems = judge(log, load("desktop.ppm"), load("start.ppm"))
+    problems = judge(log, load("desktop.ppm"), load("start.ppm")) + judge_guest(log)
     for p in problems:
         print(f"  problem: {p}")
     print(f"DESKTOP-SCREENSHOT: {'FAIL' if problems else 'PASS'}")
@@ -215,9 +303,10 @@ def verdict(out):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Phase 3 exit 1 screenshot test (draft).")
+    ap = argparse.ArgumentParser(description="Desktop image boot and screenshot test (Phase 3 exit 1).")
     ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
-    ap.add_argument("--timeout", type=int, default=600, help="seconds to wait for the desktop (default 600)")
+    ap.add_argument("--timeout", type=int, default=600,
+                    help="seconds to wait for the desktop, and again for the checks inside the guest (default 600)")
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
     if args.verdict_only:
