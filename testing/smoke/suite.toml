@@ -895,3 +895,14 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120
+
+# Compat's test programs for "one Windows program starts another": builds them and checks the files
+# (compat/launcher/tests/test_child_start.py). It doesn't run them; that needs Wine in the guest. Exit 77 without mingw-w64.
+[[test]]
+name = "compat.launcher-child-start"
+cmd = "python3 compat/launcher/tests/test_child_start.py"
+expect_stdout = ["test_child_start: OK"]
+forbid_stdout = ["FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 120
