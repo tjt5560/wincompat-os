@@ -125,6 +125,7 @@ Shell M1 (M9) instead of waiting for Settings in Shell M2 (M15): a minimal
 | P10 | Taskbar position, combine mode, Recommended and search provider are all in **one** Settings page, with "Reset to defaults". |
 | P11 | The shell shows no ads, promoted items, tips or upsells (string scan + screenshot review in CI). |
 | P12 | The shell makes **no network requests** by itself (egress test); web search opens only on explicit user action. |
+| P13 | **Text fits with any font.** With the preferred UI font missing, and with a wider or larger fallback font, no text overflows or is clipped in the taskbar (all four edges, including the clock) or Start; checked by an automated layout test on the native shell. Phase 3 test; not built yet. |
 
 ### Mockup status (Dec 14, 2026)
 
