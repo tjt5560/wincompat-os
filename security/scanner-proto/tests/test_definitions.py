@@ -441,6 +441,16 @@ class AtomicityAndFaults(Env):
         self.assertEqual(self.code(s.apply, bad), "validation_failed")
         self.assertEqual(self.check_invariant(1).status()["highest_sequence"], 1)
 
+    def test_signed_rule_file_with_include_is_rejected_before_install(self):
+        s = self.store()
+        s.apply(self.src(sequence=1))
+        with tempfile.NamedTemporaryFile("w", suffix=".yar") as other:
+            other.write("rule Other { condition: true }\n")
+            other.flush()
+            bad = self.src(sequence=2, rules=f'include "{other.name}"\nrule Mine {{ condition: false }}\n')
+            self.assertEqual(self.code(s.apply, bad), "validation_failed")
+        self.assertEqual(self.check_invariant(1).status()["highest_sequence"], 1)
+
     def test_oversized_hash_list_is_rejected_before_install(self):
         import wcos_scan as ws
         s = self.store()

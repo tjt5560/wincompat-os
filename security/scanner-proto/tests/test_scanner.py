@@ -271,6 +271,20 @@ class CorruptRuleTests(unittest.TestCase):
         self.assertIn("bad entry", err)
 
     @unittest.skipIf(ws_yara_missing(), "yara not installed")
+    def test_rule_file_with_include_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            other = os.path.join(d, "other.yar")
+            with open(other, "w") as f:
+                f.write("rule Other { condition: true }\n")
+            import wcos_scan as ws
+            self.assertEqual([r.identifier for r in ws.compile_rules([other], explicit=True)], ["Other"])   # control
+            rc, out, err = self._scan_with("--rules", f'include "{other}"\n'.encode())
+        self.assertEqual(rc, 2)
+        self.assertIn("include", err)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("Other", out)
+
+    @unittest.skipIf(ws_yara_missing(), "yara not installed")
     def test_corrupt_rules_exit_2(self):
         rc, _, err = self._scan_with("--rules", b"rule {")
         self.assertEqual(rc, 2)

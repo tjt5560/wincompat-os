@@ -105,7 +105,8 @@ def compile_rules(paths: list, explicit: bool = False):
             raise RuleError("rules were requested but the yara module is not installed")
         return None
     try:
-        return yara.compile(filepaths=files) if files else None
+        # includes=False: an included file could lie outside the signed definition set
+        return yara.compile(filepaths=files, includes=False) if files else None
     except (yara.Error, OSError, ValueError) as e:  # yara.SyntaxError is a subclass of yara.Error
         raise RuleError(f"cannot compile rules: {e}") from None
 
