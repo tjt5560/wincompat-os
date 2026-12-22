@@ -707,7 +707,10 @@ def ensure_wineserver(plan, conf):
     env = {"PATH": FIXED_PATH, "HOME": plan["home"], "WINEPREFIX": plan["prefix"]}
     # create the prefix parent dir as the user if needed is the wine's job; we
     # only guarantee the server lives in its own no-network scope.
-    rc = subprocess.run(ws["argv"], env=env, cwd="/").returncode
+    rc = subprocess.run(
+        ws["argv"], env=env, cwd="/",
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode
     if not wait_for(up, None, 5):
         fatal("wineserver", "wineserver scope did not come up (rc=%s)" % rc, 1)
 

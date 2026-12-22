@@ -1297,10 +1297,12 @@ with tempfile.TemporaryDirectory() as _sk:
         # 8) ensure_wineserver uses matching template from conf BEFORE starting wineserver
         _cgr2 = os.path.join(_sk, "cg2"); _tp7 = os.path.join(_sk, "tp7"); os.mkdir(_tp7, 0o700)
         _seen_reg = []
+        _seen_stdio = []
         def _fake_run_tpl(argv, **kw):
             if argv and argv[0] == _fake_wine:
                 return _orig_run(argv, **kw)
             _seen_reg.append(os.path.isfile(os.path.join(_tp7, "system.reg")))
+            _seen_stdio.append((kw.get("stdin"), kw.get("stdout"), kw.get("stderr")))
             os.makedirs(os.path.join(_cgr2, "wcos.slice", "wineserver-1.scope"), exist_ok=True)
             open(os.path.join(_cgr2, "wcos.slice", "wineserver-1.scope", "cgroup.procs"), "w").write("42\n")
             return subprocess.CompletedProcess(argv, 0)
@@ -1312,6 +1314,8 @@ with tempfile.TemporaryDirectory() as _sk:
         finally:
             H.subprocess.run = _orig_run
         check(_seen_reg == [True], "ensure_wineserver copies matching template before starting wineserver: %r" % _seen_reg)
+        check(_seen_stdio == [(subprocess.DEVNULL, subprocess.DEVNULL, subprocess.DEVNULL)],
+              "ensure_wineserver detaches stdio to DEVNULL so callers piping wcos-run never hang on EOF: %r" % _seen_stdio)
     finally:
         # restore write bits so TemporaryDirectory cleanup succeeds cleanly
         os.chmod(os.path.join(_tpl, "drive_c", "windows", "system32"), 0o755)
