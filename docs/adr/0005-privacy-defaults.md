@@ -45,7 +45,7 @@
 |---|---|---|
 | The shell mockup makes zero external network requests and has no ad/suggestion elements | `shell/mockup/screenshot.py` cases `no_external_network_requests`, `no_ads_or_suggestion_surfaces` | passing |
 | Default install makes no outbound connection except the optional update fetch | QEMU guest egress test (nftables log counters) | planned, needs the systemd guest image |
-| Update request contains only method, path and a fixed User-Agent | update-client unit test | planned with the update client |
+| Update request contains only method, path and a fixed User-Agent | `security/scanner-proto/tests/test_update_check.py` (also carries the unavoidable `Host` and `Connection` lines) | passing against a local stand-in (Dec 22, 2026); not yet in the image |
 | First-boot privacy screen: all switches off by default | installer/OOBE UI test | planned (Installer M1) |
 | No string "sponsored", "promoted", "upgrade" etc. in shipped UI | string-resource scan in CI | planned |
 | Package list review: no third-party app packages in the image | SBOM diff check in CI | planned |

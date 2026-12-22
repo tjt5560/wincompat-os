@@ -1,0 +1,12 @@
+# About every 4 hours, at a random offset picked afresh each time, so the request times don't follow
+# when this computer was switched on.
+[Unit]
+Description=WCOS update check timer
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=4h
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
