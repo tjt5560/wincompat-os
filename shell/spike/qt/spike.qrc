@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/spike">
+    <file>Taskbar.qml</file>
+    <file>StartPopup.qml</file>
+  </qresource>
+</RCC>

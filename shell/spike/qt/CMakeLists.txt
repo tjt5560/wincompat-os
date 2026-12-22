@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MPL-2.0
+cmake_minimum_required(VERSION 3.16)
+project(spike_qt LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Qml)
+find_package(LayerShellQt REQUIRED)
+qt_add_executable(spike-qt main.cpp spike.qrc)
+target_link_libraries(spike-qt PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Qml LayerShellQt::Interface)

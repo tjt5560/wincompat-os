@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Measurement harness for the ADR-0003 toolkit spike (shell/spike/RUBRIC.md section 5).
+
+Starts labwc with the wlroots headless backend in a private XDG_RUNTIME_DIR, with its own
+D-Bus session and AT-SPI bus, runs each prototype, takes grim screenshots and writes raw JSON
+to the git-ignored shell/spike/results/<run-id>/.
+
+    python3 shell/spike/harness/spike_harness.py --candidates gtk,qt[,iced] --startup-runs 20
+    python3 shell/spike/harness/spike_harness.py --score shell/spike/results/<run-id>
+
+Only the Python standard library is used (plus dbus/pyatspi for the AT-SPI check, optional).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SPIKE = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import scoring  # noqa: E402
+
+BINARIES = {
+    "gtk": os.path.join(SPIKE, "gtk", "spike-gtk"),
+    "qt": os.environ.get("WCOS_SPIKE_QT_BIN", os.path.join(SPIKE, "qt", "spike-build", "spike-qt")),
+    "iced": os.path.join(SPIKE, "iced", "iced-build", "release", "spike-iced"),
+}
+CLOCK_MONO = time.CLOCK_MONOTONIC
+
+
+def now_ns() -> int:
+    return time.clock_gettime_ns(CLOCK_MONO)
+
+
+def loadavg() -> float:
+    return os.getloadavg()[0]
+
+
+def heavy_jobs() -> list:
+    """Other heavy jobs on the box (QEMU guests, kernel/image builds, test suites)."""
+    out = []
+    try:
+        ps = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
+    except OSError:
+        return out
+    for line in ps.splitlines()[1:]:
+        if re.search(r"qemu-system|make (smoke-all|test-ci|kernel|check)|cargo build|smoke\.py", line) \
+                and "spike_harness" not in line:
+            out.append(line.strip()[:160])
+    return out
+
+
+class Session:
+    """Headless labwc + dbus session in a temporary runtime dir."""
+
+    def __init__(self, scale: float = 1.0, size=(1280, 800)):
+        self.scale = scale
+        self.size = size
+        self.procs = []
+        self.tmp = tempfile.mkdtemp(prefix="wcos-spike-")
+        os.chmod(self.tmp, 0o700)
+
+    def __enter__(self):
+        self.dbus = None
+        env = dict(os.environ)
+        # Own session bus so AT-SPI registration is isolated from the host.
+        try:
+            p = subprocess.run(["dbus-daemon", "--session", "--fork", "--print-address=1",
+                                "--print-pid=1"], capture_output=True, text=True, timeout=10)
+            addr, pid = p.stdout.split()
+            self.dbus = (addr, int(pid))
+            env["DBUS_SESSION_BUS_ADDRESS"] = addr
+        except Exception as e:  # noqa: BLE001
+            print("dbus session not started:", e, file=sys.stderr)
+        env.update({"XDG_RUNTIME_DIR": self.tmp, "WLR_BACKENDS": "headless",
+                    "WLR_LIBINPUT_NO_DEVICES": "1", "WLR_RENDERER": "pixman"})
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("DISPLAY", None)
+        cfg = os.path.join(self.tmp, "labwc")
+        os.makedirs(cfg, exist_ok=True)
+        self.labwc_log = open(os.path.join(self.tmp, "labwc.log"), "w")
+        self.labwc = subprocess.Popen(["labwc", "-C", cfg], env=env, stdout=self.labwc_log,
+                                      stderr=subprocess.STDOUT)
+        self.env = env
+        deadline = time.time() + 10
+        sock = None
+        while time.time() < deadline:
+            socks = [s for s in glob.glob(os.path.join(self.tmp, "wayland-*")) if not s.endswith(".lock")]
+            if socks:
+                sock = os.path.basename(socks[0])
+                break
+            time.sleep(0.05)
+        if not sock:
+            raise RuntimeError("labwc did not create a Wayland socket")
+        env["WAYLAND_DISPLAY"] = sock
+        time.sleep(0.3)
+        w, h = self.size
+        subprocess.run(["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", f"{w}x{h}@60Hz"],
+                       env=env, capture_output=True)
+        if self.scale != 1.0:
+            subprocess.run(["wlr-randr", "--output", "HEADLESS-1", "--scale", str(self.scale)],
+                           env=env, capture_output=True)
+        time.sleep(0.3)
+        # AT-SPI bus
+        launcher = "/usr/libexec/at-spi-bus-launcher"
+        if os.path.exists(launcher) and self.dbus:
+            self.atspi = subprocess.Popen([launcher, "--launch-immediately"], env=env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+        else:
+            self.atspi = None
+        return self
+
+    def __exit__(self, *a):
+        for p in (getattr(self, "atspi", None), self.labwc):
+            if p and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(3)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+        if self.dbus:
+            try:
+                os.kill(self.dbus[1], signal.SIGTERM)
+            except OSError:
+                pass
+        self.labwc_log.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def client_env(self, **extra) -> dict:
+        env = dict(self.env)
+        env.update({k: str(v) for k, v in extra.items() if v is not None})
+        return env
+
+    def screenshot(self, path: str) -> bool:
+        r = subprocess.run(["grim", path], env=self.env, capture_output=True)
+        return r.returncode == 0
+
+
+def proc_mem_kib(pid: int) -> dict:
+    res = {"rss_kib": None, "pss_kib": None}
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            for line in f:
+                if line.startswith("Rss:"):
+                    res["rss_kib"] = int(line.split()[1])
+                elif line.startswith("Pss:"):
+                    res["pss_kib"] = int(line.split()[1])
+    except OSError:
+        pass
+    if res["rss_kib"] is None:
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        res["rss_kib"] = int(line.split()[1])
+        except OSError:
+            pass
+    return res
+
+
+def children(pid: int) -> list:
+    kids = []
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            with open(os.path.join(d, "stat")) as f:
+                parts = f.read().rsplit(")", 1)[1].split()
+            if int(parts[1]) == pid:
+                kids.append(int(os.path.basename(d)))
+        except (OSError, IndexError, ValueError):
+            continue
+    return kids
+
+
+def tree_mem_kib(pid: int) -> dict:
+    total = {"rss_kib": 0, "pss_kib": 0}
+    for p in [pid] + children(pid):
+        m = proc_mem_kib(p)
+        for k in total:
+            total[k] += m[k] or 0
+    return total
+
+
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+
+
+def cpu_ticks(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            parts = f.read().rsplit(")", 1)[1].split()
+        return int(parts[11]) + int(parts[12])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def ip_sockets(pid: int) -> list:
+    """IP sockets held by pid and its children (gate G5)."""
+    found = []
+    for p in [pid] + children(pid):
+        try:
+            for fd in glob.glob(f"/proc/{p}/fd/*"):
+                tgt = os.readlink(fd)
+                if tgt.startswith("socket:"):
+                    ino = tgt[8:-1]
+                    for table in ("tcp", "tcp6", "udp", "udp6"):
+                        try:
+                            with open(f"/proc/{p}/net/{table}") as f:
+                                for line in f.readlines()[1:]:
+                                    cols = line.split()
+                                    if len(cols) > 9 and cols[9] == ino:
+                                        found.append({"pid": p, "table": table, "local": cols[1],
+                                                      "remote": cols[2]})
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+    return found
+
+
+def read_lines(path: str) -> list:
+    try:
+        with open(path) as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def wait_ready(out_path: str, timeout=15.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for line in read_lines(out_path):
+            if line.startswith("SPIKE_READY "):
+                return int(line.split()[1])
+        time.sleep(0.002)
+    return None
+
+
+def stop(p: subprocess.Popen):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(3)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def run_startup(sess: Session, cand: str, binary: str, outdir: str, n: int) -> list:
+    runs = []
+    for i in range(n):
+        out = os.path.join(outdir, f"{cand}-startup-{i:02d}.log")
+        load = loadavg()
+        with open(out, "w") as fo:
+            t0 = now_ns()
+            p = subprocess.Popen([binary], env=sess.client_env(WCOS_SPIKE_TIME="09:41"),
+                                 stdout=fo, stderr=subprocess.STDOUT)
+            ready = wait_ready(out)
+            ms = (ready - t0) / 1e6 if ready else None
+            time.sleep(0.3)
+            stop(p)
+        runs.append({"i": i, "startup_ms": ms, "load1": load})
+    return runs
+
+
+def run_memory_idle(sess: Session, cand: str, binary: str, outdir: str, idle_s: float) -> dict:
+    out = os.path.join(outdir, f"{cand}-mem.log")
+    load = loadavg()
+    with open(out, "w") as fo:
+        p = subprocess.Popen([binary], env=sess.client_env(WCOS_SPIKE_TIME="09:41"),
+                             stdout=fo, stderr=subprocess.STDOUT)
+        wait_ready(out)
+        time.sleep(10)
+        mem = tree_mem_kib(p.pid)
+        c0 = cpu_ticks(p.pid)
+        t0 = time.monotonic()
+        time.sleep(idle_s)
+        c1 = cpu_ticks(p.pid)
+        dt = time.monotonic() - t0
+        socks = ip_sockets(p.pid)
+        shot = os.path.join(outdir, f"{cand}-bar.png")
+        sess.screenshot(shot)
+        stop(p)
+    cpu_pct = None
+    if c0 is not None and c1 is not None and dt > 0:
+        cpu_pct = (c1 - c0) / CLK_TCK / dt * 100.0
+    return {"pss_mib": mem["pss_kib"] / 1024.0, "rss_mib": mem["rss_kib"] / 1024.0,
+            "idle_cpu_pct": cpu_pct, "idle_seconds": dt, "ip_sockets": socks, "load1": load,
+            "screenshot": os.path.relpath(shot, SPIKE)}
+
+
+def run_open(sess: Session, cand: str, binary: str, outdir: str, extra: dict, suffix: str,
+             wait=2.5) -> dict:
+    out = os.path.join(outdir, f"{cand}-{suffix}.log")
+    load = loadavg()
+    with open(out, "w") as fo:
+        p = subprocess.Popen([binary], env=sess.client_env(WCOS_SPIKE_TIME="09:41",
+                                                           WCOS_SPIKE_OPEN="1", **extra),
+                             stdout=fo, stderr=subprocess.STDOUT)
+        wait_ready(out)
+        time.sleep(wait)
+        shot = os.path.join(outdir, f"{cand}-{suffix}.png")
+        ok = sess.screenshot(shot)
+        lines = read_lines(out)
+        stop(p)
+    frames = [float(l.split()[1]) for l in lines if l.startswith("SPIKE_FRAME_INTERVAL_MS ")]
+    search = [float(l.split()[1]) for l in lines if l.startswith("SPIKE_SEARCH_FRAME_MS ")]
+    return {"screenshot": os.path.relpath(shot, SPIKE) if ok else None, "frames_ms": frames,
+            "search_ms": search, "load1": load}
+
+
+def run_wayland_debug(sess: Session, cand: str, binary: str, outdir: str) -> dict:
+    out = os.path.join(outdir, f"{cand}-wayland-debug.log")
+    with open(out, "w") as fo:
+        p = subprocess.Popen([binary], env=sess.client_env(WCOS_SPIKE_TIME="09:41", WAYLAND_DEBUG="1",
+                                                           WCOS_SPIKE_OPEN="1"),
+                             stdout=fo, stderr=subprocess.STDOUT)
+        time.sleep(2.5)
+        stop(p)
+    log = "\n".join(read_lines(out))
+    ti = [l for l in log.splitlines() if "zwp_text_input_v3#" in l and " -> " in l]
+    return {"text_input_requests": ti[:20],
+            "get_layer_surface": "zwlr_layer_shell_v1#" in log and ".get_layer_surface(" in log,
+            "set_exclusive_zone_48": bool(re.search(r"set_exclusive_zone\(48\)", log)),
+            "set_anchor": [int(x) for x in re.findall(r"zwlr_layer_surface_v1#\d+\.set_anchor\((\d+)\)", log)],
+            "text_input_v3_bound": "zwp_text_input_manager_v3" in log and ".get_text_input(" in log,
+            "text_input_enable": any(".enable()" in l for l in ti),
+            "foreign_toplevel_bound": "zwlr_foreign_toplevel_manager_v1" in log and
+                                      re.search(r"bind\(\d+, \"zwlr_foreign_toplevel_manager_v1\"", log) is not None,
+            "log": os.path.relpath(out, SPIKE)}
+
+
+def run_search(sess: Session, cand: str, binary: str, outdir: str, script: str) -> dict:
+    """Type a fixed script into the search field with wtype and collect per-keystroke latency."""
+    out = os.path.join(outdir, f"{cand}-search.log")
+    load = loadavg()
+    with open(out, "w") as fo:
+        p = subprocess.Popen([binary], env=sess.client_env(WCOS_SPIKE_TIME="09:41", WCOS_SPIKE_OPEN="1"),
+                             stdout=fo, stderr=subprocess.STDOUT)
+        wait_ready(out)
+        time.sleep(1.5)
+        typed = []
+        for ch in script:
+            subprocess.run(["wtype", "-s", "50", ch], env=sess.client_env(), capture_output=True)
+            typed.append(ch)
+            time.sleep(0.4)
+        time.sleep(0.5)
+        shot = os.path.join(outdir, f"{cand}-search.png")
+        sess.screenshot(shot)
+        lines = read_lines(out)
+        stop(p)
+    search = [float(l.split()[1]) for l in lines if l.startswith("SPIKE_SEARCH_FRAME_MS ")]
+    return {"typed": "".join(typed), "search_ms": search, "load1": load,
+            "screenshot": os.path.relpath(shot, SPIKE)}
+
+
+ATSPI_DUMP = r'''
+import json, sys
+import pyatspi
+pid = int(sys.argv[1])
+res = {"apps": [], "nodes": []}
+desktop = pyatspi.Registry.getDesktop(0)
+def walk(node, depth):
+    if depth > 25:
+        return
+    try:
+        res["nodes"].append({"role": node.getRoleName(), "name": node.name or "", "depth": depth})
+    except Exception:
+        return
+    try:
+        n = node.childCount
+    except Exception:
+        return
+    for i in range(n):
+        try:
+            c = node.getChildAtIndex(i)
+        except Exception:
+            continue
+        if c is not None:
+            walk(c, depth + 1)
+for i in range(desktop.childCount):
+    app = desktop.getChildAtIndex(i)
+    try:
+        apid = app.get_process_id()
+    except Exception:
+        apid = None
+    res["apps"].append({"name": app.name, "pid": apid})
+    if apid == pid:
+        walk(app, 0)
+print(json.dumps(res))
+'''
+
+
+def run_atspi(sess: Session, cand: str, binary: str, outdir: str) -> dict:
+    out = os.path.join(outdir, f"{cand}-atspi-client.log")
+    with open(out, "w") as fo:
+        env = sess.client_env(WCOS_SPIKE_TIME="09:41", WCOS_SPIKE_OPEN="1")
+        if cand == "qt":
+            env["QT_LINUX_ACCESSIBILITY_ALWAYS_ON"] = "1"
+        p = subprocess.Popen([binary], env=env, stdout=fo, stderr=subprocess.STDOUT)
+        wait_ready(out)
+        time.sleep(3)
+        try:
+            r = subprocess.run([sys.executable, "-c", ATSPI_DUMP, str(p.pid)], env=sess.client_env(),
+                               capture_output=True, text=True, timeout=30)
+            data = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else \
+                {"error": (r.stderr or "no output")[-400:]}
+        except Exception as e:  # noqa: BLE001
+            data = {"error": str(e)}
+        stop(p)
+    with open(os.path.join(outdir, f"{cand}-atspi.json"), "w") as f:
+        json.dump(data, f, indent=1)
+    return data
+
+
+def measure_candidate(cand: str, binary: str, outdir: str, args) -> dict:
+    res = {"candidate": cand, "binary": binary, "binary_bytes": os.path.getsize(binary),
+           "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "load1_start": loadavg(), "heavy_jobs_at_start": heavy_jobs()}
+    with Session() as sess:
+        res["startup"] = run_startup(sess, cand, binary, outdir, args.startup_runs)
+        res["mem_idle"] = [run_memory_idle(sess, cand, binary, outdir, args.idle_seconds)
+                           for _ in range(args.repeats)]
+        res["open"] = [run_open(sess, cand, binary, outdir, {}, "open") for _ in range(args.repeats)]
+        res["scroll"] = [run_open(sess, cand, binary, outdir, {"WCOS_SPIKE_SCROLL": "1"},
+                                  f"scroll{i}", wait=args.scroll_seconds) for i in range(args.repeats)]
+        res["search"] = [run_search(sess, cand, binary, outdir, args.search_script)
+                         for _ in range(args.repeats)]
+        res["rtl"] = run_open(sess, cand, binary, outdir, {"WCOS_SPIKE_RTL": "1"}, "rtl")
+        res["wayland_debug"] = run_wayland_debug(sess, cand, binary, outdir)
+        res["atspi"] = run_atspi(sess, cand, binary, outdir)
+    scales = {}
+    for label, sc in (("100", 1.0), ("150", 1.5), ("200", 2.0)):
+        with Session(scale=sc) as sess:
+            scales[label] = run_open(sess, cand, binary, outdir, {}, f"scale{label}")
+            r = subprocess.run(["wlr-randr"], env=sess.env, capture_output=True, text=True).stdout
+            scales[label]["output"] = r.strip()
+    res["scales"] = scales
+    res["load1_end"] = loadavg()
+    res["heavy_jobs_at_end"] = heavy_jobs()
+    res["non_final"] = bool(res["heavy_jobs_at_start"] or res["heavy_jobs_at_end"])
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--candidates", default="gtk,qt")
+    ap.add_argument("--startup-runs", type=int, default=20)
+    ap.add_argument("--repeats", type=int, default=5)
+    ap.add_argument("--idle-seconds", type=float, default=30)
+    ap.add_argument("--scroll-seconds", type=float, default=7)
+    ap.add_argument("--search-script", default="app 01 fj")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--score", default=None, help="score an existing results directory")
+    ap.add_argument("--manual", default=os.path.join(HERE, "manual_scores.json"))
+    args = ap.parse_args()
+    if args.score:
+        return score_dir(args.score, args.manual)
+    run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    outdir = args.out or os.path.join(SPIKE, "results", run_id)
+    os.makedirs(outdir, exist_ok=True)
+    for cand in args.candidates.split(","):
+        binary = BINARIES[cand]
+        if not os.path.exists(binary):
+            print(f"{cand}: binary missing at {binary}; skipped", file=sys.stderr)
+            continue
+        print(f"== {cand} (load {loadavg():.2f})", flush=True)
+        res = measure_candidate(cand, binary, outdir, args)
+        with open(os.path.join(outdir, f"{cand}.json"), "w") as f:
+            json.dump(res, f, indent=1)
+        print(f"   done, non_final={res['non_final']}", flush=True)
+    print("results:", outdir)
+    return 0
+
+
+def score_dir(d: str, manual_path: str) -> int:
+    manual = {}
+    if os.path.exists(manual_path):
+        with open(manual_path) as f:
+            manual = json.load(f)
+    results = []
+    for path in sorted(glob.glob(os.path.join(d, "*.json"))):
+        cand = os.path.basename(path)[:-5]
+        if cand in ("gtk", "qt", "iced"):
+            with open(path) as f:
+                raw = json.load(f)
+            m = metrics_from_raw(raw, manual.get(cand, {}))
+            results.append(score_candidate_wrap(cand, m, manual.get(cand, {}).get("gates", {})))
+    ranking = scoring.rank(results)
+    out = {"results": results, "ranking": ranking}
+    with open(os.path.join(d, "scores.json"), "w") as f:
+        json.dump(out, f, indent=1)
+    print(json.dumps(ranking, indent=1))
+    for r in results:
+        print(r["candidate"], r["weighted_total"], "eligible" if r["eligible"] else "NOT eligible",
+              "untested:", r["untested_criteria"])
+    return 0
+
+
+def score_candidate_wrap(cand, m, gates):
+    r = scoring.score_candidate(cand, m, gates)
+    r["metrics"] = m
+    return r
+
+
+def metrics_from_raw(raw: dict, manual: dict) -> dict:
+    st = scoring.summary([r["startup_ms"] for r in raw.get("startup", [])])
+    pss = scoring.summary([r["pss_mib"] for r in raw.get("mem_idle", [])])
+    rss = scoring.summary([r["rss_mib"] for r in raw.get("mem_idle", [])])
+    cpu = scoring.summary([r["idle_cpu_pct"] for r in raw.get("mem_idle", [])])
+    frames = [v for s in raw.get("scroll", []) for v in s.get("frames_ms", [])]
+    search = [v for s in raw.get("search", []) for v in s.get("search_ms", [])]
+    m = {
+        "startup_ms_median": st["median"], "startup_ms_p95": st["p95"], "startup_n": st["n"],
+        "pss_mib_median": pss["median"], "rss_mib_median": rss["median"],
+        "idle_cpu_pct_median": cpu["median"], "idle_cpu_pct_p95": cpu["p95"],
+        "frame_p95_ms": scoring.p95(frames), "frame_median_ms": scoring.median(frames),
+        "frame_n": len(frames),
+        "frame_share_over_33ms": (sum(1 for v in frames if v > 33.3) / len(frames)) if frames else None,
+        "search_p95_ms": scoring.p95(search), "search_median_ms": scoring.median(search),
+        "search_n": len(search),
+        "non_final": raw.get("non_final"),
+    }
+    for k in ("atspi_share", "rtl_points", "ime_points", "foreign_toplevel_points", "scaling_share",
+              "footprint_mib", "licence_points", "maintenance_points"):
+        m[k] = manual.get(k)
+    return m
+
+
+if __name__ == "__main__":
+    sys.exit(main())
