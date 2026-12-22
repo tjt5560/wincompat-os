@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Start's app list and search box. Reads desktop entries and Compat's file; no network.
+//!
+//! The list is virtual (GtkListView), so a long app list costs only the rows on screen.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use gtk4::{gdk, gio, glib};
+
+use crate::apps::{self, App, Indexed};
+use crate::compat::{self, Records};
+use crate::text::clean;
+
+const MAX_NAME_CHARS: usize = 80;
+
+pub struct StartList {
+    pub search: gtk::SearchEntry,
+    pub root: gtk::Box,
+    list: gtk::ListView,
+    model: gio::ListStore,
+    chosen: gtk::SingleSelection,
+    /// "No apps match", or why an app didn't open.
+    message: gtk::Label,
+    apps: Rc<RefCell<Vec<Indexed>>>,
+    records: Rc<RefCell<Option<Records>>>,
+    /// An app was added or removed since the list was read.
+    stale: Cell<bool>,
+    _monitor: gio::AppInfoMonitor,
+}
+
+/// The desktop entry file behind an ID. In an ID, "-" can stand for a folder.
+fn entry_file(id: &str) -> Option<PathBuf> {
+    let mut dirs = vec![glib::user_data_dir()];
+    dirs.extend(glib::system_data_dirs());
+    for dir in dirs {
+        let mut rel = id.to_string();
+        loop {
+            let path = dir.join("applications").join(&rel);
+            if path.is_file() {
+                return Some(path);
+            }
+            let Some(dash) = rel.find('-') else { break };
+            rel.replace_range(dash..dash + 1, "/");
+        }
+    }
+    None
+}
+
+fn read_app(info: &gio::AppInfo) -> Option<App> {
+    if !info.should_show() {
+        return None;
+    }
+    let id = info.id()?.to_string();
+    let name = clean(&info.display_name(), MAX_NAME_CHARS);
+    if name.is_empty() {
+        return None;
+    }
+    let argv: Vec<String> = info
+        .commandline()
+        .and_then(|c| glib::shell_parse_argv(c).ok())
+        .unwrap_or_default()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let mut app = App {
+        id,
+        name,
+        ..App::default()
+    };
+    app.windows = apps::program(&argv) == Some("wcos-run");
+    // For a Windows app the program is the .exe; both Windows and Linux separators can appear.
+    let exe = argv.iter().find(|a| a.to_lowercase().ends_with(".exe"));
+    let program = match exe {
+        Some(e) if app.windows => e.rsplit(['/', '\\']).next(),
+        _ => apps::program(&argv),
+    };
+    app.words.extend(program.map(String::from));
+
+    let keys = glib::KeyFile::new();
+    if let Some(path) = entry_file(&app.id) {
+        if keys.load_from_file(path, glib::KeyFileFlags::NONE).is_ok() {
+            let group = "Desktop Entry";
+            // There is no terminal for console programs yet, so opening one would do nothing.
+            if keys.boolean(group, "Terminal").unwrap_or(false) {
+                return None;
+            }
+            if let Ok(id) = keys.string(group, "X-WCOS-App") {
+                app.windows = true;
+                app.compat_id = Some(id.to_string());
+            }
+            for key in ["GenericName", "Keywords"] {
+                if let Ok(text) = keys.locale_string(group, key, None) {
+                    app.words
+                        .extend(text.split([';', ' ']).map(|w| clean(w, MAX_NAME_CHARS)));
+                }
+            }
+        }
+    }
+    app.words.retain(|w| !w.is_empty());
+    Some(app)
+}
+
+fn read_records() -> Option<Records> {
+    let path = std::env::var("WCOS_COMPAT_DATA").unwrap_or_else(|_| compat::DATA_FILE.to_string());
+    let read = || -> Result<Records, String> {
+        let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        if size > compat::MAX_DATA_BYTES {
+            return Err("too large".to_string());
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        compat::parse(&text).map_err(String::from)
+    };
+    match read() {
+        Ok(r) => Some(r),
+        Err(e) => {
+            eprintln!("wcos-shell: no compatibility labels, can't use {path}: {e}");
+            None
+        }
+    }
+}
+
+fn small_label(class: &str) -> gtk::Label {
+    let l = gtk::Label::new(None);
+    l.add_css_class(class);
+    l.set_xalign(0.0);
+    l.set_halign(gtk::Align::Fill);
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l
+}
+
+impl StartList {
+    /// `opened` runs after an app was started.
+    pub fn new(opened: impl Fn() + 'static) -> Rc<StartList> {
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search apps"));
+        search.set_search_delay(0);
+        search.update_property(&[gtk::accessible::Property::Label("Search apps")]);
+
+        let apps: Rc<RefCell<Vec<Indexed>>> = Rc::default();
+        let records: Rc<RefCell<Option<Records>>> = Rc::default();
+        let model = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let chosen = gtk::SingleSelection::new(Some(model.clone()));
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            row.append(&small_label("wcos-app-name"));
+            for _ in 0..3 {
+                row.append(&small_label("wcos-app-note"));
+            }
+            item.set_child(Some(&row));
+        });
+        {
+            let (apps, records) = (apps.clone(), records.clone());
+            factory.connect_bind(move |_, item| {
+                let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                    return;
+                };
+                let (Some(obj), Some(row)) = (
+                    item.item().and_downcast::<glib::BoxedAnyObject>(),
+                    item.child(),
+                ) else {
+                    return;
+                };
+                let apps = apps.borrow();
+                let Some(entry) = apps.get(*obj.borrow::<usize>()) else {
+                    return;
+                };
+                let notes = apps::notes(&entry.app, records.borrow().as_ref());
+                let (label, summary, alternative) = match notes {
+                    Some(n) => (Some(n.label), n.summary, n.alternative),
+                    None => (None, None, None),
+                };
+                let lines = [Some(entry.app.name.clone()), label, summary, alternative];
+                let mut child = row.first_child();
+                for line in &lines {
+                    let Some(l) = child.and_downcast::<gtk::Label>() else {
+                        return;
+                    };
+                    l.set_visible(line.is_some());
+                    l.set_text(line.as_deref().unwrap_or(""));
+                    child = l.next_sibling();
+                }
+                // A screen reader reads the row as one item.
+                let all: Vec<&str> = lines.iter().flatten().map(String::as_str).collect();
+                item.set_accessible_label(&all.join(", "));
+            });
+        }
+        let list = gtk::ListView::new(Some(chosen.clone()), Some(factory));
+        list.set_single_click_activate(true);
+        list.add_css_class("wcos-app-list");
+        list.update_property(&[gtk::accessible::Property::Label("Apps")]);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_child(Some(&list));
+        scroll.set_vexpand(true);
+
+        let message = small_label("wcos-placeholder");
+        message.set_visible(false);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        root.append(&search);
+        root.append(&message);
+        root.append(&scroll);
+
+        let monitor = gio::AppInfoMonitor::get();
+        let me = Rc::new(StartList {
+            search: search.clone(),
+            root,
+            list: list.clone(),
+            model,
+            chosen,
+            message,
+            apps,
+            records,
+            stale: Cell::new(true),
+            _monitor: monitor.clone(),
+        });
+        let weak = Rc::downgrade(&me);
+        monitor.connect_changed(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.stale.set(true);
+            }
+        });
+        let weak = Rc::downgrade(&me);
+        search.connect_search_changed(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.show_matches();
+            }
+        });
+        let opened = Rc::new(opened);
+        let weak = Rc::downgrade(&me);
+        let done = opened.clone();
+        list.connect_activate(move |_, pos| {
+            if weak.upgrade().is_some_and(|me| me.open(pos)) {
+                done();
+            }
+        });
+        // Enter in the search box opens the highlighted app.
+        let weak = Rc::downgrade(&me);
+        search.connect_activate(move |_| {
+            if weak
+                .upgrade()
+                .is_some_and(|me| me.open(me.chosen.selected()))
+            {
+                opened();
+            }
+        });
+        // Down moves from the search box into the list, past the app already highlighted.
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&me);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(me) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key != gdk::Key::Down || me.model.n_items() == 0 {
+                return glib::Propagation::Proceed;
+            }
+            let next = (me.chosen.selected() + 1).min(me.model.n_items() - 1);
+            me.list.scroll_to(
+                next,
+                gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
+                None,
+            );
+            glib::Propagation::Stop
+        });
+        search.add_controller(keys);
+        me
+    }
+
+    /// Get ready to be shown: an empty search and the apps as they are now.
+    pub fn refresh(&self) {
+        if self.stale.replace(false) {
+            // Rows point into the app list, so empty the model before replacing it.
+            self.model.remove_all();
+            let found = gio::AppInfo::all().iter().filter_map(read_app).collect();
+            *self.records.borrow_mut() = read_records();
+            *self.apps.borrow_mut() = apps::index(found);
+        }
+        self.search.set_text("");
+        self.show_matches();
+    }
+
+    fn show_matches(&self) {
+        let query = self.search.text();
+        let hits = apps::search(&self.apps.borrow(), &query);
+        let rows: Vec<glib::BoxedAnyObject> =
+            hits.into_iter().map(glib::BoxedAnyObject::new).collect();
+        self.model.splice(0, self.model.n_items(), &rows);
+        if rows.is_empty() {
+            self.say(if self.apps.borrow().is_empty() {
+                "No apps are installed."
+            } else {
+                "No apps match your search."
+            });
+        } else {
+            self.message.set_visible(false);
+            self.chosen.set_selected(0);
+            self.list.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        }
+    }
+
+    fn say(&self, text: &str) {
+        self.message.set_text(text);
+        self.message.set_visible(true);
+    }
+
+    /// Start the app in this row. False if it couldn't be started; Start then stays open and says so.
+    fn open(&self, pos: u32) -> bool {
+        let Some(obj) = self.model.item(pos).and_downcast::<glib::BoxedAnyObject>() else {
+            return false;
+        };
+        let apps = self.apps.borrow();
+        let Some(entry) = apps.get(*obj.borrow::<usize>()) else {
+            return false;
+        };
+        let info = gio::AppInfo::all()
+            .into_iter()
+            .find(|i| i.id().as_deref() == Some(entry.app.id.as_str()));
+        let context = gdk::Display::default().map(|d| d.app_launch_context());
+        let result = match info {
+            Some(i) => i.launch(&[], context.as_ref()).map_err(|e| e.to_string()),
+            None => Err("its desktop entry is gone".to_string()),
+        };
+        if let Err(e) = result {
+            eprintln!("wcos-shell: can't open {:?}: {e}", entry.app.id);
+            self.say(&format!("{} couldn't be opened.", entry.app.name));
+            return false;
+        }
+        true
+    }
+}

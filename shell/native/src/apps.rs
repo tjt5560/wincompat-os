@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The apps in Start and how search orders them. Plain Rust, no GTK.
+
+use crate::compat::{Record, Records, NOT_TESTED, UNAVAILABLE};
+
+/// One app from an XDG desktop entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct App {
+    /// Desktop entry ID, to start it.
+    pub id: String,
+    pub name: String,
+    /// Other words that find it: generic name, keywords and program file name.
+    pub words: Vec<String>,
+    /// A Windows app, started through `wcos-run` or marked with `X-WCOS-App`.
+    pub windows: bool,
+    /// Compat's ID for exactly this app and version (`X-WCOS-App`), if the entry has one.
+    pub compat_id: Option<String>,
+}
+
+/// What Start shows under a Windows app's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notes {
+    pub label: String,
+    /// Only for an app with known problems.
+    pub summary: Option<String>,
+    pub alternative: Option<String>,
+}
+
+/// `records` is None when Compat's file can't be used.
+pub fn notes(app: &App, records: Option<&Records>) -> Option<Notes> {
+    if !app.windows {
+        return None;
+    }
+    let plain = |label: &str| Notes {
+        label: label.to_string(),
+        summary: None,
+        alternative: None,
+    };
+    let Some(records) = records else {
+        return Some(plain(UNAVAILABLE));
+    };
+    let found: Option<&Record> = app.compat_id.as_ref().and_then(|id| records.get(id));
+    Some(match found {
+        None => plain(NOT_TESTED),
+        Some(r) => Notes {
+            label: r.label.clone(),
+            summary: Some(r.summary.clone()).filter(|_| r.status.has_problems()),
+            alternative: r
+                .alternative
+                .as_ref()
+                .map(|a| format!("Alternative: {}. {}", a.name, a.reason)),
+        },
+    })
+}
+
+/// An app with its text ready for searching, so a keystroke doesn't fold every name again.
+#[derive(Clone, Debug)]
+pub struct Indexed {
+    pub app: App,
+    name: String,
+    words: Vec<String>,
+}
+
+/// Fold and sort by name. Apps with the same name stay in a fixed order.
+pub fn index(apps: Vec<App>) -> Vec<Indexed> {
+    let mut out: Vec<Indexed> = apps
+        .into_iter()
+        .map(|app| Indexed {
+            name: app.name.to_lowercase(),
+            words: app.words.iter().map(|w| w.to_lowercase()).collect(),
+            app,
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.name, &a.app.id).cmp(&(&b.name, &b.app.id)));
+    out
+}
+
+/// How well one search word fits: lower is better, None is no match.
+fn rank(a: &Indexed, word: &str) -> Option<u8> {
+    if a.name.starts_with(word) {
+        return Some(0);
+    }
+    let mut parts = a.name.split(|c: char| !c.is_alphanumeric());
+    if parts.any(|p| p.starts_with(word)) {
+        Some(1)
+    } else if a.name.contains(word) {
+        Some(2)
+    } else if a.words.iter().any(|w| w.starts_with(word)) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+/// Positions of the matching apps, best first. Every word must match. An empty search gives all.
+pub fn search(apps: &[Indexed], query: &str) -> Vec<usize> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut hits: Vec<(u8, usize)> = apps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            let mut worst = 0;
+            for w in &words {
+                worst = worst.max(rank(a, w)?);
+            }
+            Some((worst, i))
+        })
+        .collect();
+    hits.sort();
+    hits.into_iter().map(|(_, i)| i).collect()
+}
+
+/// The program name in a desktop entry's Exec line, without its folder. `env NAME=value` in
+/// front is skipped.
+pub fn program(argv: &[String]) -> Option<&str> {
+    let base = |s: &str| s.rsplit('/').next().map(str::len).unwrap_or(0);
+    let mut it = argv.iter().map(String::as_str).peekable();
+    if it.peek().is_some_and(|s| &s[s.len() - base(s)..] == "env") {
+        it.next();
+        while it.peek().is_some_and(|s| s.contains('=')) {
+            it.next();
+        }
+    }
+    it.next().map(|s| &s[s.len() - base(s)..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compat;
+
+    fn app(name: &str, words: &[&str]) -> App {
+        App {
+            id: format!("{name}.desktop"),
+            name: name.into(),
+            words: words.iter().map(|s| s.to_string()).collect(),
+            ..App::default()
+        }
+    }
+
+    fn names(apps: &[Indexed], q: &str) -> Vec<String> {
+        let hits = search(apps, q);
+        hits.iter().map(|&i| apps[i].app.name.clone()).collect()
+    }
+
+    #[test]
+    fn search_order() {
+        let apps = index(vec![
+            app("WordPad", &[]),
+            app("Notepad++", &["editor", "notepad++.exe"]),
+            app("My Notes", &[]),
+            app("Files", &["notebook"]),
+            app("Banknote", &[]),
+        ]);
+        assert_eq!(
+            names(&apps, ""),
+            ["Banknote", "Files", "My Notes", "Notepad++", "WordPad"]
+        );
+        assert_eq!(
+            names(&apps, "NOTE"),
+            ["Notepad++", "My Notes", "Banknote", "Files"]
+        );
+        assert_eq!(names(&apps, "  edit note "), ["Notepad++"]);
+        assert_eq!(names(&apps, "notepad++.e"), ["Notepad++"]);
+        assert!(names(&apps, "zzz").is_empty());
+    }
+
+    #[test]
+    fn search_other_scripts_and_hostile_text() {
+        let apps = index(vec![
+            app("Éditeur", &[]),
+            app("محرر", &[]),
+            app("%s\\", &[]),
+        ]);
+        assert_eq!(names(&apps, "éd"), ["Éditeur"]);
+        assert_eq!(names(&apps, "مح"), ["محرر"]);
+        assert_eq!(names(&apps, "\\"), ["%s\\"]);
+        assert!(names(&apps, &"x".repeat(100_000)).is_empty());
+    }
+
+    #[test]
+    fn search_is_quick_enough() {
+        let apps = index(
+            (0..2000)
+                .map(|i| app(&format!("App number {i}"), &["tool"]))
+                .collect(),
+        );
+        let t = std::time::Instant::now();
+        assert_eq!(names(&apps, "number 1999"), ["App number 1999"]);
+        // P8 allows 100 ms for the whole keystroke; an unoptimised build is far below that.
+        assert!(t.elapsed().as_millis() < 100, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn notes_match_the_exact_id_only() {
+        let recs = compat::parse(include_str!("../../../compat/apps/compat_center.json")).unwrap();
+        let mut a = app("Notepad++", &["notepad++.exe"]);
+        assert_eq!(notes(&a, Some(&recs)), None, "not a Windows app");
+        a.windows = true;
+        assert_eq!(notes(&a, Some(&recs)).unwrap().label, compat::NOT_TESTED);
+        a.compat_id = Some("notepadpp-x64-8.9.9".into());
+        assert_eq!(notes(&a, Some(&recs)).unwrap().label, compat::NOT_TESTED);
+        a.compat_id = Some("notepadpp-x64-8.9.9.1".into());
+        let n = notes(&a, Some(&recs)).unwrap();
+        assert_eq!((n.label.as_str(), n.summary), ("Works", None));
+        assert_eq!(notes(&a, None).unwrap().label, compat::UNAVAILABLE);
+    }
+
+    #[test]
+    fn notes_explain_problems() {
+        let recs = compat::parse(
+            r#"{"format": 1, "apps": [{"id": "a", "status": "unstable", "label": "Unstable",
+            "version": "1", "summary": "It stops.",
+            "alternative": {"id": "b", "name": "B", "reason": "Same files."}}]}"#,
+        )
+        .unwrap();
+        let a = App {
+            windows: true,
+            compat_id: Some("a".into()),
+            ..app("A", &[])
+        };
+        let n = notes(&a, Some(&recs)).unwrap();
+        assert_eq!(n.summary.as_deref(), Some("It stops."));
+        assert_eq!(
+            n.alternative.as_deref(),
+            Some("Alternative: B. Same files.")
+        );
+    }
+
+    #[test]
+    fn program_names() {
+        let p = |s: &str| {
+            let argv: Vec<String> = s.split(' ').map(String::from).collect();
+            program(&argv).map(String::from)
+        };
+        assert_eq!(
+            p("/usr/bin/wcos-run /opt/x.exe").as_deref(),
+            Some("wcos-run")
+        );
+        assert_eq!(p("env A=b /usr/bin/thunar %F").as_deref(), Some("thunar"));
+        assert_eq!(program(&[]), None);
+    }
+}

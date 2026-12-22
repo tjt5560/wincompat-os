@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! wcos-shell: the WCOS taskbar and a first, minimal Start surface (Shell M1).
+//! wcos-shell: the WCOS taskbar and Start's app list and search (Shell M1).
 //!
 //! GTK 4 + gtk4-layer-shell, in Rust (ADR-0003, ADR-0004). Original look from the Aurora mockup
 //! tokens; no Microsoft assets. No network access. No unsafe code in this crate.
@@ -7,12 +7,18 @@
 //! `wcos-shell`                start the taskbar (single instance on the session bus)
 //! `wcos-shell --toggle-start` open or close Start in the running instance
 //!
-//! Not finished: Start search, the app list, pinned apps, tray, calendar.
+//! Not finished: settings and files in search, pinned apps, tray, calendar.
 #![forbid(unsafe_code)]
 
+mod apps;
+mod compat;
 mod geometry;
+// Security's strict reader, kept identical to security/rust-verifier/src/json.rs by a test.
+#[allow(dead_code)]
+mod json;
 mod ready;
 mod settings;
+mod start;
 mod text;
 mod toplevels;
 mod windows;
@@ -48,6 +54,12 @@ button.wcos-minimized { color: #5b6475; }
 .wcos-clock { padding: 0 10px; }
 entry { background-color: #ffffff; color: #1b2333; border: 1px solid #cbd5e1; border-radius: 6px; }
 popover.wcos-menu > contents { background-color: #fafbff; color: #1b2333; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
+listview.wcos-app-list { background: transparent; color: #1b2333; }
+listview.wcos-app-list > row { padding: 6px 8px; border-radius: 6px; }
+listview.wcos-app-list > row:hover { background-color: rgba(59,130,246,0.14); }
+listview.wcos-app-list > row:selected { background-color: rgba(59,130,246,0.20); color: #1b2333; }
+listview.wcos-app-list > row:focus-visible { outline: 2px solid #3b82f6; outline-offset: -2px; }
+.wcos-app-note { color: #4b5464; font-size: 12px; }
 .wcos-placeholder { color: #5b6475; }
 ";
 
@@ -119,7 +131,7 @@ struct Shell {
     tasks: gtk::Box,
     clock: gtk::Label,
     start: RefCell<Option<gtk::ApplicationWindow>>,
-    start_search: RefCell<Option<gtk::SearchEntry>>,
+    start_list: RefCell<Option<Rc<start::StartList>>>,
     /// The menu of a window button. One menu, reused; it hangs off the bar, not off the button,
     /// because the buttons are made again whenever the window list changes.
     menu: gtk::Popover,
@@ -362,28 +374,20 @@ impl Shell {
         win.set_keyboard_mode(KeyboardMode::OnDemand);
         win.set_namespace(Some("wcos-start"));
 
-        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        vbox.set_margin_start(10);
-        vbox.set_margin_end(10);
-        vbox.set_margin_top(10);
-        vbox.set_margin_bottom(10);
-        let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Search"));
-        label_accessible(&search, "Search");
-        vbox.append(&search);
-        // The app list is not built yet. Say so plainly instead of showing fake entries.
-        let note = gtk::Label::new(Some("The app list isn't available yet."));
-        note.add_css_class("wcos-placeholder");
-        note.set_wrap(true);
-        note.set_vexpand(true);
-        note.set_valign(gtk::Align::Start);
-        vbox.append(&note);
-        win.set_child(Some(&vbox));
+        let me = self.clone();
+        let list = start::StartList::new(move || me.close_start());
+        list.root.set_margin_start(10);
+        list.root.set_margin_end(10);
+        list.root.set_margin_top(10);
+        list.root.set_margin_bottom(10);
+        // Typing works wherever the focus is in Start.
+        list.search.set_key_capture_widget(Some(&win));
+        win.set_child(Some(&list.root));
 
         // The search box keeps Escape for itself and reports it as "stop search", after any
         // input method has had its turn. The key handler below covers focus elsewhere in Start.
         let me = self.clone();
-        search.connect_stop_search(move |_| me.close_start());
+        list.search.connect_stop_search(move |_| me.close_start());
         let keys = gtk::EventControllerKey::new();
         let me = self.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -396,7 +400,7 @@ impl Shell {
         });
         win.add_controller(keys);
 
-        *self.start_search.borrow_mut() = Some(search);
+        *self.start_list.borrow_mut() = Some(list);
         win
     }
 
@@ -430,10 +434,14 @@ impl Shell {
             .clone()
             .unwrap_or_else(|| self.bar.clone());
         self.place_start(&fresh);
+        let list = self.start_list.borrow().clone();
+        if let Some(l) = &list {
+            l.refresh();
+        }
         fresh.present();
         self.announce_start(&fresh);
-        if let Some(s) = self.start_search.borrow().as_ref() {
-            s.grab_focus();
+        if let Some(l) = &list {
+            l.search.grab_focus();
         }
     }
 }
@@ -566,7 +574,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         tasks,
         clock,
         start: RefCell::new(None),
-        start_search: RefCell::new(None),
+        start_list: RefCell::new(None),
         menu: menu.clone(),
         menu_close: menu_close.clone(),
         menu_window: Cell::new(None),

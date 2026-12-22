@@ -30,6 +30,7 @@ ROOT = os.path.dirname(SHELL_DIR)
 sys.path.insert(0, os.path.join(ROOT, "testing", "smoke"))
 
 PROBE = os.path.join(HERE, "probe_window.py")
+REPO = os.path.dirname(SHELL_DIR)
 INSTALLED = "/usr/libexec/wcos/wcos-shell"
 SKIP = 77
 READY = re.compile(r"WCOS-SHELL-READY (\d+) (\d+) (\d+) (\d+)")
@@ -380,6 +381,31 @@ def close_to(p, q):
     return not differs(p, q, 24)
 
 
+def app_rows(s):
+    return [n["name"] for n in shell_nodes(s) if n["role"] == "list item" and n["name"]]
+
+
+def fake_apps(tmp):
+    """Desktop entries in tmp/data. Returns the file that opening Alpha Editor creates."""
+    apps = os.path.join(tmp, "data", "applications")
+    os.makedirs(apps)
+    run, marker = os.path.join(tmp, "wcos-run"), os.path.join(tmp, "opened")
+    with open(run, "w") as f:
+        f.write("#!/bin/sh\n")
+    os.chmod(run, 0o755)
+    entries = {
+        "alpha": f"Name=Alpha Editor\nExec=/usr/bin/touch {marker}",
+        "db": f"Name=DB Tool\nExec={run} /opt/db.exe\nX-WCOS-App=sqlitebrowser-3.13.1-x86",
+        "game": f"Name=Gamma <b>Game</b>\nExec={run} /opt/game.exe",
+        "hidden": "Name=Hidden\nExec=/bin/true\nNoDisplay=true",
+        "console": "Name=Console\nExec=/bin/true\nTerminal=true",
+    }
+    for name, body in entries.items():
+        with open(os.path.join(apps, name + ".desktop"), "w") as f:
+            f.write(f"[Desktop Entry]\nType=Application\n{body}\n")
+    return marker
+
+
 ORANGE, GREEN = (255, 136, 0), (0, 170, 68)
 
 
@@ -533,6 +559,50 @@ def main():
                 click_at(s, item[0] + item[2] // 2, item[1] + item[3] // 2)
                 time.sleep(1.0)
                 check(win.poll() == 0, f"{edge}: clicking Close {item} closes the window (exit {win.poll()})")
+
+    # Start's app list: order, labels, search, opening an app, and an app that can't be opened.
+    with Session() as s:
+        log = os.path.join(args.out, "shell-apps.log")
+        read = lambda: open(log, errors="replace").read()  # noqa: E731
+        marker = fake_apps(s.tmp)
+        s.spawn([binary], log, WCOS_SHELL_TIME="09:41", XDG_DATA_HOME=os.path.join(s.tmp, "data"),
+                XDG_DATA_DIRS=os.path.join(s.tmp, "none"),
+                WCOS_COMPAT_DATA=os.path.join(REPO, "compat", "apps", "compat_center.json"))
+        rect = wait_line(read, READY)
+        check(rect is not None and click_named(s, "Start", rect), "apps: Start clicked")
+        start = wait_line(read, START, 5)
+        time.sleep(0.6)
+        s.shot(os.path.join(args.out, "apps-1-all.png"))
+        rows = app_rows(s)
+        check([r.split(",")[0] for r in rows] == ["Alpha Editor", "DB Tool", "Gamma <b>Game</b>"]
+              and "Unstable" in rows[1] and "Alternative: SQLite command line" in rows[1]
+              and rows[2].endswith("Not tested yet"), f"apps: names, labels and one alternative (saw {rows})")
+        s.key("db")
+        time.sleep(0.5)
+        s.shot(os.path.join(args.out, "apps-2-search.png"))
+        rows = app_rows(s)
+        check(len(rows) == 1 and rows[0].startswith("DB Tool"), f"apps: typing narrows the list (saw {rows})")
+        s.key("zz")
+        time.sleep(0.5)
+        check(not app_rows(s) and "No apps match your search." in names_of(shell_nodes(s)), "apps: says when nothing matches")
+        s.key("-k", "Return")
+        time.sleep(0.3)
+        check(not os.path.exists(marker), "apps: Enter with no match opens nothing")
+        s.key("-k", "Escape")
+        time.sleep(0.4)
+        click_named(s, "Start", rect)
+        time.sleep(0.6)
+        check(len(app_rows(s)) == 3, "apps: Start opens again with an empty search")
+        before = s.shot(os.path.join(args.out, "apps-3-again.png"))
+        s.key("alpha")
+        time.sleep(0.4)
+        s.key("-k", "Return")
+        time.sleep(1.0)
+        check(os.path.exists(marker), "apps: Enter opens the first match")
+        after = s.shot(os.path.join(args.out, "apps-4-opened.png"))
+        if start is not None:
+            mid = (start[0] + start[2] // 2, start[1] + start[3] - 20)
+            check(differs(pixel(before, *mid), pixel(after, *mid)), "apps: Start closes once the app was started")
 
     # Start through the Windows key and the session's labwc settings, plus restart.
     with Session(config=os.path.join(SESSION, "labwc"), session=True, binary=binary) as s:

@@ -78,6 +78,12 @@ class TestCrateRules(unittest.TestCase):
                 code = "\n".join(l for l in f.read().splitlines() if not l.strip().startswith("//"))
             self.assertIsNone(re.search(r"\bunsafe\b", code), path)
 
+    def test_json_reader_is_securitys(self):
+        # A copy of the reviewed strict reader. If Security changes theirs, copy it again.
+        with open(os.path.join(NATIVE, "src", "json.rs"), encoding="utf-8") as ours, \
+                open(os.path.join(ROOT, "security", "rust-verifier", "src", "json.rs"), encoding="utf-8") as theirs:
+            self.assertEqual(ours.read(), theirs.read())
+
     def test_pinned_dependencies(self):
         with open(os.path.join(NATIVE, "Cargo.toml"), encoding="utf-8") as f:
             toml = f.read()

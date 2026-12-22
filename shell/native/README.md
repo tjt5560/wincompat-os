@@ -11,6 +11,10 @@ Not in any image yet. See the status section for what has been run.
 | src/windows.rs | window-list state (unit tests) |
 | src/text.rs | untrusted titles and app IDs as bounded plain text (unit tests) |
 | src/ready.rs | `WCOS-SHELL-READY`, `-START-OPEN` and `-CLOSE-ITEM` lines (unit tests) |
+| src/start.rs | Start's search box and app list, desktop entries, opening apps |
+| src/apps.rs | search order and compatibility notes (unit tests) |
+| src/compat.rs | reads Compat's `compat_center.json`, format 1 (unit tests) |
+| src/json.rs | Security's strict JSON reader, an exact copy checked by a test |
 | src/toplevels.rs | zwlr_foreign_toplevel_manager_v1 on GTK's Wayland connection |
 | tests/test_ready_format.py | ready-line format matches testing/smoke/desktop_screenshot.py; no unsafe |
 | tests/live_shell_test.py | live headless labwc checks, exit 77 if something is missing |
@@ -35,9 +39,17 @@ Not in any image yet. See the status section for what has been run.
   primary one, no shell was running: it prints "no running shell" and exits 1 without showing a
   taskbar. If the session bus is missing, instances cannot find each other, so `--toggle-start`
   reports no running shell even if one runs. The taskbar itself still starts.
-- Start is minimal: a search box that does not search yet, and a note that the app list isn't
-  available yet. It sizes itself to the space beside the bar, closes on Escape. Search and the
-  Start menu are **not finished**.
+- Start lists the apps from XDG desktop entries by name. Typing searches names, generic names,
+  keywords and program names on this computer only; Enter opens the highlighted app, Down moves into
+  the list, Escape closes Start. Entries with `NoDisplay` or `Terminal` are left out, because there is
+  no terminal yet. The list is read again on opening Start if an app was added or removed.
+- Windows apps (started through `wcos-run`, or with `X-WCOS-App=<Compat id>` in the desktop entry)
+  show Compat's label from `/usr/share/wcos/compat_center.json` (`WCOS_COMPAT_DATA` for tests). Only
+  an exact id gets a tested label; any other Windows app says "Not tested yet". An app with known
+  problems also shows the summary and the one alternative. An unusable file means "Compatibility
+  information unavailable", never a guess.
+- Not in Start yet: settings and files in search, pinned apps, app icons, Install or Open for the
+  alternative, "Try anyway".
 - Exit: 1 if the compositor closes the display, or if the bar was never built; 2 for an unknown
   option; 0 for a normal end.
 
@@ -90,7 +102,7 @@ futures-channel, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Two failures from the 08:23 ET run are fixed. Escape did not close Start while the search box had
   focus. At 150% scale the ready line was printed before the bar's size settled; it now waits until
   two readings 150 ms apart agree. That cause is a best guess.
-- The close menu passes lint, unit tests and the release build. Its live checks are written but have
-  not run yet.
+- The close menu and Start's app list pass lint, unit tests and the release build. Their live checks
+  are written but have not run yet.
 - Not tested: a guest image or virtio-gpu, right-to-left text, P13 (missing or larger fonts), Wine
   or X11 windows, fullscreen windows, more than one screen, input-method text.
