@@ -71,9 +71,8 @@ test doesn't guess with a timer.
 
 - **Windows apps on the desktop (criterion 2, not needed for criterion 1).** They run as `wcos-app`, which can't enter
   `wcos-user`'s `/run/user` folder, so they can't reach the compositor. Simply opening that socket to them would also let any app
-  take screenshots, control other windows and send fake key presses. labwc 0.8.3 contains the Wayland security-context
-  protocol and code that blocks such requests, so a separate, restricted socket for `wcos-app` looks possible. Not tried.
-  It needs its own note with Compat and Security.
+  take screenshots, control other windows and send fake key presses. [DN-0003](DN-0003-app-isolation.md) proposes a
+  restricted socket for `wcos-app` instead.
 - **Xwayland** is a hard dependency of `labwc`. The first version sets no `DISPLAY` for apps.
 - **Licences:** `labwc` is GPL-2 and isn't in `LICENSE_ALLOWLIST.md` yet. It would run as a separate, unmodified Debian program.
   It needs the coordinator's OK before it goes into an image. The other new packages need the same check.

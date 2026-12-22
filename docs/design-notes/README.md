@@ -25,3 +25,4 @@ the trailer "No-Test: docs only".
 |---|---|---|---|
 | [DN-0001](DN-0001-desktop-security-status.md) | Security status for the desktop | Security | in objection round |
 | [DN-0002](DN-0002-desktop-image.md) | Image that boots to a desktop | Kernel | in objection round |
+| [DN-0003](DN-0003-app-isolation.md) | Keeping Windows apps apart on the desktop | Kernel | in objection round |
