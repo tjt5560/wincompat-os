@@ -32,6 +32,7 @@ SHA-256 engine still works.
 | `tests/test_scanner.py` | 17 unit/CLI tests (incl. corrupt rule/hash file regressions) |
 | `tests/test_fault_injection.py` | 8 fault-injection tests: ENOSPC/EIO/EACCES injected at every step of quarantine and restore; the user's file is never lost and the store never holds partial entries |
 | `tests/fuzz_rules.py` | seeded fuzz of the hash-list loader, the YARA rule parser, `scan_file` on mutated PE/EICAR/noise, and the CLI error contract (exit 2, no traceback) |
+| `tests/measure_engine_load.py`, `tests/test_engine_load.py` | engine load-time benchmark on synthetic rules and hashes (results in [ENGINE_LOAD_BENCHMARK.md](../../docs/security/ENGINE_LOAD_BENCHMARK.md)) and its 6 tests |
 | `tests/smoke.sh` | smoke entry (suite test `security.scanner-proto`) |
 
 Exit codes of `scan`: 0 nothing detected and everything scanned, 1 detections found, 2 error
