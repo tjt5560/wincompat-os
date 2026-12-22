@@ -10,3 +10,14 @@
   iteration only.
 - Open question: toolkit (Qt 6/QML vs GTK 4 vs Rust Slint/iced). Decided by a 2-week spike that
   measures startup time, memory, accessibility (AT-SPI) and RTL/IME support.
+
+## Toolkit spike status (Shell, 2026-12-21)
+
+- Rubric fixed before measurement: [shell/spike/RUBRIC.md](../../shell/spike/RUBRIC.md).
+- Results and gaps: [shell/spike/RESULTS.md](../../shell/spike/RESULTS.md). The spike is not
+  finished: only non-final trial numbers exist for GTK 4 and Qt 6/QML, and the iced prototype is
+  not built yet.
+- Rust choice: iced (via iced_layershell, MIT). Slint has no layer-shell support of its own, and
+  its third-party layer-shell adapters are AGPL or GPL, which the licence allow-list denies.
+- Provisional leaning: GTK 4, subject to the final runs. Status stays **proposed**; accepting it
+  is for the owner or coordinator.
