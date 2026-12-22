@@ -1,0 +1,3 @@
+# The one image the Phase 2 sign-off counts for: the preview Wine image, converted to raw. Runs on any other image fail
+# `trend_report.py --phase2-check`. Change this only when a new image is up for sign-off, before its first run.
+12fe644e67ca9f6daf257298149ab603b5170136238a7179e1c4cb6afe8afb58  wcos-systemd-wine.img

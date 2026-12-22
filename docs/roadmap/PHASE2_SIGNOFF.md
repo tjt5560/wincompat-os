@@ -9,7 +9,8 @@ Drafted 2026-12-22 (America/Toronto). "Evidence today" is what existed before th
 ## What is being signed off
 
 - Image: the rebuilt preview Wine image from commit `46f9ecf`, taken from the preview archive.
-  SHA-256 of the unpacked image: _to fill in_. Commit under test: _to fill in_.
+  SHA-256 of the image converted to raw: `12fe644e67ca9f6daf257298149ab603b5170136238a7179e1c4cb6afe8afb58`, the same as
+  the source image named in the archive's manifest. Commit under test on the test PC: `e226f1b`.
 - The claim is **"this image runs the 24 corpus apps"**, not "these apps ship in it". Of the corpus, the image contains
   only `7zr.exe`. The sign-off test attaches the other apps on a separate disk, and borrows the X server, the window
   tools and the `openssl` command from the older test root disk. Nothing in the image is replaced.
@@ -25,8 +26,9 @@ Drafted 2026-12-22 (America/Toronto). "Evidence today" is what existed before th
 | 4 | The compatibility page lists every corpus app with its latest status, and a test fails if it is stale | `compat.compat-center` passes; the page lists 24 of 24 | See "Open gap" |
 | 5 | `compat.corpus` and `compat.launcher-unit` pass in `make smoke` | Both passed in a full fast run on the box, 50 passed, 0 failed (`20261221-224152-box-b9b8`, tree not clean) | A full fast run on a clean tree at the sign-off commit |
 
-`trend_report.py --phase2-check` read 10 of 10 PASS on 2026-12-22. It takes criteria 1 to 3 from `boot.qemu.wine-7zip`
-runs of 2026-12-17 and does not read the corpus sign-off test, so that result says nothing about the preview image.
+`trend_report.py --phase2-check` read 10 of 10 PASS earlier on 2026-12-22, using only runs on the older test root disk.
+It now also has one row per machine for the corpus sign-off runs, which fails unless the latest three used the image
+pinned in `testing/smoke/corpus/signoff-image.txt`. Before any sign-off run it reads FAIL: 10 rows pass, 2 fail.
 
 ## Run plan (Coordinator's ruling, 2026-12-22)
 

@@ -233,7 +233,8 @@ def main(argv=None):
     out = ROOT / "testing/results/corpus-signoff" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
     out.mkdir(parents=True)
     git = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=ROOT, capture_output=True, text=True)
-    info = {"image_sha256": before, "accel": os.environ.get("QEMU_ACCEL", "tcg"), "commit": git.stdout.strip(),
+    info = {"image_sha256": before, "accel": os.environ.get("QEMU_ACCEL", "tcg"),
+            "qemu_extra": os.environ.get("QEMU_EXTRA", ""), "commit": git.stdout.strip(),
             "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "image_unchanged": None}
     (out / "run.json").write_text(json.dumps(info, indent=1) + "\n")
     log = boot(args.image.resolve(), corpus, out)

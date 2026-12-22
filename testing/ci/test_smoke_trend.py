@@ -5,15 +5,22 @@ Uses temporary results directories with synthetic summary.json and pc-jobs/*/res
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TOOL = ROOT / "testing" / "smoke" / "trend_report.py"
-sys.path.insert(0, str(TOOL.parent))
+sys.path[:0] = [str(TOOL.parent), str(pathlib.Path(__file__).resolve().parent)]
 import trend_report  # noqa: E402
+from test_corpus_signoff import GOOD  # noqa: E402
+
+SIGNOFF_LOG = GOOD + "".join(
+    f"WCOS-WINE: CHECK {c} PASS (1s)\n"
+    for a in trend_report.corpus_signoff.entries(tomllib.loads(trend_report.DEFAULT_CORPUS.read_text())) for c in a["checks"])
 
 
 def run_dir(i):
@@ -409,6 +416,54 @@ class Phase2(TrendCase):
                                    ("compat.compat-center", "pass")], tags=["fast"],
                            counts={"pass": 38, "fail": 0, "skip": 0})
         self.add_phase_run("minipc-kvm", [("boot.qemu.systemd-image", "pass")], accel="kvm", non_root=True)
+        for runner, accel in (("box", "tcg"), ("minipc-kvm", "kvm")):
+            for n in "123":
+                self.signoff_run(runner, n, accel=accel)
+
+    def signoff_run(self, runner, n, log=None, **info):
+        """One corpus_signoff.py run folder: every check of the real corpus passes unless log says otherwise."""
+        d = self.res / trend_report.SIGNOFF_DIRS[runner] / n
+        d.mkdir(parents=True, exist_ok=True)
+        info = {"image_sha256": trend_report.signoff_image(), "accel": "kvm", "commit": "abc1234", "image_unchanged": True,
+                **info}
+        (d / "run.json").write_text(json.dumps(info))
+        (d / "serial.log").write_text(SIGNOFF_LOG if log is None else log)
+
+    def signoff(self, rep, runner):
+        return self.crit(rep, f"3 corpus sign-off runs in a row on {runner}")
+
+    def test_signoff_runs_from_another_image_fail(self):
+        self.green_world()
+        for n in "123":  # three clean runs, but all on some other image
+            self.signoff_run("box", n, accel="tcg", image_sha256="bb" * 32)
+        r, rep = self.p2()
+        box = self.signoff(rep, "box")
+        self.assertEqual((r.returncode, box["status"], self.signoff(rep, "minipc-kvm")["status"]), (1, "FAIL", "PASS"))
+        self.assertIn("1: image bbbbbbbb is not the sign-off image " + trend_report.signoff_image()[:8], box["detail"])
+        self.assertEqual([x["wine_image"] for x in box["runs"]], ["bbbbbbbb"] * 3)
+
+    def test_signoff_needs_three_latest_good_runs_on_the_right_machine(self):
+        self.green_world()
+        cases = (({"n": "3", "accel": "kvm"}, "accel=kvm, not tcg"),
+                 ({"n": "4", "accel": "tcg", "image_unchanged": None}, "4: did not finish"),
+                 ({"n": "5", "accel": "tcg", "log": SIGNOFF_LOG.replace("winscp-window PASS", "winscp-window FAIL")},
+                  "winscp-window FAIL"))
+        for kw, want in cases:
+            with self.subTest(want):
+                self.signoff_run("box", **kw)
+                self.assertIn(want, self.signoff(self.p2()[1], "box")["detail"])
+
+    def test_signoff_missing_runs_fail(self):
+        self.green_world()
+        shutil.rmtree(self.res / "corpus-signoff" / "2")
+        self.assertIn("only 2 corpus sign-off run(s)", self.signoff(self.p2()[1], "box")["detail"])
+
+    def test_wine_7zip_runs_on_different_disks_fail(self):
+        self.green_world(box=("pass", "pass"))
+        self.add_phase_run("box", [(self.WINE, "pass")], accel="tcg", non_root=True, image="bb")
+        c = self.crit(self.p2()[1], "3 consecutive green boot.qemu.wine-7zip on box")
+        self.assertEqual(c["status"], "FAIL")
+        self.assertIn("the runs used different images", c["detail"])
 
     def p2(self, *args):
         if "--corpus" not in args:
@@ -426,7 +481,7 @@ class Phase2(TrendCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(rep["overall"], "PASS")
         self.assertEqual(rep["failed_criteria"], [])
-        self.assertEqual(len(rep["criteria"]), 10)
+        self.assertEqual(len(rep["criteria"]), 12)
         box = self.crit(rep, "3 consecutive green boot.qemu.wine-7zip on box")
         self.assertEqual((box["status"], box["streak"]), ("PASS", 3))
         self.assertIn("(same image)", box["detail"])
@@ -521,7 +576,9 @@ class Phase2(TrendCase):
         self.assertEqual(set(rep) >= {"criteria", "overall", "failed_criteria", "runs_scanned", "not_checked"}, True)
         for c in rep["criteria"]:
             self.assertTrue({"criterion", "status", "streak", "runs", "detail"} <= set(c), c)
-        self.assertEqual(rep["not_checked"], ["Phase 2 exit 2 also asks for 5 to 10 apps; only the minimum of 5 is enforced here"])
+        self.assertIn("older test root disk", rep["not_checked"][0])
+        self.assertIn("[PASS] 12. 3 corpus sign-off runs in a row on minipc-kvm", text.stdout)
+        self.assertIn(f"image={trend_report.signoff_image()[:8]}", text.stdout)
         self.assertIn("- Corpus: ", md.stdout)
         self.assertIn("[PASS] 9. >= 5 corpus apps", text.stdout)
         self.assertIn("[PASS] 10. at least one 32-bit GUI app", text.stdout)
@@ -591,10 +648,10 @@ class Phase2(TrendCase):
         self.write_log(self.wine_dirs(runner)[index], wine_log(apps, checks, ansi))
 
     def exit2(self, rep):
-        return next(c for c in rep["criteria"] if c["criterion"].endswith("(Phase 2 exit 2)"))
+        return next(c for c in rep["criteria"] if c["criterion"].startswith(">= 5 corpus apps"))
 
     def exit3(self, rep):
-        return next(c for c in rep["criteria"] if c["criterion"].endswith("(Phase 2 exit 3)"))
+        return next(c for c in rep["criteria"] if c["criterion"].startswith("at least one 32-bit GUI app"))
 
     def test_parse_real_style_log_lines(self):
         text = ("\x1b[2JWCOS-GUEST: kernel\r\n"
@@ -733,7 +790,7 @@ class Phase2(TrendCase):
         self.assertEqual(self.exit2(rep)["status"], "FAIL")
         self.assertEqual(self.exit3(rep)["status"], "FAIL")
         self.assertIn("corpus not found", self.exit2(rep)["detail"])
-        self.assertEqual(len(rep["criteria"]), 10)
+        self.assertEqual(len(rep["criteria"]), 12)
 
 
 class FlakeWindowTest(unittest.TestCase):

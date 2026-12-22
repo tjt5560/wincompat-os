@@ -37,12 +37,18 @@ still produced. Exit: 0 ok | 1 --fail-on-flaky and at least one flaky test | 2 u
 results dir.
 """
 import argparse
+import contextlib
 import datetime as dt
+import io
 import json
 import math
 import pathlib
 import re
 import sys
+import tomllib
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import corpus_signoff  # noqa: E402
 
 STATUSES = ("pass", "fail", "skip", "xfail", "xpass")
 LETTERS = {"pass": "P", "fail": "F", "skip": "S", "xfail": "X", "xpass": "Y", "timeout": "T"}
@@ -386,6 +392,8 @@ def streak_check(runs, runner, require_kvm_nonroot):
             if run["non_root"] is False:
                 problems.append(f"{run['dir']}: non_root=false")
     images = sorted({run["wine_image"] or "not recorded" for run, _ in latest})
+    if len(images) > 1:
+        problems.append(f"the runs used different images ({', '.join(images)})")
     commits = sorted({run["git"] or "not recorded" for run, _ in latest})
     detail = ""
     if latest:
@@ -459,6 +467,8 @@ def phase2_check(results_dir, corpus=None):
         latest_result_check(runs, "boot.qemu.systemd-image", "latest boot.qemu.systemd-image run passes"),
         per_app_streak_check(results_dir, runs, apps, corpus_err, warnings),
         bit32_check(results_dir, runs, apps, corpus_err, warnings),
+        signoff_check(results_dir, "box", "tcg"),
+        signoff_check(results_dir, "minipc-kvm", "kvm"),
     ]
     failed = [c["criterion"] for c in criteria if c["status"] != "PASS"]
     return {
@@ -471,13 +481,60 @@ def phase2_check(results_dir, corpus=None):
         "corpus": str(corpus),
         "corpus_apps": len(apps) if apps is not None else 0,
         "not_checked": [
-            "Phase 2 exit 2 also asks for 5 to 10 apps; only the minimum of 5 is enforced here",
+            "the boot.qemu.wine-7zip rows use the older test root disk (rootfs-wine.ext4); only the corpus sign-off rows "
+            "say anything about the preview image",
         ],
         "warnings": warnings,
     }
 
 
-# ---------------------------------------------------------------- per-app outcomes (Phase 2 exits 2 and 3)
+# ---------------------------------------------------------------- corpus sign-off runs (Phase 2 exits 2 and 3)
+
+SIGNOFF_DIRS = {"box": "corpus-signoff", "minipc-kvm": "corpus-signoff-minipc-kvm"}  # one folder of runs per machine
+
+
+def signoff_image():
+    """sha256 of the only image the sign-off counts for, from corpus/signoff-image.txt."""
+    text = (corpus_signoff.HERE / "signoff-image.txt").read_text(encoding="utf-8")
+    pins = re.findall(r"^([0-9a-f]{64})\b", text, re.M)
+    if len(pins) != 1:
+        raise ValueError(f"signoff-image.txt must name exactly one image, found {len(pins)}")
+    return pins[0]
+
+
+def signoff_check(results_dir, runner, accel):
+    """The latest STREAK corpus_signoff.py runs from one machine pass criterion 2, all on the pinned image.
+
+    Uses the committed corpus and criterion2.txt, like `corpus_signoff.py --criterion2`."""
+    want = signoff_image()
+    folder = pathlib.Path(results_dir) / SIGNOFF_DIRS[runner]
+    dirs = sorted(d for d in folder.iterdir() if d.is_dir())[-STREAK:] if folder.is_dir() else []
+    problems, rows = [], []
+    for d in dirs:
+        try:
+            info = json.loads((d / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            info = {}
+        image = str(info.get("image_sha256") or "")
+        rows.append({"run": d.name, "runner": runner, "commit": info.get("commit"), "accel": info.get("accel"),
+                     "wine_image": image[:8] or None})
+        if image != want:
+            problems.append(f"{d.name}: image {image[:8] or 'not recorded'} is not the sign-off image {want[:8]}")
+        if info.get("accel") != accel:
+            problems.append(f"{d.name}: accel={info.get('accel')}, not {accel}")
+    if len(dirs) < STREAK:
+        problems.append(f"only {len(dirs)} corpus sign-off run(s) in {SIGNOFF_DIRS[runner]}/")
+    else:
+        corpus = tomllib.loads(DEFAULT_CORPUS.read_text(encoding="utf-8"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            problems += corpus_signoff.criterion2(corpus, corpus_signoff.wanted_apps(), dirs)
+    return {"criterion": f"{STREAK} corpus sign-off runs in a row on {runner} pass every listed app, on the sign-off "
+                         "image (Phase 2 exits 2 and 3)",
+            "status": "FAIL" if problems else "PASS", "streak": None, "runs": rows,
+            "detail": "; ".join([f"sign-off image wcos-systemd-wine.img {want[:8]}"] + problems)}
+
+
+# ---------------------------------------------------------------- per-app outcomes on the older test root disk
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CORPUS = REPO_ROOT / "compat" / "apps" / "corpus.toml"
@@ -587,7 +644,7 @@ def wine_runs_for(runs, runner):
 
 def per_app_streak_check(results_dir, runs, apps, corpus_err, warnings):
     label = (f">= {MIN_APPS} corpus apps with {STREAK} consecutive PASS in boot.qemu.wine-7zip on both box and "
-             f"minipc-kvm (Phase 2 exit 2)")
+             f"minipc-kvm (older test root disk)")
     base = {"criterion": label, "streak": None, "runs": [], "apps": [], "apps_by_runner": {}}
     if apps is None:
         return {**base, "status": "FAIL", "detail": corpus_err}
@@ -630,7 +687,7 @@ def per_app_streak_check(results_dir, runs, apps, corpus_err, warnings):
 
 def bit32_check(results_dir, runs, apps, corpus_err, warnings):
     label = ("at least one 32-bit GUI app and one 32-bit console/CLI app pass in the latest "
-             "boot.qemu.wine-7zip run on box and on minipc-kvm (Phase 2 exit 3)")
+             "boot.qemu.wine-7zip run on box and on minipc-kvm (older test root disk)")
     base = {"criterion": label, "streak": None, "runs": [], "gui_32": {}, "console_32": {}}
     if apps is None:
         return {**base, "status": "FAIL", "detail": corpus_err}

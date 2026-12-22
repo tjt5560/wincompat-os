@@ -230,12 +230,19 @@ checks the machine-verifiable Phase 2 criteria against the recorded `testing/res
 Each row lists the run IDs with status, commit, accel, `non_root` and, for wine-7zip, the `rootfs-wine.ext4`
 sha256 prefix, and says whether the streak runs share the same image and commit. Skipped runs are ignored.
 
-6. Phase 2 exit 2: at least 5 corpus apps pass in each of the latest 3 non-skipped `boot.qemu.wine-7zip` runs on
+Runs in a streak must all use the same image; different images fail the row.
+
+6. Older test root disk only: at least 5 corpus apps pass in each of the latest 3 non-skipped `boot.qemu.wine-7zip` runs on
    `box` and in each of the latest 3 on `minipc-kvm`. The row lists the count and names of the apps that
    qualify on both runners, and per runner. The 3 runs on a runner must use the same recorded `rootfs-wine.ext4`
    image. A `boot.qemu.wine-7zip` result other than pass in those runs fails the criterion.
-7. Phase 2 exit 3: in the latest non-skipped `boot.qemu.wine-7zip` run on `box` and on `minipc-kvm`, at
+7. Older test root disk only: in the latest non-skipped `boot.qemu.wine-7zip` run on `box` and on `minipc-kvm`, at
    least one 32-bit GUI app and at least one 32-bit console/CLI app pass. The row names them per runner.
+8. Phase 2 exits 2 and 3, one row per machine: the latest 3 `corpus_signoff.py` runs pass `--criterion2` (the list
+   includes a 32-bit GUI app and a 32-bit console app). Every run must be on the image pinned in
+   `testing/smoke/corpus/signoff-image.txt`; a run on any other image fails the row. Each run's image is shown.
+   The box's runs are read from `testing/results/corpus-signoff/` and must be emulated. The test PC's runs are copied
+   to `testing/results/corpus-signoff-minipc-kvm/` and must be KVM. Copy every run, including failed ones.
 
 Per-app outcomes come from the `WCOS-WINE: CHECK <name> PASS|FAIL|SKIP` lines of each run's
 `boot.qemu.wine-7zip.log`. For new runs, `smoke.py` also records them in `summary.json` as
