@@ -1,0 +1,24 @@
+#!/bin/sh
+# Makes sure /efi is mounted just before systemd-bless-boot marks a healthy boot good (it renames a file there).
+# /efi is "nofail", so a slow start can go on without it. This asks for the mount again and waits, instead of
+# letting a healthy slot use up its tries. It never changes the health check, which has already passed by now.
+# Runs as ExecStartPre= of systemd-bless-boot.service. Exit 0 mounted, 1 gave up (the slot isn't marked good).
+WAIT=${WCOS_EFI_WAIT:-300}; STEP=${WCOS_EFI_STEP:-2}; LIMIT=5
+say() { echo "WCOS-EFI: $*"; }
+mounted() { mountpoint -q /efi; }
+mounted && exit 0
+say "WAIT /efi isn't mounted yet; asking for it again, for up to $WAIT s"
+start=$(cut -d. -f1 /proc/uptime); failed=0; asked=0
+while :; do
+  now=$(cut -d. -f1 /proc/uptime)
+  if mounted; then say "OK /efi mounted after $((now - start)) s"; exit 0; fi
+  state=$(systemctl show -p ActiveState --value efi.mount)
+  if [ "$asked" = 1 ] && [ "$state" = failed ]; then failed=$((failed + 1)); fi
+  if [ "$failed" -ge "$LIMIT" ]; then why="mounting failed $failed times"; break; fi
+  if [ $((now - start)) -ge "$WAIT" ]; then why="not mounted after $WAIT s"; break; fi
+  # A running start job is left alone; systemctl then only joins it.
+  systemctl start --no-block efi.mount 2>/dev/null; asked=1
+  sleep "$STEP"
+done
+say "ERROR /efi can't be mounted ($why). The health check passed, but this boot can't be marked good."
+exit 1

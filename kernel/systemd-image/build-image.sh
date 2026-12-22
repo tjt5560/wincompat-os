@@ -302,7 +302,9 @@ sudo install -m 0644 "$S/wcos-app.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-a
 sudo install -o root -g root -m 0644 "$S/wcos-users.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-users.conf"
 sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
-sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$DIR/usr/libexec/wcos/"
+sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$S/wcos-efi-ready" "$DIR/usr/libexec/wcos/"
+# a healthy but slow boot still gets marked good: mount /efi again first if the start gave up on it
+sudo install -D -m 0644 "$S/10-wcos-efi-ready.bless-boot.conf" "$DIR/etc/systemd/system/systemd-bless-boot.service.d/10-wcos-efi-ready.conf"
 # test-only guest-unit injection: no-op unless the harness attaches a virtio disk with serial wcosextra
 sudo install -m 0755 "$S/wcos-extra-units" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$S/wcos-extra-units.service" "$DIR/etc/systemd/system/"

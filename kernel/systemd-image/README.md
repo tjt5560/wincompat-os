@@ -14,6 +14,7 @@ ARCHITECTURE.md for supervision, the hardware watchdog, pstore and (later) A/B b
 | `pstore-test.sh` | Stretch: pstore round trip (sysrq-c panic → warm reboot in the same QEMU → `dmesg-ramoops` record found). Log: `$QEMU_LOG` (default `work/pstore-test.log`, serialized with `flock` on `$LOG.lock`). |
 | `guest/` | `wcos-selftest` (+ `.service`), `wcos-heartbeat.service`, `10-wcos-watchdog.conf`; `wcos.slice`, `wcos-app.sysusers.conf` (uid/gid 1001), `wcos.tmpfiles.conf`; boot firewall `wcos-firewall.service` + `wcos-firewall-boot` + `firewall-last-resort.nft` + `network-pre.target` drop-in `10-wcos-firewall-required.network-pre.conf` + live check `wcos-fw-live`; boot assessment `wcos-boot-check` (+ `.service`). |
 | `ab-rollback-test.sh` | A/B rollback test (`MODE=bootcheck` or `watchdog`): builds `work/wcos-systemd-abtest.img` and boots it with reboots in one QEMU; expects 3 failed tries on slot A, then slot B booted and blessed. **Written, not run yet.** |
+| `late-efi-test.sh` | the EFI partition appears late (130 s) or never: a healthy boot is still marked good in the first case; in the second, the health check passes and a separate `WCOS-EFI: ERROR` is logged. Two boots, not root |
 | `tests/test_units.py`, `tests/test_bless.py` | static checks (no QEMU): slice, account uid parity, firewall ordering and fail-closed paths, loader entries, bless wiring. |
 
 ## Usage
@@ -34,7 +35,8 @@ Everything it writes is under `work/` (git-ignored); `work/` totals about 430 MB
   (`wcos-a+2-1.conf`, ...). `wcos-boot-check.service` is RequiredBy `boot-complete.target`
   (firewall unit active with a ruleset, `wcos.slice` active); when it passes,
   `systemd-bless-boot.service` (package `systemd-boot`, pulled in by its generator) renames the
-  entry to `wcos-a.conf` (good). If slot A uses up its tries (`wcos-a+0-3.conf`), systemd-boot sorts
+  entry to `wcos-a.conf` (good). Just before that, `wcos-efi-ready` mounts `/efi`
+  again and waits up to 300 s if a slow start gave up on it. If slot A uses up its tries (`wcos-a+0-3.conf`), systemd-boot sorts
   it last and boots slot B. Both slots share the one root partition (a second root does not fit
   the 3 GB image limit).
 - Apps: `wcos.slice` (system manager), one `app-<id>.scope` per app directly below it; account
