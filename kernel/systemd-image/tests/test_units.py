@@ -163,6 +163,12 @@ isec = read(os.path.join(KROOT, "boot", "install-security.sh"))
 for dest in ("/usr/lib/wcos/security", "/etc/wcos/security/broker.json", "/usr/lib/systemd/system",
              "/usr/share/dbus-1/system-services", "/usr/share/dbus-1/system.d"):
     ok(f"install-security.sh installs to {dest}", dest in isec)
+sp = os.path.join(KROOT, "..", "security", "scanner-proto")
+mods = re.search(r'^MODS="([^"]+)"', isec, re.M).group(1).split()
+local = {f[:-3] for f in os.listdir(sp) if f.endswith(".py")}
+imports = {x for m in mods for x in re.findall(r"^\s*(?:import|from)\s+(\w+)", read(os.path.join(sp, m + ".py")), re.M)}
+gaps = sorted((imports & local) - set(mods))
+ok("install-security.sh installs every module the broker imports", not gaps, "not installed: " + ", ".join(gaps))
 ok("install-security.sh checks sources before installing", "missing" in isec and isec.index("missing") < isec.index("sudo install"))
 ok("Compat's wcos_scan.py installed to /usr/libexec/wcos (systemd image and rootfs-wine), 0644",
    all('compat/launcher/wcos_scan.py' in x and '-m 0644' in x and '/usr/libexec/wcos/wcos_scan.py' in x

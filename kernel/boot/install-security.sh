@@ -13,7 +13,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 D="${1:?usage: install-security.sh ROOTFS_DIR}"
 SP="$ROOT/security/scanner-proto"
-MODS="wcos_dbus wcos_broker wcos_scan engine_worker ipc sandbox archive_scan quarantine"
+MODS="wcos_dbus wcos_broker wcos_scan engine_worker ipc sandbox archive_scan quarantine definitions crash_rollback amsi_stub behavioural_rules behavioural_cli"
 need=("$SP/rules" "$SP/dbus/broker.guest.json" "$SP/systemd/wcos-security-broker.service"
       "$SP/dbus/org.wcos.Security1.service" "$SP/dbus/org.wcos.Security1.conf")
 for m in $MODS; do need+=("$SP/$m.py"); done
