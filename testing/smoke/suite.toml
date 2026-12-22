@@ -48,6 +48,16 @@ cmd = "compat/peloader/build/wcos-peload --coverage compat/peloader/fixtures/bin
 expect_stdout = ["Win32 coverage:", "msvcrt.dll"]
 tags = ["fast", "compat"]
 
+# Unit tests of the toolkit spike's measuring harness. No compositor needed.
+[[test]]
+name = "shell.spike.harness-unit"
+cmd = "python3 shell/spike/tests/test_spike_harness.py"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 60
+
 [[test]]
 name = "shell.mockup.render"
 cmd = "python3 shell/mockup/screenshot.py"
@@ -575,6 +585,19 @@ forbid_stdout = ["LAUNCHSCAN: 7zip FAIL", "helper-direct", "LAUNCHSCAN: SKIP", "
 skip_exit_code = false
 tags = ["launch-scan-7zip", "boot", "compat", "needs-image"]
 timeout = 2700
+
+# App corpus sign-off: boots the systemd Wine image (the one the preview ships) and runs every app in
+# compat/apps/corpus.toml inside it. A corpus app that is missing, skipped or failing is a FAIL, and so is a missing
+# image (skip_exit_code = false). WCOS_CORPUS_IMAGE_SHA256 pins the image for a sign-off run.
+[[test]]
+name = "boot.qemu.wine-corpus"
+cmd = "python3 testing/smoke/corpus_signoff.py"
+requires = ["qemu-system-x86_64", "python3"]
+expect_stdout = ["CORPUS-SIGNOFF: image ", " corpus apps passed", "CORPUS-SIGNOFF: PASS"]
+forbid_stdout = ["CORPUS-SIGNOFF: FAIL", "CORPUS-SIGNOFF: SKIP", "  problem: ", "Traceback"]
+skip_exit_code = false
+tags = ["slow", "compat", "boot", "app-corpus", "needs-image"]
+timeout = 6000
 
 # Rust gates (ADR-0004): cargo fmt --check, clippy --all-targets --all-features -D warnings,
 # cargo test, cargo-deny licences against docs/LICENSE_ALLOWLIST.md, and fuzz targets built on

@@ -258,6 +258,18 @@ criteria 6 and 7 fail. Unit tests: `testing/ci/test_smoke_trend.py`.
   `LEGACY_PINNED_COUNTS` is now empty; do not add to it, use a count-free expect such as `" passed, 0 failed"` instead. It runs in
   `make test-ci` and as the `testing.smoke.suite-lint` smoke entry. `--lint [SUITE]` prints findings.
 
+## App corpus sign-off (`smoke/corpus_signoff.py`, suite entry `boot.qemu.wine-corpus`)
+
+Boots the systemd Wine image, the one the preview ships, and runs every app in `compat/apps/corpus.toml` inside it.
+`boot.qemu.wine-7zip` does not cover this: it boots an older test root disk with fewer apps. A corpus app that is
+missing, skipped or failing is a FAIL, and in the suite a missing image is a FAIL too. The image ships one app, no X
+server and no `openssl` command, so the test attaches the apps and borrows those tools from `rootfs-wine.ext4`. It
+therefore proves the image can run the apps, not that they ship in it.
+
+```
+QEMU_ACCEL=kvm WCOS_CORPUS_IMAGE_SHA256=<hash> python3 testing/smoke/corpus_signoff.py
+```
+
 ## Preview image contents (`preview/check_image_contents.py`)
 
 `kernel/preview/verify-preview-release.sh` proves that a preview archive is intact. It can't tell whether the disk
