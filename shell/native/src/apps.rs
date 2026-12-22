@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The apps in Start and how search orders them. Plain Rust, no GTK.
 
-use crate::compat::{Alternative, Record, Records, NOT_TESTED, UNAVAILABLE};
+use crate::compat::{Alternative, Record, Records, Status, NOT_TESTED, UNAVAILABLE};
 
 /// One app from an XDG desktop entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -149,15 +149,91 @@ pub struct CenterRow {
     pub name: String,
     /// The version and kind that was tested, or None for an app we haven't tested.
     pub tested: Option<String>,
+    pub status: Status,
     pub label: String,
     pub summary: String,
     pub alternative: Option<Alternative>,
+    /// The suggested alternative in Start, if it is installed.
+    pub alternative_installed: Option<App>,
     /// The app in Start, if it is installed.
     pub installed: Option<App>,
 }
 
+/// Filter tabs shown in the Compatibility Center.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CenterFilter {
+    #[default]
+    All,
+    Installed,
+    Works,
+    WithProblems,
+    NotTested,
+}
+
+impl CenterFilter {
+    pub const ALL: [CenterFilter; 5] = [
+        CenterFilter::All,
+        CenterFilter::Installed,
+        CenterFilter::Works,
+        CenterFilter::WithProblems,
+        CenterFilter::NotTested,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CenterFilter::All => "All",
+            CenterFilter::Installed => "Installed",
+            CenterFilter::Works => "Works",
+            CenterFilter::WithProblems => "Issues",
+            CenterFilter::NotTested => "Not tested",
+        }
+    }
+}
+
+/// Whether one Compatibility Center row matches the active filter tab and search query.
+pub fn matches_center_row(row: &CenterRow, filter: CenterFilter, query: &str) -> bool {
+    let tab_ok = match filter {
+        CenterFilter::All => true,
+        CenterFilter::Installed => row.installed.is_some(),
+        CenterFilter::Works => row.status == Status::Works,
+        CenterFilter::WithProblems => row.status.has_problems(),
+        CenterFilter::NotTested => row.status == Status::Unknown,
+    };
+    if !tab_ok {
+        return false;
+    }
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let alt = row
+        .alternative
+        .as_ref()
+        .map(|a| format!("{} {}", a.name, a.reason))
+        .unwrap_or_default();
+    let haystack = format!("{} {} {} {}", row.name, row.label, row.summary, alt).to_lowercase();
+    query.split_whitespace().all(|w| haystack.contains(w))
+}
+
+/// Plain-language count line shown under the Compatibility Center filters.
+pub fn center_summary_line(rows: &[CenterRow], shown: usize) -> String {
+    let total = rows.len();
+    let installed = rows.iter().filter(|r| r.installed.is_some()).count();
+    if shown == total {
+        format!("{total} apps ({installed} installed)")
+    } else {
+        format!("Showing {shown} of {total} apps ({installed} installed)")
+    }
+}
+
 /// Every tested app, plus the Windows apps on this computer that weren't tested, by name.
 pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRow> {
+    let find_installed = |id: &str| {
+        installed
+            .iter()
+            .find(|a| a.compat_id.as_deref() == Some(id))
+            .cloned()
+    };
     let mut rows: Vec<CenterRow> = records
         .iter()
         .flat_map(|r| r.iter())
@@ -169,13 +245,12 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
                 "x64" => format!("Version {}, 64-bit", r.version),
                 _ => format!("Version {}", r.version),
             }),
+            status: r.status,
             label: r.label.clone(),
             summary: r.summary.clone(),
+            alternative_installed: r.alternative.as_ref().and_then(|a| find_installed(&a.id)),
             alternative: r.alternative.clone(),
-            installed: installed
-                .iter()
-                .find(|a| a.compat_id.as_ref() == Some(id))
-                .cloned(),
+            installed: find_installed(id),
         })
         .collect();
     for a in installed.iter().filter(|a| a.windows) {
@@ -191,9 +266,11 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
             compat_id: None,
             name: a.name.clone(),
             tested: None,
+            status: Status::Unknown,
             label: label.into(),
             summary: summary.into(),
             alternative: None,
+            alternative_installed: None,
             installed: Some(a.clone()),
         });
     }
@@ -365,5 +442,65 @@ mod tests {
         );
         assert_eq!(p("env A=b /usr/bin/thunar %F").as_deref(), Some("thunar"));
         assert_eq!(program(&[]), None);
+    }
+
+    #[test]
+    fn center_filters_and_search_match_summary_and_alternative() {
+        let rows = vec![
+            CenterRow {
+                compat_id: Some("npp".into()),
+                name: "Notepad++".into(),
+                tested: Some("Version 8.9, 64-bit".into()),
+                status: Status::Works,
+                label: "Works".into(),
+                summary: "Passed our checks.".into(),
+                alternative: None,
+                alternative_installed: None,
+                installed: Some(app("Notepad++", &[])),
+            },
+            CenterRow {
+                compat_id: Some("bad".into()),
+                name: "Old Editor".into(),
+                tested: Some("Version 1.0, 64-bit".into()),
+                status: Status::Unstable,
+                label: "Unstable".into(),
+                summary: "Crashes when exporting PDF.".into(),
+                alternative: Some(Alternative {
+                    id: "npp".into(),
+                    name: "Notepad++".into(),
+                    reason: "Reliable text editor.".into(),
+                }),
+                alternative_installed: Some(app("Notepad++", &[])),
+                installed: None,
+            },
+            CenterRow {
+                compat_id: None,
+                name: "Custom Tool".into(),
+                tested: None,
+                status: Status::Unknown,
+                label: NOT_TESTED.into(),
+                summary: "WCOS hasn't tested this app yet.".into(),
+                alternative: None,
+                alternative_installed: None,
+                installed: Some(app("Custom Tool", &[])),
+            },
+        ];
+
+        let count =
+            |f: CenterFilter, q: &str| rows.iter().filter(|r| matches_center_row(r, f, q)).count();
+        assert_eq!(count(CenterFilter::All, ""), 3);
+        assert_eq!(count(CenterFilter::Installed, ""), 2);
+        assert_eq!(count(CenterFilter::Works, ""), 1);
+        assert_eq!(count(CenterFilter::WithProblems, ""), 1);
+        assert_eq!(count(CenterFilter::NotTested, ""), 1);
+        // Search matches summary and alternative text as well as name/label.
+        assert_eq!(count(CenterFilter::All, "exporting pdf"), 1);
+        assert_eq!(count(CenterFilter::WithProblems, "reliable"), 1);
+        assert_eq!(count(CenterFilter::Works, "reliable"), 0);
+        assert_eq!(center_summary_line(&rows, 3), "3 apps (2 installed)");
+        assert_eq!(
+            center_summary_line(&rows, 1),
+            "Showing 1 of 3 apps (2 installed)"
+        );
     }
 }

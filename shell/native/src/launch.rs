@@ -211,6 +211,11 @@ impl Launcher {
         }
     }
 
+    /// Turn compatibility and crash notices back on for an app.
+    pub fn unmute(&self, app: &App) {
+        self.remember("unmute", app);
+    }
+
     /// Store an answer. If that fails, the question only comes back.
     fn remember(&self, command: &str, app: &App) {
         let Some((exe, _)) = &app.command else { return };

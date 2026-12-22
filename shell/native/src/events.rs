@@ -273,6 +273,7 @@ mod tests {
         assert_eq!(c.lines[0], "DB stopped 2 times in the last few minutes.");
         assert!(c.actions.contains(&Action::TryAnyway));
         assert!(c.actions.contains(&Action::Mute));
+        assert!(c.actions.contains(&Action::Dismiss));
     }
 
     #[test]

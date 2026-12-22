@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Compatibility Center: an ordinary window listing the Windows apps we tested and the ones
-//! installed here, with Compat's label and explanation. It reads local files only.
+//! installed here, with Compat's label, explanation, status filter, and suggested alternative.
+//! It reads local files only.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
-use crate::apps::{center_rows, CenterRow};
+use crate::apps::{center_rows, center_summary_line, matches_center_row, CenterFilter, CenterRow};
 use crate::launch::Launcher;
 use crate::start::{installed, read_records, small_label};
 
@@ -17,13 +18,17 @@ pub const TITLE: &str = "Compatibility Center";
 pub struct Center {
     win: gtk::ApplicationWindow,
     search: gtk::SearchEntry,
+    summary: gtk::Label,
     list: gtk::ListBox,
+    filter: Rc<Cell<CenterFilter>>,
+    filter_buttons: Vec<(CenterFilter, gtk::Button)>,
     rows: Rc<RefCell<Vec<CenterRow>>>,
     launcher: Weak<Launcher>,
 }
 
 fn wrapped(class: &str, text: &str) -> gtk::Label {
     let l = small_label(class);
+    l.set_use_markup(false);
     l.set_ellipsize(gtk::pango::EllipsizeMode::None);
     l.set_wrap(true);
     l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -36,12 +41,25 @@ impl Center {
         let win = gtk::ApplicationWindow::new(app);
         win.add_css_class("wcos-center");
         win.set_title(Some(TITLE));
-        win.set_default_size(560, 600);
+        win.set_default_size(600, 620);
         win.set_hide_on_close(true);
         win.set_titlebar(Some(&gtk::HeaderBar::new()));
 
         let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Search Windows apps"));
+        search.set_placeholder_text(Some("Search Windows apps, notes, or alternatives"));
+        let filter = Rc::new(Cell::new(CenterFilter::All));
+        let filter_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let mut filter_buttons = Vec::new();
+        for tab in CenterFilter::ALL {
+            let b = gtk::Button::with_label(tab.label());
+            if tab == CenterFilter::All {
+                b.add_css_class("wcos-filter-active");
+            }
+            filter_bar.append(&b);
+            filter_buttons.push((tab, b));
+        }
+
+        let summary = wrapped("wcos-app-note", "");
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
         list.set_activate_on_single_click(false);
@@ -50,6 +68,7 @@ impl Center {
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&list));
+
         let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         body.set_margin_start(12);
         body.set_margin_end(12);
@@ -60,36 +79,87 @@ impl Center {
             "Labels describe the version we tested. Other versions may behave differently.",
         ));
         body.append(&search);
+        body.append(&filter_bar);
+        body.append(&summary);
         body.append(&scroll);
         win.set_child(Some(&body));
 
         let rows: Rc<RefCell<Vec<CenterRow>>> = Rc::default();
         {
-            let (rows, search) = (rows.clone(), search.clone());
+            let (rows, search, filter) = (rows.clone(), search.clone(), filter.clone());
             list.set_filter_func(move |row| {
-                let query = search.text().to_lowercase();
-                rows.borrow().get(row.index() as usize).is_some_and(|r| {
-                    let text = format!("{} {}", r.name, r.label).to_lowercase();
-                    query.split_whitespace().all(|w| text.contains(w))
-                })
+                let query = search.text();
+                rows.borrow()
+                    .get(row.index() as usize)
+                    .is_some_and(|r| matches_center_row(r, filter.get(), &query))
             });
         }
-        let l = list.clone();
-        search.connect_search_changed(move |_| l.invalidate_filter());
-        Rc::new(Center {
+
+        let center = Rc::new(Center {
             win,
-            search,
-            list,
+            search: search.clone(),
+            summary,
+            list: list.clone(),
+            filter: filter.clone(),
+            filter_buttons,
             rows,
             launcher: Rc::downgrade(launcher),
-        })
+        });
+
+        let c = Rc::downgrade(&center);
+        search.connect_search_changed(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.apply_filter();
+            }
+        });
+        for &(tab, ref button) in &center.filter_buttons {
+            let c = Rc::downgrade(&center);
+            button.connect_clicked(move |_| {
+                if let Some(c) = c.upgrade() {
+                    c.set_filter(tab);
+                }
+            });
+        }
+        center
+    }
+
+    fn set_filter(&self, tab: CenterFilter) {
+        self.filter.set(tab);
+        for (t, b) in &self.filter_buttons {
+            if *t == tab {
+                b.add_css_class("wcos-filter-active");
+            } else {
+                b.remove_css_class("wcos-filter-active");
+            }
+        }
+        self.apply_filter();
+    }
+
+    fn apply_filter(&self) {
+        self.list.invalidate_filter();
+        let query = self.search.text();
+        let tab = self.filter.get();
+        let rows = self.rows.borrow();
+        let shown = rows
+            .iter()
+            .filter(|r| matches_center_row(r, tab, &query))
+            .count();
+        self.summary.set_text(&center_summary_line(&rows, shown));
     }
 
     fn row(&self, r: &CenterRow) -> gtk::ListBoxRow {
-        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
         text.set_hexpand(true);
-        text.append(&wrapped("wcos-app-name", &r.name));
-        text.append(&wrapped("wcos-app-label", &r.label));
+
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        top.append(&wrapped("wcos-app-name", &r.name));
+        let badge = gtk::Label::new(Some(&r.label));
+        badge.set_use_markup(false);
+        badge.add_css_class("wcos-status-badge");
+        badge.set_valign(gtk::Align::Center);
+        top.append(&badge);
+        text.append(&top);
+
         let alternative = r.alternative.as_ref().map(|a| a.line());
         let notes = [
             r.tested.as_deref(),
@@ -99,23 +169,60 @@ impl Center {
         for note in notes.into_iter().flatten() {
             text.append(&wrapped("wcos-app-note", note));
         }
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        line.append(&text);
+
+        let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        actions.set_valign(gtk::Align::Center);
         if let Some(app) = r.installed.clone() {
             let open = gtk::Button::with_label("Open");
             open.add_css_class("wcos-action");
-            open.set_valign(gtk::Align::Center);
             open.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Open {}",
                 r.name
             ))]);
             let launcher = self.launcher.clone();
+            let open_app = app.clone();
             open.connect_clicked(move |_| {
                 if let Some(l) = launcher.upgrade() {
-                    l.open(&app);
+                    l.open(&open_app);
                 }
             });
-            line.append(&open);
+            actions.append(&open);
+
+            if app.command.is_some() {
+                let unmute = gtk::Button::with_label("Unmute notices");
+                unmute.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Unmute notices for {}",
+                    r.name
+                ))]);
+                let launcher = self.launcher.clone();
+                unmute.connect_clicked(move |_| {
+                    if let Some(l) = launcher.upgrade() {
+                        l.unmute(&app);
+                    }
+                });
+                actions.append(&unmute);
+            }
+        }
+        if let (Some(alt), Some(alt_app)) = (&r.alternative, r.alternative_installed.clone()) {
+            let open_alt = gtk::Button::with_label(&format!("Open {}", alt.name));
+            open_alt.add_css_class("wcos-action");
+            open_alt.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Open alternative {}",
+                alt.name
+            ))]);
+            let launcher = self.launcher.clone();
+            open_alt.connect_clicked(move |_| {
+                if let Some(l) = launcher.upgrade() {
+                    l.open(&alt_app);
+                }
+            });
+            actions.append(&open_alt);
+        }
+
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.append(&text);
+        if actions.first_child().is_some() {
+            line.append(&actions);
         }
         let row = gtk::ListBoxRow::new();
         row.set_child(Some(&line));
@@ -129,6 +236,7 @@ impl Center {
     /// Read everything again and show the window, at one app if its Compat ID is given.
     pub fn show(&self, id: Option<&str>) {
         self.search.set_text("");
+        self.set_filter(CenterFilter::All);
         let rows = center_rows(read_records().as_ref(), &installed());
         // The filter reads `rows`, so set it before the list changes.
         self.list.remove_all();
@@ -136,6 +244,7 @@ impl Center {
         for r in self.rows.borrow().iter() {
             self.list.append(&self.row(r));
         }
+        self.apply_filter();
         self.win.present();
         let at = id.and_then(|id| {
             let rows = self.rows.borrow();

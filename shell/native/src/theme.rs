@@ -54,6 +54,8 @@ button.wcos-action:hover { background-color: alpha(@wcos_accent,0.20); }
 .wcos-center list > row:selected { background-color: alpha(@wcos_accent,0.20); color: @wcos_text; }
 .wcos-center list > row:focus-visible { outline: 2px solid @wcos_accent; outline-offset: -2px; }
 .wcos-app-note { color: @wcos_muted; font-size: 12px; }
+.wcos-status-badge { background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; border-radius: 999px; padding: 1px 8px; font-size: 12px; font-weight: 600; }
+button.wcos-filter-active { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }
 .wcos-placeholder { color: @wcos_muted; }
 ";
 
