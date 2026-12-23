@@ -565,5 +565,40 @@ class PrecompiledRulesTests(unittest.TestCase):
         ):
             self.assertEqual(_match_names(r_pre, blob), _match_names(r_src, blob))
 
+    def test_oversized_rules_bin_rejected_before_memfd_and_no_fd_leak(self):
+        pack = os.path.join(self.tmp, "pack-oversize")
+        meta = pr.build_pack(
+            self.defs_dir, pack, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+        before = set(os.listdir("/proc/self/fd"))
+        with mock.patch.object(pr, "MAX_PACK_RULES_BYTES", 16):
+            with self.assertRaises(pr.PrecompiledRulesError):
+                pr.copy_rules_to_sealed_memfd(pack, meta)
+        after = set(os.listdir("/proc/self/fd"))
+        self.assertEqual(after, before)
+
+    def test_empty_keys_and_corrupt_memfd_fail_closed_without_fd_leak(self):
+        pack = os.path.join(self.tmp, "pack-empty-keys")
+        meta = pr.build_pack(
+            self.defs_dir, pack, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+
+        # 1. Empty trusted key set must fail closed
+        with self.assertRaises(pr.PrecompiledRulesError):
+            pr.verify_pack_metadata(pack, {}, meta["definitions_sha256"])
+
+        # 2. Corrupt binary blob in a sealed memfd fails closed with zero fd leaks
+        before = set(os.listdir("/proc/self/fd"))
+        fd = os.memfd_create("wcos-corrupt-test", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        try:
+            os.write(fd, b"NOT_A_VALID_YARA_COMPILED_BLOB\x00\xff")
+            os.lseek(fd, 0, os.SEEK_SET)
+            with self.assertRaises(pr.PrecompiledRulesError):
+                pr.load_rules_from_memfd(fd, expected_rule_count=3)
+        finally:
+            os.close(fd)
+        after = set(os.listdir("/proc/self/fd"))
+        self.assertEqual(after, before)
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

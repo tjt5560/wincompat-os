@@ -79,7 +79,7 @@ while True:
     threading.Thread(target=serve, args=(c, a), daemon=True).start()
 PY
 TCP_PID=$!
-for i in $(seq 1 50); do [ -s "$TCPPORT_FILE" ] && break; sleep 0.1; done
+for _ in $(seq 1 50); do [ -s "$TCPPORT_FILE" ] && break; sleep 0.1; done
 TCPPORT=$(cat "$TCPPORT_FILE" 2>/dev/null)
 trap 'kill "$TCP_PID" 2>/dev/null' EXIT
 [ -n "$TCPPORT" ] || { echo "PHASE1-FIREWALL: FAIL host TCP listener did not start"; exit 1; }
@@ -100,12 +100,12 @@ printf 'TCP_PORT=%s\nTCP_BANNER=%s\n' "$TCPPORT" "$TCP_BANNER" > "$PAYLOAD/etc/w
 #   REFUSED, TIMEOUT, ERROR   no connection
 LOG=kernel/systemd-image/work/systemd-boot-test.log
 (
-  for i in $(seq 1 900); do
+  for _ in $(seq 1 900); do
     grep -aq "PHASE1-FW-GUEST: READY-FOR-INBOUND" "$LOG" 2>/dev/null && break
     sleep 1
   done
   grep -aq "PHASE1-FW-GUEST: READY-FOR-INBOUND" "$LOG" 2>/dev/null || { echo "no-ready-marker" >> "$PROBES"; exit 0; }
-  for i in 1 2 3 4 5 6; do
+  for _ in 1 2 3 4 5 6; do
     python3 - "$HPORT" >> "$PROBES" 2>&1 <<'PY'
 import socket, sys
 s = socket.socket(); s.settimeout(3)

@@ -120,7 +120,9 @@ inb() { # $1 guest verdict text, then the probe lines on stdin
   cat > $T2/probes; printf 'x PHASE1-FW-GUEST: %s\n' "$1" > $T2/clean
   bash -c 'fails=0; verdict() { echo "PHASE1-FIREWALL: $1"; }; CLEAN='$T2'/clean; PROBES='$T2'/probes; . '$T2'/inbound.sh; echo "fails=$fails"'
 }
+# shellcheck disable=SC2034  # referenced via eval inside check()
 SL='SLIRP-ACCEPT no-banner (timeout, host-side accept)'
+# shellcheck disable=SC2034  # referenced via eval inside check()
 GP='inbound dropped PASS drop-counter 0->13 host-connections-accepted=0 loopback-listener=ok'
 check "inbound PASS with 6 slirp accepts: banner_hits=0 slirp_accepts=6 (expected, host-side)" "printf '%s\n' \"\$SL\" \"\$SL\" \"\$SL\" \"\$SL\" \"\$SL\" \"\$SL\" | inb \"\$GP\" | grep -q '^PHASE1-FIREWALL: inbound dropped PASS (.*host probes=6 banner_hits=0 slirp_accepts=6 (expected, host-side))\$'"
 check "inbound PASS prints fails=0" "printf '%s\n' \"\$SL\" | inb \"\$GP\" | grep -q '^fails=0\$'"

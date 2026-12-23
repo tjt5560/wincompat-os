@@ -78,16 +78,21 @@ PY
     printf 'table inet wcos_fw {\n\tchain c {\n\t\tnot-a-statement\n\t}\n}\n' > "$TMP/broken.nft"
     if unshare -rn "$NFT" -c -f "$TMP/broken.nft" >/dev/null 2>&1; then bad "nft -c sanity: a broken ruleset was accepted"; else ok "nft -c sanity: a broken ruleset is rejected"; fi
     # On any nft failure, one diagnostic line so the log shows the cgroup view of this host.
-    if [ "$NFTFAIL" = 1 ]; then echo "  diag $(python3 "$G/../tests/cgroup2_fs.py" --diag $(python3 - "$TMP/checked" <<'PY'
+    if [ "$NFTFAIL" = 1 ]; then
+      mapfile -t _diag_paths < <(python3 - "$TMP/checked" <<'PY'
 import glob, re, sys
 seen = []
 for f in sorted(glob.glob(sys.argv[1] + "/*.nft")):
-    for _, p in re.findall(r'socket cgroupv2 level (\d+) "([^"]*)"', open(f).read()):
-        if p not in seen:
-            seen.append(p)
-print(" ".join(seen))
+    with open(f, encoding="utf-8") as fh:
+        for _, p in re.findall(r'socket cgroupv2 level (\d+) "([^"]*)"', fh.read()):
+            if p not in seen:
+                seen.append(p)
+for item in seen:
+    print(item)
 PY
-))"; fi
+)
+      echo "  diag $(python3 "$G/../tests/cgroup2_fs.py" --diag "${_diag_paths[@]}")"
+    fi
     fi
   fi
   fi
