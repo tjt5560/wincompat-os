@@ -740,6 +740,18 @@ impl Shell {
         }
     }
 
+    fn maybe_auto_launch_oobe(&self) {
+        if let Some((_, flag)) = oobe::should_auto_launch(&settings_path()) {
+            self.close_start();
+            let current = self.current_settings.borrow().clone();
+            if let Some(o) = self.oobe_panel.borrow().as_ref() {
+                println!("WCOS-SHELL-OOBE-AUTOLAUNCH");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                o.show_with_prefill(&current, Some(&flag));
+            }
+        }
+    }
+
     fn apply_settings_live(self: &Rc<Self>, next: settings::Settings, from_disk: bool) {
         *self.current_settings.borrow_mut() = next.clone();
         let theme_changed = next.theme != self.theme.get();
@@ -1254,6 +1266,12 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         fc.connect_after_paint(move |_| {
             if !me.ready_sent.replace(true) {
                 me.announce_bar(None);
+                let weak = Rc::downgrade(&me);
+                glib::idle_add_local_once(move || {
+                    if let Some(s) = weak.upgrade() {
+                        s.maybe_auto_launch_oobe();
+                    }
+                });
             }
         });
     }

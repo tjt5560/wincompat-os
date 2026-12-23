@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! First-Boot OOBE Theme, Privacy & Search-Provider Choice screens
+//! First-Boot OOBE Theme, Local Account & Updates, Privacy & Search-Provider Choice screens
 //! (`installer/M1_SPEC.md` criteria 11-13, 17; ADR-0005; `docs/design/DESKTOP_THEMES.md`; Shell M1 P9).
 //!
-//! Three calm, offline screens within the Phase 5 <= 5 screens / <= 6 clicks budget
-//! (default path takes 3 clicks total: Continue -> Continue -> Decide later):
+//! Four calm, offline screens within the Phase 5 <= 5 screens / <= 6 clicks budget
+//! (default path takes 4 clicks total: Continue -> Continue -> Continue -> Decide later):
+//! Auto-launches once on first boot when `firstboot_oobe.json` has `oobe_pending: true`,
+//! and clears/marks the flag (`oobe_pending: false`) plus `privacy.conf` (`oobe_completed = true`) on finish:
 //! 1. **Theme choice**: three live preview cards (**Aurora** dark preselected first,
 //!    **Glass Silk** light, **Dusk Ridges** dark) that preview live on the desktop with no restart.
 //! 2. **Privacy & Updates**: confirms the local account (never asks for email or online sign-in),
@@ -29,6 +31,7 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 
+use crate::json::{self, Value as JsonValue};
 use crate::search_provider::{self, SearchProvider, BUILTIN_PROVIDERS};
 use crate::settings::{self, Settings};
 use crate::text::clean;
@@ -42,7 +45,10 @@ pub const MAX_OOBE_SCREENS: usize = 5;
 #[allow(dead_code)]
 pub const MAX_OOBE_CLICKS: u32 = 6;
 #[allow(dead_code)]
-pub const MAX_DEFAULT_PATH_CLICKS: u32 = 3;
+pub const MAX_DEFAULT_PATH_CLICKS: u32 = 4;
+pub const MAX_FIRSTBOOT_FLAG_BYTES: usize = 32 * 1024;
+pub const SYSTEM_FIRSTBOOT_FLAG_PATH: &str = "/etc/wcos/firstboot_oobe.json";
+pub const FIRSTBOOT_ENV_VAR: &str = "WCOS_FIRSTBOOT_OOBE_PATH";
 
 /// First-boot privacy choices (ADR-0005 + installer M1 criteria 11-12).
 ///
@@ -50,6 +56,8 @@ pub const MAX_DEFAULT_PATH_CLICKS: u32 = 3;
 /// are shown separately and default to `true` (on, easy opt-out).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivacyChoices {
+    /// Local-only account name (no email or online account).
+    pub local_username: String,
     pub diagnostic_reports: bool,
     pub security_cloud_lookups: bool,
     pub location_services: bool,
@@ -61,6 +69,7 @@ pub struct PrivacyChoices {
 impl Default for PrivacyChoices {
     fn default() -> Self {
         PrivacyChoices {
+            local_username: local_account_label(),
             diagnostic_reports: false,
             security_cloud_lookups: false,
             location_services: false,
@@ -68,6 +77,35 @@ impl Default for PrivacyChoices {
             oobe_completed: false,
         }
     }
+}
+
+/// Validate a POSIX local account username (lowercase ASCII, 1..=32 chars, no email/@/spaces).
+pub fn validate_local_username(raw: &str) -> Result<String, &'static str> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("Enter a local account name (letters, numbers, hyphen, or underscore).");
+    }
+    if s.len() > 32 {
+        return Err("Local account name must be 32 characters or fewer.");
+    }
+    if s.contains('@') {
+        return Err("Use a local account name only — no email address or online account.");
+    }
+    let bytes = s.as_bytes();
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first == b'_') {
+        return Err("Start with a lowercase letter (a-z) or underscore.");
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+    {
+        return Err("Use only lowercase letters, numbers, hyphens, or underscores.");
+    }
+    if matches!(s, "root" | "daemon" | "nobody" | "bin" | "sys") {
+        return Err("That system account name is reserved; choose another local name.");
+    }
+    Ok(s.to_string())
 }
 
 impl PrivacyChoices {
@@ -78,9 +116,12 @@ impl PrivacyChoices {
     }
 
     pub fn serialize(&self) -> String {
+        let user =
+            validate_local_username(&self.local_username).unwrap_or_else(|_| "user".to_string());
         format!(
-            "oobe_completed = {}\ndiagnostic_reports = {}\nsecurity_cloud_lookups = {}\nlocation_services = {}\nanonymous_update_checks = {}\n",
+            "oobe_completed = {}\naccount_type = local\nlocal_username = {}\ndiagnostic_reports = {}\nsecurity_cloud_lookups = {}\nlocation_services = {}\nanonymous_update_checks = {}\n",
             self.oobe_completed,
+            user,
             self.diagnostic_reports,
             self.security_cloud_lookups,
             self.location_services,
@@ -105,10 +146,17 @@ pub fn parse_privacy(text: &str) -> PrivacyChoices {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
+        let k = key.trim();
+        if k == "local_username" {
+            if let Ok(valid) = validate_local_username(value) {
+                c.local_username = valid;
+            }
+            continue;
+        }
         let Some(b) = parse_bool(value) else {
             continue;
         };
-        match key.trim() {
+        match k {
             "oobe_completed" => c.oobe_completed = b,
             "diagnostic_reports" => c.diagnostic_reports = b,
             "security_cloud_lookups" => c.security_cloud_lookups = b,
@@ -118,6 +166,183 @@ pub fn parse_privacy(text: &str) -> PrivacyChoices {
         }
     }
     c
+}
+
+/// Parsed first-boot OOBE handoff flag written by `installer/install_plan.py` (`firstboot_oobe.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstBootFlag {
+    pub oobe_pending: bool,
+    pub username: String,
+    pub theme: Theme,
+    pub anonymous_update_checks: bool,
+}
+
+fn json_obj_get<'a>(obj: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
+    obj.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// Resolve the active `firstboot_oobe.json` path:
+/// 1) `WCOS_FIRSTBOOT_OOBE_PATH` override if set and non-empty,
+/// 2) `<config_dir>/firstboot_oobe.json` beside `shell.conf`,
+/// 3) `/etc/wcos/firstboot_oobe.json` if present (read-only installer drop-in).
+pub fn resolve_firstboot_flag_path(shell_conf_path: &Path) -> PathBuf {
+    if let Ok(env_path) = std::env::var(FIRSTBOOT_ENV_VAR) {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let user_flag = shell_conf_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("firstboot_oobe.json");
+    if fs::symlink_metadata(&user_flag).is_ok() {
+        return user_flag;
+    }
+    let sys_flag = PathBuf::from(SYSTEM_FIRSTBOOT_FLAG_PATH);
+    if fs::symlink_metadata(&sys_flag).is_ok() {
+        return sys_flag;
+    }
+    user_flag
+}
+
+/// Read and strictly validate `firstboot_oobe.json`. Fails closed (`None`) on missing,
+/// symlinked, oversized, malformed, or already-completed flags.
+pub fn read_firstboot_flag(path: &Path) -> Option<FirstBootFlag> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    if meta.len() as usize > MAX_FIRSTBOOT_FLAG_BYTES {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    let JsonValue::Obj(root) = json::parse(&raw).ok()? else {
+        return None;
+    };
+    let schema = match json_obj_get(&root, "schema_version") {
+        Some(JsonValue::Int(Some(n))) => *n,
+        _ => return None,
+    };
+    if schema != 1 {
+        return None;
+    }
+    let pending = match json_obj_get(&root, "oobe_pending") {
+        Some(JsonValue::Bool(b)) => *b,
+        _ => return None,
+    };
+    if !pending {
+        return None;
+    }
+    let username = match json_obj_get(&root, "username") {
+        Some(JsonValue::Str(s)) => {
+            validate_local_username(s).unwrap_or_else(|_| local_account_label())
+        }
+        _ => local_account_label(),
+    };
+    let theme = match json_obj_get(&root, "theme") {
+        Some(JsonValue::Str(s)) => Theme::parse(s).unwrap_or(Theme::Aurora),
+        _ => Theme::Aurora,
+    };
+    let anonymous_update_checks = match json_obj_get(&root, "privacy") {
+        Some(JsonValue::Obj(priv_obj)) => match json_obj_get(priv_obj, "anonymous_update_checks") {
+            Some(JsonValue::Bool(b)) => *b,
+            _ => true,
+        },
+        _ => true,
+    };
+    Some(FirstBootFlag {
+        oobe_pending: true,
+        username,
+        theme,
+        anonymous_update_checks,
+    })
+}
+
+/// Decide whether `wcos-shell` should auto-launch First-Boot OOBE on startup.
+/// Returns `None` if `privacy.conf` already records `oobe_completed = true` or if no pending flag exists.
+pub fn should_auto_launch(shell_conf_path: &Path) -> Option<(PathBuf, FirstBootFlag)> {
+    let priv_path = privacy_path_for(shell_conf_path);
+    if let Ok(meta) = fs::symlink_metadata(&priv_path) {
+        if !meta.file_type().is_symlink()
+            && meta.is_file()
+            && (meta.len() as usize) <= MAX_PRIVACY_BYTES
+        {
+            if let Ok(raw) = fs::read_to_string(&priv_path) {
+                if parse_privacy(&raw).oobe_completed {
+                    return None;
+                }
+            }
+        }
+    }
+    let flag_path = resolve_firstboot_flag_path(shell_conf_path);
+    let flag = read_firstboot_flag(&flag_path)?;
+    Some((flag_path, flag))
+}
+
+/// Atomically mark `firstboot_oobe.json` as completed (`oobe_pending: false`) with mode 0600,
+/// refusing symlinks or non-regular files.
+pub fn mark_firstboot_completed(flag_path: &Path, outcome: &OobeOutcome) -> io::Result<()> {
+    let Some(parent) = flag_path.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "firstboot flag path has no parent directory",
+        ));
+    };
+    if let Ok(meta) = fs::symlink_metadata(parent) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing symlinked or non-directory firstboot flag parent",
+            ));
+        }
+    } else {
+        return Ok(());
+    }
+    if let Ok(meta) = fs::symlink_metadata(flag_path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to overwrite symlink or non-regular firstboot flag",
+            ));
+        }
+    } else {
+        return Ok(());
+    }
+    let user = validate_local_username(&outcome.privacy.local_username)
+        .unwrap_or_else(|_| "user".to_string());
+    let search_val = outcome.search_provider.to_setting_value();
+    let payload = format!(
+        "{{\n  \"schema_version\": 1,\n  \"oobe_pending\": false,\n  \"offline_mode\": true,\n  \"account_type\": \"local\",\n  \"username\": \"{user}\",\n  \"theme\": \"{theme}\",\n  \"privacy\": {{\n    \"diagnostic_reports\": {diag},\n    \"security_cloud_lookups\": {cloud},\n    \"security_sample_upload\": false,\n    \"location_services\": {loc},\n    \"ads_and_promotions\": false,\n    \"bundled_third_party_apps\": false,\n    \"anonymous_update_checks\": {upd}\n  }},\n  \"search\": {{\n    \"choice\": \"{search}\"\n  }}\n}}\n",
+        user = user,
+        theme = outcome.theme.name(),
+        diag = outcome.privacy.diagnostic_reports,
+        cloud = outcome.privacy.security_cloud_lookups,
+        loc = outcome.privacy.location_services,
+        upd = outcome.privacy.anonymous_update_checks,
+        search = search_val.replace('\\', "\\\\").replace('"', "\\\""),
+    );
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        flag_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("firstboot_oobe.json"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let _ = fs::remove_file(&tmp_path);
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp_path)?;
+    f.write_all(payload.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp_path, flag_path)?;
+    Ok(())
 }
 
 #[allow(dead_code)]
@@ -187,16 +412,15 @@ pub fn privacy_path_for(settings_path: &Path) -> PathBuf {
 
 /// Local account display name from environment (purely informational, offline).
 pub fn local_account_label() -> String {
-    let raw = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_default();
-    let cleaned = clean(&raw, 48);
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        "Local account".to_string()
-    } else {
-        trimmed.chars().take(48).collect()
+    for var in ["USER", "LOGNAME"] {
+        if let Ok(v) = std::env::var(var) {
+            let c = clean(&v, 32).to_ascii_lowercase();
+            if let Ok(valid) = validate_local_username(&c) {
+                return valid;
+            }
+        }
     }
+    "user".to_string()
 }
 
 /// Descriptive metadata for one privacy toggle row.
@@ -294,6 +518,7 @@ pub const THEME_CARDS: [ThemeCardSpec; 3] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OobeStep {
     Theme,
+    Account,
     Privacy,
     Search,
 }
@@ -351,17 +576,37 @@ impl OobeState {
         }
     }
 
-    /// Advance from Theme screen to Privacy screen (Click 1 on default path).
+    /// Seed initial state from a validated `firstboot_oobe.json` handoff flag.
+    pub fn apply_firstboot_flag(&mut self, flag: &FirstBootFlag) {
+        self.theme = flag.theme;
+        self.privacy.local_username = flag.username.clone();
+        self.privacy.anonymous_update_checks = flag.anonymous_update_checks;
+    }
+
+    /// Advance from Theme screen to Local Account & Updates screen (Click 1 on default path).
     pub fn continue_from_theme(&mut self) {
         self.clicks = self.clicks.saturating_add(1);
-        self.step = OobeStep::Privacy;
+        self.step = OobeStep::Account;
     }
 
     pub fn back_to_theme(&mut self) {
         self.step = OobeStep::Theme;
     }
 
-    /// Advance from Privacy screen to Search screen (Click 2 on default path).
+    /// Validate local username and advance from Local Account & Updates to Privacy (Click 2).
+    pub fn continue_from_account(&mut self) -> Result<(), &'static str> {
+        let valid = validate_local_username(&self.privacy.local_username)?;
+        self.privacy.local_username = valid;
+        self.clicks = self.clicks.saturating_add(1);
+        self.step = OobeStep::Privacy;
+        Ok(())
+    }
+
+    pub fn back_to_account(&mut self) {
+        self.step = OobeStep::Account;
+    }
+
+    /// Advance from Privacy screen to Search screen (Click 3 on default path).
     pub fn continue_from_privacy(&mut self) {
         self.clicks = self.clicks.saturating_add(1);
         self.step = OobeStep::Search;
@@ -430,6 +675,12 @@ pub fn persist_outcome(
     settings::save_atomic(settings_path, &updated)?;
     let privacy_path = privacy_path_for(settings_path);
     save_privacy_atomic(&privacy_path, &outcome.privacy)?;
+    let flag_path = resolve_firstboot_flag_path(settings_path);
+    if fs::symlink_metadata(&flag_path).is_ok() {
+        // Best-effort if the flag lives in a read-only system drop-in (/etc/wcos);
+        // privacy.conf already records oobe_completed = true so OOBE will not re-open.
+        let _ = mark_firstboot_completed(&flag_path, outcome);
+    }
     Ok(updated)
 }
 
@@ -445,6 +696,8 @@ pub struct OobePanel {
     state: Rc<RefCell<OobeState>>,
     current: Rc<RefCell<Settings>>,
     theme_buttons: Rc<RefCell<Vec<(Theme, gtk::ToggleButton)>>>,
+    username_entry: gtk::Entry,
+    account_status: gtk::Label,
     diag_sw: gtk::Switch,
     cloud_sw: gtk::Switch,
     loc_sw: gtk::Switch,
@@ -562,38 +815,88 @@ impl OobePanel {
         t_outer.append(&t_footer);
         stack.add_named(&t_outer, Some("theme"));
 
-        // ── Screen 1: Privacy & Updates ──────────────────────────────────
+        // ── Screen 2: Local Account & Update-Check Opt-Out ───────────────
+        let a_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        a_page.set_margin_top(18);
+        a_page.set_margin_bottom(18);
+        a_page.set_margin_start(22);
+        a_page.set_margin_end(22);
+
+        let acct_heading = section_heading("Local account");
+        let acct_note = body_label(
+            "Your account stays on this computer. No online account, email address, or internet connection is required.",
+        );
+        a_page.append(&acct_heading);
+        a_page.append(&acct_note);
+
+        let user_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let user_lbl = gtk::Label::new(Some("Local username"));
+        user_lbl.set_xalign(0.0);
+        let username_entry = gtk::Entry::new();
+        username_entry.set_hexpand(true);
+        username_entry.set_text(&local_account_label());
+        username_entry
+            .update_property(&[gtk::accessible::Property::Label("Local account username")]);
+        user_row.append(&user_lbl);
+        user_row.append(&username_entry);
+        a_page.append(&user_row);
+
+        let account_status = body_label("");
+        account_status.add_css_class("wcos-app-sub");
+        account_status.set_visible(false);
+        a_page.append(&account_status);
+
+        a_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let upd_heading = section_heading("Update checks");
+        let upd_intro = body_label(
+            "Anonymous update checks stay on by default so you get security fixes without sharing personal data. Turn this off to opt out now, or change it anytime in Settings.",
+        );
+        a_page.append(&upd_heading);
+        a_page.append(&upd_intro);
+        let upd_sw = add_privacy_row(&a_page, &UPDATES_ITEM);
+
+        let a_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&a_page)
+            .build();
+
+        let a_footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        a_footer.set_margin_top(8);
+        a_footer.set_margin_bottom(14);
+        a_footer.set_margin_start(22);
+        a_footer.set_margin_end(22);
+        let a_back_btn = gtk::Button::with_label("Back");
+        let a_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        a_spacer.set_hexpand(true);
+        let account_continue_btn = gtk::Button::with_label("Continue");
+        account_continue_btn.add_css_class("wcos-primary");
+        a_footer.append(&a_back_btn);
+        a_footer.append(&a_spacer);
+        a_footer.append(&account_continue_btn);
+
+        let a_outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        a_outer.append(&a_scroll);
+        a_outer.append(&a_footer);
+        stack.add_named(&a_outer, Some("account"));
+
+        // ── Screen 3: Privacy choices ────────────────────────────────────
         let p_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
         p_page.set_margin_top(18);
         p_page.set_margin_bottom(18);
         p_page.set_margin_start(22);
         p_page.set_margin_end(22);
 
-        let acct_heading = section_heading("Local account ready");
-        let acct_note = body_label(&format!(
-            "Signed in locally as {}. No online account, email address, or internet connection is required.",
-            local_account_label()
-        ));
-        acct_note.set_wrap(true);
-        p_page.append(&acct_heading);
-        p_page.append(&acct_note);
-
         let priv_heading = section_heading("Privacy choices");
         let priv_intro = body_label(
             "Every data-sharing switch starts off. Press Continue without changing anything to share nothing.",
         );
-        priv_intro.set_wrap(true);
         p_page.append(&priv_heading);
         p_page.append(&priv_intro);
 
         let diag_sw = add_privacy_row(&p_page, &DATA_SHARING_ITEMS[0]);
         let cloud_sw = add_privacy_row(&p_page, &DATA_SHARING_ITEMS[1]);
         let loc_sw = add_privacy_row(&p_page, &DATA_SHARING_ITEMS[2]);
-
-        p_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let upd_heading = section_heading("Updates");
-        p_page.append(&upd_heading);
-        let upd_sw = add_privacy_row(&p_page, &UPDATES_ITEM);
 
         let p_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -779,16 +1082,27 @@ impl OobePanel {
         }
         {
             let st = state.clone();
+            let sy = syncing.clone();
+            let ast = account_status.clone();
+            username_entry.connect_changed(move |entry| {
+                if !sy.get() {
+                    st.borrow_mut().privacy.local_username = entry.text().to_string();
+                    ast.set_visible(false);
+                }
+            });
+        }
+        {
+            let st = state.clone();
             let stk = stack.clone();
-            let cont = continue_btn.clone();
+            let acont = account_continue_btn.clone();
             let w = win.clone();
             theme_continue_btn.connect_clicked(move |_| {
                 st.borrow_mut().continue_from_theme();
-                stk.set_visible_child_name("privacy");
-                println!("WCOS-SHELL-OOBE-STEP privacy");
+                stk.set_visible_child_name("account");
+                println!("WCOS-SHELL-OOBE-STEP account");
                 let _ = io::stdout().flush();
-                w.set_default_widget(Some(&cont));
-                gtk::prelude::GtkWindowExt::set_focus(&w, Some(&cont));
+                w.set_default_widget(Some(&acont));
+                gtk::prelude::GtkWindowExt::set_focus(&w, Some(&acont));
             });
         }
         {
@@ -796,11 +1110,46 @@ impl OobePanel {
             let stk = stack.clone();
             let tcont = theme_continue_btn.clone();
             let w = win.clone();
-            p_back_btn.connect_clicked(move |_| {
+            a_back_btn.connect_clicked(move |_| {
                 st.borrow_mut().back_to_theme();
                 stk.set_visible_child_name("theme");
                 w.set_default_widget(Some(&tcont));
                 gtk::prelude::GtkWindowExt::set_focus(&w, Some(&tcont));
+            });
+        }
+        {
+            let st = state.clone();
+            let stk = stack.clone();
+            let cont = continue_btn.clone();
+            let ast = account_status.clone();
+            let w = win.clone();
+            account_continue_btn.connect_clicked(move |_| {
+                match st.borrow_mut().continue_from_account() {
+                    Ok(()) => {
+                        ast.set_visible(false);
+                        stk.set_visible_child_name("privacy");
+                        println!("WCOS-SHELL-OOBE-STEP privacy");
+                        let _ = io::stdout().flush();
+                        w.set_default_widget(Some(&cont));
+                        gtk::prelude::GtkWindowExt::set_focus(&w, Some(&cont));
+                    }
+                    Err(msg) => {
+                        ast.set_text(msg);
+                        ast.set_visible(true);
+                    }
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let stk = stack.clone();
+            let acont = account_continue_btn.clone();
+            let w = win.clone();
+            p_back_btn.connect_clicked(move |_| {
+                st.borrow_mut().back_to_account();
+                stk.set_visible_child_name("account");
+                w.set_default_widget(Some(&acont));
+                gtk::prelude::GtkWindowExt::set_focus(&w, Some(&acont));
             });
         }
 
@@ -896,8 +1245,10 @@ impl OobePanel {
                         *cur.borrow_mut() = updated.clone();
                         cb(updated);
                         println!(
-                            "WCOS-SHELL-OOBE-DONE theme={} search={} clicks={}",
+                            "WCOS-SHELL-OOBE-DONE theme={} user={} updates={} search={} clicks={}",
                             outcome.theme.name(),
+                            outcome.privacy.local_username,
+                            outcome.privacy.anonymous_update_checks,
                             outcome.search_provider.to_setting_value(),
                             outcome.clicks
                         );
@@ -925,8 +1276,10 @@ impl OobePanel {
                                 *cur.borrow_mut() = updated.clone();
                                 cb(updated);
                                 println!(
-                                    "WCOS-SHELL-OOBE-DONE theme={} search={} clicks={}",
+                                    "WCOS-SHELL-OOBE-DONE theme={} user={} updates={} search={} clicks={}",
                                     outcome.theme.name(),
+                                    outcome.privacy.local_username,
+                                    outcome.privacy.anonymous_update_checks,
                                     outcome.search_provider.to_setting_value(),
                                     outcome.clicks
                                 );
@@ -948,6 +1301,8 @@ impl OobePanel {
             state,
             current,
             theme_buttons,
+            username_entry,
+            account_status,
             diag_sw,
             cloud_sw,
             loc_sw,
@@ -962,8 +1317,12 @@ impl OobePanel {
     }
 
     pub fn show(&self, current: &Settings) {
+        self.show_with_prefill(current, None);
+    }
+
+    pub fn show_with_prefill(&self, current: &Settings, prefill: Option<&FirstBootFlag>) {
         *self.current.borrow_mut() = current.clone();
-        self.reset_to_defaults();
+        self.reset_to_defaults(prefill);
         if let Some(d) = gdk::Display::default() {
             if let Some(m) = d
                 .monitors()
@@ -984,16 +1343,25 @@ impl OobePanel {
         let _ = io::stdout().flush();
     }
 
-    fn reset_to_defaults(&self) {
+    fn reset_to_defaults(&self, prefill: Option<&FirstBootFlag>) {
         self.syncing.set(true);
-        *self.state.borrow_mut() = OobeState::default();
-        for (theme, btn) in self.theme_buttons.borrow().iter() {
-            btn.set_active(*theme == Theme::Aurora);
+        let mut fresh = OobeState::default();
+        if let Some(flag) = prefill {
+            fresh.apply_firstboot_flag(flag);
         }
+        let target_theme = fresh.theme;
+        let target_user = fresh.privacy.local_username.clone();
+        let target_updates = fresh.privacy.anonymous_update_checks;
+        *self.state.borrow_mut() = fresh;
+        for (theme, btn) in self.theme_buttons.borrow().iter() {
+            btn.set_active(*theme == target_theme);
+        }
+        self.username_entry.set_text(&target_user);
+        self.account_status.set_visible(false);
         self.diag_sw.set_active(false);
         self.cloud_sw.set_active(false);
         self.loc_sw.set_active(false);
-        self.upd_sw.set_active(true);
+        self.upd_sw.set_active(target_updates);
         for (_, btn) in self.choice_buttons.borrow().iter() {
             btn.set_active(false);
         }
@@ -1152,6 +1520,8 @@ mod tests {
         assert_eq!(state.theme, Theme::Aurora);
         state.select_theme(Theme::GlassSilk);
         state.continue_from_theme();
+        assert_eq!(state.step, OobeStep::Account);
+        state.continue_from_account().unwrap();
         assert_eq!(state.step, OobeStep::Privacy);
         state.continue_from_privacy();
         assert_eq!(state.step, OobeStep::Search);
@@ -1159,7 +1529,7 @@ mod tests {
         let outcome = state.finish_with_choice().unwrap();
         assert_eq!(outcome.theme, Theme::GlassSilk);
         assert_eq!(outcome.search_provider, SearchProvider::Builtin("ddg"));
-        assert!(outcome.clicks < MAX_OOBE_CLICKS);
+        assert!(outcome.clicks <= MAX_OOBE_CLICKS);
     }
 
     #[test]
@@ -1175,18 +1545,22 @@ mod tests {
 
         // Click 1: Continue on Theme (Aurora preselected).
         state.continue_from_theme();
+        assert_eq!(state.step, OobeStep::Account);
+
+        // Click 2: Continue on Local Account & Updates without changing defaults.
+        state.continue_from_account().unwrap();
         assert_eq!(state.step, OobeStep::Privacy);
 
-        // Click 2: Continue on Privacy without touching any switch.
+        // Click 3: Continue on Privacy without touching any switch.
         state.continue_from_privacy();
         assert_eq!(state.step, OobeStep::Search);
 
-        // Click 3: Decide later on Search.
+        // Click 4: Decide later on Search.
         let outcome = state.decide_later();
-        assert!(std::hint::black_box(3usize) <= MAX_OOBE_SCREENS);
+        assert!(std::hint::black_box(4usize) <= MAX_OOBE_SCREENS);
         assert!(outcome.clicks <= MAX_DEFAULT_PATH_CLICKS);
         assert!(outcome.clicks <= MAX_OOBE_CLICKS);
-        assert_eq!(outcome.clicks, 3);
+        assert_eq!(outcome.clicks, 4);
         assert_eq!(outcome.theme, Theme::Aurora);
         assert!(outcome.privacy.all_data_sharing_off());
         assert!(outcome.privacy.anonymous_update_checks);
@@ -1242,7 +1616,9 @@ mod tests {
         let mut state = OobeState::default();
         state.select_theme(Theme::DuskRidges);
         state.continue_from_theme();
+        state.privacy.local_username = "tester".to_string();
         state.privacy.anonymous_update_checks = false; // user opts out of updates
+        state.continue_from_account().unwrap();
         state.continue_from_privacy();
         state.search = SearchSelection::Builtin("brave");
         let outcome = state.finish_with_choice().unwrap();
@@ -1304,5 +1680,91 @@ mod tests {
         }
         assert!(should_close_on_key(gdk::Key::Escape));
         assert!(!should_close_on_key(gdk::Key::Return));
+    }
+
+    #[test]
+    fn local_account_validation_rejects_emails_and_reserved_names() {
+        assert_eq!(validate_local_username("tjt5560").unwrap(), "tjt5560");
+        assert_eq!(validate_local_username("alice_01").unwrap(), "alice_01");
+        assert!(validate_local_username("").is_err());
+        assert!(validate_local_username("user@example.com").is_err());
+        assert!(validate_local_username("Upper").is_err());
+        assert!(validate_local_username("root").is_err());
+        assert!(validate_local_username("a".repeat(33).as_str()).is_err());
+    }
+
+    #[test]
+    fn firstboot_flag_auto_launch_reads_prefill_and_clears_on_completion() {
+        let dir = std::env::temp_dir().join(format!("wcos-oobe-fb-flag-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let shell_conf = dir.join("shell.conf");
+        let flag_path = dir.join("firstboot_oobe.json");
+        fs::write(
+            &flag_path,
+            r#"{
+  "schema_version": 1,
+  "oobe_pending": true,
+  "offline_mode": true,
+  "account_type": "local",
+  "username": "tjt5560",
+  "theme": "dusk-ridges",
+  "privacy": {
+    "diagnostic_reports": false,
+    "security_cloud_lookups": false,
+    "security_sample_upload": false,
+    "location_services": false,
+    "ads_and_promotions": false,
+    "bundled_third_party_apps": false,
+    "anonymous_update_checks": false
+  },
+  "search": { "choice": "none", "custom_url": "" }
+}"#,
+        )
+        .unwrap();
+
+        let (resolved, flag) =
+            should_auto_launch(&shell_conf).expect("pending flag must trigger OOBE");
+        assert_eq!(resolved, flag_path);
+        assert!(flag.oobe_pending);
+        assert_eq!(flag.username, "tjt5560");
+        assert_eq!(flag.theme, Theme::DuskRidges);
+        assert!(!flag.anonymous_update_checks);
+
+        let mut state = OobeState::default();
+        state.apply_firstboot_flag(&flag);
+        state.continue_from_theme();
+        state.continue_from_account().unwrap();
+        state.continue_from_privacy();
+        let outcome = state.decide_later();
+        persist_outcome(&shell_conf, &Settings::default(), &outcome).unwrap();
+
+        assert!(read_firstboot_flag(&flag_path).is_none());
+        assert!(should_auto_launch(&shell_conf).is_none());
+        let mode = fs::metadata(&flag_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let updated_json = fs::read_to_string(&flag_path).unwrap();
+        assert!(updated_json.contains("\"oobe_pending\": false"));
+        assert!(updated_json.contains("\"username\": \"tjt5560\""));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn firstboot_flag_refuses_symlinks_and_corrupt_json() {
+        let dir = std::env::temp_dir().join(format!("wcos-oobe-fb-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.json");
+        fs::write(&real, r#"{"schema_version": 1, "oobe_pending": true}"#).unwrap();
+        let link = dir.join("firstboot_oobe.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_firstboot_flag(&link).is_none());
+
+        let corrupt = dir.join("corrupt.json");
+        fs::write(&corrupt, "{not json").unwrap();
+        assert!(read_firstboot_flag(&corrupt).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Headless labwc live verification for the 3-screen First-Boot OOBE UI
-(Theme Choice -> Privacy & Updates -> Search Provider Choice).
+"""Headless labwc live verification for the 4-screen First-Boot OOBE UI
+(Theme Choice -> Local Account & Updates -> Privacy -> Search Provider Choice)
+plus `firstboot_oobe.json` auto-launch detection and one-shot flag clearing.
 
 Verifies docs/design/DESKTOP_THEMES.md, installer/M1_SPEC.md criteria 11-13 & ADR-0005
 against the real compiled `wcos-shell`:
@@ -226,6 +227,31 @@ def main() -> int:
             raise AssertionError("labwc did not create a Wayland socket")
         env["WAYLAND_DISPLAY"] = wl_sock
 
+        # ── Flow 1: firstboot_oobe.json auto-launch + 4-click default path ──
+        firstboot_flag = cfg_dir / "firstboot_oobe.json"
+        firstboot_flag.write_text(
+            '{\n'
+            '  "schema_version": 1,\n'
+            '  "oobe_pending": true,\n'
+            '  "offline_mode": true,\n'
+            '  "account_type": "local",\n'
+            '  "username": "tjt5560",\n'
+            '  "theme": "aurora",\n'
+            '  "privacy": {\n'
+            '    "diagnostic_reports": false,\n'
+            '    "security_cloud_lookups": false,\n'
+            '    "security_sample_upload": false,\n'
+            '    "location_services": false,\n'
+            '    "ads_and_promotions": false,\n'
+            '    "bundled_third_party_apps": false,\n'
+            '    "anonymous_update_checks": true\n'
+            '  },\n'
+            '  "search": { "choice": "none", "custom_url": "" }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        env["WCOS_FIRSTBOOT_OOBE_PATH"] = str(firstboot_flag)
+
         cmd = [str(args.shell_bin)]
         if use_strace:
             cmd = ["strace", "-f", "-e", "trace=network", "-o", str(strace_log), *cmd]
@@ -236,40 +262,36 @@ def main() -> int:
             stdout=shell_fh,
             stderr=subprocess.STDOUT,
         )
-        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-READY ", 0)
-
-        # ── Flow 1: 3-click default path (Theme -> Privacy -> Search -> Decide later) ──
-        r = subprocess.run(
-            [str(args.shell_bin), "--show-oobe"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if r.returncode != 0:
-            raise AssertionError(f"--show-oobe failed ({r.returncode}): {r.stderr}")
-        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-OPEN", off)
+        _, ready_off = wait_for_prefix(shell_log, "WCOS-SHELL-READY ", 0)
+        _, al_off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-AUTOLAUNCH", 0)
+        _, open_off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-OPEN", 0)
+        off = max(ready_off, al_off, open_off)
         time.sleep(2.2 if use_strace else 0.8)
+
+        # Click 1: Return activates Continue on Theme screen (Aurora preselected).
+        send_keys(env, "-k", "Return")
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP account", off)
+        time.sleep(0.8 if use_strace else 0.4)
 
         if args.save_screenshot and shutil.which("grim"):
             subprocess.run(["grim", str(args.save_screenshot)], env=env, check=True)
 
-        # Click 1: Return activates Continue on Theme screen (Aurora preselected).
+        # Click 2: Return activates Continue on Local Account & Updates screen (tjt5560, updates=true).
         send_keys(env, "-k", "Return")
         _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP privacy", off)
         time.sleep(0.6 if use_strace else 0.35)
 
-        # Click 2: Return activates Continue on Privacy screen.
+        # Click 3: Return activates Continue on Privacy screen.
         send_keys(env, "-k", "Return")
         _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP search", off)
         time.sleep(0.6 if use_strace else 0.35)
 
-        # Click 3: Return activates Decide later on Search screen.
+        # Click 4: Return activates Decide later on Search screen.
         send_keys(env, "-k", "Return")
         done_line, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-DONE ", off)
-        if done_line != "WCOS-SHELL-OOBE-DONE theme=aurora search=none clicks=3":
-            raise AssertionError(f"unexpected OOBE done line: {done_line!r}")
+        expected_done1 = "WCOS-SHELL-OOBE-DONE theme=aurora user=tjt5560 updates=true search=none clicks=4"
+        if done_line != expected_done1:
+            raise AssertionError(f"unexpected OOBE done line: {done_line!r} (expected {expected_done1!r})")
 
         shell_conf = (cfg_dir / "shell.conf").read_text(encoding="utf-8")
         for expected in ("theme = aurora", "search_provider = none"):
@@ -283,6 +305,8 @@ def main() -> int:
         priv_text = priv_path.read_text(encoding="utf-8")
         for expected in (
             "oobe_completed = true",
+            "account_type = local",
+            "local_username = tjt5560",
             "diagnostic_reports = false",
             "security_cloud_lookups = false",
             "location_services = false",
@@ -291,7 +315,14 @@ def main() -> int:
             if expected not in priv_text:
                 raise AssertionError(f"privacy.conf missing {expected!r}:\n{priv_text}")
 
-        # ── Flow 2: Live theme preview & selection (Glass Silk) ──
+        fb_mode = stat.S_IMODE(firstboot_flag.stat().st_mode)
+        if fb_mode != 0o600:
+            raise AssertionError(f"firstboot_oobe.json mode {oct(fb_mode)}, expected 0o600")
+        fb_after = firstboot_flag.read_text(encoding="utf-8")
+        if '"oobe_pending": false' not in fb_after:
+            raise AssertionError(f"firstboot_oobe.json not marked completed:\n{fb_after}")
+
+        # ── Flow 2: Live theme preview (Glass Silk) + Update-Check Opt-Out ──
         r2 = subprocess.run(
             [str(args.shell_bin), "--show-oobe"],
             env=env,
@@ -310,28 +341,47 @@ def main() -> int:
         send_keys(env, "-k", "Tab")
         send_keys(env, "-k", "space")
         _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-THEME glass-silk", off)
-        # Verify live desktop preview emitted theme switch without restart.
         log_so_far = shell_log.read_text(encoding="utf-8", errors="replace")
         if "WCOS-SHELL-THEME glass-silk" not in log_so_far:
             raise AssertionError(f"expected live desktop theme preview for glass-silk:\n{log_so_far}")
 
-        # Tab x 2 back to Continue -> Privacy -> Search -> Decide later (total 4 clicks <= 6).
+        # Tab x 2 back to Continue -> Account screen.
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "Return")
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP account", off)
+        time.sleep(0.5 if use_strace else 0.3)
+
+        # Forward Tab from Continue wraps: username Entry (1) -> Update checks switch (2);
+        # Space toggles GtkSwitch OFF (opt out); then Tab -> 'What is sent' (1) -> Back (2) -> Continue (3).
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "space")
+        send_keys(env, "-k", "Tab")
         send_keys(env, "-k", "Tab")
         send_keys(env, "-k", "Tab")
         send_keys(env, "-k", "Return")
         _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP privacy", off)
         time.sleep(0.5 if use_strace else 0.3)
+
         send_keys(env, "-k", "Return")
         _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP search", off)
         time.sleep(0.5 if use_strace else 0.3)
+
         send_keys(env, "-k", "Return")
         done2, _ = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-DONE ", off)
-        if done2 != "WCOS-SHELL-OOBE-DONE theme=glass-silk search=none clicks=4":
+        if not (
+            done2.startswith("WCOS-SHELL-OOBE-DONE theme=glass-silk ")
+            and "updates=false search=none clicks=5" in done2
+        ):
             raise AssertionError(f"unexpected Flow 2 OOBE done line: {done2!r}")
 
         shell_conf2 = (cfg_dir / "shell.conf").read_text(encoding="utf-8")
         if "theme = glass-silk" not in shell_conf2:
             raise AssertionError(f"shell.conf missing theme = glass-silk:\n{shell_conf2}")
+        priv_text2 = priv_path.read_text(encoding="utf-8")
+        if "anonymous_update_checks = false" not in priv_text2:
+            raise AssertionError(f"privacy.conf missing opt-out anonymous_update_checks = false:\n{priv_text2}")
 
         log_text = shell_log.read_text(encoding="utf-8", errors="replace")
         bad = BAD_LOG_RE.search(log_text)
@@ -340,14 +390,32 @@ def main() -> int:
 
         kill_pg(shell_proc, shell_pgid)
         shell_proc = None
+
+        # ── Flow 3: Second startup must NOT auto-launch OOBE after completion ──
+        shell_log2 = tmp / "shell-second-boot.log"
+        with open(shell_log2, "w", encoding="utf-8") as fh2:
+            shell_proc, shell_pgid = spawn_pg(
+                [str(args.shell_bin)],
+                env=env,
+                stdout=fh2,
+                stderr=subprocess.STDOUT,
+            )
+            wait_for_prefix(shell_log2, "WCOS-SHELL-READY ", 0)
+            time.sleep(0.7)
+            kill_pg(shell_proc, shell_pgid)
+            shell_proc = None
+        boot2_text = shell_log2.read_text(encoding="utf-8", errors="replace")
+        if "WCOS-SHELL-OOBE-AUTOLAUNCH" in boot2_text or "WCOS-SHELL-OOBE-OPEN" in boot2_text:
+            raise AssertionError(f"OOBE unexpectedly re-launched on second boot:\n{boot2_text}")
+
         if use_strace and strace_log.exists():
             m = NET_BAD_RE.search(strace_log.read_text(encoding="utf-8", errors="replace"))
             if m:
                 raise AssertionError(f"unexpected network syscall: {m.group(0)!r}")
 
         print(
-            "OOBE-LIVE: PASS (3-screen Theme->Privacy->Search, 3-click default + live Glass Silk preview, "
-            "all data-sharing off, updates on, search=none, 0 warnings, 0 network)"
+            "OOBE-LIVE: PASS (4-screen Theme->Account->Privacy->Search, firstboot_oobe.json auto-launch + "
+            "one-shot clear, 4-click default + Glass Silk preview + update-check opt-out, 0 warnings, 0 network)"
         )
         return 0
     finally:
