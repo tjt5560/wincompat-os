@@ -4,6 +4,10 @@
 sockets, and the window list on a real headless labwc when it is installed."""
 import contextlib
 import glob
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
 import io
 import os
 import pathlib
@@ -14,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "compat/apps/desktop"))
@@ -200,6 +205,148 @@ class Host(unittest.TestCase):
                                      "opt/wcos/appdirs/notepadpp-x64/plugins/a.dll", "usr/local/sbin/wcos-npp"])
             self.assertTrue(os.access(tmp / "p/usr/local/sbin/wcos-npp", os.X_OK))
 
+
+
+def _load_wcos_open():
+    loader = importlib.machinery.SourceFileLoader("wcos_open_npp_contract", str(ROOT / "compat/launcher/wcos-open"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+sys.path.insert(0, str(ROOT / "compat/apps"))
+import desktop_metadata as dm  # noqa: E402
+
+
+class Phase3Exit2RegisterContract(unittest.TestCase):
+    """Host-only end-to-end contract connecting wcos-open register -> desktop_metadata -> Phase 3 Exit 2 Notepad++."""
+
+    def setUp(self):
+        self.O = _load_wcos_open()
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="wcos-npp-reg-"))
+        self.data_home = self.tmp / "xdg-data"
+
+        self.x64_dir = self.tmp / "npp64"
+        self.x64_dir.mkdir()
+        self.npp64 = self.x64_dir / "notepad++.exe"
+        self.npp64.write_bytes(b"MZ-npp-x64-contract")
+        self.sha64 = hashlib.sha256(self.npp64.read_bytes()).hexdigest()
+
+        self.x86_dir = self.tmp / "npp86"
+        self.x86_dir.mkdir()
+        self.npp86 = self.x86_dir / "notepad++.exe"
+        self.npp86.write_bytes(b"MZ-npp-x86-contract")
+        self.sha86 = hashlib.sha256(self.npp86.read_bytes()).hexdigest()
+
+        self.apps = [
+            {
+                "id": "notepadpp-x64-8.9.9.1",
+                "name": "Notepad++",
+                "exe": "notepad++.exe",
+                "sha256": self.sha64,
+                "kind": "gui",
+                "status": "works",
+                "label": "Works",
+                "summary": "Tested and works.",
+                "alternative": None,
+            },
+            {
+                "id": "notepadpp-x86-8.9.9.1",
+                "name": "Notepad++ (32-bit)",
+                "exe": "notepad++.exe",
+                "sha256": self.sha86,
+                "kind": "gui",
+                "status": "works",
+                "label": "Works",
+                "summary": "Tested and works.",
+                "alternative": None,
+            },
+        ]
+        self.by_id = {a["id"]: a for a in self.apps}
+        self.data = self.tmp / "compat_center.json"
+        self.data.write_text(json.dumps({"format": 1, "apps": self.apps}), encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_open(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.O, "DATA", str(self.data)),              mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.data_home)}),              contextlib.redirect_stdout(out),              contextlib.redirect_stderr(err):
+            rc = self.O.main(list(args))
+        raw = out.getvalue().strip()
+        return rc, (json.loads(raw) if raw else None), err.getvalue()
+
+    def test_wcos_open_register_links_npp_desktop_entry_to_compositor_and_lifecycle(self):
+        rc, ev, err = self._run_open("register", "--json", str(self.npp64))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual((ev["event"], ev["app_id"], ev["startup_wm_class"]),
+                         ("registered", "notepadpp-x64-8.9.9.1", "notepad++.exe"))
+        self.assertIn("text/plain", ev["mime_types"])
+
+        apps_dir = self.data_home / "applications"
+        installed = dm.parse_installed_desktop_entries(apps_dir)
+        self.assertEqual(len(installed), 1)
+        desktop_txt = pathlib.Path(ev["desktop_file"]).read_text(encoding="utf-8")
+        self.assertEqual(dm.validate_desktop_entry(desktop_txt, self.by_id), [])
+        self.assertIn(f"Exec=/usr/bin/wcos-open start {self.npp64} %f", desktop_txt)
+
+        # Compositor window reported by labwc matches both guest_npp.judge_compositor and installed .desktop
+        raw_title = r"Z:\opt\wcos-npp\npp-hello.txt - Notepad++"
+        win = {"title": raw_title, "app_id": ev["startup_wm_class"]}
+        self.assertEqual(guest.judge_compositor([win]), [])
+        matched = dm.match_window_to_installed(win, installed)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["X-WCOS-App"], "notepadpp-x64-8.9.9.1")
+
+        # Full Phase 3 Exit 2 lifecycle (open -> move -> minimize -> restore -> maximize -> unmaximize -> close)
+        tr = dm.WindowLifecycleTracker()
+        tr.open_window(1, ev["startup_wm_class"], raw_title, geometry=(80, 60, 960, 640))
+        tr.set_states(1, {"activated"})
+        tr.set_geometry(1, 200, 120, 960, 640)
+        tr.set_states(1, {"minimized"})
+        tr.set_states(1, {"activated"})
+        tr.set_states(1, {"activated", "maximized"})
+        tr.set_geometry(1, 0, 0, 1280, 748)
+        tr.set_states(1, {"activated"})
+        tr.close_window(1)
+        self.assertEqual(dm.judge_phase3_exit2_lifecycle(tr, ev["startup_wm_class"], "npp-hello.txt - Notepad++"), [])
+        self.assertEqual(guest.judge_gone([OTHER], tr.active_windows()), [])
+
+        # Unregister removes .desktop and breaks match cleanly
+        rc2, ev2, err2 = self._run_open("unregister", "--json", "notepadpp-x64-8.9.9.1")
+        self.assertEqual((rc2, err2, ev2["removed"]), (0, "", True))
+        self.assertEqual(dm.parse_installed_desktop_entries(apps_dir), [])
+        self.assertIsNone(dm.match_window_to_installed(win, []))
+
+    def test_registered_npp_x64_and_x86_disambiguate_under_compositor_check(self):
+        rc1, ev1, _ = self._run_open("register", "--json", "--id", "notepadpp-x64-8.9.9.1", str(self.npp64))
+        rc2, ev2, _ = self._run_open("register", "--json", "--id", "notepadpp-x86-8.9.9.1", str(self.npp86))
+        self.assertEqual((rc1, rc2), (0, 0))
+        self.assertEqual(ev1["startup_wm_class"], ev2["startup_wm_class"])
+
+        installed = dm.parse_installed_desktop_entries(self.data_home / "applications")
+        win = {"title": r"Z:\opt\wcos-npp\npp-hello.txt - Notepad++", "app_id": "notepad++.exe"}
+        self.assertEqual(guest.judge_compositor([win]), [])
+        self.assertIsNone(dm.match_window_to_installed(win, installed))
+        m64 = dm.match_window_to_installed(win, installed, exe_path_hint=str(self.npp64))
+        m86 = dm.match_window_to_installed(win, installed, exe_path_hint=str(self.npp86))
+        self.assertEqual((m64["X-WCOS-App"], m86["X-WCOS-App"]), ("notepadpp-x64-8.9.9.1", "notepadpp-x86-8.9.9.1"))
+
+    def test_registered_npp_lifecycle_rejects_ghost_window_and_spoofed_app_id(self):
+        rc, ev, _ = self._run_open("register", "--json", str(self.npp64))
+        self.assertEqual(rc, 0)
+        installed = dm.parse_installed_desktop_entries(self.data_home / "applications")
+
+        # Spoofed app_id carrying Notepad++ title must never match the registered entry
+        spoof = {"title": "npp-hello.txt - Notepad++", "app_id": "fake.exe"}
+        self.assertIsNone(dm.match_window_to_installed(spoof, installed))
+
+        # Unclosed Notepad++ window fails both Phase 3 Exit 2 lifecycle and guest_npp.judge_gone
+        tr = dm.WindowLifecycleTracker()
+        tr.open_window(1, ev["startup_wm_class"], "npp-hello.txt - Notepad++", geometry=(40, 40, 800, 600))
+        self.assertTrue(dm.judge_phase3_exit2_lifecycle(tr, ev["startup_wm_class"], "npp-hello.txt - Notepad++"))
+        self.assertTrue(guest.judge_gone([OTHER], tr.active_windows()))
 
 if __name__ == "__main__":
     result = unittest.main(exit=False).result
