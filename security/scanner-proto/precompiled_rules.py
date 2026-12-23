@@ -28,6 +28,7 @@ import secrets
 import stat
 import sys
 import tempfile
+import time
 from typing import Any, Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -728,6 +729,65 @@ def load_rules_with_fallback(
     }
 
 
+def build_pack_for_store(
+    store_dir: str,
+    out_dir: str,
+    *,
+    key_id: str,
+    sign_fn: Callable[[bytes], bytes],
+    keys: dict[str, bytes],
+    yara_build: str | None = None,
+    now: Callable[[], float] | None = None,
+) -> dict[str, Any]:
+    """Build and sign a precompiled YARA pack for the active verified slot in a DefinitionStore."""
+    store = defs.DefinitionStore(store_dir, keys, now=now or time.time)
+    active = store.active()
+    meta = build_pack(
+        active["dir"],
+        out_dir,
+        key_id=key_id,
+        sign_fn=sign_fn,
+        keys=keys,
+        yara_build=yara_build,
+    )
+    return {
+        "slot": active["slot"],
+        "defs_dir": active["dir"],
+        "fell_back": active["fell_back"],
+        "stale": active["stale"],
+        "meta": meta,
+    }
+
+
+def load_store_rules_with_fallback(
+    store_dir: str,
+    keys: dict[str, bytes],
+    *,
+    pack_dir: str | None = None,
+    skip_record_path: str | None = None,
+    yara_build: str | None = None,
+    loader_fn: Callable[[int], Any] | None = None,
+    now: Callable[[], float] | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """Resolve the verified active DefinitionStore slot and load rules via precompiled pack or source fallback."""
+    store = defs.DefinitionStore(store_dir, keys, now=now or time.time)
+    active = store.active()
+    rules, info = load_rules_with_fallback(
+        active["dir"],
+        keys,
+        pack_dir=pack_dir,
+        skip_record_path=skip_record_path,
+        yara_build=yara_build,
+        loader_fn=loader_fn,
+    )
+    info = dict(info)
+    info["slot"] = active["slot"]
+    info["defs_dir"] = active["dir"]
+    info["hashes"] = active["hashes"]
+    info["store_fell_back"] = active["fell_back"]
+    info["stale"] = active["stale"]
+    return rules, info
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Build or verify WCOS precompiled YARA rule packs (host-only)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -757,6 +817,14 @@ def main(argv: list[str] | None = None) -> int:
     p_load.add_argument("--pack", default=None, help="Optional compiled pack directory")
     p_load.add_argument("--keys", required=True, help="Trusted public keys directory")
     p_load.add_argument("--skip-record", default=None, help="Optional bad-pack skip record file path")
+
+    p_store_load = sub.add_parser(
+        "store-load-check", help="Run load_store_rules_with_fallback against a DefinitionStore and optional pack"
+    )
+    p_store_load.add_argument("--store", required=True, help="DefinitionStore root directory")
+    p_store_load.add_argument("--pack", default=None, help="Optional compiled pack directory")
+    p_store_load.add_argument("--keys", required=True, help="Trusted public keys directory")
+    p_store_load.add_argument("--skip-record", default=None, help="Optional bad-pack skip record file path")
 
     args = ap.parse_args(argv)
     try:
@@ -808,6 +876,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "load-check":
             _, info = load_rules_with_fallback(
                 args.source,
+                keys,
+                pack_dir=args.pack,
+                skip_record_path=args.skip_record,
+            )
+            print(json.dumps(info, indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "store-load-check":
+            _, info = load_store_rules_with_fallback(
+                args.store,
                 keys,
                 pack_dir=args.pack,
                 skip_record_path=args.skip_record,

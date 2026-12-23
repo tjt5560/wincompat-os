@@ -771,5 +771,91 @@ class PrecompiledRulesTests(unittest.TestCase):
         self.assertEqual(rc_corrupt, 2)
         self.assertIn("corrupt", buf_err4.getvalue())
 
+    def test_definition_store_build_load_upgrade_fallback_and_cli(self):
+        store_dir = os.path.join(self.tmp, "defs-store")
+        store = defs.DefinitionStore(store_dir, self.keys)
+        store.apply(self.defs_dir)
+
+        # 1. Build signed pack for active store slot and load via store helper
+        built = pr.build_pack_for_store(
+            store_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+        self.assertEqual(built["slot"], "A")
+        self.assertFalse(built["fell_back"])
+
+        rules, info = pr.load_store_rules_with_fallback(store_dir, self.keys, pack_dir=self.pack_dir)
+        self.assertEqual(info["source"], "precompiled")
+        self.assertEqual(info["slot"], "A")
+        self.assertEqual(_match_names(rules, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
+
+        # 2. CLI store-load-check reports precompiled cleanly
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", buf_out), mock.patch.object(sys, "stderr", buf_err):
+            rc = pr.main(["store-load-check", "--store", store_dir, "--pack", self.pack_dir, "--keys", self.keys_dir])
+        self.assertEqual(rc, 0, buf_err.getvalue())
+        cli_info = json.loads(buf_out.getvalue())
+        self.assertEqual(cli_info["source"], "precompiled")
+        self.assertEqual(cli_info["slot"], "A")
+
+        # 3. Upgrade store to seq 22 while pack is still for seq 1 -> automatic fail-closed fallback to slot b source
+        defs_seq22 = _write_signed_defs(
+            self.tmp,
+            self.sk,
+            seq=22,
+            main_rules='rule synth_seq22 { strings: $n = "WCOS_SYNTH_22" condition: $n }\n',
+            extra_rules={},
+        )
+        store.apply(defs_seq22)
+        spy = mock.Mock(side_effect=AssertionError("stale pack must never reach yara.load after store upgrade"))
+        rules2, info2 = pr.load_store_rules_with_fallback(
+            store_dir, self.keys, pack_dir=self.pack_dir, loader_fn=spy
+        )
+        self.assertEqual(spy.call_count, 0)
+        self.assertEqual(info2["slot"], "B")
+        self.assertEqual(info2["source"], "source_fallback")
+        self.assertEqual(info2["fallback_reason"], "mismatch")
+        self.assertEqual(_match_names(rules2, b"WCOS_SYNTH_22"), ["synth_seq22"])
+
+        # 4. Rebuild pack for upgraded slot b -> precompiled resumes cleanly
+        pack_b = os.path.join(self.tmp, "pack-slot-b")
+        built_b = pr.build_pack_for_store(
+            store_dir, pack_b, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+        self.assertEqual(built_b["slot"], "B")
+        rules3, info3 = pr.load_store_rules_with_fallback(store_dir, self.keys, pack_dir=pack_b)
+        self.assertEqual(info3["slot"], "B")
+        self.assertEqual(info3["source"], "precompiled")
+        self.assertEqual(_match_names(rules3, b"WCOS_SYNTH_22"), ["synth_seq22"])
+
+    def test_definition_store_rollback_with_stale_pack_falls_back_cleanly(self):
+        store_dir = os.path.join(self.tmp, "defs-store-rb")
+        store = defs.DefinitionStore(store_dir, self.keys)
+        store.apply(self.defs_dir)
+
+        defs_seq23 = _write_signed_defs(
+            self.tmp,
+            self.sk,
+            seq=23,
+            main_rules='rule synth_seq23 { strings: $n = "WCOS_SYNTH_23" condition: $n }\n',
+            extra_rules={},
+        )
+        store.apply(defs_seq23)
+        pr.build_pack_for_store(
+            store_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+
+        # Corrupt active slot b manifest so DefinitionStore rolls back to slot a; slot-b pack must fall back cleanly
+        pathlib.Path(store.slot_path("B"), "manifest.json").write_bytes(b"{corrupt")
+        spy = mock.Mock(side_effect=AssertionError("rolled-back slot must reject mismatched pack before yara.load"))
+        rules, info = pr.load_store_rules_with_fallback(
+            store_dir, self.keys, pack_dir=self.pack_dir, loader_fn=spy
+        )
+        self.assertEqual(spy.call_count, 0)
+        self.assertTrue(info["store_fell_back"])
+        self.assertEqual(info["slot"], "A")
+        self.assertEqual(info["source"], "source_fallback")
+        self.assertEqual(info["fallback_reason"], "mismatch")
+        self.assertEqual(_match_names(rules, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
