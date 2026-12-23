@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Phase 5 first-boot offline Wine-prefix & read-only dual-boot user-data preflight.
+
+Zero network imports. Strictly read-only on Windows / NTFS user-data trees (never
+creates, modifies, renames, or deletes anything under the Windows root; never
+follows symlinks; bounded depth and entry counts).
+
+Verifies:
+  1. Read-only inspection of a Windows Users/<profile> tree (Desktop, Documents,
+     Downloads, Pictures, Music, Videos) emitting aggregate counts/bytes only
+     (no personal filenames or file contents in the handoff JSON).
+  2. Zero-network Wine prefix readiness via wcos_firstboot.py (mscoree, mshtml,
+     winemenubuilder.exe suppressed; .wcos-offline marker; validate_prefix_dir()).
+  3. Core 5-app corpus readiness in compat_center.json (Notepad++, 7-Zip, PuTTY,
+     WinSCP, SumatraPDF): all present, status=="works", valid 64-hex SHA-256.
+  4. Emits a structured JSON handoff (schema="wcos-firstboot-migrate-v1"), with
+     optional atomic 0600 write refusing symlinks, FIFOs, and /dev|/proc|/sys.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+import tempfile
+from typing import Any
+
+SCHEMA = "wcos-firstboot-migrate-v1"
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
+
+STANDARD_USER_FOLDERS = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
+MAX_SCAN_DEPTH = 4
+MAX_ENTRIES_PER_FOLDER = 5000
+FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
+REQUIRED_OFFLINE_DLLS = ("mscoree", "mshtml", "winemenubuilder.exe")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# Core 5 corpus families required for Phase 5 Exits 2 & 3
+CORE_CORPUS_IDS: dict[str, tuple[str, ...]] = {
+    "notepadpp": ("notepadpp-x64-8.9.9.1", "notepadpp-x86-8.9.9.1"),
+    "7zip": ("7zip-7zr-26.06", "7zip-7za-x64-26.06", "7zip-x64-installer-26.06"),
+    "putty": ("putty-0.85",),
+    "winscp": ("winscp-portable-6.7.2",),
+    "sumatrapdf": ("sumatrapdf-3.6.1-x64",),
+}
+
+
+def _load_module(name: str, path: pathlib.Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load module {name} from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _check_not_system_path(path: pathlib.Path, label: str) -> None:
+    s = str(path)
+    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+        if s == prefix or s.startswith(prefix + "/"):
+            raise ValueError(f"{label}: refusing system path {path}")
+
+
+def _scan_dir_readonly(
+    dir_path: pathlib.Path,
+    *,
+    depth: int = 0,
+    max_depth: int = MAX_SCAN_DEPTH,
+    budget: list[int],
+) -> dict[str, Any]:
+    """Bounded, read-only, non-symlink-following directory scan."""
+    files = 0
+    total_bytes = 0
+    exe_count = 0
+    msi_count = 0
+    skipped_symlinks = 0
+    truncated = False
+
+    if depth > max_depth:
+        return {
+            "files": 0,
+            "bytes": 0,
+            "exe_count": 0,
+            "msi_count": 0,
+            "skipped_symlinks": 0,
+            "truncated": True,
+        }
+
+    try:
+        with os.scandir(dir_path) as it:
+            for entry in it:
+                if budget[0] <= 0:
+                    truncated = True
+                    break
+                budget[0] -= 1
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    skipped_symlinks += 1
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    files += 1
+                    total_bytes += st.st_size
+                    low = entry.name.casefold()
+                    if low.endswith(".exe"):
+                        exe_count += 1
+                    elif low.endswith(".msi"):
+                        msi_count += 1
+                elif stat.S_ISDIR(st.st_mode):
+                    sub = _scan_dir_readonly(
+                        pathlib.Path(entry.path),
+                        depth=depth + 1,
+                        max_depth=max_depth,
+                        budget=budget,
+                    )
+                    files += sub["files"]
+                    total_bytes += sub["bytes"]
+                    exe_count += sub["exe_count"]
+                    msi_count += sub["msi_count"]
+                    skipped_symlinks += sub["skipped_symlinks"]
+                    truncated = truncated or sub["truncated"]
+    except OSError:
+        pass
+
+    return {
+        "files": files,
+        "bytes": total_bytes,
+        "exe_count": exe_count,
+        "msi_count": msi_count,
+        "skipped_symlinks": skipped_symlinks,
+        "truncated": truncated,
+    }
+
+
+def inspect_windows_user_data(profile_dir: pathlib.Path) -> dict[str, Any]:
+    """Strictly read-only inspection of a Windows user profile folder.
+
+    Returns aggregate folder counts and sizes only (no personal filenames or contents).
+    Fails closed on missing, symlinked, non-directory, or system paths.
+    """
+    try:
+        _check_not_system_path(profile_dir, "windows_profile")
+    except ValueError as exc:
+        return {"ok": False, "read_only": True, "folders": {}, "totals": {}, "errors": [str(exc)]}
+
+    try:
+        st = os.lstat(str(profile_dir))
+    except OSError as exc:
+        return {"ok": False, "read_only": True, "folders": {}, "totals": {}, "errors": [f"cannot access profile: {exc.strerror or exc}"]}
+
+    if stat.S_ISLNK(st.st_mode):
+        return {"ok": False, "read_only": True, "folders": {}, "totals": {}, "errors": ["refusing symlinked Windows profile root"]}
+    if not stat.S_ISDIR(st.st_mode):
+        return {"ok": False, "read_only": True, "folders": {}, "totals": {}, "errors": ["Windows profile root is not a directory"]}
+
+    folders: dict[str, Any] = {}
+    total_files = 0
+    total_bytes = 0
+    total_exe = 0
+    total_msi = 0
+    total_symlinks = 0
+
+    for fname in STANDARD_USER_FOLDERS:
+        sub = profile_dir / fname
+        try:
+            sst = os.lstat(str(sub))
+        except FileNotFoundError:
+            folders[fname] = {"present": False, "files": 0, "bytes": 0, "exe_count": 0, "msi_count": 0}
+            continue
+        except OSError:
+            folders[fname] = {"present": False, "files": 0, "bytes": 0, "exe_count": 0, "msi_count": 0}
+            continue
+
+        if stat.S_ISLNK(sst.st_mode):
+            total_symlinks += 1
+            folders[fname] = {"present": False, "skipped_symlink": True, "files": 0, "bytes": 0}
+            continue
+        if not stat.S_ISDIR(sst.st_mode):
+            folders[fname] = {"present": False, "files": 0, "bytes": 0}
+            continue
+
+        stats = _scan_dir_readonly(sub, budget=[MAX_ENTRIES_PER_FOLDER])
+        folders[fname] = {"present": True, **stats}
+        total_files += stats["files"]
+        total_bytes += stats["bytes"]
+        total_exe += stats["exe_count"]
+        total_msi += stats["msi_count"]
+        total_symlinks += stats["skipped_symlinks"]
+
+    return {
+        "ok": True,
+        "read_only": True,
+        "ntfs_modified": False,
+        "folders": folders,
+        "totals": {
+            "files": total_files,
+            "bytes": total_bytes,
+            "exe_count": total_exe,
+            "msi_count": total_msi,
+            "skipped_symlinks": total_symlinks,
+        },
+        "errors": [],
+    }
+
+
+def verify_core_corpus_prefix(
+    work_dir: pathlib.Path,
+    *,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+) -> dict[str, Any]:
+    """Verify zero-network Wine prefix setup and core 5-app corpus readiness."""
+    errors: list[str] = []
+    fb = _load_module("wcos_firstboot", REPO_ROOT / "compat" / "launcher" / "wcos_firstboot.py")
+
+    home = work_dir / "home"
+    prefix = home / ".wine"
+    template = work_dir / "template-prefix"
+    home.mkdir(parents=True, exist_ok=True)
+    template.mkdir(parents=True, exist_ok=True)
+    (template / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+    (template / "user.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+    (template / "drive_c").mkdir(exist_ok=True)
+
+    env = fb.offline_wine_env(str(home), str(prefix))
+    disabled_dlls: set[str] = set()
+    for part in env.get("WINEDLLOVERRIDES", "").split(";"):
+        if "=" in part:
+            names, mode = part.split("=", 1)
+            if mode.strip() in ("", "d"):
+                for n in names.split(","):
+                    if n.strip():
+                        disabled_dlls.add(n.strip())
+    for dll in REQUIRED_OFFLINE_DLLS:
+        if dll not in disabled_dlls:
+            errors.append(f"offline_wine_env missing {dll} suppression")
+
+    res_prefix = fb.init_offline_prefix(
+        home=str(home),
+        prefix=str(prefix),
+        template_dir=str(template),
+        wine_bin=None,
+    )
+    fb.validate_prefix_dir(str(home), str(prefix))
+
+    user_reg = (prefix / "user.reg").read_text(encoding="utf-8")
+    for dll in REQUIRED_OFFLINE_DLLS:
+        if f'"{dll}"=""' not in user_reg:
+            errors.append(f"user.reg missing offline suppression for {dll}")
+    if not (prefix / ".wcos-offline").is_file():
+        errors.append("missing .wcos-offline marker")
+
+    # Verify core 5-app corpus families in compat_center.json
+    if not compat_center_path.is_file():
+        errors.append(f"missing compat_center.json at {compat_center_path}")
+        return {"ok": False, "prefix_mode": res_prefix.get("mode"), "core_apps": {}, "errors": errors}
+
+    cc = json.loads(compat_center_path.read_text(encoding="utf-8"))
+    by_id = {a["id"]: a for a in cc.get("apps", []) if isinstance(a, dict) and "id" in a}
+
+    core_summary: dict[str, Any] = {}
+    for family, ids in CORE_CORPUS_IDS.items():
+        fam_entries = []
+        for aid in ids:
+            app = by_id.get(aid)
+            if app is None:
+                errors.append(f"core corpus missing {aid}")
+                continue
+            if app.get("status") != "works":
+                errors.append(f"core corpus app {aid} is not status='works' (got {app.get('status')!r})")
+            if not isinstance(app.get("sha256"), str) or not SHA256_RE.match(app["sha256"]):
+                errors.append(f"core corpus app {aid} has invalid pinned sha256")
+            fam_entries.append({
+                "id": aid,
+                "arch": app.get("arch"),
+                "kind": app.get("kind"),
+                "status": app.get("status"),
+                "min_gpu_tier": app.get("min_gpu_tier"),
+            })
+        core_summary[family] = fam_entries
+
+    return {
+        "ok": len(errors) == 0,
+        "prefix_mode": res_prefix.get("mode"),
+        "offline_dlls_suppressed": sorted(REQUIRED_OFFLINE_DLLS),
+        "core_apps": core_summary,
+        "errors": errors,
+    }
+
+
+def build_firstboot_handoff(
+    *,
+    windows_profile_dir: pathlib.Path | None = None,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+) -> dict[str, Any]:
+    """Run read-only Windows user-data inspection + offline Wine/core-corpus preflight."""
+    if windows_profile_dir is not None:
+        win_res = inspect_windows_user_data(windows_profile_dir)
+    else:
+        win_res = {
+            "ok": True,
+            "read_only": True,
+            "ntfs_modified": False,
+            "folders": {},
+            "totals": {"files": 0, "bytes": 0, "exe_count": 0, "msi_count": 0, "skipped_symlinks": 0},
+            "errors": [],
+        }
+
+    with tempfile.TemporaryDirectory(prefix="wcos-fb-mig-") as td:
+        prefix_res = verify_core_corpus_prefix(pathlib.Path(td), compat_center_path=compat_center_path)
+
+    errors = list(win_res["errors"]) + list(prefix_res["errors"])
+    return {
+        "schema": SCHEMA,
+        "ok": len(errors) == 0,
+        "windows_user_data": win_res,
+        "wine_prefix": prefix_res,
+        "errors": errors,
+    }
+
+
+def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathlib.Path:
+    """Atomically write the structured handoff JSON with mode 0600, refusing unsafe paths."""
+    _check_not_system_path(out_path, "handoff_output")
+    _check_not_system_path(out_path.parent.resolve(), "handoff_output_parent")
+    if out_path.is_symlink():
+        raise ValueError(f"refusing symlink output path: {out_path}")
+    if out_path.exists() and not out_path.is_file():
+        raise ValueError(f"refusing non-regular output path: {out_path}")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
+    data = (json.dumps(handoff, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(str(tmp), str(out_path))
+    return out_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Offline Wine prefix & read-only Windows user-data preflight.")
+    ap.add_argument("--windows-profile", type=pathlib.Path, default=None, help="Optional mounted Windows Users/<name> folder (inspected read-only)")
+    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--out", type=pathlib.Path, default=None, help="Optional path to write structured JSON handoff (mode 0600)")
+    ap.add_argument("--json", action="store_true", help="Print JSON handoff to stdout")
+    args = ap.parse_args(argv)
+
+    handoff = build_firstboot_handoff(
+        windows_profile_dir=args.windows_profile,
+        compat_center_path=args.compat_center,
+    )
+    if args.out is not None:
+        try:
+            write_handoff_json(handoff, args.out)
+        except ValueError as exc:
+            print(f"FIRSTBOOT-MIGRATE: FAIL ({exc})", file=sys.stderr)
+            return 2
+
+    if args.json:
+        print(json.dumps(handoff, indent=2, sort_keys=True))
+    else:
+        verdict = "PASS" if handoff["ok"] else "FAIL"
+        totals = handoff["windows_user_data"]["totals"]
+        print(
+            f"FIRSTBOOT-MIGRATE: {verdict} "
+            f"(files={totals.get('files', 0)}, core_families={len(handoff['wine_prefix']['core_apps'])}, "
+            f"errors={len(handoff['errors'])})"
+        )
+        for err in handoff["errors"]:
+            print(f"  - {err}", file=sys.stderr)
+    return 0 if handoff["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
