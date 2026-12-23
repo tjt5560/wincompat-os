@@ -18,6 +18,17 @@ for f in "$S/wcos-desktop-session" "$S/labwc/rc.xml" "$S/labwc/menu.xml" "$SHELL
 done
 # The desktop asks wcos-open whether an app responds with SIGUSR1, which would end an older wcos-open.
 grep -q 'signal.signal(signal.SIGUSR1' "$L/wcos-open" || die "compat/launcher/wcos-open is too old: it doesn't handle SIGUSR1"
+# gtk4-layer-shell interposes libwayland-client symbols at load time: if libgtk4-layer-shell
+# appears after libwayland-client in DT_NEEDED, wcos-shell fails to create its layer surface
+# and crash-loops wcos-desktop.service.
+if command -v readelf >/dev/null 2>&1 && head -c 4 "$SHELL_BIN" | grep -q $'^\x7fELF'; then
+  needed=$(readelf -d "$SHELL_BIN" 2>/dev/null | awk '/\(NEEDED\)/ { print $NF }')
+  ls_line=$(printf '%s\n' "$needed" | grep -n 'libgtk4-layer-shell\.so' | head -n1 | cut -d: -f1 || true)
+  wl_line=$(printf '%s\n' "$needed" | grep -n 'libwayland-client\.so' | head -n1 | cut -d: -f1 || true)
+  if [ -n "$ls_line" ] && [ -n "$wl_line" ] && [ "$ls_line" -gt "$wl_line" ]; then
+    die "$SHELL_BIN links libgtk4-layer-shell after libwayland-client (DT_NEEDED #$ls_line > #$wl_line); rebuild with gtk4-layer-shell linked first"
+  fi
+fi
 HUNG="$(mktemp -d)"; trap 'rm -rf "$HUNG"' EXIT
 make -s -C "$L/hung" OUT="$HUNG" || die "wcos-hung.exe doesn't build"
 [ -s "$HUNG/wcos-hung.exe" ] || die "wcos-hung.exe wasn't built"

@@ -174,5 +174,21 @@ class Placeholder(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, b""))
 
 
+    def test_install_desktop_checks_layer_shell_link_order(self):
+        script = (ROOT / "kernel/systemd-image/desktop/install-desktop.sh").read_text()
+        self.assertIn("libgtk4-layer-shell", script)
+        self.assertIn("libwayland-client", script)
+        bad = pathlib.Path("<box>/wcos-shell-build/handoff/wcos-shell-959102d")
+        if bad.is_file():
+            env = os.environ.copy()
+            env["WCOS_SHELL_BIN"] = str(bad)
+            r = subprocess.run(
+                ["bash", str(ROOT / "kernel/systemd-image/desktop/install-desktop.sh"), "--check"],
+                capture_output=True, text=True, env=env, cwd=ROOT,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("links libgtk4-layer-shell after libwayland-client", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

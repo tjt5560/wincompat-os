@@ -116,6 +116,7 @@ if [ "$WCOS_DESKTOP" = 1 ]; then
   ROOT_LABEL=WCOS-TEST-ONLY   # kernel/preview/check_test_only.py refuses this label
 fi
 if [ "$WCOS_DATA" = 1 ]; then
+  DIR="${DIR}-data"
   DEF_ROOT_MB=1920
 fi
 IMG="${IMG_OUT:-$IMG}"
