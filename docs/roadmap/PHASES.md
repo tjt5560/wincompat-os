@@ -190,13 +190,13 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-17 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-22 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
 | 2 | Core Compatibility Expansion | **Closed 2026-12-22**: ten listed apps passed 3 of 3 runs on the same image on both machines; all 24 on the test PC, 23 of 24 on the box (DB Browser crashes under emulation). See [PHASE2_SIGNOFF.md](PHASE2_SIGNOFF.md) | mid-Dec 2026 to 2026-12-22 |
-| 3 | Desktop Shell v1 | **Current** since 2026-12-22: toolkit chosen (GTK 4 from Rust); first taskbar and desktop test image in progress, no exit criterion met yet | est. Jan to Mar 2027 |
-| 4 | Security & Updates Hardening | Not started as a phase (prototypes run in the test image) | est. Feb to Apr 2027 |
+| 3 | Desktop Shell v1 | **Current** since 2026-12-22: GTK 4 from Rust chosen (ADR-0003); first taskbar (`wcos-shell`), Files (`wcos-explorer`), Compatibility Center, and Security Status panel built; test-only desktop image (`7b5e6e22`) passed 4/4 QEMU checks (`desktop_screenshot`, `desktop_window` with Notepad++, `shell_live`, 0-packet `network_quiet`) | est. late Dec 2026 to Feb 2027 |
+| 4 | Security & Updates Hardening | Not started as a phase (prototypes and first guest harnesses run on `7b5e6e22`: Exit 3 passed 3/3, Exits 1/2/4 passed 5/7, Exit 5 rollback audit & host tests green; Exit 6 needs guest `openssl`) | est. Jan to Mar 2027 |
 | 5 | Installer & Dual-Boot Excellence | Not started (spec only) | est. Apr to Jun 2027 |
 | 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
 

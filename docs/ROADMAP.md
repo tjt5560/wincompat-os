@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-21 22:45 ET.**
+> **Last updated: 2026-12-22 22:45 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,23 +14,22 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-21 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-22 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
-| 2 | Core Compatibility Expansion | **Current** since 2026-12-16: 23/23 corpus entries Works (24th app FLAC 1.5.0 paused pending TCG rerun), 3/3 consecutive runs on both machines, Compatibility Center staleness test and per-app `make phase2-check` 10/10 PASS; preview broker-installer fix landed, image rebuild and full non-root test PC KVM suite rerun pending. | est. mid-Dec 2026 to late Dec 2026 |
-| 3 | Desktop Shell v1 | Early groundwork and ADR-0003 toolkit spike underway (rubric finalized; GTK 4, Qt 6/QML, and iced prototypes + headless `labwc` harness landed, measurements pending; `virtio-gpu`/DRM/evdev and `wcos-hwcheck` QEMU probes, GPU `systemd-sysext` preview packaging, and Wine Wayland readiness complete) | est. Jan to Mar 2027 |
-| 4 | Security & Updates Hardening | Prototypes exist and run in the test image | est. Feb to Apr 2027 (overlaps 3) |
+| 2 | Core Compatibility Expansion | **Closed 2026-12-22**: all five exits met and signed off ([PHASE2_SIGNOFF.md](roadmap/PHASE2_SIGNOFF.md)); 10/10 listed apps passed 3/3 consecutive runs on the same rebuilt preview image on both machines; 24/24 corpus apps pass on the test PC, 23/24 on the box (DB Browser crashes under emulation). | closed 2026-12-22 |
+| 3 | Desktop Shell v1 | **Current** since 2026-12-22: GTK 4 from Rust selected (ADR-0003); first real taskbar (`wcos-shell`), Files (`wcos-explorer`), graphical Compatibility Center, Security Status panel, and test-only desktop image built; desktop image passed 4/4 QEMU checks (`desktop_screenshot`, `desktop_window` with Notepad++, `shell_live`, and 0-packet `network_quiet`). | est. late Dec 2026 to Feb 2027 |
+| 4 | Security & Updates Hardening | Prototypes and first guest harnesses running on the desktop image (Exit 3 passed 3/3; Exits 1/2/4 passed 5/7; Exit 5 rollback audit & host tests green; Exit 6 needs guest `openssl` for test cert). | est. Jan to Mar 2027 (overlaps 3) |
 | 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
 | 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
 | 7+ | Research horizon | Not scheduled | late 2027 and beyond |
 
 **Tester preview path** *(estimates)*:
-1. **VM image preview** (a QEMU virtual machine image for technical testers): reproducible `systemd`
-   and `wine` bundles, Linux and Windows PowerShell launchers, `--strict-release` preflight verifier,
-   release-notes generator, `--from-git-ref` clean-worktree packager, GPU `systemd-sysext` manifest
-   checks, and image-contents vs. manifest-commit verification are built and tested. Clean image
-   rebuild with the fixed security broker installer is next. Est. release ~Dec 22 to 24, 2026.
+1. **VM image preview** (a QEMU virtual machine image for technical testers): both `systemd` and
+   `wine` preview images are rebuilt cleanly from one commit (`46f9ecf`), verified on both machines,
+   and packaged with Linux and Windows PowerShell launchers, `--strict-release` preflight checks,
+   and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Dec 23 to 24, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
 3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
    Est. ~mid 2027.
@@ -289,7 +288,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   (done ~2026-12-15 19:30 ET, 1bbb975)
 - **CI host recorded**: GitHub Actions on the public mirror. (done ~2026-12-15 19:10 ET, 42b857c, ffb0fc2)
 
-### Phase 2: Core Compatibility Expansion (in progress, 2026-12-17 to 2026-12-21)
+### Phase 2: Core Compatibility Expansion (closed 2026-12-22)
 
 **Kernel, boot and preview**
 - **Pre-baked read-only Wine prefix template** in `rootfs-wine.ext4` (cuts per-boot Wine setup from
@@ -459,6 +458,68 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 - **First weekly research brief** published (`docs/research/`, 2026-12-21).
   (done ~2026-12-21 09:20 ET, 67b703f)
 
+**Phase 2 close-out and sign-off (2026-12-22)**
+- **FLAC 1.5.0 x64 added as the 24th corpus app**, with all 44 app checks passing in 3/3 boots on
+  the test PC; DB Browser for SQLite's QEMU TCG crash was traced to an emulated AVX2 instruction
+  fault (confirmed by AVX2-off runs and remains an open emulation issue).
+  (done ~2026-12-22 00:20 to 05:10 ET, 0d3cb8d, d477434)
+- **Clean preview images rebuilt and verified**: both `0.1.0-preview` disk images rebuilt from one
+  clean commit (`46f9ecf`), verified on both machines, and guarded so preview packaging refuses any
+  test-only desktop image.
+  (done ~2026-12-22 03:20 to 04:30 ET)
+- **Phase 2 signed off (Coordinator)**: all 10 listed sign-off apps passed 3/3 consecutive runs on
+  the same rebuilt preview image on both machines (24/24 corpus apps pass on the test PC; 23/24 on
+  the box); Compatibility Center status page shows both machines side by side. See
+  [PHASE2_SIGNOFF.md](roadmap/PHASE2_SIGNOFF.md).
+  (done ~2026-12-22 07:00 to 08:20 ET, f457565)
+
+### Phase 3: Desktop Shell v1 & early Phase 4 hardening (in progress, 2026-12-22)
+
+**Desktop shell, Files, and test-only desktop image**
+- **ADR-0003 toolkit spike completed and accepted**: iced prototype built and measured alongside
+  GTK 4 and Qt 6/QML across all four screen edges; **GTK 4 from Rust** chosen for the native shell.
+  (done ~2026-12-22 03:20 ET, ec04280, 9a08f8e)
+- **First real Rust/GTK 4 taskbar (`wcos-shell`) and desktop session (`wcos-desktop-session`)**:
+  four-edge taskbar, Start menu launching Windows apps via `wcos-open`, window closing from taskbar,
+  theme switching, Security Status panel, graphical Compatibility Center, pinned taskbar app buttons
+  (host tests green; release rebuild pending), restart-race fix, and `gtk4-layer-shell` link-order
+  fix.
+  (done ~2026-12-22 10:40 to 22:30 ET, 83a532e, a9a1ce2, a36bb8e, 92f533e, ecc01d3, af1ffc5)
+- **First slices of `wcos-explorer` (Files)**: browsing, copy/move/delete/rename, sorting,
+  Properties, in-folder search, clipboard, and drag-and-drop; release handoff binary staged,
+  headless `labwc` zero-network smoke test passing, and `Win+E` + `wcos-explorer.desktop` wired
+  into `install-desktop.sh` (live guest test pending image rebuild).
+  (done ~2026-12-22 15:30 to 22:30 ET, 4db53cc, df0dc41, ec56f02, 7e28354, 0da2c78)
+- **Test-only desktop image verified 4/4 in QEMU (`7b5e6e22`)**: `desktop_screenshot` PASS,
+  `desktop_window` PASS (Notepad++ launched and driven from the taskbar 4/4), `shell_live` PASS
+  (themes and scrolling at 39.6 fps under box software graphics), and `network_quiet` PASS (0
+  packets across all quiet phases); hung-app detection (`wcos-hung.exe`) also verified live in a
+  desktop guest boot.
+  (done ~2026-12-22 19:20 to 22:30 ET, 5cdd6ac)
+
+**Security, storage, updates, and testing**
+- **Scanner and archive hardening**: hash list limit raised to 24 MiB, YARA `include` disabled,
+  seven altered-archive bypasses fixed, hidden/SFX archive detection added, honest
+  "packed/unscanned" status added, and engine load time benchmarked on synthetic 20k–50k rule sets
+  (~3 s / ~10 s, mostly compile time).
+  (done ~2026-12-22 00:30 to 08:30 ET, 2ae7b3b, 99bf08d)
+- **DN-0005 scan-on-open gate and DN-0006 app-data partition**: `wcos_open_gate.py` (off by
+  default) with late-mount marking and quarantine storage guard (128 MiB cap + 200 MiB free-space
+  floor), real-installer scan-on-open test fixture, opt-in `WCOS_DATA=1` desktop image booting
+  cleanly in QEMU with separate ext4 app-data partition (`8db6773f`), and Phase 4 Exit 5 PARTUUID
+  rollback audit + host unit tests.
+  (done ~2026-12-22 16:30 to 22:30 ET, 4afc888, 38c53bb, d050157)
+- **Signed definition updates and first Phase 4 guest harness runs on `7b5e6e22`**: definition
+  download/verify/install/rollback flow and update `.path` units wired; Exit 3 passed 3/3 (7/7
+  EICAR plain + archives, 4/4 synthetic, 369 shipped files with 0 false positives); Exits 1/2/4
+  passed 5/7 (all Exit 1 fail-closed checks, Exit 2 scan hook, and Exit 4 unprivileged/seccomp
+  worker proof passed; 2 harness checks failed on D-Bus status fields and CLI exit code); Exit 6
+  needs guest `openssl` for test TLS cert generation.
+  (done ~2026-12-22 15:20 to 22:30 ET, 3c242ed, e21fb14)
+- **Fast clean-tree smoke suite expanded to 76/76 PASS**, registering the Phase 4 Exit 3 guest
+  harness unit tests and `wcos-explorer` headless smoke test.
+  (done ~2026-12-22 21:30 ET, edbef6a)
+
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
   emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
@@ -466,18 +527,17 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
-- **Phase 2 close-out**: run the full non-root smoke suite under KVM on the test PC (now running
-  without the 21:15 ET job cutoff), rerun the full QEMU TCG Wine suite for FLAC 1.5.0 (24th corpus
-  app, paused after a 32-bit DB Browser for SQLite Wine page fault), then review and sign off
-  Phase 2.
-  Owners: Testing, Kernel, Compat, Coordinator. (est. ~Dec 22 to 23)
-- **VM image preview release (`0.1.0-preview`)**: rebuild both preview disk images cleanly with
-  fresh root folders and the fixed security broker installer, re-verify image contents against the
-  manifest commit (`--strict-release`), and publish `0.1.0-preview` with tester instructions.
-  Owners: Kernel, Testing, Coordinator. (est. ~Dec 22 to 24)
-- **ADR-0003 desktop toolkit spike**: build the iced prototype and run the headless `labwc`
-  measurements across GTK 4, Qt 6/QML, and iced to select the native shell toolkit.
-  Owner: Shell. (est. ~Dec 22 to 24)
+- **Phase 3 desktop shell v1**: rebuild the test-only desktop image with the latest pinned-button
+  `wcos-shell` and `wcos-explorer` (`Win+E` / Files) binaries, verify live guest `Files` and
+  interactive drag-and-drop/clipboard, and close out remaining Phase 3 exit criteria.
+  Owners: Shell, Kernel, Compat, Testing. (est. ~Dec 23 to late Dec 2026)
+- **Phase 4 guest harness close-out**: fix the two Exits 1/2/4 guest harness failures (D-Bus status
+  fields and CLI exit code) and the Exit 6 guest `openssl` cert-generation gap, then rerun the
+  Phase 4 guest suite on the rebuilt desktop image.
+  Owners: Security, Kernel, Testing. (est. ~Dec 23 to 26)
+- **VM image preview release (`0.1.0-preview`)**: publish the cleanly rebuilt and verified
+  `0.1.0-preview` VM images with tester instructions.
+  Owners: Kernel, Testing, Coordinator. (est. ~Dec 23 to 24)
 - **Weekly research brief**, every Monday (first issue published 2026-12-21), with the two or three
   best opportunities or risks for WCOS. Owner: Coordinator.
 
@@ -486,7 +546,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   versioned interface contracts (first draft `security-broker.md` 1.0 landed), automatic checks
   (lint before commit, right-commit guard, contradicting-docs check), small always-green changes,
   tried-and-dropped log, weekly review.
-  (est. ~Dec 22 to 24)
+  (est. ~Dec 23 to 26)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
   disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; hardware
   preflight/GPU-tier classifier (`wcos-hwcheck.py`), real-hardware GPU Kconfig fragment
@@ -494,13 +554,11 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   `--config-fragment`/`--with-gpu-sysext` build flags are in place; kernel rebuild with
   real-hardware modules and real-hardware testing remain.
   Owners: Kernel, Testing, Compat. (est. early Jan 2027)
-- **Desktop groundwork**: after the ADR-0003 toolkit spike selects the shell toolkit, install the
-  P0 Wayland/compositor packages mapped in `docs/compat/WINE_WAYLAND_READINESS.md` and begin
-  Phase 3 desktop shell v1 (`virtio-gpu` DRM/evdev probe already passes in QEMU).
-  Owners: Shell, Kernel, Compat, Coordinator. (est. start ~early Jan 2027)
-- **Engine load time**: the earlier "about 15 s" was a misread test delay, not real load time. Normal
-  starts under KVM took 109 to 119 ms (4 runs, Dec 15 and 17) with the small test rule set. Remaining
-  Security item: measure again with a full-size rule set once one is chosen.
+- **Precompiled YARA rules and full-size engine load time**: synthetic benchmarks showed 20,000 rules
+  + 180,000 hashes load in ~3 s and 50,000 rules in ~10 s (nearly all compile time; small test rule
+  set starts in 109–119 ms under KVM). A design note for precompiled YARA rules is drafted for
+  review before testing in the guest.
+  Owner: Security. (est. ~late Dec 2026 to early Jan 2027)
 
 ## 🗓️ Later
 - **Optional local AI add-on** *(design ready as research)*. A separate optional package, never in
@@ -635,9 +693,10 @@ live previews. Design: [DESKTOP_THEMES.md](design/DESKTOP_THEMES.md).
 
 ### App list
 In order: **Notepad++, 7-Zip, PuTTY, WinSCP**, then **a browser or PDF reader** if feasible.
-As of 2026-12-17, all 20 corpus entries (including 32-bit Notepad++, KeePassXC, WinDirStat, PeaZip
-and Syncthing) pass in QEMU tests, and the core suite passes 3 of 3 consecutively on both the build
-machine (TCG) and the test PC (non-root KVM).
+As of 2026-12-22 (Phase 2 sign-off), all 24 corpus entries pass on the test PC under KVM and 23/24
+pass under QEMU emulation on the box (DB Browser for SQLite crashes under emulation), with all 10
+listed sign-off apps passing 3 of 3 consecutively on the same rebuilt preview image on both
+machines.
 
 ---
 
@@ -671,6 +730,21 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-22 22:45 ET:**
+  - Closed and signed off Phase 2: added FLAC 1.5.0 as the 24th corpus app, rebuilt both
+    `0.1.0-preview` images cleanly from one commit, and passed 3/3 consecutive sign-off runs for all
+    10 listed apps on both machines (24/24 pass on the test PC; 23/24 on the box with DB Browser
+    traced to an emulated AVX2 fault).
+  - Completed and accepted ADR-0003 selecting GTK 4 from Rust for the native shell, built the first
+    real taskbar (`wcos-shell`), `wcos-explorer` (Files), graphical Compatibility Center, and
+    Security Status panel, and passed 4/4 Phase 3 desktop checks in QEMU on image `7b5e6e22`
+    (including Notepad++ from the taskbar and 0-packet `network_quiet`).
+  - Hardened the scanner and storage layer (24 MiB hash limit, 7 altered-archive fixes, hidden/SFX
+    detection, DN-0005 scan-on-open gate + quarantine cap, opt-in DN-0006 `WCOS_DATA=1` ext4
+    app-data partition image, signed definition updates, and Exit 5 PARTUUID rollback audit).
+  - Ran the first Phase 4 guest harnesses on `7b5e6e22` (Exit 3 passed 3/3 with 0 false positives on
+    369 shipped files; Exits 1/2/4 passed 5/7; Exit 6 needs guest `openssl` for test cert) and
+    expanded the fast clean-tree smoke suite to 76/76 PASS.
 - **2026-12-21 22:45 ET:**
   - Hardened the `0.1.0-preview` release pipeline: added GPU `systemd-sysext` manifest and ABI
     lockstep checks, forced dm-verity signature build guards, host-tool and root-folder preflight
