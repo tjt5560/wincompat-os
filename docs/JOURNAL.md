@@ -474,3 +474,5 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - All host gates green (`cargo fmt --check`, `cargo clippy --all-targets --locked --offline -j2 -- -D warnings`, `cargo test --locked --offline -j2` **178/178 OK**, `install-desktop.sh --check`, `privacy_lint.py` 0 hits, `gitleaks` 0 leaks); staged `wcos-explorer-ca3ad05` (`773faea7…`, `1,579,976` bytes) alongside `wcos-shell-071bc49` (`cb85a26b…`, `1,718,080` bytes).
 
 - 7:18 AM ET · Kernel — Wired `compat/apps/desktop_metadata.py` -> `/usr/lib/wcos/desktop_metadata.py` alongside `/usr/bin/wcos-open` in `kernel/systemd-image/build-image.sh` (with preflight check) and tracked its SHA-256 and size as `desktop-metadata` in `kernel/systemd-image/build_manifest.py` (`fcec623`, 67/67 host unit tests OK with `-W error::ResourceWarning`, `shellcheck -S warning` clean).
+
+- 7:20 AM ET · Kernel — Updated `kernel/systemd-image/desktop/shell-handoff.pins.json` and `test_build_manifest.py` to pin `wcos-explorer-ca3ad05` (`773faea7…`) alongside `wcos-shell-071bc49` (`cb85a26b…`) (`ad40e06`, 14/14 manifest tests OK with `-W error::ResourceWarning`, live `--dry-run` PASS).
