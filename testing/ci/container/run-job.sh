@@ -16,8 +16,11 @@ case "$JOB" in build-test|boot|change-gate|fuzz|tsan|rust) ;; *)
   echo "run-job: usage: $0 <build-test|boot|change-gate|fuzz|tsan|rust>" >&2; exit 2 ;; esac
 [ -f Makefile ] && [ -d testing/ci ] || { echo "run-job: run from the repo root" >&2; exit 2; }
 STEPS="${WCOS_CI_STEPS:-/dev/null}"
+_wcos_tmpdirs=()
+cleanup_tmpdirs() { [ "${#_wcos_tmpdirs[@]}" -eq 0 ] || rm -rf "${_wcos_tmpdirs[@]}"; }
+trap cleanup_tmpdirs EXIT
 # docker run --user <uid> may leave HOME unset or unwritable (pip, cargo and git want one).
-if [ ! -w "${HOME:-/nonexistent}" ]; then HOME="$(mktemp -d)"; export HOME; fi
+if [ ! -w "${HOME:-/nonexistent}" ]; then HOME="$(mktemp -d)"; _wcos_tmpdirs+=("$HOME"); export HOME; fi
 [ "$(id -u)" -ne 0 ] || echo "run-job: WARNING: running as root; the hosted runner and ci-local run jobs unprivileged"
 
 step() {  # step <name> <cmd...>
@@ -33,12 +36,12 @@ step() {  # step <name> <cmd...>
 sh_step() { local name=$1; shift; step "$name" bash -o pipefail -c "$*"; }
 
 echo "run-job: $JOB at $(git rev-parse HEAD 2>/dev/null || echo '?') in container=${WCOS_CI_CONTAINER:-0}"
-if [ -f /etc/wcos-ci/versions.txt ]; then sed -n '1,16p' /etc/wcos-ci/versions.txt
+if [ -f /etc/wcos-ci/versions.txt ]; then sed -n '/^--- /q;p' /etc/wcos-ci/versions.txt
 else echo "run-job: WARNING: not in the wcos-ci image (/etc/wcos-ci/versions.txt missing); results are not parity results"; fi
 
 case "$JOB" in
   build-test)
-    # Coordinator's ruling: build-test requires D-Bus, so compat.launcher-scan-step fails instead of skipping
+    # Coordinator ruling: build-test requires D-Bus, so compat.launcher-scan-step fails instead of skipping
     # when dbus_next or dbus-daemon is missing. ci.yml sets it too; default it here for ci-local.
     export WCOS_REQUIRE_DBUS="${WCOS_REQUIRE_DBUS:-1}"
     sh_step "D-Bus for compat.launcher-scan-step (WCOS_REQUIRE_DBUS=$WCOS_REQUIRE_DBUS)" \
@@ -62,12 +65,11 @@ case "$JOB" in
     step "every change ships a test" python3 testing/ci/check_change_ships_test.py --base "${BASE:-}"
     ;;
   fuzz)
-    # The peloader Makefile calls 'clang'. ci.yml installs clang-19, but the image (like the runner)
-    # also has the distro 'clang' package, which is clang-18, and the old step linked clang-19 as
-    # 'clang' only when no clang existed. Put a private clang -> clang-19 link first on PATH for this
-    # job, so the fuzz build uses clang-19 as ci.yml intends. Without clang-19, clang is left as is.
+    # The peloader Makefile calls 'clang'. On debian:trixie, distro 'clang' is already clang-19;
+    # keep a private clang -> clang-19 link first on PATH so non-trixie hosts with clang-18 as
+    # default still use clang-19 when installed. Without clang-19, clang is left as is.
     if command -v clang-19 >/dev/null 2>&1; then
-      clang19_bin="$(mktemp -d)" && ln -s "$(command -v clang-19)" "$clang19_bin/clang" && export PATH="$clang19_bin:$PATH"
+      clang19_bin="$(mktemp -d)" && _wcos_tmpdirs+=("$clang19_bin") && ln -s "$(command -v clang-19)" "$clang19_bin/clang" && export PATH="$clang19_bin:$PATH"
     else echo "run-job: WARNING: clang-19 not found; fuzz uses $(command -v clang || echo 'no clang')"; fi
     sh_step "clang (clang-19 preferred)" 'clang --version; echo "clang path: $(command -v clang)"'
     step "libFuzzer, ${FUZZ_SECONDS:-60} s" testing/ci/fuzz.sh "${FUZZ_SECONDS:-60}"
@@ -84,6 +86,8 @@ case "$JOB" in
     # The image already has the pinned toolchain (1.85.1 + rustfmt + clippy) and cargo-deny 0.18.3.
     sh_step "pinned Rust toolchain with rustfmt and clippy, plus cargo-deny" \
       'rustc --version && cargo fmt --version && cargo clippy --version && cargo-deny --version && rustc --version | grep -q "^rustc 1\.85\.1 "'
+    sh_step "GTK4 and gtk4-layer-shell dev packages (debian:trixie parity for shell/native)" \
+      'pkg-config --modversion gtk4 && pkg-config --modversion gtk4-layer-shell-0'
     step "Rust gates (fmt, clippy, test, licences, fuzz corpus replay)" make rust-check
     step "Rust libFuzzer run on stable (30 s per target)" make rust-fuzz
     step "verifier CLI contract test" make test-contracts

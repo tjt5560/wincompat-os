@@ -351,14 +351,27 @@ def run_test(t, outdir):
                          start_new_session=True)
     timed_out = False
     try:
-        so, se = p.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_tree(p)
         try:
-            so, se = p.communicate(timeout=10)
+            so, se = p.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
-            so, se = "", ""
+            timed_out = True
+            kill_tree(p)
+            try:
+                so, se = p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                so, se = "", ""
+    finally:
+        for stream in (p.stdout, p.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if p.poll() is None:
+            try:
+                p.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
     out, code = (so or "") + (se or ""), p.returncode
     if timed_out:
         out += f"\n[smoke] TIMEOUT after {limit}s (process tree killed)"

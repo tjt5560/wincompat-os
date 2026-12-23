@@ -161,6 +161,14 @@ class Scripts(unittest.TestCase):
         self.assertIn('f"ci-local: PASS {sha}"', text)
         self.assertIn("f\"ci-local: FAIL {sha} ({', '.join(failed)})\"", text)
 
+    def test_run_job_prints_full_versions_header_and_checks_gtk4(self):
+        text = RUN_JOB.read_text()
+        self.assertIn("sed -n '/^--- /q;p' /etc/wcos-ci/versions.txt", text)
+        self.assertNotIn("sed -n '1,16p'", text)
+        rust_section = text.split("  rust)\n", 1)[1].split("    ;;", 1)[0]
+        self.assertIn("pkg-config --modversion gtk4", rust_section)
+        self.assertIn("pkg-config --modversion gtk4-layer-shell-0", rust_section)
+
 
 if __name__ == "__main__":
     unittest.main()
