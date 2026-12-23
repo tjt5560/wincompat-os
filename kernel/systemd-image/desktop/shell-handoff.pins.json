@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "shell_rev": "3107f37",
+  "shell_rev": "2baf8e3",
   "wcos-explorer": {
     "filename": "wcos-explorer-3107f37",
     "sha256": "773faea7968e308f50daa637d1911d177639aa4a6403653791c3796162504ed6",
     "size_bytes": 1579976
   },
   "wcos-shell": {
-    "filename": "wcos-shell-fe572c6",
-    "sha256": "cb85a26b6ba815f5d3547fa595a518db43827831ac57b04d9e715cc35fa5cb0a",
-    "size_bytes": 1718080
+    "filename": "wcos-shell-2baf8e3",
+    "sha256": "48cb8f5c0fecb4fa6872535807591b1683580974419467105964fa9da2bc26ec",
+    "size_bytes": 1904328
   }
 }
