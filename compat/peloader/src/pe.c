@@ -131,17 +131,29 @@ const uint8_t *pe_rva_ptr(const pe_image *img, uint32_t rva, uint32_t len)
     return img->data + s->raw_offset + off_in;
 }
 
+static int rva_add(uint32_t base, uint64_t add, uint32_t *out)
+{
+    uint64_t v = (uint64_t)base + add;
+    if (v > 0xffffffffu) return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
 const char *pe_rva_str(const pe_image *img, uint32_t rva)
 {
     const uint8_t *p = pe_rva_ptr(img, rva, 1);
     if (!p) return NULL;
     size_t avail = (size_t)(img->data + img->size - p);
-    const pe_section *s = pe_section_for_rva(img, rva);
-    if (s) {
-        size_t in_sec = s->raw_size - (rva - s->virtual_address);
+    if ((uint64_t)rva + 1 <= img->size_of_headers) {
+        size_t in_hdr = img->size_of_headers - rva;
+        if (in_hdr < avail) avail = in_hdr;
+    } else {
+        const pe_section *s = pe_section_for_rva(img, rva);
+        if (!s) return NULL;
+        uint32_t off_in = rva - s->virtual_address;
+        if (off_in >= s->raw_size) return NULL;
+        size_t in_sec = s->raw_size - off_in;
         if (in_sec < avail) avail = in_sec;
-    } else if ((size_t)(img->size_of_headers - rva) < avail) {
-        avail = img->size_of_headers - rva;
     }
     if (!memchr(p, 0, avail)) return NULL;
     return (const char *)p;
@@ -154,7 +166,9 @@ long pe_foreach_import(const pe_image *img, pe_import_cb cb, void *ctx, char *er
     uint32_t tsz = img->is64 ? 8 : 4;
     long count = 0;
     for (uint32_t i = 0; i < 4096; i++) {
-        const uint8_t *desc = pe_rva_ptr(img, rva + i * 20, 20);
+        uint32_t drva;
+        if (rva_add(rva, (uint64_t)i * 20, &drva) != 0) return fail(err, errlen, "import descriptor %u beyond 4 GiB", i);
+        const uint8_t *desc = pe_rva_ptr(img, drva, 20);
         if (!desc) return fail(err, errlen, "import descriptor %u unreadable", i);
         static const uint8_t zero[20];
         if (memcmp(desc, zero, 20) == 0) return count;
@@ -162,26 +176,33 @@ long pe_foreach_import(const pe_image *img, pe_import_cb cb, void *ctx, char *er
         if (!ilt) ilt = iat;
         const char *dll = pe_rva_str(img, name_rva);
         if (!dll) return fail(err, errlen, "import descriptor %u: bad DLL name rva 0x%x", i, name_rva);
+        int terminated = 0;
         for (uint32_t j = 0; j < 65536; j++) {
-            const uint8_t *t = pe_rva_ptr(img, ilt + j * tsz, tsz);
+            uint32_t trva, irva;
+            if (rva_add(ilt, (uint64_t)j * tsz, &trva) != 0 || rva_add(iat, (uint64_t)j * tsz, &irva) != 0)
+                return fail(err, errlen, "%s: thunk %u beyond 4 GiB", dll, j);
+            const uint8_t *t = pe_rva_ptr(img, trva, tsz);
             if (!t) return fail(err, errlen, "%s: thunk %u unreadable", dll, j);
             uint64_t v = img->is64 ? rd64(t) : rd32(t);
-            if (!v) break;
-            pe_import imp = { .dll = dll, .iat_rva = iat + j * tsz };
+            if (!v) { terminated = 1; break; }
+            pe_import imp = { .dll = dll, .iat_rva = irva };
             int ord = img->is64 ? (int)(v >> 63) : (int)(v >> 31);
             if (ord) {
                 imp.by_ordinal = 1;
                 imp.hint_or_ordinal = (uint16_t)(v & 0xffff);
             } else {
-                if (v > 0xffffffffu) return fail(err, errlen, "%s: thunk %u has invalid name rva", dll, j);
+                uint32_t str_rva;
+                if (v > 0xffffffffu || rva_add((uint32_t)v, 2, &str_rva) != 0)
+                    return fail(err, errlen, "%s: thunk %u has invalid name rva", dll, j);
                 const uint8_t *hn = pe_rva_ptr(img, (uint32_t)v, 2);
-                imp.name = pe_rva_str(img, (uint32_t)v + 2);
+                imp.name = pe_rva_str(img, str_rva);
                 if (!hn || !imp.name) return fail(err, errlen, "%s: thunk %u bad hint/name", dll, j);
                 imp.hint_or_ordinal = rd16(hn);
             }
             count++;
             if (cb && cb(&imp, ctx)) return count;
         }
+        if (!terminated) return fail(err, errlen, "%s: import thunk table not terminated", dll);
     }
     return fail(err, errlen, "import table not terminated");
 }
@@ -192,18 +213,25 @@ long pe_foreach_reloc(const pe_image *img, pe_reloc_cb cb, void *ctx, char *err,
     uint32_t rva = img->dirs[PE_DIR_BASERELOC].rva, size = img->dirs[PE_DIR_BASERELOC].size;
     long count = 0;
     uint32_t off = 0;
-    while (off + 8 <= size) {
-        const uint8_t *b = pe_rva_ptr(img, rva + off, 8);
+    while (off <= size && size - off >= 8) {
+        uint32_t brva, erva;
+        if (rva_add(rva, off, &brva) != 0) return fail(err, errlen, "reloc block at +0x%x beyond 4 GiB", off);
+        const uint8_t *b = pe_rva_ptr(img, brva, 8);
         if (!b) return fail(err, errlen, "reloc block at +0x%x unreadable", off);
         uint32_t page = rd32(b), bs = rd32(b + 4);
         if (bs < 8 || bs > size - off) return fail(err, errlen, "reloc block at +0x%x has bad size %u", off, bs);
         uint32_t n = (bs - 8) / 2;
-        const uint8_t *e = pe_rva_ptr(img, rva + off + 8, n * 2);
+        if (n && rva_add(brva, 8, &erva) != 0) return fail(err, errlen, "reloc entries at +0x%x beyond 4 GiB", off);
+        const uint8_t *e = n ? pe_rva_ptr(img, erva, n * 2) : NULL;
         if (n && !e) return fail(err, errlen, "reloc entries at +0x%x unreadable", off);
         for (uint32_t k = 0; k < n; k++) {
             uint16_t v = rd16(e + k * 2);
+            int type = v >> 12;
+            uint32_t trva = 0;
+            if (type != PE_REL_ABSOLUTE && rva_add(page, v & 0xfff, &trva) != 0)
+                return fail(err, errlen, "reloc entry %u at +0x%x target beyond 4 GiB", k, off);
             count++;
-            if (cb && cb(page + (v & 0xfff), v >> 12, ctx)) return count;
+            if (cb && cb(trva, type, ctx)) return count;
         }
         off += bs;
     }
@@ -219,14 +247,6 @@ static int va_to_rva(const pe_image *img, uint64_t va, uint32_t *rva)
     uint64_t d = va - img->image_base;
     if (d >= img->size_of_image) return -1;
     *rva = (uint32_t)d;
-    return 0;
-}
-
-static int rva_add(uint32_t base, uint64_t add, uint32_t *out)
-{
-    uint64_t v = (uint64_t)base + add;
-    if (v > 0xffffffffu) return -1;
-    *out = (uint32_t)v;
     return 0;
 }
 
@@ -329,6 +349,7 @@ long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, ch
         const char *dll = name_rva ? pe_rva_str(img, name_rva) : NULL;
         if (!dll) return fail(err, errlen, "delay import descriptor %u: bad DLL name rva 0x%x", i, name_rva);
         if (!ilt) return fail(err, errlen, "%s: delay import descriptor has no name table", dll);
+        int terminated = 0;
         for (uint32_t j = 0; j < 65536; j++) {
             uint32_t trva, irva;
             if (rva_add(ilt, (uint64_t)j * tsz, &trva) != 0 || rva_add(iat, (uint64_t)j * tsz, &irva) != 0)
@@ -336,7 +357,7 @@ long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, ch
             const uint8_t *t = pe_rva_ptr(img, trva, tsz);
             if (!t) return fail(err, errlen, "%s: delay thunk %u unreadable", dll, j);
             uint64_t v = img->is64 ? rd64(t) : rd32(t);
-            if (!v) break;
+            if (!v) { terminated = 1; break; }
             pe_import imp = {.dll = dll, .iat_rva = irva};
             if (img->is64 ? (int)(v >> 63) : (int)(v >> 31)) {
                 imp.by_ordinal = 1;
@@ -354,6 +375,7 @@ long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, ch
             count++;
             if (cb && cb(&imp, ctx)) return count;
         }
+        if (!terminated) return fail(err, errlen, "%s: delay import thunk table not terminated", dll);
     }
     return fail(err, errlen, "delay import table not terminated");
 }
@@ -376,8 +398,8 @@ int pe_tls_read(const pe_image *img, pe_tls_info *t, char *err, size_t errlen)
     }
     if (t->raw_end_va < t->raw_start_va) return fail(err, errlen, "TLS raw data range is inverted (0x%llx > 0x%llx)",
                                                     (unsigned long long)t->raw_start_va, (unsigned long long)t->raw_end_va);
-    uint64_t top = img->image_base + img->size_of_image;
-    t->raw_in_image = t->raw_start_va >= img->image_base && t->raw_end_va <= top;
+    t->raw_in_image = (t->raw_start_va >= img->image_base &&
+                       (t->raw_end_va - img->image_base) <= (uint64_t)img->size_of_image);
     if (!t->callbacks_va) return 0;
     uint32_t cb_rva, tsz = img->is64 ? 8 : 4;
     if (va_to_rva(img, t->callbacks_va, &cb_rva) != 0) return fail(err, errlen, "TLS callback array address 0x%llx outside the image", (unsigned long long)t->callbacks_va);

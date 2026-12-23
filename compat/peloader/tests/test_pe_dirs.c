@@ -507,6 +507,121 @@ static void test_high_base(void)
     }
 }
 
+
+/* ---- overflow & boundary hardening regressions (imports, relocs, TLS, pe_rva_str) ---- */
+static void test_overflow_and_boundary_hardening(void)
+{
+    char err[256];
+
+    /* 1. pe_rva_str must honour size_of_headers when a BSS section overlaps headers (no uint32 underflow). */
+    {
+        synth s;
+        synth_init(&s, 1);
+        /* Point section 0 at RVA 0..0x200 with raw_size = 0 (BSS overlapping headers). */
+        uint8_t *sh = s.buf + s.opt_off + 240;
+        w32(sh + 8, 0x200);   /* VirtualSize */
+        w32(sh + 12, 0);      /* VirtualAddress */
+        w32(sh + 16, 0);      /* SizeOfRawData = 0 */
+        w32(sh + 20, 0);      /* PointerToRawData */
+        /* Fill tail of headers [0x1f0..0x200) with non-NUL bytes; byte at 0x200 is NUL. */
+        memset(s.buf + 0x1f0, 'A', 0x10);
+        s.buf[0x200] = 0;
+        pe_image img;
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_rva_str(&img, 0x1f0) == NULL);
+        /* Placing a NUL inside headers makes it valid again. */
+        s.buf[0x1ff] = 0;
+        const char *ok_str = pe_rva_str(&img, 0x1f0);
+        CHECK(ok_str != NULL && strlen(ok_str) == 15);
+    }
+
+    /* 2. pe_foreach_import: descriptor RVA, thunk name RVA, and ILT/IAT 32-bit wraparound fail closed. */
+    {
+        /* 2a. Descriptor RVA near 4 GiB (0xffffffec -> +20 wraps to 0). */
+        synth s;
+        synth_init(&s, 1);
+        set_dir(&s, PE_DIR_IMPORT, 0xffffffecu, 40);
+        pe_image img;
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_foreach_import(&img, NULL, NULL, err, sizeof err) < 0);
+    }
+    {
+        /* 2b. PE32+ Hint/Name thunk value 0xfffffffe (bit 63 clear, v + 2 wraps to 0 "MZ" in DOS header). */
+        synth s;
+        synth_init(&s, 1);
+        uint8_t *desc = at(&s, 0x1000);
+        w32(desc + 0, 0x1100);  /* ILT */
+        w32(desc + 12, 0x1200); /* DLL name */
+        w32(desc + 16, 0x1100); /* IAT */
+        put_str(&s, 0x1200, "TEST.dll");
+        w64(at(&s, 0x1100), 0xfffffffeull);
+        set_dir(&s, PE_DIR_IMPORT, 0x1000, 40);
+        pe_image img;
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_foreach_import(&img, NULL, NULL, err, sizeof err) < 0);
+    }
+    {
+        /* 2c. IAT RVA 0xfffffffc on PE32 so second thunk's iat + j*4 wraps past 4 GiB. */
+        synth s;
+        synth_init(&s, 0);
+        uint8_t *desc = at(&s, 0x1000);
+        w32(desc + 0, 0x1100);      /* ILT */
+        w32(desc + 12, 0x1200);     /* DLL name */
+        w32(desc + 16, 0xfffffffcu);/* IAT near 4 GiB */
+        put_str(&s, 0x1200, "TEST.dll");
+        w32(at(&s, 0x1100), 0x80000001u); /* ordinal 1 */
+        w32(at(&s, 0x1104), 0x80000002u); /* ordinal 2 -> iat wraps! */
+        set_dir(&s, PE_DIR_IMPORT, 0x1000, 40);
+        pe_image img;
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_foreach_import(&img, NULL, NULL, err, sizeof err) < 0 && strstr(err, "beyond 4 GiB") != NULL);
+    }
+
+    /* 3. pe_foreach_reloc: page + offset 32-bit wraparound fails closed; ABSOLUTE padding still allowed. */
+    {
+        synth s;
+        synth_init(&s, 1);
+        uint8_t *b = at(&s, 0x1000);
+        w32(b + 0, 0xfffff800u); /* page near 4 GiB */
+        w32(b + 4, 12);          /* block size: header (8) + 2 entries (4) */
+        w16(b + 8, (uint16_t)((PE_REL_DIR64 << 12) | 0x900u)); /* 0xfffff800 + 0x900 wraps to 0x100 */
+        w16(b + 10, 0);
+        set_dir(&s, PE_DIR_BASERELOC, 0x1000, 12);
+        pe_image img;
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_foreach_reloc(&img, NULL, NULL, err, sizeof err) < 0 && strstr(err, "beyond 4 GiB") != NULL);
+
+        /* Replacing the wrapping entry with PE_REL_ABSOLUTE padding succeeds cleanly. */
+        w16(b + 8, 0);
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_foreach_reloc(&img, NULL, NULL, err, sizeof err) == 2);
+    }
+
+    /* 4. pe_tls_read: image_base + size_of_image near UINT64_MAX must not wrap uint64_t. */
+    {
+        synth s;
+        synth_init(&s, 1);
+        uint64_t hi_base = 0xfffffffffffff000ull;
+        w64(s.buf + s.opt_off + 24, hi_base);
+        uint8_t *d = at(&s, 0x1000);
+        w64(d + 0, hi_base);               /* raw_start_va */
+        w64(d + 8, hi_base + 0x800ull);    /* raw_end_va inside image */
+        w64(d + 16, 0);
+        w64(d + 24, 0);                    /* no callbacks */
+        set_dir(&s, PE_DIR_TLS, 0x1000, 40);
+        pe_image img;
+        pe_tls_info tls;
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_tls_read(&img, &tls, err, sizeof err) == 0 && tls.present && tls.raw_in_image == 1);
+
+        /* Low VA outside high image_base must report raw_in_image == 0. */
+        w64(d + 0, 0x100ull);
+        w64(d + 8, 0x200ull);
+        CHECK(parse(&s, &img) == 0);
+        CHECK(pe_tls_read(&img, &tls, err, sizeof err) == 0 && tls.present && tls.raw_in_image == 0);
+    }
+}
+
 /* ---------------- --emit ---------------- */
 static void emit(const char *dir)
 {
@@ -542,6 +657,7 @@ int main(int argc, char **argv)
     sweeps();
     test_low_base();
     test_high_base();
+    test_overflow_and_boundary_hardening();
     (void)sink;
     printf("test_pe_dirs: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
