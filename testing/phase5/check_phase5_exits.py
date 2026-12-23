@@ -1,29 +1,35 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Consolidated Phase 5 Exit 1-4 checker (Installer & Dual-Boot Excellence).
+"""Consolidated Phase 5 Exit 1-6 checker (Installer & Dual-Boot Excellence).
 
-Evaluates Phase 5 Exits 1-4 from docs/roadmap/PHASES.md:
+Evaluates all six Phase 5 exit criteria from docs/roadmap/PHASES.md:
   - Exit 1: Timed side-by-side install next to Windows finishes in <= 15 min (900 s),
-            with steps written down.
+            with steps written down (plus Live-USB / ISO artifact check when provided).
   - Exit 2: 100% of dual-boot test runs leave Windows bootable (Installer M1 criterion 5).
   - Exit 3: Install and first boot complete with no network and no online account prompt
-            (Installer M1 criterion 11).
+            (Installer M1 criterion 11), with installer security gate & ADR-0005 defaults.
   - Exit 4: First-boot search screen shows no preselected engine (Installer M1 criterion 13).
+  - Exit 5: Power-loss injection at each install phase leaves the disk unchanged or the
+            previous system bootable (Installer M1 criterion 15).
+  - Exit 6: Default path takes at most 6 clicks and 5 screens (Installer M1 criterion 1).
 
 Two modes (both offline, zero network imports, fail-closed):
   1. --dry-run (default): Verifies the landed host-only Phase 5 modules and dry-run
-     pipelines (installer/, compat/launcher/live_compat_check.py, shell/native/src/oobe.rs).
-     Prints: PHASE5-EXITS-1-4-DRYRUN: PASS (4/4 exits)
+     pipelines (installer/, security/scanner-proto/, compat/, shell/native/src/oobe.rs).
+     Prints: PHASE5-EXITS-1-6-DRYRUN: PASS (6/6 exits)
   2. --evidence-dir DIR: Evaluates a saved hardware/KVM sign-off evidence directory
      containing timed_install.json, dual_boot_runs.json, offline_firstboot.json,
-     and oobe_search.json (refusing symlinks, non-regular files, and oversized files).
-     Prints: PHASE5-EXITS-1-4: PASS (4/4 exits)
+     oobe_search.json, power_loss_recovery.json, and oobe_budget.json (refusing
+     symlinks, non-regular files, and oversized files).
+     Prints: PHASE5-EXITS-1-6: PASS (6/6 exits)
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -35,6 +41,10 @@ MAX_INSTALL_SECONDS = 900.0
 MAX_DEFAULT_CLICKS = 6
 MAX_OOBE_SCREENS = 5
 MAX_JSON_BYTES = 128 * 1024
+REQUIRED_POWER_LOSS_PHASES = frozenset(
+    {"before_partition_commit", "mid_slot_a_write", "pre_esp_entry_switch"}
+)
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -82,6 +92,44 @@ def _is_real_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
+def verify_live_iso_artifact(iso_path: Path) -> tuple[bool, str]:
+    """Verify a Live-USB ISO file (regular file, non-empty, optional .sha256 sidecar match)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(iso_path), flags)
+    except OSError as exc:
+        return False, f"cannot open ISO {iso_path.name}: {exc}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False, f"ISO is not a regular file: {iso_path.name}"
+        if st.st_size <= 0:
+            return False, f"ISO is empty: {iso_path.name}"
+        h = hashlib.sha256()
+        while True:
+            buf = os.read(fd, 1024 * 1024)
+            if not buf:
+                break
+            h.update(buf)
+        digest = h.hexdigest()
+    finally:
+        os.close(fd)
+
+    sidecar = iso_path.with_suffix(iso_path.suffix + ".sha256")
+    if sidecar.exists() or sidecar.is_symlink():
+        try:
+            text = _read_regular_text(sidecar, max_bytes=4096).strip()
+        except ValueError as exc:
+            return False, f"ISO sha256 sidecar invalid: {exc}"
+        first_tok = text.split()[0].lower() if text.split() else ""
+        if not HEX64_RE.match(first_tok):
+            return False, f"ISO sha256 sidecar malformed: {sidecar.name}"
+        if first_tok != digest:
+            return False, f"ISO sha256 mismatch: expected {first_tok[:12]}, got {digest[:12]}"
+        return True, f"ISO verified ({st.st_size} bytes, sha256 {digest[:12]} matches sidecar)"
+    return True, f"ISO verified ({st.st_size} bytes, sha256 {digest[:12]})"
+
+
 def eval_exit1_evidence(data: dict[str, Any]) -> dict[str, Any]:
     """Exit 1: Timed side-by-side install <= 900s with written steps."""
     errors: list[str] = []
@@ -97,6 +145,11 @@ def eval_exit1_evidence(data: dict[str, Any]) -> dict[str, Any]:
         errors.append("steps must be a non-empty list of non-empty strings")
     if data.get("bitlocker_blocked") is True:
         errors.append("bitlocker_blocked cannot be true for a completed timed install")
+    iso_sha = data.get("live_iso_sha256")
+    if iso_sha is not None and (not isinstance(iso_sha, str) or not HEX64_RE.match(iso_sha.lower())):
+        errors.append("live_iso_sha256 must be a 64-char hex SHA-256 when provided")
+    if data.get("live_iso_uefi_boot_verified") is False:
+        errors.append("live_iso_uefi_boot_verified cannot be false")
     ok = not errors
     detail = (
         f"alongside install reached desktop in {elapsed:.1f}s <= {MAX_INSTALL_SECONDS:.0f}s ({len(steps)} steps)"
@@ -138,6 +191,8 @@ def eval_exit3_evidence(data: dict[str, Any]) -> dict[str, Any]:
         errors.append("online_account_prompt must be false")
     if data.get("telemetry_enabled", False) is not False:
         errors.append("telemetry_enabled must be false")
+    if data.get("security_gate_passed", True) is not True:
+        errors.append("security_gate_passed must be true")
     ok = not errors
     detail = "offline install + first boot complete (0 network packets, no online account prompt)" if ok else "; ".join(errors)
     return {"exit": 3, "name": "offline_no_online_account", "passed": ok, "detail": detail}
@@ -154,42 +209,86 @@ def eval_exit4_evidence(data: dict[str, Any]) -> dict[str, Any]:
         errors.append("has_none_option must be true")
     if data.get("has_decide_later_option") is not True:
         errors.append("has_decide_later_option must be true")
+    ok = not errors
+    detail = "no preselected search engine, alphabetical providers, None and Decide later present" if ok else "; ".join(errors)
+    return {"exit": 4, "name": "neutral_search_no_preselection", "passed": ok, "detail": detail}
+
+
+def eval_exit5_evidence(data: dict[str, Any]) -> dict[str, Any]:
+    """Exit 5: Power-loss injection at each install phase leaves disk unchanged or previous OS bootable."""
+    errors: list[str] = []
+    phases = data.get("phases_tested")
+    if not isinstance(phases, list) or not all(isinstance(p, str) for p in phases):
+        errors.append("phases_tested must be a list of phase names")
+    else:
+        missing = sorted(REQUIRED_POWER_LOSS_PHASES - set(phases))
+        if missing:
+            errors.append(f"missing required power-loss phases: {', '.join(missing)}")
+    if data.get("all_recoverable") is not True:
+        errors.append("all_recoverable must be true")
+    if data.get("prior_system_bootable_or_unchanged") is not True:
+        errors.append("prior_system_bootable_or_unchanged must be true")
+    if data.get("single_recovery_step_shown") is not True:
+        errors.append("single_recovery_step_shown must be true")
+    if data.get("ab_rollback_verified", True) is not True:
+        errors.append("ab_rollback_verified must be true")
+    ok = not errors
+    detail = (
+        f"all {len(REQUIRED_POWER_LOSS_PHASES)} power-loss phases recoverable with prior system intact"
+        if ok
+        else "; ".join(errors)
+    )
+    return {"exit": 5, "name": "power_loss_recovery", "passed": ok, "detail": detail}
+
+
+def eval_exit6_evidence(data: dict[str, Any]) -> dict[str, Any]:
+    """Exit 6: Default path takes <= 6 clicks and <= 5 screens (criterion 1)."""
+    errors: list[str] = []
     clicks = data.get("default_clicks")
     if not isinstance(clicks, int) or isinstance(clicks, bool) or clicks < 1 or clicks > MAX_DEFAULT_CLICKS:
         errors.append(f"default_clicks must be in [1, {MAX_DEFAULT_CLICKS}] (got {clicks!r})")
     screens = data.get("screens")
     if not isinstance(screens, int) or isinstance(screens, bool) or screens < 1 or screens > MAX_OOBE_SCREENS:
         errors.append(f"screens must be in [1, {MAX_OOBE_SCREENS}] (got {screens!r})")
+    if data.get("online_account_screens", 0) != 0:
+        errors.append("online_account_screens must be 0")
+    if data.get("live_iso_boot_entries_ok", True) is not True:
+        errors.append("live_iso_boot_entries_ok must be true")
     ok = not errors
-    detail = (
-        f"no preselected search engine, alphabetical providers, {clicks} default clicks / {screens} screens"
-        if ok
-        else "; ".join(errors)
-    )
-    return {"exit": 4, "name": "neutral_search_no_preselection", "passed": ok, "detail": detail}
+    detail = f"default path completes in {clicks} clicks / {screens} screens (<= {MAX_DEFAULT_CLICKS} / <= {MAX_OOBE_SCREENS})" if ok else "; ".join(errors)
+    return {"exit": 6, "name": "oobe_click_screen_budget", "passed": ok, "detail": detail}
 
 
-def evaluate_evidence_dir(evidence_dir: Path) -> dict[str, Any]:
-    """Evaluate all 4 exits from saved JSON evidence files (fail-closed)."""
+def evaluate_evidence_dir(evidence_dir: Path, iso_path: Path | None = None) -> dict[str, Any]:
+    """Evaluate all 6 exits from saved JSON evidence files (fail-closed)."""
     specs = [
         (1, "timed_side_by_side_install", "timed_install.json", eval_exit1_evidence),
         (2, "dual_boot_windows_preserved", "dual_boot_runs.json", eval_exit2_evidence),
         (3, "offline_no_online_account", "offline_firstboot.json", eval_exit3_evidence),
         (4, "neutral_search_no_preselection", "oobe_search.json", eval_exit4_evidence),
+        (5, "power_loss_recovery", "power_loss_recovery.json", eval_exit5_evidence),
+        (6, "oobe_click_screen_budget", "oobe_budget.json", eval_exit6_evidence),
     ]
     results: list[dict[str, Any]] = []
     for exit_num, name, filename, fn in specs:
         try:
             payload = _load_json_evidence(evidence_dir, filename)
-            results.append(fn(payload))
+            res = fn(payload)
+            if exit_num == 1 and iso_path is not None and res["passed"]:
+                iso_ok, iso_msg = verify_live_iso_artifact(iso_path)
+                if not iso_ok:
+                    res = {"exit": 1, "name": name, "passed": False, "detail": iso_msg}
+                else:
+                    res["detail"] = f"{res['detail']}; {iso_msg}"
+            results.append(res)
         except Exception as exc:
             results.append({"exit": exit_num, "name": name, "passed": False, "detail": str(exc)})
     passed_count = sum(1 for r in results if r["passed"])
     return {
         "mode": "evidence",
-        "passed": passed_count == 4,
+        "passed": passed_count == 6,
         "passed_count": passed_count,
-        "total_exits": 4,
+        "total_exits": 6,
         "exits": results,
     }
 
@@ -207,28 +306,39 @@ def _run_cmd(cmd: list[str], cwd: Path, timeout: int = 90) -> tuple[int, str]:
     return cp.returncode, cp.stdout
 
 
-def evaluate_dry_run(repo_root: Path = REPO_ROOT, run_live_oobe: bool = False) -> dict[str, Any]:
-    """Verify Phase 5 Exits 1-4 in host-only offline dry-run mode against real repo modules."""
+def evaluate_dry_run(
+    repo_root: Path = REPO_ROOT,
+    run_live_oobe: bool = False,
+    iso_path: Path | None = None,
+) -> dict[str, Any]:
+    """Verify Phase 5 Exits 1-6 in host-only offline dry-run mode against real repo modules."""
     exits: list[dict[str, Any]] = []
 
-    # Exit 1: Timed dry-run alongside install + documented steps + Live-USB GPT layout
+    # Exit 1: Timed dry-run alongside install + documented steps + Live-USB builder + tester bundle (+ optional ISO)
     t0 = time.monotonic()
     e1_errors: list[str] = []
     readme = repo_root / "installer" / "README.md"
     if not readme.is_file() or len(_read_regular_text(readme, max_bytes=256 * 1024).strip()) < 50:
         e1_errors.append("installer/README.md missing or empty")
-    rc_plan, out_plan = _run_cmd(
-        [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", "installer/tests/test_install_plan.py"],
-        cwd=repo_root,
-    )
-    if rc_plan != 0 or "OK" not in out_plan:
-        e1_errors.append(f"test_install_plan.py failed (rc={rc_plan})")
-    rc_rep, out_rep = _run_cmd(
-        [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", "installer/tests/test_repart_layout.py"],
-        cwd=repo_root,
-    )
-    if rc_rep != 0 or "OK" not in out_rep:
-        e1_errors.append(f"test_repart_layout.py failed (rc={rc_rep})")
+    for test_path in (
+        "installer/tests/test_install_plan.py",
+        "installer/tests/test_repart_layout.py",
+        "installer/tests/test_live_usb_builder.py",
+        "compat/apps/tests/test_tester_bundle.py",
+    ):
+        rc, out = _run_cmd(
+            [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", test_path],
+            cwd=repo_root,
+        )
+        if rc != 0 or "OK" not in out:
+            e1_errors.append(f"{test_path} failed (rc={rc})")
+    iso_note = ""
+    if iso_path is not None:
+        iso_ok, iso_msg = verify_live_iso_artifact(iso_path)
+        if not iso_ok:
+            e1_errors.append(iso_msg)
+        else:
+            iso_note = f"; {iso_msg}"
     elapsed = time.monotonic() - t0
     if elapsed > MAX_INSTALL_SECONDS:
         e1_errors.append(f"dry-run exceeded {MAX_INSTALL_SECONDS}s ({elapsed:.2f}s)")
@@ -238,35 +348,35 @@ def evaluate_dry_run(repo_root: Path = REPO_ROOT, run_live_oobe: bool = False) -
             "name": "timed_side_by_side_install",
             "passed": not e1_errors,
             "detail": (
-                f"dry-run alongside install + live-USB GPT verified in {elapsed:.2f}s <= {MAX_INSTALL_SECONDS:.0f}s"
+                f"dry-run alongside install + live-USB builder + tester bundle verified in {elapsed:.2f}s <= {MAX_INSTALL_SECONDS:.0f}s{iso_note}"
                 if not e1_errors
                 else "; ".join(e1_errors)
             ),
         }
     )
 
-    # Exit 2: Dual-boot Windows preservation + power-loss fault matrix
+    # Exit 2: Dual-boot Windows preservation + read-only Windows profile inspection
     e2_errors: list[str] = []
     rc_fm, out_fm = _run_cmd(
-        [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", "installer/tests/test_recovery_verify.py"],
+        [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", "compat/launcher/tests/test_firstboot_migrate.py"],
         cwd=repo_root,
     )
     if rc_fm != 0 or "OK" not in out_fm:
-        e2_errors.append(f"test_recovery_verify.py failed (rc={rc_fm})")
+        e2_errors.append(f"test_firstboot_migrate.py failed (rc={rc_fm})")
     exits.append(
         {
             "exit": 2,
             "name": "dual_boot_windows_preserved",
             "passed": not e2_errors,
             "detail": (
-                "alongside dry-run + 3/3 power-loss boundaries preserve prior Windows boot entry"
+                "alongside dry-run + read-only Windows profile preflight verified (0 NTFS writes)"
                 if not e2_errors
                 else "; ".join(e2_errors)
             ),
         }
     )
 
-    # Exit 3: Offline install + first boot, zero network, no online account prompt
+    # Exit 3: Offline install + first boot, zero network, no online account prompt, installer security gate
     e3_errors: list[str] = []
     rc_lc, out_lc = _run_cmd(
         [sys.executable, "compat/launcher/live_compat_check.py"],
@@ -274,13 +384,19 @@ def evaluate_dry_run(repo_root: Path = REPO_ROOT, run_live_oobe: bool = False) -
     )
     if rc_lc != 0 or "LIVE-COMPAT-CHECK: PASS" not in out_lc:
         e3_errors.append(f"live_compat_check.py failed (rc={rc_lc})")
-    rc_af, out_af = _run_cmd(
-        [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", "installer/tests/test_answer_file.py"],
-        cwd=repo_root,
-    )
-    if rc_af != 0 or "OK" not in out_af:
-        e3_errors.append(f"test_answer_file.py failed (rc={rc_af})")
+    for test_path in (
+        "installer/tests/test_answer_file.py",
+        "security/scanner-proto/tests/test_installer_security_gate.py",
+        "security/scanner-proto/tests/test_live_usb_trust.py",
+    ):
+        rc, out = _run_cmd(
+            [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", test_path],
+            cwd=repo_root,
+        )
+        if rc != 0 or "OK" not in out:
+            e3_errors.append(f"{test_path} failed (rc={rc})")
     oobe_rs = repo_root / "shell" / "native" / "src" / "oobe.rs"
+    oobe_text = ""
     if not oobe_rs.is_file():
         e3_errors.append("shell/native/src/oobe.rs missing")
     else:
@@ -293,7 +409,7 @@ def evaluate_dry_run(repo_root: Path = REPO_ROOT, run_live_oobe: bool = False) -
             "name": "offline_no_online_account",
             "passed": not e3_errors,
             "detail": (
-                "offline Wine/firstboot + ADR-0005 answer-file defaults + local-account OOBE verified"
+                "offline Wine/firstboot + ADR-0005 answer-file + LUKS2/trust security gate + local-account OOBE verified"
                 if not e3_errors
                 else "; ".join(e3_errors)
             ),
@@ -302,22 +418,21 @@ def evaluate_dry_run(repo_root: Path = REPO_ROOT, run_live_oobe: bool = False) -
 
     # Exit 4: Neutral search choice screen with no preselected engine
     e4_errors: list[str] = []
-    oobe_rs = repo_root / "shell" / "native" / "src" / "oobe.rs"
-    if not oobe_rs.is_file():
+    if not oobe_text:
         e4_errors.append("shell/native/src/oobe.rs missing")
     else:
-        oobe_text = _read_regular_text(oobe_rs, max_bytes=512 * 1024)
         if "Nothing is preselected" not in oobe_text:
             e4_errors.append("oobe.rs missing explicit un-preselected search copy")
-        if "Unselected" not in oobe_text or "BUILTIN_PROVIDERS" not in oobe_text:
-            e4_errors.append("oobe.rs missing Unselected default or BUILTIN_PROVIDERS")
+        if "SearchSelection::Unselected" not in oobe_text or "BUILTIN_PROVIDERS" not in oobe_text:
+            e4_errors.append("oobe.rs missing SearchSelection::Unselected default or BUILTIN_PROVIDERS")
+    live_oobe_out = ""
     if run_live_oobe:
-        rc_ol, out_ol = _run_cmd(
+        rc_ol, live_oobe_out = _run_cmd(
             [sys.executable, "shell/native/tests/test_oobe_live.py"],
             cwd=repo_root,
             timeout=120,
         )
-        if rc_ol != 0 or "OOBE-LIVE: PASS" not in out_ol:
+        if rc_ol != 0 or "OOBE-LIVE: PASS" not in live_oobe_out:
             e4_errors.append(f"test_oobe_live.py failed (rc={rc_ol})")
     exits.append(
         {
@@ -325,7 +440,7 @@ def evaluate_dry_run(repo_root: Path = REPO_ROOT, run_live_oobe: bool = False) -
             "name": "neutral_search_no_preselection",
             "passed": not e4_errors,
             "detail": (
-                "OOBE search screen starts Unselected over neutral BUILTIN_PROVIDERS"
+                "OOBE search screen starts SearchSelection::Unselected over neutral BUILTIN_PROVIDERS"
                 + (" + live labwc OOBE PASS" if run_live_oobe else "")
                 if not e4_errors
                 else "; ".join(e4_errors)
@@ -333,28 +448,83 @@ def evaluate_dry_run(repo_root: Path = REPO_ROOT, run_live_oobe: bool = False) -
         }
     )
 
+    # Exit 5: Power-loss injection recovery (3/3 boundaries) + A/B anti-downgrade rollback policy
+    e5_errors: list[str] = []
+    for test_path in (
+        "installer/tests/test_recovery_verify.py",
+        "security/scanner-proto/tests/test_ab_slot_policy.py",
+    ):
+        rc, out = _run_cmd(
+            [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", test_path],
+            cwd=repo_root,
+        )
+        if rc != 0 or "OK" not in out:
+            e5_errors.append(f"{test_path} failed (rc={rc})")
+    exits.append(
+        {
+            "exit": 5,
+            "name": "power_loss_recovery",
+            "passed": not e5_errors,
+            "detail": (
+                "3/3 power-loss boundaries + A/B anti-downgrade rollback policy verified"
+                if not e5_errors
+                else "; ".join(e5_errors)
+            ),
+        }
+    )
+
+    # Exit 6: Default OOBE path <= 5 screens / <= 6 clicks
+    e6_errors: list[str] = []
+    if not oobe_text:
+        e6_errors.append("shell/native/src/oobe.rs missing")
+    else:
+        if "WCOS-SHELL-OOBE-DONE" not in oobe_text or "clicks=" not in oobe_text:
+            e6_errors.append("oobe.rs missing WCOS-SHELL-OOBE-DONE click-budget marker")
+        if run_live_oobe and live_oobe_out:
+            clicks_found = [int(m) for m in re.findall(r"clicks=(\d+)", live_oobe_out)]
+            if not clicks_found or any(c < 1 or c > MAX_DEFAULT_CLICKS for c in clicks_found):
+                e6_errors.append(f"live OOBE clicks out of [1, {MAX_DEFAULT_CLICKS}]: {clicks_found}")
+    exits.append(
+        {
+            "exit": 6,
+            "name": "oobe_click_screen_budget",
+            "passed": not e6_errors,
+            "detail": (
+                f"OOBE click/screen budget markers verified (<= {MAX_DEFAULT_CLICKS} clicks, <= {MAX_OOBE_SCREENS} screens)"
+                if not e6_errors
+                else "; ".join(e6_errors)
+            ),
+        }
+    )
+
     passed_count = sum(1 for r in exits if r["passed"])
     return {
         "mode": "dry-run",
-        "passed": passed_count == 4,
+        "passed": passed_count == 6,
         "passed_count": passed_count,
-        "total_exits": 4,
+        "total_exits": 6,
         "exits": exits,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Consolidated Phase 5 Exit 1-4 checker.")
+    parser = argparse.ArgumentParser(description="Consolidated Phase 5 Exit 1-6 checker.")
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
         "--dry-run",
         action="store_true",
-        help="Verify Phase 5 Exits 1-4 against landed host-only modules (default).",
+        help="Verify Phase 5 Exits 1-6 against landed host-only modules (default).",
     )
     group.add_argument(
         "--evidence-dir",
         type=Path,
         help="Evaluate a saved Phase 5 hardware/KVM sign-off evidence directory.",
+    )
+    parser.add_argument(
+        "--iso",
+        type=Path,
+        default=None,
+        help="Optional path to a built Live-USB .iso artifact to verify alongside Exit 1.",
     )
     parser.add_argument(
         "--run-live-oobe",
@@ -365,11 +535,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.evidence_dir is not None:
-        report = evaluate_evidence_dir(args.evidence_dir)
-        tag = "PHASE5-EXITS-1-4"
+        report = evaluate_evidence_dir(args.evidence_dir, iso_path=args.iso)
+        tag = "PHASE5-EXITS-1-6"
     else:
-        report = evaluate_dry_run(REPO_ROOT, run_live_oobe=args.run_live_oobe)
-        tag = "PHASE5-EXITS-1-4-DRYRUN"
+        report = evaluate_dry_run(REPO_ROOT, run_live_oobe=args.run_live_oobe, iso_path=args.iso)
+        tag = "PHASE5-EXITS-1-6-DRYRUN"
 
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))

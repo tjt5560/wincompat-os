@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Unit tests for testing/phase5/check_phase5_exits.py."""
+"""Unit tests for testing/phase5/check_phase5_exits.py (Phase 5 Exits 1-6)."""
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import subprocess
@@ -32,6 +33,8 @@ def _write_valid_evidence(d: Path) -> None:
                     "Complete offline copy and reboot to first desktop",
                 ],
                 "bitlocker_blocked": False,
+                "live_iso_sha256": "a" * 64,
+                "live_iso_uefi_boot_verified": True,
             }
         ),
         encoding="utf-8",
@@ -54,6 +57,7 @@ def _write_valid_evidence(d: Path) -> None:
                 "network_packets": 0,
                 "online_account_prompt": False,
                 "telemetry_enabled": False,
+                "security_gate_passed": True,
             }
         ),
         encoding="utf-8",
@@ -65,8 +69,33 @@ def _write_valid_evidence(d: Path) -> None:
                 "providers_alphabetical": True,
                 "has_none_option": True,
                 "has_decide_later_option": True,
-                "default_clicks": 3,
-                "screens": 3,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (d / "power_loss_recovery.json").write_text(
+        json.dumps(
+            {
+                "phases_tested": [
+                    "before_partition_commit",
+                    "mid_slot_a_write",
+                    "pre_esp_entry_switch",
+                ],
+                "all_recoverable": True,
+                "prior_system_bootable_or_unchanged": True,
+                "single_recovery_step_shown": True,
+                "ab_rollback_verified": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (d / "oobe_budget.json").write_text(
+        json.dumps(
+            {
+                "default_clicks": 4,
+                "screens": 4,
+                "online_account_screens": 0,
+                "live_iso_boot_entries_ok": True,
             }
         ),
         encoding="utf-8",
@@ -84,21 +113,29 @@ class Phase5ExitsTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(cp.returncode, 0, msg=cp.stdout)
-        self.assertIn("PHASE5-EXITS-1-4-DRYRUN: PASS (4/4 exits)", cp.stdout)
+        self.assertIn("PHASE5-EXITS-1-6-DRYRUN: PASS (6/6 exits)", cp.stdout)
 
-    def test_valid_evidence_dir_passes(self) -> None:
+    def test_valid_evidence_dir_and_iso_pass(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-p5-ev-") as td:
             d = Path(td)
             _write_valid_evidence(d)
-            rep = p5.evaluate_evidence_dir(d)
+            iso = d / "wcos-live.iso"
+            payload = b"WCOS-LIVE-ISO-TEST-PAYLOAD"
+            iso.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            (d / "wcos-live.iso.sha256").write_text(f"{digest}  wcos-live.iso\n", encoding="utf-8")
+
+            rep = p5.evaluate_evidence_dir(d, iso_path=iso)
             self.assertTrue(rep["passed"], msg=rep)
-            self.assertEqual(rep["passed_count"], 4)
+            self.assertEqual(rep["passed_count"], 6)
             cp = subprocess.run(
                 [
                     sys.executable,
                     str(REPO_ROOT / "testing" / "phase5" / "check_phase5_exits.py"),
                     "--evidence-dir",
                     str(d),
+                    "--iso",
+                    str(iso),
                     "--json",
                 ],
                 cwd=str(REPO_ROOT),
@@ -110,8 +147,9 @@ class Phase5ExitsTests(unittest.TestCase):
             self.assertEqual(cp.returncode, 0, msg=cp.stdout)
             parsed = json.loads(cp.stdout)
             self.assertTrue(parsed["passed"])
+            self.assertEqual(parsed["passed_count"], 6)
 
-    def test_exit1_fail_closed_cases(self) -> None:
+    def test_exit1_and_exit2_fail_closed_cases(self) -> None:
         base = {
             "mode": "alongside",
             "desktop_reached": True,
@@ -125,8 +163,9 @@ class Phase5ExitsTests(unittest.TestCase):
         self.assertFalse(p5.eval_exit1_evidence({**base, "steps": []})["passed"])
         self.assertFalse(p5.eval_exit1_evidence({**base, "desktop_reached": False})["passed"])
         self.assertFalse(p5.eval_exit1_evidence({**base, "bitlocker_blocked": True})["passed"])
+        self.assertFalse(p5.eval_exit1_evidence({**base, "live_iso_sha256": "not-hex"})["passed"])
+        self.assertFalse(p5.eval_exit1_evidence({**base, "live_iso_uefi_boot_verified": False})["passed"])
 
-    def test_exit2_fail_closed_cases(self) -> None:
         self.assertTrue(p5.eval_exit2_evidence({"total_runs": 3, "windows_bootable_runs": 3})["passed"])
         self.assertFalse(p5.eval_exit2_evidence({"total_runs": 3, "windows_bootable_runs": 2})["passed"])
         self.assertFalse(p5.eval_exit2_evidence({"total_runs": 0, "windows_bootable_runs": 0})["passed"])
@@ -136,32 +175,69 @@ class Phase5ExitsTests(unittest.TestCase):
             )["passed"]
         )
 
-    def test_exit3_and_exit4_fail_closed_cases(self) -> None:
+    def test_exit3_exit4_exit5_exit6_fail_closed_cases(self) -> None:
         e3 = {
             "install_completed": True,
             "firstboot_completed": True,
             "network_packets": 0,
             "online_account_prompt": False,
             "telemetry_enabled": False,
+            "security_gate_passed": True,
         }
         self.assertTrue(p5.eval_exit3_evidence(e3)["passed"])
         self.assertFalse(p5.eval_exit3_evidence({**e3, "network_packets": 1})["passed"])
         self.assertFalse(p5.eval_exit3_evidence({**e3, "online_account_prompt": True})["passed"])
         self.assertFalse(p5.eval_exit3_evidence({**e3, "telemetry_enabled": True})["passed"])
+        self.assertFalse(p5.eval_exit3_evidence({**e3, "security_gate_passed": False})["passed"])
 
         e4 = {
             "preselected_engine": None,
             "providers_alphabetical": True,
             "has_none_option": True,
             "has_decide_later_option": True,
-            "default_clicks": 3,
-            "screens": 3,
         }
         self.assertTrue(p5.eval_exit4_evidence(e4)["passed"])
         self.assertFalse(p5.eval_exit4_evidence({**e4, "preselected_engine": "DuckDuckGo"})["passed"])
         self.assertFalse(p5.eval_exit4_evidence({**e4, "providers_alphabetical": False})["passed"])
-        self.assertFalse(p5.eval_exit4_evidence({**e4, "default_clicks": 7})["passed"])
-        self.assertFalse(p5.eval_exit4_evidence({**e4, "screens": 6})["passed"])
+
+        e5 = {
+            "phases_tested": ["before_partition_commit", "mid_slot_a_write", "pre_esp_entry_switch"],
+            "all_recoverable": True,
+            "prior_system_bootable_or_unchanged": True,
+            "single_recovery_step_shown": True,
+            "ab_rollback_verified": True,
+        }
+        self.assertTrue(p5.eval_exit5_evidence(e5)["passed"])
+        self.assertFalse(p5.eval_exit5_evidence({**e5, "phases_tested": ["before_partition_commit"]})["passed"])
+        self.assertFalse(p5.eval_exit5_evidence({**e5, "all_recoverable": False})["passed"])
+        self.assertFalse(p5.eval_exit5_evidence({**e5, "ab_rollback_verified": False})["passed"])
+
+        e6 = {
+            "default_clicks": 4,
+            "screens": 4,
+            "online_account_screens": 0,
+            "live_iso_boot_entries_ok": True,
+        }
+        self.assertTrue(p5.eval_exit6_evidence(e6)["passed"])
+        self.assertFalse(p5.eval_exit6_evidence({**e6, "default_clicks": 7})["passed"])
+        self.assertFalse(p5.eval_exit6_evidence({**e6, "screens": 6})["passed"])
+        self.assertFalse(p5.eval_exit6_evidence({**e6, "online_account_screens": 1})["passed"])
+        self.assertFalse(p5.eval_exit6_evidence({**e6, "live_iso_boot_entries_ok": False})["passed"])
+
+    def test_iso_tamper_and_symlink_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-p5-iso-") as td:
+            d = Path(td)
+            iso = d / "wcos.iso"
+            iso.write_bytes(b"ISO-DATA")
+            (d / "wcos.iso.sha256").write_text("0" * 64 + "  wcos.iso\n", encoding="utf-8")
+            ok, msg = p5.verify_live_iso_artifact(iso)
+            self.assertFalse(ok)
+            self.assertIn("mismatch", msg)
+
+            link_iso = d / "link.iso"
+            os.symlink(iso, link_iso)
+            ok2, _ = p5.verify_live_iso_artifact(link_iso)
+            self.assertFalse(ok2)
 
     def test_refuses_symlinks_missing_and_oversized_files(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-p5-sec-") as td:
@@ -169,28 +245,25 @@ class Phase5ExitsTests(unittest.TestCase):
             d.mkdir()
             _write_valid_evidence(d)
 
-            # Symlinked directory
             link_dir = Path(td) / "ev-link"
             os.symlink(d, link_dir)
             rep_link_dir = p5.evaluate_evidence_dir(link_dir)
             self.assertFalse(rep_link_dir["passed"])
             self.assertEqual(rep_link_dir["passed_count"], 0)
 
-            # Symlinked file
             real_f = Path(td) / "real.json"
             real_f.write_text((d / "oobe_search.json").read_text(encoding="utf-8"), encoding="utf-8")
             (d / "oobe_search.json").unlink()
             os.symlink(real_f, d / "oobe_search.json")
             rep_sym_file = p5.evaluate_evidence_dir(d)
             self.assertFalse(rep_sym_file["passed"])
-            self.assertEqual(rep_sym_file["passed_count"], 3)
+            self.assertEqual(rep_sym_file["passed_count"], 5)
 
-            # Oversized file
             (d / "oobe_search.json").unlink()
             (d / "oobe_search.json").write_text("{" + " " * (p5.MAX_JSON_BYTES + 10) + "}", encoding="utf-8")
             rep_big = p5.evaluate_evidence_dir(d)
             self.assertFalse(rep_big["passed"])
-            self.assertEqual(rep_big["passed_count"], 3)
+            self.assertEqual(rep_big["passed_count"], 5)
 
     def test_zero_network_imports(self) -> None:
         forbidden = {"socket", "urllib", "http", "ftplib", "smtplib", "requests", "httpx", "aiohttp"}
