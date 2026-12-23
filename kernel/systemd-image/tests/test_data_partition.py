@@ -116,5 +116,135 @@ class TestDataPartition(unittest.TestCase):
         self.assertIn("WCOS-DATA: ERROR", r.stdout)
 
 
+    def test_dry_run_ab_test_with_wcos_data_keeps_fixed_uuids(self):
+        r = run_build_dry_run({"AB_TEST": "bootcheck", "WCOS_DATA": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("wcos_data=1", r.stdout)
+        self.assertIn(f"data_uuid={DATA_UUID}", r.stdout)
+
+    def test_problem_script_fallback_when_file_missing(self):
+        env = os.environ.copy()
+        env["WCOS_DATA_PROBLEM_FILE"] = "/nonexistent/app-data-problem.txt"
+        r = subprocess.run(
+            ["bash", str(GUEST / "wcos-data-problem")],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WCOS can't open your files and apps", r.stdout)
+        self.assertIn("WCOS-DATA: ERROR", r.stdout)
+
+    def _make_stub_bin(self, td, log_path, *, mount_rc=0, mounted=False):
+        b = os.path.join(td, "bin")
+        os.makedirs(b, exist_ok=True)
+        stubs = {
+            "mountpoint": f"#!/bin/sh\necho \"mountpoint $*\" >> \"{log_path}\"\nexit {0 if mounted else 1}\n",
+            "mount": f"#!/bin/sh\necho \"mount $*\" >> \"{log_path}\"\nexit {mount_rc}\n",
+            "umount": f"#!/bin/sh\necho \"umount $*\" >> \"{log_path}\"\nexit 0\n",
+            "systemctl": f"#!/bin/sh\necho \"systemctl $*\" >> \"{log_path}\"\nexit 0\n",
+            "sfdisk": f"#!/bin/sh\necho \"sfdisk $*\" >> \"{log_path}\"\ncat >/dev/null\nexit 0\n",
+            "partx": f"#!/bin/sh\necho \"partx $*\" >> \"{log_path}\"\nexit 0\n",
+            "resize2fs": f"#!/bin/sh\necho \"resize2fs $*\" >> \"{log_path}\"\nexit 0\n",
+            "install": f"#!/bin/sh\necho \"install $*\" >> \"{log_path}\"\nexit 0\n",
+        }
+        for name, body in stubs.items():
+            p = os.path.join(b, name)
+            with open(p, "w") as fh:
+                fh.write(body)
+            os.chmod(p, 0o755)
+        return b
+
+    def test_mount_script_damaged_partition_fails_closed_without_fsck_or_binds(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = os.path.join(td, "calls.log")
+            b = self._make_stub_bin(td, log, mount_rc=32, mounted=False)
+            dev = os.path.join(td, "vda3")
+            open(dev, "w").close()
+            env = os.environ.copy()
+            env.update({
+                "PATH": f"{b}:/usr/bin:/bin",
+                "WCOS_DATA_DEV_LINK": dev,
+                "WCOS_DATA_WAIT_SECS": "0",
+                "WCOS_DATA_ROOT": os.path.join(td, "data"),
+                "WCOS_DATA_SYS_BLOCK": os.path.join(td, "no-sys"),
+            })
+            r = subprocess.run(["bash", str(GUEST / "wcos-data-mount")], capture_output=True, text=True, env=env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("WCOS-DATA: ERROR mount failed", r.stdout)
+            calls = open(log).read()
+            self.assertNotIn("mount --bind", calls)
+            self.assertNotIn("install ", calls)
+            self.assertNotIn("resize2fs", calls)
+
+    def test_mount_script_grows_only_when_trailing_exceeds_64_mib_and_resizes_after_mount(self):
+        with tempfile.TemporaryDirectory() as td:
+            for label, trailing_mib, expect_grow in (("small", 32, False), ("large", 256, True)):
+                sub = os.path.join(td, label)
+                os.makedirs(sub)
+                log = os.path.join(sub, "calls.log")
+                b = self._make_stub_bin(sub, log, mount_rc=0, mounted=False)
+                dev_dir = os.path.join(sub, "dev")
+                sys_blk = os.path.join(sub, "sys")
+                os.makedirs(os.path.join(dev_dir), exist_ok=True)
+                os.makedirs(os.path.join(sys_blk, "vda", "vda3"), exist_ok=True)
+                open(os.path.join(dev_dir, "vda"), "w").close()
+                dev3 = os.path.join(dev_dir, "vda3")
+                open(dev3, "w").close()
+                # symlink vda3 in sys_blk root -> vda/vda3 so readlink -f "$sys_part/.." == vda
+                os.symlink(os.path.join(sys_blk, "vda", "vda3"), os.path.join(sys_blk, "vda3"))
+                start_s = 4196352
+                size_s = 1835008
+                disk_s = start_s + size_s + 34 + trailing_mib * 2048
+                open(os.path.join(sys_blk, "vda", "size"), "w").write(f"{disk_s}\n")
+                open(os.path.join(sys_blk, "vda", "vda3", "start"), "w").write(f"{start_s}\n")
+                open(os.path.join(sys_blk, "vda", "vda3", "size"), "w").write(f"{size_s}\n")
+                open(os.path.join(sys_blk, "vda", "vda3", "partition"), "w").write("3\n")
+                env = os.environ.copy()
+                env.update({
+                    "PATH": f"{b}:/usr/bin:/bin",
+                    "WCOS_DATA_DEV_LINK": dev3,
+                    "WCOS_DATA_WAIT_SECS": "0",
+                    "WCOS_DATA_ROOT": os.path.join(sub, "data"),
+                    "WCOS_DATA_SYS_BLOCK": sys_blk,
+                    "WCOS_DATA_DEV_DIR": dev_dir,
+                    "WCOS_DATA_BIND_HOME": os.path.join(sub, "home"),
+                    "WCOS_DATA_BIND_APP": os.path.join(sub, "app"),
+                    "WCOS_DATA_BIND_TMP": os.path.join(sub, "tmp"),
+                })
+                r = subprocess.run(["bash", str(GUEST / "wcos-data-mount")], capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                calls = open(log).read().splitlines()
+                if not expect_grow:
+                    self.assertFalse(any(c.startswith("sfdisk ") for c in calls), calls)
+                    self.assertFalse(any(c.startswith("resize2fs ") for c in calls), calls)
+                else:
+                    idx_sf = next(i for i, c in enumerate(calls) if c.startswith("sfdisk "))
+                    idx_px = next(i for i, c in enumerate(calls) if c.startswith("partx "))
+                    idx_mt = next(i for i, c in enumerate(calls) if c.startswith("mount -t ext4"))
+                    idx_rs = next(i for i, c in enumerate(calls) if c.startswith("resize2fs "))
+                    idx_bd = next(i for i, c in enumerate(calls) if c.startswith("mount --bind"))
+                    self.assertLess(idx_sf, idx_px)
+                    self.assertLess(idx_px, idx_mt)
+                    self.assertLess(idx_mt, idx_rs)
+                    self.assertLess(idx_rs, idx_bd)
+
+    def test_umount_script_stops_desktop_and_apps_before_unmounting(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = os.path.join(td, "calls.log")
+            b = self._make_stub_bin(td, log, mounted=True)
+            env = os.environ.copy()
+            env["PATH"] = f"{b}:/usr/bin:/bin"
+            r = subprocess.run(["bash", str(GUEST / "wcos-data-umount")], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = open(log).read().splitlines()
+            self.assertEqual(calls[0], "systemctl stop wcos-desktop.service wcos.slice")
+            umounts = [c for c in calls if c.startswith("umount ")]
+            self.assertEqual(umounts, [
+                "umount /home",
+                "umount /var/lib/wcos-app",
+                "umount /var/tmp",
+                "umount /var/wcos-data",
+            ])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -155,5 +155,20 @@ for shell in ("dash", "sh"):
         ok(f"selftest say() under {shell} prints backslashes literally: {msg[:40]!r}",
            out == b"WCOS-SELFTEST: " + msg.encode() + b"\n" and b"\x1b" not in out, repr(out))
 
+# Phase 4 Exit 5 + DN-0006 (WCOS_DATA=1) rollback invariants:
+# Both A/B loader entries share root=PARTUUID=$ROOT_UUID, and wcos-data-mount locates
+# /var/wcos-data strictly by fixed DATA_UUID (never by partition number), so slot A <-> B
+# rollback never breaks /var/wcos-data.
+esp_u = re.search(r'^ESP_UUID="([^"]+)"', bi, re.M)
+root_u = re.search(r'^ROOT_UUID="([^"]+)"', bi, re.M)
+data_u = re.search(r'^DATA_UUID="([^"]+)"', bi, re.M)
+ok("ESP/ROOT/DATA PARTUUIDs are fixed and mutually distinct",
+   bool(esp_u and root_u and data_u) and len({esp_u.group(1), root_u.group(1), data_u.group(1)}) == 3)
+ok("both A/B slots boot root by PARTUUID (not /dev/vdaN)",
+   'root=PARTUUID=$ROOT_UUID' in bi and 'for slot in a b; do' in bi)
+dm = read(os.path.join(G, "wcos-data-mount"))
+ok("wcos-data-mount locates app-data by fixed DATA_UUID (slot-rollback safe)",
+   bool(data_u) and data_u.group(1) in dm and "/dev/disk/by-partuuid/$PARTUUID" in dm)
+
 print(f"test_bless: {P} passed, {F} failed")
 sys.exit(1 if F else 0)

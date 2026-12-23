@@ -13,6 +13,8 @@ GROW_MIN_MIB="${WCOS_DATA_GROW_MIN_MIB:-64}"
 BIND_HOME="${WCOS_DATA_BIND_HOME:-/home}"
 BIND_APP="${WCOS_DATA_BIND_APP:-/var/lib/wcos-app}"
 BIND_TMP="${WCOS_DATA_BIND_TMP:-/var/tmp}"
+SYS_BLOCK="${WCOS_DATA_SYS_BLOCK:-/sys/class/block}"
+DEV_DIR="${WCOS_DATA_DEV_DIR:-/dev}"
 
 log() { echo "WCOS-DATA: $*"; }
 
@@ -42,13 +44,13 @@ try_grow_partition() {
   local dev="$1" part_base sys_part parent_name disk part_num
   local disk_sectors part_start part_size part_end trailing_sectors min_sectors
   part_base="$(basename "$dev")"
-  sys_part="/sys/class/block/$part_base"
+  sys_part="$SYS_BLOCK/$part_base"
   [ -r "$sys_part/start" ] && [ -r "$sys_part/size" ] && [ -r "$sys_part/partition" ] || return 0
   parent_name="$(basename "$(readlink -f "$sys_part/..")")"
-  disk="/dev/$parent_name"
-  [ -b "$disk" ] && [ -r "/sys/class/block/$parent_name/size" ] || return 0
+  disk="$DEV_DIR/$parent_name"
+  { [ -b "$disk" ] || { [ -n "${WCOS_DATA_DEV_DIR:-}" ] && [ -e "$disk" ]; }; } && [ -r "$SYS_BLOCK/$parent_name/size" ] || return 0
   part_num="$(cat "$sys_part/partition")"
-  disk_sectors="$(cat "/sys/class/block/$parent_name/size")"
+  disk_sectors="$(cat "$SYS_BLOCK/$parent_name/size")"
   part_start="$(cat "$sys_part/start")"
   part_size="$(cat "$sys_part/size")"
   part_end=$((part_start + part_size))
