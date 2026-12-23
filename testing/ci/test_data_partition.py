@@ -200,5 +200,96 @@ class GuestScaffoldAndHelpers(unittest.TestCase):
         self.assertTrue(any("gate-three-paths" in p for p in gate_probs))
 
 
+
+class Dn0006WiredCasesAndMutators(unittest.TestCase):
+    def test_missing_damaged_and_grow_image_mutators(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            src = td_p / "src.img"
+            _write_sparse_gpt(src)
+
+            # missing-partition removes P3 and keeps P1+P2
+            miss = dguest.prepare_missing_data_image(src, td_p / "miss.img")
+            _sz, _f, _l, mparts = dlayout.read_gpt(miss)
+            self.assertEqual(len(mparts), 2)
+            self.assertEqual(mparts[1]["part_uuid"], dlayout.ROOT_UUID)
+
+            # damaged-partition zeroes ext4 magic on P3 and hashes P3 deterministically
+            dmg, sha1 = dguest.prepare_damaged_data_image(src, td_p / "dmg.img")
+            sha2 = dguest.hash_partition_bytes(dmg, part_index=2)
+            self.assertEqual(sha1, sha2)
+            self.assertEqual(len(sha1), 64)
+            probs, _ = dlayout.check_layout(dmg)
+            self.assertTrue(any("not ext4" in x for x in probs), probs)
+
+            # grow-8gib extends sparse image to 8192 MiB
+            grow = dguest.prepare_grow_image(src, td_p / "grow.img", target_mib=8192)
+            self.assertEqual(grow.stat().st_size, 8192 * dlayout.MIB)
+
+    def test_stage_guest_unit_and_qemu_invocation(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            for case, want_after_data in (("grow-8gib", True), ("missing-partition", False), ("full-by-size", True)):
+                st = dguest.stage_guest_unit(td_p / case, case)
+                self.assertTrue((st / "usr/local/sbin/wcos-data-guest").is_file())
+                unit = (st / "etc/systemd/system/wcos-data-guest.service").read_text()
+                self.assertEqual("wcos-data-mount.service" in unit, want_after_data)
+                self.assertTrue((st / "etc/systemd/system/multi-user.target.wants/wcos-data-guest.service").is_symlink())
+                self.assertTrue((st / "etc/systemd/system/wcos-selftest.service.d/10-after-data-guest.conf").is_file())
+
+            argv, env = dguest.build_qemu_invocation(td_p / "img", td_p / "grow-8gib", td_p / "s.log", timeout=180)
+            self.assertEqual(argv[0], "bash")
+            self.assertTrue(argv[1].endswith("run-uefi-qemu.sh"))
+            self.assertIn("--extra-units", argv)
+            self.assertEqual(env["QEMU_TIMEOUT"], "180")
+
+    def test_guest_helpers_grow_full_disk_missing_and_persist(self):
+        import errno
+        from types import SimpleNamespace
+
+        # Missing/damaged helper
+        unmounted_info = "22 1 253:2 / / rw,relatime - ext4 /dev/vda2 rw\n"
+        with tempfile.TemporaryDirectory() as td:
+            empty_dir = pathlib.Path(td) / "home"
+            empty_dir.mkdir()
+            self.assertEqual(
+                gdp.check_missing_or_damaged(unmounted_info, empty_paths=[empty_dir], log_text="WCOS-DATA: ERROR"),
+                [],
+            )
+            self.assertTrue(gdp.check_missing_or_damaged(GuestScaffoldAndHelpers.GOOD_MOUNTINFO, empty_paths=[empty_dir]))
+
+            # Persist sentinel write/check (reboot / rollback / power-loss)
+            sent = pathlib.Path(td) / "sub" / "sentinel.txt"
+            gdp.write_persist_sentinel(sent, "tok-42")
+            self.assertEqual(gdp.check_persist_sentinel(sent, "tok-42"), [])
+            self.assertTrue(gdp.check_persist_sentinel(sent, "wrong"))
+
+            # Grow check + second-boot noop
+            big_stat = lambda _p: SimpleNamespace(f_frsize=4096, f_blocks=(6000 * 1024 * 1024) // 4096)
+            small_stat = lambda _p: SimpleNamespace(f_frsize=4096, f_blocks=(896 * 1024 * 1024) // 4096)
+            self.assertEqual(gdp.check_grow(td, min_mib=4096, sentinel_path=sent, expected_token="tok-42", statvfs_fn=big_stat), [])
+            self.assertTrue(gdp.check_grow(td, min_mib=4096, statvfs_fn=small_stat))
+            self.assertEqual(gdp.check_grow_noop(1000, 1000), [])
+            self.assertTrue(gdp.check_grow_noop(1000, 2000))
+
+            # Full-by-size (simulated ENOSPC on chunk 3, then permanent delete + recovery)
+            calls = {"n": 0}
+            def fake_write(target, chunk):
+                calls["n"] += 1
+                if calls["n"] >= 3:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                target.write_bytes(chunk[:16])
+            self.assertEqual(gdp.check_full_by_size(td, chunk_bytes=32, max_chunks=10, write_fn=fake_write), [])
+
+            # Full-by-inodes (simulated ENOSPC on file 5, then permanent delete + recovery)
+            icalls = {"n": 0}
+            def fake_create(target):
+                icalls["n"] += 1
+                if icalls["n"] >= 5:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                target.write_text("")
+            self.assertEqual(gdp.check_full_by_inodes(td, max_files=20, create_fn=fake_create), [])
+
+
 if __name__ == "__main__":
     unittest.main()

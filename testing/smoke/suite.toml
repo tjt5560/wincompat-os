@@ -1129,3 +1129,13 @@ forbid_stdout = ["EXPLORER-LIVE: FAIL", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 60
+
+# DN-0006 app-data partition host layout, image mutator, staging, and guest helper unit tests.
+[[test]]
+name = "testing.data-partition-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_data_partition.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 90

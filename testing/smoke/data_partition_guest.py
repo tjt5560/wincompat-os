@@ -1,22 +1,35 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""DN-0006 guest test scaffold for WCOS_DATA=1 images (tests 1-8 + all 6 Testing additions + team conditions).
+"""DN-0006 guest test driver and verdict judge for WCOS_DATA=1 images.
 
     python3 testing/smoke/data_partition_guest.py --list
+    python3 testing/smoke/data_partition_guest.py --stage-only DIR [--case mounts]
     python3 testing/smoke/data_partition_guest.py --verdict-only DIR
-    python3 testing/smoke/data_partition_guest.py --image IMAGE
+    python3 testing/smoke/data_partition_guest.py --image IMAGE [--case CASE] [--results-dir DIR]
 
-Not run on an image yet: awaits Kernel's first WCOS_DATA=1 build. The verdict logic and guest helpers are covered
-by testing/ci/test_data_partition.py. Exit 0 pass, 1 fail, 77 skipped.
+Verdict logic, GPT image mutators (missing/damaged/grow), staging layout, and guest helpers
+are covered on the host by testing/ci/test_data_partition.py. Exit 0 pass, 1 fail, 77 skipped.
 """
 import argparse
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
+import struct
+import subprocess
 import sys
+import tempfile
+import zlib
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+SMOKE_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = SMOKE_DIR.parents[1]
+GUEST_SCRIPT = SMOKE_DIR / "desktop" / "guest_data_partition.py"
+QEMU_RUNNER = REPO_ROOT / "kernel" / "systemd-image" / "run-uefi-qemu.sh"
+
+sys.path.insert(0, str(SMOKE_DIR))
+import data_partition_layout as dlayout  # noqa: E402
 import desktop_screenshot as shot  # noqa: E402
 
 CHECK_RE = re.compile(r"DATA-GUEST: CHECK ([a-z0-9_-]+) (PASS|FAIL) - ([^\r\n]*)")
@@ -48,6 +61,16 @@ OPTIONAL_GATE_CASES = (
 
 SCREENSHOT_CASES = ("missing-partition", "damaged-partition")
 
+STAGEABLE_CASES = {
+    "mounts": ("mounts", True),
+    "persist-reboot-rollback": ("persist-check wcos-dn0006-sentinel", True),
+    "missing-partition": ("missing-partition", False),
+    "damaged-partition": ("damaged-partition", False),
+    "grow-8gib": ("grow", True),
+    "full-by-size": ("full-by-size", True),
+    "full-by-inodes": ("full-by-inodes", True),
+}
+
 
 def is_blank_ppm(data):
     """True if every pixel in a P6 PPM image is identical (a blank/single-colour screen)."""
@@ -56,6 +79,152 @@ def is_blank_ppm(data):
         return True
     first = rgb[:3]
     return rgb == first * (len(rgb) // 3)
+
+
+def _rewrite_gpt_crcs(img_path):
+    """Recompute primary GPT entry-array CRC32 and header CRC32 in place."""
+    with open(img_path, "r+b") as f:
+        f.seek(dlayout.SECTOR)
+        hdr = bytearray(f.read(92))
+        if hdr[:8] != b"EFI PART":
+            raise ValueError("missing primary GPT header")
+        part_lba, num_parts, entry_size = struct.unpack("<QII", hdr[72:88])
+        f.seek(part_lba * dlayout.SECTOR)
+        entries = f.read(num_parts * entry_size)
+        part_crc = zlib.crc32(entries) & 0xFFFFFFFF
+        struct.pack_into("<I", hdr, 88, part_crc)
+        struct.pack_into("<I", hdr, 16, 0)
+        hdr_crc = zlib.crc32(bytes(hdr)) & 0xFFFFFFFF
+        struct.pack_into("<I", hdr, 16, hdr_crc)
+        f.seek(dlayout.SECTOR)
+        f.write(hdr)
+
+
+def hash_partition_bytes(img_path, part_index=2):
+    """Return SHA-256 hex digest of raw partition bytes (0-based GPT partition index; 2 = app-data P3)."""
+    _size, _first, _last, parts = dlayout.read_gpt(img_path)
+    if part_index >= len(parts):
+        raise ValueError(f"image has only {len(parts)} partitions, cannot hash index {part_index}")
+    p = parts[part_index]
+    start = p["first_lba"] * dlayout.SECTOR
+    length = p["sectors"] * dlayout.SECTOR
+    h = hashlib.sha256()
+    with open(img_path, "rb") as f:
+        f.seek(start)
+        left = length
+        while left > 0:
+            buf = f.read(min(1024 * 1024, left))
+            if not buf:
+                break
+            h.update(buf)
+            left -= len(buf)
+    return h.hexdigest()
+
+
+def prepare_missing_data_image(src, dst):
+    """Clone raw GPT image and remove partition 3 from the GPT entry table (for missing-partition test)."""
+    src, dst = pathlib.Path(src), pathlib.Path(dst)
+    shutil.copyfile(src, dst)
+    _size, _first, _last, parts = dlayout.read_gpt(dst)
+    if len(parts) < 3:
+        raise ValueError(f"expected >= 3 partitions in {src}, found {len(parts)}")
+    with open(dst, "r+b") as f:
+        f.seek(dlayout.SECTOR)
+        hdr = f.read(92)
+        part_lba, _num_parts, entry_size = struct.unpack("<QII", hdr[72:88])
+        f.seek(part_lba * dlayout.SECTOR + 2 * entry_size)
+        f.write(b"\x00" * entry_size)
+    _rewrite_gpt_crcs(dst)
+    return dst
+
+
+def prepare_damaged_data_image(src, dst):
+    """Clone raw GPT image, corrupt P3 ext4 superblock magic, and return (dst, sha256_before)."""
+    src, dst = pathlib.Path(src), pathlib.Path(dst)
+    shutil.copyfile(src, dst)
+    _size, _first, _last, parts = dlayout.read_gpt(dst)
+    if len(parts) < 3:
+        raise ValueError(f"expected >= 3 partitions in {src}, found {len(parts)}")
+    p3_offset = parts[2]["first_lba"] * dlayout.SECTOR
+    with open(dst, "r+b") as f:
+        # Zero the ext4 superblock magic (0xEF53 at offset +1024 + 0x38) so ext4 mount fails closed.
+        f.seek(p3_offset + 1024 + 0x38)
+        f.write(b"\x00\x00")
+    return dst, hash_partition_bytes(dst, part_index=2)
+
+
+def prepare_grow_image(src, dst, target_mib=8192):
+    """Clone raw GPT image and extend to target_mib MiB so trailing space triggers wcos-data-mount grow."""
+    src, dst = pathlib.Path(src), pathlib.Path(dst)
+    shutil.copyfile(src, dst)
+    target_bytes = int(target_mib) * dlayout.MIB
+    if dst.stat().st_size >= target_bytes:
+        raise ValueError(f"source image already >= {target_mib} MiB")
+    with open(dst, "r+b") as f:
+        f.truncate(target_bytes)
+    return dst
+
+
+def stage_guest_unit(stage_dir, case_name):
+    """Stage --extra-units guest payload for a single DN-0006 case (matches run-uefi-qemu.sh layout)."""
+    if case_name not in STAGEABLE_CASES:
+        raise ValueError(f"unsupported stageable case {case_name!r}; expected one of {sorted(STAGEABLE_CASES)}")
+    guest_args, after_data = STAGEABLE_CASES[case_name]
+    stage_dir = pathlib.Path(stage_dir)
+    sbin = stage_dir / "usr" / "local" / "sbin"
+    sysd = stage_dir / "etc" / "systemd" / "system"
+    wants = sysd / "multi-user.target.wants"
+    selftest_d = sysd / "wcos-selftest.service.d"
+    for d in (sbin, sysd, wants, selftest_d):
+        d.mkdir(parents=True, exist_ok=True)
+
+    dst_bin = sbin / "wcos-data-guest"
+    shutil.copyfile(GUEST_SCRIPT, dst_bin)
+    dst_bin.chmod(0o755)
+
+    after_line = "After=local-fs.target wcos-data-mount.service" if after_data else "After=local-fs.target"
+    unit_text = (
+        "[Unit]\n"
+        f"Description=WCOS DN-0006 guest check ({case_name}, test-only)\n"
+        f"{after_line}\n"
+        "Before=wcos-selftest.service\n"
+        "\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"ExecStart=/usr/bin/python3 /usr/local/sbin/wcos-data-guest {guest_args}\n"
+        "StandardOutput=journal+console\n"
+        "StandardError=journal+console\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+    unit_path = sysd / "wcos-data-guest.service"
+    unit_path.write_text(unit_text, encoding="utf-8")
+    link = wants / "wcos-data-guest.service"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("../wcos-data-guest.service")
+    (selftest_d / "10-after-data-guest.conf").write_text(
+        "[Unit]\nAfter=wcos-data-guest.service\n",
+        encoding="utf-8",
+    )
+    return stage_dir
+
+
+def build_qemu_invocation(image, stage_dir, log_path, timeout=300):
+    """Return (argv, env_overrides) for run-uefi-qemu.sh."""
+    argv = [
+        "bash",
+        str(QEMU_RUNNER),
+        "--extra-units",
+        str(stage_dir),
+        str(image),
+    ]
+    env = {
+        "QEMU_LOG": str(log_path),
+        "QEMU_TIMEOUT": str(int(timeout)),
+    }
+    return argv, env
 
 
 def judge(log, pictures=None, host_facts=None, require_gate=False):
@@ -122,10 +291,55 @@ def verdict(out, require_gate=False):
     return 1 if problems else 0
 
 
+def run_case(image, case_name, results_dir, timeout=300):
+    """Run one stageable DN-0006 case against a WCOS_DATA=1 image in QEMU."""
+    problems, _info = dlayout.check_layout(image)
+    if problems:
+        for p in problems:
+            print(f"  preflight: {p}", file=sys.stderr)
+        print("DATA-PARTITION-GUEST: FAIL (image failed DN-0006 layout preflight)")
+        return 1
+    out = pathlib.Path(results_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"wcos-data-{case_name}-") as td:
+        td_p = pathlib.Path(td)
+        stage = stage_guest_unit(td_p / "extra-units", case_name)
+        boot_img = pathlib.Path(image)
+        facts = {}
+        if case_name == "missing-partition":
+            boot_img = prepare_missing_data_image(image, td_p / "missing.img")
+        elif case_name == "damaged-partition":
+            boot_img, sha_before = prepare_damaged_data_image(image, td_p / "damaged.img")
+            facts["damaged_sha256_before"] = sha_before
+        elif case_name == "grow-8gib":
+            boot_img = prepare_grow_image(image, td_p / "grow.img", target_mib=8192)
+        log_path = out / f"{case_name}.serial.log"
+        argv, env_over = build_qemu_invocation(boot_img, stage, log_path, timeout=timeout)
+        env = {**os.environ, **env_over}
+        rc = subprocess.run(argv, env=env, check=False).returncode
+        if case_name == "damaged-partition":
+            facts["damaged_sha256_after"] = hash_partition_bytes(boot_img, part_index=2)
+            (out / "facts.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+        log = log_path.read_text(errors="replace") if log_path.is_file() else ""
+        checks = dict((n, (s, d)) for n, s, d in CHECK_RE.findall(log))
+        ok = (
+            rc == 0
+            and case_name in checks
+            and checks[case_name][0] == "PASS"
+            and (case_name != "damaged-partition" or facts["damaged_sha256_before"] == facts["damaged_sha256_after"])
+        )
+        print(f"DATA-PARTITION-GUEST[{case_name}]: {'PASS' if ok else 'FAIL'} (qemu_rc={rc})")
+        return 0 if ok else 1
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="DN-0006 guest test scaffold for WCOS_DATA=1 images.")
+    ap = argparse.ArgumentParser(description="DN-0006 guest test driver and verdict judge for WCOS_DATA=1 images.")
     ap.add_argument("--list", action="store_true", help="list required and optional guest test cases")
+    ap.add_argument("--stage-only", type=pathlib.Path, metavar="DIR", help="stage --extra-units tree into DIR and exit")
+    ap.add_argument("--case", default="mounts", help=f"case to stage/run ({', '.join(sorted(STAGEABLE_CASES))})")
     ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DATA_IMAGE"))
+    ap.add_argument("--results-dir", type=pathlib.Path, default=pathlib.Path("testing/results/data-partition-guest"))
+    ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     ap.add_argument("--require-gate", action="store_true")
     args = ap.parse_args(argv)
@@ -135,13 +349,16 @@ def main(argv=None):
         for name in OPTIONAL_GATE_CASES:
             print(f"optional-gate: {name}")
         return 0
+    if args.stage_only:
+        stage_guest_unit(args.stage_only, args.case)
+        print(f"STAGED: {args.case} -> {args.stage_only}")
+        return 0
     if args.verdict_only:
         return verdict(args.verdict_only, require_gate=args.require_gate)
     if not args.image:
         print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
         return 77
-    print("SKIP: DN-0006 QEMU guest driver awaits Kernel's WCOS_DATA=1 image and mount service")
-    return 77
+    return run_case(args.image, args.case, args.results_dir, timeout=args.timeout)
 
 
 if __name__ == "__main__":
