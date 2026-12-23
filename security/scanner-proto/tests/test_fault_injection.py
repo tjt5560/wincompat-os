@@ -147,13 +147,13 @@ class ScanLoopFaults(Env):
     def test_unreadable_file_is_reported_and_scan_continues(self):
         good = os.path.join(self.tmp.name, "good.txt")
         _write(good, "hello")
-        real_open = open
+        real_os_open = os.open
 
-        def flaky(path, mode="r", *a, **k):
-            if str(path) == self.f and "b" in mode:
+        def flaky(path, *a, **k):
+            if str(path) == self.f:
                 raise OSError(errno.EIO, "I/O error")
-            return real_open(path, mode, *a, **k)
-        with mock.patch("builtins.open", side_effect=flaky):
+            return real_os_open(path, *a, **k)
+        with mock.patch("os.open", side_effect=flaky):
             r_bad = ws.scan_file(self.f, None, {})
         r_good = ws.scan_file(good, None, {})
         self.assertEqual(r_bad["verdict"], "error")
