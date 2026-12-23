@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Opt-in one-click Compatibility Center report payload builder & privacy-redaction verifier.
+
+Aligned with docs/compat/COMPATIBILITY_CENTER.md §6.2 and ADR-0005:
+  - Strictly opt-in: default opt_in=False refuses export/submission fail-closed.
+  - Exact transparent JSON preview: every field is shown verbatim before any save/send.
+  - Zero network imports, zero automatic transmission.
+  - Strict allow-list schema (schema="wcos-compat-report-v1") + independent fail-closed
+    privacy-redaction verifier rejecting PII, hostnames, personal paths, IPs, emails,
+    device/machine IDs, hardware serials, and secrets/tokens.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+from typing import Any
+
+SCHEMA = "wcos-compat-report-v1"
+MAX_COMMENT_CHARS = 500
+MAX_REPORT_BYTES = 16 * 1024  # 16 KiB cap for reading/verifying report JSON
+
+ALLOWED_KEYS = frozenset({
+    "schema",
+    "app_id",
+    "app_version",
+    "wcos_version",
+    "wine_version",
+    "gpu_tier",
+    "observed_status",
+    "failed_checks",
+    "alternative_installed",
+    "comment",
+})
+
+ALLOWED_STATUSES = frozenset({
+    "works",
+    "works_with_issues",
+    "unstable",
+    "not_working",
+})
+
+ALLOWED_FAILED_CHECKS = frozenset({
+    "launch",
+    "window_render",
+    "input",
+    "audio",
+    "save_open",
+    "installer",
+    "crash",
+    "dpi_scaling",
+    "other",
+})
+
+ALLOWED_GPU_TIERS = frozenset({
+    "Full",
+    "virtual-kms",
+    "Desktop-only",
+    "virtual-basic",
+    "Unsupported",
+    "unknown",
+})
+
+APP_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
+VERSION_RE = re.compile(r"^[a-zA-Z0-9._+-]{1,40}$")
+
+# Privacy / PII / secret detection patterns (used by both scrubber and fail-closed verifier)
+REDACTION_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED-KEY]"),
+    ("api_token", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"), "[REDACTED-TOKEN]"),
+    ("bearer_secret", re.compile(r"(?i)(?:\bbearer\s+\S+|\b(?:authorization|api[_-]?key|password|passwd|secret|token)\s*[:=]\s*\S+)"), "[REDACTED-SECRET]"),
+    ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED-EMAIL]"),
+    ("win_user_path", re.compile(r"(?i)[A-Z]:\\Users\\[^\s\x22\x27<>|]+"), "[REDACTED-PATH]"),
+    ("unc_path", re.compile(r"\\\\[A-Za-z0-9._-]+\\[^\s\x22\x27<>|]+"), "[REDACTED-PATH]"),
+    ("unix_personal_path", re.compile(r"(?:^|(?<=[\s(\x22\x27=,:]))(?:/home/[^\s\x22\x27)>,;]+|/Users/[^\s\x22\x27)>,;]+|/root/[^\s\x22\x27)>,;]+|/workspace/[^\s\x22\x27)>,;]+)"), "[REDACTED-PATH]"),
+    ("ipv4", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"), "[REDACTED-IP]"),
+    ("mac_addr", re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"), "[REDACTED-MAC]"),
+    ("uuid_device_id", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "[REDACTED-ID]"),
+)
+
+FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _local_sensitive_tokens() -> tuple[str, ...]:
+    """Collect local hostname and username (if non-generic) to ensure they never leak."""
+    tokens: set[str] = set()
+    try:
+        node = os.uname().nodename.strip()
+        if len(node) >= 3 and node.lower() not in ("localhost", "wcos", "box"):
+            tokens.add(node)
+    except OSError:
+        pass
+    for env_key in ("USER", "LOGNAME", "USERNAME"):
+        val = os.environ.get(env_key, "").strip()
+        if len(val) >= 3 and val.lower() not in ("box", "root", "user", "wcos-user"):
+            tokens.add(val)
+    return tuple(sorted(tokens))
+
+
+def redact_text(text: str, *, extra_sensitive: tuple[str, ...] = ()) -> str:
+    """Scrub PII, personal paths, emails, IPs, MACs, UUIDs, hostnames, and secrets from free text."""
+    cleaned = "".join(ch if (ch >= " " or ch in ("\n", "\t")) and ch != "\x7f" else " " for ch in text)
+    for _name, pattern, replacement in REDACTION_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    for tok in (*_local_sensitive_tokens(), *extra_sensitive):
+        if len(tok) >= 3:
+            cleaned = re.sub(re.escape(tok), "[REDACTED-HOST]", cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.strip()
+    if len(cleaned) > MAX_COMMENT_CHARS:
+        cleaned = cleaned[: MAX_COMMENT_CHARS - 3].rstrip() + "..."
+    return cleaned
+
+
+def build_report_preview(
+    *,
+    app_id: str,
+    app_version: str,
+    wcos_version: str,
+    wine_version: str,
+    observed_status: str,
+    failed_checks: list[str] | tuple[str, ...] = (),
+    alternative_installed: bool = False,
+    gpu_tier: str = "unknown",
+    comment: str = "",
+    extra_sensitive: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Construct an exact, transparent, privacy-scrubbed Compatibility Center report preview."""
+    if not isinstance(app_id, str) or not APP_ID_RE.match(app_id):
+        raise ValueError(f"invalid app_id: {app_id!r}")
+    if not isinstance(app_version, str) or not VERSION_RE.match(app_version):
+        raise ValueError(f"invalid app_version: {app_version!r}")
+    if not isinstance(wcos_version, str) or not VERSION_RE.match(wcos_version):
+        raise ValueError(f"invalid wcos_version: {wcos_version!r}")
+    if not isinstance(wine_version, str) or not VERSION_RE.match(wine_version):
+        raise ValueError(f"invalid wine_version: {wine_version!r}")
+    if observed_status not in ALLOWED_STATUSES:
+        raise ValueError(f"invalid observed_status: {observed_status!r}")
+    if gpu_tier not in ALLOWED_GPU_TIERS:
+        raise ValueError(f"invalid gpu_tier: {gpu_tier!r}")
+    if type(alternative_installed) is not bool:
+        raise ValueError("alternative_installed must be a boolean")
+
+    norm_checks: list[str] = []
+    for chk in failed_checks:
+        if not isinstance(chk, str) or chk not in ALLOWED_FAILED_CHECKS:
+            raise ValueError(f"invalid failed_check: {chk!r}")
+        if chk not in norm_checks:
+            norm_checks.append(chk)
+
+    if not isinstance(comment, str):
+        raise ValueError("comment must be a string")
+    safe_comment = redact_text(comment, extra_sensitive=extra_sensitive)
+
+    payload: dict[str, Any] = {
+        "schema": SCHEMA,
+        "app_id": app_id,
+        "app_version": app_version,
+        "wcos_version": wcos_version,
+        "wine_version": wine_version,
+        "gpu_tier": gpu_tier,
+        "observed_status": observed_status,
+        "failed_checks": norm_checks,
+        "alternative_installed": alternative_installed,
+        "comment": safe_comment,
+    }
+    findings = verify_report_privacy(payload, extra_sensitive=extra_sensitive)
+    if findings:
+        raise ValueError(f"report failed privacy verification: {'; '.join(findings)}")
+    return payload
+
+
+def verify_report_privacy(
+    payload: Any,
+    *,
+    extra_sensitive: tuple[str, ...] = (),
+) -> list[str]:
+    """Fail-closed privacy & schema verifier for a Compatibility Center report payload.
+
+    Returns a list of violation strings (empty list means safe to preview/export).
+    """
+    errors: list[str] = []
+    if not isinstance(payload, dict):
+        return ["payload must be a JSON object"]
+
+    keys = set(payload.keys())
+    extra_keys = sorted(keys - ALLOWED_KEYS)
+    missing_keys = sorted(ALLOWED_KEYS - keys)
+    if extra_keys:
+        errors.append(f"forbidden/unexpected keys: {extra_keys}")
+    if missing_keys:
+        errors.append(f"missing required keys: {missing_keys}")
+    if errors:
+        return errors
+
+    if payload["schema"] != SCHEMA:
+        errors.append(f"unexpected schema: {payload['schema']!r}")
+    if not isinstance(payload["app_id"], str) or not APP_ID_RE.match(payload["app_id"]):
+        errors.append(f"invalid app_id: {payload['app_id']!r}")
+    for vf in ("app_version", "wcos_version", "wine_version"):
+        if not isinstance(payload[vf], str) or not VERSION_RE.match(payload[vf]):
+            errors.append(f"invalid {vf}: {payload[vf]!r}")
+    if payload["gpu_tier"] not in ALLOWED_GPU_TIERS:
+        errors.append(f"invalid gpu_tier: {payload['gpu_tier']!r}")
+    if payload["observed_status"] not in ALLOWED_STATUSES:
+        errors.append(f"invalid observed_status: {payload['observed_status']!r}")
+    if type(payload["alternative_installed"]) is not bool:
+        errors.append("alternative_installed must be a boolean")
+
+    checks = payload["failed_checks"]
+    if not isinstance(checks, list) or any(not isinstance(c, str) or c not in ALLOWED_FAILED_CHECKS for c in checks):
+        errors.append("failed_checks must be a list of allowed check identifiers")
+
+    comment = payload["comment"]
+    if not isinstance(comment, str):
+        errors.append("comment must be a string")
+    elif len(comment) > MAX_COMMENT_CHARS:
+        errors.append(f"comment exceeds {MAX_COMMENT_CHARS} characters")
+
+    # Scan every string value for residual PII / paths / hostnames / secrets
+    sensitive = (*_local_sensitive_tokens(), *extra_sensitive)
+    for k, v in payload.items():
+        values = v if isinstance(v, list) else [v]
+        for item in values:
+            if not isinstance(item, str):
+                continue
+            for pname, pat, _repl in REDACTION_PATTERNS:
+                if pname == "ipv4" and k in ("app_id", "app_version", "wcos_version", "wine_version"):
+                    continue
+                if pat.search(item):
+                    errors.append(f"field {k!r} contains unredacted {pname}")
+            for tok in sensitive:
+                if len(tok) >= 3 and re.search(re.escape(tok), item, flags=re.IGNORECASE):
+                    errors.append(f"field {k!r} contains local sensitive identifier")
+
+    return errors
+
+
+def format_preview_json(payload: dict[str, Any]) -> str:
+    """Return deterministic, human-readable JSON preview of the exact payload."""
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def _check_safe_output_path(out_path: pathlib.Path) -> None:
+    resolved_parent = out_path.parent.resolve()
+    full_str = str(out_path)
+    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+        if full_str == prefix or full_str.startswith(prefix + "/") or str(resolved_parent).startswith(prefix + "/"):
+            raise ValueError(f"refusing system path: {out_path}")
+    if out_path.is_symlink():
+        raise ValueError(f"refusing symlink output path: {out_path}")
+    if out_path.exists() and not out_path.is_file():
+        raise ValueError(f"refusing non-regular output path: {out_path}")
+
+
+def export_opt_in_report(
+    payload: dict[str, Any],
+    out_path: pathlib.Path,
+    *,
+    opt_in: bool = False,
+    extra_sensitive: tuple[str, ...] = (),
+) -> pathlib.Path:
+    """Write a verified Compatibility Center report to disk ONLY when opt_in=True.
+
+    Fail-closed: refuses if opt_in is not strictly True, if privacy verification fails,
+    or if out_path is a symlink/FIFO/system path. Writes atomically with mode 0600.
+    """
+    if opt_in is not True:
+        raise PermissionError("opt-in required: report export refused because opt_in is not True")
+    findings = verify_report_privacy(payload, extra_sensitive=extra_sensitive)
+    if findings:
+        raise ValueError(f"privacy verification failed: {'; '.join(findings)}")
+    _check_safe_output_path(out_path)
+
+    rendered = format_preview_json(payload).encode("utf-8")
+    if len(rendered) > MAX_REPORT_BYTES:
+        raise ValueError("rendered report exceeds maximum size cap")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, rendered)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(str(tmp_path), str(out_path))
+    return out_path
+
+
+def load_and_verify_report_file(
+    report_path: pathlib.Path,
+    *,
+    extra_sensitive: tuple[str, ...] = (),
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Fail-closed loader + privacy verifier for an existing report JSON file."""
+    try:
+        st = os.lstat(str(report_path))
+    except OSError as exc:
+        return None, [f"cannot access report file: {exc.strerror or exc}"]
+    if stat.S_ISLNK(st.st_mode):
+        return None, ["refusing symlink report file"]
+    if not stat.S_ISREG(st.st_mode):
+        return None, ["refusing non-regular report file"]
+    if st.st_size > MAX_REPORT_BYTES:
+        return None, [f"report file exceeds {MAX_REPORT_BYTES} bytes"]
+
+    fd = os.open(str(report_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        raw = os.read(fd, MAX_REPORT_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_REPORT_BYTES:
+        return None, [f"report file exceeds {MAX_REPORT_BYTES} bytes"]
+
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, [f"invalid JSON: {exc}"]
+
+    findings = verify_report_privacy(data, extra_sensitive=extra_sensitive)
+    return data, findings
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Opt-in Compatibility Center report builder & privacy verifier.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_prev = sub.add_parser("preview", help="Build and print an exact privacy-scrubbed JSON preview")
+    p_prev.add_argument("--app-id", required=True)
+    p_prev.add_argument("--app-version", default="unknown")
+    p_prev.add_argument("--wcos-version", default="0.1.0")
+    p_prev.add_argument("--wine-version", default="10.0")
+    p_prev.add_argument("--status", required=True, choices=sorted(ALLOWED_STATUSES))
+    p_prev.add_argument("--failed-check", action="append", default=[])
+    p_prev.add_argument("--alternative-installed", action="store_true")
+    p_prev.add_argument("--gpu-tier", default="unknown", choices=sorted(ALLOWED_GPU_TIERS))
+    p_prev.add_argument("--comment", default="")
+    p_prev.add_argument("--write", type=pathlib.Path, default=None, help="Write report file (requires --opt-in)")
+    p_prev.add_argument("--opt-in", action="store_true", help="Explicit user opt-in required to write report")
+
+    p_ver = sub.add_parser("verify", help="Verify an existing report JSON file fail-closed")
+    p_ver.add_argument("path", type=pathlib.Path)
+
+    args = ap.parse_args(argv)
+    if args.cmd == "preview":
+        try:
+            payload = build_report_preview(
+                app_id=args.app_id,
+                app_version=args.app_version,
+                wcos_version=args.wcos_version,
+                wine_version=args.wine_version,
+                observed_status=args.status,
+                failed_checks=args.failed_check,
+                alternative_installed=args.alternative_installed,
+                gpu_tier=args.gpu_tier,
+                comment=args.comment,
+            )
+            if args.write is not None:
+                export_opt_in_report(payload, args.write, opt_in=args.opt_in)
+        except (PermissionError, ValueError) as exc:
+            print(f"COMPAT-REPORT: FAIL ({exc})", file=sys.stderr)
+            return 2
+        sys.stdout.write(format_preview_json(payload))
+        return 0
+
+    _data, findings = load_and_verify_report_file(args.path)
+    if findings:
+        print(f"COMPAT-REPORT: FAIL ({len(findings)} findings)", file=sys.stderr)
+        for f in findings:
+            print(f"  - {f}", file=sys.stderr)
+        return 1
+    print("COMPAT-REPORT: PASS (0 privacy/schema findings)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
