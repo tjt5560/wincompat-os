@@ -64,6 +64,8 @@ button.wcos-security-alert { background-color: alpha(@wcos_accent,0.20); border:
 window.wcos-bar-vertical .wcos-clock { padding: 4px 2px; font-size: 13px; }
 window.wcos-bar-vertical .wcos-security-btn { padding: 4px 3px; font-size: 12px; }
 window.wcos-bar-vertical .wcos-pinned-btn { padding: 4px 3px; font-size: 13px; }
+window.wcos-wallpaper { background: transparent; }
+.wcos-wallpaper-preview { border: 1px solid @wcos_line; border-radius: 8px; }
 ";
 
 impl Theme {
@@ -123,9 +125,10 @@ impl Theme {
 
     pub fn css(self) -> String {
         let p = self.palette();
+        let wp = crate::wallpaper::theme_wallpaper_css(self);
         format!(
             "@define-color wcos_base {};\n@define-color wcos_raised {};\n@define-color wcos_text {};\n\
-             @define-color wcos_muted {};\n@define-color wcos_line {};\n@define-color wcos_accent {};\n{RULES}",
+             @define-color wcos_muted {};\n@define-color wcos_line {};\n@define-color wcos_accent {};\n{RULES}\n             .wcos-wallpaper-surface {{ background-image: {wp}; }}\n",
             p.base, p.raised, p.text, p.muted, p.line, p.accent
         )
     }

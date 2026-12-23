@@ -34,6 +34,7 @@ mod text;
 mod theme;
 mod timing;
 mod toplevels;
+mod wallpaper;
 mod windows;
 
 use std::cell::{Cell, RefCell};
@@ -169,6 +170,10 @@ struct Shell {
     edge: Cell<Edge>,
     rtl: bool,
     bar: gtk::ApplicationWindow,
+    wallpaper_win: gtk::ApplicationWindow,
+    wallpaper_stack: gtk::Stack,
+    wallpaper_pic: gtk::Picture,
+    active_wallpaper: RefCell<wallpaper::WallpaperChoice>,
     row: gtk::Box,
     start_text: gtk::Label,
     pinned_box: gtk::Box,
@@ -504,6 +509,40 @@ impl Shell {
             .unwrap_or(false)
     }
 
+    fn apply_wallpaper(self: &Rc<Self>, choice: &wallpaper::WallpaperChoice, theme: theme::Theme) {
+        *self.active_wallpaper.borrow_mut() = choice.clone();
+        match choice {
+            wallpaper::WallpaperChoice::ThemeDefault => {
+                self.wallpaper_pic
+                    .set_paintable(Option::<&gdk::Texture>::None);
+                self.wallpaper_stack.set_visible_child_name("theme");
+                ready::emit_wallpaper(&format!("theme:{}", theme.name()));
+            }
+            wallpaper::WallpaperChoice::Custom(path) => {
+                let loaded = wallpaper::validate_custom_path(&path.to_string_lossy())
+                    .ok()
+                    .and_then(|(valid, _)| {
+                        gdk::Texture::from_file(&gio::File::for_path(&valid)).ok()
+                    });
+                if let Some(tex) = loaded {
+                    self.wallpaper_pic.set_paintable(Some(&tex));
+                    self.wallpaper_stack.set_visible_child_name("custom");
+                    ready::emit_wallpaper("custom");
+                } else {
+                    eprintln!(
+                        "wcos-shell: custom wallpaper unavailable or invalid, falling back to {} default",
+                        theme.name()
+                    );
+                    self.wallpaper_pic
+                        .set_paintable(Option::<&gdk::Texture>::None);
+                    self.wallpaper_stack.set_visible_child_name("theme");
+                    ready::emit_wallpaper(&format!("theme:{}", theme.name()));
+                }
+            }
+        }
+        let _ = &self.wallpaper_win;
+    }
+
     /// Restyle everything the shell shows, and say so once it has been drawn.
     fn show_theme(self: &Rc<Self>, theme: theme::Theme) {
         self.theme.set(theme);
@@ -605,8 +644,12 @@ impl Shell {
 
     fn apply_settings_live(self: &Rc<Self>, next: settings::Settings, from_disk: bool) {
         *self.current_settings.borrow_mut() = next.clone();
-        if next.theme != self.theme.get() {
+        let theme_changed = next.theme != self.theme.get();
+        if theme_changed {
             self.show_theme(next.theme);
+        }
+        if theme_changed || next.wallpaper != *self.active_wallpaper.borrow() {
+            self.apply_wallpaper(&next.wallpaper, next.theme);
         }
         if next.taskbar != self.edge.get() {
             self.set_edge(next.taskbar);
@@ -888,10 +931,44 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     let security_client = security_status::SecurityClient::connect_system();
     let security_panel = security_panel::SecurityPanel::new(app, security_client.clone());
 
+    let wallpaper_win = gtk::ApplicationWindow::new(app);
+    wallpaper_win.add_css_class("wcos-wallpaper");
+    wallpaper_win.set_decorated(false);
+    wallpaper_win.set_title(Some("Wallpaper"));
+    wallpaper_win.set_can_focus(false);
+    wallpaper_win.set_focusable(false);
+    wallpaper_win.init_layer_shell();
+    wallpaper_win.set_layer(Layer::Background);
+    wallpaper_win.set_keyboard_mode(KeyboardMode::None);
+    wallpaper_win.set_exclusive_zone(-1);
+    wallpaper_win.set_namespace(Some("wcos-wallpaper"));
+    for side in [LsEdge::Top, LsEdge::Bottom, LsEdge::Left, LsEdge::Right] {
+        wallpaper_win.set_anchor(side, true);
+    }
+    let wallpaper_stack = gtk::Stack::new();
+    wallpaper_stack.set_hexpand(true);
+    wallpaper_stack.set_vexpand(true);
+    let wp_theme_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    wp_theme_box.add_css_class("wcos-wallpaper-surface");
+    wp_theme_box.set_hexpand(true);
+    wp_theme_box.set_vexpand(true);
+    wallpaper_stack.add_named(&wp_theme_box, Some("theme"));
+    let wallpaper_pic = gtk::Picture::new();
+    wallpaper_pic.set_content_fit(gtk::ContentFit::Cover);
+    wallpaper_pic.set_can_shrink(true);
+    wallpaper_pic.set_hexpand(true);
+    wallpaper_pic.set_vexpand(true);
+    wallpaper_stack.add_named(&wallpaper_pic, Some("custom"));
+    wallpaper_win.set_child(Some(&wallpaper_stack));
+
     let shell = Rc::new(Shell {
         edge: Cell::new(edge),
         rtl,
         bar: bar.clone(),
+        wallpaper_win: wallpaper_win.clone(),
+        wallpaper_stack,
+        wallpaper_pic,
+        active_wallpaper: RefCell::new(cfg.wallpaper.clone()),
         row: row.clone(),
         start_text,
         pinned_box,
@@ -936,6 +1013,8 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         *shell.personalize_panel.borrow_mut() = Some(p);
     }
     shell.show_theme(cfg.theme);
+    shell.apply_wallpaper(&cfg.wallpaper, cfg.theme);
+    wallpaper_win.present();
     shell.rebuild_pinned();
     shell.watch_settings();
     shell.update_clock();

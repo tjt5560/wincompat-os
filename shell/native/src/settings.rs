@@ -4,7 +4,7 @@
 //!
 //! Format: one `key = value` per line, `#` starts a comment.
 //! Keys: `taskbar`, `theme`, `pinned`, `reduce_motion`, `combine_buttons`,
-//! `show_recommended`, `hide_recent_files`, `search_provider`.
+//! `show_recommended`, `hide_recent_files`, `search_provider`, `wallpaper`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -14,6 +14,7 @@ use crate::geometry::Edge;
 use crate::pinned;
 use crate::search_provider::SearchProvider;
 use crate::theme::Theme;
+use crate::wallpaper::WallpaperChoice;
 
 /// Largest settings file read, in bytes. Anything longer is ignored as a whole.
 pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
@@ -32,6 +33,8 @@ pub struct Settings {
     pub hide_recent_files: bool,
     /// P9: user-chosen web search provider (off by default).
     pub search_provider: SearchProvider,
+    /// Per-theme default or validated custom local wallpaper path.
+    pub wallpaper: WallpaperChoice,
 }
 
 impl Default for Settings {
@@ -45,6 +48,7 @@ impl Default for Settings {
             show_recommended: false,
             hide_recent_files: false,
             search_provider: SearchProvider::None,
+            wallpaper: WallpaperChoice::ThemeDefault,
         }
     }
 }
@@ -63,6 +67,10 @@ impl Settings {
         out.push_str(&format!(
             "search_provider = {}\n",
             self.search_provider.to_setting_value()
+        ));
+        out.push_str(&format!(
+            "wallpaper = {}\n",
+            self.wallpaper.to_setting_value()
         ));
         out
     }
@@ -113,6 +121,11 @@ pub fn parse(text: &str) -> Settings {
             "search_provider" => {
                 if let Some(p) = SearchProvider::parse_setting(value) {
                     s.search_provider = p;
+                }
+            }
+            "wallpaper" => {
+                if let Some(w) = WallpaperChoice::parse_setting(value) {
+                    s.wallpaper = w;
                 }
             }
             _ => {}
@@ -328,6 +341,7 @@ unknown_key = anything
             show_recommended: true,
             hide_recent_files: true,
             search_provider: SearchProvider::Builtin("ddg"),
+            wallpaper: WallpaperChoice::Custom(std::path::PathBuf::from("/tmp/example.png")),
         };
         assert_eq!(parse(&custom.serialize()), custom);
 
@@ -382,6 +396,25 @@ unknown_key = anything
                 SearchProvider::None,
                 "{bad:?} should fall back to None"
             );
+        }
+    }
+
+    #[test]
+    fn wallpaper_defaults_to_theme_roundtrips_and_rejects_bad_paths() {
+        assert_eq!(parse("").wallpaper, WallpaperChoice::ThemeDefault);
+        let s = parse("wallpaper = /home/user/Pictures/lake.png\n");
+        assert_eq!(
+            s.wallpaper,
+            WallpaperChoice::Custom(std::path::PathBuf::from("/home/user/Pictures/lake.png"))
+        );
+        assert_eq!(parse(&s.serialize()), s);
+
+        for bad in [
+            "wallpaper = relative.png",
+            "wallpaper = /tmp/../etc/passwd.png",
+            "wallpaper = /home/user/script.sh",
+        ] {
+            assert_eq!(parse(bad).wallpaper, WallpaperChoice::ThemeDefault);
         }
     }
 }

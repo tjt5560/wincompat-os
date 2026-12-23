@@ -31,6 +31,10 @@ pub fn edge_line(edge: Edge) -> String {
     format!("WCOS-SHELL-EDGE {}", edge.name())
 }
 
+pub fn wallpaper_line(mode: &str) -> String {
+    format!("WCOS-SHELL-WALLPAPER {mode}")
+}
+
 pub fn emit(part: Part, r: Rect) {
     print(&ready_line(part, r));
 }
@@ -41,6 +45,10 @@ pub fn emit_theme(theme: Theme) {
 
 pub fn emit_edge(edge: Edge) {
     print(&edge_line(edge));
+}
+
+pub fn emit_wallpaper(mode: &str) {
+    print(&wallpaper_line(mode));
 }
 
 /// Print a line and flush, so a reader of the serial console sees it at once.
@@ -85,5 +93,10 @@ mod tests {
         assert_eq!(theme_line(Theme::GlassSilk), "WCOS-SHELL-THEME glass-silk");
         assert_eq!(edge_line(Edge::Top), "WCOS-SHELL-EDGE top");
         assert_eq!(edge_line(Edge::Left), "WCOS-SHELL-EDGE left");
+        assert_eq!(
+            wallpaper_line("theme:aurora"),
+            "WCOS-SHELL-WALLPAPER theme:aurora"
+        );
+        assert_eq!(wallpaper_line("custom"), "WCOS-SHELL-WALLPAPER custom");
     }
 }

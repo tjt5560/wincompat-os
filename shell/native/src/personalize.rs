@@ -3,6 +3,7 @@
 //!
 //! One page with all shell personalization controls in plain text:
 //! - Live theme switching (Aurora, Glass Silk, Dusk Ridges) with no restart
+//! - Per-theme default wallpapers and safe custom local wallpaper selector
 //! - Taskbar screen edge (Bottom, Top, Left, Right) applied immediately
 //! - Taskbar combine-buttons toggle (preserving pinned apps and order)
 //! - Start menu Recommended section toggle and recent-files privacy switch + clear
@@ -26,6 +27,7 @@ use crate::search_provider::{self, SearchProvider, BUILTIN_PROVIDERS};
 use crate::settings::{self, Settings};
 use crate::start::small_label;
 use crate::theme::Theme;
+use crate::wallpaper::{self, WallpaperChoice};
 
 pub const TITLE: &str = "Personalization";
 
@@ -119,6 +121,10 @@ pub struct PersonalizationPanel {
     state: RefCell<Settings>,
     syncing: Cell<bool>,
     theme_buttons: Vec<(Theme, gtk::ToggleButton)>,
+    wallpaper_summary: gtk::Label,
+    wallpaper_preview_stack: gtk::Stack,
+    wallpaper_preview_pic: gtk::Picture,
+    wallpaper_entry: gtk::Entry,
     edge_buttons: Vec<(Edge, gtk::ToggleButton)>,
     combine_switch: gtk::Switch,
     recommended_switch: gtk::Switch,
@@ -177,6 +183,49 @@ impl PersonalizationPanel {
             theme_buttons.push((t, b));
         }
         body.append(&theme_row);
+
+        // 1b. Wallpaper (per-theme clean-room default or validated local custom image)
+        body.append(&section_heading("Wallpaper"));
+        let wallpaper_summary = plain_label("wcos-center-note", "");
+        body.append(&wallpaper_summary);
+
+        let wallpaper_preview_stack = gtk::Stack::new();
+        wallpaper_preview_stack.set_size_request(220, 72);
+        wallpaper_preview_stack.set_halign(gtk::Align::Start);
+        wallpaper_preview_stack.add_css_class("wcos-wallpaper-preview");
+        wallpaper_preview_stack.set_overflow(gtk::Overflow::Hidden);
+
+        let preview_theme_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        preview_theme_box.add_css_class("wcos-wallpaper-surface");
+        preview_theme_box.set_hexpand(true);
+        preview_theme_box.set_vexpand(true);
+        wallpaper_preview_stack.add_named(&preview_theme_box, Some("theme"));
+
+        let wallpaper_preview_pic = gtk::Picture::new();
+        wallpaper_preview_pic.set_content_fit(gtk::ContentFit::Cover);
+        wallpaper_preview_pic.set_can_shrink(true);
+        wallpaper_preview_pic.set_hexpand(true);
+        wallpaper_preview_pic.set_vexpand(true);
+        wallpaper_preview_stack.add_named(&wallpaper_preview_pic, Some("custom"));
+        body.append(&wallpaper_preview_stack);
+
+        let wp_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let wallpaper_entry = gtk::Entry::new();
+        wallpaper_entry.set_hexpand(true);
+        wallpaper_entry
+            .set_placeholder_text(Some("/path/to/wallpaper.png (PNG, JPEG, WebP, max 16 MB)"));
+        wallpaper_entry
+            .update_property(&[gtk::accessible::Property::Label("Custom wallpaper path")]);
+        let wp_apply_btn = gtk::Button::with_label("Apply");
+        wp_apply_btn.update_property(&[gtk::accessible::Property::Label("Apply custom wallpaper")]);
+        let wp_default_btn = gtk::Button::with_label("Use theme default");
+        wp_default_btn.update_property(&[gtk::accessible::Property::Label(
+            "Use theme default wallpaper",
+        )]);
+        wp_row.append(&wallpaper_entry);
+        wp_row.append(&wp_apply_btn);
+        wp_row.append(&wp_default_btn);
+        body.append(&wp_row);
 
         // 2. Taskbar edge (P1)
         body.append(&section_heading("Taskbar position"));
@@ -295,6 +344,10 @@ impl PersonalizationPanel {
             state: RefCell::new(initial.clone()),
             syncing: Cell::new(false),
             theme_buttons,
+            wallpaper_summary,
+            wallpaper_preview_stack,
+            wallpaper_preview_pic,
+            wallpaper_entry,
             edge_buttons,
             combine_switch,
             recommended_switch,
@@ -320,6 +373,52 @@ impl PersonalizationPanel {
                 }
                 if let Some(p) = weak.upgrade() {
                     p.update_setting(move |s| s.theme = t);
+                    let cur = p.state.borrow().clone();
+                    p.sync_wallpaper_preview(&cur);
+                }
+            });
+        }
+
+        // Wire custom wallpaper Apply & Use theme default
+        {
+            let weak = Rc::downgrade(&panel);
+            let apply_wp = Rc::new(move || {
+                let Some(p) = weak.upgrade() else {
+                    return;
+                };
+                let raw = p.wallpaper_entry.text();
+                match wallpaper::validate_custom_path(&raw) {
+                    Ok((path, _)) => {
+                        if gdk::Texture::from_file(&gtk::gio::File::for_path(&path)).is_ok() {
+                            p.wallpaper_entry.set_text(&path.to_string_lossy());
+                            p.update_setting(move |s| {
+                                s.wallpaper = WallpaperChoice::Custom(path);
+                            });
+                            let cur = p.state.borrow().clone();
+                            p.sync_wallpaper_preview(&cur);
+                        } else {
+                            p.status_label.set_text(
+                                "Image could not be decoded; keeping the current wallpaper.",
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        p.status_label.set_text(&e.to_string());
+                    }
+                }
+            });
+            let cb1 = apply_wp.clone();
+            wp_apply_btn.connect_clicked(move |_| cb1());
+            panel.wallpaper_entry.connect_activate(move |_| apply_wp());
+        }
+        {
+            let weak = Rc::downgrade(&panel);
+            wp_default_btn.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.wallpaper_entry.set_text("");
+                    p.update_setting(|s| s.wallpaper = WallpaperChoice::ThemeDefault);
+                    let cur = p.state.borrow().clone();
+                    p.sync_wallpaper_preview(&cur);
                 }
             });
         }
@@ -478,6 +577,7 @@ impl PersonalizationPanel {
         for (t, btn) in &self.theme_buttons {
             btn.set_active(*t == s.theme);
         }
+        self.sync_wallpaper_preview(s);
         for (e, btn) in &self.edge_buttons {
             btn.set_active(*e == s.taskbar);
         }
@@ -497,6 +597,40 @@ impl PersonalizationPanel {
             }
         }
         self.syncing.set(false);
+    }
+
+    fn sync_wallpaper_preview(&self, s: &Settings) {
+        self.wallpaper_summary
+            .set_text(&s.wallpaper.summary(s.theme));
+        match &s.wallpaper {
+            WallpaperChoice::ThemeDefault => {
+                self.wallpaper_entry.set_text("");
+                self.wallpaper_preview_pic
+                    .set_paintable(Option::<&gdk::Texture>::None);
+                self.wallpaper_preview_stack.set_visible_child_name("theme");
+            }
+            WallpaperChoice::Custom(path) => {
+                self.wallpaper_entry.set_text(&path.to_string_lossy());
+                let ok = wallpaper::validate_custom_path(&path.to_string_lossy())
+                    .ok()
+                    .and_then(|(valid, _)| {
+                        gdk::Texture::from_file(&gtk::gio::File::for_path(&valid)).ok()
+                    });
+                if let Some(tex) = ok {
+                    self.wallpaper_preview_pic.set_paintable(Some(&tex));
+                    self.wallpaper_preview_stack
+                        .set_visible_child_name("custom");
+                } else {
+                    self.wallpaper_summary.set_text(&format!(
+                        "{} (custom file unavailable)",
+                        wallpaper::theme_wallpaper_label(s.theme)
+                    ));
+                    self.wallpaper_preview_pic
+                        .set_paintable(Option::<&gdk::Texture>::None);
+                    self.wallpaper_preview_stack.set_visible_child_name("theme");
+                }
+            }
+        }
     }
 
     fn update_setting(&self, mutate: impl FnOnce(&mut Settings)) {
