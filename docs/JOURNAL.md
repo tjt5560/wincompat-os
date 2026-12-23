@@ -21,6 +21,10 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-23 (Wednesday)
+
+- 12:20 AM ET · Security — Fixed both remaining Phase 4 guest failures from `phase4-run-20261222-2337` (`1c6db22`): recursively unwrapped nested `dbus_next.Variant` values (`aa{sv}` detections) in `guest_phase4_exits.py`, and added a `ctypes` `libcrypto.so.3` Ed25519 verification backend to `security/scanner-proto/definitions.py` so `wcos_update_check.py` and `wcos-update-install` verify real signed manifests in the lean guest image (which ships `libcrypto.so.3` without `openssl` CLI or `python3-cryptography`). Host unit tests: `57/57` OK with `python3 -W error::ResourceWarning` (including full Exit 6 run with `WCOS_ED25519_BACKEND=libcrypto` and `openssl` blocked); `privacy_lint.py` 0 hits; `gitleaks` 0 leaks.
+
 ## 2026-12-22 (Tuesday)
 
 - 12:20 AM ET · Testing — The full smoke suite ran on the test PC without root and with hardware virtualization: 67 passed, 1 failed, 3 skipped. The failure was our own setup mistake, a kernel source folder that held only a config file, and the test passes with that folder out of the way. DB Browser for SQLite, which crashed under software emulation, opened and closed cleanly in three separate boots there, but we still don't know what caused the crash. This is a baseline on the older image, so Phase 2 still needs a run on the rebuilt one.
