@@ -151,6 +151,13 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     sock = socket.socket(fileno=a.fd)
     try:
+        return _run_worker(a, sock)
+    finally:
+        sock.close()
+
+
+def _run_worker(a, sock: socket.socket) -> int:
+    try:
         rules = ws.compile_rules(a.rules or [ws.DEFAULT_RULES], explicit=bool(a.rules))
         hashes = ws.load_hashes(a.hashes or ws.DEFAULT_HASHES, required=True)
         if rules is None and not hashes:
@@ -186,7 +193,7 @@ def main(argv=None) -> int:
         rid, op = req.get("id"), req.get("op")
         reply = {"v": ipc.PROTO, "id": rid, "ok": True}
         try:
-            if req.get("v") != ipc.PROTO or not isinstance(rid, int):
+            if type(req.get("v")) is not int or req.get("v") != ipc.PROTO or type(rid) is not int:
                 raise ValueError("bad request header")
             if op == "scan" and len(fds) == 1:
                 name = str(req.get("name", "?"))[:1024]
@@ -206,7 +213,7 @@ def main(argv=None) -> int:
             else:
                 raise ValueError(f"unsupported op or fd count: {op!r}/{len(fds)}")
         except Exception as e:  # report, stay alive: the broker decides what a failure means
-            reply = {"v": ipc.PROTO, "id": rid if isinstance(rid, int) else 0, "ok": False,
+            reply = {"v": ipc.PROTO, "id": rid if type(rid) is int else 0, "ok": False,
                      "error": {"code": "engine_error", "message": f"{type(e).__name__}: {e}"[:300]}}
         finally:
             for fd in fds:

@@ -32,8 +32,24 @@ class IpcClosed(IpcError, ConnectionError):
     treat a dropped socket as OSError (broker close, engine round-trip) keep failing the same way."""
 
 
+def _no_dups(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(val: str):
+    raise ValueError(f"non-finite JSON constant not allowed: {val}")
+
+
 def encode(obj: dict) -> bytes:
-    body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    try:
+        body = json.dumps(obj, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as e:
+        raise IpcError(f"cannot encode message: {e}") from None
     if not 0 < len(body) <= MAX_MSG:
         raise IpcError(f"message of {len(body)} bytes not allowed")
     return struct.pack(">I", len(body)) + body
@@ -66,12 +82,18 @@ def recv_msg(sock: socket.socket, expect_fds=(0,)):
     """Return (object, [fds]). expect_fds: allowed fd counts (int or tuple). The caller must still
     check that the count matches the op. Raises IpcClosed / IpcError / TimeoutError."""
     allowed = (expect_fds,) if isinstance(expect_fds, int) else tuple(expect_fds)
+    max_allowed = max(allowed) if allowed else 0
+    ctrunc = getattr(socket, "MSG_CTRUNC", 0)
     fds: list = []
     try:
         head = b""
         while len(head) < 4:
-            data, got, _flags, _addr = socket.recv_fds(sock, 4 - len(head), MAX_FDS + 1)
+            data, got, flags, _addr = socket.recv_fds(sock, 4 - len(head), MAX_FDS + 1)
             fds += got
+            if ctrunc and (flags & ctrunc):
+                raise IpcError("ancillary data truncated")
+            if len(fds) > max_allowed:
+                raise IpcError(f"too many fds: got {len(fds)}, max {max_allowed}")
             if not data:
                 raise IpcClosed("peer closed")
             head += data
@@ -80,15 +102,23 @@ def recv_msg(sock: socket.socket, expect_fds=(0,)):
             raise IpcError(f"bad message length {n}")
         body = bytearray()
         while len(body) < n:
-            data, got, _flags, _addr = socket.recv_fds(sock, min(65536, n - len(body)), MAX_FDS + 1)
+            data, got, flags, _addr = socket.recv_fds(sock, min(65536, n - len(body)), MAX_FDS + 1)
             fds += got
+            if ctrunc and (flags & ctrunc):
+                raise IpcError("ancillary data truncated")
+            if len(fds) > max_allowed:
+                raise IpcError(f"too many fds: got {len(fds)}, max {max_allowed}")
             if not data:
                 raise IpcClosed("peer closed mid-message")
             body += data
         if len(fds) not in allowed:
             raise IpcError(f"expected {'/'.join(map(str, allowed))} fd(s), got {len(fds)}")
         try:
-            obj = json.loads(bytes(body).decode("utf-8"))
+            obj = json.loads(
+                bytes(body).decode("utf-8"),
+                object_pairs_hook=_no_dups,
+                parse_constant=_reject_constant,
+            )
         except (ValueError, RecursionError):
             raise IpcError("body is not valid UTF-8 JSON") from None
         if not isinstance(obj, dict):

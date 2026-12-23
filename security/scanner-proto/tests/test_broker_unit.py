@@ -335,5 +335,193 @@ class Activation(unittest.TestCase):
             shutil.rmtree(tmp, True)
 
 
+
+class BrokerIpcHardening(unittest.TestCase):
+    """Hardening tests for ipc.py, engine_worker.py, and wcos_broker.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        if PROTO not in sys.path:
+            sys.path.insert(0, PROTO)
+
+    def test_ipc_rejects_duplicate_keys_nan_oversized_and_zero_length(self):
+        import ipc
+        import socket
+        import struct
+
+        # encode() rejects NaN/Infinity
+        with self.assertRaises(ipc.IpcError):
+            ipc.encode({"v": 1, "ms": float("nan")})
+        with self.assertRaises(ipc.IpcError):
+            ipc.encode({"v": 1, "ms": float("inf")})
+
+        # recv_msg() rejects duplicate JSON keys, NaN constant, zero-length, and >MAX_MSG
+        bad_frames = [
+            struct.pack(">I", 0),
+            struct.pack(">I", ipc.MAX_MSG + 1),
+            struct.pack(">I", len(b'{"v":1,"v":2}')) + b'{"v":1,"v":2}',
+            struct.pack(">I", len(b'{"v":1,"ms":NaN}')) + b'{"v":1,"ms":NaN}',
+            struct.pack(">I", len(b'[1,2,3]')) + b'[1,2,3]',
+        ]
+        for frame in bad_frames:
+            a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                a.sendall(frame)
+                with self.assertRaises(ipc.IpcError):
+                    ipc.recv_msg(b, expect_fds=0)
+            finally:
+                a.close()
+                b.close()
+
+    def test_ipc_closes_unexpected_fds_and_rejects_msg_ctrunc(self):
+        import ipc
+        import socket
+        from unittest import mock
+
+        # 1. Peer sends 1 fd when expect_fds=0 -> IpcError and fd is closed (no leak)
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        r_fd, w_fd = os.pipe()
+        try:
+            ipc.send_msg(a, {"v": 1, "op": "ping"}, fds=[r_fd])
+            before = set(os.listdir("/proc/self/fd"))
+            with self.assertRaises(ipc.IpcError):
+                ipc.recv_msg(b, expect_fds=0)
+            after = set(os.listdir("/proc/self/fd"))
+            self.assertEqual(after, before)
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+            a.close()
+            b.close()
+
+        # 2. MSG_CTRUNC flag from kernel -> IpcError and any received fd is closed
+        a2, b2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        r2, w2 = os.pipe()
+        try:
+            ctrunc = getattr(socket, "MSG_CTRUNC", 0x8)
+            with mock.patch.object(socket, "recv_fds", return_value=(b"\x00\x00\x00\x02", [r2], ctrunc, None)):
+                with self.assertRaises(ipc.IpcError):
+                    ipc.recv_msg(b2, expect_fds=(0, 1))
+            with self.assertRaises(OSError):
+                os.fstat(r2)  # must have been closed by recv_msg on error
+        finally:
+            try:
+                os.close(r2)
+            except OSError:
+                pass
+            os.close(w2)
+            a2.close()
+            b2.close()
+
+    def test_serve_refuses_symlinked_dir_and_dangling_symlink_socket(self):
+        import wcos_broker as wb
+
+        tmp = tempfile.mkdtemp(prefix="wcos-srv-hard-")
+        try:
+            real_dir = os.path.join(tmp, "real")
+            os.mkdir(real_dir)
+            link_dir = os.path.join(tmp, "link_dir")
+            os.symlink(real_dir, link_dir)
+
+            # 1. Symlinked parent directory refused
+            with self.assertRaises(wb.BrokerError):
+                wb.serve(None, os.path.join(link_dir, "broker.sock"), [os.geteuid()])
+
+            # 2. Dangling symlink at sock_path refused (lexists catches it)
+            dangling = os.path.join(real_dir, "dangling.sock")
+            os.symlink(os.path.join(tmp, "does-not-exist"), dangling)
+            with self.assertRaises(wb.BrokerError):
+                wb.serve(None, dangling, [os.geteuid()])
+            self.assertTrue(os.path.islink(dangling))
+        finally:
+            shutil.rmtree(tmp, True)
+
+    def test_engine_start_closes_parent_socket_when_popen_fails(self):
+        import wcos_broker as wb
+        from unittest import mock
+
+        eng = wb.Engine(no_sandbox=True, strict=False)
+        before = set(os.listdir("/proc/self/fd"))
+        with mock.patch.object(wb.subprocess, "Popen", side_effect=OSError("simulated EMFILE")):
+            with self.assertRaises(OSError):
+                eng.start()
+        after = set(os.listdir("/proc/self/fd"))
+        self.assertEqual(after, before)
+
+    def test_handle_client_rejects_bool_id_and_validate_result_drops_nonfinite(self):
+        import ipc
+        import socket
+        import wcos_broker as wb
+
+        # validate_result ignores NaN/Inf numeric fields
+        clean = wb.validate_result(
+            {"verdict": "clean", "detections": [], "size": float("nan"), "ms": float("inf")},
+            "sample",
+        )
+        self.assertNotIn("size", clean)
+        self.assertNotIn("ms", clean)
+
+        # handle_client rejects bool id and closes any attached fd cleanly
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            ipc.send_msg(a, {"v": ipc.PROTO, "id": True, "op": "ping"})
+            a.shutdown(socket.SHUT_WR)
+            wb.handle_client(None, b, os.geteuid())
+            rep, fds = ipc.recv_msg(a, expect_fds=0)
+            self.assertFalse(rep["ok"])
+            self.assertEqual(rep["id"], 0)
+            self.assertEqual(rep["error"]["code"], "bad_request")
+            self.assertEqual(fds, [])
+        finally:
+            a.close()
+            b.close()
+
+    def test_open_for_scan_refuses_fifo_without_blocking(self):
+        import wcos_broker as wb
+
+        tmp = tempfile.mkdtemp(prefix="wcos-fifo-scan-")
+        try:
+            fifo = os.path.join(tmp, "pipe.fifo")
+            os.mkfifo(fifo)
+            broker = wb.Broker(engine=None)
+            before = set(os.listdir("/proc/self/fd"))
+            with self.assertRaisesRegex(wb.BrokerError, "not a regular file"):
+                broker.open_for_scan(fifo)
+            after = set(os.listdir("/proc/self/fd"))
+            self.assertEqual(after, before)
+        finally:
+            shutil.rmtree(tmp, True)
+
+    def test_engine_worker_closes_socket_fd_and_rejects_bool_id(self):
+        import engine_worker as ew
+        import ipc
+        import socket
+        import threading
+
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        worker_fd = b.detach()
+        rc_box = []
+        t = threading.Thread(
+            target=lambda: rc_box.append(ew.main(["--fd", str(worker_fd), "--no-sandbox"])),
+            daemon=True,
+        )
+        t.start()
+        try:
+            hello, _ = ipc.recv_msg(a, expect_fds=0)
+            self.assertTrue(hello["ok"])
+            ipc.send_msg(a, {"v": ipc.PROTO, "id": True, "op": "quit"})
+            rep, _ = ipc.recv_msg(a, expect_fds=0)
+            self.assertFalse(rep["ok"])
+            self.assertEqual(rep["id"], 0)
+            ipc.send_msg(a, {"v": ipc.PROTO, "id": 2, "op": "quit"})
+            rep2, _ = ipc.recv_msg(a, expect_fds=0)
+            self.assertTrue(rep2["ok"])
+        finally:
+            a.close()
+            t.join(timeout=10)
+        self.assertEqual(rc_box, [0])
+        with self.assertRaises(OSError):
+            os.fstat(worker_fd)  # closed cleanly by engine_worker.main()
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

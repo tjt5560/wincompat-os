@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import os
 import re
 import signal
@@ -113,8 +114,9 @@ def validate_result(res, label: str) -> dict:
             raise ipc.IpcError("bad sha256")
         out["sha256"] = sha
     for k in ("size", "ms"):
-        if isinstance(res.get(k), (int, float)) and not isinstance(res.get(k), bool):
-            out[k] = res[k]
+        val = res.get(k)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            out[k] = val
     for k in ("reason", "reason_code"):
         if isinstance(res.get(k), str):
             out[k] = _s(res[k], 512)
@@ -192,6 +194,9 @@ class Engine:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=None if debug else subprocess.PIPE,
                                          pass_fds=(child.fileno(),), env=env, cwd="/", start_new_session=True)
+        except BaseException:
+            parent.close()
+            raise
         finally:
             child.close()
         self._drain = None
@@ -398,7 +403,7 @@ def handle_client(broker: Broker, conn: socket.socket, uid: int) -> None:
             return                                 # malformed: drop the connection, say nothing
         rid, op = req.get("id"), req.get("op")
         try:
-            if req.get("v") != ipc.PROTO or not isinstance(rid, int):
+            if type(req.get("v")) is not int or req.get("v") != ipc.PROTO or type(rid) is not int:
                 raise ValueError("bad request header")
             if op == "ping" and not fds:
                 rep = {"pong": True, "engine": broker.engine.status, "restarts": broker.engine.restarts}
@@ -416,10 +421,10 @@ def handle_client(broker: Broker, conn: socket.socket, uid: int) -> None:
                 raise ValueError(f"unsupported op or fd count: {str(op)[:40]!r}/{len(fds)}")
             out = {"v": ipc.PROTO, "id": rid, "ok": True, **rep}
         except PermissionError as e:
-            out = {"v": ipc.PROTO, "id": rid if isinstance(rid, int) else 0, "ok": False,
+            out = {"v": ipc.PROTO, "id": rid if type(rid) is int else 0, "ok": False,
                    "error": {"code": "denied", "message": str(e)}}
         except Exception as e:
-            out = {"v": ipc.PROTO, "id": rid if isinstance(rid, int) else 0, "ok": False,
+            out = {"v": ipc.PROTO, "id": rid if type(rid) is int else 0, "ok": False,
                    "error": {"code": "bad_request", "message": f"{type(e).__name__}: {e}"[:200]}}
         finally:
             for fd in fds:
@@ -435,18 +440,29 @@ def handle_client(broker: Broker, conn: socket.socket, uid: int) -> None:
 
 def serve(broker: Broker, sock_path: str, allowed_uids, stop=None, accept_timeout: float = 0.5) -> None:
     d = os.path.dirname(os.path.abspath(sock_path))
+    if os.path.islink(d):
+        raise BrokerError(f"socket directory must not be a symlink: {d}")
     os.makedirs(d, mode=0o700, exist_ok=True)
-    if os.path.exists(sock_path):
-        if not stat.S_ISSOCK(os.lstat(sock_path).st_mode):
+    try:
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
+    except OSError as e:
+        raise BrokerError(f"cannot open socket directory {d}: {e.strerror or e}") from None
+    os.close(dfd)
+    if os.path.lexists(sock_path):
+        st = os.lstat(sock_path)
+        if not stat.S_ISSOCK(st.st_mode):
             raise BrokerError(f"{sock_path} exists and is not a socket")
         os.unlink(sock_path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     old = os.umask(0o177)
     try:
         srv.bind(sock_path)
+        srv.listen(8)
+    except BaseException:
+        srv.close()
+        raise
     finally:
         os.umask(old)
-    srv.listen(8)
     srv.settimeout(accept_timeout)
     allowed = set(allowed_uids)
     try:
