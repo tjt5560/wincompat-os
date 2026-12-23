@@ -846,17 +846,49 @@ impl Explorer {
             self.open_windows(row.path.clone(), row.name.clone(), false);
             return;
         }
+        let content_type = detect_content_type(&row.path);
+        let (explicit_default, candidates) =
+            wcos_shell::registry::user_apps_for_mime(&content_type);
+        if let Some(reg) = explicit_default {
+            self.open_windows_with_args(
+                PathBuf::from(&reg.exe),
+                reg.file_launch_args(&row.path),
+                format!("{} ({})", reg.name, row.name),
+                false,
+            );
+            return;
+        }
         let uri = gio::File::for_path(&row.path).uri();
         let context = gdk::Display::default().map(|d| d.app_launch_context());
-        if gio::AppInfo::launch_default_for_uri(&uri, context.as_ref()).is_err() {
-            self.say(&format!(
-                "There is no app on this computer that opens {}.",
-                row.name
-            ));
+        if gio::AppInfo::launch_default_for_uri(&uri, context.as_ref()).is_ok() {
+            return;
         }
+        if let Some(reg) = candidates.into_iter().next() {
+            self.open_windows_with_args(
+                PathBuf::from(&reg.exe),
+                reg.file_launch_args(&row.path),
+                format!("{} ({})", reg.name, row.name),
+                false,
+            );
+            return;
+        }
+        self.say(&format!(
+            "There is no app on this computer that opens {}.",
+            row.name
+        ));
     }
 
     fn open_windows(self: &Rc<Self>, path: PathBuf, display_name: String, anyway: bool) {
+        self.open_windows_with_args(path, Vec::new(), display_name, anyway);
+    }
+
+    fn open_windows_with_args(
+        self: &Rc<Self>,
+        path: PathBuf,
+        extra_args: Vec<std::ffi::OsString>,
+        display_name: String,
+        anyway: bool,
+    ) {
         // Never run a Windows program directly: only through wcos-open and its checks.
         let program = wcos_open();
         let mut argv: Vec<&OsStr> = vec![program.as_os_str(), OsStr::new("start")];
@@ -864,6 +896,9 @@ impl Explorer {
             argv.push(OsStr::new("--anyway"));
         }
         argv.push(path.as_os_str());
+        for arg in &extra_args {
+            argv.push(arg.as_os_str());
+        }
         let process = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
             Ok(p) => p,
             Err(_) => {
@@ -1021,28 +1056,56 @@ impl Explorer {
                 ct.to_string()
             });
 
+        enum OpenWithChoice {
+            Registered(Box<wcos_shell::registry::RegisteredApp>),
+            System(gio::AppInfo),
+        }
+        impl OpenWithChoice {
+            fn display_name(&self) -> String {
+                match self {
+                    Self::Registered(r) => r.name.clone(),
+                    Self::System(a) => a.display_name().to_string(),
+                }
+            }
+        }
+
         let mut seen = std::collections::HashSet::new();
-        let mut apps: Vec<gio::AppInfo> = Vec::new();
-        let mut push_unique = |list: Vec<gio::AppInfo>| -> usize {
+        let mut apps: Vec<OpenWithChoice> = Vec::new();
+        let (_, reg_for_mime) = wcos_shell::registry::user_apps_for_mime(&content_type);
+        for reg in reg_for_mime {
+            if seen.insert(reg.id.clone()) {
+                apps.push(OpenWithChoice::Registered(Box::new(reg)));
+            }
+        }
+        for list in [
+            gio::AppInfo::recommended_for_type(&content_type),
+            gio::AppInfo::all_for_type(&content_type),
+        ] {
             for app in list {
                 let key = app
                     .id()
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| app.display_name().to_string());
                 if seen.insert(key) {
-                    apps.push(app);
+                    apps.push(OpenWithChoice::System(app));
                 }
             }
-            apps.len()
-        };
-        push_unique(gio::AppInfo::recommended_for_type(&content_type));
-        let recommended_count = push_unique(gio::AppInfo::all_for_type(&content_type));
-        push_unique(
-            gio::AppInfo::all()
-                .into_iter()
-                .filter(|a| a.should_show())
-                .collect(),
-        );
+        }
+        let recommended_count = apps.len();
+        for reg in wcos_shell::registry::discover_user_apps() {
+            if reg.accepts_file && seen.insert(reg.id.clone()) {
+                apps.push(OpenWithChoice::Registered(Box::new(reg)));
+            }
+        }
+        for app in gio::AppInfo::all().into_iter().filter(|a| a.should_show()) {
+            let key = app
+                .id()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| app.display_name().to_string());
+            if seen.insert(key) {
+                apps.push(OpenWithChoice::System(app));
+            }
+        }
 
         let dialog = gtk::Window::builder()
             .transient_for(&self.win)
@@ -1129,17 +1192,36 @@ impl Explorer {
                 let Some(app) = apps.get(idx as usize) else {
                     return;
                 };
-                if make_default.is_active() {
-                    let _ = app.set_as_default_for_type(&content_type);
-                }
-                let context = gdk::Display::default().map(|d| d.app_launch_context());
-                let f = gio::File::for_path(&path);
-                if app.launch(&[f], context.as_ref()).is_err() {
-                    me.say(&format!(
-                        "{} couldn't open {}.",
-                        clean(&app.display_name(), 60),
-                        display_name
-                    ));
+                match app {
+                    OpenWithChoice::Registered(reg) => {
+                        if make_default.is_active() {
+                            if let Some(info) =
+                                gio::DesktopAppInfo::from_filename(&reg.desktop_path)
+                            {
+                                let _ = info.set_as_default_for_type(&content_type);
+                            }
+                        }
+                        me.open_windows_with_args(
+                            PathBuf::from(&reg.exe),
+                            reg.file_launch_args(&path),
+                            format!("{} ({})", reg.name, display_name),
+                            false,
+                        );
+                    }
+                    OpenWithChoice::System(app) => {
+                        if make_default.is_active() {
+                            let _ = app.set_as_default_for_type(&content_type);
+                        }
+                        let context = gdk::Display::default().map(|d| d.app_launch_context());
+                        let f = gio::File::for_path(&path);
+                        if app.launch(&[f], context.as_ref()).is_err() {
+                            me.say(&format!(
+                                "{} couldn't open {}.",
+                                clean(&app.display_name(), 60),
+                                display_name
+                            ));
+                        }
+                    }
                 }
                 dialog.close();
             })
@@ -1972,13 +2054,33 @@ fn remember_open_choice(command: &str, path: &Path) {
     }
 }
 
+fn detect_content_type(path: &Path) -> String {
+    gio::File::for_path(path)
+        .query_info(
+            "standard::content-type",
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        )
+        .ok()
+        .and_then(|info| info.content_type())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            let (ct, _) = gio::content_type_guess(Some(path), None::<&[u8]>);
+            ct.to_string()
+        })
+}
+
 fn find_compat_app(compat_id: &str) -> Option<gio::AppInfo> {
-    gio::AppInfo::all().into_iter().find(|info| {
+    if let Some(info) = gio::AppInfo::all().into_iter().find(|info| {
         info.downcast_ref::<gio::DesktopAppInfo>()
             .and_then(|d| d.string("X-WCOS-App"))
             .as_deref()
             == Some(compat_id)
-    })
+    }) {
+        return Some(info);
+    }
+    let reg = wcos_shell::registry::find_user_app_by_compat_id(compat_id)?;
+    gio::DesktopAppInfo::from_filename(&reg.desktop_path).map(|d| d.upcast::<gio::AppInfo>())
 }
 
 fn is_windows_program_path(path: &Path) -> bool {

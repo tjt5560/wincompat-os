@@ -18,6 +18,8 @@ pub mod geometry;
 pub mod json;
 #[path = "pinned.rs"]
 pub mod pinned;
+#[path = "registry.rs"]
+pub mod registry;
 #[path = "security_status.rs"]
 pub mod security_status;
 #[path = "settings.rs"]

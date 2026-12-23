@@ -19,6 +19,7 @@ use crate::events::StatusReport;
 use crate::launch::Launcher;
 use crate::security_panel;
 use crate::text::clean;
+use wcos_shell::registry::{self, RegisteredApp};
 
 /// Not a possible desktop entry ID.
 const CENTER_ID: &str = "/compatibility-center";
@@ -61,9 +62,37 @@ fn entry_file(id: &str) -> Option<PathBuf> {
     None
 }
 
+/// Convert a validated registered Windows `.desktop` entry from `$XDG_DATA_HOME/applications/`
+/// into a Start `App`.
+pub fn app_from_registered(reg: &RegisteredApp) -> App {
+    App {
+        id: reg.id.clone(),
+        name: reg.name.clone(),
+        words: reg.words.clone(),
+        windows: true,
+        compat_id: Some(reg.compat_id.clone()),
+        command: Some((reg.exe.clone(), reg.args.clone())),
+    }
+}
+
 /// Every app that Start can show, in no order.
+/// Merges `gio::AppInfo::all()` with `$XDG_DATA_HOME/applications/wcos-*.desktop` entries so
+/// Windows apps registered by `wcos-open register` appear immediately and always launch via
+/// `wcos-open start`.
 pub fn installed() -> Vec<App> {
-    gio::AppInfo::all().iter().filter_map(read_app).collect()
+    let mut out: Vec<App> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for reg in registry::discover_user_apps() {
+        if seen.insert(reg.id.clone()) {
+            out.push(app_from_registered(&reg));
+        }
+    }
+    for app in gio::AppInfo::all().iter().filter_map(read_app) {
+        if seen.insert(app.id.clone()) {
+            out.push(app);
+        }
+    }
+    out
 }
 
 /// The Compatibility Center, which is part of the shell and has no desktop entry.
@@ -490,6 +519,46 @@ mod tests {
                 hits.iter()
                     .any(|&i| idx[i].app.id == "wcos-explorer.desktop"),
                 "query {q:?} did not match Files"
+            );
+        }
+    }
+
+    #[test]
+    fn registered_windows_desktop_entry_searches_and_launches_via_wcos_open() {
+        let entry = "\
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Notepad++
+Exec=/usr/bin/wcos-open start \"/opt/wcos/apps/notepadpp-x64-8.9.9.1/notepad++.exe\" %f
+Terminal=false
+StartupWMClass=notepad++.exe
+X-WCOS-App=notepadpp-x64-8.9.9.1
+MimeType=text/plain;application/json;
+";
+        let reg = registry::parse_registered_desktop(
+            "wcos-notepadpp-x64-8.9.9.1.desktop",
+            PathBuf::from("/tmp/wcos-notepadpp-x64-8.9.9.1.desktop"),
+            entry,
+        )
+        .expect("Compat registered entry must parse");
+        let app = app_from_registered(&reg);
+        assert!(app.windows);
+        assert_eq!(app.compat_id.as_deref(), Some("notepadpp-x64-8.9.9.1"));
+        assert_eq!(
+            app.command,
+            Some((
+                "/opt/wcos/apps/notepadpp-x64-8.9.9.1/notepad++.exe".into(),
+                vec![]
+            ))
+        );
+        let idx = apps::index(vec![center_app(), security_app(), app]);
+        for q in ["notepad", "notepad++.exe"] {
+            let hits = apps::search(&idx, q);
+            assert!(
+                hits.iter()
+                    .any(|&i| idx[i].app.id == "wcos-notepadpp-x64-8.9.9.1.desktop"),
+                "query {q:?} did not match registered Notepad++"
             );
         }
     }
