@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "shell_rev": "fe572c6",
+  "shell_rev": "3107f37",
   "wcos-explorer": {
-    "filename": "wcos-explorer-fe572c6",
-    "sha256": "7e1f53efca64e5e9070aa0efa4902aa5dbe4d1894f5da41edf3464f42430602b",
-    "size_bytes": 1579968
+    "filename": "wcos-explorer-3107f37",
+    "sha256": "773faea7968e308f50daa637d1911d177639aa4a6403653791c3796162504ed6",
+    "size_bytes": 1579976
   },
   "wcos-shell": {
     "filename": "wcos-shell-fe572c6",

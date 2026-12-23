@@ -135,7 +135,7 @@ class ManifestGenerationTests(unittest.TestCase):
                         "--wcos-data", "0",
                         "--root-label", "WCOS-TEST-ONLY",
                         "--shell-source", "wcos-shell-fe572c6",
-                        "--explorer-source", "wcos-explorer-fe572c6",
+                        "--explorer-source", "wcos-explorer-3107f37",
                         "--output", str(out),
                     ],
                     capture_output=True,
@@ -173,7 +173,7 @@ class ManifestGenerationTests(unittest.TestCase):
             self.assertEqual(comps["wcos-shell"]["sha256"], _sha256(payloads["/usr/libexec/wcos/wcos-shell"]))
             self.assertEqual(comps["wcos-shell"]["source_name"], "wcos-shell-fe572c6")
             self.assertEqual(comps["wcos-explorer"]["sha256"], _sha256(payloads["/usr/bin/wcos-explorer"]))
-            self.assertEqual(comps["wcos-explorer"]["source_name"], "wcos-explorer-fe572c6")
+            self.assertEqual(comps["wcos-explorer"]["source_name"], "wcos-explorer-3107f37")
             self.assertEqual(comps["wcos-open-gate"]["sha256"], _sha256(payloads["/usr/lib/wcos/security/wcos_open_gate.py"]))
             self.assertEqual(comps["wcos-open-gate-config"]["sha256"], _sha256(payloads["/etc/wcos/security/open-gate.json"]))
             self.assertIs(comps["wcos-open-gate-config"]["enabled"], False)
@@ -206,7 +206,7 @@ class ManifestGenerationTests(unittest.TestCase):
             self.assertIsNone(manifest["components"]["wcos-explorer"]["sha256"])
 
             with self.assertRaisesRegex(build_manifest.ManifestError, "missing required component wcos-explorer"):
-                build_manifest.build_manifest(rootfs, explorer_source="wcos-explorer-fe572c6")
+                build_manifest.build_manifest(rootfs, explorer_source="wcos-explorer-3107f37")
 
     def test_missing_required_components_fail_closed(self):
         required_paths = (
@@ -328,11 +328,11 @@ class ManifestGenerationTests(unittest.TestCase):
 
 
 class InputPinningAndManifestDriftTests(unittest.TestCase):
-    def test_tracked_fe572c6_pins_file_is_valid_and_matches_staged_handoffs(self):
+    def test_tracked_3107f37_pins_file_is_valid_and_matches_staged_handoffs(self):
         pins = build_manifest.load_pins(PINS_FILE)
-        self.assertEqual(pins["shell_rev"], "fe572c6")
+        self.assertEqual(pins["shell_rev"], "3107f37")
         self.assertEqual(pins["wcos-shell"]["filename"], "wcos-shell-fe572c6")
-        self.assertEqual(pins["wcos-explorer"]["filename"], "wcos-explorer-fe572c6")
+        self.assertEqual(pins["wcos-explorer"]["filename"], "wcos-explorer-3107f37")
 
         handoff_dir = pathlib.Path("<box>/wcos-shell-build/handoff")
         staged_shell = handoff_dir / pins["wcos-shell"]["filename"]
@@ -345,7 +345,7 @@ class InputPinningAndManifestDriftTests(unittest.TestCase):
                 require_pinned=True,
             )
             self.assertEqual(info["pins_status"], "pinned")
-            self.assertEqual(info["pins_rev"], "fe572c6")
+            self.assertEqual(info["pins_rev"], "3107f37")
             self.assertEqual(info["shell_bin_sha256"], pins["wcos-shell"]["sha256"])
             self.assertEqual(info["explorer_bin_sha256"], pins["wcos-explorer"]["sha256"])
 
@@ -422,7 +422,7 @@ class BuildImageWiringAndShellcheckTests(unittest.TestCase):
         rc_desk, vals_desk, out_desk = _dry_run(WCOS_WINE="1", WCOS_DESKTOP="1")
         self.assertEqual(rc_desk, 0, out_desk)
         self.assertTrue(vals_desk["manifest"].endswith("/wcos-systemd-desktop.img.manifest.json"), vals_desk)
-        self.assertEqual(vals_desk["pins_rev"], "fe572c6")
+        self.assertEqual(vals_desk["pins_rev"], "3107f37")
         self.assertEqual(vals_desk["pins_status"], "placeholder")
 
         # Strict pinned mode rejects default placeholder
