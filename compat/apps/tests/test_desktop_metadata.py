@@ -492,5 +492,178 @@ class CorpusGuiRoundTripTests(unittest.TestCase):
             self.assertEqual(list(apps_dir.glob("wcos-*.desktop")), [])
 
 
+class DesktopMetadataErrorRecoveryTests(unittest.TestCase):
+    """Error-recovery tests for desktop_metadata.py and wcos-open register/unregister."""
+
+    def setUp(self) -> None:
+        loader = importlib.machinery.SourceFileLoader("wcos_open_err_rec", str(REPO_ROOT / "compat/launcher/wcos-open"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.O = mod
+        self.committed = json.loads((REPO_ROOT / "compat/apps/compat_center.json").read_text(encoding="utf-8"))
+        self.npp = next(a for a in self.committed["apps"] if a["id"] == "notepadpp-x64-8.9.9.1")
+
+    def _run_open(self, data_path: Path, data_home: Path, *args: str):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.O, "DATA", str(data_path)),              mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(data_home)}),              contextlib.redirect_stdout(out),              contextlib.redirect_stderr(err):
+            rc = self.O.main(list(args))
+        raw = out.getvalue().strip()
+        return rc, (json.loads(raw) if raw else None), err.getvalue()
+
+    def _make_npp_fixture(self, root: Path):
+        exe = root / self.npp["exe"]
+        exe.write_bytes(b"MZ-npp-recovery")
+        sha = hashlib.sha256(exe.read_bytes()).hexdigest()
+        app = dict(self.npp, sha256=sha)
+        data_path = root / "compat_center.json"
+        data_path.write_text(json.dumps({"format": 1, "apps": [app]}), encoding="utf-8")
+        return exe, app, data_path, {app["id"]: app}
+
+    def test_corrupt_mimeapps_list_recovers_and_preserves_valid_sections(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-err-mime-") as td:
+            root = Path(td)
+            exe, app, data_path, _ = self._make_npp_fixture(root)
+            data_home = root / "xdg"
+            apps_dir = data_home / "applications"
+            apps_dir.mkdir(parents=True)
+            mimeapps = apps_dir / "mimeapps.list"
+            # Mix invalid UTF-8 bytes, NUL, truncated header, duplicates, and a valid [Default Applications] entry
+            mimeapps.write_bytes(
+                b"\xff\xfeBAD_UTF8_LINE\n"
+                b"[Default Applications]\n"
+                b"text/plain=org.example.Keep.desktop;\n"
+                b"[BrokenHeader\n"
+                b"[Added Associations]\n"
+                b"text/plain=wcos-notepadpp-x64-8.9.9.1.desktop;wcos-notepadpp-x64-8.9.9.1.desktop;other.desktop;\n"
+                b"bad\x00line=drop\n"
+            )
+
+            rc, ev, err = self._run_open(data_path, data_home, "register", "--json", str(exe))
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(ev["event"], "registered")
+            repaired = mimeapps.read_text(encoding="utf-8")
+            self.assertIn("text/plain=org.example.Keep.desktop;", repaired)
+            # Duplicate desktop IDs collapsed to one
+            self.assertEqual(repaired.count("wcos-notepadpp-x64-8.9.9.1.desktop"), len(app["mime_types"]))
+            self.assertNotIn("BAD_UTF8_LINE", repaired)
+
+            # Non-regular mimeapps.list (FIFO) fails closed and rolls back newly written .desktop
+            fifo_dir = root / "xdg-fifo"
+            (fifo_dir / "applications").mkdir(parents=True)
+            os.mkfifo(fifo_dir / "applications" / "mimeapps.list", 0o600)
+            rc2, ev2, _ = self._run_open(data_path, fifo_dir, "register", "--json", str(exe))
+            self.assertEqual((rc2, ev2), (2, None))
+            self.assertEqual(list((fifo_dir / "applications").glob("wcos-*.desktop")), [])
+
+    def test_readonly_xdg_data_home_fails_cleanly_without_orphan_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-err-ro-") as td:
+            root = Path(td)
+            exe, _, data_path, _ = self._make_npp_fixture(root)
+            data_home = root / "xdg-ro"
+            apps_dir = data_home / "applications"
+            apps_dir.mkdir(parents=True)
+            os.chmod(apps_dir, 0o555)
+            os.chmod(data_home, 0o555)
+            try:
+                if os.geteuid() == 0:
+                    with mock.patch("os.open", side_effect=PermissionError(13, "Permission denied")):
+                        rc, ev, err = self._run_open(data_path, data_home, "register", "--json", str(exe))
+                else:
+                    rc, ev, err = self._run_open(data_path, data_home, "register", "--json", str(exe))
+                self.assertEqual((rc, ev), (1, None))
+                self.assertTrue(err.strip())
+                self.assertEqual(list(apps_dir.iterdir()), [])
+            finally:
+                os.chmod(data_home, 0o755)
+                os.chmod(apps_dir, 0o755)
+
+            # Register while writable, then lock read-only and verify unregister fails cleanly without corrupting state
+            rc_ok, _, _ = self._run_open(data_path, data_home, "register", "--json", str(exe))
+            self.assertEqual(rc_ok, 0)
+            os.chmod(apps_dir, 0o555)
+            try:
+                if os.geteuid() == 0:
+                    with mock.patch("pathlib.Path.unlink", side_effect=PermissionError(13, "Permission denied")):
+                        rc_un, ev_un, err_un = self._run_open(data_path, data_home, "unregister", "--json", self.npp["id"])
+                else:
+                    rc_un, ev_un, err_un = self._run_open(data_path, data_home, "unregister", "--json", self.npp["id"])
+                self.assertEqual((rc_un, ev_un), (1, None))
+                self.assertTrue(err_un.strip())
+                self.assertTrue((apps_dir / f"wcos-{self.npp['id']}.desktop").exists())
+            finally:
+                os.chmod(apps_dir, 0o755)
+
+    def test_duplicate_and_stale_desktop_entries_are_deduped_and_skipped(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-err-dup-") as td:
+            root = Path(td)
+            exe, app, data_path, by_id = self._make_npp_fixture(root)
+            data_home = root / "xdg"
+            apps_dir = data_home / "applications"
+            apps_dir.mkdir(parents=True)
+
+            # Register twice -> idempotent, zero duplicate MIME entries
+            rc1, _, _ = self._run_open(data_path, data_home, "register", "--json", str(exe))
+            rc2, _, _ = self._run_open(data_path, data_home, "register", "--json", str(exe))
+            self.assertEqual((rc1, rc2), (0, 0))
+
+            # Plant stale/corrupt/oversized and duplicate-ID .desktop files beside the canonical one
+            (apps_dir / "wcos-stale-empty.desktop").write_text("", encoding="utf-8")
+            (apps_dir / "wcos-stale-bad-exec.desktop").write_text(
+                "[Desktop Entry]\nName=Bad\nExec=/usr/bin/wine foo.exe\nX-WCOS-App=bad-app\n",
+                encoding="utf-8",
+            )
+            (apps_dir / "wcos-oversized.desktop").write_text("[Desktop Entry]\n" + "A" * 40000, encoding="utf-8")
+            (apps_dir / "wcos-aaa-dup-npp.desktop").write_text(
+                dm.render_desktop_entry(app, "/opt/stale/notepad++.exe"),
+                encoding="utf-8",
+            )
+
+            installed = dm.parse_installed_desktop_entries(apps_dir)
+            self.assertEqual(len(installed), 1)
+            self.assertEqual(installed[0]["desktop_file"], f"wcos-{app['id']}.desktop")
+            self.assertEqual(installed[0]["exe_path"], str(exe))
+
+            # Unregister twice: first removes, second is idempotent removed=False and prunes stale mimeapps
+            rc3, ev3, _ = self._run_open(data_path, data_home, "unregister", "--json", app["id"])
+            rc4, ev4, _ = self._run_open(data_path, data_home, "unregister", "--json", app["id"])
+            self.assertEqual((rc3, ev3["removed"]), (0, True))
+            self.assertEqual((rc4, ev4["removed"]), (0, False))
+
+    def test_non_utf8_filenames_rejected_for_register_and_skipped_in_scan(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-err-utf8-") as td:
+            root = Path(td)
+            exe, app, data_path, by_id = self._make_npp_fixture(root)
+            data_home = root / "xdg"
+            apps_dir = data_home / "applications"
+            apps_dir.mkdir(parents=True)
+
+            # Register valid app first
+            rc, _, _ = self._run_open(data_path, data_home, "register", "--json", str(exe))
+            self.assertEqual(rc, 0)
+
+            # Plant a non-UTF8 filename in applications/ (bytes with invalid UTF-8 0xff)
+            bad_name = os.fsdecode(b"wcos-bad-\xff.desktop")
+            bad_path = os.path.join(str(apps_dir), bad_name)
+            with open(bad_path, "wb") as f:
+                f.write(b"[Desktop Entry]\nName=Bad\nX-WCOS-App=bad\n")
+
+            installed = dm.parse_installed_desktop_entries(apps_dir)
+            self.assertEqual(len(installed), 1)
+            self.assertEqual(installed[0]["X-WCOS-App"], app["id"])
+
+            # Non-UTF8 exe_path rejected fail-closed by render_desktop_entry and wcos-open register
+            bad_exe = os.fsdecode(b"/opt/wcos/apps/bad-\xff.exe")
+            with self.assertRaises(ValueError):
+                dm.render_desktop_entry(app, bad_exe)
+
+            bad_disk_exe = os.path.join(str(root), os.fsdecode(b"bad-\xff.exe"))
+            with open(bad_disk_exe, "wb") as f:
+                f.write(exe.read_bytes())
+            rc_bad, ev_bad, err_bad = self._run_open(data_path, data_home, "register", "--json", bad_disk_exe)
+            self.assertEqual((rc_bad, ev_bad), (2, None))
+            self.assertTrue(err_bad.strip())
+
+
 if __name__ == "__main__":
     unittest.main()

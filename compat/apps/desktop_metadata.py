@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -124,8 +125,8 @@ def _desktop_exec_quote(arg: str) -> str:
 
 def render_desktop_entry(app: dict[str, Any], exe_path: str) -> str:
     """Render a clean-room XDG .desktop file for a Windows app via wcos-open."""
-    if "\n" in exe_path or "\r" in exe_path or "\x00" in exe_path:
-        raise ValueError("exe_path contains control characters")
+    if not exe_path or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in exe_path):
+        raise ValueError("exe_path must be non-empty valid UTF-8 without control characters")
     name = sanitize_single_line(str(app.get("name", "")), limit=100)
     if not name:
         raise ValueError("app entry has empty name")
@@ -344,29 +345,53 @@ def _update_mimeapps(
         raise ValueError(f"refusing to modify symlinked mimeapps.list: {mimeapps_path}")
     sections: list[tuple[str, list[tuple[str, str]]]] = []
     if mimeapps_path.exists():
+        fd = os.open(str(mimeapps_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"mimeapps.list is not a regular file: {mimeapps_path}")
+            with os.fdopen(fd, "rb") as f:
+                fd = -1
+                raw_bytes = f.read(1024 * 1024)
+        finally:
+            if fd >= 0:
+                os.close(fd)
         cur_sec: str | None = None
         cur_items: list[tuple[str, str]] = []
-        for raw in mimeapps_path.read_text(encoding="utf-8").splitlines():
+        for raw in raw_bytes.decode("utf-8", errors="replace").splitlines():
             ln = raw.strip()
-            if not ln or ln.startswith("#"):
+            if not ln or ln.startswith("#") or "\x00" in ln or "\ufffd" in ln:
                 continue
-            if ln.startswith("[") and ln.endswith("]"):
+            if ln.startswith("[") and ln.endswith("]") and len(ln) > 2:
                 if cur_sec is not None:
                     sections.append((cur_sec, cur_items))
-                cur_sec = ln[1:-1]
+                cur_sec = ln[1:-1].strip()
                 cur_items = []
             elif "=" in ln and cur_sec is not None:
                 k, v = ln.split("=", 1)
-                cur_items.append((k.strip(), v.strip()))
+                ks, vs = k.strip(), v.strip()
+                if ks:
+                    cur_items.append((ks, vs))
         if cur_sec is not None:
             sections.append((cur_sec, cur_items))
 
-    sec_map = {name: dict(items) for name, items in sections}
+    sec_map: dict[str, dict[str, str]] = {}
+    for name, items in sections:
+        sec_map.setdefault(name, {}).update(items)
     added = sec_map.setdefault("Added Associations", {})
+
+    def _dedupe(items: list[str]) -> list[str]:
+        seen: set[str] = set()
+        res: list[str] = []
+        for item in items:
+            if item and item not in seen:
+                seen.add(item)
+                res.append(item)
+        return res
 
     if remove:
         for mime in list(added.keys()):
-            entries = [e for e in added[mime].split(";") if e and e != desktop_name]
+            entries = _dedupe([e for e in added[mime].split(";") if e and e != desktop_name])
             if entries:
                 added[mime] = ";".join(entries) + ";"
             else:
@@ -375,7 +400,7 @@ def _update_mimeapps(
         for mime in mimes:
             if not MIME_TOKEN_RE.fullmatch(mime):
                 raise ValueError(f"invalid MIME type: {mime!r}")
-            entries = [e for e in added.get(mime, "").split(";") if e]
+            entries = _dedupe([e for e in added.get(mime, "").split(";") if e])
             if desktop_name not in entries:
                 entries.append(desktop_name)
             added[mime] = ";".join(entries) + ";"
@@ -405,10 +430,22 @@ def register_desktop_entry(
         raise ValueError("desktop entry failed validation: " + "; ".join(problems))
     desktop_name = desktop_entry_filename(str(app["id"]))
     dest = apps_dir / desktop_name
+    existed = dest.exists() and not dest.is_symlink()
+    prev_text = dest.read_text(encoding="utf-8", errors="replace") if existed else None
     _atomic_write_text(dest, text, mode=0o644)
     mimes = mime_types_for_app(app)
     if mimeapps_path is not None and mimes:
-        _update_mimeapps(mimeapps_path, desktop_name, mimes, remove=False)
+        try:
+            _update_mimeapps(mimeapps_path, desktop_name, mimes, remove=False)
+        except Exception:
+            try:
+                if prev_text is not None:
+                    _atomic_write_text(dest, prev_text, mode=0o644)
+                else:
+                    dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
     return dest
 
 
@@ -432,26 +469,63 @@ def unregister_desktop_entry(
 
 
 def parse_installed_desktop_entries(apps_dir: Path) -> list[dict[str, str]]:
-    """Read installed wcos-*.desktop entries for StartupWMClass / X-WCOS-App disambiguation."""
+    """Read installed wcos-*.desktop entries for StartupWMClass / X-WCOS-App disambiguation.
+
+    Skips symlinks, non-UTF8 filenames, oversized (>32 KiB) or malformed/stale files, and
+    deduplicates repeated X-WCOS-App entries (preferring the canonical wcos-<id>.desktop name).
+    """
     out: list[dict[str, str]] = []
-    if not apps_dir.is_dir():
+    if not apps_dir.is_dir() or apps_dir.is_symlink():
         return out
+    by_app: dict[str, dict[str, str]] = {}
     for path in sorted(apps_dir.glob("wcos-*.desktop")):
+        name = path.name
+        if any(0xD800 <= ord(c) <= 0xDFFF for c in name):
+            continue
         if path.is_symlink() or not path.is_file():
             continue
-        fields: dict[str, str] = {"desktop_file": path.name}
-        for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 32 * 1024:
+                continue
+            with os.fdopen(fd, "rb") as f:
+                fd = -1
+                raw = f.read(32 * 1024 + 1)
+        except OSError:
+            continue
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        if len(raw) > 32 * 1024:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        if "[Desktop Entry]" not in text:
+            continue
+        fields: dict[str, str] = {"desktop_file": name}
+        for ln in text.splitlines():
             if "=" in ln and not ln.lstrip().startswith("#"):
                 k, v = ln.split("=", 1)
                 fields[k.strip()] = v.strip()
+        cid = fields.get("X-WCOS-App", "")
+        if not cid or not SAFE_ID_RE.fullmatch(cid) or ".." in cid:
+            continue
         exec_val = fields.get("Exec", "")
         try:
             argv = shlex.split(exec_val)
         except ValueError:
-            argv = []
+            continue
         if len(argv) >= 3 and os.path.basename(argv[0]) == "wcos-open" and argv[1] == "start":
             fields["exe_path"] = argv[2]
-        out.append(fields)
+        else:
+            continue
+        canonical = f"wcos-{cid}.desktop"
+        if cid not in by_app or name == canonical:
+            by_app[cid] = fields
+    out.extend(by_app.values())
     return out
 
 
