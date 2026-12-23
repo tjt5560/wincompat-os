@@ -8,7 +8,26 @@ set -euo pipefail
 PARTUUID="${WCOS_DATA_PARTUUID:-0fc63daf-0000-4000-8000-00000000da7a}"
 DEV_LINK="${WCOS_DATA_DEV_LINK:-/dev/disk/by-partuuid/$PARTUUID}"
 DATA_ROOT="${WCOS_DATA_ROOT:-/var/wcos-data}"
-WAIT_SECS="${WCOS_DATA_WAIT_SECS:-300}"
+CMDLINE_FILE="${WCOS_DATA_CMDLINE:-/proc/cmdline}"
+if [ -n "${WCOS_DATA_WAIT_SECS+x}" ]; then
+  WAIT_SECS="$WCOS_DATA_WAIT_SECS"
+else
+  WAIT_SECS="300"
+  if [ -r "$CMDLINE_FILE" ]; then
+    for tok in $(cat "$CMDLINE_FILE"); do
+      case "$tok" in
+        wcos.data_wait_secs=*)
+          val="${tok#wcos.data_wait_secs=}"
+          case "$val" in
+            ''|*[!0-9]*) ;;
+            *) WAIT_SECS="$val" ;;
+          esac
+          ;;
+      esac
+    done
+  fi
+fi
+WAIT_LOG_SECS="${WCOS_DATA_WAIT_LOG_SECS:-60}"
 GROW_MIN_MIB="${WCOS_DATA_GROW_MIN_MIB:-64}"
 BIND_HOME="${WCOS_DATA_BIND_HOME:-/home}"
 BIND_APP="${WCOS_DATA_BIND_APP:-/var/lib/wcos-app}"
@@ -32,6 +51,9 @@ while [ ! -e "$DEV_LINK" ]; do
   fi
   sleep 2
   waited=$((waited + 2))
+  if [ "$WAIT_LOG_SECS" -gt 0 ] && [ "$waited" -lt "$WAIT_SECS" ] && [ $((waited % WAIT_LOG_SECS)) -eq 0 ]; then
+    log "WAIT still waiting for partition $PARTUUID (${waited}s/${WAIT_SECS}s)"
+  fi
 done
 
 DEV="$(readlink -f "$DEV_LINK")"

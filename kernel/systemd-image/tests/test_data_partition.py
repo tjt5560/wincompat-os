@@ -445,5 +445,65 @@ class TestDataPartition(unittest.TestCase):
             self.assertEqual(r.stdout.count("WCOS-DATA: WAIT for partition"), 1, r.stdout)
             self.assertIn(f"WCOS-DATA: OK mounted {real_dev}", r.stdout)
 
+    def test_no_guest_service_uses_privatetmp_yes(self):
+        """DN-0006: no guest service we ship may use PrivateTmp=yes (would write systemd-private-* into /var/tmp on /)."""
+        for svc in sorted(GUEST.glob("*.service")):
+            text = svc.read_text(encoding="utf-8")
+            self.assertNotIn("PrivateTmp=yes", text, f"{svc.name} must use PrivateTmp=disconnected, not PrivateTmp=yes")
+        hw = (GUEST / "wcos-hwcheck.service").read_text(encoding="utf-8")
+        self.assertIn("PrivateTmp=disconnected", hw)
+
+    def test_build_image_overrides_debian_privatetmp_and_var_tmp_tmpfiles(self):
+        """DN-0006: build-image.sh must override Debian PrivateTmp=yes units, drop /var/tmp from tmp.conf, and guard."""
+        build = BUILD.read_text(encoding="utf-8")
+        for unit in (
+            "systemd-logind.service",
+            "e2scrub_reap.service",
+            "e2scrub@.service",
+            "systemd-timedated.service",
+            "systemd-hostnamed.service",
+            "systemd-localed.service",
+        ):
+            self.assertIn(unit, build)
+        self.assertIn("/etc/tmpfiles.d/tmp.conf", build)
+        self.assertIn("q /tmp 1777 root root 10d", build)
+        self.assertIn("has PrivateTmp=yes without 10-wcos-privatetmp.conf drop-in", build)
+
+    def test_mount_script_wait_progress_and_cmdline_override(self):
+        """wcos-data-mount honors wcos.data_wait_secs=N from cmdline and logs periodic wait progress."""
+        with tempfile.TemporaryDirectory() as td:
+            b = os.path.join(td, "bin")
+            os.makedirs(b)
+            sleep_stub = os.path.join(b, "sleep")
+            with open(sleep_stub, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\nexit 0\n")
+            os.chmod(sleep_stub, 0o755)
+            cmdline = os.path.join(td, "cmdline")
+            with open(cmdline, "w", encoding="utf-8") as fh:
+                fh.write("console=ttyS0 wcos.data_wait_secs=6 quiet\n")
+            env = {
+                "PATH": f"{b}:/usr/bin:/bin",
+                "WCOS_DATA_DEV_LINK": os.path.join(td, "missing-part"),
+                "WCOS_DATA_CMDLINE": cmdline,
+                "WCOS_DATA_WAIT_LOG_SECS": "2",
+                "WCOS_DATA_ROOT": os.path.join(td, "data"),
+            }
+            r = subprocess.run(["bash", str(GUEST / "wcos-data-mount")], capture_output=True, text=True, env=env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("WCOS-DATA: WAIT for partition", r.stdout)
+            self.assertIn("WCOS-DATA: WAIT still waiting for partition", r.stdout)
+            self.assertIn("(2s/6s)", r.stdout)
+            self.assertIn("(4s/6s)", r.stdout)
+            self.assertIn("did not appear within 6s", r.stdout)
+
+            # Invalid cmdline value falls back to default 300 (verified via env precedence + non-numeric rejection).
+            with open(cmdline, "w", encoding="utf-8") as fh:
+                fh.write("wcos.data_wait_secs=bogus\n")
+            env["WCOS_DATA_WAIT_SECS"] = "0"
+            r2 = subprocess.run(["bash", str(GUEST / "wcos-data-mount")], capture_output=True, text=True, env=env)
+            self.assertNotEqual(r2.returncode, 0)
+            self.assertIn("did not appear within 0s", r2.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

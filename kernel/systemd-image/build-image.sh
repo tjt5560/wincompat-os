@@ -403,11 +403,25 @@ if [ -n "$GPU_SYSEXT" ]; then
 fi
 [ "$WCOS_DESKTOP" != 1 ] || "$HERE/desktop/install-desktop.sh" "$DIR"
 if [ "$WCOS_DATA" = 1 ]; then
-  # DN-0006: app-data partition mount/grow/umount/problem units + logind PrivateTmp=disconnected
+  # DN-0006: app-data partition mount/grow/umount/problem units + PrivateTmp=disconnected drop-ins
   sudo install -o root -g root -m 0755 "$S/wcos-data-mount" "$S/wcos-data-umount" "$S/wcos-data-problem" "$DIR/usr/libexec/wcos/"
   sudo install -o root -g root -m 0644 "$S/wcos-data-mount.service" "$S/wcos-data-problem.service" "$DIR/usr/lib/systemd/system/"
   sudo install -D -o root -g root -m 0644 "$ROOT/shell/session/app-data-problem.txt" "$DIR/usr/share/wcos/app-data-problem.txt"
-  sudo install -D -o root -g root -m 0644 "$S/10-wcos-privatetmp.conf" "$DIR/etc/systemd/system/systemd-logind.service.d/10-wcos-privatetmp.conf"
+  # Override PrivateTmp=yes on Debian/systemd units so no service creates systemd-private-* in /var/tmp on / when app-data is unmounted or full.
+  for pt_unit in systemd-logind.service e2scrub_reap.service e2scrub@.service systemd-timedated.service systemd-hostnamed.service systemd-localed.service; do
+    sudo install -D -o root -g root -m 0644 "$S/10-wcos-privatetmp.conf" "$DIR/etc/systemd/system/${pt_unit}.d/10-wcos-privatetmp.conf"
+  done
+  # Override /usr/lib/tmpfiles.d/tmp.conf so systemd-tmpfiles-setup does not chmod unmounted /var/tmp on / to 1777 (wcos-data-mount sets 1777 on /var/wcos-data/var-tmp).
+  sudo install -d -o root -g root -m 0755 "$DIR/etc/tmpfiles.d"
+  printf 'q /tmp 1777 root root 10d\n' | sudo tee "$DIR/etc/tmpfiles.d/tmp.conf" >/dev/null
+  # Fail build if any unit still has PrivateTmp=yes without a 10-wcos-privatetmp.conf drop-in.
+  for ufile in $(grep -rl '^PrivateTmp=yes$' "$DIR/usr/lib/systemd/system" "$DIR/etc/systemd/system" 2>/dev/null || true); do
+    uname="$(basename "$ufile")"
+    if [ ! -f "$DIR/etc/systemd/system/${uname}.d/10-wcos-privatetmp.conf" ]; then
+      echo "DN-0006 ERROR: unit $uname has PrivateTmp=yes without 10-wcos-privatetmp.conf drop-in" >&2
+      exit 1
+    fi
+  done
   if [ "$WCOS_DESKTOP" = 1 ]; then
     sudo install -D -o root -g root -m 0644 "$S/10-wcos-desktop-data.conf" "$DIR/etc/systemd/system/wcos-desktop.service.d/10-wcos-desktop-data.conf"
   fi
