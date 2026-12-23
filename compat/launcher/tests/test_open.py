@@ -56,7 +56,8 @@ class Case(unittest.TestCase):
 
     def cli(self, *args):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch.object(O.start, "__defaults__", (lambda: self.now,)):
+        with contextlib.redirect_stdout(out), mock.patch.object(O.start, "__defaults__", (lambda: self.now,)), \
+                mock.patch.object(O.status, "__defaults__", (lambda: self.now,)):
             self.rc = O.main([str(a) for a in args])
         events = [json.loads(l) for l in out.getvalue().splitlines()]
         self.assertLessEqual(len(events), 1)
@@ -733,6 +734,77 @@ class RealScan(Case):
             broker.stdin.flush()
             broker.stdout.readline()
             self.assertEqual(self.cli("start", "--anyway", self.exe)["event"], "ended")
+
+
+class StatusContract(Case):
+    """Read-only JSON contract (`wcos-open status EXE`) for Start search and Compatibility Center."""
+    def test_status_is_readonly_and_never_starts_wcos_run(self):
+        e = self.cli("status", self.exe)
+        self.assertEqual(self.rc, 0)
+        self.assertEqual(e["event"], "status")
+        self.assertEqual(e["app"], self.entry)
+        self.assertEqual(e["prompt"], {
+            "will_ask": True, "muted": False, "asked_status": None, "noticed_status": None,
+            "recent_crashes": 0, "crash_window_sec": O.WINDOW, "crash_limit": O.LIMIT,
+        })
+        self.assertFalse((self.tmp / "state").exists(), "status must not create state directories")
+        self.assertEqual(self.calls(), [])
+
+    def test_status_reflects_later_mute_unmute_and_status_change(self):
+        self.cli("later", self.exe)
+        p1 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p1["will_ask"], p1["asked_status"], p1["muted"]), (False, "unstable", False))
+
+        self.data([dict(self.entry, status="not_working", label="Not working")])
+        p2 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p2["will_ask"], p2["asked_status"]), (True, "unstable"))
+
+        self.cli("mute", self.exe)
+        p3 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p3["will_ask"], p3["muted"]), (False, True))
+
+        self.cli("unmute", self.exe)
+        p4 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p4["will_ask"], p4["muted"]), (True, False))
+        self.assertEqual(self.calls(), [])
+
+    def test_status_counts_only_in_window_crashes_and_handles_corrupt_state(self):
+        self.cli("later", self.exe)
+        self.crash()
+        self.now = 1000.0
+        self.cli("start", self.exe)
+        p1 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p1["recent_crashes"], p1["noticed_status"]), (1, None))
+
+        self.now = 1050.0
+        self.cli("start", self.exe)
+        p2 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p2["recent_crashes"], p2["noticed_status"]), (2, "unstable"))
+
+        # After the 10-minute window expires, recent_crashes drops to 0 while noticed_status stays recorded.
+        self.now = 2000.0
+        p3 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p3["recent_crashes"], p3["noticed_status"]), (0, "unstable"))
+
+        # Corrupt state.json degrades cleanly without crashing or failing closed.
+        (self.tmp / "state/wcos/apps/state.json").write_text("{corrupt")
+        p4 = self.cli("status", self.exe)["prompt"]
+        self.assertEqual((p4["recent_crashes"], p4["will_ask"], p4["muted"]), (0, True, False))
+
+    def test_status_against_committed_compat_center_json_and_unknown_exe(self):
+        real_data = ROOT / "compat/apps/compat_center.json"
+        with mock.patch.object(O, "DATA", str(real_data)):
+            e = self.cli("status", self.exe)
+        self.assertEqual((self.rc, e["event"], e["app"]["status"], e["app"]["label"], e["prompt"]["will_ask"]),
+                         (0, "status", "unknown", "Not tested yet", False))
+        self.assertEqual(self.calls(), [])
+
+    def test_status_rejects_extra_args_with_exit_2(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            e = self.cli("status", self.exe, "extra")
+        self.assertIsNone(e)
+        self.assertEqual(self.rc, 2)
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == "__main__":

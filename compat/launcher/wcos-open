@@ -4,6 +4,7 @@
 
   wcos-open start EXE [ARGS...]            ask first if the app has known problems, otherwise start it
   wcos-open start --anyway EXE [ARGS...]   "Try anyway": start it without asking
+  wcos-open status EXE                     read-only JSON status badge & quiet-prompt state (never starts the app)
   wcos-open later EXE                      "Not now": don't ask again until the app's status changes
   wcos-open mute EXE | unmute EXE          never show the question or the crash notice for this app
 
@@ -241,11 +242,49 @@ def start(exe, args, anyway, now=time.time):
     return code
 
 
+def read_state_readonly(exe, app):
+    """Read this app's local prompt/crash state without creating or modifying any files."""
+    state_dir = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "wcos", "apps")
+    key = app["id"] or "file-" + hashlib.sha256(os.fsencode(exe)).hexdigest()[:16]
+    try:
+        with open(os.path.join(state_dir, "state.json"), encoding="utf-8") as f:
+            all_state = json.load(f)
+        mine = all_state.get(key, {}) if isinstance(all_state, dict) else {}
+        if not isinstance(mine, dict):
+            return {"crashes": []}
+        crashes = [t for t in mine.get("crashes", []) if isinstance(t, (int, float))]
+        return {"crashes": crashes, "muted": bool(mine.get("muted")), "asked": mine.get("asked"), "noticed": mine.get("noticed")}
+    except (OSError, ValueError, TypeError):
+        return {"crashes": []}
+
+
+def status(exe, now=time.time):
+    """Emit structured status badge + quiet-prompt contract for Start search / Compatibility Center."""
+    app = find_app(exe, load_apps(DATA))
+    mine = read_state_readonly(exe, app)
+    t = now()
+    recent = [c for c in mine.get("crashes", []) if 0 <= t - c <= WINDOW]
+    muted = bool(mine.get("muted"))
+    asked = mine.get("asked") if isinstance(mine.get("asked"), str) else None
+    noticed = mine.get("noticed") if isinstance(mine.get("noticed"), str) else None
+    will_ask = app["status"] in ASK and not muted and asked != app["status"]
+    emit("status", app=app, prompt={
+        "will_ask": will_ask,
+        "muted": muted,
+        "asked_status": asked,
+        "noticed_status": noticed,
+        "recent_crashes": len(recent),
+        "crash_window_sec": WINDOW,
+        "crash_limit": LIMIT,
+    })
+    return 0
+
+
 def main(argv):
     cmd, argv = (argv[0], argv[1:]) if argv else ("", [])
     anyway = cmd == "start" and argv[:1] == ["--anyway"]
     argv = argv[1:] if anyway else argv
-    if cmd not in ("start", "later", "mute", "unmute") or not argv or (cmd != "start" and len(argv) != 1):
+    if cmd not in ("start", "status", "later", "mute", "unmute") or not argv or (cmd != "start" and len(argv) != 1):
         print(__doc__, file=sys.stderr)
         return 2
     exe = os.path.realpath(argv[0])
@@ -255,6 +294,8 @@ def main(argv):
     try:
         if cmd == "start":
             return start(exe, argv[1:], anyway)
+        if cmd == "status":
+            return status(exe)
         app = find_app(exe, load_apps(DATA))
         with State(exe, app) as mine:
             if cmd == "later":
