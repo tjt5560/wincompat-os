@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Headless labwc live verification for the First-Boot OOBE Privacy & Search-Provider Choice UI.
+"""Headless labwc live verification for the 3-screen First-Boot OOBE UI
+(Theme Choice -> Privacy & Updates -> Search Provider Choice).
 
-Verifies installer/M1_SPEC.md criteria 11-13 & ADR-0005 against the real compiled `wcos-shell`:
-  1. Default path (<= 2 clicks, keyboard-only): `--show-oobe` opens Privacy screen with Continue
-     focused -> Return (Click 1) advances to Search screen with Decide later focused -> Return
-     (Click 2) completes OOBE (`WCOS-SHELL-OOBE-DONE search=none clicks=2`), writing `shell.conf`
-     (`search_provider = none`) and `privacy.conf` (mode 0600, all data-sharing false,
-     `anonymous_update_checks = true`, `oobe_completed = true`).
-  2. Zero GTK/Pango layout warnings and zero AF_INET/AF_INET6 network syscalls (under strace).
+Verifies docs/design/DESKTOP_THEMES.md, installer/M1_SPEC.md criteria 11-13 & ADR-0005
+against the real compiled `wcos-shell`:
+  1. Default 3-click path (within <= 5 screens / <= 6 clicks):
+     `--show-oobe` opens Theme Choice (Aurora preselected, Continue focused) ->
+     Return (Click 1 -> Privacy) -> Return (Click 2 -> Search, nothing preselected) ->
+     Return (Click 3 -> Decide later): emits `WCOS-SHELL-OOBE-DONE theme=aurora search=none clicks=3`,
+     writes `shell.conf` (`theme = aurora`, `search_provider = none`) and `privacy.conf`
+     (mode 0600, all data-sharing false, `anonymous_update_checks = true`, `oobe_completed = true`).
+  2. Live theme preview & selection:
+     Re-opening `--show-oobe`, navigating to Glass Silk and activating it previews the theme live
+     on the desktop (`WCOS-SHELL-OOBE-THEME glass-silk` + `WCOS-SHELL-THEME glass-silk`), and
+     completing OOBE persists `theme = glass-silk` to `shell.conf`.
+  3. Zero GTK/Pango warnings and zero AF_INET/AF_INET6 network syscalls (under strace).
+  4. Hardened process-group teardown (saved PGIDs + atexit + SIGTERM/SIGINT handlers) so no
+     orphaned labwc/strace/wcos-shell/dbus-daemon processes are ever left behind.
 
 Exits 77 (SKIP) cleanly if labwc, dbus-daemon, wtype, or wcos-shell is absent.
 """
 
 import argparse
+import atexit
 import os
 import pathlib
 import re
@@ -33,25 +43,69 @@ BAD_LOG_RE = re.compile(
 )
 NET_BAD_RE = re.compile(r"\b(?:connect|sendto)\([^)]*AF_INET6?\b")
 
+_ACTIVE_PGIDS: list[int] = []
+_ACTIVE_TMP: list[pathlib.Path] = []
 
-def kill_pg(proc: subprocess.Popen | None) -> None:
-    if proc is None:
-        return
+
+def _kill_pgid(pgid: int) -> None:
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        os.killpg(pgid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except OSError:
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
     except OSError:
         pass
-    try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
+
+
+def kill_pg(proc: subprocess.Popen | None, pgid: int | None = None) -> None:
+    target = pgid
+    if target is None and proc is not None:
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            target = os.getpgid(proc.pid)
         except OSError:
-            pass
+            target = proc.pid
+    if target is not None:
+        _kill_pgid(target)
+        if target in _ACTIVE_PGIDS:
+            _ACTIVE_PGIDS.remove(target)
+    if proc is not None:
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            pass
+            try:
+                proc.kill()
+                proc.wait(timeout=1)
+            except OSError:
+                pass
+
+
+def _cleanup_all() -> None:
+    for pgid in list(_ACTIVE_PGIDS):
+        _kill_pgid(pgid)
+    _ACTIVE_PGIDS.clear()
+    for path in list(_ACTIVE_TMP):
+        shutil.rmtree(path, ignore_errors=True)
+    _ACTIVE_TMP.clear()
+
+
+def _on_signal(signum: int, _frame) -> None:
+    _cleanup_all()
+    sys.exit(128 + signum)
+
+
+def spawn_pg(cmd: list[str], **kwargs) -> tuple[subprocess.Popen, int]:
+    proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    pgid = proc.pid
+    _ACTIVE_PGIDS.append(pgid)
+    return proc, pgid
 
 
 def wait_for_prefix(log_path: pathlib.Path, prefix: str, start_offset: int, timeout: float = 10.0):
@@ -84,8 +138,9 @@ def send_keys(env: dict[str, str], *args: str) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Headless labwc live test for First-Boot OOBE")
+    ap = argparse.ArgumentParser(description="Headless labwc live test for 3-screen First-Boot OOBE")
     ap.add_argument("--bin", dest="shell_bin", type=pathlib.Path, default=DEFAULT_SHELL_BIN)
+    ap.add_argument("--save-screenshot", type=pathlib.Path, default=None)
     args = ap.parse_args()
 
     if not args.shell_bin.is_file() or not os.access(args.shell_bin, os.X_OK):
@@ -96,7 +151,12 @@ def main() -> int:
             print(f"OOBE-LIVE: SKIP (missing {tool})")
             return SKIP
 
+    atexit.register(_cleanup_all)
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="wcos-oobe-live-"))
+    _ACTIVE_TMP.append(tmp)
     runtime = tmp / "run"
     home = tmp / "home"
     cfg_dir = home / ".config" / "wcos"
@@ -112,14 +172,14 @@ def main() -> int:
     use_strace = shutil.which("strace") is not None
 
     dbus_proc = labwc_proc = shell_proc = None
+    dbus_pgid = labwc_pgid = shell_pgid = None
     shell_fh = labwc_fh = None
 
     try:
-        dbus_proc = subprocess.Popen(
+        dbus_proc, dbus_pgid = spawn_pg(
             ["dbus-daemon", "--session", f"--address=unix:path={bus_sock}", "--nofork"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
         )
         for _ in range(80):
             if bus_sock.exists():
@@ -149,12 +209,11 @@ def main() -> int:
         )
 
         labwc_fh = open(labwc_log, "w", encoding="utf-8")
-        labwc_proc = subprocess.Popen(
+        labwc_proc, labwc_pgid = spawn_pg(
             ["labwc", "-C", str(labwc_cfg)],
             env=env,
             stdout=labwc_fh,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
         )
         wl_sock = None
         for _ in range(100):
@@ -171,15 +230,15 @@ def main() -> int:
         if use_strace:
             cmd = ["strace", "-f", "-e", "trace=network", "-o", str(strace_log), *cmd]
         shell_fh = open(shell_log, "w", encoding="utf-8")
-        shell_proc = subprocess.Popen(
+        shell_proc, shell_pgid = spawn_pg(
             cmd,
             env=env,
             stdout=shell_fh,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
         )
         _, off = wait_for_prefix(shell_log, "WCOS-SHELL-READY ", 0)
 
+        # ── Flow 1: 3-click default path (Theme -> Privacy -> Search -> Decide later) ──
         r = subprocess.run(
             [str(args.shell_bin), "--show-oobe"],
             env=env,
@@ -190,23 +249,32 @@ def main() -> int:
         )
         if r.returncode != 0:
             raise AssertionError(f"--show-oobe failed ({r.returncode}): {r.stderr}")
-        _, oobe_start = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-OPEN", off)
-        # Under strace + software pixman, wait for the OOBE window to map and gain focus.
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-OPEN", off)
         time.sleep(2.2 if use_strace else 0.8)
 
-        # Click 1: Return activates focused Continue on Privacy screen.
+        if args.save_screenshot and shutil.which("grim"):
+            subprocess.run(["grim", str(args.save_screenshot)], env=env, check=True)
+
+        # Click 1: Return activates Continue on Theme screen (Aurora preselected).
         send_keys(env, "-k", "Return")
-        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP search", oobe_start)
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP privacy", off)
         time.sleep(0.6 if use_strace else 0.35)
-        # Click 2: Return activates focused Decide later on Search screen.
+
+        # Click 2: Return activates Continue on Privacy screen.
         send_keys(env, "-k", "Return")
-        done_line, _ = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-DONE ", off)
-        if done_line != "WCOS-SHELL-OOBE-DONE search=none clicks=2":
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP search", off)
+        time.sleep(0.6 if use_strace else 0.35)
+
+        # Click 3: Return activates Decide later on Search screen.
+        send_keys(env, "-k", "Return")
+        done_line, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-DONE ", off)
+        if done_line != "WCOS-SHELL-OOBE-DONE theme=aurora search=none clicks=3":
             raise AssertionError(f"unexpected OOBE done line: {done_line!r}")
 
         shell_conf = (cfg_dir / "shell.conf").read_text(encoding="utf-8")
-        if "search_provider = none" not in shell_conf:
-            raise AssertionError(f"shell.conf missing search_provider = none:\n{shell_conf}")
+        for expected in ("theme = aurora", "search_provider = none"):
+            if expected not in shell_conf:
+                raise AssertionError(f"shell.conf missing {expected!r}:\n{shell_conf}")
 
         priv_path = cfg_dir / "privacy.conf"
         mode = stat.S_IMODE(priv_path.stat().st_mode)
@@ -223,27 +291,74 @@ def main() -> int:
             if expected not in priv_text:
                 raise AssertionError(f"privacy.conf missing {expected!r}:\n{priv_text}")
 
+        # ── Flow 2: Live theme preview & selection (Glass Silk) ──
+        r2 = subprocess.run(
+            [str(args.shell_bin), "--show-oobe"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if r2.returncode != 0:
+            raise AssertionError(f"second --show-oobe failed ({r2.returncode}): {r2.stderr}")
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-OPEN", off)
+        time.sleep(1.0 if use_strace else 0.5)
+
+        # From Continue button, Tab wraps: Aurora (1) -> Glass Silk (2).
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "space")
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-THEME glass-silk", off)
+        # Verify live desktop preview emitted theme switch without restart.
+        log_so_far = shell_log.read_text(encoding="utf-8", errors="replace")
+        if "WCOS-SHELL-THEME glass-silk" not in log_so_far:
+            raise AssertionError(f"expected live desktop theme preview for glass-silk:\n{log_so_far}")
+
+        # Tab x 2 back to Continue -> Privacy -> Search -> Decide later (total 4 clicks <= 6).
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "Tab")
+        send_keys(env, "-k", "Return")
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP privacy", off)
+        time.sleep(0.5 if use_strace else 0.3)
+        send_keys(env, "-k", "Return")
+        _, off = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-STEP search", off)
+        time.sleep(0.5 if use_strace else 0.3)
+        send_keys(env, "-k", "Return")
+        done2, _ = wait_for_prefix(shell_log, "WCOS-SHELL-OOBE-DONE ", off)
+        if done2 != "WCOS-SHELL-OOBE-DONE theme=glass-silk search=none clicks=4":
+            raise AssertionError(f"unexpected Flow 2 OOBE done line: {done2!r}")
+
+        shell_conf2 = (cfg_dir / "shell.conf").read_text(encoding="utf-8")
+        if "theme = glass-silk" not in shell_conf2:
+            raise AssertionError(f"shell.conf missing theme = glass-silk:\n{shell_conf2}")
+
         log_text = shell_log.read_text(encoding="utf-8", errors="replace")
         bad = BAD_LOG_RE.search(log_text)
         if bad:
             raise AssertionError(f"GTK/Pango layout warning {bad.group(0)!r}:\n{log_text}")
 
-        kill_pg(shell_proc)
+        kill_pg(shell_proc, shell_pgid)
         shell_proc = None
         if use_strace and strace_log.exists():
             m = NET_BAD_RE.search(strace_log.read_text(encoding="utf-8", errors="replace"))
             if m:
                 raise AssertionError(f"unexpected network syscall: {m.group(0)!r}")
 
-        print("OOBE-LIVE: PASS (2-click default path, all data-sharing off, updates on, search=none, 0 warnings, 0 network)")
+        print(
+            "OOBE-LIVE: PASS (3-screen Theme->Privacy->Search, 3-click default + live Glass Silk preview, "
+            "all data-sharing off, updates on, search=none, 0 warnings, 0 network)"
+        )
         return 0
     finally:
-        kill_pg(shell_proc)
-        kill_pg(labwc_proc)
-        kill_pg(dbus_proc)
+        kill_pg(shell_proc, shell_pgid)
+        kill_pg(labwc_proc, labwc_pgid)
+        kill_pg(dbus_proc, dbus_pgid)
         for fh in (shell_fh, labwc_fh):
             if fh is not None:
                 fh.close()
+        if tmp in _ACTIVE_TMP:
+            _ACTIVE_TMP.remove(tmp)
         shutil.rmtree(tmp, ignore_errors=True)
 
 

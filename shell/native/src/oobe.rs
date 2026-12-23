@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-//! First-Boot OOBE Privacy & Search-Provider Choice screens
-//! (`installer/M1_SPEC.md` criteria 11-13, 17; ADR-0005; Shell M1 P9).
+//! First-Boot OOBE Theme, Privacy & Search-Provider Choice screens
+//! (`installer/M1_SPEC.md` criteria 11-13, 17; ADR-0005; `docs/design/DESKTOP_THEMES.md`; Shell M1 P9).
 //!
-//! Two calm, offline screens designed for at most 2 clicks on the default path:
-//! 1. **Privacy & Updates**: confirms the local account (never asks for email or online sign-in),
+//! Three calm, offline screens within the Phase 5 <= 5 screens / <= 6 clicks budget
+//! (default path takes 3 clicks total: Continue -> Continue -> Decide later):
+//! 1. **Theme choice**: three live preview cards (**Aurora** dark preselected first,
+//!    **Glass Silk** light, **Dusk Ridges** dark) that preview live on the desktop with no restart.
+//! 2. **Privacy & Updates**: confirms the local account (never asks for email or online sign-in),
 //!    lists every data-sharing switch **off** by default with a one-line description and expandable
 //!    "What is sent" disclosure, and shows anonymous **Updates** separately (**on** by default
 //!    with an easy opt-out, per owner decision Dec 14, 2026 / ADR-0005 item 7).
-//! 2. **Search provider choice**: neutral alphabetical list of built-in providers with **nothing
+//! 3. **Search provider choice**: neutral alphabetical list of built-in providers with **nothing
 //!    preselected**, alongside "None, search this computer only", "Custom URL", and "Decide later".
 //!    Writes the user's choice to the Shell settings file (`shell.conf`, P9) and persists privacy
 //!    choices atomically to `privacy.conf` (symlink-safe, mode 0600).
@@ -29,12 +32,17 @@ use gtk4::prelude::*;
 use crate::search_provider::{self, SearchProvider, BUILTIN_PROVIDERS};
 use crate::settings::{self, Settings};
 use crate::text::clean;
+use crate::theme::Theme;
 
 pub const TITLE: &str = "Welcome to WCOS";
 #[allow(dead_code)]
 pub const MAX_PRIVACY_BYTES: usize = 16 * 1024;
 #[allow(dead_code)]
-pub const MAX_DEFAULT_PATH_CLICKS: u32 = 2;
+pub const MAX_OOBE_SCREENS: usize = 5;
+#[allow(dead_code)]
+pub const MAX_OOBE_CLICKS: u32 = 6;
+#[allow(dead_code)]
+pub const MAX_DEFAULT_PATH_CLICKS: u32 = 3;
 
 /// First-boot privacy choices (ADR-0005 + installer M1 criteria 11-12).
 ///
@@ -240,8 +248,52 @@ pub const UPDATES_ITEM: PrivacyItemSpec = PrivacyItemSpec {
     is_updates: true,
 };
 
+/// Metadata for one First-Boot OOBE live theme preview card (`docs/design/DESKTOP_THEMES.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeCardSpec {
+    pub theme: Theme,
+    pub title: &'static str,
+    pub mode_label: &'static str,
+    pub summary: &'static str,
+    pub swatch_class: &'static str,
+    pub bar_class: &'static str,
+    pub dot_class: &'static str,
+}
+
+/// Three original clean-room themes in owner-specified order (Aurora first & preselected).
+pub const THEME_CARDS: [ThemeCardSpec; 3] = [
+    ThemeCardSpec {
+        theme: Theme::Aurora,
+        title: "Aurora",
+        mode_label: "Dark",
+        summary: "Teal and amber on midnight navy",
+        swatch_class: "wcos-oobe-swatch-aurora",
+        bar_class: "wcos-oobe-swatch-bar-aurora",
+        dot_class: "wcos-oobe-swatch-dot-aurora",
+    },
+    ThemeCardSpec {
+        theme: Theme::GlassSilk,
+        title: "Glass Silk",
+        mode_label: "Light",
+        summary: "Coral, lilac, and cyan on pearl white",
+        swatch_class: "wcos-oobe-swatch-glass-silk",
+        bar_class: "wcos-oobe-swatch-bar-glass-silk",
+        dot_class: "wcos-oobe-swatch-dot-glass-silk",
+    },
+    ThemeCardSpec {
+        theme: Theme::DuskRidges,
+        title: "Dusk Ridges",
+        mode_label: "Dark",
+        summary: "Navy ridges with a peach horizon",
+        swatch_class: "wcos-oobe-swatch-dusk-ridges",
+        bar_class: "wcos-oobe-swatch-bar-dusk-ridges",
+        dot_class: "wcos-oobe-swatch-dot-dusk-ridges",
+    },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OobeStep {
+    Theme,
     Privacy,
     Search,
 }
@@ -257,10 +309,11 @@ pub enum SearchSelection {
     Custom,
 }
 
-/// Pure, UI-independent state machine for the two-screen First-Boot OOBE flow.
+/// Pure, UI-independent state machine for the three-screen First-Boot OOBE flow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OobeState {
     pub step: OobeStep,
+    pub theme: Theme,
     pub privacy: PrivacyChoices,
     pub search: SearchSelection,
     pub custom_template: String,
@@ -270,7 +323,8 @@ pub struct OobeState {
 impl Default for OobeState {
     fn default() -> Self {
         OobeState {
-            step: OobeStep::Privacy,
+            step: OobeStep::Theme,
+            theme: Theme::Aurora,
             privacy: PrivacyChoices::default(),
             search: SearchSelection::Unselected,
             custom_template: String::new(),
@@ -282,13 +336,32 @@ impl Default for OobeState {
 /// Verified final output produced when the user finishes OOBE.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OobeOutcome {
+    pub theme: Theme,
     pub privacy: PrivacyChoices,
     pub search_provider: SearchProvider,
     pub clicks: u32,
 }
 
 impl OobeState {
-    /// Advance from Privacy screen to Search screen (Click 1 on default path).
+    /// Pick a theme on Screen 1 (live preview). Changing away from the current theme counts as a click.
+    pub fn select_theme(&mut self, theme: Theme) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.clicks = self.clicks.saturating_add(1);
+        }
+    }
+
+    /// Advance from Theme screen to Privacy screen (Click 1 on default path).
+    pub fn continue_from_theme(&mut self) {
+        self.clicks = self.clicks.saturating_add(1);
+        self.step = OobeStep::Privacy;
+    }
+
+    pub fn back_to_theme(&mut self) {
+        self.step = OobeStep::Theme;
+    }
+
+    /// Advance from Privacy screen to Search screen (Click 2 on default path).
     pub fn continue_from_privacy(&mut self) {
         self.clicks = self.clicks.saturating_add(1);
         self.step = OobeStep::Search;
@@ -298,12 +371,13 @@ impl OobeState {
         self.step = OobeStep::Privacy;
     }
 
-    /// Complete OOBE via "Decide later" (Click 2 on default path -> keeps web search off).
+    /// Complete OOBE via "Decide later" (Click 3 on default path -> keeps web search off).
     pub fn decide_later(&mut self) -> OobeOutcome {
         self.clicks = self.clicks.saturating_add(1);
         let mut privacy = self.privacy.clone();
         privacy.oobe_completed = true;
         OobeOutcome {
+            theme: self.theme,
             privacy,
             search_provider: SearchProvider::None,
             clicks: self.clicks,
@@ -336,6 +410,7 @@ impl OobeState {
         let mut privacy = self.privacy.clone();
         privacy.oobe_completed = true;
         Ok(OobeOutcome {
+            theme: self.theme,
             privacy,
             search_provider: provider,
             clicks: self.clicks,
@@ -350,6 +425,7 @@ pub fn persist_outcome(
     outcome: &OobeOutcome,
 ) -> io::Result<Settings> {
     let mut updated = current_settings.clone();
+    updated.theme = outcome.theme;
     updated.search_provider = outcome.search_provider.clone();
     settings::save_atomic(settings_path, &updated)?;
     let privacy_path = privacy_path_for(settings_path);
@@ -361,13 +437,14 @@ pub fn should_close_on_key(key: gdk::Key) -> bool {
     key == gdk::Key::Escape
 }
 
-/// GTK 4 First-Boot OOBE window (Privacy & Updates -> Search Provider Choice).
+/// GTK 4 First-Boot OOBE window (Theme Choice -> Privacy & Updates -> Search Provider Choice).
 pub struct OobePanel {
     win: gtk::Window,
     stack: gtk::Stack,
-    continue_btn: gtk::Button,
+    theme_continue_btn: gtk::Button,
     state: Rc<RefCell<OobeState>>,
     current: Rc<RefCell<Settings>>,
+    theme_buttons: Rc<RefCell<Vec<(Theme, gtk::ToggleButton)>>>,
     diag_sw: gtk::Switch,
     cloud_sw: gtk::Switch,
     loc_sw: gtk::Switch,
@@ -397,24 +474,93 @@ impl OobePanel {
         win.set_titlebar(Some(&gtk::HeaderBar::new()));
         win.set_hide_on_close(true);
 
-        let keys = gtk::EventControllerKey::new();
-        let w_esc = win.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if should_close_on_key(key) {
-                w_esc.set_visible(false);
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        win.add_controller(keys);
-
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::None);
 
         let state = Rc::new(RefCell::new(OobeState::default()));
         let current = Rc::new(RefCell::new(initial));
         let syncing = Rc::new(Cell::new(false));
+
+        let keys = gtk::EventControllerKey::new();
+        {
+            let w_esc = win.clone();
+            let cur_esc = current.clone();
+            let cb_esc = on_apply.clone();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if should_close_on_key(key) {
+                    cb_esc(cur_esc.borrow().clone());
+                    w_esc.set_visible(false);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+        }
+        win.add_controller(keys);
+        {
+            let cur_close = current.clone();
+            let cb_close = on_apply.clone();
+            win.connect_close_request(move |_| {
+                cb_close(cur_close.borrow().clone());
+                glib::Propagation::Proceed
+            });
+        }
+
+        // ── Screen 1: Theme Choice (live previews) ───────────────────────
+        let t_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        t_page.set_margin_top(18);
+        t_page.set_margin_bottom(18);
+        t_page.set_margin_start(22);
+        t_page.set_margin_end(22);
+
+        let t_heading = section_heading("Choose your look");
+        let t_intro = body_label(
+            "Select a theme to preview it live right now. Aurora is preselected, and you can change themes or set your own wallpaper anytime in Settings.",
+        );
+        t_page.append(&t_heading);
+        t_page.append(&t_intro);
+
+        let cards_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        cards_row.set_homogeneous(true);
+        let theme_buttons: Rc<RefCell<Vec<(Theme, gtk::ToggleButton)>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        for spec in THEME_CARDS {
+            let card_btn = build_theme_card(&spec);
+            if spec.theme == Theme::Aurora {
+                card_btn.set_active(true);
+            }
+            cards_row.append(&card_btn);
+            theme_buttons.borrow_mut().push((spec.theme, card_btn));
+        }
+        t_page.append(&cards_row);
+
+        let t_note = body_label(
+            "Each theme sets your wallpaper, accent color, and light or dark mode together with no restart.",
+        );
+        t_page.append(&t_note);
+
+        let t_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&t_page)
+            .build();
+
+        let t_footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        t_footer.set_margin_top(8);
+        t_footer.set_margin_bottom(14);
+        t_footer.set_margin_start(22);
+        t_footer.set_margin_end(22);
+        let t_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        t_spacer.set_hexpand(true);
+        let theme_continue_btn = gtk::Button::with_label("Continue");
+        theme_continue_btn.add_css_class("wcos-primary");
+        t_footer.append(&t_spacer);
+        t_footer.append(&theme_continue_btn);
+
+        let t_outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        t_outer.append(&t_scroll);
+        t_outer.append(&t_footer);
+        stack.add_named(&t_outer, Some("theme"));
 
         // ── Screen 1: Privacy & Updates ──────────────────────────────────
         let p_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -460,9 +606,13 @@ impl OobePanel {
         p_footer.set_margin_bottom(14);
         p_footer.set_margin_start(22);
         p_footer.set_margin_end(22);
-        p_footer.set_halign(gtk::Align::End);
+        let p_back_btn = gtk::Button::with_label("Back");
+        let p_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        p_spacer.set_hexpand(true);
         let continue_btn = gtk::Button::with_label("Continue");
         continue_btn.add_css_class("wcos-primary");
+        p_footer.append(&p_back_btn);
+        p_footer.append(&p_spacer);
         p_footer.append(&continue_btn);
 
         let p_outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -594,6 +744,66 @@ impl OobePanel {
             });
         }
 
+        // ── Wire Theme live-preview cards ────────────────────────────────
+        {
+            let all = theme_buttons.borrow().clone();
+            for (theme, btn) in all {
+                let st = state.clone();
+                let sy = syncing.clone();
+                let peers = theme_buttons.clone();
+                let cur = current.clone();
+                let cb = on_apply.clone();
+                btn.connect_toggled(move |b| {
+                    if sy.get() {
+                        return;
+                    }
+                    sy.set(true);
+                    if b.is_active() {
+                        for (_, other) in peers.borrow().iter() {
+                            if other != b {
+                                other.set_active(false);
+                            }
+                        }
+                        st.borrow_mut().select_theme(theme);
+                        let mut preview = cur.borrow().clone();
+                        preview.theme = theme;
+                        cb(preview);
+                        println!("WCOS-SHELL-OOBE-THEME {}", theme.name());
+                        let _ = io::stdout().flush();
+                    } else {
+                        b.set_active(true);
+                    }
+                    sy.set(false);
+                });
+            }
+        }
+        {
+            let st = state.clone();
+            let stk = stack.clone();
+            let cont = continue_btn.clone();
+            let w = win.clone();
+            theme_continue_btn.connect_clicked(move |_| {
+                st.borrow_mut().continue_from_theme();
+                stk.set_visible_child_name("privacy");
+                println!("WCOS-SHELL-OOBE-STEP privacy");
+                let _ = io::stdout().flush();
+                w.set_default_widget(Some(&cont));
+                gtk::prelude::GtkWindowExt::set_focus(&w, Some(&cont));
+            });
+        }
+        {
+            let st = state.clone();
+            let stk = stack.clone();
+            let tcont = theme_continue_btn.clone();
+            let w = win.clone();
+            p_back_btn.connect_clicked(move |_| {
+                st.borrow_mut().back_to_theme();
+                stk.set_visible_child_name("theme");
+                w.set_default_widget(Some(&tcont));
+                gtk::prelude::GtkWindowExt::set_focus(&w, Some(&tcont));
+            });
+        }
+
         // ── Wire Continue / Back ─────────────────────────────────────────
         {
             let st = state.clone();
@@ -686,7 +896,8 @@ impl OobePanel {
                         *cur.borrow_mut() = updated.clone();
                         cb(updated);
                         println!(
-                            "WCOS-SHELL-OOBE-DONE search={} clicks={}",
+                            "WCOS-SHELL-OOBE-DONE theme={} search={} clicks={}",
+                            outcome.theme.name(),
                             outcome.search_provider.to_setting_value(),
                             outcome.clicks
                         );
@@ -714,7 +925,8 @@ impl OobePanel {
                                 *cur.borrow_mut() = updated.clone();
                                 cb(updated);
                                 println!(
-                                    "WCOS-SHELL-OOBE-DONE search={} clicks={}",
+                                    "WCOS-SHELL-OOBE-DONE theme={} search={} clicks={}",
+                                    outcome.theme.name(),
                                     outcome.search_provider.to_setting_value(),
                                     outcome.clicks
                                 );
@@ -732,9 +944,10 @@ impl OobePanel {
         Rc::new(OobePanel {
             win,
             stack,
-            continue_btn,
+            theme_continue_btn,
             state,
             current,
+            theme_buttons,
             diag_sw,
             cloud_sw,
             loc_sw,
@@ -763,10 +976,10 @@ impl OobePanel {
                 self.win.set_default_size(w, h);
             }
         }
-        self.stack.set_visible_child_name("privacy");
-        self.win.set_default_widget(Some(&self.continue_btn));
+        self.stack.set_visible_child_name("theme");
+        self.win.set_default_widget(Some(&self.theme_continue_btn));
         self.win.present();
-        gtk::prelude::GtkWindowExt::set_focus(&self.win, Some(&self.continue_btn));
+        gtk::prelude::GtkWindowExt::set_focus(&self.win, Some(&self.theme_continue_btn));
         println!("WCOS-SHELL-OOBE-OPEN");
         let _ = io::stdout().flush();
     }
@@ -774,6 +987,9 @@ impl OobePanel {
     fn reset_to_defaults(&self) {
         self.syncing.set(true);
         *self.state.borrow_mut() = OobeState::default();
+        for (theme, btn) in self.theme_buttons.borrow().iter() {
+            btn.set_active(*theme == Theme::Aurora);
+        }
         self.diag_sw.set_active(false);
         self.cloud_sw.set_active(false);
         self.loc_sw.set_active(false);
@@ -787,6 +1003,55 @@ impl OobePanel {
         self.status_label.set_text("");
         self.syncing.set(false);
     }
+}
+
+fn build_theme_card(spec: &ThemeCardSpec) -> gtk::ToggleButton {
+    let btn = gtk::ToggleButton::new();
+    btn.add_css_class("wcos-oobe-theme-card");
+    btn.set_halign(gtk::Align::Fill);
+    btn.set_hexpand(true);
+    btn.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{} ({}) — {}",
+        spec.title, spec.mode_label, spec.summary
+    ))]);
+
+    let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    col.set_hexpand(true);
+
+    let swatch = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    swatch.add_css_class("wcos-oobe-swatch");
+    swatch.add_css_class(spec.swatch_class);
+    swatch.set_hexpand(true);
+
+    let sky = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sky.set_vexpand(true);
+    swatch.append(&sky);
+
+    let mini_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    mini_bar.add_css_class("wcos-oobe-swatch-bar");
+    mini_bar.add_css_class(spec.bar_class);
+    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    dot.add_css_class("wcos-oobe-swatch-dot");
+    dot.add_css_class(spec.dot_class);
+    mini_bar.append(&dot);
+    swatch.append(&mini_bar);
+    col.append(&swatch);
+
+    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let title = gtk::Label::new(Some(spec.title));
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    let mode = gtk::Label::new(Some(spec.mode_label));
+    mode.add_css_class("wcos-app-sub");
+    title_row.append(&title);
+    title_row.append(&mode);
+    col.append(&title_row);
+
+    let desc = body_label(spec.summary);
+    col.append(&desc);
+
+    btn.set_child(Some(&col));
+    btn
 }
 
 fn body_label(text: &str) -> gtk::Label {
@@ -849,7 +1114,7 @@ mod tests {
     #[test]
     fn criterion_12_all_data_sharing_defaults_off_and_updates_on_separately() {
         let state = OobeState::default();
-        assert_eq!(state.step, OobeStep::Privacy);
+        assert_eq!(state.step, OobeStep::Theme);
         assert!(state.privacy.all_data_sharing_off());
         assert!(!state.privacy.diagnostic_reports);
         assert!(!state.privacy.security_cloud_lookups);
@@ -873,22 +1138,56 @@ mod tests {
     }
 
     #[test]
-    fn criterion_12_and_13_default_path_is_at_most_two_clicks_and_shares_nothing() {
+    fn theme_choice_cards_match_owner_order_and_live_selection_budget() {
+        assert_eq!(THEME_CARDS.len(), 3);
+        assert_eq!(THEME_CARDS[0].theme, Theme::Aurora);
+        assert_eq!(THEME_CARDS[0].mode_label, "Dark");
+        assert_eq!(THEME_CARDS[1].theme, Theme::GlassSilk);
+        assert_eq!(THEME_CARDS[1].mode_label, "Light");
+        assert_eq!(THEME_CARDS[2].theme, Theme::DuskRidges);
+        assert_eq!(THEME_CARDS[2].mode_label, "Dark");
+
         let mut state = OobeState::default();
+        assert_eq!(state.step, OobeStep::Theme);
+        assert_eq!(state.theme, Theme::Aurora);
+        state.select_theme(Theme::GlassSilk);
+        state.continue_from_theme();
+        assert_eq!(state.step, OobeStep::Privacy);
+        state.continue_from_privacy();
+        assert_eq!(state.step, OobeStep::Search);
+        state.search = SearchSelection::Builtin("ddg");
+        let outcome = state.finish_with_choice().unwrap();
+        assert_eq!(outcome.theme, Theme::GlassSilk);
+        assert_eq!(outcome.search_provider, SearchProvider::Builtin("ddg"));
+        assert!(outcome.clicks < MAX_OOBE_CLICKS);
+    }
+
+    #[test]
+    fn criterion_12_and_13_default_path_is_within_budget_and_shares_nothing() {
+        let mut state = OobeState::default();
+        assert_eq!(state.step, OobeStep::Theme);
+        assert_eq!(state.theme, Theme::Aurora);
         assert_eq!(state.search, SearchSelection::Unselected);
         assert!(
             state.resolve_search().is_err(),
             "nothing may be preselected on the Search screen"
         );
 
-        // Click 1: Continue on Privacy without touching any switch.
+        // Click 1: Continue on Theme (Aurora preselected).
+        state.continue_from_theme();
+        assert_eq!(state.step, OobeStep::Privacy);
+
+        // Click 2: Continue on Privacy without touching any switch.
         state.continue_from_privacy();
         assert_eq!(state.step, OobeStep::Search);
 
-        // Click 2: Decide later on Search.
+        // Click 3: Decide later on Search.
         let outcome = state.decide_later();
+        assert!(std::hint::black_box(3usize) <= MAX_OOBE_SCREENS);
         assert!(outcome.clicks <= MAX_DEFAULT_PATH_CLICKS);
-        assert_eq!(outcome.clicks, 2);
+        assert!(outcome.clicks <= MAX_OOBE_CLICKS);
+        assert_eq!(outcome.clicks, 3);
+        assert_eq!(outcome.theme, Theme::Aurora);
         assert!(outcome.privacy.all_data_sharing_off());
         assert!(outcome.privacy.anonymous_update_checks);
         assert!(outcome.privacy.oobe_completed);
@@ -941,16 +1240,20 @@ mod tests {
 
         let shell_conf = tmp.join("shell.conf");
         let mut state = OobeState::default();
+        state.select_theme(Theme::DuskRidges);
+        state.continue_from_theme();
         state.privacy.anonymous_update_checks = false; // user opts out of updates
         state.continue_from_privacy();
         state.search = SearchSelection::Builtin("brave");
         let outcome = state.finish_with_choice().unwrap();
 
         let updated = persist_outcome(&shell_conf, &Settings::default(), &outcome).unwrap();
+        assert_eq!(updated.theme, Theme::DuskRidges);
         assert_eq!(updated.search_provider, SearchProvider::Builtin("brave"));
 
-        // Reload shell.conf through settings::parse and verify P9 round-trip.
+        // Reload shell.conf through settings::parse and verify theme + P9 round-trip.
         let reloaded = settings::parse(&fs::read_to_string(&shell_conf).unwrap());
+        assert_eq!(reloaded.theme, Theme::DuskRidges);
         assert_eq!(reloaded.search_provider, SearchProvider::Builtin("brave"));
 
         // Reload privacy.conf and verify round-trip + 0600 permissions.

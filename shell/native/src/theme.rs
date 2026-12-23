@@ -139,10 +139,18 @@ impl Theme {
     pub fn css(self) -> String {
         let p = self.palette();
         let wp = crate::wallpaper::theme_wallpaper_css(self);
+        let wp_a = crate::wallpaper::theme_wallpaper_css(Theme::Aurora);
+        let wp_g = crate::wallpaper::theme_wallpaper_css(Theme::GlassSilk);
+        let wp_d = crate::wallpaper::theme_wallpaper_css(Theme::DuskRidges);
+        let pa = Theme::Aurora.palette();
+        let pg = Theme::GlassSilk.palette();
+        let pd = Theme::DuskRidges.palette();
         format!(
             "@define-color wcos_base {};\n@define-color wcos_raised {};\n@define-color wcos_text {};\n\
-             @define-color wcos_muted {};\n@define-color wcos_line {};\n@define-color wcos_accent {};\n{RULES}\n             .wcos-wallpaper-surface {{ background-image: {wp}; }}\n",
-            p.base, p.raised, p.text, p.muted, p.line, p.accent
+             @define-color wcos_muted {};\n@define-color wcos_line {};\n@define-color wcos_accent {};\n{RULES}\n             .wcos-wallpaper-surface {{ background-image: {wp}; }}\n             .wcos-oobe-theme-card {{ padding: 8px; border-radius: 10px; border: 2px solid alpha(@wcos_line, 0.45); background: alpha(@wcos_raised, 0.65); }}\n             .wcos-oobe-theme-card:checked {{ border-color: @wcos_accent; background: alpha(@wcos_accent, 0.14); }}\n             .wcos-oobe-theme-card:focus-visible {{ outline: 2px solid @wcos_accent; outline-offset: 2px; }}\n             .wcos-oobe-swatch {{ min-height: 76px; border-radius: 6px; border: 1px solid alpha(@wcos_line, 0.4); }}\n             .wcos-oobe-swatch-aurora {{ background-image: {wp_a}; }}\n             .wcos-oobe-swatch-glass-silk {{ background-image: {wp_g}; }}\n             .wcos-oobe-swatch-dusk-ridges {{ background-image: {wp_d}; }}\n             .wcos-oobe-swatch-bar {{ min-height: 16px; padding: 3px 6px; border-radius: 0 0 5px 5px; }}\n             .wcos-oobe-swatch-bar-aurora {{ background: alpha({}, 0.88); }}\n             .wcos-oobe-swatch-bar-glass-silk {{ background: alpha({}, 0.88); }}\n             .wcos-oobe-swatch-bar-dusk-ridges {{ background: alpha({}, 0.88); }}\n             .wcos-oobe-swatch-dot {{ min-width: 10px; min-height: 10px; border-radius: 3px; }}\n             .wcos-oobe-swatch-dot-aurora {{ background: {}; }}\n             .wcos-oobe-swatch-dot-glass-silk {{ background: {}; }}\n             .wcos-oobe-swatch-dot-dusk-ridges {{ background: {}; }}\n",
+            p.base, p.raised, p.text, p.muted, p.line, p.accent,
+            pa.base, pg.base, pd.base,
+            pa.accent, pg.accent, pd.accent,
         )
     }
 }
