@@ -105,14 +105,27 @@ class Reject(Exception):
 
 def load_conf(path, plan_mode):
     conf = dict(DEFAULTS)
-    if not os.path.exists(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
         # Defaults apply (run_as = wcos-app). Real mode needs no file either; a present file is checked below.
         return conf
-    st = os.stat(path)
-    if not plan_mode and (st.st_uid != 0 or st.st_mode & 0o022):
-        raise Reject("conf-unsafe", "%s must be root-owned and not group/world writable" % path)
-    with open(path, "rb") as f:
-        user = tomllib.load(f)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise Reject("conf-unsafe", "%s must not be a symlink" % path)
+        raise Reject("conf-unsafe", "cannot open %s: %s" % (path, e.strerror))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Reject("conf-unsafe", "%s must be a regular file" % path)
+        if not plan_mode and (st.st_uid != 0 or st.st_mode & 0o022):
+            raise Reject("conf-unsafe", "%s must be root-owned and not group/world writable" % path)
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            user = tomllib.load(f)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     for k, v in user.items():
         if k not in DEFAULTS:
             raise Reject("conf-key", "unknown config key %r" % k)
@@ -277,7 +290,7 @@ def validate_exe(path, conf, uid, owner_uids=None):
 
 # The caller never chooses the display (DN-0003). These are dropped whatever their value; make_plan sets
 # WAYLAND_DISPLAY itself. XDG_RUNTIME_DIR goes too: a desktop caller has its own folder there, not the app's.
-DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR")
+DISPLAY_VARS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR")
 
 ENV_RULES = {
     "LANG": r"[A-Za-z0-9_.@\-]{1,64}",
@@ -395,11 +408,11 @@ def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
     cg = "%s/%s.scope" % (conf["slice"], unit)
     cg_dir = os.path.join(conf["cgroup_root"], cg)
     procs = os.path.join(cg_dir, "cgroup.procs")
-    mode = "join-scope" if (os.path.exists(procs) and open(procs).read().strip()) else "new-scope"
+    mode = "join-scope" if _read_nonempty(procs) else "new-scope"
     ws_unit = "wineserver" if conf["wineserver_scope"] == "wineserver" else "wineserver-%d" % pw.pw_uid
     ws_cg = "%s/%s.scope" % (conf["slice"], ws_unit)
     ws_procs = os.path.join(conf["cgroup_root"], ws_cg, "cgroup.procs")
-    ws_running = os.path.exists(ws_procs) and bool(open(ws_procs).read().strip())
+    ws_running = _read_nonempty(ws_procs)
     eflags = []
     for k in sorted(env):
         eflags += ["-E", "%s=%s" % (k, env[k])]
@@ -457,8 +470,21 @@ def print_plan(plan, as_json):
 
 
 # ------------------------------------------------------------ real execution
+def _read_nonempty(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return bool(f.read().strip())
+    except OSError:
+        return False
+
+
 def clean_env(plan):
     e = dict(plan["env"])
+    for k in ("DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR"):
+        e.pop(k, None)
+    wd = e.get("WAYLAND_DISPLAY")
+    if wd is not None and (not isinstance(wd, str) or not wd.startswith("/")):
+        e.pop("WAYLAND_DISPLAY", None)
     return e
 
 
@@ -524,16 +550,27 @@ def wine_version(wine_bin):
 
 def template_matches(template_dir, wine_bin):
     """True iff template_dir is a valid pre-baked Wine prefix whose .wcos-template-version matches wine --version."""
-    if not template_dir or not os.path.isdir(template_dir):
+    if not template_dir or os.path.islink(template_dir) or not os.path.isdir(template_dir):
         return False
     stamp = os.path.join(template_dir, ".wcos-template-version")
     reg = os.path.join(template_dir, "system.reg")
-    if not os.path.isfile(stamp) or not os.path.isfile(reg):
+    if os.path.islink(reg) or not os.path.isfile(reg):
         return False
     try:
-        stamped = open(stamp, encoding="utf-8", errors="replace").read().strip()
+        fd = os.open(stamp, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
         return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
+            fd = -1
+            stamped = f.read().strip()
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if not stamped:
         return False
     ver = wine_version(wine_bin)
@@ -568,7 +605,7 @@ COPY_MARK = ".wcos-copying"     # present in a prefix while the template copy is
 
 
 def _fsync_path(path):
-    fd = os.open(path, os.O_RDONLY)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         os.fsync(fd)
     finally:
@@ -610,15 +647,26 @@ def copy_prefix_template(prefix, template_dir, wine_bin):
         os.chmod(prefix, 0o700)
     try:
         mark, reg = os.path.join(prefix, COPY_MARK), os.path.join(prefix, "system.reg")
-        open(mark, "w").close()
+        mfd = os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.fsync(mfd)
+        finally:
+            os.close(mfd)
         _fsync_path(prefix)
         shutil.copytree(template_dir, prefix, symlinks=True, dirs_exist_ok=True,
                         ignore=lambda d, names: ["system.reg"] if d == template_dir else [])
-        shutil.copy2(os.path.join(template_dir, "system.reg"), reg + ".new")
+        src_reg = os.path.join(template_dir, "system.reg")
+        tmp_reg = reg + ".new"
+        if os.path.islink(src_reg) or not os.path.isfile(src_reg):
+            raise OSError(errno.EINVAL, "template system.reg is not a regular file")
+        if os.path.lexists(tmp_reg):
+            raise OSError(errno.EEXIST, "refusing to overwrite pre-existing %s" % tmp_reg)
+        shutil.copy2(src_reg, tmp_reg)
         _make_tree_user_writable(prefix)
         os.chmod(prefix, 0o700)
+        _fsync_path(tmp_reg)
         os.sync()
-        os.rename(reg + ".new", reg)
+        os.rename(tmp_reg, reg)
         os.unlink(mark)
         _fsync_path(prefix)
         return True
@@ -729,7 +777,7 @@ def ensure_wineserver(plan, conf):
     ws = plan["steps"][0]
     procs = os.path.join(conf["cgroup_root"], plan["wineserver_cgroup"], "cgroup.procs")
     def up():
-        return os.path.exists(procs) and bool(open(procs).read().strip())
+        return _read_nonempty(procs)
     if up():
         return
     # before the server starts: verify the app-data home/prefix is mounted and writable, then copy the
@@ -832,6 +880,41 @@ class NoHook:
     def close(self): pass
 
 
+
+def _open_lock_file(run_dir):
+    """Create/validate run_dir (not a symlink) and open run_dir/lock with O_NOFOLLOW."""
+    if os.path.islink(run_dir):
+        raise Reject("run-dir-unsafe", "%s must not be a symlink" % run_dir)
+    os.makedirs(run_dir, 0o755, exist_ok=True)
+    st = os.lstat(run_dir)
+    if not stat.S_ISDIR(st.st_mode):
+        raise Reject("run-dir-unsafe", "%s is not a directory" % run_dir)
+    lock_path = os.path.join(run_dir, "lock")
+    try:
+        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as e:
+        raise Reject("lock-unsafe", "cannot open %s: %s" % (lock_path, e.strerror))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Reject("lock-unsafe", "%s must be a regular file" % lock_path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "a")
+
+
+def _open_gate_fifo(fifo):
+    """Open the gate FIFO non-blocking with O_NOFOLLOW and verify S_ISFIFO on the opened fd."""
+    wfd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISFIFO(os.fstat(wfd).st_mode):
+            raise Reject("gate", "%s is not a FIFO" % fifo)
+    except BaseException:
+        os.close(wfd)
+        raise
+    return wfd
+
+
 def run_real(plan, conf, pw, S, bus):
     # Scan hook, part 1 (SCAN_HOOK 10.6.1): open+fstat, State, Scan with retry and verdict
     # validation run BEFORE the launch lock, so a slow scan does not stall other launches.
@@ -851,8 +934,7 @@ def run_real(plan, conf, pw, S, bus):
         except Exception as e:
             hook.close()
             block(S, plan["exe"], S.Blocked("scan failed", "internal error: %r" % (e,)))
-    os.makedirs(conf["run_dir"], 0o755, exist_ok=True)
-    lock = open(os.path.join(conf["run_dir"], "lock"), "a")
+    lock = _open_lock_file(conf["run_dir"])
     fcntl.flock(lock, fcntl.LOCK_EX)
     env = clean_env(plan)
     if plan["mode"] == "join-scope":
@@ -921,7 +1003,7 @@ def run_real(plan, conf, pw, S, bus):
         deadline = time.time() + 10
         while True:
             try:
-                wfd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                wfd = _open_gate_fifo(fifo)
                 break
             except OSError as e:
                 if e.errno != errno.ENXIO or child.poll() is not None or time.time() > deadline:

@@ -65,7 +65,16 @@ def run(argv, execv=os.execv, cgroup_file="/proc/self/cgroup", bus=None, environ
     bus is (address, timeout) and is a parameter for the in-process tests only: main() passes none, so
     the system bus and the 30 s timeout are always used."""
     environ = os.environ if environ is None else environ
-    if len(argv) < 4 or argv[2] != "--" or not ID_RE.fullmatch(argv[0]) or not argv[1].startswith("/"):
+    if (
+        len(argv) < 4
+        or argv[2] != "--"
+        or not ID_RE.fullmatch(argv[0])
+        or not argv[1].startswith("/")
+        or "\0" in argv[1]
+        or os.path.normpath(argv[1]) != argv[1]
+        or not argv[3].startswith("/")
+        or "\0" in argv[3]
+    ):
         sys.stderr.write("usage: wcos-scan-step APP_ID /abs/EXE -- CMD [ARGS...]\n")
         return 2
     app_id, exe, cmd = argv[0], argv[1], argv[3:]
@@ -94,12 +103,19 @@ def run(argv, execv=os.execv, cgroup_file="/proc/self/cgroup", bus=None, environ
     except Exception as e:
         hook.close()
         return block(S, exe, "scan failed", "internal error: %r" % (e,))
-    # No hook.close() here: the fd and the bus socket are close-on-exec, so exec drops them with no gap.
+    # DN-0003 defense-in-depth: never let DISPLAY/XAUTHORITY leak into a Wayland exec.
+    if environ is os.environ and os.environ.get("WAYLAND_DISPLAY"):
+        os.environ.pop("DISPLAY", None)
+        os.environ.pop("XAUTHORITY", None)
+    # No hook.close() before execv: the fd and bus socket are close-on-exec, so exec drops them with no gap.
     try:
         execv(cmd[0], cmd)
     except OSError as e:
+        hook.close()
         sys.stderr.write("wcos-scan-step: cannot exec %s: %s\n" % (cmd[0], e.strerror))
         return 126
+    # Unreachable with real os.execv; closes cleanly when execv is mocked in unit tests.
+    hook.close()
     return 0
 
 

@@ -24,6 +24,16 @@ ALLOW = ("WINEPREFIX", "LANG", "WINEDEBUG")
 APP_SCOPE = re.compile(r"^0::/wcos\.slice/app-[a-z0-9_-]+\.scope$", re.M)
 
 
+
+def scrub_child_env(environ):
+    """DN-0003: never let X11 DISPLAY/XAUTHORITY leak into a Wayland child-exec launch."""
+    env = dict(environ)
+    if env.get("WAYLAND_DISPLAY"):
+        env.pop("DISPLAY", None)
+        env.pop("XAUTHORITY", None)
+    return env
+
+
 def in_app_scope(cg_file):
     try:
         with open(cg_file) as f:
@@ -115,7 +125,7 @@ def main(argv):
         rc = scan_child(exe)
         if rc:
             return rc
-        os.execv(WINE, cmd)
+        os.execve(WINE, cmd, scrub_child_env(os.environ))
     env = []
     for k, v in os.environ.items():
         if k in ALLOW or re.fullmatch(r"LC_[A-Z_]{1,30}", k):
