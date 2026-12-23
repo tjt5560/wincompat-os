@@ -172,32 +172,56 @@ def drive_guest(qmp, serial, proc, out, end, pause=0.3):
 
 
 def boot(image, out, limit):
+    """Boot the desktop image, run drive_guest, run guest checks, then stop cleanly."""
     serial = out / "serial.log"
     with tempfile.TemporaryDirectory(prefix="wcos-exp-") as tmp, open(out / "qemu.out", "w") as err:
         tmp = pathlib.Path(tmp)
+        sock, go = tmp / "qmp", tmp / "go"
+        shot.payload(tmp / "payload")
         extra = (
             "-vga none -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci "
-            f"-qmp unix:{tmp}/qmp,server=on,wait=off"
+            f"-qmp unix:{sock},server=on,wait=off -serial unix:{go},server=on,wait=off"
         )
         env = dict(
             os.environ,
             QEMU_LOG=str(serial),
-            QEMU_TIMEOUT=str(4 * limit),
+            QEMU_TIMEOUT=str(2 * limit + 120),
+            WCOS_EXTRA_UNITS=str(tmp / "payload"),
             QEMU_EXTRA=f"{os.environ.get('QEMU_EXTRA', '')} {extra}".strip(),
         )
         proc = subprocess.Popen([str(shot.UEFI), str(image)], env=env, stdout=err, stderr=subprocess.STDOUT)
+        qmp = port = None
         start = time.monotonic()
         end = lambda: start + limit
         try:
-            qmp = shot.connect_qmp(tmp / "qmp", proc, end())
-            drive_guest(qmp, serial, proc, out, end)
-            shot.wait_until(lambda log: "WCOS-SYSTEMD-OK" in log or "WCOS-SYSTEMD-FAIL" in log, serial, proc, end())
+            port = shot.connect(go, proc)
+            qmp = shot.Qmp(sock)
+            try:
+                drive_guest(qmp, serial, proc, out, end)
+            except (OSError, RuntimeError, ValueError) as e:
+                print(f"  problem: {e}")
+            shot.guest_checks(port, serial, proc, end())
+        except (OSError, RuntimeError, ValueError) as e:
+            print(f"  problem: {e}")
         finally:
             try:
-                proc.wait(timeout=30)
+                proc.wait(60 if qmp and "WCOS-SYSTEMD-" in serial.read_text(errors="replace") else 0)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    qmp("quit") if qmp else proc.terminate()
+                except (OSError, RuntimeError, ValueError):
+                    proc.terminate()
+            for s in (qmp, port):
+                if s:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+            try:
+                proc.wait(30)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=10)
+                proc.wait(10)
     for step in STEPS:
         ppm = out / f"{step}.ppm"
         if ppm.is_file():
