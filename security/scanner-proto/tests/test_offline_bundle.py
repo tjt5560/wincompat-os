@@ -176,5 +176,100 @@ class TestOfflineBundle(unittest.TestCase):
         self.assertIn("offline-bundle:", err.getvalue())
 
 
+    def test_symlinked_staging_dest_rules_output_and_store_refused(self):
+        b1 = os.path.join(self.tmp, "good.wcosdefs.tar.gz")
+        ob.pack_bundle(self.set1_dir, b1, keys_dir=self.keys_dir)
+
+        # 1. Symlinked dest_dir for extract_bundle_safe
+        real_dest = os.path.join(self.tmp, "real_dest")
+        os.mkdir(real_dest)
+        link_dest = os.path.join(self.tmp, "link_dest")
+        os.symlink(real_dest, link_dest)
+        with self.assertRaises(ob.BundleError):
+            ob.extract_bundle_safe(b1, link_dest)
+
+        # 2. Pre-planted symlinked rules/ subdir inside dest_dir
+        dest_with_link = os.path.join(self.tmp, "dest_with_link")
+        os.mkdir(dest_with_link)
+        outside = os.path.join(self.tmp, "outside_rules")
+        os.mkdir(outside)
+        os.symlink(outside, os.path.join(dest_with_link, "rules"))
+        with self.assertRaises(ob.BundleError):
+            ob.extract_bundle_safe(b1, dest_with_link)
+        self.assertEqual(os.listdir(outside), [])
+
+        # 3. Symlinked output_path and symlinked output_dir for pack_bundle
+        link_out = os.path.join(self.tmp, "link_out.tar.gz")
+        os.symlink(os.path.join(self.tmp, "victim.tar.gz"), link_out)
+        with self.assertRaises(ob.BundleError):
+            ob.pack_bundle(self.set1_dir, link_out)
+
+        real_odir = os.path.join(self.tmp, "real_odir")
+        os.mkdir(real_odir)
+        link_odir = os.path.join(self.tmp, "link_odir")
+        os.symlink(real_odir, link_odir)
+        with self.assertRaises(ob.BundleError):
+            ob.pack_bundle(self.set1_dir, os.path.join(link_odir, "out.tar.gz"))
+
+        # 4. Symlinked store_dir for import_bundle
+        link_store = os.path.join(self.tmp, "link_store")
+        os.symlink(self.store_dir, link_store)
+        with self.assertRaises(ob.BundleError):
+            ob.import_bundle(b1, link_store, self.keys_dir)
+
+    def test_fifo_truncated_and_corrupt_bundles_fail_closed_without_blocking(self):
+        # FIFO must fail closed immediately via O_NONBLOCK (no hang)
+        fifo = os.path.join(self.tmp, "pipe.tar.gz")
+        os.mkfifo(fifo)
+        with self.assertRaises(ob.BundleError) as ctx:
+            ob.verify_bundle(fifo, self.keys_dir)
+        self.assertEqual(ctx.exception.code, "bad_bundle")
+
+        # Empty, truncated gzip, and random garbage bundles
+        for name, payload in (
+            ("empty.tar.gz", b""),
+            ("trunc_gz.tar.gz", b"\x1f\x8b\x08\x00\x00\x00"),
+            ("junk.tar.gz", b"not-a-tar-archive-at-all"),
+        ):
+            p = os.path.join(self.tmp, name)
+            with open(p, "wb") as fh:
+                fh.write(payload)
+            with self.assertRaises(ob.BundleError):
+                ob.verify_bundle(p, self.keys_dir)
+
+        # Backslash, NUL, and dot-segment member paths rejected
+        for bad_name in ("rules\\evil.yar", "rules/bad\x00.yar", "./manifest.json", "rules/../manifest.json"):
+            with self.assertRaises(ob.BundleError):
+                ob._validate_member_path(bad_name, is_dir=False)
+
+    def test_pack_bundle_atomic_write_cleans_temp_on_replace_error(self):
+        out_dir = os.path.join(self.tmp, "atomic_out")
+        os.mkdir(out_dir)
+        target = os.path.join(out_dir, "bundle.tar.gz")
+        with open(target, "wb") as fh:
+            fh.write(b"previous-good-bundle")
+
+        with mock.patch("offline_bundle.os.replace", side_effect=OSError("simulated replace failure")):
+            with self.assertRaises(OSError):
+                ob.pack_bundle(self.set1_dir, target)
+
+        self.assertEqual(os.listdir(out_dir), ["bundle.tar.gz"])
+        with open(target, "rb") as fh:
+            self.assertEqual(fh.read(), b"previous-good-bundle")
+
+    def test_pack_bundle_refuses_symlinked_source_and_symlinked_rule(self):
+        link_src = os.path.join(self.tmp, "link_src")
+        os.symlink(self.set1_dir, link_src)
+        with self.assertRaises(ob.BundleError) as ctx:
+            ob.pack_bundle(link_src, os.path.join(self.tmp, "x.tar.gz"))
+        self.assertEqual(ctx.exception.code, "bad_source")
+
+        bad_src = os.path.join(self.tmp, "bad_src_sym")
+        shutil.copytree(self.set1_dir, bad_src)
+        os.symlink("/etc/hosts", os.path.join(bad_src, "rules", "sneaky.yar"))
+        with self.assertRaises(ob.BundleError) as ctx2:
+            ob.pack_bundle(bad_src, os.path.join(self.tmp, "y.tar.gz"))
+        self.assertEqual(ctx2.exception.code, "bad_source")
+
 if __name__ == "__main__":
     unittest.main()

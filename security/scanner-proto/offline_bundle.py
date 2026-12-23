@@ -88,8 +88,39 @@ def _validate_member_path(raw_name: str, is_dir: bool) -> str:
     raise BundleError("bad_bundle", f"unexpected file outside definition-set layout: {norm!r}")
 
 
+def _ensure_real_dir(path: str, *, code: str = "io", label: str = "directory") -> None:
+    """Verify path is an existing real (non-symlink) directory via O_DIRECTORY|O_NOFOLLOW."""
+    dflags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        dfd = os.open(path, dflags)
+    except OSError as exc:
+        raise BundleError(code, f"{label} must be a real non-symlink directory: {exc.strerror or exc}") from None
+    os.close(dfd)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write")
+        written += n
+
+
 def _open_bundle_nofollow(path: str, max_bundle_bytes: int) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -125,6 +156,7 @@ def extract_bundle_safe(
     max_members: int = MAX_MEMBERS,
 ) -> dict[str, Any]:
     """Strictly validate and extract a signed definition tar/tar.gz bundle into dest_dir."""
+    _ensure_real_dir(dest_dir, code="io", label="extraction directory")
     raw = _open_bundle_nofollow(bundle_path, max_bundle_bytes)
     bundle_sha256 = hashlib.sha256(raw).hexdigest()
 
@@ -159,7 +191,10 @@ def extract_bundle_safe(
             out_path = os.path.join(dest_dir, rel)
 
             if info.isdir():
+                if os.path.islink(out_path):
+                    raise BundleError("io", f"extraction subdirectory is a symlink: {rel!r}")
                 os.makedirs(out_path, mode=0o755, exist_ok=True)
+                _ensure_real_dir(out_path, code="io", label=f"extraction subdirectory {rel!r}")
                 continue
 
             if rel in seen_files:
@@ -171,7 +206,10 @@ def extract_bundle_safe(
 
             parent = os.path.dirname(out_path)
             if parent and parent != dest_dir:
+                if os.path.islink(parent):
+                    raise BundleError("io", f"extraction parent directory is a symlink: {rel!r}")
                 os.makedirs(parent, mode=0o755, exist_ok=True)
+                _ensure_real_dir(parent, code="io", label="extraction parent directory")
 
             try:
                 src_stream = tf.extractfile(info)
@@ -181,22 +219,25 @@ def extract_bundle_safe(
                 raise BundleError("bad_bundle", f"missing stream for member {rel!r}")
 
             wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-            fd = os.open(out_path, wflags, 0o644)
-            member_written = 0
             try:
-                while True:
-                    buf = src_stream.read(CHUNK_BYTES)
-                    if not buf:
-                        break
-                    member_written += len(buf)
-                    total_extracted += len(buf)
-                    if member_written > max_member_bytes:
-                        raise BundleError("too_large", f"member {rel!r} exceeded {max_member_bytes} bytes during read")
-                    if total_extracted > max_total_bytes:
-                        raise BundleError("too_large", f"bundle exceeded {max_total_bytes} extracted bytes")
-                    os.write(fd, buf)
+                fd = os.open(out_path, wflags, 0o644)
+                member_written = 0
+                try:
+                    while True:
+                        buf = src_stream.read(CHUNK_BYTES)
+                        if not buf:
+                            break
+                        member_written += len(buf)
+                        total_extracted += len(buf)
+                        if member_written > max_member_bytes:
+                            raise BundleError("too_large", f"member {rel!r} exceeded {max_member_bytes} bytes during read")
+                        if total_extracted > max_total_bytes:
+                            raise BundleError("too_large", f"bundle exceeded {max_total_bytes} extracted bytes")
+                        _write_all(fd, buf)
+                finally:
+                    os.close(fd)
             finally:
-                os.close(fd)
+                src_stream.close()
 
     missing_req = {"manifest.json", "manifest.sig"} - seen_files
     if missing_req:
@@ -258,42 +299,53 @@ def pack_bundle(
 
     entries = _collect_source_files(source_dir)
     out_abs = os.path.abspath(output_path)
+    if os.path.islink(out_abs):
+        raise BundleError("io", "output path must not be a symlink")
     out_dir = os.path.dirname(out_abs) or "."
+    if os.path.islink(out_dir):
+        raise BundleError("io", "output directory must not be a symlink")
     os.makedirs(out_dir, mode=0o755, exist_ok=True)
+    _ensure_real_dir(out_dir, code="io", label="output directory")
+
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+            has_rules = any(rel.startswith("rules/") for rel, _ in entries)
+            if has_rules:
+                dinfo = tarfile.TarInfo(name="rules")
+                dinfo.type = tarfile.DIRTYPE
+                dinfo.mode = 0o755
+                dinfo.mtime = 0
+                dinfo.uid = 0
+                dinfo.gid = 0
+                dinfo.uname = ""
+                dinfo.gname = ""
+                tf.addfile(dinfo)
+            for rel, _full in entries:
+                data = defs.read_exact(source_dir, rel, limit=MAX_MEMBER_BYTES)
+                finfo = tarfile.TarInfo(name=rel)
+                finfo.size = len(data)
+                finfo.mode = 0o644
+                finfo.mtime = 0
+                finfo.uid = 0
+                finfo.gid = 0
+                finfo.uname = ""
+                finfo.gname = ""
+                tf.addfile(finfo, io.BytesIO(data))
+    bundle_bytes = buf.getvalue()
 
     fd, tmp_path = tempfile.mkstemp(prefix=".wcos-bundle-", suffix=".tmp", dir=out_dir)
-    os.close(fd)
     try:
-        with open(tmp_path, "wb") as raw_fh:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz:
-                with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
-                    has_rules = any(rel.startswith("rules/") for rel, _ in entries)
-                    if has_rules:
-                        dinfo = tarfile.TarInfo(name="rules")
-                        dinfo.type = tarfile.DIRTYPE
-                        dinfo.mode = 0o755
-                        dinfo.mtime = 0
-                        dinfo.uid = 0
-                        dinfo.gid = 0
-                        dinfo.uname = ""
-                        dinfo.gname = ""
-                        tf.addfile(dinfo)
-                    for rel, full in entries:
-                        data = defs.read_exact(source_dir, rel, limit=MAX_MEMBER_BYTES)
-                        finfo = tarfile.TarInfo(name=rel)
-                        finfo.size = len(data)
-                        finfo.mode = 0o644
-                        finfo.mtime = 0
-                        finfo.uid = 0
-                        finfo.gid = 0
-                        finfo.uname = ""
-                        finfo.gname = ""
-                        tf.addfile(finfo, io.BytesIO(data))
-            raw_fh.flush()
-            os.fsync(raw_fh.fileno())
-
-        os.chmod(tmp_path, 0o644)
+        try:
+            _write_all(fd, bundle_bytes)
+            os.fchmod(fd, 0o644)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if os.path.islink(out_abs):
+            raise BundleError("io", "output path must not be a symlink")
         os.replace(tmp_path, out_abs)
+        defs._fsync_dir(out_dir)
     except BaseException:
         try:
             os.remove(tmp_path)
@@ -301,8 +353,6 @@ def pack_bundle(
             pass
         raise
 
-    with open(out_abs, "rb") as fh:
-        bundle_bytes = fh.read()
     return {
         "output": out_abs,
         "sha256": hashlib.sha256(bundle_bytes).hexdigest(),
@@ -366,6 +416,8 @@ def import_bundle(
     max_total_bytes: int = MAX_TOTAL_EXTRACTED_BYTES,
 ) -> dict[str, Any]:
     """Safely extract, verify, and atomically activate an offline bundle into DefinitionStore A/B slots."""
+    if os.path.islink(store_dir):
+        raise BundleError("io", "store directory must not be a symlink")
     keys = defs.load_keys(keys_dir)
     staging = tempfile.mkdtemp(prefix="wcos-bundle-import-")
     os.chmod(staging, 0o700)

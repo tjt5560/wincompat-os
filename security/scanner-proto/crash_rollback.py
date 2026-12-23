@@ -12,7 +12,9 @@ Zero network I/O, zero telemetry, symlink-refusing atomic state persistence.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import math
 import os
 import secrets
 import stat
@@ -41,7 +43,16 @@ def _sanitize_reason(reason: str) -> str:
 
 
 def _read_json_nofollow(path: str) -> dict[str, Any] | None:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    parent = os.path.dirname(os.path.abspath(path))
+    if os.path.islink(parent):
+        return None
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
@@ -52,30 +63,74 @@ def _read_json_nofollow(path: str) -> dict[str, Any] | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_STATE_BYTES:
             return None
-        raw = os.read(fd, MAX_STATE_BYTES + 1)
-        if len(raw) > MAX_STATE_BYTES:
-            return None
-        obj = json.loads(raw.decode("utf-8"))
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            part = os.read(fd, 8192)
+            if not part:
+                break
+            total += len(part)
+            if total > MAX_STATE_BYTES:
+                return None
+            chunks.append(part)
+        obj = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=defs._no_dups)
         return obj if isinstance(obj, dict) else None
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, defs.DefinitionsError):
         return None
     finally:
         os.close(fd)
 
 
 def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
-    parent = os.path.dirname(os.path.abspath(path))
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
+    if os.path.islink(parent):
+        raise OSError(errno.ELOOP, "state directory must not be a symlink", parent)
+    if os.path.islink(abs_path):
+        raise OSError(errno.ELOOP, "state file must not be a symlink", abs_path)
     os.makedirs(parent, mode=0o755, exist_ok=True)
-    tmp = os.path.join(parent, f".{os.path.basename(path)}.{secrets.token_hex(4)}.tmp")
+    dflags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    dfd = os.open(parent, dflags)
+    os.close(dfd)
+
+    tmp = os.path.join(parent, f".{os.path.basename(abs_path)}.{secrets.token_hex(4)}.tmp")
     raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    wflags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(tmp, wflags, 0o600)
     try:
-        os.write(fd, raw)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
-    defs._fsync_dir(parent)
+        try:
+            view = memoryview(raw)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("short write")
+                written += n
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if os.path.islink(abs_path):
+            raise OSError(errno.ELOOP, "state file must not be a symlink", abs_path)
+        os.replace(tmp, abs_path)
+        defs._fsync_dir(parent)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class CrashLoopGuard:
@@ -89,10 +144,10 @@ class CrashLoopGuard:
         crash_threshold: int = DEFAULT_CRASH_THRESHOLD,
         now_fn: Callable[[], float] | None = None,
     ):
-        if probation_seconds <= 0:
-            raise ValueError("probation_seconds must be > 0")
-        if crash_threshold < 1:
-            raise ValueError("crash_threshold must be >= 1")
+        if isinstance(probation_seconds, bool) or not math.isfinite(probation_seconds) or probation_seconds <= 0:
+            raise ValueError("probation_seconds must be a finite number > 0")
+        if isinstance(crash_threshold, bool) or not isinstance(crash_threshold, int) or crash_threshold < 1:
+            raise ValueError("crash_threshold must be an int >= 1")
         self.store = store
         self.probation_seconds = float(probation_seconds)
         self.crash_threshold = int(crash_threshold)
@@ -116,8 +171,13 @@ class CrashLoopGuard:
             "schema": SCHEMA_VERSION,
             "tracked_slot": obj.get("tracked_slot"),
             "tracked_sequence": obj.get("tracked_sequence"),
-            "crash_count": int(obj.get("crash_count", 0)) if isinstance(obj.get("crash_count"), int) else 0,
-            "crash_timestamps": list(obj.get("crash_timestamps", []))[-self.crash_threshold * 4:]
+            "crash_count": obj["crash_count"]
+            if (not isinstance(obj.get("crash_count"), bool) and isinstance(obj.get("crash_count"), int) and obj["crash_count"] >= 0)
+            else 0,
+            "crash_timestamps": [
+                t for t in obj.get("crash_timestamps", [])
+                if not isinstance(t, bool) and isinstance(t, (int, float)) and math.isfinite(t)
+            ][-self.crash_threshold * 4:]
             if isinstance(obj.get("crash_timestamps"), list) else [],
             "stabilized_slot": obj.get("stabilized_slot"),
             "stabilized_sequence": obj.get("stabilized_sequence"),

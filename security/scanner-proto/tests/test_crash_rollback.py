@@ -133,5 +133,87 @@ class TestCrashLoopGuard(unittest.TestCase):
         self.assertIs(doc["telemetry_enabled"], False)
 
 
+    def test_symlinked_state_dir_and_state_file_refused_on_read_and_write(self):
+        import errno
+
+        victim = os.path.join(self.tmp, "victim.json")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write('{"schema":"wcos.crash_rollback.state.v1","crash_count":2}\n')
+
+        # 1. Symlinked state file
+        state_file = os.path.join(self.store_dir, cr.STATE_FILENAME)
+        os.symlink(victim, state_file)
+        self.assertIsNone(cr._read_json_nofollow(state_file))
+        with self.assertRaises(OSError) as ctx:
+            cr._write_json_atomic(state_file, {"schema": cr.SCHEMA_VERSION})
+        self.assertEqual(ctx.exception.errno, errno.ELOOP)
+        os.unlink(state_file)
+
+        # 2. Symlinked parent directory
+        real_dir = os.path.join(self.tmp, "real_state_dir")
+        os.mkdir(real_dir)
+        link_dir = os.path.join(self.tmp, "link_state_dir")
+        os.symlink(real_dir, link_dir)
+        link_path = os.path.join(link_dir, cr.STATE_FILENAME)
+        self.assertIsNone(cr._read_json_nofollow(link_path))
+        with self.assertRaises(OSError) as ctx2:
+            cr._write_json_atomic(link_path, {"schema": cr.SCHEMA_VERSION})
+        self.assertEqual(ctx2.exception.errno, errno.ELOOP)
+        self.assertEqual(os.listdir(real_dir), [])
+
+    def test_fifo_truncated_oversized_duplicate_key_and_bool_state_handled_safely(self):
+        state_file = os.path.join(self.store_dir, cr.STATE_FILENAME)
+
+        # FIFO must return None immediately without blocking
+        os.mkfifo(state_file)
+        self.assertIsNone(cr._read_json_nofollow(state_file))
+        os.unlink(state_file)
+
+        # Truncated JSON, duplicate keys, non-dict JSON, oversized state
+        for raw in (
+            b"{truncated",
+            b'{"schema":"wcos.crash_rollback.state.v1","crash_count":1,"crash_count":9}',
+            b"[1,2,3]",
+            b" " * (cr.MAX_STATE_BYTES + 10),
+        ):
+            with open(state_file, "wb") as fh:
+                fh.write(raw)
+            self.assertIsNone(cr._read_json_nofollow(state_file))
+
+        # Crafted bool / negative crash_count and bad timestamps sanitize cleanly to 0 / []
+        with open(state_file, "w", encoding="utf-8") as fh:
+            json.dump({
+                "schema": cr.SCHEMA_VERSION,
+                "tracked_slot": "B",
+                "tracked_sequence": 2,
+                "crash_count": True,
+                "crash_timestamps": [True, "bad", 1234],
+            }, fh)
+        guard = cr.CrashLoopGuard(self.store, probation_seconds=300.0, crash_threshold=3, now_fn=lambda: self.clock[0])
+        gs = guard._load_guard_state()
+        self.assertEqual(gs["crash_count"], 0)
+        self.assertEqual(gs["crash_timestamps"], [1234])
+
+    def test_atomic_write_cleans_temp_file_on_replace_failure(self):
+        work_dir = os.path.join(self.tmp, "atomic_cr")
+        os.mkdir(work_dir)
+        state_file = os.path.join(work_dir, cr.STATE_FILENAME)
+        cr._write_json_atomic(state_file, {"schema": cr.SCHEMA_VERSION, "crash_count": 1})
+
+        with mock.patch("crash_rollback.os.replace", side_effect=OSError("simulated replace error")):
+            with self.assertRaises(OSError):
+                cr._write_json_atomic(state_file, {"schema": cr.SCHEMA_VERSION, "crash_count": 2})
+
+        self.assertEqual(os.listdir(work_dir), [cr.STATE_FILENAME])
+        self.assertEqual(cr._read_json_nofollow(state_file)["crash_count"], 1)
+
+    def test_guard_init_rejects_bool_and_non_finite_parameters(self):
+        for bad_prob in (0, -1.0, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError):
+                cr.CrashLoopGuard(self.store, probation_seconds=bad_prob)
+        for bad_thr in (0, -2, True):
+            with self.assertRaises(ValueError):
+                cr.CrashLoopGuard(self.store, crash_threshold=bad_thr)
+
 if __name__ == "__main__":
     unittest.main()
