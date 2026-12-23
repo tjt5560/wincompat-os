@@ -1,6 +1,6 @@
 # WCOS CI (DevEx M1 seed). Runs on the public mirror on GitHub. Mirrors "make test smoke boot" plus the change-gate,
 # fuzz, tsan and rust jobs.
-# CI parity: every job runs inside ONE pinned image built from testing/ci/container/Dockerfile (ubuntu-24.04 base
+# CI parity: every job runs inside ONE pinned image built from testing/ci/container/Dockerfile (debian:trixie base
 # pinned by digest, apt from a fixed Ubuntu snapshot, Rust 1.85.1 + cargo-deny 0.18.3, Python pins from
 # testing/ci/requirements-ci.txt). The image is built in each job with the buildx GitHub Actions cache; it is not
 # pushed to any registry, so no login or account is needed. Each job's steps live in

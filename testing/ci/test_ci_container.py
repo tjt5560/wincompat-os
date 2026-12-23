@@ -30,20 +30,26 @@ class ContainerPins(unittest.TestCase):
     def test_base_image_pinned_by_digest(self):
         froms = re.findall(r"^FROM\s+(\S+)", DOCKERFILE.read_text(), re.M)
         self.assertEqual(len(froms), 1, froms)
-        self.assertRegex(froms[0], r"^docker\.io/library/ubuntu:noble-\d{8}@sha256:[0-9a-f]{64}$")
+        self.assertRegex(froms[0], r"^docker\.io/library/debian:trixie-\d{8}@sha256:[0-9a-f]{64}$")
 
     def test_apt_snapshot_and_toolchain_pins(self):
         text = DOCKERFILE.read_text()
-        self.assertRegex(text, r"(?m)^ARG UBUNTU_SNAPSHOT=\d{8}T\d{6}Z$")
+        self.assertRegex(text, r"(?m)^ARG DEBIAN_SNAPSHOT=\d{8}T\d{6}Z$")
         self.assertIn("ARG RUST_VERSION=1.85.1\n", text)
         self.assertIn("ARG CARGO_DENY_VERSION=0.18.3\n", text)
-        self.assertIn("snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}", text)
+        self.assertIn("snapshot.debian.org/archive/\\1/${DEBIAN_SNAPSHOT}", text)
         self.assertIn("/etc/wcos-ci/versions.txt", text)
         # cargo-deny lives apart from cargo, so MissingCargoDeny can hide it without hiding cargo
         self.assertIn("cargo install --locked --root /usr/local/cargo-deny", text)
         self.assertRegex(text, r"PATH=/usr/local/cargo/bin:/usr/local/cargo-deny/bin:")
         # the rust job refuses to run on any other toolchain
         self.assertIn(r'grep -q "^rustc 1\.85\.1 "', RUN_JOB.read_text())
+
+
+    def test_image_installs_gtk4_and_layer_shell_for_shell_native(self):
+        apt = " ".join(re.findall(r"apt-get install -y --no-install-recommends(.*?);", DOCKERFILE.read_text(), re.S)).split()
+        for pkg in ("libgtk-4-dev", "libgtk4-layer-shell-dev", "libgtk4-layer-shell0", "pkg-config"):
+            self.assertIn(pkg, apt)
 
     def test_requirements_are_exact_pins(self):
         active = [l.strip() for l in REQS.read_text().splitlines() if l.strip() and not l.lstrip().startswith("#")]

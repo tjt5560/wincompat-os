@@ -8,7 +8,7 @@ so GitHub and `make ci-local` run the same commands with the same toolchain.
 
 | Piece | What |
 |---|---|
-| `container/Dockerfile` | `ubuntu:noble-20261214` (= ubuntu-24.04, the runner OS) pinned by digest; all apt packages from the Ubuntu snapshot archive at `UBUNTU_SNAPSHOT` (`ca-certificates` alone comes from the live archive, to reach the https snapshot); Rust 1.85.1 + rustfmt + clippy, cargo-deny 0.18.3; Python pins from `requirements-ci.txt`. Versions are written to `/etc/wcos-ci/versions.txt` and printed at the start of every job. |
+| `container/Dockerfile` | `debian:trixie-20261218` (Debian 13 Trixie, matching the box and WCOS guest rootfs for GTK 4.18 + `libgtk4-layer-shell-dev`) pinned by digest; all apt packages from the Debian snapshot archive at `DEBIAN_SNAPSHOT` (`ca-certificates` alone comes from the live archive, to reach the https snapshot); Rust 1.85.1 + rustfmt + clippy, cargo-deny 0.18.3; Python pins from `requirements-ci.txt`. Versions are written to `/etc/wcos-ci/versions.txt` and printed at the start of every job. |
 | `container/run-job.sh` | the steps of each ci.yml job, stopping at the first failing step (like Actions) |
 | `requirements-ci.txt` | the single pinned Python dependency list (exact `==` pins): `dbus-next==0.2.3` for build-test. The image also installs the distro `python3-dbus-next` and `dbus` (dbus-daemon). |
 | `ci_local.sh` | builds the image and runs the jobs at one exact commit, printing `ci-local: PASS <sha>` or `ci-local: FAIL <sha> (<jobs>)` |
