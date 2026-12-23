@@ -20,6 +20,7 @@ mod geometry;
 mod json;
 mod launch;
 mod notice;
+mod personalize;
 mod pinned;
 mod ready;
 mod scroll;
@@ -53,6 +54,7 @@ const APP_ID: &str = "org.wcos.Shell";
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const ACTION_TOGGLE_START: &str = "toggle-start";
 const ACTION_SHOW_SECURITY: &str = "show-security";
+const ACTION_SHOW_PERSONALIZATION: &str = "show-personalization";
 
 pub fn ls_edge(e: Edge) -> LsEdge {
     match e {
@@ -176,6 +178,10 @@ struct Shell {
     security_label: gtk::Label,
     security_client: Rc<security_status::SecurityClient>,
     security_panel: Rc<security_panel::SecurityPanel>,
+    personalize_panel: RefCell<Option<Rc<personalize::PersonalizationPanel>>>,
+    current_settings: RefCell<settings::Settings>,
+    combine_buttons: Cell<bool>,
+    last_windows: RefCell<Vec<Window>>,
     clock: gtk::Label,
     start: RefCell<Option<gtk::ApplicationWindow>>,
     start_list: RefCell<Option<Rc<start::StartList>>>,
@@ -299,11 +305,13 @@ impl Shell {
                 self.menu.popdown();
             }
         }
+        *self.last_windows.borrow_mut() = list.to_vec();
         while let Some(child) = self.tasks.first_child() {
             self.tasks.remove(&child);
         }
-        for w in list {
-            let label = text::window_label(&w.title, &w.app_id);
+        let buttons = windows::group_for_taskbar(list, self.combine_buttons.get());
+        for w in buttons {
+            let label = w.label;
             let l = gtk::Label::new(Some(&label));
             l.set_ellipsize(gtk::pango::EllipsizeMode::End);
             l.set_max_width_chars(18);
@@ -318,7 +326,7 @@ impl Shell {
             if w.minimized {
                 b.add_css_class("wcos-minimized");
             }
-            let id = w.id;
+            let id = w.primary_id;
             let me = self.clone();
             b.connect_clicked(move |_| {
                 if let Some(tl) = me.toplevels.borrow().as_ref() {
@@ -448,10 +456,12 @@ impl Shell {
         win.set_namespace(Some("wcos-start"));
 
         let me_sec = self.clone();
+        let me_pers = self.clone();
         let me = self.clone();
         let list = start::StartList::new(
             self.launcher.clone(),
             move || me_sec.show_security(),
+            move || me_pers.show_personalization(),
             move || me.close_start(),
         );
         list.root.set_margin_start(10);
@@ -582,6 +592,38 @@ impl Shell {
         });
     }
 
+    fn show_personalization(&self) {
+        let current = self.current_settings.borrow().clone();
+        if let Some(p) = self.personalize_panel.borrow().as_ref() {
+            p.show(&current);
+        }
+    }
+
+    fn apply_settings_live(self: &Rc<Self>, next: settings::Settings, from_disk: bool) {
+        *self.current_settings.borrow_mut() = next.clone();
+        if next.theme != self.theme.get() {
+            self.show_theme(next.theme);
+        }
+        if next.taskbar != self.edge.get() {
+            self.set_edge(next.taskbar);
+        }
+        if next.pinned != *self.pinned_ids.borrow() {
+            *self.pinned_ids.borrow_mut() = next.pinned.clone();
+            self.rebuild_pinned();
+        }
+        if next.combine_buttons != self.combine_buttons.get() {
+            self.combine_buttons.set(next.combine_buttons);
+            let wins = self.last_windows.borrow().clone();
+            self.rebuild_tasks(&wins);
+        }
+        scroll::apply_motion_setting(next.reduce_motion);
+        if from_disk {
+            if let Some(p) = self.personalize_panel.borrow().as_ref() {
+                p.sync_external(&next);
+            }
+        }
+    }
+
     /// Apply changed theme, pinned apps, and taskbar screen edge while running.
     fn watch_settings(self: &Rc<Self>) {
         let file = gio::File::for_path(settings_path());
@@ -604,17 +646,7 @@ impl Shell {
             glib::timeout_add_local_once(Duration::from_millis(50), move || {
                 waiting.set(false);
                 let next = load_settings();
-                if next.theme != me.theme.get() {
-                    me.show_theme(next.theme);
-                }
-                if next.taskbar != me.edge.get() {
-                    me.set_edge(next.taskbar);
-                }
-                if next.pinned != *me.pinned_ids.borrow() {
-                    *me.pinned_ids.borrow_mut() = next.pinned;
-                    me.rebuild_pinned();
-                }
-                scroll::apply_motion_setting(next.reduce_motion);
+                me.apply_settings_live(next, true);
             });
         });
         *self.settings_watch.borrow_mut() = Some(monitor);
@@ -863,6 +895,10 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         security_label,
         security_client: security_client.clone(),
         security_panel,
+        personalize_panel: RefCell::new(None),
+        current_settings: RefCell::new(cfg.clone()),
+        combine_buttons: Cell::new(cfg.combine_buttons),
+        last_windows: RefCell::new(Vec::new()),
         clock,
         start: RefCell::new(None),
         start_list: RefCell::new(None),
@@ -876,6 +912,21 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         theme: Cell::new(cfg.theme),
         settings_watch: RefCell::new(None),
     });
+    {
+        let weak = Rc::downgrade(&shell);
+        let p = personalize::PersonalizationPanel::new(
+            app,
+            cfg.clone(),
+            settings_path(),
+            glib::user_data_dir(),
+            move |next| {
+                if let Some(s) = weak.upgrade() {
+                    s.apply_settings_live(next, false);
+                }
+            },
+        );
+        *shell.personalize_panel.borrow_mut() = Some(p);
+    }
     shell.show_theme(cfg.theme);
     shell.rebuild_pinned();
     shell.watch_settings();
@@ -981,6 +1032,15 @@ fn main() -> glib::ExitCode {
                 }
             });
             app.add_action(&show_sec);
+
+            let show_pers = gio::SimpleAction::new(ACTION_SHOW_PERSONALIZATION, None);
+            let slot_pers = slot.clone();
+            show_pers.connect_activate(move |_, _| {
+                if let Some(s) = slot_pers.borrow().as_ref() {
+                    s.show_personalization();
+                }
+            });
+            app.add_action(&show_pers);
         });
     }
     {
@@ -995,22 +1055,32 @@ fn main() -> glib::ExitCode {
                 .collect();
             let toggle = args.iter().any(|a| a == "--toggle-start");
             let show_sec = args.iter().any(|a| a == "--show-security");
+            let show_pers = args.iter().any(|a| a == "--show-personalization");
             let unknown: Vec<&String> = args
                 .iter()
-                .filter(|a| *a != "--toggle-start" && *a != "--show-security")
+                .filter(|a| {
+                    *a != "--toggle-start"
+                        && *a != "--show-security"
+                        && *a != "--show-personalization"
+                })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
-                eprintln!("Usage: wcos-shell [--toggle-start | --show-security]");
+                eprintln!(
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization]"
+                );
                 return glib::ExitCode::from(2);
             }
-            if toggle || show_sec {
+            if toggle || show_sec || show_pers {
                 if cmd.is_remote() {
                     if toggle {
                         app.activate_action(ACTION_TOGGLE_START, None);
                     }
                     if show_sec {
                         app.activate_action(ACTION_SHOW_SECURITY, None);
+                    }
+                    if show_pers {
+                        app.activate_action(ACTION_SHOW_PERSONALIZATION, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }
@@ -1032,7 +1102,13 @@ fn main() -> glib::ExitCode {
     if failed.get() {
         return glib::ExitCode::from(1);
     }
-    if slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {
+    let remote_action = std::env::args().skip(1).any(|a| {
+        matches!(
+            a.as_str(),
+            "--toggle-start" | "--show-security" | "--show-personalization"
+        )
+    });
+    if !remote_action && slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {
         // GTK could not start (no display, registration failure) and never built the bar.
         eprintln!("wcos-shell: the taskbar did not start");
         return glib::ExitCode::from(1);

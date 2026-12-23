@@ -9,6 +9,8 @@ use crate::text::{clean_app_id, clean_title};
 /// Most windows tracked. Extra windows are ignored rather than growing without bound.
 pub const MAX_WINDOWS: usize = 512;
 
+use crate::text;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Window {
     pub id: u64,
@@ -173,6 +175,74 @@ impl WindowList {
     }
 }
 
+/// A taskbar button representing either one window (P6 never-combine) or a combined
+/// group of windows sharing the same non-empty `app_id` (P7 combine mode).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct TaskButton {
+    /// Primary window id to activate or open a menu for.
+    pub primary_id: u64,
+    /// Display label, with ` (N)` suffix when combined across multiple windows.
+    pub label: String,
+    /// Number of windows represented by this button.
+    pub count: usize,
+    /// True if any represented window is active and not minimized.
+    pub activated: bool,
+    /// True only if every represented window is minimized.
+    pub minimized: bool,
+}
+
+/// Group open windows into taskbar buttons according to P6/P7 `combine_buttons`.
+#[allow(dead_code)]
+pub fn group_for_taskbar(windows: &[Window], combine: bool) -> Vec<TaskButton> {
+    if !combine {
+        return windows
+            .iter()
+            .map(|w| TaskButton {
+                primary_id: w.id,
+                label: text::window_label(&w.title, &w.app_id),
+                count: 1,
+                activated: w.activated && !w.minimized,
+                minimized: w.minimized,
+            })
+            .collect();
+    }
+    let mut out: Vec<(String, Vec<&Window>)> = Vec::new();
+    for w in windows {
+        let key = w.app_id.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            if let Some((_, group)) = out.iter_mut().find(|(k, _)| k == &key) {
+                group.push(w);
+                continue;
+            }
+        }
+        out.push((key, vec![w]));
+    }
+    out.into_iter()
+        .map(|(_, group)| {
+            let active = group.iter().find(|w| w.activated && !w.minimized);
+            let primary = active.copied().unwrap_or(group[0]);
+            let base = if group.len() > 1 && !primary.app_id.is_empty() {
+                text::window_label("", &primary.app_id)
+            } else {
+                text::window_label(&primary.title, &primary.app_id)
+            };
+            let label = if group.len() > 1 {
+                format!("{base} ({})", group.len())
+            } else {
+                base
+            };
+            TaskButton {
+                primary_id: primary.id,
+                label,
+                count: group.len(),
+                activated: active.is_some(),
+                minimized: group.iter().all(|w| w.minimized),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +374,47 @@ mod tests {
         assert!(list.remove(w1));
         assert_eq!(list.windows().len(), 1);
         assert_eq!(list.windows()[0].id, w2);
+    }
+
+    #[test]
+    fn p6_p7_group_for_taskbar_combines_and_uncombines_cleanly() {
+        let mut l = WindowList::new();
+        let a1 = l.add().unwrap();
+        l.set_title(a1, "Doc 1 - Notepad");
+        l.set_app_id(a1, "org.wcos.Notes");
+        l.set_state(a1, &state(&[1])); // minimized
+        l.done(a1);
+
+        let a2 = l.add().unwrap();
+        l.set_title(a2, "Doc 2 - Notepad");
+        l.set_app_id(a2, "org.wcos.Notes");
+        l.set_state(a2, &state(&[2])); // activated
+        l.done(a2);
+
+        let b1 = l.add().unwrap();
+        l.set_title(b1, "Files");
+        l.set_app_id(b1, "org.wcos.Explorer");
+        l.done(b1);
+
+        let wins = l.windows();
+        // P7 combined: two Notes windows merge with count badge, active window is primary.
+        let combined = group_for_taskbar(&wins, true);
+        assert_eq!(combined.len(), 2);
+        assert_eq!(combined[0].count, 2);
+        assert_eq!(combined[0].primary_id, a2);
+        assert!(combined[0].label.ends_with("(2)"));
+        assert!(combined[0].activated);
+        assert!(!combined[0].minimized);
+        assert_eq!(combined[1].count, 1);
+        assert_eq!(combined[1].label, "Files");
+
+        // P6 never-combine: every window gets its own button with its full title.
+        let uncombined = group_for_taskbar(&wins, false);
+        assert_eq!(uncombined.len(), 3);
+        assert_eq!(uncombined[0].label, "Doc 1 - Notepad");
+        assert!(uncombined[0].minimized);
+        assert_eq!(uncombined[1].label, "Doc 2 - Notepad");
+        assert!(uncombined[1].activated);
+        assert_eq!(uncombined[2].label, "Files");
     }
 }

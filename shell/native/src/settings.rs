@@ -2,7 +2,13 @@
 //! Shell settings. The file is untrusted input: an unreadable or hostile file falls back to
 //! defaults per key and never stops the shell (M1_SPEC section 6, "Settings are validated input").
 //!
-//! Format: one `key = value` per line, `#` starts a comment. Used: `taskbar`, `theme`, `pinned`, `reduce_motion`.
+//! Format: one `key = value` per line, `#` starts a comment.
+//! Keys: `taskbar`, `theme`, `pinned`, `reduce_motion`, `combine_buttons`,
+//! `show_recommended`, `hide_recent_files`.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
 
 use crate::geometry::Edge;
 use crate::pinned;
@@ -17,6 +23,12 @@ pub struct Settings {
     pub theme: Theme,
     pub pinned: Vec<String>,
     pub reduce_motion: bool,
+    /// P6/P7: true = combine windows per app with count; false = never-combine with labels.
+    pub combine_buttons: bool,
+    /// P4/P5: optional Recommended section in Start (off = removed completely).
+    pub show_recommended: bool,
+    /// P5: "never show recent files anywhere" privacy switch.
+    pub hide_recent_files: bool,
 }
 
 impl Default for Settings {
@@ -26,7 +38,25 @@ impl Default for Settings {
             theme: Theme::Aurora,
             pinned: pinned::default_pinned_ids(),
             reduce_motion: false,
+            combine_buttons: true,
+            show_recommended: false,
+            hide_recent_files: false,
         }
+    }
+}
+
+impl Settings {
+    /// Serialize settings into clean `key = value` lines that round-trip through `parse()`.
+    pub fn serialize(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("taskbar = {}\n", self.taskbar.name()));
+        out.push_str(&format!("theme = {}\n", self.theme.name()));
+        out.push_str(&format!("pinned = {}\n", self.pinned.join(", ")));
+        out.push_str(&format!("reduce_motion = {}\n", self.reduce_motion));
+        out.push_str(&format!("combine_buttons = {}\n", self.combine_buttons));
+        out.push_str(&format!("show_recommended = {}\n", self.show_recommended));
+        out.push_str(&format!("hide_recent_files = {}\n", self.hide_recent_files));
+        out
     }
 }
 
@@ -57,10 +87,91 @@ pub fn parse(text: &str) -> Settings {
                     s.reduce_motion = b;
                 }
             }
+            "combine_buttons" => {
+                if let Some(b) = parse_bool(value) {
+                    s.combine_buttons = b;
+                }
+            }
+            "show_recommended" => {
+                if let Some(b) = parse_bool(value) {
+                    s.show_recommended = b;
+                }
+            }
+            "hide_recent_files" => {
+                if let Some(b) = parse_bool(value) {
+                    s.hide_recent_files = b;
+                }
+            }
             _ => {}
         }
     }
     s
+}
+
+/// Atomically persist settings to `path`, refusing symlinked targets or parent directories.
+#[allow(dead_code)]
+pub fn save_atomic(path: &Path, settings: &Settings) -> io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings path has no parent directory",
+        ));
+    };
+    if let Ok(meta) = fs::symlink_metadata(parent) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "settings directory is not a real directory",
+            ));
+        }
+    } else {
+        fs::create_dir_all(parent)?;
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "settings target is not a regular file",
+            ));
+        }
+    }
+    let tmp = parent.join(format!(".shell.conf.tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let data = settings.serialize();
+    if let Err(e) = f.write_all(data.as_bytes()).and_then(|_| f.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(f);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// P5 privacy switch: remove `$XDG_DATA_HOME/recently-used.xbel` if it is a regular file.
+/// Refuses symlinks so an attacker cannot redirect deletion. Returns `Ok(true)` if removed.
+#[allow(dead_code)]
+pub fn clear_recent_history(data_dir: &Path) -> io::Result<bool> {
+    let target = data_dir.join("recently-used.xbel");
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "recent history path is a symlink",
+        )),
+        Ok(meta) if meta.file_type().is_file() => {
+            fs::remove_file(&target)?;
+            Ok(true)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "recent history path is not a regular file",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -131,28 +242,13 @@ mod tests {
     #[test]
     fn pinned_defaults_override_empty_and_hostile() {
         assert_eq!(parse("").pinned, vec!["wcos-explorer.desktop"]);
+        assert_eq!(parse("pinned =\n").pinned, Vec::<String>::new());
         assert_eq!(
-            parse(
-                "pinned =
-"
-            )
-            .pinned,
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            parse(
-                "pinned = wcos-explorer.desktop, notes.desktop # comment
-"
-            )
-            .pinned,
+            parse("pinned = wcos-explorer.desktop, notes.desktop # comment\n").pinned,
             vec!["wcos-explorer.desktop", "notes.desktop"]
         );
         assert_eq!(
-            parse(
-                "pinned = ../bad.desktop, ;rm -rf /
-"
-            )
-            .pinned,
+            parse("pinned = ../bad.desktop, ;rm -rf /\n").pinned,
             vec!["wcos-explorer.desktop"]
         );
     }
@@ -168,17 +264,24 @@ mod tests {
 
     #[test]
     fn p1_p10_per_key_fallback_preserves_valid_siblings_and_size_boundary() {
-        // P10 defaults: bottom taskbar, Aurora theme, reduce_motion off, Files pinned.
+        // P10 defaults: bottom taskbar, Aurora theme, reduce_motion off, combine on, Files pinned.
         let def = Settings::default();
         assert_eq!(def.taskbar, Edge::Bottom);
         assert_eq!(def.theme, Theme::Aurora);
         assert!(!def.reduce_motion);
+        assert!(def.combine_buttons);
+        assert!(!def.show_recommended);
+        assert!(!def.hide_recent_files);
         assert_eq!(def.pinned, vec!["wcos-explorer.desktop"]);
 
         // Invalid sibling values fall back per key without clobbering valid keys.
-        let mixed = "taskbar = right
+        let mixed = "\
+taskbar = right
 theme = not-a-real-theme
 reduce_motion = true
+combine_buttons = false
+show_recommended = true
+hide_recent_files = maybe
 pinned = ../escape.desktop
 unknown_key = anything
 ";
@@ -186,16 +289,58 @@ unknown_key = anything
         assert_eq!(s.taskbar, Edge::Right);
         assert_eq!(s.theme, Theme::Aurora);
         assert!(s.reduce_motion);
+        assert!(!s.combine_buttons);
+        assert!(s.show_recommended);
+        assert!(!s.hide_recent_files);
         assert_eq!(s.pinned, vec!["wcos-explorer.desktop"]);
 
         // Exact MAX_SETTINGS_BYTES is accepted; MAX_SETTINGS_BYTES + 1 falls back completely.
-        let prefix = "taskbar = top
-";
+        let prefix = "taskbar = top\n";
         let exact = format!("{prefix}{}", "#".repeat(MAX_SETTINGS_BYTES - prefix.len()));
         assert_eq!(exact.len(), MAX_SETTINGS_BYTES);
         assert_eq!(parse(&exact).taskbar, Edge::Top);
         let over = format!("{exact}#");
         assert_eq!(over.len(), MAX_SETTINGS_BYTES + 1);
         assert_eq!(parse(&over).taskbar, Edge::Bottom);
+    }
+
+    #[test]
+    fn serialize_round_trips_and_save_atomic_refuses_symlinks() {
+        let custom = Settings {
+            taskbar: Edge::Left,
+            theme: Theme::GlassSilk,
+            pinned: vec!["wcos-explorer.desktop".into(), "notes.desktop".into()],
+            reduce_motion: true,
+            combine_buttons: false,
+            show_recommended: true,
+            hide_recent_files: true,
+        };
+        assert_eq!(parse(&custom.serialize()), custom);
+
+        let dir = std::env::temp_dir().join(format!("wcos-settings-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shell.conf");
+        save_atomic(&path, &custom).expect("save_atomic writes cleanly");
+        assert_eq!(parse(&fs::read_to_string(&path).unwrap()), custom);
+
+        // Symlinked target must be refused fail-closed.
+        let link = dir.join("link.conf");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(save_atomic(&link, &Settings::default()).is_err());
+
+        // P5 clear_recent_history removes regular files, ignores missing, refuses symlinks.
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        assert!(!clear_recent_history(&data).unwrap());
+        let xbel = data.join("recently-used.xbel");
+        fs::write(&xbel, "<xbel/>").unwrap();
+        assert!(clear_recent_history(&data).unwrap());
+        assert!(!xbel.exists());
+        std::os::unix::fs::symlink(&path, &xbel).unwrap();
+        assert!(clear_recent_history(&data).is_err());
+        assert!(path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

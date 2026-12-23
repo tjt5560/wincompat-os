@@ -17,6 +17,7 @@ use crate::center;
 use crate::compat::{self, Records};
 use crate::events::StatusReport;
 use crate::launch::Launcher;
+use crate::personalize;
 use crate::security_panel;
 use crate::text::clean;
 use wcos_shell::registry::{self, RegisteredApp};
@@ -24,6 +25,7 @@ use wcos_shell::registry::{self, RegisteredApp};
 /// Not a possible desktop entry ID.
 const CENTER_ID: &str = "/compatibility-center";
 const SECURITY_ID: &str = "/security-status";
+const PERSONALIZATION_ID: &str = "/personalization";
 const MAX_NAME_CHARS: usize = 80;
 
 pub struct StartList {
@@ -41,6 +43,7 @@ pub struct StartList {
     stale: Cell<bool>,
     launcher: Rc<Launcher>,
     open_security: Box<dyn Fn()>,
+    open_personalization: Box<dyn Fn()>,
     _monitor: gio::AppInfoMonitor,
 }
 
@@ -102,6 +105,29 @@ fn center_app() -> App {
         id: CENTER_ID.into(),
         name: center::TITLE.into(),
         words: ["windows", "problems", "labels"].map(String::from).into(),
+        ..App::default()
+    }
+}
+
+/// The unified Settings > Personalization window, part of the shell (M1_SPEC P1/P4/P5/P7/P10).
+fn personalization_app() -> App {
+    App {
+        id: PERSONALIZATION_ID.into(),
+        name: personalize::TITLE.into(),
+        words: [
+            "settings",
+            "personalization",
+            "theme",
+            "taskbar",
+            "aurora",
+            "glass",
+            "dusk",
+            "appearance",
+            "privacy",
+            "motion",
+        ]
+        .map(String::from)
+        .into(),
         ..App::default()
     }
 }
@@ -221,6 +247,7 @@ impl StartList {
     pub fn new(
         launcher: Rc<Launcher>,
         open_security: impl Fn() + 'static,
+        open_personalization: impl Fn() + 'static,
         opened: impl Fn() + 'static,
     ) -> Rc<StartList> {
         let search = gtk::SearchEntry::new();
@@ -331,6 +358,7 @@ impl StartList {
             stale: Cell::new(true),
             launcher,
             open_security: Box::new(open_security),
+            open_personalization: Box::new(open_personalization),
             _monitor: monitor.clone(),
         });
         let weak = Rc::downgrade(&me);
@@ -393,6 +421,7 @@ impl StartList {
             let mut found = installed();
             found.push(center_app());
             found.push(security_app());
+            found.push(personalization_app());
             let records = read_records();
             if let Some(recs) = records.as_ref() {
                 apps::enrich_from_records(&mut found, recs);
@@ -471,6 +500,10 @@ impl StartList {
             (self.open_security)();
             return true;
         }
+        if entry.app.id == PERSONALIZATION_ID {
+            (self.open_personalization)();
+            return true;
+        }
         if !self.launcher.open(&entry.app) {
             self.say(&format!("{} couldn't be opened.", entry.app.name));
             return false;
@@ -482,6 +515,18 @@ impl StartList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personalization_panel_is_searchable_by_keywords() {
+        let idx = apps::index(vec![center_app(), security_app(), personalization_app()]);
+        for q in ["personalization", "theme", "taskbar", "aurora", "settings"] {
+            let hits = apps::search(&idx, q);
+            assert!(
+                hits.iter().any(|&i| idx[i].app.id == PERSONALIZATION_ID),
+                "query {q:?} did not find Personalization"
+            );
+        }
+    }
 
     #[test]
     fn security_status_is_searchable_in_start() {
