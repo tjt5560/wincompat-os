@@ -72,6 +72,7 @@ pub fn app_from_registered(reg: &RegisteredApp) -> App {
         windows: true,
         compat_id: Some(reg.compat_id.clone()),
         command: Some((reg.exe.clone(), reg.args.clone())),
+        startup_wm_class: reg.startup_wm_class.clone(),
     }
 }
 
@@ -167,6 +168,13 @@ fn read_app(info: &gio::AppInfo) -> Option<App> {
                 app.windows = true;
                 app.compat_id = Some(id.to_string());
             }
+            if let Ok(wm) = keys.string(group, "StartupWMClass") {
+                let wm = clean(wm.as_str(), MAX_NAME_CHARS).trim().to_lowercase();
+                if !wm.is_empty() && !wm.contains('/') && !wm.contains('\\') {
+                    app.words.push(wm.clone());
+                    app.startup_wm_class = Some(wm);
+                }
+            }
             for key in ["GenericName", "Keywords"] {
                 if let Ok(text) = keys.locale_string(group, key, None) {
                     app.words
@@ -232,7 +240,7 @@ impl StartList {
             };
             let row = gtk::Box::new(gtk::Orientation::Vertical, 1);
             row.append(&small_label("wcos-app-name"));
-            for _ in 0..4 {
+            for _ in 0..5 {
                 row.append(&small_label("wcos-app-note"));
             }
             item.set_child(Some(&row));
@@ -260,13 +268,20 @@ impl StartList {
                     .as_ref()
                     .and_then(|(exe, _)| statuses.get(exe));
                 let notes = apps::notes_with_status(&entry.app, records.borrow().as_ref(), status);
-                let (label, summary, alternative, quiet_note) = match notes {
-                    Some(n) => (Some(n.label), n.summary, n.alternative, n.quiet_note),
-                    None => (None, None, None, None),
+                let (label, desktop_note, summary, alternative, quiet_note) = match notes {
+                    Some(n) => (
+                        Some(n.label),
+                        n.desktop_note,
+                        n.summary,
+                        n.alternative,
+                        n.quiet_note,
+                    ),
+                    None => (None, None, None, None, None),
                 };
                 let lines = [
                     Some(entry.app.name.clone()),
                     label,
+                    desktop_note,
                     summary,
                     alternative,
                     quiet_note,
@@ -378,7 +393,11 @@ impl StartList {
             let mut found = installed();
             found.push(center_app());
             found.push(security_app());
-            *self.records.borrow_mut() = read_records();
+            let records = read_records();
+            if let Some(recs) = records.as_ref() {
+                apps::enrich_from_records(&mut found, recs);
+            }
+            *self.records.borrow_mut() = records;
             *self.apps.borrow_mut() = apps::index(found);
         }
         self.search.set_text("");
@@ -552,8 +571,14 @@ MimeType=text/plain;application/json;
                 vec![]
             ))
         );
-        let idx = apps::index(vec![center_app(), security_app(), app]);
-        for q in ["notepad", "notepad++.exe"] {
+        let records = compat::parse(include_str!("../../../compat/apps/compat_center.json"))
+            .expect("compat_center.json");
+        let mut all = vec![center_app(), security_app(), app];
+        apps::enrich_from_records(&mut all, &records);
+
+        // Start search finds registered Notepad++ by name, StartupWMClass, and MIME type.
+        let idx = apps::index(all.clone());
+        for q in ["notepad", "notepad++.exe", "text/plain", "json"] {
             let hits = apps::search(&idx, q);
             assert!(
                 hits.iter()
@@ -561,5 +586,60 @@ MimeType=text/plain;application/json;
                 "query {q:?} did not match registered Notepad++"
             );
         }
+
+        // Start notes and Compatibility Center rows reflect desktop-integration status.
+        let npp_app = &all[2];
+        let notes = apps::notes_with_status(npp_app, Some(&records), None).unwrap();
+        assert_eq!(notes.label, "Works");
+        assert_eq!(
+            notes.desktop_note.as_deref(),
+            Some("Desktop app · Opens associated files")
+        );
+        let rows = apps::center_rows(Some(&records), &all);
+        let npp_row = rows
+            .iter()
+            .find(|r| r.compat_id.as_deref() == Some("notepadpp-x64-8.9.9.1"))
+            .expect("Notepad++ row in Compatibility Center");
+        assert!(npp_row.wayland_ready);
+        assert!(!npp_row.terminal);
+        assert_eq!(
+            npp_row.desktop_note.as_deref(),
+            Some("Desktop app · Opens associated files")
+        );
+        assert!(apps::matches_center_row(
+            npp_row,
+            apps::CenterFilter::Installed,
+            "text/plain"
+        ));
+
+        // Window matching resolves unique installed Windows apps and refuses ambiguous co-installs.
+        assert_eq!(
+            apps::match_installed_window(&all, Some(&records), "notepad++.exe", None)
+                .map(|a| a.id.as_str()),
+            Some("wcos-notepadpp-x64-8.9.9.1.desktop")
+        );
+        let mut coinstalled = all;
+        coinstalled.push(App {
+            id: "wcos-notepadpp-x86-8.9.9.1.desktop".into(),
+            name: "Notepad++ (32-bit)".into(),
+            windows: true,
+            compat_id: Some("notepadpp-x86-8.9.9.1".into()),
+            startup_wm_class: Some("notepad++.exe".into()),
+            ..App::default()
+        });
+        assert_eq!(
+            apps::match_installed_window(&coinstalled, Some(&records), "notepad++.exe", None),
+            None
+        );
+        assert_eq!(
+            apps::match_installed_window(
+                &coinstalled,
+                Some(&records),
+                "notepad++.exe",
+                Some("notepadpp-x64-8.9.9.1")
+            )
+            .map(|a| a.id.as_str()),
+            Some("wcos-notepadpp-x64-8.9.9.1.desktop")
+        );
     }
 }

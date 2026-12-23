@@ -18,12 +18,16 @@ pub struct App {
     pub compat_id: Option<String>,
     /// The `.exe` and its arguments, if the entry starts one in a way `wcos-open` can take over.
     pub command: Option<(String, Vec<String>)>,
+    /// Normalized lowercase `StartupWMClass` for matching running compositor windows.
+    pub startup_wm_class: Option<String>,
 }
 
 /// What Start shows under a Windows app's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notes {
     pub label: String,
+    /// Desktop-integration note from `compat_center.json` (e.g. desktop app / associated files).
+    pub desktop_note: Option<String>,
     /// Only for an app with known problems.
     pub summary: Option<String>,
     pub alternative: Option<String>,
@@ -48,6 +52,7 @@ pub fn notes_with_status(
     }
     let plain = |label: &str| Notes {
         label: label.to_string(),
+        desktop_note: None,
         summary: None,
         alternative: None,
         quiet_note: None,
@@ -60,6 +65,7 @@ pub fn notes_with_status(
                 None => plain(NOT_TESTED),
                 Some(r) => Notes {
                     label: r.label.clone(),
+                    desktop_note: r.desktop_status_line(),
                     summary: Some(r.summary.clone()).filter(|_| r.status.has_problems()),
                     alternative: r.alternative.as_ref().map(Alternative::line),
                     quiet_note: None,
@@ -86,6 +92,79 @@ pub struct Indexed {
     pub app: App,
     name: String,
     words: Vec<String>,
+}
+
+/// Enrich installed Windows apps with `startup_wm_class` and `mime_types` from `compat_center.json`
+/// so Start search finds them by window class or file type and window matching has exact classes.
+pub fn enrich_from_records(apps: &mut [App], records: &Records) {
+    for app in apps.iter_mut() {
+        if !app.windows {
+            continue;
+        }
+        let Some(rec) = app.compat_id.as_deref().and_then(|id| records.get(id)) else {
+            continue;
+        };
+        if app.startup_wm_class.is_none() {
+            app.startup_wm_class = rec.startup_wm_class.clone();
+        }
+        if let Some(wm) = &rec.startup_wm_class {
+            if !app.words.iter().any(|w| w.eq_ignore_ascii_case(wm)) {
+                app.words.push(wm.clone());
+            }
+        }
+        for mime in &rec.mime_types {
+            if !app.words.iter().any(|w| w.eq_ignore_ascii_case(mime)) {
+                app.words.push(mime.clone());
+            }
+            if let Some((_, sub)) = mime.split_once('/') {
+                let short = sub
+                    .strip_prefix("vnd.")
+                    .or_else(|| sub.strip_prefix("x-"))
+                    .unwrap_or(sub);
+                if !short.is_empty() && !app.words.iter().any(|w| w.eq_ignore_ascii_case(short)) {
+                    app.words.push(short.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// Match a compositor window `app_id` against installed Windows apps using `startup_wm_class`
+/// (or `compat_center.json` fallback when an app has `compat_id`). Refuses ambiguous matches
+/// unless `compat_id_hint` disambiguates them.
+#[allow(dead_code)]
+pub fn match_installed_window<'a>(
+    installed: &'a [App],
+    records: Option<&Records>,
+    app_id: &str,
+    compat_id_hint: Option<&str>,
+) -> Option<&'a App> {
+    let wanted = app_id.trim().to_lowercase();
+    if wanted.is_empty() || wanted.contains('/') || wanted.contains('\\') {
+        return None;
+    }
+    let wm_of = |app: &App| -> Option<String> {
+        if let Some(wm) = app.startup_wm_class.as_deref() {
+            return Some(wm.trim().to_lowercase());
+        }
+        let rec = records.and_then(|r| app.compat_id.as_deref().and_then(|id| r.get(id)))?;
+        rec.startup_wm_class.clone()
+    };
+    if let Some(hint) = compat_id_hint {
+        return installed.iter().find(|app| {
+            app.windows
+                && app.compat_id.as_deref() == Some(hint)
+                && wm_of(app).as_deref() == Some(wanted.as_str())
+        });
+    }
+    let mut hits = installed
+        .iter()
+        .filter(|app| app.windows && wm_of(app).as_deref() == Some(wanted.as_str()));
+    let first = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(first)
 }
 
 /// Fold and sort by name. Apps with the same name stay in a fixed order.
@@ -179,6 +258,14 @@ pub struct CenterRow {
     pub tested: Option<String>,
     pub status: Status,
     pub label: String,
+    /// Plain-language desktop-integration summary (desktop app, associated files, command-line).
+    pub desktop_note: Option<String>,
+    /// Normalized lowercase window class from `compat_center.json`.
+    pub startup_wm_class: Option<String>,
+    /// Declared MIME types from `compat_center.json`.
+    pub mime_types: Vec<String>,
+    pub terminal: bool,
+    pub wayland_ready: bool,
     pub summary: String,
     pub alternative: Option<Alternative>,
     /// The suggested alternative in Start, if it is installed.
@@ -239,7 +326,17 @@ pub fn matches_center_row(row: &CenterRow, filter: CenterFilter, query: &str) ->
         .as_ref()
         .map(|a| format!("{} {}", a.name, a.reason))
         .unwrap_or_default();
-    let haystack = format!("{} {} {} {}", row.name, row.label, row.summary, alt).to_lowercase();
+    let extra = format!(
+        "{} {} {}",
+        row.desktop_note.as_deref().unwrap_or(""),
+        row.startup_wm_class.as_deref().unwrap_or(""),
+        row.mime_types.join(" ")
+    );
+    let haystack = format!(
+        "{} {} {} {} {}",
+        row.name, row.label, row.summary, alt, extra
+    )
+    .to_lowercase();
     query.split_whitespace().all(|w| haystack.contains(w))
 }
 
@@ -275,6 +372,11 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
             }),
             status: r.status,
             label: r.label.clone(),
+            desktop_note: r.desktop_status_line(),
+            startup_wm_class: r.startup_wm_class.clone(),
+            mime_types: r.mime_types.clone(),
+            terminal: r.terminal,
+            wayland_ready: r.wayland_ready,
             summary: r.summary.clone(),
             alternative_installed: r.alternative.as_ref().and_then(|a| find_installed(&a.id)),
             alternative: r.alternative.clone(),
@@ -296,6 +398,11 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
             tested: None,
             status: Status::Unknown,
             label: label.into(),
+            desktop_note: None,
+            startup_wm_class: a.startup_wm_class.clone(),
+            mime_types: Vec::new(),
+            terminal: false,
+            wayland_ready: false,
             summary: summary.into(),
             alternative: None,
             alternative_installed: None,
@@ -481,6 +588,11 @@ mod tests {
                 tested: Some("Version 8.9, 64-bit".into()),
                 status: Status::Works,
                 label: "Works".into(),
+                desktop_note: Some("Desktop app · Opens associated files".into()),
+                startup_wm_class: Some("notepad++.exe".into()),
+                mime_types: vec!["text/plain".into()],
+                terminal: false,
+                wayland_ready: true,
                 summary: "Passed our checks.".into(),
                 alternative: None,
                 alternative_installed: None,
@@ -492,6 +604,11 @@ mod tests {
                 tested: Some("Version 1.0, 64-bit".into()),
                 status: Status::Unstable,
                 label: "Unstable".into(),
+                desktop_note: Some("Opens associated files".into()),
+                startup_wm_class: Some("oldeditor.exe".into()),
+                mime_types: vec!["application/pdf".into()],
+                terminal: false,
+                wayland_ready: false,
                 summary: "Crashes when exporting PDF.".into(),
                 alternative: Some(Alternative {
                     id: "npp".into(),
@@ -507,6 +624,11 @@ mod tests {
                 tested: None,
                 status: Status::Unknown,
                 label: NOT_TESTED.into(),
+                desktop_note: None,
+                startup_wm_class: None,
+                mime_types: Vec::new(),
+                terminal: false,
+                wayland_ready: false,
                 summary: "WCOS hasn't tested this app yet.".into(),
                 alternative: None,
                 alternative_installed: None,

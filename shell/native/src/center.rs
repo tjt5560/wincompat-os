@@ -164,6 +164,7 @@ impl Center {
         let alternative = r.alternative.as_ref().map(|a| a.line());
         let notes = [
             r.tested.as_deref(),
+            r.desktop_note.as_deref(),
             Some(r.summary.as_str()),
             alternative.as_deref(),
         ];

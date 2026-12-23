@@ -73,6 +73,33 @@ pub struct Record {
     pub version: String,
     pub summary: String,
     pub alternative: Option<Alternative>,
+    /// Normalized lowercase window class from `compat_center.json` (`StartupWMClass`).
+    pub startup_wm_class: Option<String>,
+    /// Validated MIME types the app can open, when declared in `compat_center.json`.
+    pub mime_types: Vec<String>,
+    /// Whether the app runs in a terminal rather than as a desktop window.
+    pub terminal: bool,
+    /// Whether Compat verified GUI desktop readiness for this app.
+    pub wayland_ready: bool,
+}
+
+impl Record {
+    /// Short plain-language desktop-integration summary for Compatibility Center and Start.
+    pub fn desktop_status_line(&self) -> Option<String> {
+        if self.terminal {
+            Some("Command-line app".into())
+        } else if self.wayland_ready {
+            if self.mime_types.is_empty() {
+                Some("Desktop app".into())
+            } else {
+                Some("Desktop app · Opens associated files".into())
+            }
+        } else if !self.mime_types.is_empty() {
+            Some("Opens associated files".into())
+        } else {
+            None
+        }
+    }
 }
 
 pub type Records = HashMap<String, Record>;
@@ -103,6 +130,66 @@ pub fn alternative(app: &Value) -> Option<Option<Alternative>> {
     })
 }
 
+fn optional_bool(obj: &Value, key: &str) -> Option<bool> {
+    match field(obj, key) {
+        None => Some(false),
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+fn valid_wm_class(raw: &str) -> Option<String> {
+    let cleaned = clean(raw, 128).trim().to_lowercase();
+    if cleaned.is_empty() || cleaned.contains('/') || cleaned.contains('\\') {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn valid_mime_type(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (ty, sub) = trimmed.split_once('/')?;
+    if ty.is_empty() || sub.is_empty() || sub.contains('/') || trimmed.len() > 128 {
+        return None;
+    }
+    let ok = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+' | b'_'))
+    };
+    if !ok(ty) || !ok(sub) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn optional_startup_wm_class(obj: &Value) -> Option<Option<String>> {
+    match field(obj, "startup_wm_class") {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Str(s)) => valid_wm_class(s).map(Some),
+        _ => None,
+    }
+}
+
+fn optional_mime_types(obj: &Value) -> Option<Vec<String>> {
+    match field(obj, "mime_types") {
+        None => Some(Vec::new()),
+        Some(Value::Arr(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::Str(s) = item else {
+                    return None;
+                };
+                let mime = valid_mime_type(s)?;
+                if !out.contains(&mime) {
+                    out.push(mime);
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 fn record(app: &Value) -> Option<(String, Record)> {
     let id = match field(app, "id") {
         Some(Value::Str(s)) if !s.is_empty() => s.clone(),
@@ -113,6 +200,10 @@ fn record(app: &Value) -> Option<(String, Record)> {
         _ => return None,
     };
     let alternative = alternative(app)?;
+    let startup_wm_class = optional_startup_wm_class(app)?;
+    let mime_types = optional_mime_types(app)?;
+    let terminal = optional_bool(app, "terminal")?;
+    let wayland_ready = optional_bool(app, "wayland_ready")?;
     Some((
         id,
         Record {
@@ -124,8 +215,37 @@ fn record(app: &Value) -> Option<(String, Record)> {
             summary: string(app, "summary", 240)?,
             // Only for an app with known problems, whatever the file says.
             alternative: alternative.filter(|_| status.has_problems()),
+            startup_wm_class,
+            mime_types,
+            terminal,
+            wayland_ready,
         },
     ))
+}
+
+/// Match a compositor window `app_id` against `compat_center.json` records by `startup_wm_class`.
+/// Refuses ambiguous matches (for example x64 + x86 builds sharing one executable name) unless
+/// `compat_id_hint` disambiguates them, and never guesses across mismatched classes.
+#[allow(dead_code)]
+pub fn match_window<'a>(
+    records: &'a Records,
+    app_id: &str,
+    compat_id_hint: Option<&str>,
+) -> Option<(&'a str, &'a Record)> {
+    let wanted = valid_wm_class(app_id)?;
+    if let Some(hint) = compat_id_hint {
+        let (id, rec) = records.get_key_value(hint)?;
+        return (rec.startup_wm_class.as_deref() == Some(wanted.as_str()))
+            .then_some((id.as_str(), rec));
+    }
+    let mut matches = records
+        .iter()
+        .filter(|(_, r)| r.startup_wm_class.as_deref() == Some(wanted.as_str()));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some((first.0.as_str(), first.1))
 }
 
 /// Read the whole file. One bad entry refuses the file: a wrong label is worse than none.
@@ -166,9 +286,68 @@ mod tests {
         let npp = &recs["notepadpp-x64-8.9.9.1"];
         assert_eq!((npp.status, npp.label.as_str()), (Status::Works, "Works"));
         assert_eq!(npp.version, "8.9.9.1");
+        assert_eq!(npp.startup_wm_class.as_deref(), Some("notepad++.exe"));
+        assert!(npp.mime_types.iter().any(|m| m == "text/plain"));
+        assert!(!npp.terminal);
+        assert!(npp.wayland_ready);
+        assert_eq!(
+            npp.desktop_status_line().as_deref(),
+            Some("Desktop app · Opens associated files")
+        );
+
+        let seven_zip = &recs["7zip-7za-x64-26.06"];
+        assert!(seven_zip.terminal);
+        assert!(!seven_zip.wayland_ready);
+        assert!(seven_zip.mime_types.is_empty());
+        assert_eq!(
+            seven_zip.desktop_status_line().as_deref(),
+            Some("Command-line app")
+        );
+
         for r in recs.values() {
             assert!(r.alternative.is_none() || r.status.has_problems());
+            assert!(r.startup_wm_class.is_some());
         }
+    }
+
+    #[test]
+    fn rejects_malformed_desktop_metadata_and_matches_windows_safely() {
+        let bad_mime = one("works", "null").replace(
+            r#""alternative": null"#,
+            r#""alternative": null, "mime_types": ["not-a-mime"]"#,
+        );
+        assert!(parse(&bad_mime).is_err());
+
+        let bad_wm = one("works", "null").replace(
+            r#""alternative": null"#,
+            r#""alternative": null, "startup_wm_class": "../evil.exe""#,
+        );
+        assert!(parse(&bad_wm).is_err());
+
+        let bad_flag = one("works", "null").replace(
+            r#""alternative": null"#,
+            r#""alternative": null, "wayland_ready": "yes""#,
+        );
+        assert!(parse(&bad_flag).is_err());
+
+        let recs = parse(REAL).expect("compat_center.json");
+        // Unique startup_wm_class matches directly.
+        let (id, rec) = match_window(&recs, "DB Browser for SQLite.exe", None)
+            .expect("unique GUI app should match case-insensitively");
+        assert_eq!(id, "sqlitebrowser-3.13.1-x86");
+        assert!(!rec.wayland_ready);
+
+        // Co-installed x64 + x86 Notepad++ share startup_wm_class: ambiguous without hint.
+        assert_eq!(match_window(&recs, "notepad++.exe", None), None);
+        let (id, _) = match_window(&recs, "notepad++.exe", Some("notepadpp-x64-8.9.9.1"))
+            .expect("explicit compat_id hint should disambiguate");
+        assert_eq!(id, "notepadpp-x64-8.9.9.1");
+
+        // Spoofed app_id with a valid hint must still be refused.
+        assert_eq!(
+            match_window(&recs, "spoofed.exe", Some("notepadpp-x64-8.9.9.1")),
+            None
+        );
     }
 
     #[test]
