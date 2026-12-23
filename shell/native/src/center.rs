@@ -169,6 +169,9 @@ impl Center {
         for note in notes.into_iter().flatten() {
             text.append(&wrapped("wcos-app-note", note));
         }
+        let quiet_note = wrapped("wcos-app-note", "");
+        quiet_note.set_visible(false);
+        text.append(&quiet_note);
 
         let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
         actions.set_valign(gtk::Align::Center);
@@ -188,19 +191,40 @@ impl Center {
             });
             actions.append(&open);
 
-            if app.command.is_some() {
+            if let Some((exe, _)) = app.command.clone() {
                 let unmute = gtk::Button::with_label("Unmute notices");
+                unmute.set_visible(false);
                 unmute.update_property(&[gtk::accessible::Property::Label(&format!(
                     "Unmute notices for {}",
                     r.name
                 ))]);
                 let launcher = self.launcher.clone();
+                let unmute_btn = unmute.clone();
+                let note_lbl = quiet_note.clone();
                 unmute.connect_clicked(move |_| {
                     if let Some(l) = launcher.upgrade() {
                         l.unmute(&app);
+                        unmute_btn.set_visible(false);
+                        note_lbl.set_visible(false);
                     }
                 });
                 actions.append(&unmute);
+
+                if let Some(l) = self.launcher.upgrade() {
+                    let badge_lbl = badge.clone();
+                    let note_lbl = quiet_note.clone();
+                    let unmute_btn = unmute.clone();
+                    l.query_status(&exe, move |report| {
+                        badge_lbl.set_text(&report.app.label);
+                        if let Some(summary) = report.prompt.quiet_summary() {
+                            note_lbl.set_text(&summary);
+                            note_lbl.set_visible(true);
+                        } else {
+                            note_lbl.set_visible(false);
+                        }
+                        unmute_btn.set_visible(report.prompt.muted);
+                    });
+                }
             }
         }
         if let (Some(alt), Some(alt_app)) = (&r.alternative, r.alternative_installed.clone()) {

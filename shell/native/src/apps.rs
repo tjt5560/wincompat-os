@@ -2,6 +2,7 @@
 //! The apps in Start and how search orders them. Plain Rust, no GTK.
 
 use crate::compat::{Alternative, Record, Records, Status, NOT_TESTED, UNAVAILABLE};
+use crate::events::StatusReport;
 
 /// One app from an XDG desktop entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,10 +27,22 @@ pub struct Notes {
     /// Only for an app with known problems.
     pub summary: Option<String>,
     pub alternative: Option<String>,
+    /// Calm muted / repeated-crash line from `wcos-open status EXE`, when noteworthy.
+    pub quiet_note: Option<String>,
 }
 
+#[cfg(test)]
 /// `records` is None when Compat's file can't be used.
 pub fn notes(app: &App, records: Option<&Records>) -> Option<Notes> {
+    notes_with_status(app, records, None)
+}
+
+/// Start notes enriched with an optional live `wcos-open status EXE` report.
+pub fn notes_with_status(
+    app: &App,
+    records: Option<&Records>,
+    status: Option<&StatusReport>,
+) -> Option<Notes> {
     if !app.windows {
         return None;
     }
@@ -37,19 +50,34 @@ pub fn notes(app: &App, records: Option<&Records>) -> Option<Notes> {
         label: label.to_string(),
         summary: None,
         alternative: None,
+        quiet_note: None,
     };
-    let Some(records) = records else {
-        return Some(plain(UNAVAILABLE));
+    let mut base = match records {
+        None => plain(UNAVAILABLE),
+        Some(records) => {
+            let found: Option<&Record> = app.compat_id.as_ref().and_then(|id| records.get(id));
+            match found {
+                None => plain(NOT_TESTED),
+                Some(r) => Notes {
+                    label: r.label.clone(),
+                    summary: Some(r.summary.clone()).filter(|_| r.status.has_problems()),
+                    alternative: r.alternative.as_ref().map(Alternative::line),
+                    quiet_note: None,
+                },
+            }
+        }
     };
-    let found: Option<&Record> = app.compat_id.as_ref().and_then(|id| records.get(id));
-    Some(match found {
-        None => plain(NOT_TESTED),
-        Some(r) => Notes {
-            label: r.label.clone(),
-            summary: Some(r.summary.clone()).filter(|_| r.status.has_problems()),
-            alternative: r.alternative.as_ref().map(Alternative::line),
-        },
-    })
+    if let Some(report) = status {
+        base.label = report.app.label.clone();
+        if base.summary.is_none() && report.prompt.will_ask {
+            base.summary = Some(report.app.summary.clone());
+        }
+        if base.alternative.is_none() {
+            base.alternative = report.app.alternative.as_ref().map(Alternative::line);
+        }
+        base.quiet_note = report.prompt.quiet_summary();
+    }
+    Some(base)
 }
 
 /// An app with its text ready for searching, so a keystroke doesn't fold every name again.
@@ -501,6 +529,49 @@ mod tests {
         assert_eq!(
             center_summary_line(&rows, 1),
             "Showing 1 of 3 apps (2 installed)"
+        );
+    }
+
+    #[test]
+    fn notes_with_status_enriches_badge_and_quiet_prompt_note() {
+        use crate::events::{AppFacts, PromptStatus, StatusReport};
+
+        let mut app = App {
+            id: "tool.desktop".into(),
+            name: "Tool".into(),
+            windows: true,
+            ..App::default()
+        };
+        let report = StatusReport {
+            app: AppFacts {
+                compat_id: Some("tool-1".into()),
+                name: "Tool".into(),
+                label: "Unstable".into(),
+                summary: "Crashes on open.".into(),
+                alternative: None,
+            },
+            prompt: PromptStatus {
+                will_ask: true,
+                muted: false,
+                asked_status: None,
+                noticed_status: Some("unstable".into()),
+                recent_crashes: 2,
+                crash_window_sec: 600,
+                crash_limit: 2,
+            },
+        };
+        let n = notes_with_status(&app, Some(&Records::new()), Some(&report)).unwrap();
+        assert_eq!(n.label, "Unstable");
+        assert_eq!(n.summary.as_deref(), Some("Crashes on open."));
+        assert_eq!(
+            n.quiet_note.as_deref(),
+            Some("Closed unexpectedly recently (2 times).")
+        );
+
+        app.windows = false;
+        assert_eq!(
+            notes_with_status(&app, Some(&Records::new()), Some(&report)),
+            None
         );
     }
 }

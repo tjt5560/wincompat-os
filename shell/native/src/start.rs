@@ -4,6 +4,7 @@
 //! The list is virtual (GtkListView), so a long app list costs only the rows on screen.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -14,6 +15,7 @@ use gtk4::{gdk, gio, glib};
 use crate::apps::{self, App, Indexed};
 use crate::center;
 use crate::compat::{self, Records};
+use crate::events::StatusReport;
 use crate::launch::Launcher;
 use crate::security_panel;
 use crate::text::clean;
@@ -33,6 +35,7 @@ pub struct StartList {
     message: gtk::Label,
     apps: Rc<RefCell<Vec<Indexed>>>,
     records: Rc<RefCell<Option<Records>>>,
+    statuses: Rc<RefCell<HashMap<String, StatusReport>>>,
     /// An app was added or removed since the list was read.
     stale: Cell<bool>,
     launcher: Rc<Launcher>,
@@ -190,6 +193,7 @@ impl StartList {
 
         let apps: Rc<RefCell<Vec<Indexed>>> = Rc::default();
         let records: Rc<RefCell<Option<Records>>> = Rc::default();
+        let statuses: Rc<RefCell<HashMap<String, StatusReport>>> = Rc::default();
         let model = gio::ListStore::new::<glib::BoxedAnyObject>();
         let chosen = gtk::SingleSelection::new(Some(model.clone()));
         let factory = gtk::SignalListItemFactory::new();
@@ -199,13 +203,13 @@ impl StartList {
             };
             let row = gtk::Box::new(gtk::Orientation::Vertical, 1);
             row.append(&small_label("wcos-app-name"));
-            for _ in 0..3 {
+            for _ in 0..4 {
                 row.append(&small_label("wcos-app-note"));
             }
             item.set_child(Some(&row));
         });
         {
-            let (apps, records) = (apps.clone(), records.clone());
+            let (apps, records, statuses) = (apps.clone(), records.clone(), statuses.clone());
             factory.connect_bind(move |_, item| {
                 let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                     return;
@@ -220,12 +224,24 @@ impl StartList {
                 let Some(entry) = apps.get(*obj.borrow::<usize>()) else {
                     return;
                 };
-                let notes = apps::notes(&entry.app, records.borrow().as_ref());
-                let (label, summary, alternative) = match notes {
-                    Some(n) => (Some(n.label), n.summary, n.alternative),
-                    None => (None, None, None),
+                let statuses = statuses.borrow();
+                let status = entry
+                    .app
+                    .command
+                    .as_ref()
+                    .and_then(|(exe, _)| statuses.get(exe));
+                let notes = apps::notes_with_status(&entry.app, records.borrow().as_ref(), status);
+                let (label, summary, alternative, quiet_note) = match notes {
+                    Some(n) => (Some(n.label), n.summary, n.alternative, n.quiet_note),
+                    None => (None, None, None, None),
                 };
-                let lines = [Some(entry.app.name.clone()), label, summary, alternative];
+                let lines = [
+                    Some(entry.app.name.clone()),
+                    label,
+                    summary,
+                    alternative,
+                    quiet_note,
+                ];
                 let mut child = row.first_child();
                 for line in &lines {
                     let Some(l) = child.and_downcast::<gtk::Label>() else {
@@ -266,6 +282,7 @@ impl StartList {
             message,
             apps,
             records,
+            statuses,
             stale: Cell::new(true),
             launcher,
             open_security: Box::new(open_security),
@@ -336,6 +353,32 @@ impl StartList {
         }
         self.search.set_text("");
         self.show_matches();
+        self.refresh_statuses();
+    }
+
+    fn refresh_statuses(&self) {
+        let exes: Vec<String> = self
+            .apps
+            .borrow()
+            .iter()
+            .filter_map(|e| e.app.command.as_ref().map(|(exe, _)| exe.clone()))
+            .collect();
+        for exe in exes {
+            let statuses = self.statuses.clone();
+            let model = self.model.clone();
+            let key = exe.clone();
+            self.launcher.query_status(&exe, move |report| {
+                let changed = statuses.borrow().get(&key) != Some(&report);
+                if changed {
+                    statuses.borrow_mut().insert(key.clone(), report);
+                    // Re-bind visible rows without resetting the user's query or selection.
+                    let n = model.n_items();
+                    if n > 0 {
+                        model.items_changed(0, n, n);
+                    }
+                }
+            });
+        }
     }
 
     fn show_matches(&self) {

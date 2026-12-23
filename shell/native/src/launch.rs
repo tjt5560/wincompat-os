@@ -12,7 +12,7 @@ use gtk4::{gdk, gio, glib};
 
 use crate::apps::App;
 use crate::center::Center;
-use crate::events::{self, Action, Card, Event};
+use crate::events::{self, Action, Card, Event, StatusReport};
 use crate::geometry::Edge;
 use crate::notice::{Notice, Notices};
 use crate::pinned::PinnedApp;
@@ -239,6 +239,41 @@ impl Launcher {
             }
             _ => {}
         }
+    }
+
+    /// Query Compat's read-only `wcos-open status EXE` contract asynchronously (never starts the
+    /// app or touches state files) and invoke `on_ready` on the GTK main loop if a valid status
+    /// line is returned.
+    pub fn query_status(&self, exe: &str, on_ready: impl Fn(StatusReport) + 'static) {
+        let program = wcos_open();
+        let argv = [OsStr::new(&program), OsStr::new("status"), OsStr::new(exe)];
+        let Ok(process) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) else {
+            return;
+        };
+        glib::spawn_future_local(async move {
+            let mut found = None;
+            if let Some(out) = process.stdout_pipe() {
+                let mut lines = events::Lines::default();
+                while let Ok(bytes) = out.read_bytes_future(4096, glib::Priority::DEFAULT).await {
+                    if bytes.is_empty() {
+                        break;
+                    }
+                    for line in lines.push(&bytes) {
+                        if let Some(report) = events::parse_status(&line) {
+                            found = Some(report);
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            let _ = process.wait_future().await;
+            if let Some(report) = found {
+                on_ready(report);
+            }
+        });
     }
 
     /// Turn compatibility and crash notices back on for an app.

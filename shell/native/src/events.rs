@@ -35,6 +35,51 @@ pub enum Event {
     },
     /// Answer to CHECK_SIGNAL; None if it can't tell.
     Responding(Option<bool>),
+    /// Read-only status badge & quiet repeated-crash prompt state from `wcos-open status EXE`.
+    Status(StatusReport),
+}
+
+/// Quiet-prompt and recent-crash state reported by `wcos-open status EXE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptStatus {
+    pub will_ask: bool,
+    pub muted: bool,
+    pub asked_status: Option<String>,
+    pub noticed_status: Option<String>,
+    pub recent_crashes: u32,
+    pub crash_window_sec: u32,
+    pub crash_limit: u32,
+}
+
+impl PromptStatus {
+    /// Calm single-line note for Compatibility Center / Start rows, or None when nothing needs
+    /// mentioning.
+    pub fn quiet_summary(&self) -> Option<String> {
+        if self.muted {
+            Some("Notices muted for this app.".into())
+        } else if self.crash_limit > 0 && self.recent_crashes >= self.crash_limit {
+            Some(format!(
+                "Closed unexpectedly recently ({} times).",
+                self.recent_crashes
+            ))
+        } else if self.recent_crashes == 1 {
+            Some("Closed unexpectedly once recently.".into())
+        } else if self.recent_crashes > 1 {
+            Some(format!(
+                "Closed unexpectedly recently ({} times).",
+                self.recent_crashes
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Structured status badge + quiet-prompt contract emitted by `wcos-open status EXE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusReport {
+    pub app: AppFacts,
+    pub prompt: PromptStatus,
 }
 
 /// Asks a running `wcos-open` whether its app still answers (SIGUSR1).
@@ -105,6 +150,50 @@ impl Lines {
     }
 }
 
+fn opt_str(obj: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match compat::field(obj, key)? {
+        Value::Null => Some(None),
+        Value::Str(_) => Some(compat::string(obj, key, max)),
+        _ => None,
+    }
+}
+
+fn nonneg_u32(obj: &Value, key: &str) -> Option<u32> {
+    match compat::field(obj, key)? {
+        Value::Int(Some(n)) if *n >= 0 => u32::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+fn prompt_status(event: &Value) -> Option<PromptStatus> {
+    let p = compat::field(event, "prompt")?;
+    let will_ask = match compat::field(p, "will_ask")? {
+        Value::Bool(b) => *b,
+        _ => return None,
+    };
+    let muted = match compat::field(p, "muted")? {
+        Value::Bool(b) => *b,
+        _ => return None,
+    };
+    Some(PromptStatus {
+        will_ask,
+        muted,
+        asked_status: opt_str(p, "asked_status", 40)?,
+        noticed_status: opt_str(p, "noticed_status", 40)?,
+        recent_crashes: nonneg_u32(p, "recent_crashes")?,
+        crash_window_sec: nonneg_u32(p, "crash_window_sec")?,
+        crash_limit: nonneg_u32(p, "crash_limit")?,
+    })
+}
+
+/// Parse one read-only `wcos-open status EXE` JSON line.
+pub fn parse_status(line: &str) -> Option<StatusReport> {
+    match parse(line) {
+        Some(Event::Status(report)) => Some(report),
+        _ => None,
+    }
+}
+
 fn facts(event: &Value) -> Option<AppFacts> {
     let app = compat::field(event, "app")?;
     Some(AppFacts {
@@ -140,6 +229,10 @@ pub fn parse(line: &str) -> Option<Event> {
                 _ => None,
             })),
             "not-started" => Some(Event::NotStarted { file: file() }),
+            "status" => Some(Event::Status(StatusReport {
+                app: facts(&v)?,
+                prompt: prompt_status(&v)?,
+            })),
             _ => None,
         },
         _ => None,
@@ -176,7 +269,7 @@ pub fn card(event: Event) -> Option<Card> {
             about(app, title, vec![text], vec![Action::TryAnyway], vec![Action::Mute, Action::Dismiss])
         }
         // The window's own title is needed for "isn't responding"; see `still_open`.
-        Event::Ended(_, None) | Event::Responding(_) => return None,
+        Event::Ended(_, None) | Event::Responding(_) | Event::Status(_) => return None,
         Event::Blocked { file, no_display } => Card {
             lines: vec![if no_display {
                 "This app can't open because its connection to the desktop isn't ready. Try again, or sign out and back in."
@@ -338,5 +431,53 @@ mod tests {
             assert_eq!(show(bad), None, "{bad}");
         }
         assert!(show(r#"{"event":"not-started","file":"a.exe","code":2}"#).is_some());
+    }
+
+    #[test]
+    fn status_contract_parses_quiet_prompt_and_never_pops_a_card() {
+        let line = format!(
+            r#"{{"event":"status",{APP},"prompt":{{"will_ask":true,"muted":false,"asked_status":null,"noticed_status":"unstable","recent_crashes":2,"crash_window_sec":600,"crash_limit":2}}}}"#
+        );
+        let report = parse_status(&line).expect("valid status line");
+        assert_eq!(report.app.compat_id.as_deref(), Some("db-1"));
+        assert_eq!(report.app.label, "Unstable");
+        assert!(report.prompt.will_ask);
+        assert!(!report.prompt.muted);
+        assert_eq!(report.prompt.asked_status, None);
+        assert_eq!(report.prompt.noticed_status.as_deref(), Some("unstable"));
+        assert_eq!(report.prompt.recent_crashes, 2);
+        assert_eq!(
+            report.prompt.quiet_summary().as_deref(),
+            Some("Closed unexpectedly recently (2 times).")
+        );
+        // Read-only status queries never spawn a popup card.
+        assert_eq!(show(&line), None);
+
+        let muted = PromptStatus {
+            muted: true,
+            ..report.prompt.clone()
+        };
+        assert_eq!(
+            muted.quiet_summary().as_deref(),
+            Some("Notices muted for this app.")
+        );
+        let clean = PromptStatus {
+            muted: false,
+            recent_crashes: 0,
+            ..report.prompt
+        };
+        assert_eq!(clean.quiet_summary(), None);
+
+        for bad in [
+            format!(r#"{{"event":"status",{APP}}}"#),
+            format!(
+                r#"{{"event":"status",{APP},"prompt":{{"will_ask":"yes","muted":false,"asked_status":null,"noticed_status":null,"recent_crashes":0,"crash_window_sec":600,"crash_limit":2}}}}"#
+            ),
+            format!(
+                r#"{{"event":"status",{APP},"prompt":{{"will_ask":false,"muted":false,"asked_status":null,"noticed_status":null,"recent_crashes":-1,"crash_window_sec":600,"crash_limit":2}}}}"#
+            ),
+        ] {
+            assert_eq!(parse_status(&bad), None, "{bad}");
+        }
     }
 }
