@@ -356,5 +356,108 @@ class TestUnits(unittest.TestCase):
         self.assertNotIn("wcos-update-", p.stderr)
 
 
+
+class TestZeroPiiAndOptOutEdgeCases(Base):
+    """Hardening tests for opt-out/install-request races, mid-download opt-out, and zero-PII downloads."""
+
+    def test_install_command_in_off_mode_and_stale_request_file_stay_silent(self):
+        self.mirror()
+        self.assertEqual(self.cli("off")[0], 0)
+        rc, out = self.cli("install")
+        self.assertEqual((rc, out["state"]), (0, "off"))
+        self.assertFalse(os.path.exists(os.path.join(self.setting, u.REQUEST_NAME)))
+        self.assertSilent()
+
+        # Even if a stale 'requested' marker exists when mode is 'off', run must make zero network calls.
+        with open(os.path.join(self.setting, u.REQUEST_NAME), "w", encoding="utf-8") as f:
+            f.write("")
+        rc, out = self.cli("run")
+        self.assertEqual((rc, out["state"]), (0, "off"))
+        self.assertFalse(os.path.exists(os.path.join(self.setting, u.REQUEST_NAME)))
+        self.assertSilent()
+
+    def test_manual_install_request_runs_once_then_returns_silent(self):
+        self.mirror()
+        self.assertEqual(self.cli("manual")[0], 0)
+        rc, out = self.cli("install")
+        self.assertEqual((rc, out["state"]), (0, "requested"))
+        self.assertSilent()
+        rc, out = self.cli("run")
+        self.assertEqual((rc, out["state"]), (0, "update_available"))
+        self.assertEqual(self.server.connections, 2)
+        # Second run with no new request must be silent.
+        del self.server.requests[:]
+        self.server.connections = 0
+        rc, out = self.cli("run")
+        self.assertEqual((rc, out["state"]), (0, "manual"))
+        self.assertSilent()
+
+    def test_opt_out_mid_download_aborts_and_cleans_staging(self):
+        self.mirror()
+        dl_dir = os.path.join(self.dir, "dl")
+        os.mkdir(dl_dir)
+        fetched = []
+
+        def fake_get(source, name, limit):
+            fetched.append(name)
+            with open(os.path.join(self.www, name), "rb") as f:
+                data = f.read()
+            # Flip setting to 'off' right after manifest.json is fetched, before downloading rule files.
+            if name == "manifest.json":
+                u.change_setting(self.setting, "off")
+            return data
+
+        out = u.check(self.setting, self.store, self.keys, get=fake_get, download_dir=dl_dir)
+        self.assertEqual(out["state"], "setting_changed")
+        self.assertEqual(fetched, ["manifest.sig", "manifest.json"])
+        self.assertFalse(os.path.exists(os.path.join(dl_dir, "ready")))
+        self.assertFalse(os.path.exists(os.path.join(dl_dir, "set")))
+
+    def test_download_requests_are_identical_zero_pii_and_reject_overlong_or_non_ascii_urls(self):
+        self.mirror()
+        dl_a = os.path.join(self.dir, "dl_a")
+        dl_b = os.path.join(self.dir, "dl_b")
+        os.mkdir(dl_a)
+        os.mkdir(dl_b)
+
+        seen = []
+        for who, tz, seq, dl in (
+            ("canary-user-one", "Pacific/Auckland", 0, dl_a),
+            ("canary-user-two", "America/Toronto", 4, dl_b),
+        ):
+            self.installed(seq)
+            del self.server.requests[:]
+            env = {
+                "USER": who,
+                "LOGNAME": who,
+                "HOSTNAME": f"{who}-host",
+                "TZ": tz,
+                "LANG": "fr_CA.UTF-8",
+                "https_proxy": "http://127.0.0.1:9",
+            }
+            rc, out = self.cli("run", "--download-dir", dl, env=env)
+            self.assertEqual((rc, out["state"]), (0, "downloaded"))
+            self.assertTrue(os.path.exists(os.path.join(dl, "ready")))
+            seen.append(list(self.server.requests))
+            for req in self.server.requests:
+                self.assertNotIn(who.encode(), req)
+                self.assertNotIn(b"Cookie:", req)
+                self.assertNotIn(b"If-None-Match:", req)
+                self.assertIn(b"User-Agent: WCOS-Update-Check\r\n", req)
+        # All requests (manifest + every definition file) are byte-for-byte identical across users & installed versions.
+        self.assertEqual(seen[0], seen[1])
+        self.assertGreater(len(seen[0]), 2)
+
+        # Overlong (>512 chars), non-ASCII, and bracketed/query URLs are rejected without network calls.
+        for bad in (
+            "https://localhost/" + "a" * 510,
+            "https://localhöst/defs",
+            "https://[::1]/defs",
+            "https://localhost/defs?token=1",
+        ):
+            rc, out = self.cli("mirror", bad)
+            self.assertEqual((rc, out.get("code")), (2, "bad_source"), bad)
+            self.assertEqual(self.net, [])
+
 if __name__ == "__main__":
     unittest.main()

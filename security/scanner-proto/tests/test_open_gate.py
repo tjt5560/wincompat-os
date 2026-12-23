@@ -793,5 +793,119 @@ class OpenGateDeadlockAndDiagnosticsTests(GateTestBase):
             og._path_on_marked_fs("/var/lib/wcos/gate-pending.json", ("/run",), stat_fn=fake_stat)
         )
 
+    def test_defer_open_restart_guard_skips_disk_open_and_stays_fail_closed(self):
+        pfile = os.path.join(self.d, "deferred_pending.json")
+        dlog = os.path.join(self.d, "deferred_deny.jsonl")
+        bad_pe = self._make_file("defer_bad.exe", b"MZ\x90\x00" + _eicar_bytes())
+        srv = FakeBrokerServer(
+            self.sock_path,
+            lambda _o, _d: {"v": 1, "verdict": "malicious", "defs_version": "v1", "detections": [{"name": "EICAR"}]},
+        )
+        self.addCleanup(srv.close)
+        gate = self._make_gate(
+            pending_file=pfile,
+            deny_log=dlog,
+            defer_pending_open=True,
+            defer_deny_log_open=True,
+        )
+        self.addCleanup(gate.close)
+
+        self.assertFalse(os.path.exists(pfile))
+        self.assertFalse(os.path.exists(dlog))
+        fd = self._send_event(bad_pe)
+        self._pump(gate, 1)
+        self.assertEqual(self.responses, [(fd, og.FAN_DENY)])
+        self.assertEqual(gate.denied_events[-1]["reason"], "malicious")
+        self.assertFalse(os.path.exists(pfile))
+        self.assertFalse(os.path.exists(dlog))
+
+    def test_inherited_pending_and_deny_log_fds_survive_gate_close(self):
+        pfile = os.path.join(self.d, "inh_pending.json")
+        dlog = os.path.join(self.d, "inh_deny.jsonl")
+        with open(pfile, "w", encoding="utf-8") as f:
+            json.dump([91, 92], f)
+        p_fd = os.open(pfile, os.O_RDWR | os.O_CLOEXEC)
+        d_fd = os.open(dlog, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+        self.addCleanup(os.close, p_fd)
+        self.addCleanup(os.close, d_fd)
+
+        gate = self._make_gate(pending_fd=p_fd, deny_log_fd=d_fd)
+        n = gate.deny_leftover_pending()
+        self.assertEqual(n, 2)
+        self.assertEqual(self.responses, [(91, og.FAN_DENY), (92, og.FAN_DENY)])
+        gate.close()
+
+        # Inherited fds are owned by systemd FDSTORE, so gate.close() must leave them open.
+        self.assertEqual(json.loads(os.pread(p_fd, 4096, 0).decode("utf-8")), [])
+        with open(dlog, "r", encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual([r["reason"] for r in rows], ["scanner_down", "scanner_down"])
+
+    def test_sel_register_emfile_and_bg_emfile_fail_closed_cleanly(self):
+        import errno
+        from unittest import mock
+
+        pe_perm = self._make_file("reg_fail.exe", b"MZ\x90\x00REGFAIL")
+        pe_bg = self._make_file("bg_fail.exe", b"MZ\x90\x00BGFAIL")
+        pfile = os.path.join(self.d, "reg_pending.json")
+
+        srv = FakeBrokerServer(self.sock_path, lambda _o, _d: {"v": 1, "verdict": "clean", "defs_version": "v1"})
+        self.addCleanup(srv.close)
+        gate = self._make_gate(pending_file=pfile, deadline_s=1.0)
+        self.addCleanup(gate.close)
+
+        # 1. sel.register OSError(EMFILE) on FAN_OPEN_PERM -> FAN_DENY, pending cleared, sock & fd closed
+        fd_perm = self._send_event(pe_perm, pid=4242)
+        with mock.patch.object(gate.sel, "register", side_effect=OSError(errno.EMFILE, "Too many open files")):
+            self._pump(gate, 1)
+        self.assertEqual(self.responses, [(fd_perm, og.FAN_DENY)])
+        self.assertEqual(gate.stats["deny_scanner_down"], 1)
+        self.assertEqual(gate.pending_store.load_leftovers(), [])
+        self.assertEqual(len(gate.in_flight), 0)
+
+        # 2. socket.socket OSError(EMFILE) on background FAN_CLOSE_WRITE -> bg_error, no FAN_DENY, no crash
+        fd_bg = os.open(pe_bg, os.O_RDONLY)
+        os.write(self.fan_w, _pack_event(og.FAN_CLOSE_WRITE, fd_bg, 4242))
+        with mock.patch("wcos_open_gate.socket.socket", side_effect=OSError(errno.EMFILE, "Too many open files")):
+            gate.step(timeout=0.1)
+        self.assertEqual(gate.stats["bg_error"], 1)
+        self.assertEqual(gate.bg_count, 0)
+        self.assertEqual(len(self.responses), 1)
+
+    def test_slow_background_scan_logs_bg_true_without_denial(self):
+        deny_log = os.path.join(self.d, "bg_slow_deny.jsonl")
+        pe_bg = self._make_file("bg_slow.exe", b"MZ\x90\x00BG_SLOW")
+
+        def handler(_o, _d):
+            time.sleep(0.07)
+            return {"v": 1, "verdict": "clean", "defs_version": "v1"}
+
+        srv = FakeBrokerServer(self.sock_path, handler)
+        self.addCleanup(srv.close)
+        gate = self._make_gate(deadline_s=1.0, slow_warn_s=0.04, deny_log=deny_log)
+        self.addCleanup(gate.close)
+
+        fd_bg = os.open(pe_bg, os.O_RDONLY)
+        os.write(self.fan_w, _pack_event(og.FAN_CLOSE_WRITE, fd_bg, 4242))
+        end = time.monotonic() + 2.0
+        while gate.stats["bg_clean"] < 1 and time.monotonic() < end:
+            gate.step(timeout=0.02)
+        self.assertEqual(gate.stats["bg_clean"], 1)
+        self.assertEqual(gate.stats["slow_scans"], 1)
+        self.assertTrue(gate.slow_events[0]["bg"])
+        self.assertEqual(gate.slow_events[0]["action"], "slow_scan")
+        self.assertEqual(gate.denied_events, [])
+        with open(deny_log, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "")
+
+    def test_gate_config_slow_warn_s_validation(self):
+        c0 = og.GateConfig.parse(b'{"slow_warn_s": 0}')
+        self.assertEqual(c0.slow_warn_s, 0.0)
+        c1 = og.GateConfig.parse(b'{"slow_warn_s": 1.25}')
+        self.assertEqual(c1.slow_warn_s, 1.25)
+        for bad in (b'{"slow_warn_s": -0.1}', b'{"slow_warn_s": true}', b'{"slow_warn_s": "1"}'):
+            with self.assertRaises(ValueError):
+                og.GateConfig.parse(bad)
+
 if __name__ == "__main__":
     unittest.main()
