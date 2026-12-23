@@ -123,5 +123,33 @@ class TestPhase4GuestHarness(unittest.TestCase):
             self.assertIn("exit1_ipc_loss_fail_closed", v3["missing_checks"])
 
 
+    def test_parse_status_reply_matches_broker_contract(self):
+        ok, eng, defs = guest.parse_status_reply({"engine": "ready", "defs_version": "2026.12.22.1"})
+        self.assertTrue(ok)
+        self.assertEqual((eng, defs), ("ready", "2026.12.22.1"))
+        # Reject legacy/wrong keys or degraded/empty values
+        self.assertFalse(guest.parse_status_reply({"State": "ready", "DefsVersion": "1"})[0])
+        self.assertFalse(guest.parse_status_reply({"engine": "blocked", "defs_version": "1"})[0])
+        self.assertFalse(guest.parse_status_reply({"engine": "ready", "defs_version": ""})[0])
+
+    def test_build_scan_cli_cmd_runs_clean_and_eicar(self):
+        scan_cli = HERE.parent / "wcos_scan.py"
+        rules_dir = HERE.parent / "rules"
+        with tempfile.TemporaryDirectory() as tmp:
+            clean = pathlib.Path(tmp) / "clean.bin"
+            eicar = pathlib.Path(tmp) / "eicar.com"
+            clean.write_bytes(b"MZ harmless unit test payload\n")
+            eicar.write_bytes(guest.make_eicar_bytes())
+            cp_c = subprocess.run(
+                guest.build_scan_cli_cmd(clean, scan_cli=scan_cli, rules_dir=rules_dir),
+                capture_output=True, text=True, check=False, timeout=30,
+            )
+            cp_e = subprocess.run(
+                guest.build_scan_cli_cmd(eicar, scan_cli=scan_cli, rules_dir=rules_dir),
+                capture_output=True, text=True, check=False, timeout=30,
+            )
+            self.assertEqual(cp_c.returncode, 0, cp_c.stderr)
+            self.assertEqual(cp_e.returncode, 1, cp_e.stderr)
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SP = HERE.parent
@@ -97,6 +98,31 @@ class TestUpdatePrivacyHarness(unittest.TestCase):
             v3 = json.loads((d / "verdict.json").read_text(encoding="utf-8"))
             self.assertIn("systemd-units-present", v3["missing_checks"])
 
+
+    def test_staged_fixtures_run_without_openssl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage_dir = pathlib.Path(tmp) / "stage"
+            driver.stage_extra_units(stage_dir)
+            fixtures = stage_dir / "usr/local/share/wcos-update-privacy/fixtures"
+            self.assertTrue((fixtures / "cert.pem").is_file())
+            self.assertTrue((fixtures / "cert.key").is_file())
+            self.assertTrue((fixtures / "files/manifest.json").is_file())
+            self.assertTrue((fixtures / "files/manifest.sig").is_file())
+            self.assertFalse((fixtures / "ed25519.priv").exists())
+            svc = (stage_dir / "etc/systemd/system/wcos-update-privacy-test.service").read_text(encoding="utf-8")
+            self.assertIn("--fixtures /usr/local/share/wcos-update-privacy/fixtures", svc)
+
+            real_run = subprocess.run
+
+            def forbid_openssl(cmd, *args, **kwargs):
+                if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]) == "openssl":
+                    raise FileNotFoundError(2, "No such file or directory", "openssl")
+                return real_run(cmd, *args, **kwargs)
+
+            prog = str(HERE.parent / "wcos_update_check.py")
+            with mock.patch("subprocess.run", side_effect=forbid_openssl):
+                rc = driver.guest.run_suite(prog, guest_mode=False, fixtures_dir=fixtures)
+            self.assertEqual(rc, 0)
 
 if __name__ == "__main__":
     unittest.main()

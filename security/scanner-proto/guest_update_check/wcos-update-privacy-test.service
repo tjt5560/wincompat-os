@@ -5,7 +5,7 @@ Before=wcos-selftest.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/wcos-update-privacy-guest
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/wcos-update-privacy-guest --fixtures /usr/local/share/wcos-update-privacy/fixtures
 StandardOutput=journal+console
 StandardError=journal+console
 TimeoutStartSec=90

@@ -183,15 +183,6 @@ async def main():
     bus = MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=True)
     await bus.connect()
     try:
-        st_rep = await bus.call(Message(
-            destination="org.wcos.Security1",
-            path="/org/wcos/Security1",
-            interface="org.wcos.Security1",
-            member="GetStatus",
-        ))
-        status = {}
-        if st_rep.message_type != MessageType.ERROR and st_rep.body:
-            status = {k: v.value for k, v in st_rep.body[0].items()}
         fd = os.open(p, os.O_RDONLY)
         try:
             ctx = {
@@ -210,10 +201,10 @@ async def main():
         finally:
             os.close(fd)
         if rep.message_type == MessageType.ERROR:
-            print(json.dumps({"error": rep.error_name, "body": rep.body, "status": status}))
+            print(json.dumps({"error": rep.error_name, "body": rep.body}))
             return 2
         res = {k: v.value for k, v in rep.body[0].items()}
-        print(json.dumps({"result": res, "status": status}))
+        print(json.dumps({"result": res}))
         return 0
     finally:
         bus.disconnect()
@@ -243,6 +234,78 @@ finally:
 print("allowed")
 sys.exit(0)
 """
+
+
+_DBUS_STATUS_SNIPPET = r"""
+import asyncio, json, sys
+from dbus_next import BusType, Message, MessageType
+from dbus_next.aio import MessageBus
+
+async def main():
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        rep = await bus.call(Message(
+            destination="org.wcos.Security1",
+            path="/org/wcos/Security1",
+            interface="org.wcos.Security1",
+            member="GetStatus",
+        ))
+        if rep.message_type == MessageType.ERROR or not rep.body:
+            print(json.dumps({"error": getattr(rep, "error_name", "unknown")}))
+            return 2
+        status = {k: v.value for k, v in rep.body[0].items()}
+        print(json.dumps({"status": status}))
+        return 0
+    finally:
+        bus.disconnect()
+
+sys.exit(asyncio.run(main()))
+"""
+
+
+def parse_status_reply(status: dict[str, Any]) -> tuple[bool, Any, Any]:
+    """Validate broker GetStatus fields per docs/contracts/security-broker.md."""
+    engine = status.get("engine")
+    defs_version = status.get("defs_version")
+    ok = engine == "ready" and isinstance(defs_version, str) and bool(defs_version.strip())
+    return ok, engine, defs_version
+
+
+def build_scan_cli_cmd(
+    target: pathlib.Path,
+    *,
+    scan_cli: pathlib.Path = SCAN_CLI,
+    rules_dir: pathlib.Path = RULES_DIR,
+) -> list[str]:
+    """Build the standalone wcos_scan.py CLI invocation (`wcos_scan.py scan ...`)."""
+    return [
+        sys.executable,
+        "-B",
+        str(scan_cli),
+        "scan",
+        "--rules",
+        str(rules_dir),
+        "--hashes",
+        str(rules_dir / "hashes.json"),
+        "--json",
+        str(target),
+    ]
+
+
+def _dbus_get_status_as_root() -> tuple[int, dict[str, Any], str]:
+    cp = subprocess.run(
+        [sys.executable, "-B", "-c", _DBUS_STATUS_SNIPPET],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    raw = cp.stdout.strip()
+    try:
+        data = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        data = {"raw_stdout": raw, "raw_stderr": cp.stderr.strip()}
+    return cp.returncode, data, cp.stderr.strip()
 
 
 def _dbus_scan_as_app(path: pathlib.Path) -> tuple[int, dict[str, Any], str]:
@@ -277,40 +340,32 @@ def run_guest_suite() -> int:
     os.chmod(eicar_file, 0o644)
 
     try:
-        # --- Exit 2a: D-Bus broker Scan + GetStatus as wcos-app ---
+        # --- Exit 2a: D-Bus broker Scan (as wcos-app) + GetStatus (as root, per status_gids) ---
         rc_c, data_c, err_c = _dbus_scan_as_app(clean_file)
         rc_e, data_e, err_e = _dbus_scan_as_app(eicar_file)
-        st = data_c.get("status", {})
+        rc_st, data_st, err_st = _dbus_get_status_as_root()
+        st = data_st.get("status") or {}
+        st_ok, st_engine, st_defs = parse_status_reply(st)
         v_c = (data_c.get("result") or {}).get("verdict")
         v_e = (data_e.get("result") or {}).get("verdict")
         ok_2a = (
             rc_c == 0
             and rc_e == 0
+            and rc_st == 0
             and v_c == "clean"
             and v_e == "malicious"
-            and st.get("State") == "ready"
-            and bool(st.get("DefsVersion"))
+            and st_ok
         )
         _emit(
             "exit2_dbus_broker_and_status",
             ok_2a,
-            f"clean={v_c} eicar={v_e} state={st.get('State')} defs={st.get('DefsVersion')} err={err_c or err_e or 'none'}",
+            f"clean={v_c} eicar={v_e} engine={st_engine} defs={st_defs} err={err_c or err_e or err_st or 'none'}",
             results,
         )
 
         # --- Exit 2b: Standalone CLI wcos_scan.py ---
-        cli_base = [
-            "/usr/bin/python3",
-            "-B",
-            str(SCAN_CLI),
-            "--rules",
-            str(RULES_DIR),
-            "--hashes",
-            str(RULES_DIR / "hashes.json"),
-            "--json",
-        ]
-        cp_cli_c = subprocess.run([*cli_base, str(clean_file)], text=True, capture_output=True, check=False, timeout=60)
-        cp_cli_e = subprocess.run([*cli_base, str(eicar_file)], text=True, capture_output=True, check=False, timeout=60)
+        cp_cli_c = subprocess.run(build_scan_cli_cmd(clean_file), text=True, capture_output=True, check=False, timeout=60)
+        cp_cli_e = subprocess.run(build_scan_cli_cmd(eicar_file), text=True, capture_output=True, check=False, timeout=60)
         ok_2b = cp_cli_c.returncode == 0 and cp_cli_e.returncode == 1
         _emit(
             "exit2_cli_clean_and_eicar",

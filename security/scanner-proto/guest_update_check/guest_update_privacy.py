@@ -235,7 +235,49 @@ def _collect_personal_tokens() -> list[bytes]:
     return sorted(tokens)
 
 
-def run_suite(prog: str, guest_mode: bool) -> int:
+def prepare_fixtures(dest: pathlib.Path, prog: str) -> pathlib.Path:
+    """Generate ephemeral TLS cert/key and signed manifest fixtures on the host (needs openssl).
+
+    Staging these into the guest --extra-units tree keeps the guest image free of openssl.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    cert, key = _make_tls_cert(dest)
+    files, keys_dir = _make_signed_manifest(dest, prog)
+    files_root = dest / "files"
+    for rel, content in files.items():
+        target = files_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    # Remove private signing key from staged fixtures so only public key + TLS server key travel
+    priv = dest / "ed25519.priv"
+    if priv.exists():
+        priv.unlink()
+    for tmp_name in ("manifest.to_sign", "manifest.sig"):
+        tp = dest / tmp_name
+        if tp.exists():
+            tp.unlink()
+    os.chmod(cert, 0o644)
+    os.chmod(key, 0o600)
+    return dest
+
+
+def load_staged_fixtures(fixtures_dir: pathlib.Path) -> tuple[str, str, dict[str, bytes], str]:
+    """Load pre-generated TLS cert/key, public keys dir, and signed manifest files without openssl."""
+    cert = fixtures_dir / "cert.pem"
+    key = fixtures_dir / "cert.key"
+    keys_dir = fixtures_dir / "keys"
+    files_root = fixtures_dir / "files"
+    if not (cert.is_file() and key.is_file() and keys_dir.is_dir() and files_root.is_dir()):
+        raise FileNotFoundError(f"incomplete update-privacy fixtures in {fixtures_dir}")
+    files: dict[str, bytes] = {}
+    for p in sorted(files_root.rglob("*")):
+        if p.is_file():
+            rel = p.relative_to(files_root).as_posix()
+            files[rel] = p.read_bytes()
+    return str(cert), str(key), files, str(keys_dir)
+
+
+def run_suite(prog: str, guest_mode: bool, fixtures_dir: pathlib.Path | None = None) -> int:
     results: dict[str, tuple[bool, str]] = {}
 
     def record(name: str, ok: bool, detail: str) -> None:
@@ -244,8 +286,11 @@ def run_suite(prog: str, guest_mode: bool) -> int:
 
     with tempfile.TemporaryDirectory(prefix="wcos-upd-priv-") as tmp:
         work = pathlib.Path(tmp)
-        cert, key = _make_tls_cert(work)
-        files, keys_dir = _make_signed_manifest(work, prog)
+        if fixtures_dir is not None:
+            cert, key, files, keys_dir = load_staged_fixtures(fixtures_dir)
+        else:
+            cert, key = _make_tls_cert(work)
+            files, keys_dir = _make_signed_manifest(work, prog)
         setting_dir = work / "setting"
         setting_dir.mkdir(mode=0o755)
         store_dir = work / "store"
@@ -398,12 +443,14 @@ def run_suite(prog: str, guest_mode: bool) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--prog", default="/usr/lib/wcos/security/wcos_update_check.py")
+    ap.add_argument("--fixtures", default="", help="Pre-staged TLS + signed manifest fixture directory (avoids openssl in guest)")
     ap.add_argument("--host-selftest", action="store_true", help="Run against repo wcos_update_check.py without guest systemd checks")
     args = ap.parse_args(argv)
     prog = args.prog
     if args.host_selftest:
         prog = str(pathlib.Path(__file__).resolve().parents[1] / "wcos_update_check.py")
-    return run_suite(prog, guest_mode=not args.host_selftest)
+    fixtures = pathlib.Path(args.fixtures) if args.fixtures else None
+    return run_suite(prog, guest_mode=not args.host_selftest, fixtures_dir=fixtures)
 
 
 if __name__ == "__main__":

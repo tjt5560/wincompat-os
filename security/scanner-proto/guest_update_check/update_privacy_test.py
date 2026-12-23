@@ -56,6 +56,8 @@ def stage_extra_units(dest: pathlib.Path) -> pathlib.Path:
     if link.exists() or link.is_symlink():
         link.unlink()
     link.symlink_to("/etc/systemd/system/wcos-update-privacy-test.service")
+    fixtures_dst = dest / "usr/local/share/wcos-update-privacy/fixtures"
+    guest.prepare_fixtures(fixtures_dst, str(HERE.parent / "wcos_update_check.py"))
     return dest
 
 
