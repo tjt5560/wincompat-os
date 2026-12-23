@@ -1422,5 +1422,93 @@ class _Env:
 mock_env = _Env
 
 
+
+class TestFirewallHardeningAudit(unittest.TestCase):
+    def test_rollback_rejects_symlink_indented_forbidden_foreign_table_and_oversized(self):
+        fake_nft = FakeNft()
+        prefix = f"add table {fw.TABLE}\ndelete table {fw.TABLE}\n"
+        with tempfile.TemporaryDirectory(prefix="wcos-fw-rb-") as tmp:
+            # 1. Symlinked previous.nft
+            real_prev = os.path.join(tmp, "real.nft")
+            with open(real_prev, "w", encoding="utf-8") as f:
+                f.write(prefix)
+            prev = os.path.join(tmp, "previous.nft")
+            os.symlink(real_prev, prev)
+            with self.assertRaisesRegex(fw.FirewallError, "symlink"):
+                fw.rollback(fake_nft, tmp)
+            os.unlink(prev)
+
+            # 2. Indented forbidden statements (flush, destroy, include, define, rename, reset)
+            for stmt in (
+                "  flush ruleset",
+                "\tdestroy table inet other",
+                '  include "/etc/passwd"',
+                "  define x = 1",
+                "  rename chain inet wcos_fw input x",
+                "  reset counters table inet wcos_fw",
+            ):
+                with open(prev, "w", encoding="utf-8") as f:
+                    f.write(prefix + f"table {fw.TABLE} {{\n{stmt}\n}}\n")
+                with self.assertRaisesRegex(fw.FirewallError, "statements outside our table", msg=stmt):
+                    fw.rollback(fake_nft, tmp)
+
+            # 3. Second table declaration in body
+            with open(prev, "w", encoding="utf-8") as f:
+                f.write(prefix + f"table {fw.TABLE} {{\n}}\ntable inet other_tbl {{\n}}\n")
+            with self.assertRaisesRegex(fw.FirewallError, "more than one table"):
+                fw.rollback(fake_nft, tmp)
+
+            # 4. Oversized previous.nft
+            with open(prev, "w", encoding="utf-8") as f:
+                f.write(prefix + (" " * (fw.MAX_SNAPSHOT_BYTES + 16)))
+            with self.assertRaisesRegex(fw.FirewallError, "size limit"):
+                fw.rollback(fake_nft, tmp)
+
+    def test_apply_unwritable_state_dir_fails_closed_before_touching_nft(self):
+        fake_nft = FakeNft()
+        pol = fp.parse_policy(b'version = 1\n[outbound]\ndefault = "allow"\n')
+        script, _ = fw.generate(pol)
+        with tempfile.TemporaryDirectory(prefix="wcos-fw-ro-") as tmp:
+            # Put a regular file where state_dir expects a directory -> OSError on makedirs/mkstemp
+            blocker = os.path.join(tmp, "not-a-dir")
+            with open(blocker, "w", encoding="utf-8") as f:
+                f.write("x")
+            with self.assertRaisesRegex(fw.FirewallError, "cannot write state file"):
+                fw.apply_script(fake_nft, script, blocker)
+            # Live nft table must never have been touched
+            self.assertEqual(fake_nft.n_apply, 0)
+            self.assertIsNone(fake_nft.table)
+
+    def test_wcos_app_isolation_wineserver_precedence_and_reserved_scope_rejection(self):
+        # App attempting to target wineserver.scope or wineserver-1001.scope must be rejected
+        for bad_cg in ("wcos.slice/wineserver.scope", "wcos.slice/wineserver-1001.scope"):
+            raw = (
+                'version = 1\n[outbound]\ndefault = "allow"\n'
+                f'[[app]]\nid = "Sneaky"\naction = "allow"\ncgroup = "{bad_cg}"\n'
+            ).lower().encode()
+            with self.assertRaises(fp.PolicyError) as ctx:
+                fp.parse_policy(raw)
+            self.assertEqual(ctx.exception.code, "reserved-cgroup")
+
+        # Generated ruleset must place wineserver deny BEFORE per-app allow, and unlisted slice deny AFTER per-app rules
+        pol = fp.parse_policy(
+            b'version = 1\n'
+            b'unlisted_apps = "deny"\n'
+            b'[outbound]\ndefault = "allow"\ndeny_mode = "reject"\n'
+            b'[wineserver]\nnetwork = "deny"\n'
+            b'[[app]]\nid = "allowedapp"\naction = "allow"\n'
+            b'[[app]]\nid = "blockedapp"\naction = "deny"\n'
+        )
+        script, skipped = fw.generate(pol)
+        self.assertEqual(skipped, [])
+        tags = fw.expected_tags(script)
+        ws_idx = tags.index("out:wineserver:deny")
+        allow_idx = tags.index("out:app:allowedapp:allow")
+        deny_idx = tags.index("out:app:blockedapp:deny")
+        unlisted_idx = tags.index("out:slice:unlisted:deny")
+        self.assertLess(ws_idx, allow_idx)
+        self.assertLess(allow_idx, unlisted_idx)
+        self.assertLess(deny_idx, unlisted_idx)
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

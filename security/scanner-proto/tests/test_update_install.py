@@ -290,5 +290,107 @@ class TestCrashLoop(Base):
         self.assertEqual(self.reload("none").defs_version, "image")
 
 
+
+class TestInstallEdgeCases(Base):
+    def test_symlinked_set_ready_or_download_dir_is_refused_and_cleaned_up(self):
+        self.publish(6)
+        self.run_check()
+        self.assertEqual(self.install()[1]["state"], "installed")
+
+        # 1. Symlinked download_dir/set pointing to a victim dir must fail closed and never delete victim
+        victim = os.path.join(self.dir, "victim")
+        os.mkdir(victim)
+        sentinel = os.path.join(victim, "keep.txt")
+        with open(sentinel, "w", encoding="utf-8") as f:
+            f.write("untouched")
+        with open(os.path.join(self.down, "ready"), "w", encoding="utf-8") as f:
+            f.write("1")
+        os.symlink(victim, os.path.join(self.down, "set"))
+        rc, out = self.install()
+        self.assertEqual((rc, out["state"], out.get("code"), self.active()), (2, "failed", "bad_source", 6), out)
+        self.assertTrue(os.path.isfile(sentinel), "symlink target must not be deleted")
+        self.assertEqual(os.listdir(self.down), [], "ready and symlinked set must be cleaned up")
+
+        # 2. Symlinked ready marker is refused and cleaned up
+        other = os.path.join(self.dir, "other_ready")
+        with open(other, "w", encoding="utf-8") as f:
+            f.write("1")
+        os.symlink(other, os.path.join(self.down, "ready"))
+        os.mkdir(os.path.join(self.down, "set"))
+        rc, out = self.install()
+        self.assertEqual((rc, out["state"], out.get("code"), self.active()), (2, "failed", "bad_source", 6), out)
+        self.assertTrue(os.path.isfile(other), "ready symlink target must remain untouched")
+        self.assertEqual(os.listdir(self.down), [])
+
+        # 3. Symlinked download_dir itself is refused
+        link_down = os.path.join(self.dir, "down_link")
+        os.symlink(self.down, link_down)
+        p = subprocess.run(
+            [sys.executable, "-I", "-B", os.path.join(SP, "wcos_update_install.py"),
+             "--download-dir", link_down, "--store", self.store, "--keys", self.keys],
+            capture_output=True, text=True, timeout=60,
+        )
+        out = json.loads(p.stdout)
+        self.assertEqual((p.returncode, out["state"], out.get("code")), (2, "failed", "bad_source"), out)
+
+    def test_corrupt_truncated_missing_set_and_empty_keys_preserve_active_slot(self):
+        self.publish(6)
+        self.run_check()
+        self.assertEqual(self.install()[1]["state"], "installed")
+
+        # 1. Missing set directory with ready present
+        with open(os.path.join(self.down, "ready"), "w", encoding="utf-8") as f:
+            f.write("1")
+        rc, out = self.install()
+        self.assertEqual((rc, out["state"], out.get("code"), self.active()), (2, "failed", "bad_source", 6), out)
+
+        # 2. Truncated manifest.json
+        self.publish(7)
+        self.run_check()
+        with open(os.path.join(self.down, "set", "manifest.json"), "wb") as f:
+            f.write(b'{"sequence": 7')
+        rc, out = self.install()
+        self.assertEqual((rc, out["state"], self.active()), (2, "failed", 6), out)
+        self.assertEqual(os.listdir(self.down), [])
+
+        # 3. Corrupt / truncated manifest.sig
+        self.run_check()
+        with open(os.path.join(self.down, "set", "manifest.sig"), "wb") as f:
+            f.write(b"not-a-valid-signature")
+        rc, out = self.install()
+        self.assertEqual((rc, out["state"], self.active()), (2, "failed", 6), out)
+        self.assertEqual(os.listdir(self.down), [])
+
+        # 4. Empty keys_dir fails closed and cleans up download set
+        empty_keys = os.path.join(self.dir, "empty_keys")
+        os.mkdir(empty_keys)
+        self.run_check()
+        p = subprocess.run(
+            [sys.executable, "-I", "-B", os.path.join(SP, "wcos_update_install.py"),
+             "--download-dir", self.down, "--store", self.store, "--keys", empty_keys],
+            capture_output=True, text=True, timeout=60,
+        )
+        out = json.loads(p.stdout)
+        self.assertEqual((p.returncode, out["state"], self.active()), (2, "failed", 6), out)
+        self.assertEqual(os.listdir(self.down), [])
+
+    def test_unwritable_status_file_warns_without_failing_install(self):
+        self.publish(6)
+        self.run_check()
+        bad_status = os.path.join(self.dir, "no_such_dir", "sub", "status.json")
+        # Create a file blocking parent directory creation
+        blocker = os.path.join(self.dir, "no_such_dir")
+        with open(blocker, "w", encoding="utf-8") as f:
+            f.write("x")
+        p = subprocess.run(
+            [sys.executable, "-I", "-B", os.path.join(SP, "wcos_update_install.py"),
+             "--download-dir", self.down, "--store", self.store, "--keys", self.keys,
+             "--status-file", bad_status],
+            capture_output=True, text=True, timeout=120,
+        )
+        out = json.loads(p.stdout)
+        self.assertEqual((p.returncode, out["state"], self.active()), (0, "installed", 6), p.stderr)
+        self.assertIn("cannot save the result", p.stderr)
+
 if __name__ == "__main__":
     unittest.main()

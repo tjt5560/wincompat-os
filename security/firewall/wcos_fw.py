@@ -317,10 +317,16 @@ def restore_script(previous_text) -> str:
 
 # ---------------------------------------------------------------- apply / rollback / remove
 
+MAX_SNAPSHOT_BYTES = 1024 * 1024
+
+
 def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
     d = os.path.dirname(path)
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    except OSError as e:
+        raise FirewallError(f"cannot write state file {path}: {e.strerror or e}") from None
     try:
         with os.fdopen(fd, "w") as f:
             f.write(data)
@@ -328,6 +334,12 @@ def _atomic_write(path: str, data: str, mode: int = 0o600) -> None:
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, path)
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise FirewallError(f"cannot write state file {path}: {e.strerror or e}") from None
     except BaseException:
         try:
             os.unlink(tmp)
@@ -394,11 +406,15 @@ def _restore(nft: Nft, previous, reason: str):
 
 def rollback(nft: Nft, state_dir: str):
     path = os.path.join(state_dir, "previous.nft")
+    if os.path.islink(path):
+        raise FirewallError("previous.nft is a symlink; refusing")
     try:
         with open(path) as f:
-            text = f.read()
+            text = f.read(MAX_SNAPSHOT_BYTES + 1)
     except OSError as e:
         raise FirewallError(f"no previous ruleset recorded ({e.strerror})") from None
+    if len(text) > MAX_SNAPSHOT_BYTES:
+        raise FirewallError("previous.nft exceeds size limit; refusing")
     prefix = f"add table {TABLE}\ndelete table {TABLE}\n"
     if not text.startswith(prefix):
         raise FirewallError("previous.nft is not a wcos_fw restore script; refusing")
@@ -406,8 +422,10 @@ def rollback(nft: Nft, state_dir: str):
     if body.strip():
         if not body.lstrip().startswith(f"table {TABLE} {{"):
             raise FirewallError("previous.nft does not define our table; refusing")
-        if re.search(r"^(flush|delete|add|include)\b", body, re.M):
+        if re.search(r"^\s*(flush|delete|destroy|add|include|define|rename|reset|import)\b", body, re.M):
             raise FirewallError("previous.nft contains statements outside our table; refusing")
+        if len(re.findall(r"^\s*table\s+", body, re.M)) != 1:
+            raise FirewallError("previous.nft defines more than one table; refusing")
     current = nft.table_text()
     rc, err = nft.apply(text)
     if rc != 0:

@@ -26,17 +26,44 @@ import wcos_update_check as u  # noqa: E402
 DOWNLOAD_DIR = "/var/lib/wcos-update-check"
 
 
-def install(download_dir: str, store: str, keys_dir: str, health_check=d.engine_health_check) -> dict:
+def _safe_remove_source(source: str) -> None:
     try:
-        os.remove(os.path.join(download_dir, "ready"))      # first: one download gets one try
+        if os.path.islink(source) or os.path.isfile(source):
+            os.unlink(source)
+        elif os.path.isdir(source):
+            shutil.rmtree(source, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def install(download_dir: str, store: str, keys_dir: str, health_check=d.engine_health_check) -> dict:
+    if os.path.islink(download_dir):
+        raise d.DefinitionsError("bad_source", "download directory is a symlink")
+    ready = os.path.join(download_dir, "ready")
+    source = os.path.join(download_dir, "set")
+    if os.path.islink(ready):
+        try:
+            os.unlink(ready)
+        except OSError:
+            pass
+        _safe_remove_source(source)
+        raise d.DefinitionsError("bad_source", "ready marker is a symlink")
+    try:
+        os.remove(ready)      # first: one download gets one try
     except FileNotFoundError:
         return {"state": "nothing_to_install"}
-    s = d.DefinitionStore(store, d.load_keys(keys_dir), health_check=health_check, builtin_fallback=True)
-    source = os.path.join(download_dir, "set")
+    except IsADirectoryError:
+        _safe_remove_source(source)
+        raise d.DefinitionsError("bad_source", "ready marker is a directory") from None
     try:
+        if os.path.islink(source):
+            raise d.DefinitionsError("bad_source", "download set is a symlink")
+        if not os.path.isdir(source):
+            raise d.DefinitionsError("bad_source", "download set is missing or not a directory")
+        s = d.DefinitionStore(store, d.load_keys(keys_dir), health_check=health_check, builtin_fallback=True)
         return {"state": "installed", "version": s.apply(source)["version"]}
     finally:
-        shutil.rmtree(source, ignore_errors=True)
+        _safe_remove_source(source)
 
 
 def main(argv=None) -> int:
