@@ -1400,3 +1400,33 @@ forbid_stdout = ["OOBE-LIVE: FAIL", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 90
+
+# Opt-in Compatibility Center report payload builder & privacy-redaction verifier unit tests (compat/apps/tests/test_compat_report.py).
+[[test]]
+name = "compat.report-privacy"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_report.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Phase 5 Exit 5 power-loss fault-injection recovery & Live-USB GPT layout unit tests (installer/tests/test_recovery_verify.py).
+[[test]]
+name = "installer.recovery-verify-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_recovery_verify.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Phase 5 Secure Boot / live-USB signing metadata verifier & save-log-to-USB PII redaction gate unit tests (security/scanner-proto/tests/test_live_usb_trust.py).
+[[test]]
+name = "security.live-usb-trust"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_live_usb_trust.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
