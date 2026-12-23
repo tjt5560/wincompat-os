@@ -1,0 +1,15 @@
+[Unit]
+Description=WCOS desktop security status guest test (A7, A8, L7, L11, L16; test-only, injected with --extra-units)
+After=dbus.service multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -u -I -B /usr/local/sbin/wcos-desktop-status-guest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target
