@@ -443,5 +443,79 @@ class ExitCodes(Env):
             self.assertEqual(wb.exit_code(res), want, res)
 
 
+
+class TestQuarantineSymlinkAndTraversalAudit(unittest.TestCase):
+    def test_ensure_store_refuses_symlink_store(self):
+        with tempfile.TemporaryDirectory(prefix="wcos-qsym-") as tmp:
+            target = os.path.join(tmp, "target")
+            os.mkdir(target, 0o755)
+            os.chmod(target, 0o755)
+            link = os.path.join(tmp, "store-link")
+            os.symlink(target, link)
+            with self.assertRaisesRegex(qm.QuarantineError, "symlink"):
+                qm.ensure_store(link)
+            self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o755)
+
+    def test_original_path_traversal_and_trailing_slash_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="wcos-qtrav-") as tmp:
+            store = os.path.join(tmp, "store")
+            sample = os.path.join(tmp, "bad.bin")
+            with open(sample, "wb") as f:
+                f.write(b"sample")
+            meta = qm.quarantine_file(sample, store)
+            meta_path = os.path.join(store, meta["id"] + ".json")
+            for bad_path in (
+                os.path.join(tmp, "a", "..", "escaped.bin"),
+                tmp + os.sep,
+                "/",
+            ):
+                tampered = dict(meta, original_path=bad_path)
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    json.dump(tampered, f)
+                with self.assertRaisesRegex(qm.QuarantineError, "bad original_path"):
+                    qm.restore_file(store, meta["id"])
+
+    def test_symlinked_meta_and_blob_in_store_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="wcos-qlink-") as tmp:
+            store = os.path.join(tmp, "store")
+            sample = os.path.join(tmp, "bad.bin")
+            with open(sample, "wb") as f:
+                f.write(b"payload")
+            meta = qm.quarantine_file(sample, store)
+            qid = meta["id"]
+            blob_path = os.path.join(store, qid + ".qbin")
+            meta_path = os.path.join(store, qid + ".json")
+
+            # Replace .qbin with symlink to real blob elsewhere -> must refuse
+            moved_blob = os.path.join(tmp, "moved.qbin")
+            os.replace(blob_path, moved_blob)
+            os.symlink(moved_blob, blob_path)
+            with self.assertRaisesRegex(qm.QuarantineError, "unreadable"):
+                qm.restore_file(store, qid)
+            os.unlink(blob_path)
+            os.replace(moved_blob, blob_path)
+
+            # Replace .json with symlink -> restore refuses and list_quarantine marks corrupt
+            moved_meta = os.path.join(tmp, "moved.json")
+            os.replace(meta_path, moved_meta)
+            os.symlink(moved_meta, meta_path)
+            with self.assertRaisesRegex(qm.QuarantineError, "unreadable or corrupt"):
+                qm.restore_file(store, qid)
+            items = qm.list_quarantine(store)
+            self.assertEqual(len(items), 1)
+            self.assertTrue(items[0].get("corrupt"))
+
+    def test_restore_into_store_via_symlinked_dest_parent_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="wcos-qdest-") as tmp:
+            store = os.path.join(tmp, "store")
+            sample = os.path.join(tmp, "bad.bin")
+            with open(sample, "wb") as f:
+                f.write(b"payload")
+            meta = qm.quarantine_file(sample, store)
+            alias = os.path.join(tmp, "alias-to-store")
+            os.symlink(store, alias)
+            with self.assertRaisesRegex(qm.QuarantineError, "quarantine store"):
+                qm.restore_file(store, meta["id"], dest=os.path.join(alias, "sneaky.bin"))
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

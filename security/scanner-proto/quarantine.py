@@ -55,8 +55,12 @@ def _fsync_dir(path: str) -> None:
 
 
 def ensure_store(store: str) -> None:
+    if os.path.islink(store):
+        raise QuarantineError(f"quarantine store {store} is a symlink; refusing")
     try:
         os.makedirs(store, mode=0o700, exist_ok=True)
+        if os.path.islink(store) or not os.path.isdir(store):
+            raise QuarantineError(f"quarantine store {store} is not a directory")
         os.chmod(store, 0o700)
     except OSError as e:
         raise QuarantineError(f"cannot use quarantine store {store}: {e}") from None
@@ -260,7 +264,15 @@ def _check_meta(meta, qid: str | None = None) -> dict:
     if not isinstance(mid, str) or not QID_RE.match(mid) or (qid is not None and mid != qid):
         raise ValueError("bad id")
     op = meta.get("original_path")
-    if not isinstance(op, str) or not op or "\x00" in op or len(op) > 4096 or not os.path.isabs(op):
+    if (
+        not isinstance(op, str)
+        or not op
+        or "\x00" in op
+        or len(op) > 4096
+        or not os.path.isabs(op)
+        or op.endswith(os.sep)
+        or ".." in op.split(os.sep)
+    ):
         raise ValueError("bad original_path")
     for k, hi in (("mode", 0o7777), ("uid", 2 ** 32 - 1), ("gid", 2 ** 32 - 1)):
         if not is_int(meta.get(k)) or not 0 <= meta[k] <= hi:
@@ -278,7 +290,15 @@ def _check_meta(meta, qid: str | None = None) -> dict:
 
 
 def _read_meta(path: str):
-    with open(path, "rb") as f:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("record is not a regular file")
+    except Exception:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as f:
         raw = f.read(MAX_META_BYTES + 1)
     if len(raw) > MAX_META_BYTES:
         raise ValueError("record too large")
@@ -334,8 +354,21 @@ def restore_file(store: str, qid: str, dest: str | None = None, overwrite: bool 
     if os.path.lexists(target) and not overwrite:
         raise QuarantineError(f"refusing to overwrite existing file: {target}")
     try:
-        with open(blob, "rb") as f:
-            data = _scramble(f.read())
+        bfd = os.open(blob, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+        try:
+            bst = os.fstat(bfd)
+            if not stat.S_ISREG(bst.st_mode):
+                raise QuarantineError(f"quarantined content of {qid} is not a regular file")
+            if bst.st_size > MAX_STORE_BYTES:
+                raise QuarantineError(f"quarantined content of {qid} exceeds store size limit")
+        except Exception:
+            os.close(bfd)
+            raise
+        with os.fdopen(bfd, "rb") as f:
+            raw_blob = f.read(MAX_STORE_BYTES + 1)
+        if len(raw_blob) > MAX_STORE_BYTES:
+            raise QuarantineError(f"quarantined content of {qid} exceeds store size limit")
+        data = _scramble(raw_blob)
     except OSError as e:
         raise QuarantineError(f"quarantined content of {qid} is unreadable: {e}") from None
     if _sha256(data) != meta["sha256"]:

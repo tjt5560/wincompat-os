@@ -18,6 +18,7 @@ Exit codes: 0 = nothing detected and everything scanned, 1 = detections found,
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -173,20 +174,42 @@ def scan_file(path: str, rules, hashes: dict, limits=None) -> dict:
     t0 = time.monotonic()
     res = {"path": path, "verdict": "clean", "detections": [], "sha256": None}
     try:
-        st = os.stat(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError as e:
+        if getattr(e, "errno", None) == errno.ELOOP:
+            res["verdict"] = "skipped"
+            res["reason"] = "symlink"
+            return res
+        res["verdict"] = "error"
+        res["reason"] = str(e)
+        return res
+    try:
+        st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             res["verdict"] = "skipped"
             res["reason"] = "not a regular file"
+            os.close(fd)
             return res
         if st.st_size > MAX_FILE_SIZE:
             res["verdict"] = "skipped"
             res["reason"] = "larger than size limit"
+            os.close(fd)
             return res
-        with open(path, "rb") as f:
-            data = f.read()
+    except OSError as e:
+        os.close(fd)
+        res["verdict"] = "error"
+        res["reason"] = str(e)
+        return res
+    try:
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(MAX_FILE_SIZE + 1)
     except OSError as e:
         res["verdict"] = "error"
         res["reason"] = str(e)
+        return res
+    if len(data) > MAX_FILE_SIZE:
+        res["verdict"] = "skipped"
+        res["reason"] = "larger than size limit"
         return res
     return scan_data(res, data, t0, rules, hashes, limits)
 
@@ -263,8 +286,12 @@ def cmd_scan(a) -> int:
     for opt, attr, mult in (("max_archive_depth", "max_depth", 1), ("max_archive_members", "max_members", 1),
                             ("max_archive_expanded_mb", "max_total_expanded", 1 << 20),
                             ("max_archive_ratio", "max_ratio", 1), ("max_archive_seconds", "max_seconds", 1)):
-        if getattr(a, opt, None) is not None:
-            setattr(limits, attr, getattr(a, opt) * mult)
+        val = getattr(a, opt, None)
+        if val is not None:
+            if val <= 0:
+                print(f"wcos-scan: --{opt.replace('_', '-')} must be positive", file=sys.stderr)
+                return 2
+            setattr(limits, attr, val * mult)
     t0 = time.monotonic()
     try:
         files = list(iter_files(a.paths, a.store))

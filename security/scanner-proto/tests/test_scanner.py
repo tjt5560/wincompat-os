@@ -22,6 +22,7 @@ REPO = os.path.dirname(os.path.dirname(PROTO))
 SCAN = os.path.join(PROTO, "wcos_scan.py")
 sys.path.insert(0, PROTO)
 import quarantine as qmod  # noqa: E402
+import wcos_scan  # noqa: E402
 
 # EICAR standard anti-malware test string, split so the literal does not appear in source.
 EICAR_PIECES = (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}", b"$EICAR-STANDARD-", b"ANTIVIRUS-TEST-FILE!$H+H*")
@@ -290,6 +291,44 @@ class CorruptRuleTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertNotIn("Traceback", err)
 
+
+
+class ScannerCliAndToctouTests(unittest.TestCase):
+    def test_scan_file_refuses_symlink_and_fifo_without_blocking(self):
+        with tempfile.TemporaryDirectory(prefix="wcos-scan-toctou-") as tmp:
+            real = os.path.join(tmp, "real.txt")
+            with open(real, "wb") as f:
+                f.write(b"hello")
+            link = os.path.join(tmp, "link.txt")
+            os.symlink(real, link)
+            r_link = wcos_scan.scan_file(link, None, {})
+            self.assertEqual(r_link["verdict"], "skipped")
+            self.assertEqual(r_link["reason"], "symlink")
+
+            fifo = os.path.join(tmp, "pipe")
+            os.mkfifo(fifo)
+            r_fifo = wcos_scan.scan_file(fifo, None, {})
+            self.assertEqual(r_fifo["verdict"], "skipped")
+            self.assertEqual(r_fifo["reason"], "not a regular file")
+
+    def test_cli_error_handling_archive_limits_and_quarantine_args(self):
+        with tempfile.TemporaryDirectory(prefix="wcos-scan-cli-") as tmp:
+            sample = os.path.join(tmp, "clean.txt")
+            with open(sample, "wb") as f:
+                f.write(b"clean")
+            for bad_args in (
+                ["scan", sample, "--max-archive-depth", "0"],
+                ["scan", sample, "--max-archive-seconds", "-1"],
+                ["scan", sample, "--definitions", tmp, "--rules", wcos_scan.DEFAULT_RULES],
+                ["quarantine", "restore", "--store", tmp],
+                ["quarantine", "delete", "--store", tmp],
+            ):
+                cp = subprocess.run(
+                    [sys.executable, "-B", wcos_scan.__file__, *bad_args],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(cp.returncode, 2, f"{bad_args}: stdout={cp.stdout} stderr={cp.stderr}")
+                self.assertTrue(cp.stderr.strip(), f"expected stderr for {bad_args}")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
