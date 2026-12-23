@@ -1259,3 +1259,33 @@ forbid_stdout = ["TRAY-LIVE: FAIL", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 90
+
+# Launcher fail-closed GPU-tier Direct3D backend selection unit tests (compat/launcher/tests/test_d3d_backend.py).
+[[test]]
+name = "compat.launcher.d3d-backend"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_d3d_backend.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Headless labwc live verification for Compatibility Center GPU tiers, search, and fail-closed JSON (skips with 77 if binary/labwc absent).
+[[test]]
+name = "shell.native.compat-center-live"
+cmd = "python3 shell/native/tests/test_compat_center_live.py 2>&1"
+expect_stdout = ["COMPAT-CENTER-LIVE: PASS"]
+forbid_stdout = ["COMPAT-CENTER-LIVE: FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 90
+
+# Kernel config & boot script shellcheck/hardening policy unit tests (kernel/config/tests/test_kernel_config_policy.py).
+[[test]]
+name = "kernel.config.policy-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_kernel_config_policy.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60

@@ -169,6 +169,18 @@ class GuestSide(unittest.TestCase):
             a.close()
             b.close()
 
+    def test_ask_skips_non_json_uart_noise_and_prefix_bytes(self):
+        import socket
+        a, b = socket.socketpair()
+        try:
+            g = live.Guest(None, b, None, None, 5)
+            a.sendall(b"stray-uart-line\r\n[1, 2, 3]\n\xff{\"answer\": \"ok\"}\n")
+            self.assertEqual(g.ask("theme", "glass-silk"), "ok")
+            self.assertEqual(json.loads(a.recv(4096)), ["theme", "glass-silk"])
+        finally:
+            a.close()
+            b.close()
+
     def test_lines_of_an_earlier_session_do_not_count(self):
         with tempfile.TemporaryDirectory() as t:
             log = pathlib.Path(t, "serial.log")

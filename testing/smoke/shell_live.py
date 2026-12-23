@@ -105,7 +105,15 @@ class Guest:
             line = line.replace(b"\x00", b"").strip()
             if not line:
                 continue
-            answer = json.loads(line)
+            brace = line.find(b"{")
+            if brace < 0:
+                continue
+            try:
+                answer = json.loads(line[brace:])
+            except ValueError:
+                continue
+            if not isinstance(answer, dict) or ("answer" not in answer and "error" not in answer):
+                continue
             if "error" in answer:
                 raise OSError(f"{command[0]}: {answer['error']}")
             return answer["answer"]
