@@ -806,6 +806,118 @@ class StatusContract(Case):
         self.assertEqual(self.rc, 2)
         self.assertEqual(self.calls(), [])
 
+    def test_status_matches_committed_entries_and_rejects_name_spoofing(self):
+        real_data = json.loads((ROOT / "compat/apps/compat_center.json").read_text(encoding="utf-8"))
+        exe_works = self.tmp / "7zr.exe"
+        exe_works.write_bytes(b"MZ-works")
+        exe_unstable = self.tmp / "DB Browser for SQLite.exe"
+        exe_unstable.write_bytes(b"MZ-unstable")
+
+        # Wrong SHA-256 with a known filename must NEVER inherit a "Works" or "Unstable" badge.
+        with mock.patch.object(O, "DATA", str(ROOT / "compat/apps/compat_center.json")):
+            spoof = self.cli("status", str(exe_works))
+        self.assertEqual((spoof["app"]["id"], spoof["app"]["status"], spoof["app"]["label"], spoof["prompt"]["will_ask"]),
+                         (None, "unknown", "Not tested yet", False))
+
+        # Matching SHA-256 against the exact committed entries emits Shell-bounded status events.
+        apps = []
+        for a in real_data["apps"]:
+            a = dict(a)
+            if a["id"] == "7zip-7zr-26.06":
+                a["sha256"] = hashlib.sha256(exe_works.read_bytes()).hexdigest()
+            elif a["id"] == "sqlitebrowser-3.13.1-x86":
+                a["sha256"] = hashlib.sha256(exe_unstable.read_bytes()).hexdigest()
+            apps.append(a)
+        self.data(apps)
+        ew = self.cli("status", str(exe_works))
+        eu = self.cli("status", str(exe_unstable))
+        self.assertEqual((ew["event"], ew["app"]["id"], ew["app"]["status"], ew["app"]["label"], ew["prompt"]["will_ask"]),
+                         ("status", "7zip-7zr-26.06", "works", "Works", False))
+        self.assertIsNone(ew["app"]["alternative"])
+        self.assertEqual((eu["event"], eu["app"]["id"], eu["app"]["status"], eu["app"]["label"], eu["prompt"]["will_ask"]),
+                         ("status", "sqlitebrowser-3.13.1-x86", "unstable", "Unstable", True))
+        self.assertEqual(eu["app"]["alternative"]["id"], "sqlite-tools-3.55.0")
+        for ev in (ew, eu):
+            raw = json.dumps(ev, separators=(",", ":"))
+            self.assertLess(len(raw.encode("utf-8")), 64 * 1024)
+            self.assertNotIn("\n", raw)
+            self.assertLessEqual(len(ev["app"]["name"]), 100)
+            self.assertLessEqual(len(ev["app"]["label"]), 40)
+            self.assertLessEqual(len(ev["app"]["summary"]), 240)
+        self.assertEqual(self.calls(), [])
+
+    def test_status_resolves_symlinks_to_known_app(self):
+        target = self.tmp / "Shaky App.exe"
+        link = self.tmp / "shaky-link.exe"
+        link.symlink_to(target)
+        e = self.cli("status", str(link))
+        self.assertEqual((self.rc, e["app"]["id"], e["app"]["status"], e["prompt"]["will_ask"]),
+                         (0, self.entry["id"], "unstable", True))
+        self.assertEqual(self.calls(), [])
+
+    def test_status_degrades_cleanly_on_missing_or_corrupt_compat_center_json(self):
+        missing = self.tmp / "no-such-compat-center.json"
+        with mock.patch.object(O, "DATA", str(missing)):
+            e1 = self.cli("status", self.exe)
+        self.assertEqual((self.rc, e1["app"]["status"], e1["app"]["label"], e1["prompt"]["will_ask"]),
+                         (0, "unknown", "Not tested yet", False))
+
+        corrupt = self.tmp / "corrupt.json"
+        corrupt.write_text("{not-json", encoding="utf-8")
+        with mock.patch.object(O, "DATA", str(corrupt)):
+            e2 = self.cli("status", self.exe)
+        self.assertEqual((self.rc, e2["app"]["status"], e2["app"]["label"], e2["prompt"]["will_ask"]),
+                         (0, "unknown", "Not tested yet", False))
+
+    def test_status_succeeds_under_unwritable_state_dir_and_missing_exe_exits_2(self):
+        ro = self.tmp / "ro-state"
+        ro.mkdir()
+        ro.chmod(0o500)
+        try:
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(ro)}):
+                e = self.cli("status", self.exe)
+            self.assertEqual((self.rc, e["event"], e["prompt"]["will_ask"]), (0, "status", True))
+        finally:
+            ro.chmod(0o700)
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            e2 = self.cli("status", str(self.tmp / "missing.exe"))
+        self.assertIsNone(e2)
+        self.assertEqual(self.rc, 2)
+        self.assertIn("no such file:", err.getvalue())
+
+    def test_status_ignores_future_and_non_numeric_crash_timestamps(self):
+        state_dir = self.tmp / "state/wcos/apps"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "state.json").write_text(json.dumps({
+            self.entry["id"]: {
+                "crashes": [self.now - 30.0, self.now + 300.0, "bad", None, self.now - O.WINDOW - 5.0],
+                "muted": False,
+                "asked": None,
+                "noticed": None,
+            }
+        }), encoding="utf-8")
+        p = self.cli("status", self.exe)["prompt"]
+        self.assertEqual(p["recent_crashes"], 1)
+
+    def test_all_committed_compat_center_apps_satisfy_shell_ui_contract(self):
+        data = json.loads((ROOT / "compat/apps/compat_center.json").read_text(encoding="utf-8"))
+        apps = data["apps"]
+        self.assertGreaterEqual(len(apps), 1)
+        by_id = {a["id"]: a for a in apps}
+        for app in apps:
+            self.assertLessEqual(len(app["id"]), 100)
+            self.assertLessEqual(len(app["name"]), 100)
+            self.assertLessEqual(len(app["label"]), 40)
+            self.assertLessEqual(len(app["summary"]), 240)
+            self.assertIn(app["status"], ("works", "unstable", "not_working", "unknown"))
+            alt = app["alternative"]
+            if alt is not None:
+                self.assertIn(alt["id"], by_id)
+                self.assertEqual(by_id[alt["id"]]["status"], "works")
+                self.assertTrue(alt["name"] and alt["reason"])
+
 
 if __name__ == "__main__":
     r = unittest.main(exit=False).result
