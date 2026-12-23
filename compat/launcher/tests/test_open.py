@@ -110,6 +110,32 @@ class Asking(Case):
             write()
             self.assertEqual(self.cli("start", self.exe)["app"]["status"], "unknown")
 
+    def test_not_working_asks_and_try_anyway_goes_through_wcos_run(self):
+        self.data([dict(self.entry, status="not_working", label="Not working")])
+        e = self.cli("start", self.exe)
+        self.assertEqual((e["event"], e["app"]["status"]), ("ask", "not_working"))
+        self.assertEqual(self.calls(), [])
+        e2 = self.cli("start", "--anyway", self.exe)
+        self.assertEqual((e2["event"], e2["code"]), ("ended", 0))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_case_insensitive_exe_match_and_symlink_resolution(self):
+        self.data([dict(self.entry, exe="shaky app.exe")])
+        link = self.tmp / "shortcut.exe"
+        link.symlink_to(self.exe)
+        e = self.cli("start", link)
+        self.assertEqual((e["event"], e["app"]["id"]), ("ask", "shaky-1"))
+        self.assertEqual(self.calls(), [])
+
+    def test_cli_usage_and_missing_file_exit_2(self):
+        for bad in ((), ("bogus", self.exe), ("later", self.exe, "extra"), ("mute", self.exe, "extra"),
+                    ("start", self.tmp / "missing.exe")):
+            with contextlib.redirect_stderr(io.StringIO()):
+                e = self.cli(*bad)
+            self.assertIsNone(e, bad)
+            self.assertEqual(self.rc, 2, bad)
+        self.assertEqual(self.calls(), [])
+
 
 class Crashes(Case):
     def setUp(self):
@@ -214,6 +240,35 @@ class Crashes(Case):
         shutil.rmtree(self.tmp / "state")
         (self.tmp / "state").write_text("a file, not a folder")
         self.assertEqual(self.cli("start", self.exe)["event"], "ended")
+
+    def test_try_anyway_crashes_still_trigger_repeated_crash_notice(self):
+        shutil.rmtree(self.tmp / "state", ignore_errors=True)
+        self.now = 1000.0
+        first = self.cli("start", "--anyway", self.exe)
+        self.assertEqual((first["event"], first["crashed"], first["notice"]), ("ended", True, None))
+        self.now = 1030.0
+        second = self.cli("start", "--anyway", self.exe)
+        self.assertEqual(second["event"], "ended")
+        self.assertEqual(second["notice"]["crashes"], 2)
+        self.assertEqual(second["app"]["alternative"]["name"], "Good")
+
+    def test_blocked_run_between_crashes_does_not_count_or_clear_window(self):
+        self.assertIsNone(self.start(1000)["notice"])
+        self.runner("echo 'wcos-run: blocked: /x/a: b.exe: detected' >&2; exit 126")
+        b = self.start(1010)
+        self.assertEqual((b["event"], self.rc), ("blocked", 126))
+        self.crash()
+        second = self.start(1020)
+        self.assertEqual(second["notice"]["crashes"], 2)
+
+    def test_launcher_refusal_between_crashes_does_not_count(self):
+        self.assertIsNone(self.start(1000)["notice"])
+        self.runner("echo 'wcos-run-helper: not-mz: no' >&2; exit 2")
+        r = self.start(1010)
+        self.assertEqual((r["event"], r["code"]), ("not-started", 2))
+        self.crash()
+        second = self.start(1020)
+        self.assertEqual(second["notice"]["crashes"], 2)
 
 
 class Hangs(Case):
