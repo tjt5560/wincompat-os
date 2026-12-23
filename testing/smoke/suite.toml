@@ -1049,3 +1049,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 60
+
+# Phase 4 Exit 6 update-check privacy and opt-out harness unit tests (security/scanner-proto/tests/test_update_privacy_harness.py).
+[[test]]
+name = "security.update-privacy-unit"
+cmd = "python3 -W error::ResourceWarning security/scanner-proto/tests/test_update_privacy_harness.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
