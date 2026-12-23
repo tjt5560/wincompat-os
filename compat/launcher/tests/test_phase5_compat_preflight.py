@@ -60,10 +60,11 @@ class Phase5CompatPreflightTests(unittest.TestCase):
             self.assertTrue(c["launcher_and_binfmt"]["firstboot_associations_ok"])
             self.assertEqual(c["launcher_and_binfmt"]["scenarios_passed"], 3)
             self.assertTrue(c["tester_bundle_integrity"]["ok"])
+            self.assertTrue(c["tester_bundle_integrity"]["bundled_cli_verified"])
             self.assertEqual(c["tester_bundle_integrity"]["compat_center_entries"], 24)
             self.assertEqual(
                 c["tester_bundle_integrity"]["verified_files"],
-                ["TESTER_COMPAT_GUIDE.md", "compat_center.json"],
+                ["TESTER_COMPAT_GUIDE.md", "compat_center.json", "compat_cli.py", "compat_report.py", "installer_preflight.py"],
             )
 
             # Zero PII / zero host path leakage in serialized evidence

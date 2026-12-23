@@ -21,8 +21,18 @@ import stat
 import sys
 from typing import Any
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
+_HERE = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = _HERE.parents[1] if len(_HERE.parents) >= 2 else _HERE
+
+
+def _resolve_companion(filename: str, repo_rel: str) -> pathlib.Path:
+    sibling = _HERE / filename
+    if sibling.is_file() and not sibling.is_symlink():
+        return sibling
+    return REPO_ROOT / repo_rel
+
+
+DEFAULT_COMPAT_CENTER = _resolve_companion("compat_center.json", "compat/apps/compat_center.json")
 FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_HASH_BYTES = 256 * 1024 * 1024  # 256 MiB streaming cap
 
@@ -120,7 +130,7 @@ def check_file(
                 matched_app = app
                 break
 
-    ip = _load_module("installer_preflight", REPO_ROOT / "compat" / "launcher" / "installer_preflight.py")
+    ip = _load_module("installer_preflight", _resolve_companion("installer_preflight.py", "compat/launcher/installer_preflight.py"))
     preflight = ip.classify_installer(str(file_path))
     prompt = ip.build_graceful_prompt(preflight, matched_app, apps)
 
@@ -164,7 +174,7 @@ def build_and_optionally_save_report(
     if save_path is not None and not opt_in:
         raise ValueError("refusing to save report without explicit --opt-in")
 
-    cr = _load_module("compat_report", REPO_ROOT / "compat" / "apps" / "compat_report.py")
+    cr = _load_module("compat_report", _resolve_companion("compat_report.py", "compat/apps/compat_report.py"))
     apps = _load_compat_center(compat_center_path)
     q_low = app_query.strip().lower()
     matched = next(

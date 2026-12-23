@@ -176,7 +176,8 @@ def run_phase5_compat_preflight(
                 "scenarios_total": len(scenarios),
             },
             "tester_bundle_integrity": {
-                "ok": bool(stage_res.get("ok") and verify_res.get("ok")),
+                "ok": bool(stage_res.get("ok") and verify_res.get("ok") and verify_res.get("cli_verified")),
+                "bundled_cli_verified": bool(verify_res.get("cli_verified")),
                 "compat_center_entries": int(stage_res.get("entry_count", 0)),
                 "verified_files": sorted(verify_res.get("verified_files", [])),
                 "sha256": dict(sorted(stage_res.get("files", {}).items())),

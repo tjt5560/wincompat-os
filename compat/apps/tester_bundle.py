@@ -5,10 +5,14 @@
 Zero network imports. Runs compat_gate.py before staging, emits:
   - compat_center.json       (verified copy)
   - TESTER_COMPAT_GUIDE.md   (clean-room plain-language tester guide, zero PII/hostnames)
+  - compat_cli.py            (self-contained offline search/check/report CLI)
+  - compat_report.py         (redacted opt-in feedback preview & exporter)
+  - installer_preflight.py   (offline .exe/.msi preflight classifier)
   - MANIFEST.sha256          (deterministic sorted SHA-256 manifest)
 
 verify_tester_bundle() enforces exact file-set parity, SHA-256 integrity, O_NOFOLLOW,
-regular-file checks, and refuses symlinks, FIFOs, and /dev|/proc|/sys paths.
+regular-file checks, refuses symlinks/FIFOs//dev|/proc|/sys paths, and verifies the
+staged compat_cli.py offline (search, check, report) against the bundled compat_center.json.
 """
 
 from __future__ import annotations
@@ -21,15 +25,27 @@ import os
 import pathlib
 import re
 import stat
+import struct
 import sys
+import tempfile
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CORPUS = REPO_ROOT / "compat" / "apps" / "corpus.toml"
 DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
 DEFAULT_STATUS_DOC = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_STATUS.md"
+DEFAULT_COMPAT_CLI = REPO_ROOT / "compat" / "apps" / "compat_cli.py"
+DEFAULT_COMPAT_REPORT = REPO_ROOT / "compat" / "apps" / "compat_report.py"
+DEFAULT_INSTALLER_PREFLIGHT = REPO_ROOT / "compat" / "launcher" / "installer_preflight.py"
 
-BUNDLE_PAYLOAD_FILES = ("TESTER_COMPAT_GUIDE.md", "compat_center.json")
+BUNDLE_PAYLOAD_FILES = (
+    "TESTER_COMPAT_GUIDE.md",
+    "compat_center.json",
+    "compat_cli.py",
+    "compat_report.py",
+    "installer_preflight.py",
+)
+EXECUTABLE_FILES = frozenset({"compat_cli.py", "compat_report.py"})
 MANIFEST_FILENAME = "MANIFEST.sha256"
 EXPECTED_ALL_FILES = frozenset((*BUNDLE_PAYLOAD_FILES, MANIFEST_FILENAME))
 
@@ -98,8 +114,8 @@ def render_tester_guide(cc_data: dict[str, Any]) -> str:
     lines: list[str] = [
         "# WCOS Live-USB Windows App Compatibility Guide",
         "",
-        "This offline guide is included on the WCOS Live USB to help you test Windows",
-        "applications safely without an internet connection.",
+        "This offline guide and CLI bundle is included on the WCOS Live USB to help you",
+        "test Windows applications safely without an internet connection.",
         "",
         "## 1. Running `.exe` and `.msi` files",
         "",
@@ -113,7 +129,22 @@ def render_tester_guide(cc_data: dict[str, Any]) -> str:
         '- **"Try anyway" safety rule:** Choosing **Try anyway** on an Unstable or unknown',
         "  `.exe` always goes through `wcos-run` and its local security scan.",
         "",
-        f"## 2. Verified Works ({len(works)} apps)",
+        "## 2. Offline Compatibility CLI (`compat_cli.py`)",
+        "",
+        "Run these commands directly from this bundle directory with zero internet access:",
+        "",
+        "```bash",
+        "python3 compat_cli.py search sqlite",
+        "python3 compat_cli.py check /path/to/app.exe",
+        "python3 compat_cli.py report --app putty-0.85 --status works \\",
+        '  --comment "Launched cleanly on live USB"',
+        "",
+        "# Only when you have reviewed the exact redacted JSON above and want to save it:",
+        "python3 compat_cli.py report --app putty-0.85 --status works \\",
+        "  --save /tmp/wcos-compat-feedback.json --opt-in",
+        "```",
+        "",
+        f"## 3. Verified Works ({len(works)} apps)",
         "",
         "| App ID | Name | Version | Arch | Kind |",
         "|---|---|---|---|---|",
@@ -125,7 +156,7 @@ def render_tester_guide(cc_data: dict[str, Any]) -> str:
 
     lines.extend([
         "",
-        f"## 3. Known Unstable ({len(unstable)} app{'s' if len(unstable) != 1 else ''})",
+        f"## 4. Known Unstable ({len(unstable)} app{'s' if len(unstable) != 1 else ''})",
         "",
     ])
     if not unstable:
@@ -142,22 +173,11 @@ def render_tester_guide(cc_data: dict[str, Any]) -> str:
 
     lines.extend([
         "",
-        "## 4. Sending optional, redacted feedback",
+        "## 5. Redacted feedback via `compat_report.py`",
         "",
-        "Feedback is **strictly opt-in** and never sent automatically. To preview and save",
-        "a privacy-verified feedback JSON file locally (redacting personal paths, emails,",
-        "IPs, hostnames, and tokens):",
-        "",
-        "```bash",
-        "python3 compat/apps/compat_report.py preview \\",
-        "  --app-id putty-0.85 --app-version 0.85 --status works \\",
-        '  --comment "Launched cleanly on live USB"',
-        "",
-        "# Only when you have reviewed the exact JSON above and want to save it:",
-        "python3 compat/apps/compat_report.py preview \\",
-        "  --app-id putty-0.85 --app-version 0.85 --status works \\",
-        "  --write /tmp/wcos-compat-feedback.json --opt-in",
-        "```",
+        "Feedback is **strictly opt-in** and never sent automatically. Both `compat_cli.py report`",
+        "and `compat_report.py` redact personal paths, emails, IPs, hostnames, and tokens before",
+        "showing the exact JSON payload.",
         "",
     ])
     return "\n".join(lines)
@@ -169,8 +189,11 @@ def stage_tester_bundle(
     corpus_path: pathlib.Path = DEFAULT_CORPUS,
     compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
     status_doc_path: pathlib.Path = DEFAULT_STATUS_DOC,
+    compat_cli_path: pathlib.Path = DEFAULT_COMPAT_CLI,
+    compat_report_path: pathlib.Path = DEFAULT_COMPAT_REPORT,
+    installer_preflight_path: pathlib.Path = DEFAULT_INSTALLER_PREFLIGHT,
 ) -> dict[str, Any]:
-    """Run compat_gate.py, then stage compat_center.json, TESTER_COMPAT_GUIDE.md, and MANIFEST.sha256."""
+    """Run compat_gate.py, then stage the self-contained Live-USB Tester Bundle + MANIFEST.sha256."""
     _check_safe_dir(out_dir, "bundle_out_dir")
 
     gate_mod = _load_module("compat_gate", REPO_ROOT / "compat" / "apps" / "compat_gate.py")
@@ -190,18 +213,25 @@ def stage_tester_bundle(
     cc_bytes = _read_regular_bytes(compat_center_path, "compat_center.json")
     cc_data = json.loads(cc_bytes.decode("utf-8"))
     guide_bytes = render_tester_guide(cc_data).encode("utf-8")
+    cli_bytes = _read_regular_bytes(compat_cli_path, "compat_cli.py")
+    report_bytes = _read_regular_bytes(compat_report_path, "compat_report.py")
+    preflight_bytes = _read_regular_bytes(installer_preflight_path, "installer_preflight.py")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     payload_map = {
         "TESTER_COMPAT_GUIDE.md": guide_bytes,
         "compat_center.json": cc_bytes,
+        "compat_cli.py": cli_bytes,
+        "compat_report.py": report_bytes,
+        "installer_preflight.py": preflight_bytes,
     }
 
     hashes: dict[str, str] = {}
     manifest_lines: list[str] = []
     for fname in sorted(payload_map):
         raw = payload_map[fname]
-        _atomic_write_bytes(out_dir / fname, raw, mode=0o644)
+        mode = 0o755 if fname in EXECUTABLE_FILES else 0o644
+        _atomic_write_bytes(out_dir / fname, raw, mode=mode)
         digest = hashlib.sha256(raw).hexdigest()
         hashes[fname] = digest
         manifest_lines.append(f"{digest}  {fname}")
@@ -218,16 +248,84 @@ def stage_tester_bundle(
     }
 
 
+def verify_bundled_cli_offline(bundle_dir: pathlib.Path) -> dict[str, Any]:
+    """Load the staged compat_cli.py in-process and verify search/check/report against bundled compat_center.json."""
+    errors: list[str] = []
+    cc_path = bundle_dir / "compat_center.json"
+    cli_path = bundle_dir / "compat_cli.py"
+    try:
+        cli_mod = _load_module("bundled_compat_cli", cli_path)
+    except Exception as exc:  # fail-closed on syntax/import error
+        return {"ok": False, "subcommands_verified": [], "errors": [f"cannot load bundled compat_cli.py: {exc}"]}
+
+    verified_subs: list[str] = []
+
+    # 1. search
+    try:
+        hits = cli_mod.search_apps("sqlite", compat_center_path=cc_path)
+        hit_ids = {a.get("id") for a in hits}
+        if not {"sqlitebrowser-3.13.1-x86", "sqlite-tools-3.55.0"}.issubset(hit_ids):
+            errors.append(f"bundled compat_cli search missing expected sqlite entries: {sorted(hit_ids)}")
+        else:
+            verified_subs.append("search")
+    except Exception as exc:
+        errors.append(f"bundled compat_cli search failed: {exc}")
+
+    # 2. check (minimal valid x64 PE fixture in temp dir)
+    try:
+        with tempfile.TemporaryDirectory(prefix="wcos-bcli-chk-") as td:
+            pe = pathlib.Path(td) / "DB Browser for SQLite.exe"
+            buf = bytearray(0x100)
+            buf[0:2] = b"MZ"
+            struct.pack_into("<I", buf, 0x3C, 0x80)
+            buf[0x80:0x84] = b"PE\x00\x00"
+            struct.pack_into("<H", buf, 0x84, 0x8664)
+            pe.write_bytes(bytes(buf))
+            chk = cli_mod.check_file(pe, compat_center_path=cc_path)
+            if not chk.get("ok") or not chk.get("wcos_run_command"):
+                errors.append("bundled compat_cli check did not return wcos-run guidance")
+            elif (chk.get("alternative") or {}).get("id") != "sqlite-tools-3.55.0":
+                errors.append("bundled compat_cli check missing sqlite-tools-3.55.0 alternative")
+            else:
+                verified_subs.append("check")
+    except Exception as exc:
+        errors.append(f"bundled compat_cli check failed: {exc}")
+
+    # 3. report (preview only, opt_in=False, no file write)
+    try:
+        rep = cli_mod.build_and_optionally_save_report(
+            app_query="putty-0.85",
+            status="works",
+            comment="offline bundle verify",
+            save_path=None,
+            opt_in=False,
+            compat_center_path=cc_path,
+        )
+        if not rep.get("ok") or rep.get("saved") or rep.get("payload", {}).get("schema") != "wcos-compat-report-v1":
+            errors.append("bundled compat_cli report preview failed schema/opt-in check")
+        else:
+            verified_subs.append("report")
+    except Exception as exc:
+        errors.append(f"bundled compat_cli report failed: {exc}")
+
+    return {"ok": len(errors) == 0, "subcommands_verified": verified_subs, "errors": errors}
+
+
 def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
     """Fail-closed verifier for a staged Live-USB Compatibility Tester Bundle."""
     errors: list[str] = []
     try:
         _check_safe_dir(bundle_dir, "bundle_dir")
     except ValueError as exc:
-        return {"ok": False, "verified_files": [], "errors": [str(exc)]}
+        return {"ok": False, "verified_files": [], "cli_verified": False, "errors": [str(exc)]}
 
     if not bundle_dir.is_dir():
-        return {"ok": False, "verified_files": [], "errors": [f"bundle directory not found: {bundle_dir}"]}
+        return {
+            "ok": False,
+            "verified_files": [],
+            "cli_verified": False,
+            "errors": [f"bundle directory not found: {bundle_dir}"],
+        }
 
     actual_entries = {e.name for e in os.scandir(bundle_dir)}
     missing = sorted(EXPECTED_ALL_FILES - actual_entries)
@@ -237,13 +335,13 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
     if extra:
         errors.append(f"unexpected extra files in bundle: {extra}")
     if errors:
-        return {"ok": False, "verified_files": [], "errors": errors}
+        return {"ok": False, "verified_files": [], "cli_verified": False, "errors": errors}
 
     try:
         manifest_raw = _read_regular_bytes(bundle_dir / MANIFEST_FILENAME, MANIFEST_FILENAME)
         manifest_text = manifest_raw.decode("utf-8")
     except (OSError, ValueError, UnicodeDecodeError) as exc:
-        return {"ok": False, "verified_files": [], "errors": [f"invalid manifest: {exc}"]}
+        return {"ok": False, "verified_files": [], "cli_verified": False, "errors": [f"invalid manifest: {exc}"]}
 
     expected_hashes: dict[str, str] = {}
     for ln in manifest_text.splitlines():
@@ -257,7 +355,9 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
         expected_hashes[fname] = digest
 
     if set(expected_hashes.keys()) != set(BUNDLE_PAYLOAD_FILES):
-        errors.append(f"manifest file set mismatch: got {sorted(expected_hashes)} expected {sorted(BUNDLE_PAYLOAD_FILES)}")
+        errors.append(
+            f"manifest file set mismatch: got {sorted(expected_hashes)} expected {sorted(BUNDLE_PAYLOAD_FILES)}"
+        )
 
     verified: list[str] = []
     for fname in sorted(BUNDLE_PAYLOAD_FILES):
@@ -282,7 +382,14 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
                 continue
         verified.append(fname)
 
-    return {"ok": len(errors) == 0, "verified_files": verified, "errors": errors}
+    cli_verified = False
+    if not errors:
+        cli_res = verify_bundled_cli_offline(bundle_dir)
+        cli_verified = bool(cli_res["ok"])
+        if not cli_verified:
+            errors.extend(cli_res["errors"])
+
+    return {"ok": len(errors) == 0, "verified_files": verified, "cli_verified": cli_verified, "errors": errors}
 
 
 def main(argv: list[str] | None = None) -> int:
