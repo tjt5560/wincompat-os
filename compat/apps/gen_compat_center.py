@@ -26,7 +26,7 @@ Status mapping (honest: an app is only "Works" if its recorded status says it pa
   not-run, skip, no-check   -> Not tested yet
   anything else             -> Not tested yet (unrecognised status), shown with the raw status
 """
-import argparse, difflib, json, os, pathlib, re, sys, tomllib
+import argparse, difflib, importlib.util, json, os, pathlib, re, sys, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "compat/apps/corpus.toml"
@@ -191,8 +191,19 @@ def alternative(corpus, r, by_id):
     return {"id": a["id"], "name": a["entry"].get("display_name") or a["name"], "reason": alt["reason"]}
 
 
+def _load_desktop_metadata():
+    dm_path = pathlib.Path(__file__).resolve().parent / "desktop_metadata.py"
+    spec = importlib.util.spec_from_file_location("wcos_desktop_metadata_gen", dm_path)
+    if not spec or not spec.loader:
+        raise RuntimeError(f"cannot load {dm_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def desktop_data(corpus):
     """compat_center.json: what the desktop shows for each app. No paths, logs or machine names."""
+    dm = _load_desktop_metadata()
     rs = rows(corpus)
     by_id, apps = {r["id"]: r for r in rs}, []
     for r in rs:
@@ -200,13 +211,40 @@ def desktop_data(corpus):
         if r["tier"] not in ("works", "unknown") and not e.get("status_summary"):
             raise ValueError(f"{r['id']}: is {LABEL[r['tier']]}, so it needs a status_summary for users")
         default = {"works": f"Version {v} passed our automatic checks.", "unknown": "WCOS hasn't tested this app yet."}
-        apps.append({
+        exe_name = pathlib.PurePosixPath(e.get("exe") or e.get("file", "")).name
+        item = {
             "id": r["id"], "name": e.get("display_name") or r["name"], "version": v, "arch": r["arch"], "kind": r["kind"],
-            "exe": pathlib.PurePosixPath(e.get("exe") or e.get("file", "")).name,
+            "exe": exe_name,
             "sha256": e.get("exe_sha256") or e.get("member_sha256") or e.get("sha256", ""),
             "status": r["tier"], "label": LABEL[r["tier"]],
             "summary": e.get("status_summary") or default[r["tier"]],
-            "alternative": alternative(corpus, r, by_id)})
+            "alternative": alternative(corpus, r, by_id),
+        }
+        if exe_name:
+            hints = dm.window_hints_for_app(item)
+            mime_types = list(dm.mime_types_for_app(item))
+            wm_class = hints["startup_wm_class"]
+            if not wm_class or any(ord(c) < 0x20 or ord(c) == 0x7F for c in wm_class):
+                raise ValueError(f"{r['id']}: invalid startup_wm_class")
+            for mt in mime_types:
+                if not dm.MIME_TOKEN_RE.fullmatch(mt):
+                    raise ValueError(f"{r['id']}: invalid MIME type {mt!r}")
+            if r["kind"] != "gui" and mime_types:
+                raise ValueError(f"{r['id']}: non-GUI app cannot declare MIME types")
+            item["startup_wm_class"] = wm_class
+            item["mime_types"] = mime_types
+            item["terminal"] = (r["kind"] == "console")
+            item["wayland_ready"] = (r["kind"] == "gui" and r["tier"] == "works")
+            rendered = dm.render_desktop_entry(item, f"/opt/wcos/app/{exe_name}")
+            problems = dm.validate_desktop_entry(rendered, {item["id"]: item})
+            if problems:
+                raise ValueError(f"{r['id']}: invalid desktop metadata: {'; '.join(problems)}")
+        else:
+            item["startup_wm_class"] = ""
+            item["mime_types"] = []
+            item["terminal"] = (r["kind"] == "console")
+            item["wayland_ready"] = False
+        apps.append(item)
     apps.sort(key=lambda a: (a["name"].casefold(), a["id"]))
     return json.dumps({"format": 1, "source": "compat/apps/corpus.toml", "apps": apps}, indent=1, ensure_ascii=False) + "\n"
 

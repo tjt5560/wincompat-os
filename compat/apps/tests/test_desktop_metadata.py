@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import tomllib
 import subprocess
 import sys
 import tempfile
@@ -274,6 +276,45 @@ class DesktopMetadataTests(unittest.TestCase):
         tr.close_window(1)
         with self.assertRaises(ValueError):
             tr.update_title(1, "after close")
+
+    def test_corpus_compat_center_and_desktop_metadata_stay_in_sync(self) -> None:
+        gen_path = REPO_ROOT / "compat/apps/gen_compat_center.py"
+        spec = importlib.util.spec_from_file_location("gen_compat_center_sync", gen_path)
+        gen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gen)
+
+        corpus = tomllib.loads((REPO_ROOT / "compat/apps/corpus.toml").read_text(encoding="utf-8"))
+        committed_raw = (REPO_ROOT / "compat/apps/compat_center.json").read_text(encoding="utf-8")
+        generated_raw = gen.desktop_data(corpus)
+        self.assertEqual(committed_raw, generated_raw, "compat_center.json drifted from gen_compat_center.py")
+
+        corpus_entries = corpus.get("app", []) + corpus.get("bundle", [])
+        apps = json.loads(committed_raw)["apps"]
+        self.assertEqual(len(apps), len(corpus_entries))
+        self.assertEqual(len(apps), 24)
+
+        by_id = {a["id"]: a for a in apps}
+        for app in apps:
+            self.assertTrue(app["exe"], app["id"])
+            hints = dm.window_hints_for_app(app)
+            self.assertEqual(app["startup_wm_class"], hints["startup_wm_class"], app["id"])
+            self.assertEqual(app["mime_types"], list(dm.mime_types_for_app(app)), app["id"])
+            self.assertEqual(app["terminal"], app["kind"] == "console", app["id"])
+            self.assertEqual(app["wayland_ready"], app["kind"] == "gui" and app["status"] == "works", app["id"])
+            for mt in app["mime_types"]:
+                self.assertIsNotNone(dm.MIME_TOKEN_RE.fullmatch(mt), f"{app['id']}: {mt}")
+            if app["kind"] != "gui":
+                self.assertEqual(app["mime_types"], [], app["id"])
+            rendered = dm.render_desktop_entry(app, f"/opt/wcos/app/{app['exe']}")
+            self.assertEqual(dm.validate_desktop_entry(rendered, by_id), [], app["id"])
+
+        # Fail-closed: invalid exe name / control char causes desktop_data() to raise ValueError
+        bad_corpus = {"app": [
+            {"id": "bad-wm", "display_name": "Bad", "version": "1", "arch": "x64", "kind": "gui",
+             "file": "bad\nname.exe", "status": "not-run"}
+        ]}
+        with self.assertRaises(ValueError):
+            gen.desktop_data(bad_corpus)
 
 
 if __name__ == "__main__":

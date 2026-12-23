@@ -13,7 +13,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 26.06 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "7za.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "7zip-7zr-26.06",
@@ -26,7 +30,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 26.06 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "7zr.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "7zip-x64-installer-26.06",
@@ -39,7 +47,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 26.06 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "7z2606-x64.exe",
+   "mime_types": [],
+   "terminal": false,
+   "wayland_ready": false
   },
   {
    "id": "age-1.4.0-x64",
@@ -52,7 +64,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 1.4.0 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "age.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "curl-8.24.0_1",
@@ -65,7 +81,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 8.24.0_1 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "curl.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "sqlitebrowser-3.13.1-x86",
@@ -82,7 +102,14 @@
     "id": "sqlite-tools-3.55.0",
     "name": "SQLite command line (sqlite3)",
     "reason": "Works with the same database files, but you type commands instead of using a window."
-   }
+   },
+   "startup_wm_class": "db browser for sqlite.exe",
+   "mime_types": [
+    "application/vnd.sqlite3",
+    "application/x-sqlite3"
+   ],
+   "terminal": false,
+   "wayland_ready": false
   },
   {
    "id": "flac-1.5.0-x64",
@@ -95,7 +122,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 1.5.0 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "flac.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "jq-1.8.2",
@@ -108,7 +139,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 1.8.2 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "jq.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "keepassxc-portable-2.7.12",
@@ -121,7 +156,13 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 2.7.12 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "keepassxc.exe",
+   "mime_types": [
+    "application/x-keepass2"
+   ],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "nasm-3.02",
@@ -134,7 +175,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 3.02 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "nasm.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "notepadpp-x64-8.9.9.1",
@@ -147,7 +192,16 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 8.9.9.1 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "notepad++.exe",
+   "mime_types": [
+    "text/plain",
+    "text/x-csrc",
+    "text/x-python",
+    "application/json"
+   ],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "notepadpp-x86-8.9.9.1",
@@ -160,7 +214,16 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 8.9.9.1 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "notepad++.exe",
+   "mime_types": [
+    "text/plain",
+    "text/x-csrc",
+    "text/x-python",
+    "application/json"
+   ],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "peazip-portable-11.5.0",
@@ -173,7 +236,15 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 11.5.0 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "peazip.exe",
+   "mime_types": [
+    "application/zip",
+    "application/x-7z-compressed",
+    "application/x-tar"
+   ],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "plink-0.85",
@@ -186,7 +257,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 0.85 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "plink.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "psftp-0.85",
@@ -199,7 +274,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 0.85 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "psftp.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "putty-0.85",
@@ -212,7 +291,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 0.85 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "putty.exe",
+   "mime_types": [],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "cpython-3.13.17-x64",
@@ -225,7 +308,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 3.13.17 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "python.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "qview-7.1-x64",
@@ -238,7 +325,17 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 7.1 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "qview.exe",
+   "mime_types": [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp"
+   ],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "ripgrep-16.0.0",
@@ -251,7 +348,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 16.0.0 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "rg.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "sqlite-tools-3.55.0",
@@ -264,7 +365,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 3.55.0 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "sqlite3.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "sumatrapdf-3.6.1-x64",
@@ -277,7 +382,13 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 3.6.1 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "sumatrapdf.exe",
+   "mime_types": [
+    "application/pdf"
+   ],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "syncthing-2.2.0-x64",
@@ -290,7 +401,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 2.2.0 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "syncthing.exe",
+   "mime_types": [],
+   "terminal": true,
+   "wayland_ready": false
   },
   {
    "id": "windirstat-2.9.3-x64",
@@ -303,7 +418,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 2.9.3 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "windirstat.exe",
+   "mime_types": [],
+   "terminal": false,
+   "wayland_ready": true
   },
   {
    "id": "winscp-portable-6.7.2",
@@ -316,7 +435,11 @@
    "status": "works",
    "label": "Works",
    "summary": "Version 6.7.2 passed our automatic checks.",
-   "alternative": null
+   "alternative": null,
+   "startup_wm_class": "winscp.exe",
+   "mime_types": [],
+   "terminal": false,
+   "wayland_ready": true
   }
  ]
 }
