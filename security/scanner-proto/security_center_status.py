@@ -43,7 +43,13 @@ VALID_PROTECTION_STATES = ("ready", "degraded", "unavailable")
 
 def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> bytes:
     """Open a regular file without following symlinks and read up to max_bytes."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
@@ -68,7 +74,11 @@ def _open_regular_nofollow(path: str, max_bytes: int = MAX_CONFIG_BYTES) -> byte
 
 def _load_json_file(path: str) -> dict[str, Any]:
     raw = _open_regular_nofollow(path)
-    obj = json.loads(raw.decode("utf-8"), parse_constant=bcli._reject_json_constant)
+    obj = json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=defs._no_dups,
+        parse_constant=bcli._reject_json_constant,
+    )
     if not isinstance(obj, dict):
         raise ValueError("expected JSON object")
     return obj
@@ -153,8 +163,16 @@ def summarize_definitions(
     if not defs_dir or not keys_dir:
         base["error"] = "definitions_not_configured"
         return base
+    if os.path.islink(defs_dir):
+        base["status"] = "corrupt"
+        base["error"] = "definitions_dir_symlink"
+        return base
     if not os.path.isdir(defs_dir):
         base["error"] = "definitions_dir_missing"
+        return base
+    if os.path.islink(keys_dir):
+        base["status"] = "corrupt"
+        base["error"] = "keys_dir_symlink"
         return base
     if not os.path.isdir(keys_dir):
         base["status"] = "corrupt"
@@ -224,6 +242,15 @@ def summarize_quarantine(
 ) -> dict[str, Any]:
     """Summarize local quarantine store without ever exposing quarantined file payloads."""
     limit = max(0, min(int(recent_limit), MAX_RECENT_LIMIT))
+    if quarantine_dir and os.path.islink(quarantine_dir):
+        return {
+            "status": "corrupt",
+            "count": 0,
+            "valid_count": 0,
+            "corrupt_count": 1,
+            "total_bytes": 0,
+            "recent": [],
+        }
     if not quarantine_dir or not os.path.isdir(quarantine_dir):
         return {
             "status": "missing" if quarantine_dir else "not_configured",
@@ -287,7 +314,13 @@ def summarize_behavioural_alerts(
     if not alerts_log_path:
         return empty
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(alerts_log_path, flags)
     except OSError as exc:

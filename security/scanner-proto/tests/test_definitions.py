@@ -828,5 +828,87 @@ class TightenedFormat(Env):
         self.assertEqual(cp.returncode, 0, cp.stderr)
 
 
+    def test_load_keys_refuses_symlink_dir_symlink_pub_and_fifo_pub(self):
+        # 1. Symlinked keys directory
+        link_kd = os.path.join(self._t, "link_keys")
+        os.symlink(self.keys_dir, link_kd)
+        self.assertEqual(self.code(d.load_keys, link_kd), "io")
+
+        # 2. Symlinked <kid>.pub inside keys dir
+        kd_sym = os.path.join(self._t, "kd_sym")
+        os.mkdir(kd_sym)
+        pub_name = f"{self.key.key_id}.pub"
+        os.symlink(os.path.join(self.keys_dir, pub_name), os.path.join(kd_sym, pub_name))
+        self.assertEqual(self.code(d.load_keys, kd_sym), "corrupt")
+
+        # 3. FIFO <kid>.pub inside keys dir fails closed without blocking (O_NONBLOCK)
+        kd_fifo = os.path.join(self._t, "kd_fifo")
+        os.mkdir(kd_fifo)
+        os.mkfifo(os.path.join(kd_fifo, pub_name))
+        self.assertEqual(self.code(d.load_keys, kd_fifo), "corrupt")
+
+    def test_verify_set_and_open_under_refuse_symlink_root_and_fifo_manifest(self):
+        src = self.src()
+        link_src = os.path.join(self._t, "link_src")
+        os.symlink(src, link_src)
+        self.assertEqual(self.code(d.verify_set, link_src, self.keys), "io")
+
+        fifo_src = os.path.join(self._t, "fifo_src")
+        os.mkdir(fifo_src)
+        os.mkfifo(os.path.join(fifo_src, "manifest.json"))
+        self.assertEqual(self.code(d.read_exact, fifo_src, "manifest.json"), "file_mismatch")
+
+    def test_store_refuses_symlink_root_slots_lock_and_state(self):
+        src = self.src()
+
+        # 1. Symlinked store root
+        real_root = os.path.join(self._t, "real_root")
+        os.mkdir(real_root)
+        link_root = os.path.join(self._t, "link_root")
+        os.symlink(real_root, link_root)
+        st_link = d.DefinitionStore(link_root, self.keys, now=lambda: T0)
+        self.assertEqual(self.code(st_link.apply, src), "io")
+
+        # 2. Symlinked .lock file
+        lock_root = os.path.join(self._t, "lock_root")
+        os.mkdir(lock_root)
+        os.symlink(os.path.join(self._t, "victim.lock"), os.path.join(lock_root, ".lock"))
+        st_lock = d.DefinitionStore(lock_root, self.keys, now=lambda: T0)
+        self.assertEqual(self.code(st_lock.apply, src), "io")
+
+        # 3. Symlinked slots/ directory
+        slots_root = os.path.join(self._t, "slots_root")
+        os.mkdir(slots_root)
+        os.symlink(os.path.join(self._t, "outside_slots"), os.path.join(slots_root, "slots"))
+        st_slots = d.DefinitionStore(slots_root, self.keys, now=lambda: T0)
+        self.assertEqual(self.code(st_slots.apply, src), "io")
+
+        # 4. Symlinked state.json refused on _save_state
+        state_root = os.path.join(self._t, "state_root")
+        os.mkdir(state_root)
+        os.symlink(os.path.join(self._t, "victim_state.json"), os.path.join(state_root, "state.json"))
+        st_state = d.DefinitionStore(state_root, self.keys, now=lambda: T0)
+        self.assertEqual(self.code(st_state._save_state, {"v": 1}), "corrupt")
+
+    def test_wcos_defs_cli_refuses_symlinked_source_keys_and_store(self):
+        src = self.src()
+        link_src = os.path.join(self._t, "cli_link_src")
+        os.symlink(src, link_src)
+        cp = self.cli("wcos_defs.py", "verify", "--source", link_src, "--keys", self.keys_dir)
+        self.assertEqual(cp.returncode, 2)
+        self.assertIn("wcos-defs:", cp.stderr)
+
+        link_kd = os.path.join(self._t, "cli_link_keys")
+        os.symlink(self.keys_dir, link_kd)
+        cp2 = self.cli("wcos_defs.py", "verify", "--source", src, "--keys", link_kd)
+        self.assertEqual(cp2.returncode, 2)
+        self.assertIn("wcos-defs:", cp2.stderr)
+
+        link_st = os.path.join(self._t, "cli_link_store")
+        os.symlink(self.root, link_st)
+        cp3 = self.cli("wcos_defs.py", "apply", "--source", src, "--store", link_st, "--keys", self.keys_dir)
+        self.assertEqual(cp3.returncode, 2)
+        self.assertIn("wcos-defs:", cp3.stderr)
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

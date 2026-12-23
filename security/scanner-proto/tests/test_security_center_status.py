@@ -267,5 +267,61 @@ class TestSecurityCenterStatus(unittest.TestCase):
         self.assertEqual(rc_bad, 2)
 
 
+    def test_fifo_inputs_fail_closed_without_blocking(self):
+        fifo_broker = os.path.join(self.tmp, "broker.fifo")
+        fifo_alerts = os.path.join(self.tmp, "alerts.fifo")
+        fifo_excl = os.path.join(self.tmp, "excl.fifo")
+        for p in (fifo_broker, fifo_alerts, fifo_excl):
+            os.mkfifo(p)
+
+        doc = scs.build_status(
+            broker_status_path=fifo_broker,
+            alerts_log_path=fifo_alerts,
+            exclusions_path=fifo_excl,
+            defs_dir=self.defs_dir,
+            keys_dir=self.keys_dir,
+            now_fn=lambda: self.clock[0],
+        )
+        self.assertEqual(doc["overall"], "degraded")
+        self.assertEqual(doc["protection"]["state"], "unavailable")
+        self.assertEqual(doc["behavioural_alerts"]["status"], "unreadable")
+        self.assertEqual(doc["exclusions"]["status"], "invalid")
+
+    def test_duplicate_json_keys_fail_closed_in_broker_and_exclusions(self):
+        dup_broker = os.path.join(self.tmp, "dup_broker.json")
+        with open(dup_broker, "w", encoding="utf-8") as fh:
+            fh.write('{"state":"degraded","state":"ready"}')
+        dup_excl = os.path.join(self.tmp, "dup_excl.json")
+        with open(dup_excl, "w", encoding="utf-8") as fh:
+            fh.write('{"paths":[],"paths":["/tmp/x"]}')
+
+        doc = scs.build_status(
+            broker_status_path=dup_broker,
+            exclusions_path=dup_excl,
+            defs_dir=self.defs_dir,
+            keys_dir=self.keys_dir,
+            now_fn=lambda: self.clock[0],
+        )
+        self.assertEqual(doc["protection"]["state"], "unavailable")
+        self.assertEqual(doc["protection"]["degraded_reason"], "broker_status_invalid")
+        self.assertEqual(doc["exclusions"]["status"], "invalid")
+
+    def test_symlinked_defs_keys_and_quarantine_dirs_fail_closed(self):
+        link_defs = os.path.join(self.tmp, "link_defs")
+        link_keys = os.path.join(self.tmp, "link_keys")
+        link_quar = os.path.join(self.tmp, "link_quar")
+        os.symlink(self.defs_dir, link_defs)
+        os.symlink(self.keys_dir, link_keys)
+        os.symlink(self.quar_dir, link_quar)
+
+        d1 = scs.summarize_definitions(defs_dir=link_defs, keys_dir=self.keys_dir, now_fn=lambda: self.clock[0])
+        self.assertEqual((d1["status"], d1["error"]), ("corrupt", "definitions_dir_symlink"))
+
+        d2 = scs.summarize_definitions(defs_dir=self.defs_dir, keys_dir=link_keys, now_fn=lambda: self.clock[0])
+        self.assertEqual((d2["status"], d2["error"]), ("corrupt", "keys_dir_symlink"))
+
+        q1 = scs.summarize_quarantine(quarantine_dir=link_quar)
+        self.assertEqual((q1["status"], q1["corrupt_count"]), ("corrupt", 1))
+
 if __name__ == "__main__":
     unittest.main()

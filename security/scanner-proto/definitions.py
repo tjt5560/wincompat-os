@@ -232,23 +232,43 @@ def load_keys(keys_dir: str) -> dict:
     """{key_id: raw public key} from <key_id>.pub files; <key_id>.revoked marks a revoked key.
     Any inconsistent file is an error: a trust store is never half-loaded."""
     keys = {}
+    dflags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC
     try:
-        names = sorted(os.listdir(keys_dir))
+        dfd = os.open(keys_dir, dflags)
     except OSError as e:
         raise DefinitionsError("io", f"cannot read key directory {keys_dir}: {e}") from None
-    for n in names:
-        if not n.endswith(".pub"):
-            continue
-        kid = n[:-4]
-        path = os.path.join(keys_dir, n)
-        if not KEY_ID_RE.fullmatch(kid) or not stat.S_ISREG(os.lstat(path).st_mode):
-            raise DefinitionsError("corrupt", f"bad key file name {n!r}")
-        with open(path, "rb") as f:
-            raw = parse_key_file(f.read(MAX_KEYFILE + 1))
-        if key_id_of(raw) != kid:
-            raise DefinitionsError("corrupt", f"key file {n} does not match its id")
-        if not os.path.lexists(os.path.join(keys_dir, kid + ".revoked")):
-            keys[kid] = raw
+    try:
+        try:
+            names = sorted(os.listdir(dfd))
+        except OSError as e:
+            raise DefinitionsError("io", f"cannot read key directory {keys_dir}: {e}") from None
+        rflags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | os.O_CLOEXEC
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        for n in names:
+            if not n.endswith(".pub"):
+                continue
+            kid = n[:-4]
+            if not KEY_ID_RE.fullmatch(kid):
+                raise DefinitionsError("corrupt", f"bad key file name {n!r}")
+            try:
+                kfd = os.open(n, rflags, dir_fd=dfd)
+            except OSError as e:
+                raise DefinitionsError("corrupt", f"bad key file {n!r}: {e.strerror or e}") from None
+            with os.fdopen(kfd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise DefinitionsError("corrupt", f"bad key file {n!r}: not a regular file")
+                raw = parse_key_file(f.read(MAX_KEYFILE + 1))
+            if key_id_of(raw) != kid:
+                raise DefinitionsError("corrupt", f"key file {n} does not match its id")
+            if not os.path.lexists(os.path.join(keys_dir, kid + ".revoked")):
+                keys[kid] = raw
+    finally:
+        os.close(dfd)
     if not keys:
         raise DefinitionsError("unknown_key", f"no usable trusted keys in {keys_dir}")
     return keys
@@ -387,14 +407,21 @@ def verify_and_parse(manifest_bytes: bytes, sig_bytes: bytes, keys: dict, backen
 
 def _open_under(root: str, rel: str) -> int:
     """Open root/rel read-only without following any symlink in any component."""
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
     try:
         parts = rel.split("/")
         for comp in parts[:-1]:
             nfd = os.open(comp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             os.close(fd)
             fd = nfd
-        return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=fd)
+        leaf_flags = (
+            os.O_RDONLY
+            | os.O_NOFOLLOW
+            | os.O_CLOEXEC
+            | os.O_NONBLOCK
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        return os.open(parts[-1], leaf_flags, dir_fd=fd)
     finally:
         os.close(fd)
 
@@ -416,7 +443,7 @@ def read_exact(root: str, rel: str, size: int | None = None, limit: int = MAX_FI
 
 
 def _fsync_dir(path: str):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
     try:
         os.fsync(fd)
     finally:
@@ -607,9 +634,15 @@ class DefinitionStore:
             raise DefinitionsError("corrupt", f"state.json is invalid ({e}); not applying anything until it is repaired") from None
 
     def _save_state(self, s: dict):
+        if os.path.islink(self.root):
+            raise DefinitionsError("io", "store root must not be a symlink")
+        if os.path.islink(self._state_path()):
+            raise DefinitionsError("corrupt", "state.json must not be a symlink")
         tmp = os.path.join(self.root, f".state-{secrets.token_hex(4)}.tmp")
         try:
             _write_file(tmp, json.dumps(s, indent=1, sort_keys=True).encode(), 0o644)
+            if os.path.islink(self._state_path()):
+                raise DefinitionsError("corrupt", "state.json must not be a symlink")
             os.replace(tmp, self._state_path())
             _fsync_dir(self.root)
         except BaseException:
@@ -620,13 +653,33 @@ class DefinitionStore:
             raise
 
     def _init_dirs(self):
+        if os.path.islink(self.root) or os.path.islink(self.slots):
+            raise DefinitionsError("io", "store or slots directory must not be a symlink")
         os.makedirs(self.slots, mode=0o755, exist_ok=True)
 
     def _lock(self):
+        if os.path.islink(self.root):
+            raise DefinitionsError("io", "store root must not be a symlink")
         os.makedirs(self.root, mode=0o755, exist_ok=True)
-        fd = os.open(os.path.join(self.root, ".lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        lflags = (
+            os.O_RDWR
+            | os.O_CREAT
+            | getattr(os, "O_NOFOLLOW", 0)
+            | os.O_CLOEXEC
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
         try:
+            fd = os.open(os.path.join(self.root, ".lock"), lflags, 0o600)
+        except OSError as e:
+            raise DefinitionsError("io", f"cannot open store lock: {e.strerror or e}") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                raise DefinitionsError("io", "store lock is not a regular file")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except DefinitionsError:
+            raise
         except OSError:
             os.close(fd)
             raise DefinitionsError("busy", "another definitions operation is running") from None
