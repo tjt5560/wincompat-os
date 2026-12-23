@@ -510,4 +510,47 @@ mod tests {
             assert_eq!(edge.notice_side(true), notice_rtl);
         }
     }
+
+    #[test]
+    fn p2_p3_all_four_edges_and_start_stay_on_screen_at_100_150_200_scaling() {
+        let cases = [
+            (1280, 800, 1.0_f64),
+            (853, 533, 1.5_f64),
+            (640, 400, 2.0_f64),
+        ];
+        for (mw, mh, scale) in cases {
+            let phys_w = (mw as f64 * scale).round() as i32;
+            let phys_h = (mh as f64 * scale).round() as i32;
+            for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+                let (bw, bh) = if edge.vertical() { (64, mh) } else { (mw, 52) };
+                let bar = taskbar_rect(edge, 0, 0, mw, mh, bw, bh, scale);
+                let place = start_placement(edge, mw, mh);
+                let start = start_rect(edge, false, bar, 0, 0, mw, place, scale);
+
+                // P2: taskbar spans its full edge and stays inside monitor bounds.
+                if edge.vertical() {
+                    assert_eq!(bar.h, phys_h, "vertical bar height for {edge:?} @ {scale}");
+                } else {
+                    assert_eq!(bar.w, phys_w, "horizontal bar width for {edge:?} @ {scale}");
+                }
+                assert!(
+                    bar.x >= 0 && bar.y >= 0 && bar.x + bar.w <= phys_w && bar.y + bar.h <= phys_h
+                );
+
+                // P3: Start stays fully on screen and never overlaps the taskbar.
+                assert!(
+                    start.x >= 0
+                        && start.y >= 0
+                        && start.x + start.w <= phys_w
+                        && start.y + start.h <= phys_h,
+                    "Start out of bounds for {edge:?} @ {scale}: {start:?} in {phys_w}x{phys_h}"
+                );
+                let overlaps = start.x < bar.x + bar.w
+                    && start.x + start.w > bar.x
+                    && start.y < bar.y + bar.h
+                    && start.y + start.h > bar.y;
+                assert!(!overlaps, "Start overlapped taskbar for {edge:?} @ {scale}");
+            }
+        }
+    }
 }

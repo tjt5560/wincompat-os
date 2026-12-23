@@ -282,4 +282,27 @@ mod tests {
         assert!(list.click_action(id2).is_some());
         assert_eq!(list.click_action(id1), None);
     }
+
+    #[test]
+    fn p6_p7_multiple_windows_same_app_id_keep_distinct_entries_and_labels() {
+        let mut list = WindowList::new();
+        let w1 = list.add().expect("w1");
+        list.set_app_id(w1, "notepad++.exe");
+        list.set_title(w1, "notes.txt - Notepad++");
+        assert!(list.done(w1));
+
+        let w2 = list.add().expect("w2");
+        list.set_app_id(w2, "notepad++.exe");
+        list.set_title(w2, "todo.txt - Notepad++");
+        assert!(list.done(w2));
+
+        let shown = list.windows();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].app_id, "notepad++.exe");
+        assert_eq!(shown[1].app_id, "notepad++.exe");
+        assert_ne!(shown[0].title, shown[1].title);
+        assert!(list.remove(w1));
+        assert_eq!(list.windows().len(), 1);
+        assert_eq!(list.windows()[0].id, w2);
+    }
 }

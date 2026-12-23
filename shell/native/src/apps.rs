@@ -743,4 +743,45 @@ mod tests {
         assert_eq!(n.label, "Compatibility information unavailable");
         assert!(n.desktop_note.is_none() && n.summary.is_none() && n.alternative.is_none());
     }
+
+    #[test]
+    fn p8_local_search_across_2000_items_finishes_within_100ms() {
+        use std::time::Instant;
+
+        let mut items = Vec::with_capacity(2000);
+        for i in 0..1999 {
+            items.push(App {
+                id: format!("org.wcos.app{i:04}.desktop"),
+                name: format!("Utility App {i:04}"),
+                words: vec![format!("utility app {i:04}"), "local".into(), "tool".into()],
+                ..App::default()
+            });
+        }
+        items.push(App {
+            id: "wcos-notepadpp-x64-8.9.9.1.desktop".into(),
+            name: "Notepad++".into(),
+            words: vec![
+                "notepad++".into(),
+                "text/plain".into(),
+                "notepad++.exe".into(),
+                "editor".into(),
+            ],
+            windows: true,
+            ..App::default()
+        });
+        let idx = index(items);
+        assert_eq!(idx.len(), 2000);
+
+        for query in ["n", "note", "notepad++", "text/plain", "1998"] {
+            let t0 = Instant::now();
+            let hits = search(&idx, query);
+            let elapsed = t0.elapsed();
+            assert!(!hits.is_empty(), "expected hits for {query:?}");
+            assert!(
+                elapsed.as_millis() <= 100,
+                "P8 search for {query:?} took {} ms (> 100 ms)",
+                elapsed.as_millis()
+            );
+        }
+    }
 }

@@ -165,4 +165,37 @@ mod tests {
         assert!(!parse("reduce_motion = false\n").reduce_motion);
         assert!(!parse("reduce_motion = maybe\n").reduce_motion);
     }
+
+    #[test]
+    fn p1_p10_per_key_fallback_preserves_valid_siblings_and_size_boundary() {
+        // P10 defaults: bottom taskbar, Aurora theme, reduce_motion off, Files pinned.
+        let def = Settings::default();
+        assert_eq!(def.taskbar, Edge::Bottom);
+        assert_eq!(def.theme, Theme::Aurora);
+        assert!(!def.reduce_motion);
+        assert_eq!(def.pinned, vec!["wcos-explorer.desktop"]);
+
+        // Invalid sibling values fall back per key without clobbering valid keys.
+        let mixed = "taskbar = right
+theme = not-a-real-theme
+reduce_motion = true
+pinned = ../escape.desktop
+unknown_key = anything
+";
+        let s = parse(mixed);
+        assert_eq!(s.taskbar, Edge::Right);
+        assert_eq!(s.theme, Theme::Aurora);
+        assert!(s.reduce_motion);
+        assert_eq!(s.pinned, vec!["wcos-explorer.desktop"]);
+
+        // Exact MAX_SETTINGS_BYTES is accepted; MAX_SETTINGS_BYTES + 1 falls back completely.
+        let prefix = "taskbar = top
+";
+        let exact = format!("{prefix}{}", "#".repeat(MAX_SETTINGS_BYTES - prefix.len()));
+        assert_eq!(exact.len(), MAX_SETTINGS_BYTES);
+        assert_eq!(parse(&exact).taskbar, Edge::Top);
+        let over = format!("{exact}#");
+        assert_eq!(over.len(), MAX_SETTINGS_BYTES + 1);
+        assert_eq!(parse(&over).taskbar, Edge::Bottom);
+    }
 }
