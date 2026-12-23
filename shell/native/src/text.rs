@@ -118,4 +118,16 @@ mod tests {
         assert_eq!(window_label("\n", ""), "Window");
         assert_eq!(window_label("Title", "app"), "Title");
     }
+
+    #[test]
+    fn p13_wide_glyph_and_long_labels_stay_bounded() {
+        // Wide CJK, emoji-width, and repeated uppercase W glyphs must stay strictly bounded
+        // so taskbar and Start labels never overflow under wider fallback fonts.
+        let wide = "W".repeat(300);
+        assert!(clean(&wide, 64).chars().count() <= 64);
+        let cjk = "日本語タイトル".repeat(40);
+        assert!(window_label(&cjk, "app").chars().count() <= 128);
+        let clock = clean("23:59", 32);
+        assert_eq!(clock, "23:59");
+    }
 }
