@@ -17,6 +17,9 @@
 #      devices (keyboard + tablet)
 #   4. Running kernel /proc/config.gz has DRM, DRM_VIRTIO_GPU, DRM_VIRTIO_GPU_KMS,
 #      INPUT_EVDEV, and VIRTIO_INPUT built in (=y)
+#   5. DRM caps (timestamp_monotonic=1, dumb_buffer=1), vsync classification
+#      (hw_vblank or software_paced), CLOCK_MONOTONIC + CONFIG_HIGH_RES_TIMERS=y,
+#      and 60 Hz frame-pacing readiness via gpu_timing_probe.py
 # Then wcos-selftest.service runs and verifies multi-user.target=active,
 # failed-units=[], and WCOS-SYSTEMD-OK before powering off cleanly.
 #
@@ -117,6 +120,16 @@ check_logs() {
     "WCOS-GRAPHICS: evdev_nodes=[1-9][0-9]* virtio_input=[1-9][0-9]* PASS" "$clean"
   expect "kernel /proc/config.gz graphics+evdev options =y" \
     "WCOS-GRAPHICS: kconfig drm=y virtio_gpu=y virtio_gpu_kms=y evdev=y virtio_input=y PASS" "$clean"
+  expect "DRM caps (monotonic timestamps + dumb buffer)" \
+    "WCOS-GRAPHICS: drm_caps timestamp_monotonic=1 dumb_buffer=1 .* PASS" "$clean"
+  expect "vsync capability classified (hw_vblank or software_paced)" \
+    "WCOS-GRAPHICS: vsync mode=(hw_vblank|software_paced) driver=[^ ]+ hw_vblank=(yes|no).* PASS" "$clean"
+  expect "monotonic timer + hrtimer readiness" \
+    "WCOS-GRAPHICS: timer clock_res_ns=[1-9][0-9]* clocksource=[^ ]+ hrtimer=y PASS" "$clean"
+  expect "60 Hz monotonic frame-pacing probe" \
+    "WCOS-GRAPHICS: frame_pacing frames=[1-9][0-9]* target_fps=60\.0 fps=[0-9]+(\.[0-9]+)? median_ms=[0-9]+(\.[0-9]+)? p95_ms=[0-9]+(\.[0-9]+)? max_ms=[0-9]+(\.[0-9]+)? strict=(yes|no) PASS" "$clean"
+  expect "graphics timing probe overall PASS" \
+    "WCOS-GRAPHICS: timing_verdict=PASS" "$clean"
   expect "graphics probe overall PASS" \
     "WCOS-GRAPHICS: verdict=PASS" "$clean"
   expect "multi-user.target active" \
@@ -204,6 +217,12 @@ mkdir -p \
   "$STAGE/usr/local/sbin" \
   "$STAGE/etc/systemd/system" \
   "$STAGE/etc/systemd/system/wcos-selftest.service.d"
+
+if [ ! -f "$HERE/gpu_timing_probe.py" ]; then
+  echo "virtio-gpu-test: missing $HERE/gpu_timing_probe.py" >&2
+  exit 1
+fi
+install -m 0755 "$HERE/gpu_timing_probe.py" "$STAGE/usr/local/sbin/wcos-gpu-timing-probe"
 
 cat <<'PROBE' > "$STAGE/usr/local/sbin/wcos-graphics-probe"
 #!/usr/bin/env bash
@@ -312,6 +331,16 @@ if [ "$k_drm" = "y" ] && [ "$k_vgpu" = "y" ] && [ "$k_vkms" = "y" ] && [ "$k_ev"
   say "kconfig drm=${k_drm} virtio_gpu=${k_vgpu} virtio_gpu_kms=${k_vkms} evdev=${k_ev} virtio_input=${k_vin} PASS"
 else
   say "kconfig drm=${k_drm} virtio_gpu=${k_vgpu} virtio_gpu_kms=${k_vkms} evdev=${k_ev} virtio_input=${k_vin} FAIL"
+  FAILS=$((FAILS + 1))
+fi
+
+# 6. DRM caps, vsync classification, hrtimer & 60 Hz frame-pacing readiness
+if [ -x /usr/local/sbin/wcos-gpu-timing-probe ]; then
+  if ! PYTHONUNBUFFERED=1 python3 -u /usr/local/sbin/wcos-gpu-timing-probe --card /dev/dri/card0 --driver "$drv"; then
+    FAILS=$((FAILS + 1))
+  fi
+else
+  say "timing_verdict=FAIL missing=/usr/local/sbin/wcos-gpu-timing-probe"
   FAILS=$((FAILS + 1))
 fi
 
