@@ -371,5 +371,206 @@ class LauncherIntegrationTests(unittest.TestCase):
         self.assertFalse(ev2["d3d"]["dxvk_overrides_enabled"])
 
 
+
+class StructuredDiagnosticsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory(prefix="wcos-d3d-diag-")
+        self.tmp = Path(self._td.name)
+        os.chmod(self.tmp, 0o755)
+        self.exe_dxvk, self.sha_dxvk = _make_fake_mz(self.tmp / "dxvk_diag.exe", b"dxvk-diag")
+        self.cc = _write_json(
+            self.tmp / "compat_center.json",
+            {
+                "format": 1,
+                "apps": [
+                    {
+                        "id": "diag-dxvk",
+                        "name": "Diag DXVK App",
+                        "exe": "dxvk_diag.exe",
+                        "sha256": self.sha_dxvk,
+                        "status": "works",
+                        "kind": "gui",
+                        "min_gpu_tier": "Full",
+                        "d3d_backend": "dxvk",
+                    }
+                ],
+            },
+        )
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_all_seven_reason_codes_and_tier_met(self) -> None:
+        dxvk_app = {"min_gpu_tier": "Full", "d3d_backend": "dxvk"}
+        w3d_app = {"min_gpu_tier": "Desktop-only", "d3d_backend": "wined3d"}
+        console_app = {"min_gpu_tier": "none", "d3d_backend": "none"}
+
+        hw_full = _write_json(self.tmp / "full.json", {"tier": "Full", "gpus": [{"vendor": "0x1002", "driver": "amdgpu", "tier": "Full"}]})
+        hw_vkms = _write_json(self.tmp / "vkms.json", {"tier": "virtual-kms", "gpus": []})
+        hw_vbasic = _write_json(self.tmp / "vbasic.json", {"tier": "virtual-basic", "gpus": []})
+        hw_nouveau = _write_json(
+            self.tmp / "nouveau.json",
+            {
+                "tier": "Full",
+                "gpus": [{"vendor": "0x10de", "driver": "nouveau", "tier": "Full", "driver_package": "nvidia-open-wcos"}],
+            },
+        )
+
+        # 1. not_required
+        s1 = wcos_d3d.select_d3d_backend(console_app, hwcheck_path=self.tmp / "missing.json")
+        self.assertEqual(s1["reason_code"], wcos_d3d.REASON_NOT_REQUIRED)
+        self.assertTrue(s1["tier_met"])
+        self.assertEqual(s1["min_gpu_tier"], "none")
+
+        # 2. dxvk_active
+        s2 = wcos_d3d.select_d3d_backend(dxvk_app, hwcheck_path=hw_full)
+        self.assertEqual(s2["reason_code"], wcos_d3d.REASON_DXVK_ACTIVE)
+        self.assertTrue(s2["tier_met"])
+        self.assertIsNone(s2["hwcheck_error_code"])
+
+        # 3. wined3d_default
+        s3 = wcos_d3d.select_d3d_backend(w3d_app, hwcheck_path=hw_vkms)
+        self.assertEqual(s3["reason_code"], wcos_d3d.REASON_WINED3D_DEFAULT)
+        self.assertTrue(s3["tier_met"])
+
+        # 4. tier_below_dxvk
+        s4 = wcos_d3d.select_d3d_backend(dxvk_app, hwcheck_path=hw_vkms)
+        self.assertEqual(s4["reason_code"], wcos_d3d.REASON_TIER_BELOW_DXVK)
+        self.assertFalse(s4["tier_met"])
+
+        # 5. nouveau_fallback + safe driver_package surfacing
+        s5 = wcos_d3d.select_d3d_backend(dxvk_app, hwcheck_path=hw_nouveau)
+        self.assertEqual(s5["reason_code"], wcos_d3d.REASON_NOUVEAU_FALLBACK)
+        self.assertFalse(s5["tier_met"])
+        self.assertEqual(s5["recommended_driver_pkg"], "nvidia-open-wcos")
+        self.assertIn("nvidia-open-wcos", s5["reason"])
+
+        # 6. tier_software_fallback
+        s6 = wcos_d3d.select_d3d_backend(dxvk_app, hwcheck_path=hw_vbasic)
+        self.assertEqual(s6["reason_code"], wcos_d3d.REASON_TIER_SOFTWARE_FALLBACK)
+        self.assertFalse(s6["tier_met"])
+        self.assertIsNone(s6["hwcheck_error_code"])
+
+        # 7. hwcheck_unavailable
+        s7 = wcos_d3d.select_d3d_backend(dxvk_app, hwcheck_path=self.tmp / "missing.json")
+        self.assertEqual(s7["reason_code"], wcos_d3d.REASON_HWCHECK_UNAVAILABLE)
+        self.assertFalse(s7["tier_met"])
+        self.assertEqual(s7["hwcheck_error_code"], wcos_d3d.HWERR_MISSING)
+
+    def test_nouveau_hostile_driver_package_name_is_sanitized(self) -> None:
+        dxvk_app = {"min_gpu_tier": "Full", "d3d_backend": "dxvk"}
+        hw_bad_pkg = _write_json(
+            self.tmp / "nouveau-bad-pkg.json",
+            {
+                "tier": "Full",
+                "gpus": [
+                    {
+                        "vendor": "0x10de",
+                        "driver": "nouveau",
+                        "tier": "Full",
+                        "driver_package": "<b>evil; rm -rf /</b>",
+                    }
+                ],
+            },
+        )
+        sel = wcos_d3d.select_d3d_backend(dxvk_app, hwcheck_path=hw_bad_pkg)
+        self.assertEqual(sel["reason_code"], wcos_d3d.REASON_NOUVEAU_FALLBACK)
+        self.assertIsNone(sel["recommended_driver_pkg"])
+        self.assertNotIn("evil", sel["reason"])
+        self.assertIn("nvidia-open-wcos", sel["reason"])
+
+    def test_hwcheck_error_codes_distinguish_failure_modes(self) -> None:
+        dxvk_app = {"min_gpu_tier": "Full", "d3d_backend": "dxvk"}
+
+        real_full = _write_json(self.tmp / "real.json", {"tier": "Full", "gpus": []})
+        sym = self.tmp / "sym.json"
+        sym.symlink_to(real_full)
+        fifo = self.tmp / "pipe.fifo"
+        os.mkfifo(fifo)
+        big = self.tmp / "oversized.json"
+        big.write_bytes(b"{" + b" " * (wcos_d3d.MAX_REPORT_BYTES + 16) + b"}")
+        bad_json = self.tmp / "bad.json"
+        bad_json.write_text("{broken", encoding="utf-8")
+        unk_tier = _write_json(self.tmp / "unk.json", {"tier": "MegaGPU", "gpus": []})
+
+        expected = [
+            (self.tmp / "no-such-file.json", wcos_d3d.HWERR_MISSING),
+            (sym, wcos_d3d.HWERR_SYMLINK),
+            (fifo, wcos_d3d.HWERR_NOT_REGULAR),
+            (big, wcos_d3d.HWERR_OVERSIZED),
+            (bad_json, wcos_d3d.HWERR_INVALID_JSON),
+            (unk_tier, wcos_d3d.HWERR_UNKNOWN_TIER),
+        ]
+        for path, code in expected:
+            with self.subTest(code=code):
+                sel = wcos_d3d.select_d3d_backend(dxvk_app, hwcheck_path=path)
+                self.assertFalse(sel["hwcheck_valid"])
+                self.assertEqual(sel["hwcheck_error_code"], code)
+                self.assertEqual(sel["reason_code"], wcos_d3d.REASON_HWCHECK_UNAVAILABLE)
+
+    def test_helper_text_plan_and_standalone_cli_diagnostics(self) -> None:
+        hw_nouveau = _write_json(
+            self.tmp / "cli-nouveau.json",
+            {
+                "tier": "Full",
+                "gpus": [{"vendor": "0x10de", "driver": "nouveau", "tier": "Full", "driver_package": "nvidia-580-wcos"}],
+            },
+        )
+        conf = self.tmp / "launcher.conf"
+        conf.write_text(
+            f'allow_world_writable_dirs = true\n'
+            f'display = "none"\n'
+            f'hwcheck_path = "{hw_nouveau}"\n'
+            f'compat_center_path = "{self.cc}"\n',
+            encoding="utf-8",
+        )
+        # wcos-run-helper --plan (text mode) surfaces single-line d3d diagnostic
+        p_txt = subprocess.run(
+            [
+                sys.executable,
+                str(HELPER),
+                "--plan",
+                "--config",
+                str(conf),
+                "--exec",
+                str(self.exe_dxvk),
+                "--cwd",
+                str(self.tmp),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(p_txt.returncode, 0, p_txt.stderr)
+        self.assertIn(
+            "d3d=wined3d host_tier=Full requested=dxvk tier_met=false fallback=true "
+            "reason_code=nouveau_fallback driver_pkg=nvidia-580-wcos",
+            p_txt.stdout,
+        )
+
+        # Standalone wcos_d3d.py --json CLI
+        p_cli = subprocess.run(
+            [
+                sys.executable,
+                str(WCOS_D3D_PATH),
+                "--hwcheck",
+                str(hw_nouveau),
+                "--compat-center",
+                str(self.cc),
+                "--exe",
+                str(self.exe_dxvk),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(p_cli.returncode, 0, p_cli.stderr)
+        doc = json.loads(p_cli.stdout)
+        self.assertEqual(doc["reason_code"], wcos_d3d.REASON_NOUVEAU_FALLBACK)
+        self.assertEqual(doc["recommended_driver_pkg"], "nvidia-580-wcos")
+        self.assertFalse(doc["dxvk_overrides_enabled"])
+        self.assertNotIn("env", doc)
+
 if __name__ == "__main__":
     unittest.main()

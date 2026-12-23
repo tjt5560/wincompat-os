@@ -1,5 +1,7 @@
+#!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0
-"""Fail-closed Direct3D backend selection (DXVK vs WineD3D) for the WCOS launcher.
+"""Fail-closed Direct3D backend selection (DXVK vs WineD3D) and structured
+diagnostics for the WCOS launcher.
 
 Reads /run/wcos-hwcheck.json (written by kernel/systemd-image/wcos-hwcheck.py)
 using O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG, and a 1 MiB cap. Any missing,
@@ -16,11 +18,15 @@ DXVK DLL overrides (d3d9,d3d10core,d3d11,dxgi=n,b) are enabled ONLY when:
 
 from __future__ import annotations
 
+import argparse
+import errno
 import hashlib
 import importlib.util
 import json
 import os
+import re
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +48,36 @@ D3D_ENV_VARS = (
     "DXVK_STATE_CACHE_PATH",
 )
 
+# Canonical structured reason codes for CLI / Compatibility Center diagnostics.
+REASON_NOT_REQUIRED = "not_required"
+REASON_DXVK_ACTIVE = "dxvk_active"
+REASON_WINED3D_DEFAULT = "wined3d_default"
+REASON_TIER_BELOW_DXVK = "tier_below_dxvk"
+REASON_NOUVEAU_FALLBACK = "nouveau_fallback"
+REASON_TIER_SOFTWARE_FALLBACK = "tier_software_fallback"
+REASON_HWCHECK_UNAVAILABLE = "hwcheck_unavailable"
+
+VALID_REASON_CODES = (
+    REASON_NOT_REQUIRED,
+    REASON_DXVK_ACTIVE,
+    REASON_WINED3D_DEFAULT,
+    REASON_TIER_BELOW_DXVK,
+    REASON_NOUVEAU_FALLBACK,
+    REASON_TIER_SOFTWARE_FALLBACK,
+    REASON_HWCHECK_UNAVAILABLE,
+)
+
+# Canonical fail-closed hwcheck error codes (never exposing raw paths or tracebacks).
+HWERR_MISSING = "missing"
+HWERR_SYMLINK = "symlink_or_nofollow"
+HWERR_NOT_REGULAR = "not_regular_file"
+HWERR_OVERSIZED = "oversized"
+HWERR_INVALID_JSON = "invalid_json"
+HWERR_UNKNOWN_TIER = "unknown_tier"
+HWERR_IO_ERROR = "io_error"
+
+_SAFE_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9.+_-]{1,63}$")
+
 _CANONICAL_TIERS = {
     "Full": 4,
     "virtual-kms": 3,
@@ -52,6 +88,12 @@ _CANONICAL_TIERS = {
 
 _GPU_TIERS_MOD: Any = None
 _GPU_TIERS_SEARCHED = False
+
+
+class _HwcheckReadError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _load_gpu_tiers() -> Any:
@@ -76,13 +118,20 @@ def _load_gpu_tiers() -> Any:
 def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX_REPORT_BYTES) -> bytes:
     """Open a regular file without following symlinks or blocking on FIFOs."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    fd = os.open(os.fspath(path), flags)
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            raise _HwcheckReadError(HWERR_MISSING, "report missing") from exc
+        if exc.errno == errno.ELOOP:
+            raise _HwcheckReadError(HWERR_SYMLINK, "report is a symlink") from exc
+        raise _HwcheckReadError(HWERR_IO_ERROR, "cannot open report") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError("not a regular file")
+            raise _HwcheckReadError(HWERR_NOT_REGULAR, "not a regular file")
         if st.st_size > max_bytes:
-            raise ValueError("file exceeds size cap")
+            raise _HwcheckReadError(HWERR_OVERSIZED, "file exceeds size cap")
         chunks: list[bytes] = []
         total = 0
         while True:
@@ -91,9 +140,13 @@ def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError("file exceeds size cap")
+                raise _HwcheckReadError(HWERR_OVERSIZED, "file exceeds size cap")
             chunks.append(chunk)
         return b"".join(chunks)
+    except _HwcheckReadError:
+        raise
+    except OSError as exc:
+        raise _HwcheckReadError(HWERR_IO_ERROR, "cannot read report") from exc
     finally:
         os.close(fd)
 
@@ -101,25 +154,54 @@ def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX
 def read_hwcheck_report(path: str | os.PathLike[str] = DEFAULT_HWCHECK_PATH) -> dict[str, Any]:
     """Read /run/wcos-hwcheck.json fail-closed.
 
-    Returns {"tier": <canonical tier>, "gpus": [...], "valid": bool, "error": str|None}.
+    Returns:
+        {"tier": <canonical tier>, "gpus": [...], "valid": bool, "error_code": str|None, "error": str|None}
     Any I/O, symlink, FIFO, size, JSON, or unknown-tier error fails closed to "Unsupported".
     """
     try:
         raw = _read_regular_file_capped(path, MAX_REPORT_BYTES)
+    except _HwcheckReadError as exc:
+        return {
+            "tier": "Unsupported",
+            "gpus": [],
+            "valid": False,
+            "error_code": exc.code,
+            "error": str(exc),
+        }
+
+    try:
         data = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
-        return {"tier": "Unsupported", "gpus": [], "valid": False, "error": str(exc)}
+    except (ValueError, UnicodeDecodeError):
+        return {
+            "tier": "Unsupported",
+            "gpus": [],
+            "valid": False,
+            "error_code": HWERR_INVALID_JSON,
+            "error": "invalid JSON",
+        }
 
     if not isinstance(data, dict):
-        return {"tier": "Unsupported", "gpus": [], "valid": False, "error": "report is not a JSON object"}
+        return {
+            "tier": "Unsupported",
+            "gpus": [],
+            "valid": False,
+            "error_code": HWERR_INVALID_JSON,
+            "error": "report is not a JSON object",
+        }
 
     tier = data.get("tier")
     if not isinstance(tier, str) or tier not in _CANONICAL_TIERS:
-        return {"tier": "Unsupported", "gpus": [], "valid": False, "error": f"unknown tier: {tier!r}"}
+        return {
+            "tier": "Unsupported",
+            "gpus": [],
+            "valid": False,
+            "error_code": HWERR_UNKNOWN_TIER,
+            "error": "unknown GPU tier",
+        }
 
     raw_gpus = data.get("gpus", [])
     gpus = [g for g in raw_gpus if isinstance(g, dict)] if isinstance(raw_gpus, list) else []
-    return {"tier": tier, "gpus": gpus, "valid": True, "error": None}
+    return {"tier": tier, "gpus": gpus, "valid": True, "error_code": None, "error": None}
 
 
 def _norm_vendor(val: Any) -> str:
@@ -134,6 +216,29 @@ def _norm_vendor(val: Any) -> str:
         except ValueError:
             return s
     return ""
+
+
+def _safe_pkg_name(val: Any) -> str | None:
+    if isinstance(val, str):
+        s = val.strip()
+        if _SAFE_PKG_RE.fullmatch(s):
+            return s
+    return None
+
+
+def _nouveau_driver_package(report: dict[str, Any]) -> str | None:
+    gpus = report.get("gpus")
+    if not isinstance(gpus, list):
+        return None
+    for g in gpus:
+        if not isinstance(g, dict):
+            continue
+        if _norm_vendor(g.get("vendor")) == "0x10de" and str(g.get("driver") or "").strip().lower() == "nouveau":
+            for key in ("driver_package", "optional_package", "recommended_package"):
+                pkg = _safe_pkg_name(g.get(key))
+                if pkg:
+                    return pkg
+    return None
 
 
 def is_nvidia_nouveau_only(report: dict[str, Any]) -> bool:
@@ -188,7 +293,7 @@ def lookup_app_metadata(
     try:
         raw = _read_regular_file_capped(compat_center_path, MAX_REPORT_BYTES)
         doc = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (_HwcheckReadError, OSError, ValueError, UnicodeDecodeError):
         return None
     if not isinstance(doc, dict) or doc.get("format") != 1:
         return None
@@ -235,9 +340,11 @@ def select_d3d_backend(
     app_meta: dict[str, Any] | None = None,
     hwcheck_path: str | os.PathLike[str] = DEFAULT_HWCHECK_PATH,
 ) -> dict[str, Any]:
-    """Select the effective Direct3D backend and Wine environment overrides fail-closed."""
+    """Select the effective Direct3D backend and structured diagnostics fail-closed."""
     report = read_hwcheck_report(hwcheck_path)
     host_tier = report["tier"]
+    hwcheck_valid = bool(report["valid"])
+    hwcheck_error_code = report["error_code"]
     gt = _load_gpu_tiers()
 
     if app_meta is None:
@@ -253,6 +360,7 @@ def select_d3d_backend(
             # Fail closed on malformed app metadata: never enable DXVK.
             meta = {"min_gpu_tier": "Desktop-only", "d3d_backend": "wined3d", "gpu_fallback_note": ""}
 
+    min_gpu_tier = meta["min_gpu_tier"]
     requested_backend = meta["d3d_backend"]
     if gt is not None:
         verdict = gt.classify_app_for_gpu_tier(meta, host_tier)
@@ -263,12 +371,45 @@ def select_d3d_backend(
     fallback_active = bool(verdict["fallback_active"])
     reason = str(verdict.get("note", ""))
     nouveau_fallback = False
+    recommended_driver_pkg: str | None = None
 
     if effective_backend == "dxvk" and is_nvidia_nouveau_only(report):
         effective_backend = "wined3d"
         fallback_active = True
         nouveau_fallback = True
-        reason = "NVIDIA GPU is using the nouveau driver (no Vulkan/DXVK); falling back to WineD3D."
+        recommended_driver_pkg = _nouveau_driver_package(report)
+        pkg_hint = (
+            f"opt in to {recommended_driver_pkg}"
+            if recommended_driver_pkg
+            else "opt in to nvidia-open-wcos or nvidia-580-wcos"
+        )
+        reason = (
+            f"NVIDIA GPU is using the nouveau driver (no Vulkan/DXVK); "
+            f"falling back to WineD3D ({pkg_hint} for DXVK)."
+        )
+
+    if min_gpu_tier == "none":
+        reason_code = REASON_NOT_REQUIRED
+        tier_met = True
+    elif not hwcheck_valid:
+        reason_code = REASON_HWCHECK_UNAVAILABLE
+        tier_met = False
+        reason = "GPU hardware report is unavailable or invalid; failing closed to software rendering."
+    elif nouveau_fallback:
+        reason_code = REASON_NOUVEAU_FALLBACK
+        tier_met = False
+    elif effective_backend == "dxvk":
+        reason_code = REASON_DXVK_ACTIVE
+        tier_met = True
+    elif effective_backend == "software":
+        reason_code = REASON_TIER_SOFTWARE_FALLBACK
+        tier_met = False
+    elif requested_backend == "dxvk" and fallback_active:
+        reason_code = REASON_TIER_BELOW_DXVK
+        tier_met = False
+    else:
+        reason_code = REASON_WINED3D_DEFAULT
+        tier_met = True
 
     dxvk_overrides_enabled = (requested_backend == "dxvk" and effective_backend == "dxvk")
     if dxvk_overrides_enabled:
@@ -282,12 +423,56 @@ def select_d3d_backend(
 
     return {
         "host_tier": host_tier,
-        "hwcheck_valid": bool(report["valid"]),
+        "hwcheck_valid": hwcheck_valid,
+        "hwcheck_error_code": hwcheck_error_code,
+        "min_gpu_tier": min_gpu_tier,
         "requested_backend": requested_backend,
         "effective_backend": effective_backend,
+        "tier_met": tier_met,
         "fallback_active": fallback_active,
         "nouveau_fallback": nouveau_fallback,
         "dxvk_overrides_enabled": dxvk_overrides_enabled,
+        "recommended_driver_pkg": recommended_driver_pkg,
+        "reason_code": reason_code,
         "env": env,
         "reason": reason,
     }
+
+
+def format_d3d_diagnostic_line(d3d_info: dict[str, Any]) -> str:
+    """Single-line plain-text diagnostic summary for CLI / dry-run plan output."""
+    parts = [
+        f"d3d={d3d_info.get('effective_backend', 'unknown')}",
+        f"host_tier={d3d_info.get('host_tier', 'Unsupported')}",
+        f"requested={d3d_info.get('requested_backend', 'wined3d')}",
+        f"tier_met={'true' if d3d_info.get('tier_met') else 'false'}",
+        f"fallback={'true' if d3d_info.get('fallback_active') else 'false'}",
+        f"reason_code={d3d_info.get('reason_code', REASON_HWCHECK_UNAVAILABLE)}",
+    ]
+    if d3d_info.get("hwcheck_error_code"):
+        parts.append(f"hwcheck_error={d3d_info['hwcheck_error_code']}")
+    if d3d_info.get("recommended_driver_pkg"):
+        parts.append(f"driver_pkg={d3d_info['recommended_driver_pkg']}")
+    return " ".join(parts)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Fail-closed WCOS Direct3D backend diagnostic.")
+    ap.add_argument("--hwcheck", default=DEFAULT_HWCHECK_PATH, help="Path to wcos-hwcheck.json")
+    ap.add_argument("--compat-center", default=DEFAULT_COMPAT_CENTER_PATH, help="Path to compat_center.json")
+    ap.add_argument("--exe", default=None, help="Optional Windows executable path to match in compat_center.json")
+    ap.add_argument("--json", action="store_true", help="Emit structured JSON diagnostics")
+    ns = ap.parse_args(argv)
+
+    app_meta = lookup_app_metadata(ns.exe, ns.compat_center) if ns.exe else None
+    sel = select_d3d_backend(app_meta, hwcheck_path=ns.hwcheck)
+    pub = {k: v for k, v in sel.items() if k != "env"}
+    if ns.json:
+        print(json.dumps(pub, indent=2, sort_keys=True, ensure_ascii=True))
+    else:
+        print(format_d3d_diagnostic_line(pub))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -48,3 +48,34 @@ Each entry in `compat/apps/compat_center.json` carries three GPU fields derived 
 
 - **Verified today:** All 24 pinned corpus apps in `compat/apps/corpus.toml` are console, installer, or 2D desktop GUI apps (`min_gpu_tier` of `"none"` or `"Desktop-only"`) and have been tested in QEMU (`virtio-gpu` / `virtual-kms` or headless).
 - **Not yet verified on bare metal:** Real-hardware Vulkan/DXVK runs on AMD `amdgpu`, Intel `i915`/`xe`, and opt-in NVIDIA (`nvidia-open-wcos` / `nvidia-580-wcos`) await real-hardware USB-boot testing once bare-metal GPU modules are built. No app in `corpus.toml` claims a verified DXVK pass today.
+---
+
+## 5. Launcher Direct3D Selection & Diagnostics Contract
+
+The launcher (`compat/launcher/wcos_d3d.py`, wired into `wcos-run-helper` and `wcos-open status`) selects the Direct3D backend fail-closed from `/run/wcos-hwcheck.json` and SHA-256-verified app metadata in `compat_center.json`.
+
+### Structured diagnostic fields
+
+Surfaced in `wcos-run-helper --plan --json` (`plan["d3d"]`), `wcos-open status EXE` (`event["d3d"]`), and `wcos_d3d.py --json`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `host_tier` | `string` | Canonical `wcos-hwcheck` tier (`Full`, `virtual-kms`, `Desktop-only`, `virtual-basic`, or `Unsupported`). |
+| `hwcheck_valid` | `bool` | `true` only when `/run/wcos-hwcheck.json` opened as a regular file (`O_NOFOLLOW \| O_NONBLOCK \| O_CLOEXEC`, `S_ISREG`, `<= 1 MiB`) with valid JSON and a known tier. |
+| `hwcheck_error_code` | `string \| null` | `null` when valid; otherwise one of `missing`, `symlink_or_nofollow`, `not_regular_file`, `oversized`, `invalid_json`, `unknown_tier`, `io_error` (never leaks raw paths or tracebacks). |
+| `min_gpu_tier` | `string` | App's required tier (`none`, `Desktop-only`, or `Full`; untested apps default to `Desktop-only`). |
+| `requested_backend` | `string` | App's requested backend (`none`, `wined3d`, or `dxvk`; untested apps default to `wined3d`). |
+| `effective_backend` | `string` | Backend actually selected (`none`, `wined3d`, `dxvk`, or `software`). |
+| `tier_met` | `bool` | `true` when the host satisfies the app's graphics requirement without fallback; `false` on tier/driver fallback or missing/invalid `wcos-hwcheck.json` for GUI apps. |
+| `fallback_active` | `bool` | `true` whenever the host fell back from DXVK to WineD3D or from hardware to software rendering. |
+| `nouveau_fallback` | `bool` | `true` when a `Full`-tier report only has NVIDIA GPU(s) bound to `nouveau` (no Vulkan/DXVK). |
+| `dxvk_overrides_enabled` | `bool` | `true` **only** when `requested_backend == "dxvk"` and `effective_backend == "dxvk"`. |
+| `recommended_driver_pkg` | `string \| null` | Optional validated NVIDIA driver package name (e.g. `nvidia-open-wcos` or `nvidia-580-wcos`) when `nouveau_fallback` is active and present in the report; otherwise `null`. |
+| `reason_code` | `string` | Stable machine-readable code: `not_required`, `dxvk_active`, `wined3d_default`, `tier_below_dxvk`, `nouveau_fallback`, `tier_software_fallback`, or `hwcheck_unavailable`. |
+| `reason` | `string` | Plain-language explanation suitable for CLI or Compatibility Center display. |
+
+### Environment isolation
+
+- Caller-supplied `WINEDLLOVERRIDES`, `WCOS_D3D_BACKEND`, `WCOS_GPU_TIER`, `WCOS_HWCHECK_PATH`, and any `DXVK_*` variables are dropped unconditionally by `wcos-run-helper`.
+- When `dxvk_overrides_enabled` is `false` (the default on `virtual-kms`, `Desktop-only`, `virtual-basic`, `Unsupported`, NVIDIA `nouveau`, and unknown/missing reports), `WINEDLLOVERRIDES` is left unset so Wine uses its built-in WineD3D path.
+- In text mode (`wcos-run --dry-run`), `wcos-run-helper` prints a single-line summary (`d3d=<backend> host_tier=<tier> requested=<req> tier_met=<bool> fallback=<bool> reason_code=<code>`) so CLI users and smoke tests can inspect the exact selection without parsing JSON.

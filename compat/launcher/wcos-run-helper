@@ -491,6 +491,8 @@ def print_plan(plan, as_json):
     print("dropped_env=" + ",".join(p["dropped_env"]))
     for s in p["steps"]:
         print("step %s%s: %s" % (s["name"], " (skipped)" if s.get("skipped") else "", shlex.join(s["argv"])))
+    if "d3d" in p:
+        print(d3d_module().format_d3d_diagnostic_line(p["d3d"]))
     if "verdict" in p:
         print("scan=%s defs_version=%s calls=%d" % (p["verdict"], p["defs_version"], p["scan_calls"]))
     print("argv: " + shlex.join(p["steps"][2]["argv"]))
