@@ -48,3 +48,22 @@ On first boot or fresh session login, `wcos-open init-session --json` (and
   and refused with exit `2`, JSON `{"event": "refused", "code": "msi-unsupported", ...}`,
   and an actionable diagnostic explaining that `.msi` packages are refused until
   package-level scanning is enabled.
+
+## 4. Bounded Offline Installer Preflight (`compat/launcher/installer_preflight.py`)
+
+Before launching or prompting in Compatibility Center, `wcos-open status` and
+`wcos-open start` run `installer_preflight.classify_installer()` with strictly bounded
+offline I/O (`<= 1 MiB` head + tail window, `O_NOFOLLOW | O_NONBLOCK`, zero network
+calls, zero execution):
+
+- **Classifies:** `.msi` (OLE2 / `.msi`), Inno Setup (`inno`), NSIS (`nsis`),
+  Setup `.exe` (`7z-sfx`, `wix-burn`, `installshield`, or setup filename heuristic),
+  and regular PE `.exe` (`app-exe`), plus 32-bit (`x86`) vs 64-bit (`x64`) PE COFF
+  architecture.
+- **Graceful-alternative prompt:** `build_graceful_prompt()` attaches installer kind,
+  architecture, and any **tested** alternative from `compat_center.json` (never
+  fabricating untested alternatives) to `wcos-open status` and `ask` events.
+- **Security invariant:** "Try anyway" (`wcos-open start --anyway`) for PE installers
+  always executes through `wcos-run` and its mandatory security scan hook
+  (`try_anyway_via: "wcos-run"`). `.msi` files remain refused fail-closed (`exit 2`,
+  `msi-unsupported`, `can_try_anyway: false`).

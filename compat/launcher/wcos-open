@@ -30,6 +30,7 @@ DESKTOP_METADATA = None                     # optional path override; defaults t
 _DESKTOP_METADATA_MOD = None
 _D3D_MOD = None
 _FIRSTBOOT_MOD = None
+_PREFLIGHT_MOD = None
 WINDOW, LIMIT = 600, 2                      # a notice after 2 crashes within 10 minutes
 ASK = ("unstable", "not_working")
 BLOCKED = 126
@@ -204,13 +205,16 @@ def run(exe, args):
 
 
 def start(exe, args, anyway, now=time.time):
-    app = find_app(exe, load_apps(DATA))
+    apps = load_apps(DATA)
+    app = find_app(exe, apps)
     running = state = None
     try:
         state = State(exe, app)
         with state as mine:
             if app["status"] in ASK and not anyway and not mine.get("muted") and mine.get("asked") != app["status"]:
-                emit("ask", app=app)
+                pf_mod = _load_preflight()
+                pf = pf_mod.classify_installer(exe)
+                emit("ask", app=app, preflight=pf_mod.build_graceful_prompt(pf, app, apps))
                 return 0
             if anyway:
                 mine["asked"] = app["status"]
@@ -269,7 +273,8 @@ def read_state_readonly(exe, app):
 
 def status(exe, now=time.time):
     """Emit structured status badge + quiet-prompt contract for Start search / Compatibility Center."""
-    app = find_app(exe, load_apps(DATA))
+    apps = load_apps(DATA)
+    app = find_app(exe, apps)
     mine = read_state_readonly(exe, app)
     t = now()
     recent = [c for c in mine.get("crashes", []) if 0 <= t - c <= WINDOW]
@@ -280,7 +285,10 @@ def status(exe, now=time.time):
     d3d_mod = _load_d3d()
     d3d_sel = d3d_mod.select_d3d_backend(app if app.get("id") else None, hwcheck_path=HWCHECK)
     d3d_info = {k: v for k, v in d3d_sel.items() if k != "env"}
-    emit("status", app=app, d3d=d3d_info, prompt={
+    pf_mod = _load_preflight()
+    pf = pf_mod.classify_installer(exe)
+    preflight_info = pf_mod.build_graceful_prompt(pf, app, apps)
+    emit("status", app=app, d3d=d3d_info, preflight=preflight_info, prompt={
         "will_ask": will_ask,
         "muted": muted,
         "asked_status": asked,
@@ -326,6 +334,24 @@ def _load_firstboot():
                 _FIRSTBOOT_MOD = mod
                 return mod
     raise RuntimeError("wcos_firstboot.py not found")
+
+
+def _load_preflight():
+    global _PREFLIGHT_MOD
+    if _PREFLIGHT_MOD is not None:
+        return _PREFLIGHT_MOD
+    for path in (
+        os.path.join(os.path.dirname(os.path.realpath(__file__)), "installer_preflight.py"),
+        "/usr/libexec/wcos/installer_preflight.py",
+    ):
+        if os.path.isfile(path) and not os.path.islink(path):
+            spec = importlib.util.spec_from_file_location("installer_preflight", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _PREFLIGHT_MOD = mod
+                return mod
+    raise RuntimeError("installer_preflight.py not found")
 
 
 def init_session(home=None, prefix=None, template_dir=None, wine_bin=None):
