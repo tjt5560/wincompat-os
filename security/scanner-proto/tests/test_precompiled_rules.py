@@ -1059,5 +1059,142 @@ class PrecompiledRulesTests(unittest.TestCase):
             if proc_s.stderr is not None:
                 proc_s.stderr.close()
 
+    @staticmethod
+    def _engine_scan_path(engine, path):
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            return engine.scan_fd(fd, os.path.basename(path))
+        finally:
+            os.close(fd)
+
+    def _make_store_and_service(self, pack_dir, status_dir):
+        import wcos_broker as wb
+        import wcos_dbus as wd
+
+        store_dir = os.path.join(self.tmp, f"store-{os.path.basename(status_dir)}")
+        quarantine_dir = os.path.join(self.tmp, f"quar-{os.path.basename(status_dir)}")
+        os.makedirs(status_dir, exist_ok=True)
+        os.makedirs(quarantine_dir, exist_ok=True)
+        store = defs.DefinitionStore(store_dir, self.keys)
+        store.apply(self.defs_dir)
+        cfg = wd.Config()
+        cfg.defs_store_dir = store_dir
+        cfg.defs_keys_dir = self.keys_dir
+        cfg.compiled_pack_dir = pack_dir
+        cfg.status_dir = status_dir
+        cfg.quarantine_dir = quarantine_dir
+        cfg.no_sandbox = False
+        cg = wd.build_crash_guard(cfg)
+        engine = wb.Engine(rules=[], strict=True, no_sandbox=False, startup_timeout=20.0)
+        svc = wd.SecurityService(cfg, engine, crash_guard=cg)
+        return store, cfg, svc
+
+    def test_broker_dbus_startup_valid_compiled_pack(self):
+        before = set(os.listdir("/proc/self/fd"))
+        status_dir = os.path.join(self.tmp, "st-valid")
+        pack_dir = os.path.join(self.tmp, "pack-dbus-valid")
+        store, cfg, svc = self._make_store_and_service(pack_dir, status_dir)
+        pr.build_pack_for_store(store.root, pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        self.assertTrue(svc._select_definitions())
+        self.assertIsNotNone(svc.engine.compiled_pack_provider)
+        try:
+            svc.engine.start()
+            self.assertEqual(svc.engine.status["rules_source"], "compiled")
+            self.assertTrue(svc.engine.status["sandbox"].get("seccomp"))
+            # Skip record must be cleared after a clean compiled start.
+            self.assertFalse(os.path.exists(os.path.join(status_dir, "compiled-pack-skip.json")))
+            hit = os.path.join(self.tmp, "dbus_hit.bin")
+            clean = os.path.join(self.tmp, "dbus_clean.bin")
+            pathlib.Path(hit).write_bytes(b"prefix WCOS_SYNTH_ALPHA_01 suffix")
+            pathlib.Path(clean).write_bytes(b"ordinary harmless content")
+            res_hit = self._engine_scan_path(svc.engine, hit)
+            self.assertEqual(res_hit["verdict"], "malicious")
+            self.assertEqual([d["name"] for d in res_hit["detections"]], ["synth_alpha"])
+            res_clean = self._engine_scan_path(svc.engine, clean)
+            self.assertEqual(res_clean["verdict"], "clean")
+        finally:
+            svc.engine.close()
+        after = set(os.listdir("/proc/self/fd"))
+        self.assertEqual(after, before)
+
+    def test_broker_dbus_startup_missing_and_corrupt_pack_fallback(self):
+        hit = os.path.join(self.tmp, "dbus_fb_hit.bin")
+        pathlib.Path(hit).write_bytes(b"WCOS_SYNTH_BETA_02")
+
+        # 1. Missing pack dir -> fail-closed fallback to verified source rules
+        st_missing = os.path.join(self.tmp, "st-missing")
+        missing_pack = os.path.join(self.tmp, "pack-does-not-exist")
+        _, _, svc_m = self._make_store_and_service(missing_pack, st_missing)
+        self.assertTrue(svc_m._select_definitions())
+        try:
+            svc_m.engine.start()
+            self.assertEqual(svc_m.engine.status["rules_source"], "source")
+            res = self._engine_scan_path(svc_m.engine, hit)
+            self.assertEqual(res["verdict"], "malicious")
+            self.assertEqual([d["name"] for d in res["detections"]], ["synth_beta"])
+        finally:
+            svc_m.engine.close()
+
+        # 2. Corrupt rules.bin -> rejected before yara.load, falls back to source rules
+        st_corrupt = os.path.join(self.tmp, "st-corrupt")
+        corrupt_pack = os.path.join(self.tmp, "pack-dbus-corrupt")
+        store_c, _, svc_c = self._make_store_and_service(corrupt_pack, st_corrupt)
+        pr.build_pack_for_store(store_c.root, corrupt_pack, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        rb = pathlib.Path(corrupt_pack, "rules.bin")
+        data = bytearray(rb.read_bytes())
+        data[0] ^= 0xFF
+        rb.write_bytes(bytes(data))
+        self.assertTrue(svc_c._select_definitions())
+        try:
+            svc_c.engine.start()
+            self.assertEqual(svc_c.engine.status["rules_source"], "source")
+            res = self._engine_scan_path(svc_c.engine, hit)
+            self.assertEqual(res["verdict"], "malicious")
+            self.assertEqual([d["name"] for d in res["detections"]], ["synth_beta"])
+        finally:
+            svc_c.engine.close()
+
+    def test_broker_engine_worker_failure_fallback_and_persistent_skip_record(self):
+        status_dir = os.path.join(self.tmp, "st-skip")
+        pack_dir = os.path.join(self.tmp, "pack-dbus-skip")
+        store, _, svc = self._make_store_and_service(pack_dir, status_dir)
+        pr.build_pack_for_store(store.root, pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        self.assertTrue(svc._select_definitions())
+        real_provider = svc.engine.compiled_pack_provider
+        calls = {"n": 0}
+
+        def bad_count_provider():
+            calls["n"] += 1
+            pack = real_provider()
+            if pack is None:
+                return None
+            mfd, count, on_result = pack
+            # Force worker-side rejection (expected_rule_count mismatch) after skip record is written
+            return mfd, count + 7, on_result
+
+        svc.engine.compiled_pack_provider = bad_count_provider
+        hit = os.path.join(self.tmp, "dbus_skip_hit.bin")
+        pathlib.Path(hit).write_bytes(b"WCOS_SYNTH_ALPHA_01")
+        skip_path = os.path.join(status_dir, "compiled-pack-skip.json")
+        try:
+            svc.engine.start()
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(svc.engine.status["rules_source"], "source")
+            self.assertTrue(os.path.exists(skip_path))
+            res = self._engine_scan_path(svc.engine, hit)
+            self.assertEqual(res["verdict"], "malicious")
+            self.assertEqual([d["name"] for d in res["detections"]], ["synth_alpha"])
+        finally:
+            svc.engine.close()
+
+        # On a subsequent start with the real provider, the persistent skip record skips the bad pack immediately
+        svc.engine.compiled_pack_provider = real_provider
+        try:
+            svc.engine.start()
+            self.assertEqual(svc.engine.status["rules_source"], "source")
+            self.assertTrue(os.path.exists(skip_path))
+        finally:
+            svc.engine.close()
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

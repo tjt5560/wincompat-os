@@ -31,6 +31,7 @@ import collections
 import concurrent.futures
 import fcntl
 import hashlib
+import importlib
 import re
 import json
 import math
@@ -158,6 +159,7 @@ class Config:
         "exclusions": dict,        # admin-configured bounded exclusions: {paths, extensions, app_ids}
         "defs_store_dir": str,     # optional A/B DefinitionStore root for CrashLoopGuard auto-rollback
         "defs_keys_dir": str,      # optional Ed25519 keys dir paired with defs_store_dir
+        "compiled_pack_dir": str,  # optional signed precompiled YARA pack dir paired with defs_store_dir
         "crash_probation_seconds": float,  # post-activation probation window (default 300.0s)
         "crash_threshold": int,    # engine crashes during probation before rollback (default 3, >= 1)
         "alerts_log_path": str,    # optional local JSONL path for M2 behavioural alerts
@@ -182,6 +184,7 @@ class Config:
         self.exclusions: dict = {"paths": [], "extensions": [], "app_ids": []}
         self.defs_store_dir: str | None = None
         self.defs_keys_dir: str | None = None
+        self.compiled_pack_dir: str | None = None
         self.crash_probation_seconds: float = cr.DEFAULT_PROBATION_SECONDS
         self.crash_threshold: int = cr.DEFAULT_CRASH_THRESHOLD
         self.alerts_log_path: str | None = None
@@ -215,6 +218,9 @@ class Config:
         elif k == "gate_socket":
             if v and (not v.startswith("/") or "\x00" in v):
                 raise ValueError("config key 'gate_socket' must be empty or an absolute path")
+        elif k == "compiled_pack_dir":
+            if v and (not v.startswith("/") or "\x00" in v):
+                raise ValueError("config key 'compiled_pack_dir' must be empty or an absolute path")
         elif want is str:
             if "\x00" in v:
                 raise ValueError(f"config key {k!r} must not contain NUL bytes")
@@ -1360,15 +1366,78 @@ class SecurityService:
                 wb.log(f"DEFS store unusable, using the image's own rules: {wb.printable(e, 160)}")
         if found:
             rules, hashes, version = found["rules"], found["hashes"], found["manifest"]["version"]
+        pack_provider = self._build_compiled_pack_provider(found, store) if found else None
         if hasattr(self.engine, "rules"):
             self.engine.rules = rules
         if hasattr(self.engine, "hashes"):
             self.engine.hashes = hashes
+        if hasattr(self.engine, "compiled_pack_provider"):
+            self.engine.compiled_pack_provider = pack_provider
         if self.gate_engine is not None:
             self.gate_engine.rules = rules
             self.gate_engine.hashes = hashes
+            if hasattr(self.gate_engine, "compiled_pack_provider"):
+                self.gate_engine.compiled_pack_provider = pack_provider
         self.defs_version = version or self.cfg.defs_version or compute_defs_version(rules, hashes)
         return found is not None
+
+    def _build_compiled_pack_provider(self, found: dict, store):
+        """Return a fail-closed () -> (sealed_memfd, rule_count, on_result) | None provider for the active slot."""
+        pack_dir = self.cfg.compiled_pack_dir
+        if not pack_dir or store is None:
+            return None
+        slot = found.get("slot")
+        defs_dir = store.slot_path(slot) if slot else None
+        if not defs_dir:
+            return None
+        skip_path = os.path.join(self.cfg.status_dir, "compiled-pack-skip.json")
+
+        def open_pack():
+            try:
+                pr = importlib.import_module("precompiled_rules")
+            except ImportError:
+                wb.log("COMPILED-PACK module unavailable; falling back to source rules")
+                return None
+            try:
+                dfd = os.open(defs_dir, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
+                try:
+                    mfd_in = os.open("manifest.json",
+                                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC | os.O_NONBLOCK,
+                                     dir_fd=dfd)
+                finally:
+                    os.close(dfd)
+                st = os.fstat(mfd_in)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 1 << 20:
+                    os.close(mfd_in)
+                    wb.log("COMPILED-PACK manifest not a regular file; falling back to source rules")
+                    return None
+                with os.fdopen(mfd_in, "rb") as fh:
+                    defs_sha = hashlib.sha256(fh.read()).hexdigest()
+                meta = pr.verify_pack_metadata(pack_dir, store.keys, defs_sha)
+                guard = pr.BadPackGuard(skip_path)
+                if guard.is_skipped(meta["sha256"], defs_sha, meta["yara_build"]):
+                    wb.log("COMPILED-PACK skipped by persistent bad-pack record; falling back to source rules")
+                    return None
+                try:
+                    guard.mark_trying(meta["sha256"], defs_sha, meta["yara_build"])
+                except Exception as e:
+                    wb.log(f"COMPILED-PACK cannot write skip record ({wb.printable(e, 120)}); falling back to source rules")
+                    return None
+                mfd = pr.copy_rules_to_sealed_memfd(pack_dir, meta)
+            except Exception as e:
+                wb.log(f"COMPILED-PACK unavailable ({wb.printable(e, 160)}); falling back to source rules")
+                return None
+
+            def on_result(ok: bool) -> None:
+                if ok:
+                    try:
+                        guard.clear()
+                    except Exception:
+                        pass
+
+            return mfd, meta["rule_count"], on_result
+
+        return open_pack
 
     def _apply_rollback_sync(self, rb: dict) -> None:
         """Switch the broker onto the rolled-back A/B slot, clear cache, and restart engine."""
@@ -2216,6 +2285,7 @@ def apply_serve_cli_overrides(cfg: Config, args: argparse.Namespace) -> Config:
     for attr, key in (
         ("defs_store_dir", "defs_store_dir"),
         ("defs_keys_dir", "defs_keys_dir"),
+        ("compiled_pack_dir", "compiled_pack_dir"),
         ("crash_probation_seconds", "crash_probation_seconds"),
         ("crash_threshold", "crash_threshold"),
         ("alerts_log", "alerts_log_path"),
@@ -2238,6 +2308,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-unsandboxed", action="store_true", help="development only")
     p.add_argument("--defs-store-dir", help="A/B DefinitionStore root to enable CrashLoopGuard auto-rollback")
     p.add_argument("--defs-keys-dir", help="Trusted Ed25519 keys dir paired with --defs-store-dir")
+    p.add_argument("--compiled-pack-dir", help="Optional signed precompiled YARA pack dir paired with --defs-store-dir")
     p.add_argument("--crash-probation-seconds", type=float, help="Post-activation probation window in seconds")
     p.add_argument("--crash-threshold", type=int, help="Engine crashes during probation before rollback (>= 1)")
     p.add_argument("--alerts-log", help="Local JSONL path for M2 behavioural alerts")

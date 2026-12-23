@@ -155,11 +155,12 @@ class Engine:
 
     def __init__(self, rules=None, hashes=None, strict=True, test_probes=False, no_sandbox=False,
                  timeout=90.0, startup_timeout=60.0, max_requests=500, max_file_mb=256, worker=None,
-                 require_uid_drop=False):
+                 require_uid_drop=False, compiled_pack_provider=None):
         self.worker = worker or WORKER
         self.rules, self.hashes, self.strict = rules or [], hashes, strict
         self.test_probes, self.no_sandbox = test_probes, no_sandbox
         self.require_uid_drop = require_uid_drop      # production: a worker that cannot drop its uid must fail
+        self.compiled_pack_provider = compiled_pack_provider  # optional () -> (memfd, rule_count, on_result) | None
         self.timeout, self.startup_timeout = timeout, startup_timeout
         self.max_requests, self.max_file_mb = max_requests, max_file_mb
         self.proc = self.sock = None
@@ -172,10 +173,45 @@ class Engine:
 
     # -- lifecycle
     def start(self):
+        provider = self.compiled_pack_provider
+        if provider is not None:
+            pack = None
+            try:
+                pack = provider()
+            except Exception as e:
+                log(f"compiled pack provider failed, falling back to source rules: {printable(e, 200)}")
+            if pack is not None:
+                mfd, expected_count, on_result = pack
+                try:
+                    self._start_once(compiled_fd=mfd, expected_rule_count=expected_count)
+                except BrokerError as e:
+                    if callable(on_result):
+                        try:
+                            on_result(False)
+                        except Exception:
+                            pass
+                    log(f"compiled pack worker start failed, falling back to source rules: {printable(e, 200)}")
+                else:
+                    if callable(on_result):
+                        try:
+                            on_result(True)
+                        except Exception:
+                            pass
+                    return
+        self._start_once()
+
+    def _start_once(self, compiled_fd: int | None = None, expected_rule_count: int | None = None):
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         cmd = [sys.executable, "-I", "-B", self.worker, "--fd", str(child.fileno()), "--max-file-mb", str(self.max_file_mb)]
-        for r in self.rules:
-            cmd += ["--rules", r]
+        pass_fds = [child.fileno()]
+        if compiled_fd is not None:
+            cmd += ["--compiled-fd", str(compiled_fd)]
+            if expected_rule_count is not None:
+                cmd += ["--expected-rule-count", str(expected_rule_count)]
+            pass_fds.append(compiled_fd)
+        else:
+            for r in self.rules:
+                cmd += ["--rules", r]
         if self.hashes:
             cmd += ["--hashes", self.hashes]
         if self.test_probes:
@@ -193,12 +229,17 @@ class Engine:
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=None if debug else subprocess.PIPE,
-                                         pass_fds=(child.fileno(),), env=env, cwd="/", start_new_session=True)
+                                         pass_fds=tuple(pass_fds), env=env, cwd="/", start_new_session=True)
         except BaseException:
             parent.close()
             raise
         finally:
             child.close()
+            if compiled_fd is not None:
+                try:
+                    os.close(compiled_fd)
+                except OSError:
+                    pass
         self._drain = None
         if not debug:
             self._drain = threading.Thread(target=self._drain_stderr, args=(self.proc, self.proc.stderr),
@@ -213,7 +254,8 @@ class Engine:
         if hello.get("op") != "hello" or hello.get("v") != ipc.PROTO or not hello.get("ok"):
             raise self._start_failed(f"engine refused to start: {printable(hello.get('error', 'bad hello'), 200)}")
         sb = hello.get("sandbox")
-        self.status = {"sandbox": sb if isinstance(sb, dict) else {}, "engines": hello.get("engines", [])}
+        self.status = {"sandbox": sb if isinstance(sb, dict) else {}, "engines": hello.get("engines", []),
+                       "rules_source": hello.get("rules_source", "compiled" if compiled_fd is not None else "source")}
         if self.strict and not self.no_sandbox:
             missing = [k for k in REQUIRED_SANDBOX if self.status["sandbox"].get(k) is not True]
             if missing:
