@@ -293,3 +293,304 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# --- Clean-room .desktop & MIME registration + Phase 3 Exit 2 lifecycle ---
+
+VALID_TOPLEVEL_STATES = frozenset({"maximized", "minimized", "activated", "fullscreen"})
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def desktop_entry_filename(compat_id: str) -> str:
+    """Deterministic, safe .desktop filename unique per compat_id (disambiguates shared WMClass)."""
+    cid = sanitize_single_line(compat_id, limit=100)
+    if not cid or not SAFE_ID_RE.fullmatch(cid) or ".." in cid:
+        raise ValueError(f"unsafe compat_id for .desktop filename: {compat_id!r}")
+    return f"wcos-{cid}.desktop"
+
+
+def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
+    """Write text atomically without following symlinks at the target path."""
+    if path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink: {path}")
+    parent = path.parent
+    if parent.is_symlink():
+        raise ValueError(f"refusing to write inside symlinked directory: {parent}")
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp = parent / f".{path.name}.tmp.{os.getpid()}"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _update_mimeapps(
+    mimeapps_path: Path,
+    desktop_name: str,
+    mimes: tuple[str, ...],
+    remove: bool = False,
+) -> None:
+    """Atomically add or remove desktop_name in [Added Associations] of mimeapps.list."""
+    if mimeapps_path.is_symlink():
+        raise ValueError(f"refusing to modify symlinked mimeapps.list: {mimeapps_path}")
+    sections: list[tuple[str, list[tuple[str, str]]]] = []
+    if mimeapps_path.exists():
+        cur_sec: str | None = None
+        cur_items: list[tuple[str, str]] = []
+        for raw in mimeapps_path.read_text(encoding="utf-8").splitlines():
+            ln = raw.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            if ln.startswith("[") and ln.endswith("]"):
+                if cur_sec is not None:
+                    sections.append((cur_sec, cur_items))
+                cur_sec = ln[1:-1]
+                cur_items = []
+            elif "=" in ln and cur_sec is not None:
+                k, v = ln.split("=", 1)
+                cur_items.append((k.strip(), v.strip()))
+        if cur_sec is not None:
+            sections.append((cur_sec, cur_items))
+
+    sec_map = {name: dict(items) for name, items in sections}
+    added = sec_map.setdefault("Added Associations", {})
+
+    if remove:
+        for mime in list(added.keys()):
+            entries = [e for e in added[mime].split(";") if e and e != desktop_name]
+            if entries:
+                added[mime] = ";".join(entries) + ";"
+            else:
+                del added[mime]
+    else:
+        for mime in mimes:
+            if not MIME_TOKEN_RE.fullmatch(mime):
+                raise ValueError(f"invalid MIME type: {mime!r}")
+            entries = [e for e in added.get(mime, "").split(";") if e]
+            if desktop_name not in entries:
+                entries.append(desktop_name)
+            added[mime] = ";".join(entries) + ";"
+
+    out_lines: list[str] = []
+    for sec_name, kv in sec_map.items():
+        if not kv:
+            continue
+        out_lines.append(f"[{sec_name}]")
+        for k, v in sorted(kv.items()):
+            out_lines.append(f"{k}={v}")
+        out_lines.append("")
+    _atomic_write_text(mimeapps_path, "\n".join(out_lines), mode=0o644)
+
+
+def register_desktop_entry(
+    app: dict[str, Any],
+    exe_path: str,
+    apps_dir: Path,
+    mimeapps_path: Path | None,
+    apps_by_id: dict[str, dict[str, Any]],
+) -> Path:
+    """Validate and atomically install a .desktop entry (+ optional MIME associations)."""
+    text = render_desktop_entry(app, exe_path)
+    problems = validate_desktop_entry(text, apps_by_id)
+    if problems:
+        raise ValueError("desktop entry failed validation: " + "; ".join(problems))
+    desktop_name = desktop_entry_filename(str(app["id"]))
+    dest = apps_dir / desktop_name
+    _atomic_write_text(dest, text, mode=0o644)
+    mimes = mime_types_for_app(app)
+    if mimeapps_path is not None and mimes:
+        _update_mimeapps(mimeapps_path, desktop_name, mimes, remove=False)
+    return dest
+
+
+def unregister_desktop_entry(
+    compat_id: str,
+    apps_dir: Path,
+    mimeapps_path: Path | None = None,
+) -> bool:
+    """Remove an installed .desktop entry (refusing symlinks) and prune mimeapps.list."""
+    desktop_name = desktop_entry_filename(compat_id)
+    dest = apps_dir / desktop_name
+    if dest.is_symlink():
+        raise ValueError(f"refusing to unlink symlink: {dest}")
+    removed = False
+    if dest.exists():
+        dest.unlink()
+        removed = True
+    if mimeapps_path is not None and mimeapps_path.exists():
+        _update_mimeapps(mimeapps_path, desktop_name, (), remove=True)
+    return removed
+
+
+def parse_installed_desktop_entries(apps_dir: Path) -> list[dict[str, str]]:
+    """Read installed wcos-*.desktop entries for StartupWMClass / X-WCOS-App disambiguation."""
+    out: list[dict[str, str]] = []
+    if not apps_dir.is_dir():
+        return out
+    for path in sorted(apps_dir.glob("wcos-*.desktop")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        fields: dict[str, str] = {"desktop_file": path.name}
+        for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" in ln and not ln.lstrip().startswith("#"):
+                k, v = ln.split("=", 1)
+                fields[k.strip()] = v.strip()
+        exec_val = fields.get("Exec", "")
+        try:
+            argv = shlex.split(exec_val)
+        except ValueError:
+            argv = []
+        if len(argv) >= 3 and os.path.basename(argv[0]) == "wcos-open" and argv[1] == "start":
+            fields["exe_path"] = argv[2]
+        out.append(fields)
+    return out
+
+
+def match_window_to_installed(
+    window: dict[str, Any],
+    installed: list[dict[str, str]],
+    exe_path_hint: str | None = None,
+) -> dict[str, str] | None:
+    """Disambiguate a compositor window against installed .desktop entries.
+
+    Resolves shared StartupWMClass entries (e.g. x64 vs x86 notepad++.exe) by
+    filtering to installed entries first, and then by optional exe_path_hint
+    from the launcher/cgroup if both architectures are installed. Never guesses
+    from untrusted window titles.
+    """
+    raw_id = sanitize_single_line(str(window.get("app_id", "")), limit=100).casefold()
+    if not raw_id:
+        return None
+    matches = [e for e in installed if e.get("StartupWMClass", "").casefold() == raw_id]
+    if not matches:
+        stripped = raw_id[:-4] if raw_id.endswith(".exe") else raw_id
+        matches = [
+            e
+            for e in installed
+            if (e.get("StartupWMClass", "").casefold().removesuffix(".exe")) == stripped
+        ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1 and exe_path_hint:
+        norm_hint = os.path.normpath(exe_path_hint)
+        by_exe = [e for e in matches if os.path.normpath(e.get("exe_path", "")) == norm_hint]
+        if len(by_exe) == 1:
+            return by_exe[0]
+    return None
+
+
+class WindowLifecycleTracker:
+    """Tracks labwc zwlr_foreign_toplevel_handle_v1 lifecycle for Phase 3 Exit 2."""
+
+    def __init__(self) -> None:
+        self.windows: dict[int, dict[str, Any]] = {}
+
+    def open_window(self, handle: int, app_id: str, title: str, geometry: tuple[int, int, int, int] | None = None) -> None:
+        if handle in self.windows:
+            raise ValueError(f"duplicate window handle: {handle}")
+        if geometry is not None and (geometry[2] <= 0 or geometry[3] <= 0):
+            raise ValueError(f"invalid initial geometry: {geometry!r}")
+        self.windows[handle] = {
+            "handle": handle,
+            "app_id": sanitize_single_line(app_id, limit=100).casefold(),
+            "title": sanitize_single_line(title, limit=240),
+            "normalized_title": normalize_window_title(title),
+            "states": frozenset(),
+            "geometry": geometry,
+            "closed": False,
+            "transitions": ["open"],
+        }
+
+    def update_title(self, handle: int, title: str) -> None:
+        w = self.windows[handle]
+        if w["closed"]:
+            raise ValueError(f"cannot update closed window {handle}")
+        w["title"] = sanitize_single_line(title, limit=240)
+        w["normalized_title"] = normalize_window_title(title)
+
+    def set_geometry(self, handle: int, x: int, y: int, width: int, height: int) -> None:
+        w = self.windows[handle]
+        if w["closed"]:
+            raise ValueError(f"cannot move closed window {handle}")
+        if width <= 0 or height <= 0:
+            raise ValueError(f"invalid geometry size: {width}x{height}")
+        prev = w["geometry"]
+        w["geometry"] = (x, y, width, height)
+        if prev is None or (prev[0], prev[1]) != (x, y):
+            w["transitions"].append("move")
+        if prev is not None and (prev[2], prev[3]) != (width, height):
+            w["transitions"].append("resize")
+
+    def set_states(self, handle: int, states: set[str] | frozenset[str] | list[str]) -> None:
+        w = self.windows[handle]
+        if w["closed"]:
+            raise ValueError(f"cannot change state of closed window {handle}")
+        new_states = frozenset(states)
+        unknown = new_states - VALID_TOPLEVEL_STATES
+        if unknown:
+            raise ValueError(f"unknown toplevel states: {sorted(unknown)}")
+        prev = w["states"]
+        if "minimized" in new_states and "minimized" not in prev:
+            w["transitions"].append("minimize")
+        if "minimized" not in new_states and "minimized" in prev:
+            w["transitions"].append("restore")
+        if "maximized" in new_states and "maximized" not in prev:
+            w["transitions"].append("maximize")
+        if "maximized" not in new_states and "maximized" in prev:
+            w["transitions"].append("unmaximize")
+        if "activated" in new_states and "activated" not in prev:
+            w["transitions"].append("activate")
+        w["states"] = new_states
+
+    def close_window(self, handle: int) -> None:
+        w = self.windows[handle]
+        if w["closed"]:
+            raise ValueError(f"window {handle} already closed")
+        w["closed"] = True
+        w["states"] = frozenset()
+        w["transitions"].append("close")
+
+    def active_windows(self) -> list[dict[str, Any]]:
+        return [w for w in self.windows.values() if not w["closed"]]
+
+
+def judge_phase3_exit2_lifecycle(
+    tracker: WindowLifecycleTracker,
+    expected_app_id: str,
+    expected_title_substr: str,
+    required_ops: tuple[str, ...] = ("open", "move", "minimize", "maximize", "close"),
+) -> list[str]:
+    """Verify Phase 3 Exit 2 window-management lifecycle for a Wine Wayland app."""
+    want_id = sanitize_single_line(expected_app_id, limit=100).casefold()
+    matched = [w for w in tracker.windows.values() if w["app_id"] == want_id]
+    if not matched:
+        return [f"no window observed with app_id={want_id!r}"]
+    problems: list[str] = []
+    # Require at least one window that satisfied title + all required lifecycle ops
+    best = None
+    for w in matched:
+        if expected_title_substr in w["normalized_title"]:
+            best = w
+            break
+    if best is None:
+        titles = [w["normalized_title"] for w in matched]
+        problems.append(f"no {want_id!r} window matched title {expected_title_substr!r} (saw {titles!r})")
+    else:
+        for op in required_ops:
+            if op not in best["transitions"]:
+                problems.append(f"{want_id!r} missing lifecycle transition {op!r} (saw {best['transitions']!r})")
+        if "close" in required_ops and best["transitions"][-1] != "close":
+            problems.append(f"{want_id!r} had transitions after close: {best['transitions']!r}")
+    lingering = [w for w in tracker.active_windows() if w["app_id"] == want_id]
+    if lingering:
+        problems.append(f"{len(lingering)} lingering active {want_id!r} window(s) after close")
+    return problems

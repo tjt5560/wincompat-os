@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -145,6 +146,134 @@ class DesktopMetadataTests(unittest.TestCase):
         parsed = json.loads(proc.stdout)
         self.assertTrue(parsed["ok"])
         self.assertEqual(parsed["apps_checked"], 24)
+
+    def test_atomic_register_and_unregister_desktop_and_mimeapps(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-dm-reg-") as td:
+            apps_dir = Path(td) / "applications"
+            mimeapps = Path(td) / "mimeapps.list"
+            mimeapps.write_text(
+                "[Default Applications]\ntext/plain=org.example.Editor.desktop;\n\n"
+                "[Added Associations]\ntext/plain=org.example.Editor.desktop;\n",
+                encoding="utf-8",
+            )
+            npp = self.by_id["notepadpp-x64-8.9.9.1"]
+            dest = dm.register_desktop_entry(npp, "/opt/wcos/npp64/notepad++.exe", apps_dir, mimeapps, self.by_id)
+            self.assertEqual(dest.name, "wcos-notepadpp-x64-8.9.9.1.desktop")
+            self.assertTrue(dest.is_file())
+            self.assertEqual(dm.validate_desktop_entry(dest.read_text(encoding="utf-8"), self.by_id), [])
+
+            # Re-registering must be idempotent (no duplicate desktop ids in mimeapps.list)
+            dm.register_desktop_entry(npp, "/opt/wcos/npp64/notepad++.exe", apps_dir, mimeapps, self.by_id)
+            mtxt = mimeapps.read_text(encoding="utf-8")
+            self.assertIn("[Default Applications]\ntext/plain=org.example.Editor.desktop;", mtxt)
+            self.assertEqual(mtxt.count("wcos-notepadpp-x64-8.9.9.1.desktop"), 4)  # 4 MIME types, once each
+
+            # Unregister removes .desktop and prunes only this app from mimeapps.list
+            self.assertTrue(dm.unregister_desktop_entry("notepadpp-x64-8.9.9.1", apps_dir, mimeapps))
+            self.assertFalse(dest.exists())
+            mtxt2 = mimeapps.read_text(encoding="utf-8")
+            self.assertNotIn("wcos-notepadpp-x64-8.9.9.1.desktop", mtxt2)
+            self.assertIn("text/plain=org.example.Editor.desktop;", mtxt2)
+
+    def test_register_refuses_symlinks_traversal_and_invalid_entries(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-dm-sec-") as td:
+            root = Path(td)
+            apps_dir = root / "applications"
+            apps_dir.mkdir()
+            npp = self.by_id["notepadpp-x64-8.9.9.1"]
+
+            # Symlinked target .desktop refused
+            victim = root / "victim.txt"
+            victim.write_text("keep", encoding="utf-8")
+            (apps_dir / "wcos-notepadpp-x64-8.9.9.1.desktop").symlink_to(victim)
+            with self.assertRaises(ValueError):
+                dm.register_desktop_entry(npp, "/opt/wcos/npp64/notepad++.exe", apps_dir, None, self.by_id)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep")
+
+            # Symlinked mimeapps.list refused
+            (apps_dir / "wcos-notepadpp-x64-8.9.9.1.desktop").unlink()
+            bad_mime = root / "mimeapps.list"
+            bad_mime.symlink_to(victim)
+            with self.assertRaises(ValueError):
+                dm.register_desktop_entry(npp, "/opt/wcos/npp64/notepad++.exe", apps_dir, bad_mime, self.by_id)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep")
+
+            # Unsafe compat_id traversal rejected
+            with self.assertRaises(ValueError):
+                dm.desktop_entry_filename("../evil")
+
+            # Invalid app (not in apps_by_id) fails validation before touching disk
+            bad_app = dict(npp, id="unknown-app-id")
+            with self.assertRaises(ValueError):
+                dm.register_desktop_entry(bad_app, "/opt/wcos/npp64/notepad++.exe", apps_dir, None, self.by_id)
+            self.assertFalse((apps_dir / "wcos-unknown-app-id.desktop").exists())
+
+    def test_disambiguate_shared_startup_wm_class_via_installed_entries_and_exe_hint(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-dm-disambig-") as td:
+            apps_dir = Path(td) / "applications"
+            npp64 = self.by_id["notepadpp-x64-8.9.9.1"]
+            npp86 = self.by_id["notepadpp-x86-8.9.9.1"]
+
+            # Only x64 installed -> notepad++.exe resolves unambiguously to x64
+            dm.register_desktop_entry(npp64, "/opt/wcos/npp64/notepad++.exe", apps_dir, None, self.by_id)
+            inst1 = dm.parse_installed_desktop_entries(apps_dir)
+            m1 = dm.match_window_to_installed({"app_id": "notepad++.exe", "title": "new 1 - Notepad++"}, inst1)
+            self.assertIsNotNone(m1)
+            self.assertEqual(m1["X-WCOS-App"], "notepadpp-x64-8.9.9.1")
+
+            # Both x64 and x86 installed -> without exe_path_hint returns None; with hint disambiguates cleanly
+            dm.register_desktop_entry(npp86, "/opt/wcos/npp86/notepad++.exe", apps_dir, None, self.by_id)
+            inst2 = dm.parse_installed_desktop_entries(apps_dir)
+            self.assertIsNone(
+                dm.match_window_to_installed({"app_id": "notepad++.exe", "title": "new 1 - Notepad++"}, inst2)
+            )
+            m_x86 = dm.match_window_to_installed(
+                {"app_id": "notepad++.exe", "title": "new 1 - Notepad++"},
+                inst2,
+                exe_path_hint="/opt/wcos/npp86/notepad++.exe",
+            )
+            self.assertIsNotNone(m_x86)
+            self.assertEqual(m_x86["X-WCOS-App"], "notepadpp-x86-8.9.9.1")
+
+    def test_phase3_exit2_window_lifecycle_pass_for_npp_and_corpus_gui_apps(self) -> None:
+        cases = [
+            ("notepad++.exe", r"Z:\tmp\npp-hello.txt - Notepad++", "npp-hello.txt - Notepad++"),
+            ("SumatraPDF.exe", r"Z:\docs\guide.pdf - SumatraPDF", "guide.pdf - SumatraPDF"),
+            ("qView.exe", "photo.png - qView", "photo.png - qView"),
+            ("DB Browser for SQLite.exe", "DB Browser for SQLite - sample.db", "sample.db"),
+        ]
+        for idx, (app_id, raw_title, expect_sub) in enumerate(cases, start=1):
+            tr = dm.WindowLifecycleTracker()
+            tr.open_window(idx, app_id, raw_title, geometry=(100, 80, 960, 640))
+            tr.set_states(idx, {"activated"})
+            tr.set_geometry(idx, 220, 140, 960, 640)  # move
+            tr.set_states(idx, {"minimized"})
+            tr.set_states(idx, {"activated"})         # restore
+            tr.set_states(idx, {"activated", "maximized"})
+            tr.set_geometry(idx, 0, 0, 1280, 748)     # maximized resize
+            tr.set_states(idx, {"activated"})         # unmaximize
+            tr.close_window(idx)
+            self.assertEqual(dm.judge_phase3_exit2_lifecycle(tr, app_id, expect_sub), [], app_id)
+
+    def test_phase3_exit2_window_lifecycle_catches_missing_ops_ghost_window_and_invalid_events(self) -> None:
+        tr = dm.WindowLifecycleTracker()
+        tr.open_window(1, "notepad++.exe", "new 1 - Notepad++", geometry=(50, 50, 800, 600))
+        # Missing move/minimize/maximize and still active (ghost window)
+        probs = dm.judge_phase3_exit2_lifecycle(tr, "notepad++.exe", "new 1 - Notepad++")
+        self.assertTrue(any("move" in p for p in probs))
+        self.assertTrue(any("minimize" in p for p in probs))
+        self.assertTrue(any("maximize" in p for p in probs))
+        self.assertTrue(any("close" in p for p in probs))
+        self.assertTrue(any("lingering active" in p for p in probs))
+
+        # Invalid states / geometry / post-close updates raise ValueError
+        with self.assertRaises(ValueError):
+            tr.set_states(1, {"bogus_state"})
+        with self.assertRaises(ValueError):
+            tr.set_geometry(1, 0, 0, 0, 500)
+        tr.close_window(1)
+        with self.assertRaises(ValueError):
+            tr.update_title(1, "after close")
 
 
 if __name__ == "__main__":
