@@ -349,7 +349,7 @@ xorriso -as mkisofs \
   -eltorito-alt-boot \
   -e "EFI/wcos/efiboot.img" \
   -no-emul-boot \
-  -isohybrid-gpt-basdat \
+  -efi-boot-part --efi-boot-image \
   -output "$TMP_ISO" \
   "$ISO_ROOT" >/dev/null 2>&1
 
