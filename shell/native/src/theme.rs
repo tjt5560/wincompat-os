@@ -36,6 +36,9 @@ button.wcos-minimized { color: @wcos_muted; }
 #wcos-start-mark { background-color: @wcos_accent; border-radius: 3px; min-width: 14px; min-height: 14px; }
 .wcos-clock { padding: 0 10px; }
 entry { background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; border-radius: 6px; }
+entry:focus-visible, entry:focus-within { outline: 2px solid @wcos_accent; outline-offset: 1px; }
+switch:focus-visible { outline: 2px solid @wcos_accent; outline-offset: 2px; }
+expander > title:focus-visible { outline: 2px solid @wcos_accent; outline-offset: 2px; }
 entry image { color: @wcos_muted; }
 popover.wcos-menu > contents { background-color: @wcos_raised; color: @wcos_text; border: 1px solid @wcos_line; border-radius: 8px; padding: 4px; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
 listview.wcos-app-list { background: transparent; color: @wcos_text; }
@@ -245,6 +248,10 @@ mod tests {
                 contrast(rgb(p.line), base) >= 3.0,
                 "{t:?}: security alert button border contrast below 3.0"
             );
+            assert!(css.contains("button:focus-visible"), "{t:?}");
+            assert!(css.contains("entry:focus-visible"), "{t:?}");
+            assert!(css.contains("switch:focus-visible"), "{t:?}");
+            assert!(css.contains("expander > title:focus-visible"), "{t:?}");
         }
     }
 }

@@ -106,6 +106,15 @@ impl SecurityPanel {
 
     pub fn show(&self) {
         self.render(&self.client.state());
+        if let Some(mon) = WidgetExt::display(&self.win)
+            .monitors()
+            .item(0)
+            .and_downcast::<gdk::Monitor>()
+        {
+            let g = mon.geometry();
+            let (w, h) = crate::geometry::window_size_for_screen(520, 480, g.width(), g.height());
+            self.win.set_default_size(w, h);
+        }
         self.win.present();
     }
 

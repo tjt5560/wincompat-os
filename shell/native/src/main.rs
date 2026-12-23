@@ -539,7 +539,7 @@ impl Shell {
         win.init_layer_shell();
         win.set_layer(Layer::Top);
         apply_start_anchors(&win, self.edge.get(), self.rtl);
-        win.set_keyboard_mode(KeyboardMode::OnDemand);
+        win.set_keyboard_mode(KeyboardMode::Exclusive);
         win.set_namespace(Some("wcos-start"));
 
         let me_sec = self.clone();

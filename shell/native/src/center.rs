@@ -111,6 +111,18 @@ impl Center {
         body.append(&scroll);
         win.set_child(Some(&body));
 
+        // SearchEntry intercepts Escape as "stop-search": clear non-empty text first,
+        // or close the window when empty so keyboard-only users can always dismiss with Escape.
+        {
+            let win_stop = win.clone();
+            search.connect_stop_search(move |s| {
+                if !s.text().is_empty() {
+                    s.set_text("");
+                } else {
+                    win_stop.set_visible(false);
+                }
+            });
+        }
         let keys = gtk::EventControllerKey::new();
         let win_esc = win.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -371,6 +383,15 @@ impl Center {
             self.list.append(&self.row(r));
         }
         self.apply_filter();
+        if let Some(mon) = WidgetExt::display(&self.win)
+            .monitors()
+            .item(0)
+            .and_downcast::<gdk::Monitor>()
+        {
+            let g = mon.geometry();
+            let (w, h) = crate::geometry::window_size_for_screen(600, 620, g.width(), g.height());
+            self.win.set_default_size(w, h);
+        }
         self.win.present();
         let at = id.and_then(|id| {
             let rows = self.rows.borrow();

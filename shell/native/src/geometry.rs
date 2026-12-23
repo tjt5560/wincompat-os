@@ -328,6 +328,27 @@ pub fn tray_rect(
     Rect { x, y, w, h }
 }
 
+/// Clamp a preferred regular window size to the monitor's logical work area so windows stay
+/// fully on screen at 100%, 150%, and 200% scaling without GTK allocation warnings.
+pub fn window_size_for_screen(
+    pref_w: i32,
+    pref_h: i32,
+    screen_w: i32,
+    screen_h: i32,
+) -> (i32, i32) {
+    let max_w = if screen_w >= 324 {
+        screen_w - 24
+    } else {
+        screen_w.max(1)
+    };
+    let max_h = if screen_h >= 308 {
+        screen_h - 68
+    } else {
+        screen_h.max(1)
+    };
+    (pref_w.clamp(1, max_w), pref_h.clamp(1, max_h))
+}
+
 /// Where an item in a popup of the taskbar is, in physical pixels.
 ///
 /// `mon` is the output's logical origin and size, `bar_size` the taskbar's drawn logical size, and
@@ -652,5 +673,24 @@ mod tests {
                 assert!(tr.w > 0 && tr.h > 0, "{edge:?}@{scale}: empty rect");
             }
         }
+    }
+
+    #[test]
+    fn window_size_clamps_for_150_and_200_percent_scaling() {
+        // 100% on 1280x720 keeps preferred sizes unchanged.
+        assert_eq!(window_size_for_screen(540, 560, 1280, 720), (540, 560));
+        assert_eq!(window_size_for_screen(600, 620, 1280, 720), (600, 620));
+        assert_eq!(window_size_for_screen(960, 600, 1280, 720), (960, 600));
+        // 150% on 1280x720 (853x480 logical).
+        assert_eq!(window_size_for_screen(540, 560, 853, 480), (540, 412));
+        assert_eq!(window_size_for_screen(600, 620, 853, 480), (600, 412));
+        assert_eq!(window_size_for_screen(960, 600, 853, 480), (829, 412));
+        // 200% on 1280x720 (640x360 logical).
+        assert_eq!(window_size_for_screen(540, 560, 640, 360), (540, 292));
+        assert_eq!(window_size_for_screen(600, 620, 640, 360), (600, 292));
+        assert_eq!(window_size_for_screen(960, 600, 640, 360), (616, 292));
+        // Very small logical screens never panic or go non-positive.
+        let (w, h) = window_size_for_screen(960, 600, 200, 150);
+        assert_eq!((w, h), (200, 150));
     }
 }

@@ -234,9 +234,11 @@ impl Explorer {
             "window.wcos-files { background-color: @wcos_base; color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }\n\
              .wcos-files columnview, .wcos-files columnview > listview { background: transparent; color: @wcos_text; }\n\
              .wcos-files columnview > listview > row:selected { background-color: alpha(@wcos_accent,0.22); }\n\
+             .wcos-files columnview > listview > row:focus-visible { outline: 2px solid @wcos_accent; outline-offset: -2px; }\n\
              .wcos-files columnview header { background-color: @wcos_raised; color: @wcos_muted; }\n\
-             .wcos-places { background-color: @wcos_raised; color: @wcos_text; min-width: 180px; }\n\
+             .wcos-places { background-color: @wcos_raised; color: @wcos_text; min-width: 140px; }\n\
              .wcos-places row { padding: 6px 10px; }\n\
+             .wcos-places row:focus-visible { outline: 2px solid @wcos_accent; outline-offset: -2px; }\n\
              .wcos-status { color: @wcos_muted; padding: 4px 10px; }\n\
              .wcos-toolbar { padding: 6px; }"
         ));
@@ -252,11 +254,18 @@ impl Explorer {
             crate::scroll::apply_motion_setting(shell_settings.reduce_motion);
         }
 
+        let (def_w, def_h) = gdk::Display::default()
+            .and_then(|d| d.monitors().item(0).and_downcast::<gdk::Monitor>())
+            .map(|m| {
+                let g = m.geometry();
+                wcos_shell::geometry::window_size_for_screen(960, 600, g.width(), g.height())
+            })
+            .unwrap_or((960, 600));
         let win = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Files")
-            .default_width(960)
-            .default_height(600)
+            .default_width(def_w)
+            .default_height(def_h)
             .build();
         win.add_css_class("wcos-files");
 
@@ -265,6 +274,7 @@ impl Explorer {
         let up = button("Up", "Up one folder (Alt+Up)");
         let address = gtk::Entry::new();
         address.set_hexpand(true);
+        address.set_width_chars(10);
         address.set_placeholder_text(Some("Folder location, for example /home or C:\\Users"));
         address.update_property(&[gtk::accessible::Property::Label("Folder location")]);
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -275,7 +285,7 @@ impl Explorer {
         toolbar.append(&address);
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search this folder"));
-        search.set_width_chars(22);
+        search.set_width_chars(14);
         search.update_property(&[gtk::accessible::Property::Label("Search this folder")]);
         toolbar.append(&search);
 
@@ -583,6 +593,7 @@ impl Explorer {
             let label = gtk::Label::new(Some(&name));
             label.set_xalign(0.0);
             label.set_use_markup(false);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let row = gtk::ListBoxRow::new();
             row.set_child(Some(&label));
             self.places.append(&row);
@@ -591,6 +602,9 @@ impl Explorer {
             let gesture = gtk::GestureClick::new();
             gesture.connect_released(move |_, _, _, _| me.go(click_place.clone(), true));
             row.add_controller(gesture);
+            let me_key = self.clone();
+            let key_place = place.clone();
+            row.connect_activate(move |_| me_key.go(key_place.clone(), true));
 
             let drop_target = gtk::DropTarget::new(
                 gdk::FileList::static_type(),
@@ -1993,6 +2007,10 @@ impl Explorer {
                 me.view.grab_focus();
                 return glib::Propagation::Stop;
             }
+            if key == Key::Escape && address.has_focus() {
+                me.view.grab_focus();
+                return glib::Propagation::Stop;
+            }
             // Typing in the address or search bar keeps its own keys.
             let typing = address.has_focus() || search.has_focus();
             if alt {
@@ -2008,13 +2026,15 @@ impl Explorer {
             if typing {
                 return glib::Propagation::Proceed;
             }
+            let in_view = me.view.has_focus()
+                || gtk::prelude::RootExt::focus(&me.win).is_some_and(|w| w.is_ancestor(&me.view));
             match key {
-                Key::Delete if shift => me.delete_forever_selection(),
-                Key::Delete | Key::KP_Delete => me.recycle_selection(),
-                Key::F2 => me.rename_selection(),
-                Key::BackSpace => me.go_up(),
-                Key::Return | Key::KP_Enter => me.open_selection(),
-                Key::Menu => me.show_menu(),
+                Key::Delete if shift && in_view => me.delete_forever_selection(),
+                Key::Delete | Key::KP_Delete if in_view => me.recycle_selection(),
+                Key::F2 if in_view => me.rename_selection(),
+                Key::BackSpace if in_view => me.go_up(),
+                Key::Return | Key::KP_Enter if in_view => me.open_selection(),
+                Key::Menu if in_view => me.show_menu(),
                 Key::z | Key::Z if ctrl => me.undo_last(),
                 Key::c | Key::C if ctrl => me.copy_selection(false),
                 Key::x | Key::X if ctrl => me.copy_selection(true),

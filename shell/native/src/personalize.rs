@@ -212,6 +212,7 @@ impl PersonalizationPanel {
         let wp_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let wallpaper_entry = gtk::Entry::new();
         wallpaper_entry.set_hexpand(true);
+        wallpaper_entry.set_width_chars(12);
         wallpaper_entry
             .set_placeholder_text(Some("/path/to/wallpaper.png (PNG, JPEG, WebP, max 16 MB)"));
         wallpaper_entry
@@ -290,6 +291,7 @@ impl PersonalizationPanel {
         let custom_search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let custom_search_entry = gtk::Entry::new();
         custom_search_entry.set_hexpand(true);
+        custom_search_entry.set_width_chars(12);
         custom_search_entry.set_placeholder_text(Some("example.org/search?q=%s (HTTPS only)"));
         custom_search_entry.update_property(&[gtk::accessible::Property::Label(
             "Custom search URL template",
@@ -564,7 +566,24 @@ impl PersonalizationPanel {
 
     pub fn show(&self, current: &Settings) {
         self.sync_widgets(current);
+        if let Some(mon) = WidgetExt::display(&self.win)
+            .monitors()
+            .item(0)
+            .and_downcast::<gdk::Monitor>()
+        {
+            let g = mon.geometry();
+            let (w, h) = crate::geometry::window_size_for_screen(540, 560, g.width(), g.height());
+            self.win.set_default_size(w, h);
+        }
         self.win.present();
+        if let Some((_, btn)) = self
+            .theme_buttons
+            .iter()
+            .find(|(_, b)| b.is_active())
+            .or_else(|| self.theme_buttons.first())
+        {
+            btn.grab_focus();
+        }
     }
 
     pub fn sync_external(&self, current: &Settings) {
