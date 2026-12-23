@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Compatibility Center integrity & release-readiness gate.
+
+Cross-checks:
+  - compat/apps/corpus.toml
+  - compat/apps/compat_center.json
+  - docs/compat/COMPATIBILITY_STATUS.md
+  - compat/apps/gpu_tiers.py
+  - compat/launcher/installer_preflight.py
+
+Fail-closed checks:
+  1. Recommended alternatives: every recommended alternative in compat_center.json
+     must exist, be verified Works (never Unstable / unverified), and pass
+     installer_preflight.build_graceful_prompt() filtering (e.g. an Unstable app
+     such as sqlitebrowser-3.13.1-x86 can never be surfaced as a working alternative).
+  2. 100% parity across all corpus entries on pinned SHA-256s, clean-room licenses,
+     architectures, kinds, and GPU-tier badges (min_gpu_tier, d3d_backend,
+     gpu_fallback_note, and gpu_tiers catalog).
+  3. Unstable tester-facing documentation: every Unstable entry must be marked
+     Unstable in docs/compat/COMPATIBILITY_STATUS.md, carry a non-empty summary,
+     and have a dedicated repro/status + evidence bullet under "## Open issues".
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import pathlib
+import re
+import sys
+import tomllib
+from typing import Any
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEFAULT_CORPUS = REPO_ROOT / "compat" / "apps" / "corpus.toml"
+DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
+DEFAULT_STATUS_DOC = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_STATUS.md"
+
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+VALID_ARCHES = frozenset({"x86", "x64", "arm64"})
+VALID_KINDS = frozenset({"console", "gui", "installer"})
+WORKING_CC_STATUSES = frozenset({"works"})
+WORKING_CORPUS_STATUSES = frozenset({"passes-in-guest", "verified"})
+
+
+def _load_module(name: str, path: pathlib.Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load module {name} from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_status_doc(text: str) -> dict[str, Any]:
+    """Parse Summary counts, Apps table rows, Open issues bullets, and GPU tiers from COMPATIBILITY_STATUS.md."""
+    summary: dict[str, int] = {}
+    apps_rows: dict[str, dict[str, str]] = {}
+    open_issues: dict[str, str] = {}
+    gpu_tiers_seen: set[str] = set()
+
+    section = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if line.startswith("## "):
+            section = line[3:].strip().lower()
+            continue
+
+        if section == "summary":
+            m_ent = re.match(r"^- Entries:\s*(\d+)\b", line)
+            if m_ent:
+                summary["entries"] = int(m_ent.group(1))
+            for key, label in (("works", "Works"), ("unstable", "Unstable")):
+                m = re.match(rf"^- {label}:\s*(\d+)\b", line)
+                if m:
+                    summary[key] = int(m.group(1))
+
+        elif section == "apps" and line.startswith("| `"):
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if len(cells) >= 10:
+                app_id = cells[0].strip("`")
+                apps_rows[app_id] = {
+                    "id": app_id,
+                    "name": cells[1],
+                    "version": cells[2],
+                    "arch": cells[3],
+                    "kind": cells[4],
+                    "status": cells[5],
+                    "latest_check": cells[8],
+                    "evidence": cells[9],
+                }
+
+        elif section == "open issues" and line.startswith("- `"):
+            m = re.match(r"^- `([^`]+)`:\s*(.+)$", line)
+            if m:
+                open_issues[m.group(1)] = m.group(2).strip()
+
+        elif section.startswith("gpu tiers") and line.startswith("| **"):
+            m = re.match(r"^\|\s*\*\*([^*]+)\*\*\s*\|", line)
+            if m:
+                gpu_tiers_seen.add(m.group(1).strip())
+
+    return {
+        "summary": summary,
+        "apps_rows": apps_rows,
+        "open_issues": open_issues,
+        "gpu_tiers_seen": gpu_tiers_seen,
+    }
+
+
+def _corpus_entries(corpus_data: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    errors: list[str] = []
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for section in ("app", "bundle"):
+        for item in corpus_data.get(section, []):
+            app_id = item.get("id")
+            if not isinstance(app_id, str) or not app_id.strip():
+                errors.append(f"corpus.toml: {section} entry missing non-empty id")
+                continue
+            if app_id in seen:
+                errors.append(f"corpus.toml: duplicate entry id {app_id!r}")
+                continue
+            seen.add(app_id)
+            rec = dict(item)
+            rec["_section"] = section
+            entries.append(rec)
+    return entries, errors
+
+
+def run_gate(
+    *,
+    corpus_path: pathlib.Path = DEFAULT_CORPUS,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+    status_doc_path: pathlib.Path = DEFAULT_STATUS_DOC,
+) -> dict[str, Any]:
+    """Run all Compatibility Center integrity & release-readiness checks. Fail-closed."""
+    errors: list[str] = []
+
+    for label, p in (
+        ("corpus.toml", corpus_path),
+        ("compat_center.json", compat_center_path),
+        ("COMPATIBILITY_STATUS.md", status_doc_path),
+    ):
+        if not p.is_file():
+            return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"missing required file: {label} ({p})"]}
+
+    try:
+        corpus_data = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid corpus.toml: {exc}"]}
+
+    try:
+        cc_data = json.loads(compat_center_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid compat_center.json: {exc}"]}
+
+    status_doc = _parse_status_doc(status_doc_path.read_text(encoding="utf-8"))
+    gpu_tiers_mod = _load_module("gpu_tiers", REPO_ROOT / "compat" / "apps" / "gpu_tiers.py")
+    preflight_mod = _load_module("installer_preflight", REPO_ROOT / "compat" / "launcher" / "installer_preflight.py")
+
+    corpus_list, corpus_errs = _corpus_entries(corpus_data)
+    errors.extend(corpus_errs)
+    corpus_by_id = {e["id"]: e for e in corpus_list}
+
+    cc_apps = cc_data.get("apps")
+    if not isinstance(cc_apps, list):
+        return {"ok": False, "entry_count": len(corpus_list), "unstable_count": 0, "errors": ["compat_center.json: missing apps list"]}
+
+    cc_by_id: dict[str, dict[str, Any]] = {}
+    for a in cc_apps:
+        aid = a.get("id")
+        if not isinstance(aid, str) or not aid:
+            errors.append("compat_center.json: app entry missing id")
+            continue
+        if aid in cc_by_id:
+            errors.append(f"compat_center.json: duplicate id {aid!r}")
+            continue
+        cc_by_id[aid] = a
+
+    # --- 1. Entry-set parity across corpus.toml, compat_center.json, COMPATIBILITY_STATUS.md ---
+    corpus_ids = set(corpus_by_id)
+    cc_ids = set(cc_by_id)
+    doc_ids = set(status_doc["apps_rows"])
+
+    if corpus_ids != cc_ids:
+        missing = sorted(corpus_ids - cc_ids)
+        extra = sorted(cc_ids - corpus_ids)
+        errors.append(f"id parity mismatch corpus.toml vs compat_center.json: missing={missing} extra={extra}")
+    if corpus_ids != doc_ids:
+        missing = sorted(corpus_ids - doc_ids)
+        extra = sorted(doc_ids - corpus_ids)
+        errors.append(f"id parity mismatch corpus.toml vs COMPATIBILITY_STATUS.md: missing={missing} extra={extra}")
+
+    # --- 2. GPU-tier catalog parity ---
+    expected_tiers = gpu_tiers_mod.gpu_tiers_catalog()
+    if cc_data.get("gpu_tiers") != expected_tiers:
+        errors.append("compat_center.json: gpu_tiers catalog out of sync with compat/apps/gpu_tiers.py")
+    expected_tier_names = {t["tier"] for t in expected_tiers}
+    if not expected_tier_names.issubset(status_doc["gpu_tiers_seen"]):
+        missing_tiers = sorted(expected_tier_names - status_doc["gpu_tiers_seen"])
+        errors.append(f"COMPATIBILITY_STATUS.md: missing GPU tiers {missing_tiers}")
+
+    # --- 3. Per-entry parity: SHA-256, license, arch, kind, GPU badges ---
+    for app_id, entry in corpus_by_id.items():
+        # Pinned SHA-256
+        sha = entry.get("sha256")
+        if not isinstance(sha, str) or not SHA256_RE.match(sha):
+            errors.append(f"{app_id}: invalid or missing pinned sha256 in corpus.toml")
+        expected_cc_sha = entry.get("exe_sha256") or entry.get("member_sha256") or sha
+        if "member_sha256" in entry and (not isinstance(entry["member_sha256"], str) or not SHA256_RE.match(entry["member_sha256"])):
+            errors.append(f"{app_id}: invalid member_sha256 in corpus.toml")
+        if entry.get("_section") == "bundle" and "exe_sha256" in entry:
+            if not isinstance(entry["exe_sha256"], str) or not SHA256_RE.match(entry["exe_sha256"]):
+                errors.append(f"{app_id}: invalid exe_sha256 in corpus.toml")
+
+        # Clean-room license
+        lic = entry.get("license")
+        if not isinstance(lic, str) or not lic.strip() or lic.strip().lower() in ("unknown", "tbd", "none", "proprietary"):
+            errors.append(f"{app_id}: missing or invalid clean-room license in corpus.toml ({lic!r})")
+
+        # Arch & Kind
+        arch = entry.get("arch")
+        kind = entry.get("kind")
+        if arch not in VALID_ARCHES:
+            errors.append(f"{app_id}: invalid arch {arch!r} in corpus.toml")
+        if kind not in VALID_KINDS:
+            errors.append(f"{app_id}: invalid kind {kind!r} in corpus.toml")
+
+        cc_app = cc_by_id.get(app_id)
+        if cc_app is not None:
+            if cc_app.get("sha256") != expected_cc_sha:
+                errors.append(f"{app_id}: sha256 mismatch corpus.toml ({expected_cc_sha}) vs compat_center.json ({cc_app.get('sha256')})")
+            if cc_app.get("arch") != arch:
+                errors.append(f"{app_id}: arch mismatch corpus.toml ({arch}) vs compat_center.json ({cc_app.get('arch')})")
+            if cc_app.get("kind") != kind:
+                errors.append(f"{app_id}: kind mismatch corpus.toml ({kind}) vs compat_center.json ({cc_app.get('kind')})")
+            # GPU-tier badge parity
+            try:
+                expected_gpu = gpu_tiers_mod.gpu_metadata_for_app(entry)
+            except ValueError as exc:
+                errors.append(f"{app_id}: invalid GPU tier metadata in corpus.toml: {exc}")
+            else:
+                for field in ("min_gpu_tier", "d3d_backend", "gpu_fallback_note"):
+                    if cc_app.get(field) != expected_gpu[field]:
+                        errors.append(
+                            f"{app_id}: GPU badge mismatch on {field}: "
+                            f"compat_center.json={cc_app.get(field)!r} expected={expected_gpu[field]!r}"
+                        )
+
+        doc_row = status_doc["apps_rows"].get(app_id)
+        if doc_row is not None:
+            if doc_row["arch"] != arch:
+                errors.append(f"{app_id}: arch mismatch corpus.toml ({arch}) vs COMPATIBILITY_STATUS.md ({doc_row['arch']})")
+            if doc_row["kind"] != kind:
+                errors.append(f"{app_id}: kind mismatch corpus.toml ({kind}) vs COMPATIBILITY_STATUS.md ({doc_row['kind']})")
+
+    # --- 4. Recommended alternatives fail-closed gate (including installer_preflight wiring) ---
+    dummy_pf = {
+        "installer_kind": "app-exe",
+        "arch": "x86",
+        "is_installer": False,
+        "can_try_anyway": True,
+        "try_anyway_via": "wcos-run",
+        "code": "ok",
+        "message": "Windows PE executable (x86).",
+    }
+    for app_id, cc_app in cc_by_id.items():
+        alt = cc_app.get("alternative")
+        if alt is None:
+            continue
+        if not isinstance(alt, dict):
+            errors.append(f"{app_id}: alternative must be an object or null")
+            continue
+        alt_id = alt.get("id")
+        if not isinstance(alt_id, str) or not alt_id:
+            errors.append(f"{app_id}: alternative missing non-empty id")
+            continue
+        if alt_id == app_id:
+            errors.append(f"{app_id}: alternative cannot point to itself")
+            continue
+        alt_target = cc_by_id.get(alt_id)
+        if alt_target is None:
+            errors.append(f"{app_id}: recommended alternative {alt_id!r} not found in compat_center.json")
+            continue
+        if alt_target.get("status") not in WORKING_CC_STATUSES:
+            errors.append(
+                f"{app_id}: recommended alternative {alt_id!r} is not verified Works "
+                f"(status={alt_target.get('status')!r})"
+            )
+        corpus_alt = corpus_by_id.get(alt_id)
+        corpus_status = str(corpus_alt.get("status", "")).strip().lower() if corpus_alt else ""
+        if not any(corpus_status.startswith(prefix) for prefix in WORKING_CORPUS_STATUSES):
+            errors.append(
+                f"{app_id}: recommended alternative {alt_id!r} is not passing in corpus.toml "
+                f"(status={corpus_alt.get('status') if corpus_alt else None!r})"
+            )
+        if not isinstance(alt.get("reason"), str) or not alt["reason"].strip():
+            errors.append(f"{app_id}: recommended alternative {alt_id!r} missing plain-language reason")
+        # Cross-check installer_preflight.build_graceful_prompt()
+        prompt = preflight_mod.build_graceful_prompt(dummy_pf, cc_app, cc_apps)
+        if prompt["tested_alternative"] is None or prompt["tested_alternative"]["id"] != alt_id:
+            errors.append(f"{app_id}: installer_preflight rejected valid alternative {alt_id!r}")
+
+    # --- 5. Unstable entries tester-facing status & repro/workaround gate ---
+    unstable_ids = sorted(aid for aid, a in cc_by_id.items() if a.get("status") == "unstable")
+    works_ids = sorted(aid for aid, a in cc_by_id.items() if a.get("status") == "works")
+
+    # Verify Summary counts in COMPATIBILITY_STATUS.md
+    if status_doc["summary"].get("entries") != len(corpus_by_id):
+        errors.append(
+            f"COMPATIBILITY_STATUS.md Summary Entries={status_doc['summary'].get('entries')} != {len(corpus_by_id)}"
+        )
+    if status_doc["summary"].get("works") != len(works_ids):
+        errors.append(
+            f"COMPATIBILITY_STATUS.md Summary Works={status_doc['summary'].get('works')} != {len(works_ids)}"
+        )
+    if status_doc["summary"].get("unstable") != len(unstable_ids):
+        errors.append(
+            f"COMPATIBILITY_STATUS.md Summary Unstable={status_doc['summary'].get('unstable')} != {len(unstable_ids)}"
+        )
+
+    for uid in unstable_ids:
+        cc_app = cc_by_id[uid]
+        if not isinstance(cc_app.get("summary"), str) or not cc_app["summary"].strip():
+            errors.append(f"{uid}: Unstable entry missing tester-facing summary in compat_center.json")
+
+        doc_row = status_doc["apps_rows"].get(uid)
+        if doc_row is None or doc_row["status"] != "Unstable":
+            errors.append(f"{uid}: must be marked Unstable in COMPATIBILITY_STATUS.md Apps table")
+
+        issue_note = status_doc["open_issues"].get(uid)
+        if not issue_note or len(issue_note) < 20:
+            errors.append(f"{uid}: Unstable entry missing repro/status bullet under '## Open issues' in COMPATIBILITY_STATUS.md")
+        elif "Record:" not in issue_note and "testing/regression/" not in issue_note:
+            errors.append(f"{uid}: Open issues bullet in COMPATIBILITY_STATUS.md missing evidence record link")
+
+        # Verify installer_preflight never surfaces an Unstable entry as a working alternative
+        bad_prompt = preflight_mod.build_graceful_prompt(dummy_pf, {"alternative": {"id": uid, "name": uid}}, cc_apps)
+        if bad_prompt["tested_alternative"] is not None:
+            errors.append(f"{uid}: installer_preflight surfaced Unstable app as a working alternative")
+
+    return {
+        "ok": len(errors) == 0,
+        "entry_count": len(corpus_by_id),
+        "works_count": len(works_ids),
+        "unstable_count": len(unstable_ids),
+        "errors": errors,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Compatibility Center integrity & release-readiness gate.")
+    ap.add_argument("--corpus", type=pathlib.Path, default=DEFAULT_CORPUS)
+    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--status-doc", type=pathlib.Path, default=DEFAULT_STATUS_DOC)
+    ap.add_argument("--json", action="store_true", help="Emit JSON report")
+    args = ap.parse_args(argv)
+
+    result = run_gate(
+        corpus_path=args.corpus,
+        compat_center_path=args.compat_center,
+        status_doc_path=args.status_doc,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        verdict = "PASS" if result["ok"] else "FAIL"
+        print(
+            f"COMPAT-GATE: {verdict} "
+            f"(entries={result['entry_count']}, works={result.get('works_count', 0)}, "
+            f"unstable={result['unstable_count']}, errors={len(result['errors'])})"
+        )
+        for err in result["errors"]:
+            print(f"  - {err}", file=sys.stderr)
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
