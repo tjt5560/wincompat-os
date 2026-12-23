@@ -1696,24 +1696,58 @@ impl Explorer {
         } else {
             "An item with this name is already here."
         };
-        let me = self.clone();
-        ask_buttons(
-            &self.win,
-            &format!("\"{name}\" already exists"),
-            detail,
-            &["Skip", "Keep both", "Replace", "Stop"],
-            move |i| {
-                let answer = match i {
-                    1 => Answer::KeepBoth,
-                    2 => Answer::Replace,
-                    3 => Answer::Cancel,
-                    _ => Answer::Skip,
-                };
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(true)
+            .title(format!("\"{name}\" already exists"))
+            .default_width(420)
+            .build();
+        dialog.add_css_class("wcos-files");
+
+        let body = gtk::Label::new(Some(detail));
+        body.set_xalign(0.0);
+        body.set_wrap(true);
+
+        let apply_all = gtk::CheckButton::with_label("Apply to all remaining conflicts");
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_halign(gtk::Align::End);
+        for (idx, label) in [(0, "Skip"), (1, "Keep both"), (2, "Replace"), (3, "Stop")] {
+            let btn = gtk::Button::with_label(label);
+            if idx == 0 {
+                btn.add_css_class("wcos-action");
+            }
+            let me = self.clone();
+            let check = apply_all.clone();
+            let dlg = dialog.clone();
+            btn.connect_clicked(move |_| {
+                let answer = conflict_answer(idx, check.is_active());
                 if let Some(tx) = me.asking.borrow_mut().take() {
                     let _ = tx.send(answer);
                 }
-            },
-        );
+                dlg.close();
+            });
+            buttons.append(&btn);
+        }
+
+        let me = self.clone();
+        dialog.connect_close_request(move |_| {
+            if let Some(tx) = me.asking.borrow_mut().take() {
+                let _ = tx.send(Answer::Skip);
+            }
+            glib::Propagation::Proceed
+        });
+
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        box_.set_margin_top(14);
+        box_.set_margin_bottom(14);
+        box_.set_margin_start(14);
+        box_.set_margin_end(14);
+        box_.append(&body);
+        box_.append(&apply_all);
+        box_.append(&buttons);
+        dialog.set_child(Some(&box_));
+        dialog.present();
     }
 
     fn finish(
@@ -1751,9 +1785,9 @@ impl Explorer {
                 self.reload();
                 if let (Some((path, name)), Error::AlreadyExists(_)) = (rename, &e) {
                     self.offer_rename_replace(path, name);
-                } else if e == Error::TrashDiskFull {
+                } else if let Some((heading, detail)) = permanent_delete_prompt(&e) {
                     *self.trash_full.borrow_mut() = paths;
-                    self.offer_delete_after_full_trash();
+                    self.offer_permanent_delete(&e, heading, detail);
                 } else {
                     self.say(&e.message());
                 }
@@ -1777,19 +1811,19 @@ impl Explorer {
         );
     }
 
-    /// Recycling failed because the disk is full. Permanent deletion is offered separately and
-    /// only happens if the user chooses it.
-    fn offer_delete_after_full_trash(self: &Rc<Self>) {
+    /// Recycling failed (disk full, cross-device/non-home drive, or Recycle Bin unavailable).
+    /// Nothing was deleted; permanent deletion is offered separately and only runs on explicit OK.
+    fn offer_permanent_delete(self: &Rc<Self>, err: &Error, heading: &str, detail: &str) {
         let paths = self.trash_full.borrow().clone();
-        self.say(&Error::TrashDiskFull.message());
+        self.say(&err.message());
         if paths.is_empty() {
             return;
         }
         let me = self.clone();
         ask_buttons(
             &self.win,
-            "There isn't enough space to move this to the Recycle Bin.",
-            "It is still where it was. You can delete it permanently instead, which can't be undone.",
+            heading,
+            detail,
             &["Keep it", "Delete permanently"],
             move |i| {
                 if i == 1 {
@@ -2123,7 +2157,7 @@ fn run_job(job: Job, trash: Option<Trash>, mut undo: UndoStack, cancel: Cancel, 
             conflict: Conflict::Ask,
             ask: &mut ask,
         };
-        let no_trash = || Error::Other("The Recycle Bin isn't available.".into());
+        let no_trash = || Error::TrashUnavailable;
         let count = |done: usize| Outcome {
             undo: None,
             done,
@@ -2137,7 +2171,7 @@ fn run_job(job: Job, trash: Option<Trash>, mut undo: UndoStack, cancel: Cancel, 
             Job::Recycle(p) => trash
                 .as_ref()
                 .ok_or_else(no_trash)
-                .and_then(|t| t.recycle(&p, &mut ctl)),
+                .and_then(|t| t.recycle_checked(&p, false, &mut ctl)),
             Job::DeleteForever(p) => fsops::delete_permanently(&p, &mut ctl),
             Job::Restore(names) => trash.as_ref().ok_or_else(no_trash).and_then(|t| {
                 let mut done = 0;
@@ -2337,6 +2371,39 @@ fn local_paths_from_file_list(list: &gdk::FileList) -> Vec<PathBuf> {
     list.files().into_iter().filter_map(|f| f.path()).collect()
 }
 
+/// Map conflict dialog button index + "Apply to all" toggle into an `fsops::Answer`.
+fn conflict_answer(button: usize, apply_all: bool) -> Answer {
+    match (button, apply_all) {
+        (1, false) => Answer::KeepBoth,
+        (1, true) => Answer::KeepBothAll,
+        (2, false) => Answer::Replace,
+        (2, true) => Answer::ReplaceAll,
+        (3, _) => Answer::Cancel,
+        (_, true) => Answer::SkipAll,
+        (_, false) => Answer::Skip,
+    }
+}
+
+/// Errors where moving to the Recycle Bin cannot complete cleanly and the user should be offered
+/// an explicit permanent-delete confirmation (never deleting silently).
+fn permanent_delete_prompt(err: &Error) -> Option<(&'static str, &'static str)> {
+    match err {
+        Error::TrashDiskFull => Some((
+            "There isn't enough space to move this to the Recycle Bin.",
+            "It is still where it was. You can delete it permanently instead, which can't be undone.",
+        )),
+        Error::TrashCrossDevice(_) => Some((
+            "This item is on another drive and can't be moved to the Recycle Bin.",
+            "It is still where it was. You can delete it permanently instead, which can't be undone.",
+        )),
+        Error::TrashUnavailable => Some((
+            "The Recycle Bin isn't available.",
+            "The item is still where it was. You can delete it permanently instead, which can't be undone.",
+        )),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2519,6 +2586,32 @@ mod tests {
                 dest: dir,
                 copy: true,
             })
+        );
+    }
+
+    #[test]
+    fn conflict_dialog_maps_apply_to_all_and_stop() {
+        assert_eq!(conflict_answer(0, false), Answer::Skip);
+        assert_eq!(conflict_answer(0, true), Answer::SkipAll);
+        assert_eq!(conflict_answer(1, false), Answer::KeepBoth);
+        assert_eq!(conflict_answer(1, true), Answer::KeepBothAll);
+        assert_eq!(conflict_answer(2, false), Answer::Replace);
+        assert_eq!(conflict_answer(2, true), Answer::ReplaceAll);
+        assert_eq!(conflict_answer(3, false), Answer::Cancel);
+        assert_eq!(conflict_answer(3, true), Answer::Cancel);
+    }
+
+    #[test]
+    fn permanent_delete_prompt_only_triggers_for_trash_refusals() {
+        assert!(permanent_delete_prompt(&Error::TrashDiskFull).is_some());
+        assert!(
+            permanent_delete_prompt(&Error::TrashCrossDevice(PathBuf::from("/mnt/usb/a")))
+                .is_some()
+        );
+        assert!(permanent_delete_prompt(&Error::TrashUnavailable).is_some());
+        assert!(permanent_delete_prompt(&Error::Cancelled).is_none());
+        assert!(
+            permanent_delete_prompt(&Error::PermissionDenied(PathBuf::from("/root/a"))).is_none()
         );
     }
 }

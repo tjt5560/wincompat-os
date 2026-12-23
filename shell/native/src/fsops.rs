@@ -49,6 +49,10 @@ pub enum Error {
     /// Moving to the Recycle Bin failed because there wasn't enough space. The item is still
     /// where it was. Deleting it permanently is a separate, explicit choice.
     TrashDiskFull,
+    /// Item sits on a different filesystem from the home Recycle Bin and wasn't deleted.
+    TrashCrossDevice(PathBuf),
+    /// Home Recycle Bin isn't available; item wasn't deleted.
+    TrashUnavailable,
     NotFound(PathBuf),
     PermissionDenied(PathBuf),
     /// The destination folder is the source folder or inside it.
@@ -84,6 +88,13 @@ impl Error {
             Error::TrashDiskFull => {
                 "There isn't enough space to move this to the Recycle Bin, so it is still where it was."
                     .into()
+            }
+            Error::TrashCrossDevice(p) => format!(
+                "\"{}\" is on another drive and can't be moved to the Recycle Bin, so it is still where it was.",
+                display_name(p)
+            ),
+            Error::TrashUnavailable => {
+                "The Recycle Bin isn't available, so the item is still where it was.".into()
             }
             Error::NotFound(p) => format!(
                 "\"{}\" can't be found. It may have been moved or deleted.",
@@ -164,12 +175,18 @@ pub enum Conflict {
     Replace,
 }
 
-/// Answer for one conflict.
+/// Answer for one conflict (or all remaining conflicts in the same operation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Skip,
     KeepBoth,
     Replace,
+    /// Skip this conflict and every remaining conflict in this operation.
+    SkipAll,
+    /// Keep both for this conflict and every remaining conflict in this operation.
+    KeepBothAll,
+    /// Replace this item and every remaining conflict in this operation.
+    ReplaceAll,
     /// Stop the whole operation.
     Cancel,
 }
@@ -1037,6 +1054,18 @@ fn resolve_target(
                 Answer::Skip => Conflict::Skip,
                 Answer::KeepBoth => Conflict::KeepBoth,
                 Answer::Replace => Conflict::Replace,
+                Answer::SkipAll => {
+                    *policy = Conflict::Skip;
+                    Conflict::Skip
+                }
+                Answer::KeepBothAll => {
+                    *policy = Conflict::KeepBoth;
+                    Conflict::KeepBoth
+                }
+                Answer::ReplaceAll => {
+                    *policy = Conflict::Replace;
+                    Conflict::Replace
+                }
                 Answer::Cancel => return Err(Error::Cancelled),
             }
         }
@@ -1573,13 +1602,46 @@ impl Trash {
         ))
     }
 
-    /// Move items to the Recycle Bin. On failure, the items not yet moved stay where they are,
-    /// and nothing is deleted permanently.
+    /// Move items to the Recycle Bin (copying across filesystems if needed). On failure, the
+    /// items not yet moved stay where they are, and nothing is deleted permanently.
     pub fn recycle(&self, paths: &[PathBuf], ctl: &mut Control) -> Result<Outcome> {
+        self.recycle_checked(paths, true, ctl)
+    }
+
+    /// True if `path` resides on the same filesystem device as this Recycle Bin.
+    pub fn is_same_device(&self, path: &Path) -> Result<bool> {
+        self.ensure()?;
+        let root_dev = fs::metadata(&self.root)
+            .map_err(|e| Error::io(&self.root, &e))?
+            .dev();
+        let item_dev = lstat(path)?.dev();
+        Ok(root_dev == item_dev)
+    }
+
+    /// Move items to the Recycle Bin. When `allow_cross_device` is false, any item on another
+    /// filesystem fails before moving with `Error::TrashCrossDevice` so the caller can offer an
+    /// explicit permanent-delete confirmation instead of silently deleting or copying off-volume.
+    pub fn recycle_checked(
+        &self,
+        paths: &[PathBuf],
+        allow_cross_device: bool,
+        ctl: &mut Control,
+    ) -> Result<Outcome> {
         let _ = take_partial_undo();
         let mut done: Vec<Trashed> = Vec::new();
         let result = (|| -> Result<()> {
             self.ensure()?;
+            if !allow_cross_device {
+                let root_dev = fs::metadata(&self.root)
+                    .map_err(|e| Error::io(&self.root, &e))?
+                    .dev();
+                for p in paths {
+                    let item_dev = lstat(p)?.dev();
+                    if item_dev != root_dev {
+                        return Err(Error::TrashCrossDevice(p.clone()));
+                    }
+                }
+            }
             for p in paths {
                 done.push(self.recycle_one(p, ctl)?);
             }
@@ -2889,5 +2951,69 @@ mod tests {
         let s = local_time(UNIX_EPOCH + std::time::Duration::from_secs(1_798_000_000));
         assert_eq!(s.len(), 19, "{s}");
         assert_eq!(&s[10..11], "T");
+    }
+
+    #[test]
+    fn apply_to_all_conflicts_asks_once_for_skip_keep_both_and_replace() {
+        for (answer, expect_a, expect_b, expect_skipped, expect_copy2) in [
+            (Answer::SkipAll, "old-a", "old-b", 2, false),
+            (Answer::ReplaceAll, "new-a", "new-b", 0, false),
+            (Answer::KeepBothAll, "old-a", "old-b", 0, true),
+        ] {
+            let t = Temp::new();
+            let src = t.join("src");
+            let dst = t.join("dst");
+            fs::create_dir_all(&src).unwrap();
+            fs::create_dir_all(&dst).unwrap();
+            write(&src.join("a.txt"), "new-a");
+            write(&src.join("b.txt"), "new-b");
+            write(&dst.join("a.txt"), "old-a");
+            write(&dst.join("b.txt"), "old-b");
+
+            let mut asks = 0usize;
+            let mut ask = |_: &ConflictInfo| -> Answer {
+                asks += 1;
+                answer
+            };
+            let mut ctl = Control {
+                cancel: Cancel::new(),
+                progress: &mut |_| {},
+                conflict: Conflict::Ask,
+                ask: &mut ask,
+            };
+            let out =
+                copy(&[src.join("a.txt"), src.join("b.txt")], &dst, &mut ctl).expect("copy_into");
+            assert_eq!(asks, 1, "apply-to-all must only ask once for {answer:?}");
+            assert_eq!(out.skipped, expect_skipped);
+            assert_eq!(read(&dst.join("a.txt")), expect_a);
+            assert_eq!(read(&dst.join("b.txt")), expect_b);
+            if expect_copy2 {
+                assert_eq!(read(&dst.join("a (2).txt")), "new-a");
+                assert_eq!(read(&dst.join("b (2).txt")), "new-b");
+            }
+        }
+    }
+
+    #[test]
+    fn recycle_checked_refuses_cross_device_without_deleting() {
+        let Some(other) = other_fs() else {
+            eprintln!("skipped: no second file system");
+            return;
+        };
+        let t = Temp::new();
+        let file = other.join("off-volume.txt");
+        write(&file, "keep me");
+        let trash = Trash::at(t.join("Trash"));
+        assert!(!trash.is_same_device(&file).unwrap());
+        let err = run(Conflict::Ask, |c| {
+            trash.recycle_checked(&[file.clone()], false, c)
+        })
+        .unwrap_err();
+        assert_eq!(err, Error::TrashCrossDevice(file.clone()));
+        assert_eq!(
+            read(&file),
+            "keep me",
+            "item must never be deleted silently"
+        );
     }
 }
