@@ -267,8 +267,8 @@ out=$(wine reg query 'HKCU\Software\WCOS' /v Hello 2>&1 | tr -d '\r' | grep Hell
 ntsync_info() {
   dev=absent; [ -e /dev/ntsync ] && dev=present
   ws=0; cl=0
-  for p in $(pgrep -f wineserver); do ws=$(( ws + $(ls -l /proc/$p/fd 2>/dev/null | grep -c ntsync) )); done
-  for p in $(pgrep -f '\.exe'); do cl=$(( cl + $(ls -l /proc/$p/fd 2>/dev/null | grep -c ntsync) )); done
+  for p in $(pgrep -f wineserver); do ws=$(( ws + $(readlink /proc/"$p"/fd/* 2>/dev/null | grep -c ntsync) )); done
+  for p in $(pgrep -f '\.exe'); do cl=$(( cl + $(readlink /proc/"$p"/fd/* 2>/dev/null | grep -c ntsync) )); done
   bin=$(grep -c -a ntsync /usr/lib/wine/wineserver64 2>/dev/null)
   echo "WCOS-WINE: ntsync /dev/ntsync=$dev open-fds wineserver=$ws wine-clients=$cl wineserver64-mentions=${bin:-0}"
 }
@@ -287,7 +287,7 @@ if command -v Xvfb >/dev/null; then
   ntsync_info
   xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/notepad.png 2>/dev/null && echo "WCOS-WINE: screenshot notepad.png $(stat -c %s $R/notepad.png) bytes"
   t0; run wintext-notepad-close.log wine $APPS/wcos-wintext.exe --close 'hello.txt' 20; rc=$?
-  for i in $(seq 1 20); do pgrep -f 'notepad' >/dev/null || break; sleep 1; done
+  for _ in $(seq 1 20); do pgrep -f 'notepad' >/dev/null || break; sleep 1; done
   pgrep -f notepad >/dev/null; gone=$(( $? == 0 ))
   check notepad-close $(( rc + gone )) "WM_CLOSE rc=$rc, process $( [ $gone -eq 0 ] && echo exited || echo 'still running')"
 
@@ -297,7 +297,7 @@ if command -v Xvfb >/dev/null; then
   check putty-config-window $rc "$(grep -m1 'title=' $R/wintext-putty.log)"
 
   t0; wine winemine >$R/winemine.log 2>&1 &
-  for i in $(seq 1 90); do xwininfo -root -tree 2>/dev/null | grep -qi 'mine' && break; sleep 2; done
+  for _ in $(seq 1 90); do xwininfo -root -tree 2>/dev/null | grep -qi 'mine' && break; sleep 2; done
   t1 "winemine window $(xwininfo -root -tree 2>/dev/null | grep -i -o '"[^"]*Mine[^"]*"' | head -1)"
   sleep 3
   xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/desktop.png 2>/dev/null && echo "WCOS-WINE: screenshot desktop.png $(stat -c %s $R/desktop.png) bytes"
@@ -361,7 +361,7 @@ if command -v Xvfb >/dev/null; then
     # If the save step left unsaved changes, Notepad++ would ask "save?" on close; save first.
     t0; run wintext-npp-save3.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --cmd 41006 'Notepad++' 30
     run wintext-npp-close.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --close 'Notepad++' 30; rc=$?
-    for i in $(seq 1 30); do pgrep -f 'notepad++' >/dev/null || break; sleep 1; done
+    for _ in $(seq 1 30); do pgrep -f 'notepad++' >/dev/null || break; sleep 1; done
     pgrep -f 'notepad++' >/dev/null; gone=$(( $? == 0 ))
     check notepadpp-close $gone "WM_CLOSE rc=$rc, process $( [ $gone -eq 0 ] && echo exited || echo 'still running')"
     wineserver -k
@@ -410,7 +410,7 @@ if command -v Xvfb >/dev/null; then
     fi
     t0; run wintext-npp86-save3.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --cmd 41006 'Notepad++' 30
     run wintext-npp86-close.log wine $APPS/wcos-wintext.exe --class 'Notepad++' --close 'Notepad++' 30; rc=$?
-    for i in $(seq 1 30); do pgrep -f 'notepad++' >/dev/null || break; sleep 1; done
+    for _ in $(seq 1 30); do pgrep -f 'notepad++' >/dev/null || break; sleep 1; done
     pgrep -f 'notepad++' >/dev/null; gone=$(( $? == 0 ))
     check notepadpp-x86-close $gone "WM_CLOSE rc=$rc, process $( [ $gone -eq 0 ] && echo exited || echo 'still running')"
     wineserver -k

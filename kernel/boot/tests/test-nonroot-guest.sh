@@ -24,7 +24,7 @@ t "no direct writes to binfmt_misc control files left" "! grep -Eq '> *\\\$BM/(r
 for u in 1001 0; do
   out=$(U=$u sh -c "$(grep '^if \[ "\$U" -ne 0 \]' "$TESTS")")
   want="PHASE1-NONROOT: uid $u PASS"; [ "$u" = 0 ] && want="PHASE1-NONROOT: uid 0 FAIL"
-  t "contract line for uid $u" "[ \"\$out\" = \"$want\" ]"
+  t "contract line for uid $u" "[ \"$out\" = \"$want\" ]"
 done
 
 # FIFO protocol, against a temp dir

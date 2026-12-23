@@ -34,8 +34,7 @@ if grep -q wcos.diag=1 /proc/cmdline; then sh /opt/wcos/wcos-diag.sh 2>&1 | tee 
       case "$f $v" in
         "register :wcos-pe:M::MZ::/tmp/bin/wcos-binfmt-stub:"|"register :wine:M::MZ::/usr/bin/wine:"|\
         "wine 0"|"wine 1"|"wcos-pe -1")
-          # shellcheck disable=SC2320 # the echo status is the write status
-          echo "$v" > "$BMDIR/$f" 2>/dev/null; rc=$? ;;
+          if echo "$v" > "$BMDIR/$f" 2>/dev/null; then rc=0; else rc=1; fi ;;
         *) rc=1 ;;
       esac
       echo "$rc" > /run/wcos/bm.ack

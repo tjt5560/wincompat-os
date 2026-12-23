@@ -55,7 +55,7 @@ else
     elif grep -qx "CONFIG_$opt=y" "$CFG"; then
       echo "LSM-CHECK: $n ok (CONFIG_$opt=y)"
     else
-      echo "LSM-CHECK: FAIL: '$n' is listed in CONFIG_LSM but CONFIG_$opt is not =y in the built .config (got: $(grep -E "^(# )?CONFIG_$opt[= ]" "$CFG" || echo unset)); the kernel would silently drop it"
+      echo "LSM-CHECK: FAIL: '$n' is listed in CONFIG_LSM but CONFIG_$opt is not =y in the built .config (got: $(grep -E "^(# )?CONFIG_${opt}[= ]" "$CFG" || echo unset)); the kernel would silently drop it"
       lsm_bad=$((lsm_bad+1))
     fi
   done

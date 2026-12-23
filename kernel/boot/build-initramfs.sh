@@ -30,7 +30,7 @@ if [ -f "$WORK/binfmt_misc.ko" ] && [ -f "$WORK/vmlinuz-distro" ]; then
   if [ -n "$MV" ] && [ "$MV" = "$KV" ]; then
     mkdir -p "$STAGE/lib/modules/$KV"; cp "$WORK/binfmt_misc.ko" "$STAGE/lib/modules/$KV/"
     (cd "$STAGE" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9) > "$WORK/initramfs-distro.cpio.gz"
-    rm -rf "$STAGE/lib"
+    rm -rf "${STAGE:?}/lib"
     echo "initramfs: $WORK/initramfs-distro.cpio.gz (binfmt_misc.ko for $KV) sha256 $(sha256sum "$WORK/initramfs-distro.cpio.gz" | cut -c1-16)"
   else
     echo "initramfs: binfmt_misc.ko vermagic '${MV:-none}' != vmlinuz-distro '${KV:-unknown}', distro image NOT built" >&2
