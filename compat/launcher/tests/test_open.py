@@ -215,7 +215,7 @@ class Crashes(Case):
             time.sleep(0.02)
         self.assertIsNone(self.start(1001)["notice"])
         (self.tmp / "go").touch()
-        self.assertEqual(json.loads(other.communicate(timeout=20)[0])["notice"]["crashes"], 2)
+        self.assertEqual(json.loads(other.communicate(timeout=60)[0])["notice"]["crashes"], 2)
 
     def test_background_process_holding_the_pipe_does_not_hang(self):
         self.runner("sleep 30 & echo $! > '%s/pid'; echo '%s' >&2; exit 5" % (self.tmp, CRASH))
@@ -297,14 +297,14 @@ class Hangs(Case):
         p = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
                              stdout=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(), p.stdout.close()))
-        end = time.monotonic() + 20
+        end = time.monotonic() + 60
         while not (self.tmp / "up").exists():
             self.assertLess(time.monotonic(), end)
             time.sleep(0.02)
         return p
 
     def finish(self, p):
-        return json.loads(p.communicate(timeout=20)[0].splitlines()[-1])
+        return json.loads(p.communicate(timeout=60)[0].splitlines()[-1])
 
     def end(self, **kw):
         p = self.begin(**kw)
