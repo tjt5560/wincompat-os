@@ -30,3 +30,7 @@ python3 -W error::ResourceWarning -m unittest discover -s installer/tests -v
 python3 -W error::ResourceWarning installer/answer_file.py check-build-image
 python3 -W error::ResourceWarning -m unittest discover -s installer/tests -v
 ```
+
+## Dry-Run Installer Pipeline & Dual-Boot Preflight
+
+`installer/install_plan.py` wires `repart_validate.py`, `answer_file.py`, and `security/scanner-proto/installer_image_verify.py` (`verify_and_open_verified_image()` TOCTOU-safe FD handoff) into an end-to-end fail-closed sparse-file installer pipeline with Windows/NTFS/BitLocker dual-boot preflight and post-write GPT + Slot A SHA-256 + untouched Slot B verification.
