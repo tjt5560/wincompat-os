@@ -20,6 +20,7 @@ forces one. Every failure is a DefinitionsError with a stable code; callers exit
 from __future__ import annotations
 
 import base64
+import ctypes
 import binascii
 import datetime
 import fcntl
@@ -76,14 +77,74 @@ class DefinitionsError(Exception):
 
 # ----------------------------------------------------------------------------- Ed25519
 
+_EVP_PKEY_ED25519 = 1087  # NID_ED25519 in OpenSSL 3 <openssl/obj_mac.h>
+_LIBCRYPTO = None
+
+
+def _load_libcrypto():
+    """Load libcrypto.so.3 (shipped in lean Debian images for Python ssl/hashlib) once."""
+    global _LIBCRYPTO
+    if _LIBCRYPTO is not None:
+        return _LIBCRYPTO
+    for soname in ("libcrypto.so.3", "libcrypto.so"):
+        try:
+            lib = ctypes.CDLL(soname)
+            lib.EVP_PKEY_new_raw_public_key.argtypes = [
+                ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t,
+            ]
+            lib.EVP_PKEY_new_raw_public_key.restype = ctypes.c_void_p
+            lib.EVP_PKEY_free.argtypes = [ctypes.c_void_p]
+            lib.EVP_PKEY_free.restype = None
+            lib.EVP_MD_CTX_new.argtypes = []
+            lib.EVP_MD_CTX_new.restype = ctypes.c_void_p
+            lib.EVP_MD_CTX_free.argtypes = [ctypes.c_void_p]
+            lib.EVP_MD_CTX_free.restype = None
+            lib.EVP_DigestVerifyInit.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            lib.EVP_DigestVerifyInit.restype = ctypes.c_int
+            lib.EVP_DigestVerify.argtypes = [
+                ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+            ]
+            lib.EVP_DigestVerify.restype = ctypes.c_int
+            _LIBCRYPTO = lib
+            return lib
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+def _ed25519_verify_libcrypto(pub: bytes, sig: bytes, msg: bytes) -> bool:
+    lib = _load_libcrypto()
+    if lib is None:
+        raise DefinitionsError("io", "libcrypto.so.3 is not available")
+    pkey = lib.EVP_PKEY_new_raw_public_key(_EVP_PKEY_ED25519, None, pub, len(pub))
+    if not pkey:
+        return False
+    ctx = None
+    try:
+        ctx = lib.EVP_MD_CTX_new()
+        if not ctx:
+            raise DefinitionsError("io", "EVP_MD_CTX_new failed")
+        if lib.EVP_DigestVerifyInit(ctx, None, None, None, pkey) != 1:
+            return False
+        return lib.EVP_DigestVerify(ctx, sig, len(sig), msg, len(msg)) == 1
+    finally:
+        if ctx:
+            lib.EVP_MD_CTX_free(ctx)
+        lib.EVP_PKEY_free(pkey)
+
+
 def _backend_name(forced=None) -> str:
     want = forced or os.environ.get("WCOS_ED25519_BACKEND")
-    if want in ("openssl", "cryptography"):
+    if want in ("openssl", "cryptography", "libcrypto"):
         return want
     try:
         import cryptography.hazmat.primitives.asymmetric.ed25519  # noqa: F401
         return "cryptography"
     except ImportError:
+        if _load_libcrypto() is not None:
+            return "libcrypto"
         return "openssl"
 
 
@@ -107,6 +168,8 @@ def ed25519_verify(pub: bytes, sig: bytes, msg: bytes, backend: str | None = Non
             return True
         except (InvalidSignature, ValueError):
             return False
+    if name == "libcrypto":
+        return _ed25519_verify_libcrypto(pub, sig, msg)
     with tempfile.TemporaryDirectory(prefix="wcos-ed-") as d:
         paths = {n: os.path.join(d, n) for n in ("pub.der", "msg", "sig")}
         for n, data in (("pub.der", _SPKI_PREFIX + pub), ("msg", msg), ("sig", sig)):

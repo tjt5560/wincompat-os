@@ -151,5 +151,30 @@ class TestPhase4GuestHarness(unittest.TestCase):
             self.assertEqual(cp_c.returncode, 0, cp_c.stderr)
             self.assertEqual(cp_e.returncode, 1, cp_e.stderr)
 
+    def test_unwrap_variant_serializes_nested_aa_sv_status(self):
+        class FakeVariant:
+            def __init__(self, sig, val):
+                self.signature = sig
+                self.value = val
+
+        nested = {
+            "engine": FakeVariant("s", "ready"),
+            "defs_version": FakeVariant("s", "2026.12.22.1"),
+            "detections": FakeVariant("aa{sv}", [
+                {
+                    "time": FakeVariant("t", 1700000000),
+                    "app_id": FakeVariant("s", "phase4-guest"),
+                    "names": FakeVariant("as", ["WCOS_EICAR_Test_File"]),
+                }
+            ]),
+        }
+        unwrapped = guest.unwrap_variant(nested)
+        encoded = json.dumps({"status": unwrapped})
+        decoded = json.loads(encoded)["status"]
+        ok, eng, defs = guest.parse_status_reply(decoded)
+        self.assertTrue(ok)
+        self.assertEqual((eng, defs), ("ready", "2026.12.22.1"))
+        self.assertEqual(decoded["detections"][0]["names"], ["WCOS_EICAR_Test_File"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -203,7 +203,15 @@ async def main():
         if rep.message_type == MessageType.ERROR:
             print(json.dumps({"error": rep.error_name, "body": rep.body}))
             return 2
-        res = {k: v.value for k, v in rep.body[0].items()}
+        def _unwrap(x):
+            if hasattr(x, "value") and hasattr(x, "signature"):
+                return _unwrap(x.value)
+            if isinstance(x, dict):
+                return {k: _unwrap(v) for k, v in x.items()}
+            if isinstance(x, (list, tuple)):
+                return [_unwrap(v) for v in x]
+            return x
+        res = _unwrap(rep.body[0])
         print(json.dumps({"result": res}))
         return 0
     finally:
@@ -253,7 +261,15 @@ async def main():
         if rep.message_type == MessageType.ERROR or not rep.body:
             print(json.dumps({"error": getattr(rep, "error_name", "unknown")}))
             return 2
-        status = {k: v.value for k, v in rep.body[0].items()}
+        def _unwrap(x):
+            if hasattr(x, "value") and hasattr(x, "signature"):
+                return _unwrap(x.value)
+            if isinstance(x, dict):
+                return {k: _unwrap(v) for k, v in x.items()}
+            if isinstance(x, (list, tuple)):
+                return [_unwrap(v) for v in x]
+            return x
+        status = _unwrap(rep.body[0])
         print(json.dumps({"status": status}))
         return 0
     finally:
@@ -261,6 +277,17 @@ async def main():
 
 sys.exit(asyncio.run(main()))
 """
+
+
+def unwrap_variant(obj: Any) -> Any:
+    """Recursively unwrap dbus-next Variant values (including aa{sv} arrays) for JSON serialization."""
+    if hasattr(obj, "value") and hasattr(obj, "signature"):
+        return unwrap_variant(obj.value)
+    if isinstance(obj, dict):
+        return {k: unwrap_variant(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [unwrap_variant(v) for v in obj]
+    return obj
 
 
 def parse_status_reply(status: dict[str, Any]) -> tuple[bool, Any, Any]:

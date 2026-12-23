@@ -350,7 +350,7 @@ def run_suite(prog: str, guest_mode: bool, fixtures_dir: pathlib.Path | None = N
                 record(
                     "anonymous-request-bytes",
                     ok,
-                    f"rc={rc} state={out.get('state')} reqs={len(first_reqs)} exact={first_reqs == expected} leaked={leaked} forbidden={forbidden_hdrs}",
+                    f"rc={rc} state={out.get('state')} code={out.get('code')} reqs={len(first_reqs)} exact={first_reqs == expected} leaked={leaked} forbidden={forbidden_hdrs}",
                 )
 
                 # 3. Cross-environment identical bytes (different locale, TZ, user, home; after Set-Cookie & ETag)

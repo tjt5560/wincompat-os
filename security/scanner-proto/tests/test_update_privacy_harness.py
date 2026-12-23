@@ -3,6 +3,7 @@
 """Host unit tests for the Phase 4 Exit 6 update-check privacy & opt-out guest harness."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import pathlib
@@ -120,9 +121,35 @@ class TestUpdatePrivacyHarness(unittest.TestCase):
                 return real_run(cmd, *args, **kwargs)
 
             prog = str(HERE.parent / "wcos_update_check.py")
-            with mock.patch("subprocess.run", side_effect=forbid_openssl):
+            with mock.patch.dict(os.environ, {"WCOS_ED25519_BACKEND": "libcrypto"}), mock.patch("subprocess.run", side_effect=forbid_openssl):
                 rc = driver.guest.run_suite(prog, guest_mode=False, fixtures_dir=fixtures)
             self.assertEqual(rc, 0)
+
+    def test_libcrypto_ed25519_verify_valid_and_tampered(self):
+        sys.path.insert(0, str(HERE.parent))
+        import definitions as defs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stage_dir = pathlib.Path(tmp) / "stage"
+            driver.stage_extra_units(stage_dir)
+            fixtures = stage_dir / "usr/local/share/wcos-update-privacy/fixtures"
+            keys = defs.load_keys(str(fixtures / "keys"))
+            mb = (fixtures / "files/manifest.json").read_bytes()
+            sb = (fixtures / "files/manifest.sig").read_bytes()
+            m = defs.verify_and_parse(mb, sb, keys, backend="libcrypto")
+            self.assertEqual(m["version"], "2026.12.22.1")
+
+            _magic, kid, sig_b64 = sb.decode("ascii").strip().split()
+            sig = base64.b64decode(sig_b64)
+            pub = keys[kid]
+            msg = defs.DOMAIN + mb
+            self.assertTrue(defs.ed25519_verify(pub, sig, msg, backend="libcrypto"))
+            self.assertFalse(defs.ed25519_verify(pub, sig, msg + b"x", backend="libcrypto"))
+            bad_sig = bytes([sig[0] ^ 0xFF]) + sig[1:]
+            self.assertFalse(defs.ed25519_verify(pub, bad_sig, msg, backend="libcrypto"))
+            bad_pub = bytes([pub[0] ^ 0xFF]) + pub[1:]
+            self.assertFalse(defs.ed25519_verify(bad_pub, sig, msg, backend="libcrypto"))
+            self.assertFalse(defs.ed25519_verify(pub[:16], sig, msg, backend="libcrypto"))
 
 if __name__ == "__main__":
     unittest.main()
