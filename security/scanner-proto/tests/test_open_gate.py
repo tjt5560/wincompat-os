@@ -34,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -502,6 +503,95 @@ class TestEndToEndWithBrokerGateSocket(GateTestBase):
                 await svc.stop()
 
         asyncio.run(run())
+
+
+class LateMountMarkTests(unittest.TestCase):
+    """DN-0005/DN-0006 late-mount scan-gate marking unit tests."""
+
+    def _make_gate(self, mark_paths, system_dev=100):
+        r_fd, w_fd = os.pipe()
+        self.addCleanup(os.close, r_fd)
+        self.addCleanup(os.close, w_fd)
+        cfg = og.GateConfig(enabled=True, mark_paths=tuple(mark_paths))
+        gate = og.OpenGate(cfg, r_fd, system_dev=system_dev)
+        self.addCleanup(gate.close)
+        return gate
+
+    def test_unmounted_mountpoint_on_system_dev_skipped_then_marked_on_late_mount(self):
+        gate = self._make_gate(("/var/wcos-data", "/tmp", "/dev/shm", "/run"), system_dev=100)
+        # Before /var/wcos-data mounts, it sits on system_dev (100); /tmp, /dev/shm, /run are tmpfs
+        devs = {
+            "/var/wcos-data": 100,
+            "/tmp": 201,
+            "/dev/shm": 202,
+            "/run": 203,
+        }
+        marked = []
+
+        def fake_stat(path):
+            if path not in devs:
+                raise FileNotFoundError(path)
+            return types.SimpleNamespace(st_dev=devs[path])
+
+        def fake_mark(_fd, path):
+            marked.append(path)
+
+        first = gate.refresh_marks(mark_fn=fake_mark, stat_fn=fake_stat)
+        self.assertEqual(first, ["/tmp", "/dev/shm", "/run"])
+        self.assertNotIn("/var/wcos-data", gate.marked_devs)
+
+        # Idempotent when nothing changed
+        self.assertEqual(gate.refresh_marks(mark_fn=fake_mark, stat_fn=fake_stat), [])
+        self.assertEqual(len(marked), 3)
+
+        # Late mount: /dev/vda3 mounts onto /var/wcos-data with st_dev=305
+        devs["/var/wcos-data"] = 305
+        late = gate.refresh_marks(mark_fn=fake_mark, stat_fn=fake_stat)
+        self.assertEqual(late, ["/var/wcos-data"])
+        self.assertEqual(gate.marked_devs["/var/wcos-data"], 305)
+        self.assertEqual(gate.stats["marks_added"], 4)
+
+        # Idempotent after late mount
+        self.assertEqual(gate.refresh_marks(mark_fn=fake_mark, stat_fn=fake_stat), [])
+
+    def test_unmount_and_remount_re_marks_filesystem(self):
+        gate = self._make_gate(("/var/wcos-data",), system_dev=100)
+        devs = {"/var/wcos-data": 305}
+        marked = []
+
+        def fake_stat(path):
+            if path not in devs:
+                raise FileNotFoundError(path)
+            return types.SimpleNamespace(st_dev=devs[path])
+
+        def fake_mark(_fd, path):
+            marked.append((path, devs[path]))
+
+        self.assertEqual(gate.refresh_marks(mark_fn=fake_mark, stat_fn=fake_stat), ["/var/wcos-data"])
+        # Unmount -> reverts to system_dev or disappears
+        devs["/var/wcos-data"] = 100
+        self.assertEqual(gate.refresh_marks(mark_fn=fake_mark, stat_fn=fake_stat), [])
+        self.assertNotIn("/var/wcos-data", gate.marked_devs)
+
+        # Remount -> new device (or even same device id) gets marked again
+        devs["/var/wcos-data"] = 306
+        self.assertEqual(gate.refresh_marks(mark_fn=fake_mark, stat_fn=fake_stat), ["/var/wcos-data"])
+        self.assertEqual(marked, [("/var/wcos-data", 305), ("/var/wcos-data", 306)])
+
+    def test_missing_path_clears_tracking_and_marks_when_created_later(self):
+        gate = self._make_gate(("/var/wcos-data",), system_dev=100)
+        devs = {}
+        marked = []
+
+        def fake_stat(path):
+            if path not in devs:
+                raise FileNotFoundError(path)
+            return types.SimpleNamespace(st_dev=devs[path])
+
+        self.assertEqual(gate.refresh_marks(mark_fn=lambda _fd, p: marked.append(p), stat_fn=fake_stat), [])
+        devs["/var/wcos-data"] = 410
+        self.assertEqual(gate.refresh_marks(mark_fn=lambda _fd, p: marked.append(p), stat_fn=fake_stat), ["/var/wcos-data"])
+        self.assertEqual(marked, ["/var/wcos-data"])
 
 
 if __name__ == "__main__":

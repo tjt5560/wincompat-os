@@ -65,17 +65,75 @@ def ensure_store(store: str) -> None:
 _ensure_store = ensure_store  # old name
 
 
-def check_room(store: str, size: int) -> None:
-    """Refuse what doesn't fit. The caller leaves the file where it is, still detected; nothing older is dropped."""
+def store_usage(store: str) -> dict:
+    """Return DN-0006 quarantine storage accounting (128 MiB cap, 200 MiB free-space floor)."""
     try:
+        used = 0
+        jsons: set[str] = set()
+        qbins: set[str] = set()
         with os.scandir(store) as it:
-            used = sum(e.stat(follow_symlinks=False).st_size for e in it)
+            for e in it:
+                st = e.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    used += st.st_size
+                if e.name.endswith(".json"):
+                    jsons.add(e.name[:-5])
+                elif e.name.endswith(".qbin"):
+                    qbins.add(e.name[:-5])
         disk = os.statvfs(store)
     except OSError as e:
         raise QuarantineError(f"cannot measure quarantine store {store}: {e}") from None
-    if used + size > MAX_STORE_BYTES:
+    avail = disk.f_bavail * disk.f_frsize
+    cap_headroom = max(0, MAX_STORE_BYTES - used)
+    disk_headroom = max(0, avail - KEEP_FREE)
+    return {
+        "used_bytes": used,
+        "entry_count": len(jsons),
+        "orphan_count": len(qbins - jsons),
+        "max_store_bytes": MAX_STORE_BYTES,
+        "keep_free_bytes": KEEP_FREE,
+        "disk_avail_bytes": avail,
+        "headroom_bytes": min(cap_headroom, disk_headroom),
+    }
+
+
+def cleanup_orphans(store: str) -> list[str]:
+    """Remove orphan .qbin blobs that have no matching .json record (e.g. after power loss).
+    Never touches any valid .json/.qbin pair or non-QID files. Returns removed filenames."""
+    if not os.path.isdir(store):
+        return []
+    removed: list[str] = []
+    entries = set(os.listdir(store))
+    for name in sorted(entries):
+        if not name.endswith(".qbin"):
+            continue
+        qid = name[:-5]
+        if not QID_RE.match(qid):
+            continue
+        if (qid + ".json") in entries:
+            continue
+        full = os.path.join(store, name)
+        try:
+            st = os.lstat(full)
+            if stat.S_ISREG(st.st_mode):
+                os.remove(full)
+                removed.append(name)
+        except OSError:
+            pass
+    if removed:
+        _fsync_dir(store)
+    return removed
+
+
+def check_room(store: str, size: int, meta_bytes: int = 0) -> None:
+    """Refuse what doesn't fit. The caller leaves the file where it is, still detected; nothing older is dropped."""
+    if size < 0 or meta_bytes < 0:
+        raise QuarantineError("invalid negative size for quarantine room check")
+    usage = store_usage(store)
+    needed = size + meta_bytes
+    if usage["used_bytes"] + needed > MAX_STORE_BYTES:
         raise QuarantineError(f"quarantine is full ({MAX_STORE_BYTES >> 20} MiB limit); the file was left in place")
-    if disk.f_bavail * disk.f_frsize - size < KEEP_FREE:
+    if usage["disk_avail_bytes"] - needed < KEEP_FREE:
         raise QuarantineError(f"less than {KEEP_FREE >> 20} MiB would stay free on the disk; the file was left in place")
 
 

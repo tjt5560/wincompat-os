@@ -518,6 +518,7 @@ class OpenGate:
         self.bg_count = 0
         self.stats: collections.Counter = collections.Counter()
         self.denied_events: list[dict] = []
+        self.marked_devs: dict[str, int] = {}
         self._stop = False
 
     def _default_write_response(self, fan_fd: int, payload: bytes) -> None:
@@ -810,6 +811,37 @@ class OpenGate:
         self._check_deadlines()
         return handled
 
+    def refresh_marks(
+        self,
+        *,
+        mark_fn: Callable[[int, str], None] = fanotify_mark_filesystem,
+        stat_fn: Callable[[str], os.stat_result] = os.stat,
+    ) -> list[str]:
+        """Mark any configured mark_paths that appeared or changed device (DN-0006 late mounts).
+
+        Skips paths sitting on system_dev (an unmounted mountpoint on the read-only system root)
+        so a late mount onto that mountpoint is marked the moment its st_dev changes.
+        Returns the list of paths newly marked in this call.
+        """
+        newly_marked: list[str] = []
+        for p in self.cfg.mark_paths:
+            try:
+                st = stat_fn(p)
+            except OSError:
+                self.marked_devs.pop(p, None)
+                continue
+            dev = st.st_dev
+            if self.system_dev is not None and dev == self.system_dev:
+                self.marked_devs.pop(p, None)
+                continue
+            if self.marked_devs.get(p) == dev:
+                continue
+            mark_fn(self.fan_fd, p)
+            self.marked_devs[p] = dev
+            newly_marked.append(p)
+            self.stats["marks_added"] += 1
+        return newly_marked
+
     def close(self) -> None:
         for req in list(self.in_flight.values()):
             self._finish_inflight(req, "error", reason="scanner_down")
@@ -854,12 +886,10 @@ def main(argv=None) -> int:
     inherited = fan_fd is not None
     if fan_fd is None:
         fan_fd = fanotify_init(report_pidfd=True)
-        for p in cfg.mark_paths:
-            if os.path.exists(p):
-                fanotify_mark_filesystem(fan_fd, p)
         sd_notify("FDSTORE=1\nFDNAME=fanotify", fds=[fan_fd])
 
     gate = OpenGate(cfg, fan_fd, system_dev=system_dev)
+    gate.refresh_marks()
     if inherited:
         gate.deny_leftover_pending()
 
@@ -868,14 +898,26 @@ def main(argv=None) -> int:
 
     def _on_hup(_sig, _frame):
         gate.clear_cache()
+        try:
+            gate.refresh_marks()
+        except OSError as exc:
+            print(f"WCOS-GATE warning: SIGHUP refresh_marks failed: {exc}", file=sys.stderr)
 
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
     signal.signal(signal.SIGHUP, _on_hup)
     sd_notify("READY=1\nSTATUS=marks set")
+    next_mount_check = time.monotonic() + 1.0
     try:
         while not gate._stop:
             gate.step(timeout=0.5)
+            now = time.monotonic()
+            if now >= next_mount_check:
+                next_mount_check = now + 1.0
+                try:
+                    gate.refresh_marks()
+                except OSError as exc:
+                    print(f"WCOS-GATE warning: late-mount refresh_marks failed: {exc}", file=sys.stderr)
     finally:
         gate.close()
         if not inherited:

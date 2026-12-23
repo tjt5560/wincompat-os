@@ -2,6 +2,7 @@
 """Regression tests for the quarantine/scanner review findings (symlink restore, id collision, fsync
 ordering, scan-to-quarantine TOCTOU, untrusted metadata, fail-closed rule loading, store errors)."""
 import contextlib
+import errno
 import io
 import json
 import os
@@ -305,6 +306,89 @@ class Room(Env):
         os.truncate(self.f, 1 << 40)          # sparse
         with self.assertRaisesRegex(qm.QuarantineError, "quarantine is full"):
             self.quarantined()
+
+    def test_dn0006_defaults_128mib_cap_and_200mib_floor(self):
+        self.assertEqual(qm.MAX_STORE_BYTES, 128 << 20)
+        self.assertEqual(qm.KEEP_FREE, 200 << 20)
+
+    def test_exact_free_space_floor_boundary_and_fail_closed(self):
+        fake_exact = mock.Mock(f_frsize=1, f_bavail=(200 << 20) + len(CONTENT))
+        fake_short = mock.Mock(f_frsize=1, f_bavail=(200 << 20) + len(CONTENT) - 1)
+        with mock.patch("os.statvfs", return_value=fake_short):
+            self.refused("would stay free")
+        with mock.patch("os.statvfs", return_value=fake_exact):
+            m = self.quarantined()
+            self.assertEqual(m["size"], len(CONTENT))
+
+    def test_store_usage_accounting_and_delete_reclaims_quota(self):
+        first = self.quarantined()
+        u1 = qm.store_usage(self.store)
+        self.assertEqual(u1["entry_count"], 1)
+        self.assertEqual(u1["orphan_count"], 0)
+        self.assertGreater(u1["used_bytes"], len(CONTENT))
+        self.assertEqual(u1["max_store_bytes"], qm.MAX_STORE_BYTES)
+        self.assertEqual(u1["keep_free_bytes"], qm.KEEP_FREE)
+
+        # Tight cap blocks a second item until the first is deleted
+        wr(self.f, CONTENT)
+        tight_cap = u1["used_bytes"] + len(CONTENT) - 1
+        with mock.patch.object(qm, "MAX_STORE_BYTES", tight_cap):
+            with self.assertRaisesRegex(qm.QuarantineError, "quarantine is full"):
+                self.quarantined()
+            self.assertEqual(rd(self.f), CONTENT)
+            qm.delete_file(self.store, first["id"])
+            u_after = qm.store_usage(self.store)
+            self.assertEqual(u_after["used_bytes"], 0)
+            self.assertEqual(u_after["entry_count"], 0)
+            second = self.quarantined()
+            self.assertEqual(second["size"], len(CONTENT))
+
+    def test_cleanup_orphans_reclaims_space_without_touching_valid_entries(self):
+        valid = self.quarantined()
+        orphan_name = "20261222220000-deadbeef.qbin"
+        orphan_path = os.path.join(self.store, orphan_name)
+        other_path = os.path.join(self.store, "notes.txt")
+        wr(orphan_path, b"X" * 4096)
+        wr(other_path, b"keep")
+
+        u_before = qm.store_usage(self.store)
+        self.assertEqual(u_before["entry_count"], 1)
+        self.assertEqual(u_before["orphan_count"], 1)
+
+        removed = qm.cleanup_orphans(self.store)
+        self.assertEqual(removed, [orphan_name])
+        self.assertFalse(os.path.exists(orphan_path))
+        self.assertTrue(os.path.exists(other_path))
+        self.assertEqual([i["id"] for i in qm.list_quarantine(self.store)], [valid["id"]])
+
+        u_after = qm.store_usage(self.store)
+        self.assertEqual(u_after["orphan_count"], 0)
+        self.assertEqual(u_after["used_bytes"], u_before["used_bytes"] - 4096)
+
+    def test_statvfs_error_and_negative_size_fail_closed(self):
+        with mock.patch("os.statvfs", side_effect=OSError(errno.EIO, "disk read error")):
+            self.refused("cannot measure quarantine store")
+        qm.ensure_store(self.store)
+        with self.assertRaisesRegex(qm.QuarantineError, "negative size"):
+            qm.check_room(self.store, -1)
+        with self.assertRaisesRegex(qm.QuarantineError, "negative size"):
+            qm.check_room(self.store, 0, meta_bytes=-1)
+
+    def test_enospc_mid_write_cleans_up_partial_files_and_keeps_original(self):
+        real_write_new = qm._write_new
+        calls = {"n": 0}
+
+        def fail_on_meta(path, payload, created):
+            calls["n"] += 1
+            if path.endswith(".json.tmp"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_write_new(path, payload, created)
+
+        with mock.patch.object(qm, "_write_new", side_effect=fail_on_meta):
+            with self.assertRaisesRegex(qm.QuarantineError, "could not write quarantine entry"):
+                self.quarantined()
+        self.assertEqual(rd(self.f), CONTENT)
+        self.assertEqual(os.listdir(self.store), [])
 
 
 class ExitCodes(Env):
