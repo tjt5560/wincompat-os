@@ -1159,3 +1159,23 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 60
+
+# Phase 3 desktop_reference.sh host unit tests (no QEMU).
+[[test]]
+name = "testing.desktop-reference-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_desktop_reference.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3", "bash"]
+tags = ["fast", "testing"]
+timeout = 60
+
+# Phase 3 sign-off evaluator (Exits 1-5) host unit tests.
+[[test]]
+name = "testing.phase3-signoff-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_phase3_signoff_check.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 60
