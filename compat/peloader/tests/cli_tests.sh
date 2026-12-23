@@ -73,6 +73,48 @@ PY2
   check "json non-PE error object" jq_py "bool(d['error'])" <<<"$out"
   "$BIN" --json --run "$FIX/hello_min.exe" >/dev/null 2>&1; rc=$?
   check "json with --run rejected" [ "$rc" -eq 2 ]
+  # Malformed/truncated PE boundary and symlink/non-regular file handling
+  btmp=$(mktemp -d)
+  : > "$btmp/zero.exe"
+  out=$("$BIN" --json "$btmp/zero.exe" 2>/dev/null); rc=$?
+  check "boundary: zero-length file rejected with json error" jq_py "$rc == 2 and bool(d['error'])" <<<"$out"
+  python3 - "$FIX/hello_min.exe" "$btmp" <<'PYB'
+import os, struct, sys
+src, dst_dir = sys.argv[1], sys.argv[2]
+with open(src, "rb") as f:
+    raw = bytearray(f.read())
+# 1) Truncated PE header (cut mid-optional-header)
+with open(os.path.join(dst_dir, "trunc_hdr.exe"), "wb") as f:
+    f.write(raw[:128])
+# 2) Oversized e_lfanew header offset past EOF
+over = bytearray(raw)
+struct.pack_into("<I", over, 0x3C, 0x7FFFFF00)
+with open(os.path.join(dst_dir, "oversized_lfanew.exe"), "wb") as f:
+    f.write(over)
+# 3) Out-of-bounds section PointerToRawData past EOF
+oob = bytearray(raw)
+pe_off = struct.unpack_from("<I", oob, 0x3C)[0]
+opt_sz = struct.unpack_from("<H", oob, pe_off + 20)[0]
+sec0 = pe_off + 24 + opt_sz
+struct.pack_into("<I", oob, sec0 + 20, 0x7FFFF000)
+with open(os.path.join(dst_dir, "oob_section.exe"), "wb") as f:
+    f.write(oob)
+PYB
+  out=$("$BIN" --json "$btmp/trunc_hdr.exe" 2>/dev/null); rc=$?
+  check "boundary: truncated header rejected" jq_py "$rc == 2 and bool(d['error'])" <<<"$out"
+  out=$("$BIN" --json "$btmp/oversized_lfanew.exe" 2>/dev/null); rc=$?
+  check "boundary: oversized e_lfanew rejected" jq_py "$rc == 2 and bool(d['error'])" <<<"$out"
+  out=$("$BIN" --json "$btmp/oob_section.exe" 2>/dev/null); rc=$?
+  check "boundary: out-of-bounds section offset rejected" jq_py "$rc == 2 and bool(d['error'])" <<<"$out"
+  ln -s "$FIX/hello_min.exe" "$btmp/symlink.exe"
+  out=$("$BIN" --json "$btmp/symlink.exe" 2>/dev/null); rc=$?
+  check "boundary: symlinked PE rejected fail-closed" jq_py "$rc == 2 and bool(d['error'])" <<<"$out"
+  out=$("$BIN" --json "$btmp" 2>/dev/null); rc=$?
+  check "boundary: directory rejected fail-closed" jq_py "$rc == 2 and bool(d['error'])" <<<"$out"
+  mkfifo "$btmp/pipe.exe"
+  out=$("$BIN" --json "$btmp/pipe.exe" 2>/dev/null); rc=$?
+  check "boundary: FIFO rejected non-blocking fail-closed" jq_py "$rc == 2 and bool(d['error'])" <<<"$out"
+  rm -rf "$btmp"
 else
   echo "  skip json checks (python3 not installed)"
 fi

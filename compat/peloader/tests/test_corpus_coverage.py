@@ -40,7 +40,8 @@ def main():
         for fn in ("hello_min.exe", "hello_crt.exe"):
             shutil.copy2(os.path.join(FIXTURES, fn), os.path.join(apps_dir, fn))
         mini_corpus = os.path.join(td, "corpus.toml")
-        open(mini_corpus, "w", encoding="utf-8").write(
+        with open(mini_corpus, "w", encoding="utf-8") as f:
+            f.write(
             '[[app]]\nid = "fx-min"\nname = "Fixture Min"\nfile = "hello_min.exe"\n\n'
             '[[app]]\nid = "fx-crt"\nname = "Fixture CRT"\nfile = "hello_crt.exe"\n\n'
             '[[app]]\nid = "fx-absent"\nname = "Fixture Absent"\nfile = "not-here.exe"\n'
@@ -65,7 +66,8 @@ def main():
         out_md = os.path.join(td, "PE_COVERAGE_REPORT.md")
         rw = run_tool("--work", td, "--corpus", mini_corpus, "--write", "--out", out_md)
         ok(rw.returncode == 0 and os.path.isfile(out_md), "--write creates report")
-        md = open(out_md, encoding="utf-8").read()
+        with open(out_md, encoding="utf-8") as f:
+            md = f.read()
         ok("## Per-binary import and directory summary" in md
            and "## Imported DLLs across the corpus" in md
            and "## Most frequently imported Win32 APIs (top 30)" in md,
@@ -76,7 +78,8 @@ def main():
         rc_ok = run_tool("--work", td, "--corpus", mini_corpus, "--check", "--out", out_md)
         ok(rc_ok.returncode == 0, "--check passes on freshly written report")
 
-        open(out_md, "a", encoding="utf-8").write("\n<!-- stale -->\n")
+        with open(out_md, "a", encoding="utf-8") as f:
+            f.write("\n<!-- stale -->\n")
         rc_stale = run_tool("--work", td, "--corpus", mini_corpus, "--check", "--out", out_md)
         ok(rc_stale.returncode == 1 and "is stale" in rc_stale.stderr,
            "--check fails with diff when report is stale")
@@ -96,7 +99,8 @@ def main():
             for fn in synth_needed:
                 shutil.copy2(os.path.join(SYNTH, fn), os.path.join(apps_dir, fn))
             synth_corpus = os.path.join(td, "corpus.toml")
-            open(synth_corpus, "w", encoding="utf-8").write(
+            with open(synth_corpus, "w", encoding="utf-8") as f:
+                f.write(
                 '[[app]]\nid = "sx-exp"\nname = "Synth Exports"\nfile = "exports64.exe"\n\n'
                 '[[app]]\nid = "sx-dly"\nname = "Synth Delay"\nfile = "delay64.exe"\n\n'
                 '[[app]]\nid = "sx-tls"\nname = "Synth TLS"\nfile = "tls64.exe"\n\n'
@@ -119,8 +123,10 @@ def main():
                "synth bad_exports64 surfaces directory error=%r" % (sby["sx-bad"]["errors"],))
 
     # 2. Structural check on committed docs/compat/PE_COVERAGE_REPORT.md (always runs, even in CI)
-    corpus = tomllib.load(open(CORPUS, "rb"))
-    rep_text = open(REPORT, encoding="utf-8").read()
+    with open(CORPUS, "rb") as f:
+        corpus = tomllib.load(f)
+    with open(REPORT, encoding="utf-8") as f:
+        rep_text = f.read()
     expected_ids = (
         [e["id"] for e in corpus.get("app", [])]
         + [e["id"] for e in corpus.get("bundle", [])]

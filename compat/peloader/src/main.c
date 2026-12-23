@@ -8,21 +8,41 @@
 #include "win32.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static uint8_t *slurp(const char *path, size_t *n)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return NULL;
     struct stat st;
-    if (fstat(fileno(f), &st) != 0 || st.st_size <= 0 || st.st_size > (1 << 30)) { fclose(f); errno = EFBIG; return NULL; }
-    uint8_t *buf = malloc((size_t)st.st_size);
-    if (buf && fread(buf, 1, (size_t)st.st_size, f) != (size_t)st.st_size) { free(buf); buf = NULL; }
-    fclose(f);
-    *n = (size_t)st.st_size;
+    if (fstat(fd, &st) != 0) { int e = errno; close(fd); errno = e; return NULL; }
+    if (!S_ISREG(st.st_mode)) { close(fd); errno = S_ISDIR(st.st_mode) ? EISDIR : EINVAL; return NULL; }
+    if (st.st_size <= 0) { close(fd); errno = EINVAL; return NULL; }
+    if (st.st_size > (1 << 30)) { close(fd); errno = EFBIG; return NULL; }
+    size_t want = (size_t)st.st_size, got = 0;
+    uint8_t *buf = malloc(want);
+    if (!buf) { close(fd); errno = ENOMEM; return NULL; }
+    while (got < want) {
+        ssize_t r = read(fd, buf + got, want - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            free(buf);
+            close(fd);
+            errno = e;
+            return NULL;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (got != want) { free(buf); errno = EIO; return NULL; }
+    *n = want;
     return buf;
 }
 
@@ -338,7 +358,12 @@ int main(int argc, char **argv)
     const char *path = argv[i];
     size_t n = 0;
     uint8_t *buf = slurp(path, &n);
-    if (!buf) { fprintf(stderr, "wcos-peload: %s: %s\n", path, strerror(errno)); return 2; }
+    if (!buf) {
+        const char *m = strerror(errno);
+        fprintf(stderr, "wcos-peload: %s: %s\n", path, m);
+        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path); printf(", \"error\": "); json_str(m); printf("}\n"); }
+        return 2;
+    }
     pe_image img;
     char err[256];
     if (pe_parse(&img, buf, n, err, sizeof err) != 0) {
