@@ -134,7 +134,7 @@ class ManifestGenerationTests(unittest.TestCase):
                         "--wcos-desktop", "1",
                         "--wcos-data", "0",
                         "--root-label", "WCOS-TEST-ONLY",
-                        "--shell-source", "wcos-shell-9db3394",
+                        "--shell-source", "wcos-shell-91846da",
                         "--explorer-source", "wcos-explorer-3107f37",
                         "--output", str(out),
                     ],
@@ -171,7 +171,7 @@ class ManifestGenerationTests(unittest.TestCase):
 
             comps = data["components"]
             self.assertEqual(comps["wcos-shell"]["sha256"], _sha256(payloads["/usr/libexec/wcos/wcos-shell"]))
-            self.assertEqual(comps["wcos-shell"]["source_name"], "wcos-shell-9db3394")
+            self.assertEqual(comps["wcos-shell"]["source_name"], "wcos-shell-91846da")
             self.assertEqual(comps["wcos-explorer"]["sha256"], _sha256(payloads["/usr/bin/wcos-explorer"]))
             self.assertEqual(comps["wcos-explorer"]["source_name"], "wcos-explorer-3107f37")
             self.assertEqual(comps["wcos-open-gate"]["sha256"], _sha256(payloads["/usr/lib/wcos/security/wcos_open_gate.py"]))
@@ -328,10 +328,10 @@ class ManifestGenerationTests(unittest.TestCase):
 
 
 class InputPinningAndManifestDriftTests(unittest.TestCase):
-    def test_tracked_9db3394_pins_file_is_valid_and_matches_staged_handoffs(self):
+    def test_tracked_91846da_pins_file_is_valid_and_matches_staged_handoffs(self):
         pins = build_manifest.load_pins(PINS_FILE)
-        self.assertEqual(pins["shell_rev"], "9db3394")
-        self.assertEqual(pins["wcos-shell"]["filename"], "wcos-shell-9db3394")
+        self.assertEqual(pins["shell_rev"], "91846da")
+        self.assertEqual(pins["wcos-shell"]["filename"], "wcos-shell-91846da")
         self.assertEqual(pins["wcos-explorer"]["filename"], "wcos-explorer-3107f37")
 
         handoff_dir = pathlib.Path("<box>/wcos-shell-build/handoff")
@@ -345,7 +345,7 @@ class InputPinningAndManifestDriftTests(unittest.TestCase):
                 require_pinned=True,
             )
             self.assertEqual(info["pins_status"], "pinned")
-            self.assertEqual(info["pins_rev"], "9db3394")
+            self.assertEqual(info["pins_rev"], "91846da")
             self.assertEqual(info["shell_bin_sha256"], pins["wcos-shell"]["sha256"])
             self.assertEqual(info["explorer_bin_sha256"], pins["wcos-explorer"]["sha256"])
 
@@ -422,7 +422,7 @@ class BuildImageWiringAndShellcheckTests(unittest.TestCase):
         rc_desk, vals_desk, out_desk = _dry_run(WCOS_WINE="1", WCOS_DESKTOP="1")
         self.assertEqual(rc_desk, 0, out_desk)
         self.assertTrue(vals_desk["manifest"].endswith("/wcos-systemd-desktop.img.manifest.json"), vals_desk)
-        self.assertEqual(vals_desk["pins_rev"], "9db3394")
+        self.assertEqual(vals_desk["pins_rev"], "91846da")
         self.assertEqual(vals_desk["pins_status"], "placeholder")
 
         # Strict pinned mode rejects default placeholder
