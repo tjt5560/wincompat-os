@@ -727,7 +727,7 @@ SCAN_CASE_NAMES = ["clean-go", "malicious-block", "eicar-content-block", "unscan
                    "unreadable-state", "degraded-during-scan", "no-reply-timeout", "timeout-error", "busy-then-retry",
                    "busy-twice", "engine-unavailable", "access-denied", "broker-disconnect", "broker-absent-bus",
                    "broker-not-on-bus", "swap-replace", "swap-modify", "swap-after-scan-inprocess", "symlink-nofollow",
-                   "dbus-next-missing", "no-fd-leaks", "text-plan-scan-line"]
+                   "dbus-next-missing", "no-fd-leaks", "text-plan-scan-line", "fifo-refused-before-scan", "directory-exe-refused-before-scan", "unreadable-exe-refused-before-scan"]
 why = fake_unavailable()
 fk = None
 if why is None:
@@ -948,6 +948,35 @@ else:
     fk.set("clean")
     p, _ = scan_run(sexe, scan_env(A), js=False)
     case("text-plan-scan-line", p.returncode == 0 and "scan=clean defs_version=fake-1 calls=1" in p.stdout, p.stdout[-200:])
+
+    # Non-regular / unreadable targets must be refused before reaching the scan broker (0 scan calls).
+    fk.set("clean")
+    fifo_exe = os.path.join(tmp, "scan", "pipe.exe")
+    os.mkfifo(fifo_exe)
+    off = len(fk.scans())
+    p, _ = scan_run(fifo_exe, scan_env(A))
+    case("fifo-refused-before-scan", p.returncode != 0 and len(fk.scans(off)) == 0,
+         "rc=%d scans=%d err=%r" % (p.returncode, len(fk.scans(off)), p.stderr[-160:]))
+
+    dir_exe = os.path.join(tmp, "scan", "dir-target.exe")
+    os.mkdir(dir_exe)
+    off = len(fk.scans())
+    p, _ = scan_run(dir_exe, scan_env(A))
+    case("directory-exe-refused-before-scan", p.returncode != 0 and len(fk.scans(off)) == 0,
+         "rc=%d scans=%d err=%r" % (p.returncode, len(fk.scans(off)), p.stderr[-160:]))
+
+    if os.geteuid() == 0:
+        case_skip("unreadable-exe-refused-before-scan", "root bypasses 0000 mode")
+    else:
+        unr_exe = mkexe("unreadable.exe", sub="scan")
+        os.chmod(unr_exe, 0o000)
+        try:
+            off = len(fk.scans())
+            p, _ = scan_run(unr_exe, scan_env(A))
+            case("unreadable-exe-refused-before-scan", p.returncode != 0 and len(fk.scans(off)) == 0,
+                 "rc=%d scans=%d err=%r" % (p.returncode, len(fk.scans(off)), p.stderr[-160:]))
+        finally:
+            os.chmod(unr_exe, 0o644)
   finally:
     if fk is not None:
         fk.stop()

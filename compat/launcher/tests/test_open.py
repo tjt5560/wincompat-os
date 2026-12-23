@@ -138,6 +138,22 @@ class Crashes(Case):
         self.start(5000)
         self.assertIsNone(self.start(1000)["notice"])
 
+    def test_unmute_reenables_crash_notice_on_fresh_burst(self):
+        self.cli("mute", self.exe)
+        self.assertIsNone(self.start(1000)["notice"])
+        self.assertIsNone(self.start(1010)["notice"])
+        self.cli("unmute", self.exe)
+        self.assertIsNone(self.start(2000)["notice"])
+        self.assertIsNotNone(self.start(2010)["notice"])
+
+    def test_third_crash_and_later_window_do_not_renag_same_entry(self):
+        self.assertIsNone(self.start(1000)["notice"])
+        self.assertIsNotNone(self.start(1010)["notice"])
+        self.assertIsNone(self.start(1020)["notice"])
+        # Even after the 10-minute window rolls over, the same entry does not re-nag.
+        self.assertIsNone(self.start(2000)["notice"])
+        self.assertIsNone(self.start(2010)["notice"])
+
     def test_muted_app_gives_no_notice(self):
         self.cli("mute", self.exe)
         self.start(1000)
@@ -514,6 +530,26 @@ class Blocked(Case):
         self.assertEqual(len(re.findall(r"subprocess\.(?!Popen|PIPE|DEVNULL)|os\.(?:exec|spawn|posix_spawn|system|popen)", src)), 0)
         self.assertNotRegex(src, r"/wine|WINE\b|environ\[|get\(\"WCOS")
 
+    def test_tested_alternative_preserved_in_ask_and_crash_notice_never_on_blocked(self):
+        alt = {"id": "alt-1", "name": "Alt Tool", "exe": "alt.exe", "note": "Tested clean"}
+        self.data([dict(self.entry, status="unstable", alternative=alt)])
+        ask = self.cli("start", self.exe)
+        self.assertEqual(ask["event"], "ask")
+        self.assertEqual(ask["app"]["alternative"], alt)
+        # Blocked launch must never emit a compatibility notice.
+        self.runner("exit 126")
+        blk = self.cli("start", "--anyway", self.exe)
+        self.assertEqual(blk["event"], "blocked")
+        self.assertNotIn("notice", blk)
+        # Two crashes preserve the exact tested alternative on the ended event.
+        self.crash(139)
+        self.now = 1000
+        self.cli("start", "--anyway", self.exe)
+        self.now = 1010
+        end2 = self.cli("start", "--anyway", self.exe)
+        self.assertIsNotNone(end2["notice"])
+        self.assertEqual(end2["app"]["alternative"], alt)
+
     def test_file_name_is_cleaned(self):
         odd = self.tmp / "a\u202egpj\n.exe"
         odd.write_bytes(b"MZ")
@@ -553,6 +589,44 @@ class RealScan(Case):
             broker.stdin.flush()
             broker.stdout.readline()
             self.assertEqual(self.cli("start", "--anyway", self.exe)["event"], "ended")    # so it was the scan that blocked it
+
+    def test_fail_closed_verdicts_block_try_anyway_against_real_broker(self):
+        try:
+            import dbus_next  # noqa: F401
+        except ImportError:
+            self.skipTest("dbus-next not installed")
+        if not shutil.which("dbus-daemon"):
+            self.skipTest("dbus-daemon not installed")
+        self.tmp.chmod(0o700)
+        self.exe.write_bytes(b"MZ" + bytes(126))
+        self.exe.chmod(0o755)
+        conf = self.tmp / "relaxed.toml"
+        conf.write_text('run_as = "invoker"\nallow_world_writable_dirs = true\n')
+        broker = subprocess.Popen([sys.executable, str(FAKE), "--spawn-bus", "--mode", "unscannable", "--state", "ok", "--log",
+                                   str(self.tmp / "log2")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(lambda: (broker.terminate(), broker.wait(10), broker.stdin.close(), broker.stdout.close()))
+        watchdog = threading.Timer(20, broker.kill)
+        watchdog.start()
+        self.addCleanup(watchdog.cancel)
+        address = broker.stdout.readline().strip().split("=", 1)[1]
+        self.assertEqual(broker.stdout.readline().strip(), "READY")
+        self.runner('shift; exec "%s" "%s" --dry-run "$@"' % (sys.executable, LAUNCHER / "wcos-run"))
+        env = {"WCOS_TEST_MODE": "1", "WCOS_RUN_CONFIG": str(conf), "WCOS_SECURITY_BUS_ADDRESS": address, "WCOS_SCAN_TEST_TIMEOUT": "5"}
+        with mock.patch.dict(os.environ, env):
+            for cmd in ("mode unscannable", "mode error", "state degraded"):
+                broker.stdin.write(cmd + "\n")
+                broker.stdin.flush()
+                broker.stdout.readline()
+                ev = self.cli("start", "--anyway", self.exe)
+                self.assertEqual(ev["event"], "blocked", f"expected blocked for {cmd}, got {ev}")
+                self.assertEqual(self.rc, 126)
+            broker.stdin.write("state ok\n")
+            broker.stdin.flush()
+            broker.stdout.readline()
+            broker.stdin.write("mode clean\n")
+            broker.stdin.flush()
+            broker.stdout.readline()
+            self.assertEqual(self.cli("start", "--anyway", self.exe)["event"], "ended")
 
 
 if __name__ == "__main__":
