@@ -11,17 +11,21 @@ Evaluates all six Phase 5 exit criteria from docs/roadmap/PHASES.md:
   - Exit 4: First-boot search screen shows no preselected engine (Installer M1 criterion 13).
   - Exit 5: Power-loss injection at each install phase leaves the disk unchanged or the
             previous system bootable (Installer M1 criterion 15).
-  - Exit 6: Default path takes at most 6 clicks and 5 screens (Installer M1 criterion 1).
+  - Exit 6: Default path takes at most 6 clicks and <= 5 screens (Installer M1 criterion 1).
 
-Two modes (both offline, zero network imports, fail-closed):
+Three modes (all offline, zero network imports, fail-closed):
   1. --dry-run (default): Verifies the landed host-only Phase 5 modules and dry-run
      pipelines (installer/, security/scanner-proto/, compat/, shell/native/src/oobe.rs).
      Prints: PHASE5-EXITS-1-6-DRYRUN: PASS (6/6 exits)
-  2. --evidence-dir DIR: Evaluates a saved hardware/KVM sign-off evidence directory
-     containing timed_install.json, dual_boot_runs.json, offline_firstboot.json,
-     oobe_search.json, power_loss_recovery.json, and oobe_budget.json (refusing
-     symlinks, non-regular files, and oversized files).
+  2. --evidence-dir DIR: Evaluates a saved sign-off evidence directory containing
+     timed_install.json, dual_boot_runs.json, offline_firstboot.json, oobe_search.json,
+     power_loss_recovery.json, and oobe_budget.json.
      Prints: PHASE5-EXITS-1-6: PASS (6/6 exits)
+  3. --live-evidence PATH: Ingests real KVM dual-boot + Live-ISO evidence (either a
+     single combined JSON bundle or a directory with live_evidence.json / per-exit JSONs
+     plus optional ovmf-kvm-boot.log / ovmf-kvm-usb-boot.log and --iso verification),
+     enforcing qemu_accel == "kvm", UEFI boot verification, and exact ISO SHA-256 parity.
+     Prints: PHASE5-LIVE-EVIDENCE: PASS (6/6 exits)
 """
 from __future__ import annotations
 
@@ -40,7 +44,7 @@ from typing import Any
 MAX_INSTALL_SECONDS = 900.0
 MAX_DEFAULT_CLICKS = 6
 MAX_OOBE_SCREENS = 5
-MAX_JSON_BYTES = 128 * 1024
+MAX_JSON_BYTES = 256 * 1024
 REQUIRED_POWER_LOSS_PHASES = frozenset(
     {"before_partition_commit", "mid_slot_a_write", "pre_esp_entry_switch"}
 )
@@ -77,34 +81,37 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_JSON_BYTES) -> str:
         os.close(fd)
 
 
-def _load_json_evidence(evidence_dir: Path, filename: str) -> dict[str, Any]:
-    if evidence_dir.is_symlink() or not evidence_dir.is_dir():
-        raise ValueError("evidence_dir must be a real directory (not a symlink)")
-    path = evidence_dir / filename
+def _load_json_file(path: Path) -> dict[str, Any]:
     raw = _read_regular_text(path)
     data = json.loads(raw)
     if not isinstance(data, dict):
-        raise ValueError(f"{filename} must contain a JSON object")
+        raise ValueError(f"{path.name} must contain a JSON object")
     return data
+
+
+def _load_json_evidence(evidence_dir: Path, filename: str) -> dict[str, Any]:
+    if evidence_dir.is_symlink() or not evidence_dir.is_dir():
+        raise ValueError("evidence_dir must be a real directory (not a symlink)")
+    return _load_json_file(evidence_dir / filename)
 
 
 def _is_real_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
-def verify_live_iso_artifact(iso_path: Path) -> tuple[bool, str]:
-    """Verify a Live-USB ISO file (regular file, non-empty, optional .sha256 sidecar match)."""
+def verify_live_iso_artifact(iso_path: Path, expected_sha256: str | None = None) -> tuple[bool, str, str]:
+    """Verify a Live-USB ISO file (regular file, non-empty, optional .sha256 sidecar & expected digest)."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(iso_path), flags)
     except OSError as exc:
-        return False, f"cannot open ISO {iso_path.name}: {exc}"
+        return False, f"cannot open ISO {iso_path.name}: {exc}", ""
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return False, f"ISO is not a regular file: {iso_path.name}"
+            return False, f"ISO is not a regular file: {iso_path.name}", ""
         if st.st_size <= 0:
-            return False, f"ISO is empty: {iso_path.name}"
+            return False, f"ISO is empty: {iso_path.name}", ""
         h = hashlib.sha256()
         while True:
             buf = os.read(fd, 1024 * 1024)
@@ -115,19 +122,26 @@ def verify_live_iso_artifact(iso_path: Path) -> tuple[bool, str]:
     finally:
         os.close(fd)
 
+    if expected_sha256 is not None:
+        exp = expected_sha256.lower()
+        if not HEX64_RE.match(exp):
+            return False, "expected_sha256 is not a valid 64-hex digest", digest
+        if digest != exp:
+            return False, f"ISO sha256 mismatch vs evidence: expected {exp[:12]}, got {digest[:12]}", digest
+
     sidecar = iso_path.with_suffix(iso_path.suffix + ".sha256")
     if sidecar.exists() or sidecar.is_symlink():
         try:
             text = _read_regular_text(sidecar, max_bytes=4096).strip()
         except ValueError as exc:
-            return False, f"ISO sha256 sidecar invalid: {exc}"
+            return False, f"ISO sha256 sidecar invalid: {exc}", digest
         first_tok = text.split()[0].lower() if text.split() else ""
         if not HEX64_RE.match(first_tok):
-            return False, f"ISO sha256 sidecar malformed: {sidecar.name}"
+            return False, f"ISO sha256 sidecar malformed: {sidecar.name}", digest
         if first_tok != digest:
-            return False, f"ISO sha256 mismatch: expected {first_tok[:12]}, got {digest[:12]}"
-        return True, f"ISO verified ({st.st_size} bytes, sha256 {digest[:12]} matches sidecar)"
-    return True, f"ISO verified ({st.st_size} bytes, sha256 {digest[:12]})"
+            return False, f"ISO sha256 mismatch: expected {first_tok[:12]}, got {digest[:12]}", digest
+        return True, f"ISO verified ({st.st_size} bytes, sha256 {digest[:12]} matches sidecar)", digest
+    return True, f"ISO verified ({st.st_size} bytes, sha256 {digest[:12]})", digest
 
 
 def eval_exit1_evidence(data: dict[str, Any]) -> dict[str, Any]:
@@ -275,7 +289,7 @@ def evaluate_evidence_dir(evidence_dir: Path, iso_path: Path | None = None) -> d
             payload = _load_json_evidence(evidence_dir, filename)
             res = fn(payload)
             if exit_num == 1 and iso_path is not None and res["passed"]:
-                iso_ok, iso_msg = verify_live_iso_artifact(iso_path)
+                iso_ok, iso_msg, _ = verify_live_iso_artifact(iso_path, expected_sha256=payload.get("live_iso_sha256"))
                 if not iso_ok:
                     res = {"exit": 1, "name": name, "passed": False, "detail": iso_msg}
                 else:
@@ -287,6 +301,98 @@ def evaluate_evidence_dir(evidence_dir: Path, iso_path: Path | None = None) -> d
     return {
         "mode": "evidence",
         "passed": passed_count == 6,
+        "passed_count": passed_count,
+        "total_exits": 6,
+        "exits": results,
+    }
+
+
+def evaluate_live_evidence(live_path: Path, iso_path: Path | None = None) -> dict[str, Any]:
+    """Ingest real KVM dual-boot + Live-ISO evidence from a combined JSON file or directory (fail-closed)."""
+    if live_path.is_symlink():
+        raise ValueError("live_evidence path must not be a symlink")
+
+    # Resolve combined JSON bundle vs directory
+    bundle: dict[str, Any] | None = None
+    ev_dir: Path | None = None
+    if live_path.is_file():
+        bundle = _load_json_file(live_path)
+        ev_dir = live_path.parent
+    elif live_path.is_dir():
+        ev_dir = live_path
+        for cand in ("live_evidence.json", "kvm_dual_boot_evidence.json"):
+            cpath = live_path / cand
+            if cpath.exists() or cpath.is_symlink():
+                bundle = _load_json_file(cpath)
+                break
+    else:
+        raise ValueError(f"live_evidence path does not exist: {live_path}")
+
+    kvm_errors: list[str] = []
+    if bundle is not None:
+        if bundle.get("qemu_accel") != "kvm":
+            kvm_errors.append(f"qemu_accel must be 'kvm' (got {bundle.get('qemu_accel')!r})")
+        live_iso_meta = bundle.get("live_iso")
+        if not isinstance(live_iso_meta, dict):
+            kvm_errors.append("live_iso metadata object missing")
+            live_iso_meta = {}
+        iso_sha = live_iso_meta.get("sha256")
+        if not isinstance(iso_sha, str) or not HEX64_RE.match(iso_sha.lower()):
+            kvm_errors.append("live_iso.sha256 must be a 64-hex SHA-256")
+        if live_iso_meta.get("ovmf_cdrom_boot_ok") is not True:
+            kvm_errors.append("live_iso.ovmf_cdrom_boot_ok must be true")
+        if live_iso_meta.get("ovmf_usb_boot_ok") is not True:
+            kvm_errors.append("live_iso.ovmf_usb_boot_ok must be true")
+
+        sections = [
+            (1, "timed_side_by_side_install", "timed_install", eval_exit1_evidence),
+            (2, "dual_boot_windows_preserved", "dual_boot_runs", eval_exit2_evidence),
+            (3, "offline_no_online_account", "offline_firstboot", eval_exit3_evidence),
+            (4, "neutral_search_no_preselection", "oobe_search", eval_exit4_evidence),
+            (5, "power_loss_recovery", "power_loss_recovery", eval_exit5_evidence),
+            (6, "oobe_click_screen_budget", "oobe_budget", eval_exit6_evidence),
+        ]
+        results: list[dict[str, Any]] = []
+        for exit_num, name, key, fn in sections:
+            sec = bundle.get(key)
+            if not isinstance(sec, dict):
+                results.append({"exit": exit_num, "name": name, "passed": False, "detail": f"missing section '{key}'"})
+                continue
+            res = fn(sec)
+            if exit_num == 1 and res["passed"]:
+                if kvm_errors:
+                    res = {"exit": 1, "name": name, "passed": False, "detail": "; ".join(kvm_errors)}
+                elif iso_path is not None:
+                    iso_ok, iso_msg, _ = verify_live_iso_artifact(iso_path, expected_sha256=iso_sha)
+                    if not iso_ok:
+                        res = {"exit": 1, "name": name, "passed": False, "detail": iso_msg}
+                    else:
+                        res["detail"] = f"{res['detail']}; KVM OVMF cdrom+usb OK; {iso_msg}"
+                else:
+                    res["detail"] = f"{res['detail']}; KVM OVMF cdrom+usb OK (sha256 {iso_sha[:12]})"
+            results.append(res)
+    else:
+        assert ev_dir is not None
+        rep = evaluate_evidence_dir(ev_dir, iso_path=iso_path)
+        results = rep["exits"]
+        # Check optional OVMF KVM boot logs in ev_dir if present
+        for log_name in ("ovmf-kvm-boot.log", "ovmf-kvm-usb-boot.log"):
+            log_path = ev_dir / log_name
+            if log_path.exists() or log_path.is_symlink():
+                try:
+                    log_txt = _read_regular_text(log_path, max_bytes=512 * 1024)
+                except ValueError as exc:
+                    kvm_errors.append(f"{log_name}: {exc}")
+                    continue
+                if "WCOS-BOOT-OK" not in log_txt:
+                    kvm_errors.append(f"{log_name} missing WCOS-BOOT-OK")
+        if kvm_errors and results and results[0]["passed"]:
+            results[0] = {"exit": 1, "name": results[0]["name"], "passed": False, "detail": "; ".join(kvm_errors)}
+
+    passed_count = sum(1 for r in results if r["passed"])
+    return {
+        "mode": "live-evidence",
+        "passed": passed_count == 6 and not kvm_errors,
         "passed_count": passed_count,
         "total_exits": 6,
         "exits": results,
@@ -314,7 +420,7 @@ def evaluate_dry_run(
     """Verify Phase 5 Exits 1-6 in host-only offline dry-run mode against real repo modules."""
     exits: list[dict[str, Any]] = []
 
-    # Exit 1: Timed dry-run alongside install + documented steps + Live-USB builder + tester bundle (+ optional ISO)
+    # Exit 1: Timed dry-run alongside install + documented steps + Live-USB builder/ISO + tester bundle
     t0 = time.monotonic()
     e1_errors: list[str] = []
     readme = repo_root / "installer" / "README.md"
@@ -324,7 +430,9 @@ def evaluate_dry_run(
         "installer/tests/test_install_plan.py",
         "installer/tests/test_repart_layout.py",
         "installer/tests/test_live_usb_builder.py",
+        "installer/tests/test_make_live_iso.py",
         "compat/apps/tests/test_tester_bundle.py",
+        "compat/apps/tests/test_compat_cli.py",
     ):
         rc, out = _run_cmd(
             [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", test_path],
@@ -334,7 +442,7 @@ def evaluate_dry_run(
             e1_errors.append(f"{test_path} failed (rc={rc})")
     iso_note = ""
     if iso_path is not None:
-        iso_ok, iso_msg = verify_live_iso_artifact(iso_path)
+        iso_ok, iso_msg, _ = verify_live_iso_artifact(iso_path)
         if not iso_ok:
             e1_errors.append(iso_msg)
         else:
@@ -348,7 +456,7 @@ def evaluate_dry_run(
             "name": "timed_side_by_side_install",
             "passed": not e1_errors,
             "detail": (
-                f"dry-run alongside install + live-USB builder + tester bundle verified in {elapsed:.2f}s <= {MAX_INSTALL_SECONDS:.0f}s{iso_note}"
+                f"dry-run alongside install + live-USB/ISO builder + tester bundle/CLI verified in {elapsed:.2f}s <= {MAX_INSTALL_SECONDS:.0f}s{iso_note}"
                 if not e1_errors
                 else "; ".join(e1_errors)
             ),
@@ -357,19 +465,23 @@ def evaluate_dry_run(
 
     # Exit 2: Dual-boot Windows preservation + read-only Windows profile inspection
     e2_errors: list[str] = []
-    rc_fm, out_fm = _run_cmd(
-        [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", "compat/launcher/tests/test_firstboot_migrate.py"],
-        cwd=repo_root,
-    )
-    if rc_fm != 0 or "OK" not in out_fm:
-        e2_errors.append(f"test_firstboot_migrate.py failed (rc={rc_fm})")
+    for test_path in (
+        "compat/launcher/tests/test_firstboot_migrate.py",
+        "compat/launcher/tests/test_phase5_compat_preflight.py",
+    ):
+        rc, out = _run_cmd(
+            [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", test_path],
+            cwd=repo_root,
+        )
+        if rc != 0 or "OK" not in out:
+            e2_errors.append(f"{test_path} failed (rc={rc})")
     exits.append(
         {
             "exit": 2,
             "name": "dual_boot_windows_preserved",
             "passed": not e2_errors,
             "detail": (
-                "alongside dry-run + read-only Windows profile preflight verified (0 NTFS writes)"
+                "alongside dry-run + read-only Windows profile & compat preflight verified (0 NTFS writes)"
                 if not e2_errors
                 else "; ".join(e2_errors)
             ),
@@ -388,6 +500,7 @@ def evaluate_dry_run(
         "installer/tests/test_answer_file.py",
         "security/scanner-proto/tests/test_installer_security_gate.py",
         "security/scanner-proto/tests/test_live_usb_trust.py",
+        "security/scanner-proto/tests/test_phase5_security_verify.py",
     ):
         rc, out = _run_cmd(
             [sys.executable, "-W", "error::ResourceWarning", "-m", "unittest", test_path],
@@ -409,7 +522,7 @@ def evaluate_dry_run(
             "name": "offline_no_online_account",
             "passed": not e3_errors,
             "detail": (
-                "offline Wine/firstboot + ADR-0005 answer-file + LUKS2/trust security gate + local-account OOBE verified"
+                "offline Wine/firstboot + ADR-0005 answer-file + end-to-end security chain + local-account OOBE verified"
                 if not e3_errors
                 else "; ".join(e3_errors)
             ),
@@ -518,7 +631,12 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument(
         "--evidence-dir",
         type=Path,
-        help="Evaluate a saved Phase 5 hardware/KVM sign-off evidence directory.",
+        help="Evaluate a saved Phase 5 sign-off evidence directory.",
+    )
+    group.add_argument(
+        "--live-evidence",
+        type=Path,
+        help="Ingest real KVM dual-boot + Live-ISO evidence (combined JSON file or directory).",
     )
     parser.add_argument(
         "--iso",
@@ -534,7 +652,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON report.")
     args = parser.parse_args(argv)
 
-    if args.evidence_dir is not None:
+    if args.live_evidence is not None:
+        try:
+            report = evaluate_live_evidence(args.live_evidence, iso_path=args.iso)
+        except Exception as exc:
+            report = {
+                "mode": "live-evidence",
+                "passed": False,
+                "passed_count": 0,
+                "total_exits": 6,
+                "exits": [{"exit": 1, "name": "live_evidence_load", "passed": False, "detail": str(exc)}],
+            }
+        tag = "PHASE5-LIVE-EVIDENCE"
+    elif args.evidence_dir is not None:
         report = evaluate_evidence_dir(args.evidence_dir, iso_path=args.iso)
         tag = "PHASE5-EXITS-1-6"
     else:

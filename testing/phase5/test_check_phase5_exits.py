@@ -19,7 +19,7 @@ sys.path.insert(0, str(REPO_ROOT / "testing" / "phase5"))
 import check_phase5_exits as p5  # noqa: E402
 
 
-def _write_valid_evidence(d: Path) -> None:
+def _write_valid_evidence(d: Path, iso_sha: str = "a" * 64) -> None:
     (d / "timed_install.json").write_text(
         json.dumps(
             {
@@ -33,7 +33,7 @@ def _write_valid_evidence(d: Path) -> None:
                     "Complete offline copy and reboot to first desktop",
                 ],
                 "bitlocker_blocked": False,
-                "live_iso_sha256": "a" * 64,
+                "live_iso_sha256": iso_sha,
                 "live_iso_uefi_boot_verified": True,
             }
         ),
@@ -118,11 +118,11 @@ class Phase5ExitsTests(unittest.TestCase):
     def test_valid_evidence_dir_and_iso_pass(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-p5-ev-") as td:
             d = Path(td)
-            _write_valid_evidence(d)
             iso = d / "wcos-live.iso"
             payload = b"WCOS-LIVE-ISO-TEST-PAYLOAD"
             iso.write_bytes(payload)
             digest = hashlib.sha256(payload).hexdigest()
+            _write_valid_evidence(d, iso_sha=digest)
             (d / "wcos-live.iso.sha256").write_text(f"{digest}  wcos-live.iso\n", encoding="utf-8")
 
             rep = p5.evaluate_evidence_dir(d, iso_path=iso)
@@ -230,13 +230,13 @@ class Phase5ExitsTests(unittest.TestCase):
             iso = d / "wcos.iso"
             iso.write_bytes(b"ISO-DATA")
             (d / "wcos.iso.sha256").write_text("0" * 64 + "  wcos.iso\n", encoding="utf-8")
-            ok, msg = p5.verify_live_iso_artifact(iso)
+            ok, msg, _ = p5.verify_live_iso_artifact(iso)
             self.assertFalse(ok)
             self.assertIn("mismatch", msg)
 
             link_iso = d / "link.iso"
             os.symlink(iso, link_iso)
-            ok2, _ = p5.verify_live_iso_artifact(link_iso)
+            ok2, _, _ = p5.verify_live_iso_artifact(link_iso)
             self.assertFalse(ok2)
 
     def test_refuses_symlinks_missing_and_oversized_files(self) -> None:
@@ -277,6 +277,91 @@ class Phase5ExitsTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module:
                 found.add(node.module.split(".")[0])
         self.assertEqual(found & forbidden, set())
+
+
+
+    def test_live_evidence_combined_kvm_and_iso(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-p5-live-") as td:
+            d = Path(td)
+            iso = d / "wcos-live-x86_64.iso"
+            payload = b"WCOS-LIVE-KVM-ISO"
+            iso.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            (d / "wcos-live-x86_64.iso.sha256").write_text(f"{digest}  wcos-live-x86_64.iso\n", encoding="utf-8")
+
+            bundle = {
+                "schema": "wcos-phase5-live-evidence-v1",
+                "qemu_accel": "kvm",
+                "live_iso": {
+                    "sha256": digest,
+                    "ovmf_cdrom_boot_ok": True,
+                    "ovmf_usb_boot_ok": True,
+                },
+                "timed_install": {
+                    "mode": "alongside",
+                    "desktop_reached": True,
+                    "elapsed_seconds": 380.0,
+                    "steps": ["Boot OVMF ISO", "Choose alongside", "Install", "Desktop"],
+                    "bitlocker_blocked": False,
+                    "live_iso_sha256": digest,
+                    "live_iso_uefi_boot_verified": True,
+                },
+                "dual_boot_runs": {
+                    "total_runs": 3,
+                    "windows_bootable_runs": 3,
+                    "bitlocker_unsafe_overwrites": 0,
+                },
+                "offline_firstboot": {
+                    "install_completed": True,
+                    "firstboot_completed": True,
+                    "network_packets": 0,
+                    "online_account_prompt": False,
+                    "telemetry_enabled": False,
+                    "security_gate_passed": True,
+                },
+                "oobe_search": {
+                    "preselected_engine": None,
+                    "providers_alphabetical": True,
+                    "has_none_option": True,
+                    "has_decide_later_option": True,
+                },
+                "power_loss_recovery": {
+                    "phases_tested": [
+                        "before_partition_commit",
+                        "mid_slot_a_write",
+                        "pre_esp_entry_switch",
+                    ],
+                    "all_recoverable": True,
+                    "prior_system_bootable_or_unchanged": True,
+                    "single_recovery_step_shown": True,
+                    "ab_rollback_verified": True,
+                },
+                "oobe_budget": {
+                    "default_clicks": 4,
+                    "screens": 4,
+                    "online_account_screens": 0,
+                    "live_iso_boot_entries_ok": True,
+                },
+            }
+            ev_file = d / "live_evidence.json"
+            ev_file.write_text(json.dumps(bundle), encoding="utf-8")
+
+            rep = p5.evaluate_live_evidence(ev_file, iso_path=iso)
+            self.assertTrue(rep["passed"], msg=rep)
+            self.assertEqual(rep["passed_count"], 6)
+
+            # Reject non-KVM accel
+            bad_bundle = {**bundle, "qemu_accel": "tcg"}
+            bad_file = d / "bad_tcg.json"
+            bad_file.write_text(json.dumps(bad_bundle), encoding="utf-8")
+            rep_tcg = p5.evaluate_live_evidence(bad_file, iso_path=iso)
+            self.assertFalse(rep_tcg["passed"])
+
+            # Reject symlinked live evidence file
+            sym_ev = d / "sym_ev.json"
+            os.symlink(ev_file, sym_ev)
+            with self.assertRaises(ValueError):
+                p5.evaluate_live_evidence(sym_ev, iso_path=iso)
 
 
 if __name__ == "__main__":

@@ -1490,3 +1490,53 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 60
+
+# Phase 5 UEFI hybrid Live ISO builder host dry-run unit tests (installer/tests/test_make_live_iso.py).
+[[test]]
+name = "installer.make-live-iso-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_make_live_iso.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Phase 5 end-to-end Live-USB -> LUKS2/opt-out -> Slot B rollback security chain verifier unit tests (security/scanner-proto/tests/test_phase5_security_verify.py).
+[[test]]
+name = "security.phase5-security-verify"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase5_security_verify.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
+
+# Offline Live-ISO Compatibility CLI unit tests (compat/apps/tests/test_compat_cli.py).
+[[test]]
+name = "compat.compat-cli-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_cli.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Unified Phase 5 offline compatibility preflight & evidence JSON emitter unit tests (compat/launcher/tests/test_phase5_compat_preflight.py).
+[[test]]
+name = "compat.launcher.phase5-compat-preflight"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_phase5_compat_preflight.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Headless labwc live test for post-OOBE Settings Privacy & Updates + offline About/Live Session (shell/native/tests/test_settings_privacy_about_live.py).
+[[test]]
+name = "shell.native.settings-privacy-about-live"
+cmd = "python3 shell/native/tests/test_settings_privacy_about_live.py 2>&1"
+expect_stdout = ["SETTINGS-PRIVACY-ABOUT-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
