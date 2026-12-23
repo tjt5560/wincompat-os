@@ -1,6 +1,6 @@
-# Phase 3 sign-off record (READY FOR COORDINATOR SIGN-OFF — 5/5 exits PASS)
+# Phase 3 sign-off record — SIGNED OFF (Coordinator, 2026-12-23)
 
-**Status:** Updated 2026-12-23 (America/Toronto). Ready for Coordinator sign-off. All five Phase 3 exit criteria passed
+**Status:** **SIGNED OFF (Coordinator, 2026-12-23, America/Toronto) — all 5/5 Phase 3 exit criteria PASS.** All five Phase 3 exit criteria passed
 on the desktop testing image (`9ed1cf67c336fc5d…`, `wcos-shell-69e55d0`, built from `943de6c` / tested at commit
 `b708e0d`) on the test PC under hardware virtualisation (`QEMU_ACCEL=kvm`), verified by
 `testing/smoke/phase3_signoff_check.py` (`PHASE3-SIGNOFF: PASS (5/5 exits)`). Box-side software-emulation numbers from
