@@ -25,7 +25,7 @@ struct Palette {
 
 /// Transitions are off so a theme change is complete in the first frame drawn with it.
 const RULES: &str = "
-window.wcos-bar, window.wcos-start, window.wcos-notice, window.wcos-center { background-color: alpha(@wcos_base,0.96); color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
+window.wcos-bar, window.wcos-start, window.wcos-notice, window.wcos-center, window.wcos-tray { background-color: alpha(@wcos_base,0.96); color: @wcos_text; font-family: Inter, \"Noto Sans\", \"DejaVu Sans\", sans-serif; font-size: 14px; }
 button, entry, row { transition: none; }
 button { background: transparent; color: @wcos_text; border: none; border-radius: 6px; padding: 4px 10px; box-shadow: none; }
 button:hover { background-color: alpha(@wcos_accent,0.14); }
@@ -66,6 +66,16 @@ window.wcos-bar-vertical .wcos-security-btn { padding: 4px 3px; font-size: 12px;
 window.wcos-bar-vertical .wcos-pinned-btn { padding: 4px 3px; font-size: 13px; }
 window.wcos-wallpaper { background: transparent; }
 .wcos-wallpaper-preview { border: 1px solid @wcos_line; border-radius: 8px; }
+button.wcos-clock-btn { padding: 2px 6px; font-weight: 500; }
+window.wcos-bar-vertical button.wcos-clock-btn { padding: 4px 2px; }
+window.wcos-tray { border: 1px solid @wcos_line; border-radius: 10px; }
+.wcos-tray-time { font-size: 22px; font-weight: 600; }
+button.wcos-tray-btn { background-color: alpha(@wcos_accent,0.14); border: 1px solid @wcos_line; padding: 4px 8px; font-size: 13px; }
+button.wcos-tray-btn:hover { background-color: alpha(@wcos_accent,0.20); }
+.wcos-tray-card { background-color: @wcos_raised; border: 1px solid @wcos_line; border-radius: 8px; padding: 8px 10px; }
+.wcos-cal-head { color: @wcos_muted; font-size: 12px; font-weight: 600; padding: 2px 0; }
+.wcos-cal-day { padding: 4px 2px; border-radius: 6px; font-size: 13px; }
+.wcos-cal-today { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 700; }
 ";
 
 impl Theme {
@@ -222,6 +232,8 @@ mod tests {
             );
             assert!(css.contains("button.wcos-security-alert"), "{t:?}");
             assert!(css.contains("window.wcos-center"), "{t:?}");
+            assert!(css.contains("window.wcos-tray"), "{t:?}");
+            assert!(css.contains(".wcos-cal-today"), "{t:?}");
             let p = t.palette();
             let base = rgb(p.base);
             let alert_bg = mix(rgb(p.accent), base, 0.20);

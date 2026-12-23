@@ -34,6 +34,8 @@ mod text;
 mod theme;
 mod timing;
 mod toplevels;
+mod tray;
+mod tray_flyout;
 mod wallpaper;
 mod windows;
 
@@ -58,6 +60,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const ACTION_TOGGLE_START: &str = "toggle-start";
 const ACTION_SHOW_SECURITY: &str = "show-security";
 const ACTION_SHOW_PERSONALIZATION: &str = "show-personalization";
+const ACTION_TOGGLE_TRAY: &str = "toggle-tray";
 
 pub fn ls_edge(e: Edge) -> LsEdge {
     match e {
@@ -189,7 +192,10 @@ struct Shell {
     current_settings: RefCell<settings::Settings>,
     combine_buttons: Cell<bool>,
     last_windows: RefCell<Vec<Window>>,
+    clock_btn: gtk::Button,
     clock: gtk::Label,
+    tray_history: Rc<RefCell<tray::TrayHistory>>,
+    tray_flyout: RefCell<Option<Rc<tray_flyout::TrayFlyout>>>,
     start: RefCell<Option<gtk::ApplicationWindow>>,
     start_list: RefCell<Option<Rc<start::StartList>>>,
     /// The menu of a window button. One menu, reused; it hangs off the bar, not off the button,
@@ -265,22 +271,64 @@ impl Shell {
         ))
     }
 
-    fn update_clock(&self) {
+    fn clock_time_and_date(&self) -> (String, String) {
+        let now = glib::DateTime::now_local().ok();
+        let date = now
+            .as_ref()
+            .and_then(|d| d.format("%A, %-d %B %Y").ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
         if let Ok(fixed) = std::env::var("WCOS_SHELL_TIME") {
             if !fixed.is_empty() && fixed.len() <= 32 {
-                self.clock.set_text(&text::clean(&fixed, 32));
-                return;
+                return (text::clean(&fixed, 32), date);
             }
         }
-        let now = glib::DateTime::now_local().ok();
         let time = now
             .as_ref()
             .and_then(|d| d.format("%H:%M").ok())
             .map(|s| s.to_string())
             .unwrap_or_default();
+        (time, date)
+    }
+
+    fn build_tray_status(&self) -> tray::TrayStatus {
+        let (time_text, date_text) = self.clock_time_and_date();
+        let sec_state = self.security_client.state();
+        let dm = security_status::DisplayModel::from_state(&sec_state, security_panel::now_unix());
+        let theme_name = match self.theme.get() {
+            theme::Theme::Aurora => "Aurora",
+            theme::Theme::GlassSilk => "Glass Silk",
+            theme::Theme::DuskRidges => "Dusk Ridges",
+        };
+        let wp_note = match &*self.active_wallpaper.borrow() {
+            wallpaper::WallpaperChoice::ThemeDefault => "Theme default".to_string(),
+            wallpaper::WallpaperChoice::Custom(p) => p
+                .file_name()
+                .map(|n| format!("Custom ({})", text::clean(&n.to_string_lossy(), 32)))
+                .unwrap_or_else(|| "Custom".to_string()),
+        };
+        tray::TrayStatus {
+            time_text,
+            date_text,
+            security_line: dm.engine_line,
+            security_detail: dm.defs_line,
+            theme_line: format!("Theme: {theme_name}  |  Wallpaper: {wp_note}"),
+        }
+    }
+
+    fn update_clock(&self) {
+        let (time, date) = self.clock_time_and_date();
         self.clock.set_text(&time);
-        if let Some(date) = now.and_then(|d| d.format("%A %-d %B").ok()) {
-            self.clock.set_tooltip_text(Some(&date));
+        let tip = if date.is_empty() {
+            "Calendar and notifications".to_string()
+        } else {
+            format!("{date} - Calendar and notifications")
+        };
+        self.clock_btn.set_tooltip_text(Some(&tip));
+        if let Some(tray) = self.tray_flyout.borrow().as_ref() {
+            if tray.is_open() {
+                tray.update_status(self.build_tray_status());
+            }
         }
     }
 
@@ -303,7 +351,38 @@ impl Shell {
 
     fn show_security(&self) {
         self.close_start();
+        self.close_tray();
         self.security_panel.show();
+    }
+
+    fn close_tray(&self) {
+        if let Some(t) = self.tray_flyout.borrow().as_ref() {
+            t.hide();
+        }
+    }
+
+    fn toggle_tray(self: &Rc<Self>) {
+        let Some(tray) = self.tray_flyout.borrow().clone() else {
+            return;
+        };
+        if tray.is_open() {
+            tray.hide();
+            return;
+        }
+        self.close_start();
+        tray.update_status(self.build_tray_status());
+        tray.show();
+        let me = self.clone();
+        let tray_for_rect = tray.clone();
+        after_next_paint(tray.window(), move || {
+            if tray_for_rect.is_open() {
+                if let Some(bar) = me.bar_rect() {
+                    if let Some(r) = tray_for_rect.rect(bar) {
+                        ready::emit(Part::TrayOpen, r);
+                    }
+                }
+            }
+        });
     }
 
     fn rebuild_tasks(self: &Rc<Self>, list: &[Window]) {
@@ -609,14 +688,21 @@ impl Shell {
         if vertical {
             self.security_btn.set_halign(gtk::Align::Center);
             self.security_btn.set_valign(gtk::Align::Fill);
+            self.clock_btn.set_halign(gtk::Align::Center);
+            self.clock_btn.set_valign(gtk::Align::Fill);
         } else {
             self.security_btn.set_halign(gtk::Align::Fill);
             self.security_btn.set_valign(gtk::Align::Center);
+            self.clock_btn.set_halign(gtk::Align::Fill);
+            self.clock_btn.set_valign(gtk::Align::Center);
         }
 
         self.rebuild_pinned();
         self.update_security_indicator(&self.security_client.state());
         self.launcher.set_edge(edge);
+        if let Some(t) = self.tray_flyout.borrow().as_ref() {
+            t.set_edge(edge);
+        }
 
         if let Some(start_win) = self.start.borrow().clone() {
             apply_start_anchors(&start_win, edge, self.rtl);
@@ -777,6 +863,7 @@ impl Shell {
             self.close_start();
             return;
         }
+        self.close_tray();
         let fresh = self
             .start
             .borrow()
@@ -920,9 +1007,18 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
 
     let clock = gtk::Label::new(None);
     clock.add_css_class("wcos-clock");
+    clock.set_use_markup(false);
     clock.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    // GTK uses a label's own text as its accessible name, so a screen reader reads the time.
-    row.append(&clock);
+    let clock_btn = gtk::Button::new();
+    clock_btn.set_widget_name("wcos-clock-button");
+    clock_btn.add_css_class("wcos-clock-btn");
+    if vertical {
+        clock_btn.set_halign(gtk::Align::Center);
+    } else {
+        clock_btn.set_valign(gtk::Align::Center);
+    }
+    clock_btn.set_child(Some(&clock));
+    row.append(&clock_btn);
 
     bar.set_child(Some(&row));
 
@@ -984,7 +1080,10 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         current_settings: RefCell::new(cfg.clone()),
         combine_buttons: Cell::new(cfg.combine_buttons),
         last_windows: RefCell::new(Vec::new()),
+        clock_btn: clock_btn.clone(),
         clock,
+        tray_history: Rc::new(RefCell::new(tray::TrayHistory::new())),
+        tray_flyout: RefCell::new(None),
         start: RefCell::new(None),
         start_list: RefCell::new(None),
         launcher: launch::Launcher::new(app, edge, rtl),
@@ -1012,6 +1111,55 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         );
         *shell.personalize_panel.borrow_mut() = Some(p);
     }
+    {
+        let weak_sec = Rc::downgrade(&shell);
+        let weak_pers = Rc::downgrade(&shell);
+        let flyout = tray_flyout::TrayFlyout::new(
+            app,
+            edge,
+            rtl,
+            shell.tray_history.clone(),
+            shell.build_tray_status(),
+            tray_flyout::TrayCallbacks {
+                on_open_security: Box::new(move || {
+                    if let Some(s) = weak_sec.upgrade() {
+                        s.show_security();
+                    }
+                }),
+                on_open_personalization: Box::new(move || {
+                    if let Some(s) = weak_pers.upgrade() {
+                        s.show_personalization();
+                    }
+                }),
+                on_closed: Box::new(|| {
+                    ready::emit_tray_closed();
+                }),
+            },
+        );
+        *shell.tray_flyout.borrow_mut() = Some(flyout);
+    }
+    {
+        let weak = Rc::downgrade(&shell);
+        shell.launcher.set_on_notice_record(move |card| {
+            if let Some(s) = weak.upgrade() {
+                let (time_text, _) = s.clock_time_and_date();
+                let detail = card.lines.join(" ");
+                s.tray_history.borrow_mut().push(
+                    &card.title,
+                    &detail,
+                    &time_text,
+                    tray::TraySource::Notice,
+                );
+                if let Some(t) = s.tray_flyout.borrow().as_ref() {
+                    t.refresh_notifications();
+                }
+            }
+        });
+    }
+    {
+        let me = shell.clone();
+        clock_btn.connect_clicked(move |_| me.toggle_tray());
+    }
     shell.show_theme(cfg.theme);
     shell.apply_wallpaper(&cfg.wallpaper, cfg.theme);
     wallpaper_win.present();
@@ -1024,6 +1172,11 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         security_client.add_on_change(move |state| {
             if let Some(s) = me.upgrade() {
                 s.update_security_indicator(state);
+                if let Some(t) = s.tray_flyout.borrow().as_ref() {
+                    if t.is_open() {
+                        t.update_status(s.build_tray_status());
+                    }
+                }
             }
         });
     }
@@ -1128,6 +1281,15 @@ fn main() -> glib::ExitCode {
                 }
             });
             app.add_action(&show_pers);
+
+            let toggle_tray = gio::SimpleAction::new(ACTION_TOGGLE_TRAY, None);
+            let slot_tray = slot.clone();
+            toggle_tray.connect_activate(move |_, _| {
+                if let Some(s) = slot_tray.borrow().as_ref() {
+                    s.toggle_tray();
+                }
+            });
+            app.add_action(&toggle_tray);
         });
     }
     {
@@ -1143,22 +1305,24 @@ fn main() -> glib::ExitCode {
             let toggle = args.iter().any(|a| a == "--toggle-start");
             let show_sec = args.iter().any(|a| a == "--show-security");
             let show_pers = args.iter().any(|a| a == "--show-personalization");
+            let toggle_tray = args.iter().any(|a| a == "--toggle-tray");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
                     *a != "--toggle-start"
                         && *a != "--show-security"
                         && *a != "--show-personalization"
+                        && *a != "--toggle-tray"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray]"
                 );
                 return glib::ExitCode::from(2);
             }
-            if toggle || show_sec || show_pers {
+            if toggle || show_sec || show_pers || toggle_tray {
                 if cmd.is_remote() {
                     if toggle {
                         app.activate_action(ACTION_TOGGLE_START, None);
@@ -1168,6 +1332,9 @@ fn main() -> glib::ExitCode {
                     }
                     if show_pers {
                         app.activate_action(ACTION_SHOW_PERSONALIZATION, None);
+                    }
+                    if toggle_tray {
+                        app.activate_action(ACTION_TOGGLE_TRAY, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }
@@ -1192,7 +1359,7 @@ fn main() -> glib::ExitCode {
     let remote_action = std::env::args().skip(1).any(|a| {
         matches!(
             a.as_str(),
-            "--toggle-start" | "--show-security" | "--show-personalization"
+            "--toggle-start" | "--show-security" | "--show-personalization" | "--toggle-tray"
         )
     });
     if !remote_action && slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {

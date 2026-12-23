@@ -68,6 +68,11 @@ impl Launcher {
         self.notices.set_edge(edge);
     }
 
+    /// Forward queued notices to a plain-text tray history observer.
+    pub fn set_on_notice_record(&self, cb: impl Fn(&crate::events::Card) + 'static) {
+        self.notices.set_on_record(cb);
+    }
+
     /// False if it couldn't be started. The user has been told by then.
     pub fn open(self: &Rc<Self>, app: &App) -> bool {
         let result = if app.command.is_some() {

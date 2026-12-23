@@ -12,6 +12,8 @@ pub enum Part {
     StartOpen,
     /// The Close entry in a window button's menu.
     CloseItem,
+    /// The clock/calendar/notification tray flyout.
+    TrayOpen,
 }
 
 pub fn ready_line(part: Part, r: Rect) -> String {
@@ -19,6 +21,7 @@ pub fn ready_line(part: Part, r: Rect) -> String {
         Part::Taskbar => "WCOS-SHELL-READY",
         Part::StartOpen => "WCOS-SHELL-START-OPEN",
         Part::CloseItem => "WCOS-SHELL-CLOSE-ITEM",
+        Part::TrayOpen => "WCOS-SHELL-TRAY-OPEN",
     };
     format!("{name} {} {} {} {}", r.x, r.y, r.w, r.h)
 }
@@ -35,6 +38,10 @@ pub fn wallpaper_line(mode: &str) -> String {
     format!("WCOS-SHELL-WALLPAPER {mode}")
 }
 
+pub fn tray_closed_line() -> &'static str {
+    "WCOS-SHELL-TRAY-CLOSED"
+}
+
 pub fn emit(part: Part, r: Rect) {
     print(&ready_line(part, r));
 }
@@ -49,6 +56,10 @@ pub fn emit_edge(edge: Edge) {
 
 pub fn emit_wallpaper(mode: &str) {
     print(&wallpaper_line(mode));
+}
+
+pub fn emit_tray_closed() {
+    print(tray_closed_line());
 }
 
 /// Print a line and flush, so a reader of the serial console sees it at once.
@@ -98,5 +109,10 @@ mod tests {
             "WCOS-SHELL-WALLPAPER theme:aurora"
         );
         assert_eq!(wallpaper_line("custom"), "WCOS-SHELL-WALLPAPER custom");
+        assert_eq!(
+            ready_line(Part::TrayOpen, r),
+            "WCOS-SHELL-TRAY-OPEN 0 748 1280 52"
+        );
+        assert_eq!(tray_closed_line(), "WCOS-SHELL-TRAY-CLOSED");
     }
 }

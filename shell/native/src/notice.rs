@@ -25,6 +25,8 @@ pub struct Notice {
     pub chosen: Box<dyn Fn(&Action)>,
 }
 
+type RecordCallback = Box<dyn Fn(&Card)>;
+
 pub struct Notices {
     app: gtk::Application,
     edge: Cell<Edge>,
@@ -33,6 +35,7 @@ pub struct Notices {
     window: RefCell<Option<gtk::ApplicationWindow>>,
     current: Cell<u64>,
     current_card: RefCell<Option<Card>>,
+    on_record: RefCell<Option<RecordCallback>>,
 }
 
 impl Notices {
@@ -45,7 +48,13 @@ impl Notices {
             window: RefCell::default(),
             current: Cell::new(0),
             current_card: RefCell::default(),
+            on_record: RefCell::default(),
         })
+    }
+
+    /// Register a hook invoked whenever a new notice is queued (e.g. to mirror into tray history).
+    pub fn set_on_record(&self, cb: impl Fn(&Card) + 'static) {
+        *self.on_record.borrow_mut() = Some(Box::new(cb));
     }
 
     /// Move future and currently displayed notices to follow a taskbar edge change.
@@ -61,6 +70,9 @@ impl Notices {
             || self.waiting.borrow().iter().any(|n| n.card == notice.card);
         if same || self.waiting.borrow().len() >= MAX_WAITING {
             return;
+        }
+        if let Some(cb) = self.on_record.borrow().as_ref() {
+            cb(&notice.card);
         }
         self.waiting.borrow_mut().push_back(notice);
         if self.window.borrow().is_none() {

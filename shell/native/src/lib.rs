@@ -32,6 +32,8 @@ pub mod text;
 pub mod theme;
 #[path = "timing.rs"]
 pub mod timing;
+#[path = "tray.rs"]
+pub mod tray;
 #[path = "wallpaper.rs"]
 pub mod wallpaper;
 

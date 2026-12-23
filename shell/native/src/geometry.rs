@@ -142,6 +142,9 @@ pub const START_WIDTH: i32 = 420;
 pub const START_HEIGHT: i32 = 560;
 pub const START_GAP: i32 = 6;
 const MIN_START: i32 = 120;
+pub const TRAY_WIDTH: i32 = 360;
+pub const TRAY_HEIGHT: i32 = 540;
+const MIN_TRAY: i32 = 220;
 
 /// Size the Start menu so it stays fully on screen next to the taskbar (P3), including when
 /// scaling makes the logical screen small (150% and 200%).
@@ -255,6 +258,72 @@ pub fn start_rect(
         }
         Edge::Left => (bar.x + bar.w + gap.round() as i32, my + side as i32),
         Edge::Right => (bar.x - gap.round() as i32 - w, my + side as i32),
+    };
+    Rect { x, y, w, h }
+}
+
+/// Size the clock/calendar/notification tray flyout so it stays on screen next to the taskbar
+/// across 100%, 150%, and 200% scaling on all four taskbar edges.
+pub fn tray_placement(edge: Edge, screen_w: i32, screen_h: i32) -> StartPlacement {
+    let gap = START_GAP;
+    let side_margin = START_GAP;
+    let thick = edge.thickness();
+    let (avail_w, avail_h) = if edge.vertical() {
+        (
+            screen_w - thick - gap - side_margin,
+            screen_h - 2 * side_margin,
+        )
+    } else {
+        (
+            screen_w - 2 * side_margin,
+            screen_h - thick - gap - side_margin,
+        )
+    };
+    StartPlacement {
+        width: TRAY_WIDTH.min(avail_w).max(MIN_TRAY.min(avail_w.max(1))),
+        height: TRAY_HEIGHT.min(avail_h).max(MIN_TRAY.min(avail_h.max(1))),
+        gap,
+        side_margin,
+    }
+}
+
+/// Where the tray flyout is, in physical pixels, anchored on the clock/notice corner of the taskbar.
+#[allow(clippy::too_many_arguments)]
+pub fn tray_rect(
+    edge: Edge,
+    rtl: bool,
+    bar: Rect,
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    place: StartPlacement,
+    scale: f64,
+) -> Rect {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let px = |v: f64| v.round() as i32;
+    let gap = (place.gap as f64 * s).round() as i32;
+    let side = (place.side_margin as f64 * s).round() as i32;
+    let w = px(place.width as f64 * s);
+    let h = px(place.height as f64 * s);
+    let (mx, my) = (px(mon_x as f64 * s), px(mon_y as f64 * s));
+    let mw = px((mon_x + mon_w) as f64 * s) - mx;
+    let mh = px((mon_y + mon_h) as f64 * s) - my;
+    let (x, y) = match edge {
+        Edge::Bottom => {
+            let x = if rtl { mx + side } else { mx + mw - side - w };
+            (x, bar.y - gap - h)
+        }
+        Edge::Top => {
+            let x = if rtl { mx + side } else { mx + mw - side - w };
+            (x, bar.y + bar.h + gap)
+        }
+        Edge::Left => (bar.x + bar.w + gap, my + mh - side - h),
+        Edge::Right => (bar.x - gap - w, my + mh - side - h),
     };
     Rect { x, y, w, h }
 }
@@ -550,6 +619,37 @@ mod tests {
                     && start.y < bar.y + bar.h
                     && start.y + start.h > bar.y;
                 assert!(!overlaps, "Start overlapped taskbar for {edge:?} @ {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn tray_stays_on_screen_across_all_edges_and_scales() {
+        for &(scale, lw, lh) in &[(1.0, 1280, 720), (1.5, 853, 480), (2.0, 640, 360)] {
+            let pw = (lw as f64 * scale).round() as i32;
+            let ph = (lh as f64 * scale).round() as i32;
+            for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+                let (bw, bh) = if edge.vertical() {
+                    (edge.thickness(), lh)
+                } else {
+                    (lw, edge.thickness())
+                };
+                let bar = taskbar_rect(edge, 0, 0, lw, lh, bw, bh, scale);
+                let place = tray_placement(edge, lw, lh);
+                let tr = tray_rect(edge, false, bar, 0, 0, lw, lh, place, scale);
+                assert!(tr.x >= 0, "{edge:?}@{scale}: x={}", tr.x);
+                assert!(tr.y >= 0, "{edge:?}@{scale}: y={}", tr.y);
+                assert!(
+                    tr.x + tr.w <= pw,
+                    "{edge:?}@{scale}: right={} > {pw}",
+                    tr.x + tr.w
+                );
+                assert!(
+                    tr.y + tr.h <= ph,
+                    "{edge:?}@{scale}: bottom={} > {ph}",
+                    tr.y + tr.h
+                );
+                assert!(tr.w > 0 && tr.h > 0, "{edge:?}@{scale}: empty rect");
             }
         }
     }
