@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! gtk4-layer-shell replaces some libwayland-client functions, so the loader must find it first.
-//! Naming it here puts it ahead of the libraries that our dependencies ask for. Extra linker
-//! arguments don't work: cargo adds those last. tests/live_shell_test.py checks the order.
+//! Because this package has both [lib] and [[bin]], .cargo/config.toml also sets
+//! `-l dylib=gtk4-layer-shell` so wcos-shell gets libgtk4-layer-shell ahead of libwayland-client.
+//! tests/live_shell_test.py checks the DT_NEEDED order with readelf.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

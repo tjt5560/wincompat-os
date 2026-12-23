@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gtk4 as gtk;
+use gtk4::gdk;
 use gtk4::glib::{self, ControlFlow};
 use gtk4::prelude::*;
 
@@ -60,6 +61,18 @@ impl SecurityPanel {
         scroll.set_vexpand(true);
         scroll.set_child(Some(&body));
         win.set_child(Some(&scroll));
+
+        let keys = gtk::EventControllerKey::new();
+        let win_esc = win.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if should_close_on_key(key) {
+                win_esc.set_visible(false);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        win.add_controller(keys);
 
         let panel = Rc::new(Self {
             win,
@@ -142,5 +155,22 @@ impl SecurityPanel {
                 self.body.append(&plain_label("wcos-app-note", dropped));
             }
         }
+    }
+}
+
+fn should_close_on_key(key: gdk::Key) -> bool {
+    key == gdk::Key::Escape
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_closes_security_panel_and_other_keys_proceed() {
+        assert!(should_close_on_key(gdk::Key::Escape));
+        assert!(!should_close_on_key(gdk::Key::Return));
+        assert!(!should_close_on_key(gdk::Key::Tab));
+        assert!(!should_close_on_key(gdk::Key::q));
     }
 }

@@ -3,3 +3,9 @@ replace-with = "vendored-sources"
 
 [source.vendored-sources]
 directory = "vendor"
+
+# gtk4-layer-shell interposes libwayland-client symbols and must appear before
+# libwayland-client in DT_NEEDED. Because this package has both [lib] and [[bin]],
+# build.rs's cargo:rustc-link-lib applies only to [lib], not to wcos-shell.
+[build]
+rustflags = ["-l", "dylib=gtk4-layer-shell"]
