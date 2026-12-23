@@ -138,6 +138,7 @@ class GateConfig:
     system_root: str = "/"
     pending_file: str = ""
     deny_log: str = ""
+    slow_warn_s: float = 0.0
 
     FIELDS = {
         "enabled": bool,
@@ -150,6 +151,7 @@ class GateConfig:
         "system_root": str,
         "pending_file": str,
         "deny_log": str,
+        "slow_warn_s": float,
     }
 
     @classmethod
@@ -169,8 +171,8 @@ class GateConfig:
                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                     raise ValueError(f"gate config key {k!r} must be float")
                 v = float(v)
-                if not math.isfinite(v) or v <= 0:
-                    raise ValueError(f"gate config key {k!r} must be > 0")
+                if not math.isfinite(v) or (v < 0 if k == "slow_warn_s" else v <= 0):
+                    raise ValueError(f"gate config key {k!r} must be {'>= 0' if k == 'slow_warn_s' else '> 0'}")
             elif want is int:
                 if isinstance(v, bool) or not isinstance(v, int) or v < 0:
                     raise ValueError(f"gate config key {k!r} must be non-negative int")
@@ -393,21 +395,47 @@ class CleanCache:
 
 # ----------------------------------------------------------------------------- pending fd store & sd_notify
 class PendingStore:
-    """Tracks in-flight FAN_OPEN_PERM event fds across a gate crash + systemd fdstore restart."""
+    """Tracks in-flight FAN_OPEN_PERM event fds across a gate crash + systemd fdstore restart.
 
-    def __init__(self, path: str = ""):
+    Opens the backing file ONCE before fanotify marks are set (or uses an inherited fd from
+    systemd FDSTORE=1) and updates it solely via ftruncate/pwrite/pread so the gate NEVER
+    calls open()/openat() on a marked filesystem like /run after marks are active (which
+    would self-deadlock on FAN_OPEN_PERM).
+    """
+
+    def __init__(self, path: str = "", *, fd: int | None = None, defer_open: bool = False):
         self.path = path
         self._fds: set[int] = set()
+        self._fd: int = -1
+        self._owns_fd: bool = False
+        if fd is not None and fd >= 0:
+            self._fd = fd
+            self._owns_fd = False
+        elif path and not defer_open:
+            try:
+                self._fd = os.open(
+                    path,
+                    os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
+                    0o600,
+                )
+                self._owns_fd = True
+            except OSError:
+                self._fd = -1
+
+    def fileno(self) -> int:
+        return self._fd
 
     def load_leftovers(self) -> list[int]:
-        if not self.path:
+        if self._fd < 0:
             return []
         try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
+            data = os.pread(self._fd, 1 << 20, 0)
+            if not data:
+                return []
+            raw = json.loads(data.decode("utf-8"))
             if isinstance(raw, list):
                 return [int(x) for x in raw if isinstance(x, int) and x >= 0]
-        except (OSError, ValueError):
+        except (OSError, ValueError, UnicodeDecodeError):
             pass
         return []
 
@@ -425,19 +453,20 @@ class PendingStore:
         self._flush()
 
     def _flush(self) -> None:
-        if not self.path:
+        if self._fd < 0:
             return
-        tmp = f"{self.path}.tmp.{os.getpid()}"
+        payload = json.dumps(sorted(self._fds)).encode("utf-8")
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(sorted(self._fds), f)
-            os.replace(tmp, self.path)
+            os.ftruncate(self._fd, 0)
+            os.pwrite(self._fd, payload, 0)
         except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            pass
+
+    def close(self) -> None:
+        if self._owns_fd and self._fd >= 0:
+            _close_quiet(self._fd)
+        self._fd = -1
+        self._owns_fd = False
 
 
 def sd_notify(state: str, fds: list[int] | None = None) -> bool:
@@ -458,15 +487,57 @@ def sd_notify(state: str, fds: list[int] | None = None) -> bool:
         return False
 
 
-def inherited_fanotify_fd() -> int | None:
+def inherited_fds() -> dict[str, int]:
+    """Return systemd LISTEN_FDS mapped by LISTEN_FDNAMES (defaulting fd 3 to 'fanotify')."""
     try:
         pid = int(os.environ.get("LISTEN_PID", "0"))
         nfds = int(os.environ.get("LISTEN_FDS", "0"))
     except ValueError:
-        return None
-    if pid == os.getpid() and nfds >= 1:
-        return SD_LISTEN_FDS_START
-    return None
+        return {}
+    if pid != os.getpid() or nfds < 1:
+        return {}
+    raw_names = os.environ.get("LISTEN_FDNAMES", "")
+    names = raw_names.split(":") if raw_names else []
+    out: dict[str, int] = {}
+    for i in range(nfds):
+        name = names[i] if i < len(names) and names[i] else ("fanotify" if i == 0 else f"fd{i}")
+        out[name] = SD_LISTEN_FDS_START + i
+    return out
+
+
+def inherited_fanotify_fd() -> int | None:
+    fds = inherited_fds()
+    return fds.get("fanotify")
+
+
+def _path_on_marked_fs(
+    path: str,
+    mark_paths: tuple[str, ...],
+    *,
+    stat_fn: Callable[[str], os.stat_result] = os.stat,
+) -> bool:
+    """Return True if *path* (or its parent dir) sits on the same st_dev as any mark_path.
+
+    Uses only stat() (never open()), so it is safe to call even when fanotify marks are active.
+    """
+    if not path:
+        return False
+    target_dev = None
+    for probe in (path, os.path.dirname(path) or "/"):
+        try:
+            target_dev = stat_fn(probe).st_dev
+            break
+        except OSError:
+            continue
+    if target_dev is None:
+        return False
+    for mp in mark_paths:
+        try:
+            if stat_fn(mp).st_dev == target_dev:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 # ----------------------------------------------------------------------------- gate engine
@@ -480,6 +551,7 @@ class _InFlight:
     sock: socket.socket
     path: str
     pid: int
+    started_at: float = 0.0
     recv_buf: bytearray = dataclasses.field(default_factory=bytearray)
     expected_len: int | None = None
 
@@ -499,6 +571,10 @@ class OpenGate:
         lease_fn: Callable[[int], bool] = has_no_writers,
         deny_callback: Callable[[dict], None] | None = None,
         write_response_fn: Callable[[int, bytes], None] | None = None,
+        pending_fd: int | None = None,
+        deny_log_fd: int | None = None,
+        defer_pending_open: bool = False,
+        defer_deny_log_open: bool = False,
     ):
         self.cfg = cfg
         self.fan_fd = fan_fd
@@ -510,7 +586,24 @@ class OpenGate:
         self.deny_callback = deny_callback
         self._write_response_fn = write_response_fn or self._default_write_response
         self.cache = CleanCache(cfg.cache_entries)
-        self.pending_store = PendingStore(cfg.pending_file)
+        self.pending_store = PendingStore(
+            cfg.pending_file, fd=pending_fd, defer_open=defer_pending_open
+        )
+        self._deny_log_fd: int = -1
+        self._owns_deny_log_fd: bool = False
+        if deny_log_fd is not None and deny_log_fd >= 0:
+            self._deny_log_fd = deny_log_fd
+            self._owns_deny_log_fd = False
+        elif cfg.deny_log and not defer_deny_log_open:
+            try:
+                self._deny_log_fd = os.open(
+                    cfg.deny_log,
+                    os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW,
+                    0o600,
+                )
+                self._owns_deny_log_fd = True
+            except OSError:
+                self._deny_log_fd = -1
         self.defs_version = ""
         self.sel = selectors.DefaultSelector()
         self.sel.register(self.fan_fd, selectors.EVENT_READ, data="fan")
@@ -518,6 +611,7 @@ class OpenGate:
         self.bg_count = 0
         self.stats: collections.Counter = collections.Counter()
         self.denied_events: list[dict] = []
+        self.slow_events: list[dict] = []
         self.marked_devs: dict[str, int] = {}
         self._stop = False
 
@@ -531,15 +625,28 @@ class OpenGate:
             pass
         self.pending_store.remove(event_fd)
 
-    def _log_deny(self, reason: str, path: str, pid: int, detections: list | None = None) -> None:
+    def _log_deny(
+        self,
+        reason: str,
+        path: str,
+        pid: int,
+        detections: list | None = None,
+        *,
+        elapsed_ms: int | None = None,
+        deadline_ms: int | None = None,
+    ) -> None:
         assert reason in DENY_REASONS, reason
-        rec = {
+        rec: dict = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "action": "deny",
             "reason": reason,
             "path": path,
             "pid": pid,
         }
+        if elapsed_ms is not None:
+            rec["elapsed_ms"] = elapsed_ms
+        if deadline_ms is not None:
+            rec["deadline_ms"] = deadline_ms
         if detections:
             rec["detections"] = detections
         self.denied_events.append(rec)
@@ -547,14 +654,40 @@ class OpenGate:
             del self.denied_events[:-512]
         line = json.dumps(rec, separators=(",", ":"))
         print(f"WCOS-GATE {line}", file=sys.stderr, flush=True)
-        if self.cfg.deny_log:
+        if self._deny_log_fd >= 0:
             try:
-                with open(self.cfg.deny_log, "a", encoding="utf-8") as f:
-                    f.write(line + "\n")
+                os.write(self._deny_log_fd, (line + "\n").encode("utf-8"))
             except OSError:
                 pass
         if self.deny_callback is not None:
             self.deny_callback(rec)
+
+    def _log_slow_scan(
+        self,
+        verdict: str,
+        path: str,
+        pid: int,
+        *,
+        elapsed_ms: int,
+        deadline_ms: int,
+        bg: bool,
+    ) -> None:
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "action": "slow_scan",
+            "verdict": verdict,
+            "elapsed_ms": elapsed_ms,
+            "deadline_ms": deadline_ms,
+            "bg": bg,
+            "path": path,
+            "pid": pid,
+        }
+        self.slow_events.append(rec)
+        if len(self.slow_events) > 512:
+            del self.slow_events[:-512]
+        self.stats["slow_scans"] += 1
+        line = json.dumps(rec, separators=(",", ":"))
+        print(f"WCOS-GATE {line}", file=sys.stderr, flush=True)
 
     def deny_leftover_pending(self) -> int:
         """After a restart with an inherited fanotify fd, deny any opens the old gate hadn't answered."""
@@ -584,8 +717,6 @@ class OpenGate:
         try:
             if fd < 0:
                 return
-            if is_perm:
-                self.pending_store.add(fd)
             # Rule 1: only wcos.slice
             if not in_app_slice(ev.pid, pidfd, self.proc_root, self.cfg.slice_name):
                 if is_perm:
@@ -635,6 +766,7 @@ class OpenGate:
                         _close_quiet(fd)
                         return
                     self.stats["cache_bypass_writer"] += 1
+                self.pending_store.add(fd)
                 self._dispatch_broker(fd, True, base_key, cacheable, ev.pid)
             elif is_close_write:
                 if self.bg_count >= self.cfg.max_bg_scans:
@@ -650,9 +782,12 @@ class OpenGate:
     def _dispatch_broker(self, event_fd: int, is_perm: bool, base_key: tuple,
                          cacheable: bool, pid: int) -> None:
         path = fd_path_best_effort(event_fd, self.proc_root)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.setblocking(False)
+        started = self.clock()
+        deadline_ms = max(0, int(round(self.cfg.deadline_s * 1000)))
+        sock: socket.socket | None = None
         try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.setblocking(False)
             try:
                 sock.connect(self.cfg.broker_socket)
             except BlockingIOError:
@@ -661,31 +796,40 @@ class OpenGate:
             sock.settimeout(min(1.0, max(0.05, self.cfg.deadline_s)))
             ipc.send_msg(sock, {"v": ipc.PROTO, "op": "scan_fd", "bg": not is_perm, "pid": pid}, fds=[event_fd])
             sock.setblocking(False)
-        except (OSError, ipc.IpcError):
-            sock.close()
+            req = _InFlight(
+                event_fd=event_fd,
+                is_perm=is_perm,
+                base_key=base_key,
+                cacheable=cacheable,
+                deadline=started + self.cfg.deadline_s,
+                sock=sock,
+                path=path,
+                pid=pid,
+                started_at=started,
+            )
+            self.sel.register(sock, selectors.EVENT_READ, data=req)
+        except (OSError, ValueError, ipc.IpcError):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
             if is_perm:
+                elapsed_ms = max(0, int(round((self.clock() - started) * 1000)))
                 self._respond(event_fd, False)
                 self.stats["deny_scanner_down"] += 1
-                self._log_deny("scanner_down", path, pid)
+                self._log_deny(
+                    "scanner_down", path, pid,
+                    elapsed_ms=elapsed_ms, deadline_ms=deadline_ms,
+                )
             else:
                 self.stats["bg_error"] += 1
             _close_quiet(event_fd)
             return
 
-        req = _InFlight(
-            event_fd=event_fd,
-            is_perm=is_perm,
-            base_key=base_key,
-            cacheable=cacheable,
-            deadline=self.clock() + self.cfg.deadline_s,
-            sock=sock,
-            path=path,
-            pid=pid,
-        )
         self.in_flight[sock] = req
         if not is_perm:
             self.bg_count += 1
-        self.sel.register(sock, selectors.EVENT_READ, data=req)
 
     def _finish_inflight(self, req: _InFlight, verdict: str, defs_version: str = "",
                          detections: list | None = None, reason: str = "") -> None:
@@ -706,6 +850,10 @@ class OpenGate:
                 self.cache.clear()
             self.defs_version = defs_version
 
+        elapsed_s = max(0.0, self.clock() - req.started_at) if req.started_at else 0.0
+        elapsed_ms = max(0, int(round(elapsed_s * 1000)))
+        deadline_ms = max(0, int(round(self.cfg.deadline_s * 1000)))
+        slow_thresh = self.cfg.slow_warn_s if self.cfg.slow_warn_s > 0 else min(2.0, self.cfg.deadline_s * 0.5)
         try:
             if verdict == "clean":
                 if req.is_perm:
@@ -713,6 +861,11 @@ class OpenGate:
                     self.stats["allow_scanned"] += 1
                 else:
                     self.stats["bg_clean"] += 1
+                if slow_thresh > 0 and elapsed_s >= slow_thresh:
+                    self._log_slow_scan(
+                        "clean", req.path, req.pid,
+                        elapsed_ms=elapsed_ms, deadline_ms=deadline_ms, bg=not req.is_perm,
+                    )
                 # Store in cache only if fs is cacheable, key unchanged, and read lease succeeds
                 if req.cacheable and self.defs_version:
                     try:
@@ -726,7 +879,10 @@ class OpenGate:
                 if req.is_perm:
                     self._respond(req.event_fd, False)
                     self.stats["deny_malicious"] += 1
-                    self._log_deny("malicious", req.path, req.pid, detections or [])
+                    self._log_deny(
+                        "malicious", req.path, req.pid, detections or [],
+                        elapsed_ms=elapsed_ms, deadline_ms=deadline_ms,
+                    )
                 else:
                     self.stats["bg_malicious"] += 1
             else:
@@ -734,7 +890,10 @@ class OpenGate:
                 if req.is_perm:
                     self._respond(req.event_fd, False)
                     self.stats[f"deny_{deny_reason}"] += 1
-                    self._log_deny(deny_reason, req.path, req.pid)
+                    self._log_deny(
+                        deny_reason, req.path, req.pid,
+                        elapsed_ms=elapsed_ms, deadline_ms=deadline_ms,
+                    )
                 else:
                     self.stats["bg_error"] += 1
         finally:
@@ -850,6 +1009,11 @@ class OpenGate:
         except (KeyError, ValueError):
             pass
         self.sel.close()
+        self.pending_store.close()
+        if self._owns_deny_log_fd and self._deny_log_fd >= 0:
+            _close_quiet(self._deny_log_fd)
+        self._deny_log_fd = -1
+        self._owns_deny_log_fd = False
 
 
 # ----------------------------------------------------------------------------- CLI
@@ -882,13 +1046,40 @@ def main(argv=None) -> int:
     except OSError:
         system_dev = None
 
-    fan_fd = inherited_fanotify_fd()
+    inh = inherited_fds()
+    fan_fd = inh.get("fanotify")
     inherited = fan_fd is not None
+    pending_fd = inh.get("pending")
+    deny_log_fd = inh.get("deny_log")
+    defer_pending = False
+    defer_deny_log = False
+    if inherited:
+        if cfg.pending_file and pending_fd is None and _path_on_marked_fs(cfg.pending_file, cfg.mark_paths):
+            print("WCOS-GATE warning: skipping uninherited pending_file on marked fs to avoid self-deadlock", file=sys.stderr)
+            defer_pending = True
+        if cfg.deny_log and deny_log_fd is None and _path_on_marked_fs(cfg.deny_log, cfg.mark_paths):
+            print("WCOS-GATE warning: skipping uninherited deny_log on marked fs to avoid self-deadlock", file=sys.stderr)
+            defer_deny_log = True
+
     if fan_fd is None:
         fan_fd = fanotify_init(report_pidfd=True)
-        sd_notify("FDSTORE=1\nFDNAME=fanotify", fds=[fan_fd])
 
-    gate = OpenGate(cfg, fan_fd, system_dev=system_dev)
+    # Open pending_file and deny_log BEFORE refresh_marks() places FAN_OPEN_PERM marks.
+    gate = OpenGate(
+        cfg,
+        fan_fd,
+        system_dev=system_dev,
+        pending_fd=pending_fd,
+        deny_log_fd=deny_log_fd,
+        defer_pending_open=defer_pending,
+        defer_deny_log_open=defer_deny_log,
+    )
+    if not inherited:
+        sd_notify("FDSTORE=1\nFDNAME=fanotify", fds=[fan_fd])
+        if gate.pending_store.fileno() >= 0:
+            sd_notify("FDSTORE=1\nFDNAME=pending", fds=[gate.pending_store.fileno()])
+        if gate._deny_log_fd >= 0:
+            sd_notify("FDSTORE=1\nFDNAME=deny_log", fds=[gate._deny_log_fd])
     gate.refresh_marks()
     if inherited:
         gate.deny_leftover_pending()

@@ -594,5 +594,204 @@ class LateMountMarkTests(unittest.TestCase):
         self.assertEqual(marked, ["/var/wcos-data"])
 
 
+
+class OpenGateDeadlockAndDiagnosticsTests(GateTestBase):
+    """Audit tests: zero open() after init (self-deadlock fix), churn fail-closed, slow-scan diagnostics."""
+
+    def _make_gate(self, **kw):
+        cfg = og.GateConfig(
+            enabled=True,
+            broker_socket=self.sock_path,
+            deadline_s=kw.pop("deadline_s", 2.0),
+            slow_warn_s=kw.pop("slow_warn_s", 0.0),
+            pending_file=kw.pop("pending_file", ""),
+            deny_log=kw.pop("deny_log", ""),
+        )
+        return og.OpenGate(
+            cfg,
+            self.fan_r,
+            proc_root=self.proc.root,
+            fs_type_fn=kw.pop("fs_type_fn", lambda _fd: 0xEF53),
+            lease_fn=kw.pop("lease_fn", lambda _fd: True),
+            write_response_fn=self._record_resp,
+            **kw,
+        )
+
+    def test_pending_store_and_deny_log_never_call_open_after_init(self):
+        from unittest import mock
+
+        pfile = os.path.join(self.d, "pending.json")
+        deny_log = os.path.join(self.d, "deny.jsonl")
+        clean_pe = self._make_file("clean.exe", b"MZ\x90\x00CLEAN")
+        bad_pe = self._make_file("bad.exe", b"MZ\x90\x00" + _eicar_bytes())
+        txt_file = self._make_file("notes.txt", b"hello world")
+
+        def handler(_obj, data: bytes):
+            if b"EICAR" in data:
+                return {"v": 1, "verdict": "malicious", "defs_version": "v1", "detections": [{"name": "EICAR"}]}
+            return {"v": 1, "verdict": "clean", "defs_version": "v1"}
+
+        srv = FakeBrokerServer(self.sock_path, handler)
+        self.addCleanup(srv.close)
+        gate = self._make_gate(pending_file=pfile, deny_log=deny_log, deadline_s=2.0)
+        self.addCleanup(gate.close)
+
+        # Pre-open event fds before blocking os.open / builtins.open on non-/proc paths.
+        ev_txt = os.open(txt_file, os.O_RDONLY)
+        ev_clean = os.open(clean_pe, os.O_RDONLY)
+        ev_bad = os.open(bad_pe, os.O_RDONLY)
+
+        real_open = open
+        real_os_open = os.open
+
+        def guarded_open(file, *args, **kwargs):
+            if isinstance(file, (str, bytes)):
+                s_path = os.fsdecode(file)
+                if not s_path.startswith(self.proc.root):
+                    raise AssertionError(f"self-deadlock risk: open({s_path!r}) called during event handling")
+            return real_open(file, *args, **kwargs)
+
+        def guarded_os_open(path, *args, **kwargs):
+            s_path = os.fsdecode(path)
+            if not s_path.startswith(self.proc.root):
+                raise AssertionError(f"self-deadlock risk: os.open({s_path!r}) called during event handling")
+            return real_os_open(path, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=guarded_open), mock.patch("os.open", side_effect=guarded_os_open):
+            os.write(self.fan_w, _pack_event(og.FAN_OPEN_PERM, ev_txt, 4242))
+            os.write(self.fan_w, _pack_event(og.FAN_OPEN_PERM, ev_clean, 4242))
+            os.write(self.fan_w, _pack_event(og.FAN_OPEN_PERM, ev_bad, 4242))
+            self._pump(gate, 3)
+
+        by_fd = dict(self.responses)
+        self.assertEqual(by_fd[ev_txt], og.FAN_ALLOW)
+        self.assertEqual(by_fd[ev_clean], og.FAN_ALLOW)
+        self.assertEqual(by_fd[ev_bad], og.FAN_DENY)
+        self.assertEqual(gate.pending_store.load_leftovers(), [])
+        with open(deny_log, "r", encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reason"], "malicious")
+        self.assertIn("elapsed_ms", rows[0])
+        self.assertIn("deadline_ms", rows[0])
+
+    def test_fast_path_allows_do_not_flush_pending_store(self):
+        pfile = os.path.join(self.d, "pending_fast.json")
+        txt_file = self._make_file("fast.txt", b"plain text")
+        pe_file = self._make_file("app.exe", b"MZ\x90\x00APP")
+
+        srv = FakeBrokerServer(self.sock_path, lambda _o, _d: {"v": 1, "verdict": "clean", "defs_version": "v1"})
+        self.addCleanup(srv.close)
+        gate = self._make_gate(pending_file=pfile, deadline_s=2.0)
+        self.addCleanup(gate.close)
+
+        flush_count = 0
+        orig_flush = gate.pending_store._flush
+
+        def counting_flush():
+            nonlocal flush_count
+            flush_count += 1
+            orig_flush()
+
+        gate.pending_store._flush = counting_flush
+
+        # Outside-slice and non-exec fast paths must not flush PendingStore at all.
+        self._send_event(pe_file, pid=9999)
+        self._send_event(txt_file, pid=4242)
+        self._pump(gate, 2)
+        self.assertEqual(flush_count, 0)
+
+        # Broker-dispatched PE open flushes on add + remove.
+        self._send_event(pe_file, pid=4242)
+        self._pump(gate, 3)
+        self.assertEqual(flush_count, 2)
+
+    def test_dispatch_socket_emfile_fails_closed_without_crashing(self):
+        import errno
+        from unittest import mock
+
+        pe_file = self._make_file("churn.exe", b"MZ\x90\x00CHURN")
+        gate = self._make_gate(deadline_s=1.0)
+        self.addCleanup(gate.close)
+
+        fd = self._send_event(pe_file, pid=4242)
+        with mock.patch("wcos_open_gate.socket.socket", side_effect=OSError(errno.EMFILE, "Too many open files")):
+            self._pump(gate, 1)
+
+        self.assertEqual(self.responses, [(fd, og.FAN_DENY)])
+        self.assertEqual(gate.stats["deny_scanner_down"], 1)
+        self.assertEqual(gate.denied_events[-1]["reason"], "scanner_down")
+        self.assertIn("elapsed_ms", gate.denied_events[-1])
+        self.assertEqual(gate.denied_events[-1]["deadline_ms"], 1000)
+
+    def test_slow_clean_scan_logged_separately_from_denials_and_deny_timing(self):
+        deny_log = os.path.join(self.d, "deny_slow.jsonl")
+        slow_ok = self._make_file("slow_ok.exe", b"MZ\x90\x00SLOW_OK")
+        too_slow = self._make_file("too_slow.exe", b"MZ\x90\x00TOO_SLOW")
+
+        def handler(_obj, data: bytes):
+            if b"SLOW_OK" in data:
+                time.sleep(0.08)
+                return {"v": 1, "verdict": "clean", "defs_version": "v1"}
+            time.sleep(0.50)
+            return {"v": 1, "verdict": "clean", "defs_version": "v1"}
+
+        srv = FakeBrokerServer(self.sock_path, handler)
+        self.addCleanup(srv.close)
+        gate = self._make_gate(deadline_s=0.25, slow_warn_s=0.05, deny_log=deny_log)
+        self.addCleanup(gate.close)
+
+        fd_ok = self._send_event(slow_ok)
+        fd_timeout = self._send_event(too_slow)
+        self._pump(gate, 2, timeout=2.0)
+
+        by_fd = dict(self.responses)
+        self.assertEqual(by_fd[fd_ok], og.FAN_ALLOW)
+        self.assertEqual(by_fd[fd_timeout], og.FAN_DENY)
+        # Slow-but-clean scan surfaced in slow_events, never in denied_events or deny_log
+        self.assertEqual(gate.stats["slow_scans"], 1)
+        self.assertEqual(len(gate.slow_events), 1)
+        self.assertEqual(gate.slow_events[0]["action"], "slow_scan")
+        self.assertEqual(gate.slow_events[0]["verdict"], "clean")
+        self.assertGreaterEqual(gate.slow_events[0]["elapsed_ms"], 50)
+        self.assertEqual(gate.slow_events[0]["deadline_ms"], 250)
+        # Denial recorded separately with elapsed_ms and deadline_ms
+        self.assertEqual(len(gate.denied_events), 1)
+        self.assertEqual(gate.denied_events[0]["reason"], "deadline_passed")
+        self.assertGreaterEqual(gate.denied_events[0]["elapsed_ms"], 200)
+        self.assertEqual(gate.denied_events[0]["deadline_ms"], 250)
+        with open(deny_log, "r", encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual([r["reason"] for r in rows], ["deadline_passed"])
+
+    def test_inherited_fds_and_marked_fs_restart_guard(self):
+        from unittest import mock
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "LISTEN_PID": str(os.getpid()),
+                "LISTEN_FDS": "3",
+                "LISTEN_FDNAMES": "fanotify:pending:deny_log",
+            },
+            clear=False,
+        ):
+            fds = og.inherited_fds()
+        self.assertEqual(fds, {"fanotify": 3, "pending": 4, "deny_log": 5})
+
+        devs = {"/run": 203, "/run/wcos-sec": 203, "/var/lib/wcos": 100}
+
+        def fake_stat(path):
+            if path not in devs:
+                raise FileNotFoundError(path)
+            return types.SimpleNamespace(st_dev=devs[path])
+
+        self.assertTrue(
+            og._path_on_marked_fs("/run/wcos-sec/gate-pending.json", ("/run",), stat_fn=fake_stat)
+        )
+        self.assertFalse(
+            og._path_on_marked_fs("/var/lib/wcos/gate-pending.json", ("/run",), stat_fn=fake_stat)
+        )
+
 if __name__ == "__main__":
     unittest.main()
