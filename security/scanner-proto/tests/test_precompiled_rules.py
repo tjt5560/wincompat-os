@@ -7,8 +7,11 @@ import hashlib
 import io
 import json
 import os
+import pathlib
 import shutil
+import statistics
 import sys
+import time
 import tempfile
 import unittest
 from unittest import mock
@@ -599,6 +602,174 @@ class PrecompiledRulesTests(unittest.TestCase):
             os.close(fd)
         after = set(os.listdir("/proc/self/fd"))
         self.assertEqual(after, before)
+
+    def test_mismatched_format_version_and_type_fail_closed_fallback(self):
+        pr.build_pack(self.defs_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        pj_path = os.path.join(self.pack_dir, "pack.json")
+        sig_path = os.path.join(self.pack_dir, "pack.sig")
+        with open(pj_path, "r", encoding="utf-8") as fh:
+            orig_meta = json.load(fh)
+
+        for label, mutated in (
+            ("format_v2", dict(orig_meta, format=pr.PACK_FORMAT + 1)),
+            ("wrong_type", dict(orig_meta, type="wcos-definitions")),
+        ):
+            with self.subTest(label):
+                raw = (json.dumps(mutated, indent=1, sort_keys=True) + "\n").encode("utf-8")
+                sig = self.sk.sign(pr.PACK_DOMAIN + raw)
+                with open(pj_path, "wb") as fh:
+                    fh.write(raw)
+                with open(sig_path, "wb") as fh:
+                    fh.write(f"{pr.PACK_SIG_MAGIC} {self.sk.key_id} {base64.b64encode(sig).decode('ascii')}\n".encode())
+                spy = mock.Mock(side_effect=AssertionError("yara.load must not be called on bad pack version/type"))
+                rules, info = pr.load_rules_with_fallback(
+                    self.defs_dir, self.keys, pack_dir=self.pack_dir, loader_fn=spy
+                )
+                self.assertEqual(spy.call_count, 0)
+                self.assertEqual(info["source"], "source_fallback")
+                self.assertEqual(info["fallback_reason"], "bad_pack")
+                self.assertEqual(_match_names(rules, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
+
+    def test_corrupt_partial_pack_and_key_id_mismatch_fallback_without_fd_leak(self):
+        before = set(os.listdir("/proc/self/fd"))
+        sk2 = fx.TestKey(use_openssl=True)
+        self.addCleanup(sk2.cleanup)
+        sk2.write_pub(self.keys_dir)
+        both_keys = defs.load_keys(self.keys_dir)
+
+        cases = [
+            ("missing_sig", lambda d: os.unlink(os.path.join(d, "pack.sig")), "io"),
+            ("missing_rules_bin", lambda d: os.unlink(os.path.join(d, "rules.bin")), "io"),
+            ("truncated_pack_json", lambda d: pathlib.Path(d, "pack.json").write_bytes(b'{"format": 1'), "bad_pack"),
+        ]
+        for idx, (label, corrupt_fn, want_reason) in enumerate(cases):
+            with self.subTest(label):
+                pdir = os.path.join(self.tmp, f"pack-partial-{idx}")
+                pr.build_pack(self.defs_dir, pdir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=both_keys)
+                corrupt_fn(pdir)
+                spy = mock.Mock(side_effect=AssertionError("yara.load must not run on corrupt/partial pack"))
+                rules, info = pr.load_rules_with_fallback(
+                    self.defs_dir, both_keys, pack_dir=pdir, loader_fn=spy
+                )
+                self.assertEqual(spy.call_count, 0)
+                self.assertEqual(info["source"], "source_fallback")
+                self.assertEqual(info["fallback_reason"], want_reason)
+                self.assertEqual(_match_names(rules, b"WCOS_SYNTH_BETA_02"), ["synth_beta"])
+
+        # Mismatched key_id between pack.json (self.sk) and pack.sig (sk2, also trusted)
+        pdir_kid = os.path.join(self.tmp, "pack-kid-mismatch")
+        pr.build_pack(self.defs_dir, pdir_kid, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=both_keys)
+        with open(os.path.join(pdir_kid, "pack.json"), "rb") as fh:
+            raw = fh.read()
+        sig2 = sk2.sign(pr.PACK_DOMAIN + raw)
+        with open(os.path.join(pdir_kid, "pack.sig"), "wb") as fh:
+            fh.write(f"{pr.PACK_SIG_MAGIC} {sk2.key_id} {base64.b64encode(sig2).decode('ascii')}\n".encode())
+        spy_kid = mock.Mock(side_effect=AssertionError("yara.load must not run on key_id mismatch"))
+        rules_kid, info_kid = pr.load_rules_with_fallback(
+            self.defs_dir, both_keys, pack_dir=pdir_kid, loader_fn=spy_kid
+        )
+        self.assertEqual(spy_kid.call_count, 0)
+        self.assertEqual(info_kid["source"], "source_fallback")
+        self.assertEqual(info_kid["fallback_reason"], "bad_sig")
+        self.assertEqual(_match_names(rules_kid, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
+
+        after = set(os.listdir("/proc/self/fd"))
+        self.assertEqual(after, before)
+
+    def test_load_time_parity_precompiled_faster_than_source_on_500_synthetic_rules(self):
+        extra = {}
+        for shard in range(5):
+            lines = [
+                f'rule synth_lt_s{shard}_r{i} {{ strings: $m = "WCOS_LT_S{shard}_R{i:03d}" condition: $m }}'
+                for i in range(100)
+            ]
+            extra[f"lt_shard_{shard}.yar"] = "\n".join(lines) + "\n"
+        lt_defs = _write_signed_defs(
+            self.tmp,
+            self.sk,
+            seq=20,
+            main_rules='rule synth_lt_base { strings: $b = "WCOS_LT_BASE" condition: $b }\n',
+            extra_rules=extra,
+        )
+        lt_pack = os.path.join(self.tmp, "lt_pack")
+        meta = pr.build_pack(lt_defs, lt_pack, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        self.assertEqual(meta["rule_count"], 501)
+
+        before = set(os.listdir("/proc/self/fd"))
+        pre_times = []
+        src_times = []
+        r_pre = r_src = None
+        for _ in range(3):
+            t0 = time.perf_counter()
+            r_pre, i_pre = pr.load_rules_with_fallback(lt_defs, self.keys, pack_dir=lt_pack)
+            pre_times.append(time.perf_counter() - t0)
+            self.assertEqual(i_pre["source"], "precompiled")
+            self.assertEqual(i_pre["rule_count"], 501)
+
+            t1 = time.perf_counter()
+            r_src, i_src = pr.load_rules_with_fallback(lt_defs, self.keys, pack_dir=None)
+            src_times.append(time.perf_counter() - t1)
+            self.assertEqual(i_src["source"], "source_fallback")
+            self.assertEqual(i_src["rule_count"], 501)
+
+        self.assertLess(
+            statistics.median(pre_times),
+            statistics.median(src_times),
+            f"expected precompiled median ({statistics.median(pre_times):.4f}s) < source ({statistics.median(src_times):.4f}s)",
+        )
+        for sample in (
+            b"clean payload",
+            b"WCOS_LT_BASE",
+            b"WCOS_LT_S0_R000 and WCOS_LT_S4_R099",
+            b"WCOS_LT_S2_R050",
+        ):
+            self.assertEqual(_match_names(r_pre, sample), _match_names(r_src, sample))
+        self.assertEqual(_match_names(r_pre, b"WCOS_LT_S0_R000 and WCOS_LT_S4_R099"), ["synth_lt_s0_r0", "synth_lt_s4_r99"])
+        self.assertEqual(set(os.listdir("/proc/self/fd")), before)
+
+    def test_cli_verify_and_load_check_fail_closed_on_corrupt_or_mismatched_pack(self):
+        pr.build_pack(self.defs_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+
+        # 1. Valid pack verifies cleanly (rc == 0)
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", buf_out), mock.patch.object(sys, "stderr", buf_err):
+            rc_ok = pr.main(["verify", "--source", self.defs_dir, "--pack", self.pack_dir, "--keys", self.keys_dir])
+        self.assertEqual(rc_ok, 0, buf_err.getvalue())
+
+        # 2. Mismatched definitions sequence -> verify fails closed (rc == 2), load-check falls back to source (rc == 0)
+        defs_seq2 = _write_signed_defs(
+            self.tmp,
+            self.sk,
+            seq=21,
+            main_rules='rule synth_seq21 { strings: $z = "WCOS_SYNTH_21" condition: $z }\n',
+            extra_rules={},
+        )
+        buf_out2, buf_err2 = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", buf_out2), mock.patch.object(sys, "stderr", buf_err2):
+            rc_mis = pr.main(["verify", "--source", defs_seq2, "--pack", self.pack_dir, "--keys", self.keys_dir])
+        self.assertEqual(rc_mis, 2)
+        self.assertIn("mismatch", buf_err2.getvalue())
+
+        buf_out3, buf_err3 = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", buf_out3), mock.patch.object(sys, "stderr", buf_err3):
+            rc_lc = pr.main(["load-check", "--source", defs_seq2, "--pack", self.pack_dir, "--keys", self.keys_dir])
+        self.assertEqual(rc_lc, 0, buf_err3.getvalue())
+        lc_info = json.loads(buf_out3.getvalue())
+        self.assertEqual(lc_info["source"], "source_fallback")
+        self.assertEqual(lc_info["fallback_reason"], "mismatch")
+
+        # 3. Bit-flipped rules.bin -> verify fails closed (rc == 2)
+        rb_path = os.path.join(self.pack_dir, "rules.bin")
+        with open(rb_path, "rb") as fh:
+            raw = bytearray(fh.read())
+        raw[0] ^= 0xFF
+        with open(rb_path, "wb") as fh:
+            fh.write(raw)
+        buf_out4, buf_err4 = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdout", buf_out4), mock.patch.object(sys, "stderr", buf_err4):
+            rc_corrupt = pr.main(["verify", "--source", self.defs_dir, "--pack", self.pack_dir, "--keys", self.keys_dir])
+        self.assertEqual(rc_corrupt, 2)
+        self.assertIn("corrupt", buf_err4.getvalue())
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
