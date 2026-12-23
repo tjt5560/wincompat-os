@@ -11,7 +11,9 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 
-use crate::apps::{center_rows, center_summary_line, matches_center_row, CenterFilter, CenterRow};
+use crate::apps::{
+    center_rows_with_hwcheck, center_summary_line, matches_center_row, CenterFilter, CenterRow,
+};
 use crate::compat::GpuTierInfo;
 use crate::hwcheck::{read_current_report, HwcheckReport};
 use crate::launch::Launcher;
@@ -200,6 +202,13 @@ impl Center {
         badge.add_css_class("wcos-status-badge");
         badge.set_valign(gtk::Align::Center);
         top.append(&badge);
+        if let Some(gpu_badge_text) = r.gpu_fit_badge.as_deref() {
+            let gpu_badge = gtk::Label::new(Some(gpu_badge_text));
+            gpu_badge.set_use_markup(false);
+            gpu_badge.add_css_class("wcos-status-badge");
+            gpu_badge.set_valign(gtk::Align::Center);
+            top.append(&gpu_badge);
+        }
         text.append(&top);
 
         let alternative = r.alternative.as_ref().map(|a| a.line());
@@ -207,6 +216,7 @@ impl Center {
             r.tested.as_deref(),
             r.desktop_note.as_deref(),
             r.gpu_note.as_deref(),
+            r.gpu_fit_hint.as_deref(),
             r.gpu_fallback_note.as_deref(),
             Some(r.summary.as_str()),
             alternative.as_deref(),
@@ -295,10 +305,11 @@ impl Center {
         }
         let row = gtk::ListBoxRow::new();
         row.set_child(Some(&line));
-        row.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{}: {}",
-            r.name, r.label
-        ))]);
+        let a11y_label = match r.gpu_fit_badge.as_deref() {
+            Some(gpu_badge) => format!("{}: {}, {}", r.name, r.label, gpu_badge),
+            None => format!("{}: {}", r.name, r.label),
+        };
+        row.update_property(&[gtk::accessible::Property::Label(&a11y_label)]);
         row
     }
 
@@ -339,7 +350,8 @@ impl Center {
     pub fn show(&self, id: Option<&str>) {
         self.search.set_text("");
         self.set_filter(CenterFilter::All);
-        self.render_hwcheck(read_current_report().as_ref());
+        let hwcheck = read_current_report();
+        self.render_hwcheck(hwcheck.as_ref());
         let catalog = read_catalog();
         self.render_gpu_tiers(
             catalog
@@ -347,7 +359,11 @@ impl Center {
                 .map(|c| c.gpu_tiers.as_slice())
                 .unwrap_or(&[]),
         );
-        let rows = center_rows(catalog.as_ref().map(|c| &c.records), &installed());
+        let rows = center_rows_with_hwcheck(
+            catalog.as_ref().map(|c| &c.records),
+            &installed(),
+            hwcheck.as_ref(),
+        );
         // The filter reads `rows`, so set it before the list changes.
         self.list.remove_all();
         *self.rows.borrow_mut() = rows;

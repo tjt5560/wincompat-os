@@ -480,7 +480,87 @@ def main() -> int:
         run_scenario(args.binary, legacy_json, trace_net=False, body=check_legacy)
         print("  legacy format-1 (absent GPU fields) hides GPU UI without guessing OK")
 
-    print("COMPAT-CENTER-LIVE: PASS (9/9 checks)")
+        # 4. Per-app GPU-tier compatibility badges & hints for a Full/DXVK app across Full, virtual-kms, and Unsupported.
+        dxvk_catalog = pathlib.Path(td) / "dxvk_catalog.json"
+        dxvk_catalog.write_text(
+            json.dumps(
+                {
+                    "format": 1,
+                    "apps": [
+                        {
+                            "id": "dxvk-3d-demo",
+                            "name": "3D DXVK Demo",
+                            "arch": "x64",
+                            "status": "works",
+                            "label": "Works",
+                            "version": "1.0",
+                            "summary": "Direct3D 11 demo.",
+                            "alternative": None,
+                            "min_gpu_tier": "Full",
+                            "d3d_backend": "dxvk",
+                            "gpu_fallback_note": "Runs slowly without Vulkan.",
+                        }
+                    ],
+                }
+            )
+        )
+        for tier_name, driver_name, want_badge, want_hint in (
+            (
+                "Full",
+                "amdgpu",
+                "GPU: DXVK ready",
+                "Meets this app's Full GPU requirement (DXVK / Vulkan available).",
+            ),
+            (
+                "virtual-kms",
+                "virtio-pci",
+                "GPU: WineD3D fallback",
+                "Runs slowly without Vulkan.",
+            ),
+            (
+                "Unsupported",
+                "simpledrm",
+                "GPU: Unsupported",
+                "this system is on software graphics",
+            ),
+        ):
+            hw_path = pathlib.Path(td) / f"hw-{tier_name}.json"
+            hw_path.write_text(
+                json.dumps(
+                    {
+                        "gpus": {
+                            "best_tier": tier_name,
+                            "devices": [{"tier": tier_name, "driver_active": driver_name}],
+                        }
+                    }
+                )
+            )
+
+            def check_dxvk_tier(
+                env: dict[str, str],
+                app_name: str,
+                _badge: str = want_badge,
+                _hint: str = want_hint,
+                _tier: str = tier_name,
+            ) -> None:
+                joined = "\n".join(visible_texts(dump_nodes(env, app_name)))
+                if _badge not in joined:
+                    raise RuntimeError(f"{_tier}: missing per-app GPU badge {_badge!r}")
+                if _hint not in joined:
+                    raise RuntimeError(f"{_tier}: missing per-app GPU hint {_hint!r}")
+                if "<b>" in joined or "<span" in joined:
+                    raise RuntimeError(f"{_tier}: unexpected Pango markup in per-app GPU UI")
+
+            run_scenario(
+                args.binary,
+                dxvk_catalog,
+                hwcheck_path=hw_path,
+                trace_net=False,
+                body=check_dxvk_tier,
+            )
+        print("  Full/DXVK per-app badges & hints across Full, virtual-kms, and Unsupported OK")
+
+    print("COMPAT-CENTER-LIVE: PASS (12/12 checks)")
     return 0
 
 

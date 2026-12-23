@@ -3,6 +3,7 @@
 
 use crate::compat::{Alternative, Record, Records, Status, NOT_TESTED, UNAVAILABLE};
 use crate::events::StatusReport;
+use crate::hwcheck::{evaluate_app_gpu, HwcheckReport};
 
 /// One app from an XDG desktop entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -264,6 +265,10 @@ pub struct CenterRow {
     pub gpu_note: Option<String>,
     /// Plain-language GPU fallback note from `compat_center.json` when declared.
     pub gpu_fallback_note: Option<String>,
+    /// Live per-app GPU compatibility badge compared against `/run/wcos-hwcheck.json`.
+    pub gpu_fit_badge: Option<String>,
+    /// Live per-app plain-language GPU compatibility / fallback hint.
+    pub gpu_fit_hint: Option<String>,
     /// Normalized lowercase window class from `compat_center.json`.
     pub startup_wm_class: Option<String>,
     /// Declared MIME types from `compat_center.json`.
@@ -331,10 +336,12 @@ pub fn matches_center_row(row: &CenterRow, filter: CenterFilter, query: &str) ->
         .map(|a| format!("{} {}", a.name, a.reason))
         .unwrap_or_default();
     let extra = format!(
-        "{} {} {} {} {}",
+        "{} {} {} {} {} {} {}",
         row.desktop_note.as_deref().unwrap_or(""),
         row.gpu_note.as_deref().unwrap_or(""),
         row.gpu_fallback_note.as_deref().unwrap_or(""),
+        row.gpu_fit_badge.as_deref().unwrap_or(""),
+        row.gpu_fit_hint.as_deref().unwrap_or(""),
         row.startup_wm_class.as_deref().unwrap_or(""),
         row.mime_types.join(" ")
     );
@@ -358,7 +365,18 @@ pub fn center_summary_line(rows: &[CenterRow], shown: usize) -> String {
 }
 
 /// Every tested app, plus the Windows apps on this computer that weren't tested, by name.
+#[allow(dead_code)]
 pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRow> {
+    center_rows_with_hwcheck(records, installed, None)
+}
+
+/// Every tested app, plus installed untested Windows apps, enriched with live GPU-tier fit when
+/// `/run/wcos-hwcheck.json` is available.
+pub fn center_rows_with_hwcheck(
+    records: Option<&Records>,
+    installed: &[App],
+    hwcheck: Option<&HwcheckReport>,
+) -> Vec<CenterRow> {
     let find_installed = |id: &str| {
         installed
             .iter()
@@ -368,27 +386,37 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
     let mut rows: Vec<CenterRow> = records
         .iter()
         .flat_map(|r| r.iter())
-        .map(|(id, r)| CenterRow {
-            compat_id: Some(id.clone()),
-            name: r.name.clone(),
-            tested: Some(match r.arch.as_str() {
-                "x86" => format!("Version {}, 32-bit", r.version),
-                "x64" => format!("Version {}, 64-bit", r.version),
-                _ => format!("Version {}", r.version),
-            }),
-            status: r.status,
-            label: r.label.clone(),
-            desktop_note: r.desktop_status_line(),
-            gpu_note: r.gpu_status_line(),
-            gpu_fallback_note: r.gpu_fallback_note.clone(),
-            startup_wm_class: r.startup_wm_class.clone(),
-            mime_types: r.mime_types.clone(),
-            terminal: r.terminal,
-            wayland_ready: r.wayland_ready,
-            summary: r.summary.clone(),
-            alternative_installed: r.alternative.as_ref().and_then(|a| find_installed(&a.id)),
-            alternative: r.alternative.clone(),
-            installed: find_installed(id),
+        .map(|(id, r)| {
+            let fit = evaluate_app_gpu(
+                hwcheck,
+                r.min_gpu_tier.as_deref(),
+                r.d3d_backend.as_deref(),
+                r.gpu_fallback_note.as_deref(),
+            );
+            CenterRow {
+                compat_id: Some(id.clone()),
+                name: r.name.clone(),
+                tested: Some(match r.arch.as_str() {
+                    "x86" => format!("Version {}, 32-bit", r.version),
+                    "x64" => format!("Version {}, 64-bit", r.version),
+                    _ => format!("Version {}", r.version),
+                }),
+                status: r.status,
+                label: r.label.clone(),
+                desktop_note: r.desktop_status_line(),
+                gpu_note: r.gpu_status_line(),
+                gpu_fallback_note: r.gpu_fallback_note.clone(),
+                gpu_fit_badge: fit.as_ref().map(|f| f.badge.clone()),
+                gpu_fit_hint: fit.map(|f| f.hint),
+                startup_wm_class: r.startup_wm_class.clone(),
+                mime_types: r.mime_types.clone(),
+                terminal: r.terminal,
+                wayland_ready: r.wayland_ready,
+                summary: r.summary.clone(),
+                alternative_installed: r.alternative.as_ref().and_then(|a| find_installed(&a.id)),
+                alternative: r.alternative.clone(),
+                installed: find_installed(id),
+            }
         })
         .collect();
     for a in installed.iter().filter(|a| a.windows) {
@@ -409,6 +437,8 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
             desktop_note: None,
             gpu_note: None,
             gpu_fallback_note: None,
+            gpu_fit_badge: None,
+            gpu_fit_hint: None,
             startup_wm_class: a.startup_wm_class.clone(),
             mime_types: Vec::new(),
             terminal: false,
@@ -601,6 +631,8 @@ mod tests {
                 desktop_note: Some("Desktop app · Opens associated files".into()),
                 gpu_note: Some("Graphics: Desktop-only tier (WineD3D / OpenGL)".into()),
                 gpu_fallback_note: Some("Runs on WineD3D without requiring DXVK.".into()),
+                gpu_fit_badge: None,
+                gpu_fit_hint: None,
                 startup_wm_class: Some("notepad++.exe".into()),
                 mime_types: vec!["text/plain".into()],
                 terminal: false,
@@ -619,6 +651,8 @@ mod tests {
                 desktop_note: Some("Opens associated files".into()),
                 gpu_note: Some("Graphics: Full GPU tier (DXVK / Vulkan)".into()),
                 gpu_fallback_note: None,
+                gpu_fit_badge: None,
+                gpu_fit_hint: None,
                 startup_wm_class: Some("oldeditor.exe".into()),
                 mime_types: vec!["application/pdf".into()],
                 terminal: false,
@@ -641,6 +675,8 @@ mod tests {
                 desktop_note: None,
                 gpu_note: None,
                 gpu_fallback_note: None,
+                gpu_fit_badge: None,
+                gpu_fit_hint: None,
                 startup_wm_class: None,
                 mime_types: Vec::new(),
                 terminal: false,
@@ -803,6 +839,71 @@ mod tests {
                 "P8 search for {query:?} took {} ms (> 100 ms)",
                 elapsed.as_millis()
             );
+        }
+    }
+
+    #[test]
+    fn center_rows_with_hwcheck_attaches_per_app_gpu_badges_and_hints() {
+        let recs = compat::parse(
+            r#"{
+                "format": 1,
+                "apps": [
+                    {
+                        "id": "dxvk-3d-app",
+                        "name": "3D Studio Demo",
+                        "arch": "x64",
+                        "status": "works",
+                        "label": "Works",
+                        "version": "1.0",
+                        "summary": "Needs DXVK.",
+                        "alternative": null,
+                        "min_gpu_tier": "Full",
+                        "d3d_backend": "dxvk",
+                        "gpu_fallback_note": "Runs slowly without Vulkan."
+                    },
+                    {
+                        "id": "cli-tool",
+                        "name": "Console Tool",
+                        "arch": "x64",
+                        "status": "works",
+                        "label": "Works",
+                        "version": "1.0",
+                        "summary": "CLI only.",
+                        "alternative": null,
+                        "min_gpu_tier": "none",
+                        "d3d_backend": "none"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let full = crate::hwcheck::parse_report(
+            r#"{"gpus":{"best_tier":"Full","devices":[{"tier":"Full","driver_active":"amdgpu"}]}}"#,
+        )
+        .unwrap();
+        let vkms =
+            crate::hwcheck::parse_report(r#"{"gpus":{"best_tier":"virtual-kms","devices":[]}}"#)
+                .unwrap();
+        let unsup =
+            crate::hwcheck::parse_report(r#"{"gpus":{"best_tier":"Unsupported","devices":[]}}"#)
+                .unwrap();
+
+        for (rep, want_badge) in [
+            (Some(&full), Some("GPU: DXVK ready")),
+            (Some(&vkms), Some("GPU: WineD3D fallback")),
+            (Some(&unsup), Some("GPU: Unsupported")),
+            (None, None),
+        ] {
+            let rows = center_rows_with_hwcheck(Some(&recs), &[], rep);
+            let app3d = rows.iter().find(|r| r.name == "3D Studio Demo").unwrap();
+            let cli = rows.iter().find(|r| r.name == "Console Tool").unwrap();
+            assert_eq!(app3d.gpu_fit_badge.as_deref(), want_badge);
+            assert_eq!(cli.gpu_fit_badge, None);
+            assert_eq!(cli.gpu_fit_hint, None);
+            if let Some(b) = want_badge {
+                assert!(matches_center_row(app3d, CenterFilter::All, b));
+            }
         }
     }
 }

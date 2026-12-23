@@ -236,6 +236,86 @@ pub fn read_current_report() -> Option<HwcheckReport> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppGpuFit {
+    pub badge: String,
+    pub hint: String,
+}
+
+/// Evaluate one app's `compat_center.json` GPU requirement against the detected hardware report.
+/// Returns `None` fail-closed when no hardware report is present, when the app needs no GPU
+/// (`"none"` / absent), or when `min_gpu_tier` is unrecognized.
+pub fn evaluate_app_gpu(
+    report: Option<&HwcheckReport>,
+    min_gpu_tier: Option<&str>,
+    d3d_backend: Option<&str>,
+    fallback_note: Option<&str>,
+) -> Option<AppGpuFit> {
+    let report = report?;
+    let tier_req = min_gpu_tier.filter(|t| !t.is_empty() && *t != "none");
+    let backend_req = d3d_backend.filter(|b| !b.is_empty() && *b != "none");
+    if tier_req.is_none() && backend_req.is_none() {
+        return None;
+    }
+    let wants_dxvk = match tier_req {
+        Some("Full") => true,
+        Some("Desktop-only" | "virtual-kms" | "virtual-basic" | "Unsupported") => false,
+        None => backend_req == Some("dxvk"),
+        Some(_) => return None,
+    };
+    let wants_dxvk = wants_dxvk || backend_req == Some("dxvk");
+    let extra = fallback_note.map(str::trim).filter(|s| !s.is_empty());
+
+    let (badge, mut hint) = match (wants_dxvk, report.tier, report.effective_backend) {
+        (true, GpuTier::Full, D3dBackend::Dxvk) => (
+            "GPU: DXVK ready".to_string(),
+            "Meets this app's Full GPU requirement (DXVK / Vulkan available).".to_string(),
+        ),
+        (true, GpuTier::Full, D3dBackend::WineD3d) => {
+            let msg = match report.optional_package.as_deref() {
+                Some(pkg) => format!(
+                    "Prefers DXVK / Vulkan, but this NVIDIA GPU is running on nouveau (WineD3D / OpenGL fallback). Enable {pkg} for hardware DXVK."
+                ),
+                None => "Prefers DXVK / Vulkan, but this NVIDIA GPU is running on nouveau (WineD3D / OpenGL fallback).".to_string(),
+            };
+            ("GPU: WineD3D fallback".to_string(), msg)
+        }
+        (true, GpuTier::VirtualKms | GpuTier::DesktopOnly, _) => (
+            "GPU: WineD3D fallback".to_string(),
+            "Requires Full GPU (DXVK / Vulkan). This system uses WineD3D / OpenGL, so 3D rendering may run slowly or hit graphical limits.".to_string(),
+        ),
+        (true, GpuTier::VirtualBasic | GpuTier::Unsupported, _)
+        | (true, GpuTier::Full, D3dBackend::Software) => (
+            "GPU: Unsupported".to_string(),
+            "Requires Full GPU (DXVK / Vulkan), but this system is on software graphics. Hardware 3D acceleration is unavailable.".to_string(),
+        ),
+        (false, GpuTier::Full, D3dBackend::Dxvk) => (
+            "GPU: Supported".to_string(),
+            "Meets this app's graphics requirement on this GPU.".to_string(),
+        ),
+        (false, GpuTier::Full | GpuTier::VirtualKms | GpuTier::DesktopOnly, D3dBackend::Dxvk | D3dBackend::WineD3d) => (
+            "GPU: Supported".to_string(),
+            "Meets this app's graphics requirement (WineD3D / OpenGL).".to_string(),
+        ),
+        (false, GpuTier::VirtualBasic | GpuTier::Unsupported, _)
+        | (false, _, D3dBackend::Software) => (
+            "GPU: Limited (Software)".to_string(),
+            "Expects OpenGL / WineD3D graphics, but this system is on basic software graphics. Windows may render slowly or fail.".to_string(),
+        ),
+    };
+
+    if wants_dxvk && report.effective_backend != D3dBackend::Dxvk {
+        if let Some(note) = extra {
+            if !hint.contains(note) {
+                hint.push(' ');
+                hint.push_str(note);
+            }
+        }
+    }
+
+    Some(AppGpuFit { badge, hint })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +492,77 @@ mod tests {
         assert!(read_report_from_path(&fifo).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evaluates_per_app_gpu_fit_across_all_tiers_nouveau_and_fail_closed() {
+        let full_dxvk = parse_report(
+            r#"{"gpus":{"best_tier":"Full","devices":[{"tier":"Full","driver_active":"amdgpu"}]}}"#,
+        )
+        .unwrap();
+        let full_nouveau = parse_report(
+            r#"{"gpus":{"best_tier":"Full","devices":[{"tier":"Full","driver_active":"nouveau","optional_package":"nvidia-open-wcos"}]}}"#,
+        )
+        .unwrap();
+        let vkms = parse_report(r#"{"gpus":{"best_tier":"virtual-kms","devices":[]}}"#).unwrap();
+        let desktop_only =
+            parse_report(r#"{"gpus":{"best_tier":"Desktop-only","devices":[]}}"#).unwrap();
+        let vbasic =
+            parse_report(r#"{"gpus":{"best_tier":"virtual-basic","devices":[]}}"#).unwrap();
+        let unsupported =
+            parse_report(r#"{"gpus":{"best_tier":"Unsupported","devices":[]}}"#).unwrap();
+
+        // Fail-closed: absent report, console ("none") app, or unknown tier -> None.
+        assert_eq!(
+            evaluate_app_gpu(None, Some("Full"), Some("dxvk"), None),
+            None
+        );
+        assert_eq!(
+            evaluate_app_gpu(Some(&full_dxvk), Some("none"), Some("none"), None),
+            None
+        );
+        assert_eq!(
+            evaluate_app_gpu(Some(&full_dxvk), Some("Ultra"), None, None),
+            None
+        );
+
+        // Full / DXVK app across tiers:
+        let fit = evaluate_app_gpu(Some(&full_dxvk), Some("Full"), Some("dxvk"), None).unwrap();
+        assert_eq!(fit.badge, "GPU: DXVK ready");
+
+        let fit = evaluate_app_gpu(
+            Some(&full_nouveau),
+            Some("Full"),
+            Some("dxvk"),
+            Some("Falls back to WineD3D."),
+        )
+        .unwrap();
+        assert_eq!(fit.badge, "GPU: WineD3D fallback");
+        assert!(fit.hint.contains("nvidia-open-wcos"));
+        assert!(fit.hint.contains("Falls back to WineD3D."));
+
+        for r in [&vkms, &desktop_only] {
+            let fit = evaluate_app_gpu(Some(r), Some("Full"), Some("dxvk"), None).unwrap();
+            assert_eq!(fit.badge, "GPU: WineD3D fallback");
+            assert!(fit.hint.contains("WineD3D / OpenGL"));
+        }
+
+        for r in [&vbasic, &unsupported] {
+            let fit = evaluate_app_gpu(Some(r), Some("Full"), Some("dxvk"), None).unwrap();
+            assert_eq!(fit.badge, "GPU: Unsupported");
+            assert!(fit.hint.contains("software graphics"));
+        }
+
+        // Desktop-only / WineD3D app across tiers:
+        for r in [&full_dxvk, &full_nouveau, &vkms, &desktop_only] {
+            let fit =
+                evaluate_app_gpu(Some(r), Some("Desktop-only"), Some("wined3d"), None).unwrap();
+            assert_eq!(fit.badge, "GPU: Supported");
+        }
+        for r in [&vbasic, &unsupported] {
+            let fit =
+                evaluate_app_gpu(Some(r), Some("Desktop-only"), Some("wined3d"), None).unwrap();
+            assert_eq!(fit.badge, "GPU: Limited (Software)");
+        }
     }
 }
