@@ -40,7 +40,8 @@ fi
 
 summary="$(python3 - "$tmp" <<'PY'
 import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
 status = str(data.get("preflight_status", "unknown")).upper()
 cpu_v2 = data.get("cpu", {}).get("x86_64_v2", False)
 fw = data.get("firmware", {}).get("mode", "unknown")

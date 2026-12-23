@@ -66,8 +66,8 @@ for mode in ${MODES:-late never freeze}; do
   if [ "$mode" != never ]; then
     if [ "$mode" = late ]; then has "the partition was shown late" "WCOS-LATE-EFI: partition shown"
     else
-      test -e "$T/froze"; res "QEMU was stopped for 95 s" $?
-      test "$(grep -ac "BdsDxe: starting" "$CLEAN")" = 1; res "the watchdog didn't reset the machine" $?
+      if test -e "$T/froze"; then res "QEMU was stopped for 95 s" 0; else res "QEMU was stopped for 95 s" 1; fi
+      if test "$(grep -ac "BdsDxe: starting" "$CLEAN")" = 1; then res "the watchdog didn't reset the machine" 0; else res "the watchdog didn't reset the machine" 1; fi
       # Information only: does a stopped QEMU leave the same trace as the Dec 22 stall?
       grep -aE "rcu:.*(self-detected|starved)|soft lockup|hard LOCKUP" "$CLEAN" | sed 's/^/  | /'
       [ ! -s "$LOG.host" ] || sed 's/^/  | host: /' "$LOG.host" | cut -c1-300

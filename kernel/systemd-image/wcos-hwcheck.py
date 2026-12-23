@@ -264,8 +264,11 @@ def classify_pci_gpu(vendor_id: int, device_id: int, driver: str | None) -> dict
 
     # AMD (amdgpu vs legacy radeon)
     if vendor_id == 0x1002:
-        # Older TeraScale/pre-GCN families (< 0x6600 or 0x94xx-0x96xx) use radeon.
-        if device_id < 0x6600 or (0x9400 <= device_id <= 0x96FF):
+        # Modern GCN/Vega/RDNA APUs (0x1300-0x16FF, 0x9830-0x98E4) and devices
+        # already bound to amdgpu use amdgpu; older pre-GCN families (< 0x6600
+        # outside those APU ranges, or 0x94xx-0x96xx) use legacy radeon.
+        is_modern_apu = (0x1300 <= device_id <= 0x16FF) or (0x9830 <= device_id <= 0x98E4)
+        if driver != "amdgpu" and not is_modern_apu and (device_id < 0x6600 or (0x9400 <= device_id <= 0x96FF)):
             return {
                 "vendor_name": "AMD",
                 "family": "amd-radeon",

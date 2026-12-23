@@ -369,6 +369,87 @@ class WcosHwcheckTests(unittest.TestCase):
         self.assertTrue(enable_line and "wcos-hwcheck.service" in enable_line[0])
 
 
+    def test_amd_modern_ryzen_apu_classifies_as_amdgpu_full(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sysfs, proc, dev = make_fixture(
+                Path(td),
+                pci_devices=[
+                    ("0000:c4:00.0", "0x030000", "0x1002", "0x15bf", "amdgpu"),
+                    ("0000:01:00.0", "0x030000", "0x1002", "0x1638", None),
+                    ("0000:02:00.0", "0x030000", "0x1002", "0x9440", "radeon"),
+                ],
+                drm_cards=["card0"],
+            )
+            r = self._run(sysfs, proc, dev, extra=["--json"])
+            self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
+            data = json.loads(r.stdout)
+            by_dev = {d["device_id"]: d for d in data["gpus"]["devices"]}
+            self.assertEqual(by_dev["0x15bf"]["family"], "amd-amdgpu")
+            self.assertEqual(by_dev["0x15bf"]["tier"], "Full")
+            self.assertEqual(by_dev["0x1638"]["family"], "amd-amdgpu")
+            self.assertEqual(by_dev["0x1638"]["tier"], "Full")
+            self.assertEqual(by_dev["0x9440"]["family"], "amd-radeon")
+            self.assertEqual(by_dev["0x9440"]["tier"], "Desktop-only")
+            self.assertEqual(data["gpus"]["best_tier"], "Full")
+
+    def test_gpu_hardware_config_policy_invariants(self) -> None:
+        import re
+
+        cfg_dir = HWCHECK.parent.parent / "config"
+        gpu_cfg = cfg_dir / "gpu-hardware.config"
+        wcos_cfg = cfg_dir / "wcos.config"
+        self.assertTrue(gpu_cfg.is_file(), f"missing {gpu_cfg}")
+        self.assertTrue(wcos_cfg.is_file(), f"missing {wcos_cfg}")
+
+        def parse_cfg(path: Path) -> dict[str, str]:
+            out: dict[str, str] = {}
+            for line in path.read_text(encoding="utf-8").splitlines():
+                m = re.match(r"^(CONFIG_[A-Z0-9_]+)=(.+)$", line)
+                if m:
+                    out[m.group(1)] = m.group(2)
+            return out
+
+        gpu = parse_cfg(gpu_cfg)
+        wcos = parse_cfg(wcos_cfg)
+
+        # Policy: real-hardware GPU drivers stay loadable modules (=m) so
+        # modprobe.blacklist=nouveau and firmware loading work cleanly.
+        for key in (
+            "CONFIG_DRM_NOUVEAU",
+            "CONFIG_DRM_AMDGPU",
+            "CONFIG_DRM_RADEON",
+            "CONFIG_DRM_I915",
+            "CONFIG_DRM_XE",
+        ):
+            self.assertEqual(gpu.get(key), "m", f"{key} must be =m in gpu-hardware.config")
+
+        for key in (
+            "CONFIG_DRM_SIMPLEDRM",
+            "CONFIG_DRM_FBDEV_EMULATION",
+            "CONFIG_MODULE_COMPRESS_ZSTD",
+            "CONFIG_FW_LOADER_COMPRESS_ZSTD",
+        ):
+            self.assertEqual(gpu.get(key), "y", f"{key} must be =y in gpu-hardware.config")
+
+        # Virtual QEMU graphics stay built-in in wcos.config, with no conflicting overlap.
+        self.assertEqual(wcos.get("CONFIG_DRM_VIRTIO_GPU"), "y")
+        self.assertEqual(wcos.get("CONFIG_DRM_BOCHS"), "y")
+        self.assertEqual(set(gpu).intersection(wcos), set())
+
+    def test_all_tracked_systemd_image_scripts_pass_shellcheck_warning(self) -> None:
+        if not shutil.which("shellcheck"):
+            self.skipTest("shellcheck not installed")
+        img_dir = HWCHECK.parent
+        scripts = sorted(img_dir.glob("*.sh")) + [img_dir / "guest" / "wcos-hwcheck-boot"]
+        self.assertGreater(len(scripts), 0)
+        sc = subprocess.run(
+            ["shellcheck", "-S", "warning", *[str(p) for p in scripts]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(sc.returncode, 0, msg=sc.stdout + sc.stderr)
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(WcosHwcheckTests)
     runner = unittest.TextTestRunner(verbosity=1)
