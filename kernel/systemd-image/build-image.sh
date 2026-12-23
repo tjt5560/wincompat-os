@@ -161,7 +161,7 @@ if [ "$WCOS_WINE" = 1 ]; then
   # host-side checks before any sudo: free disk, launcher files, sudoers syntax, pinned 7zr.exe
   free_gb=$(( $(df -Pk "$HERE" | awk 'NR==2{print $4}') / 1048576 ))
   [ "$free_gb" -ge 30 ] || { echo "only ${free_gb} GB free on the work disk (< 30 GB): not building"; exit 1; }
-  for f in "$L/wcos-open" "$ROOT/compat/apps/compat_center.json" "$L/wcos-run" "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$L/wcos_scan.py"            "$WD/wcos-launcher.sudoers" "$WD/launcher.conf" "$WD/wcos-users.sysusers.conf"            "$WD/wcos-wine.tmpfiles.conf" "$WD/wcos-wine.binfmt.conf"; do
+  for f in "$L/wcos-open" "$ROOT/compat/apps/desktop_metadata.py" "$ROOT/compat/apps/compat_center.json" "$L/wcos-run" "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$L/wcos_scan.py"            "$WD/wcos-launcher.sudoers" "$WD/launcher.conf" "$WD/wcos-users.sysusers.conf"            "$WD/wcos-wine.tmpfiles.conf" "$WD/wcos-wine.binfmt.conf"; do
     [ -f "$f" ] || { echo "missing ${f#"$ROOT"/}"; exit 1; }
   done
   if [ -x /usr/sbin/visudo ]; then
@@ -390,6 +390,7 @@ if [ "$WCOS_WINE" = 1 ]; then
   sudo install -o root -g root -m 0755 "$L/wcos-run" "$DIR/usr/bin/wcos-run"
   # How the desktop starts an app, and the compatibility labels it shows (docs/compat/COMPATIBILITY_CENTER.md section 7)
   sudo install -o root -g root -m 0755 "$L/wcos-open" "$DIR/usr/bin/wcos-open"
+  sudo install -D -o root -g root -m 0644 "$ROOT/compat/apps/desktop_metadata.py" "$DIR/usr/lib/wcos/desktop_metadata.py"
   sudo install -D -o root -g root -m 0644 "$ROOT/compat/apps/compat_center.json" "$DIR/usr/share/wcos/compat_center.json"
   sudo install -o root -g root -m 0755 "$L/wcos-run-helper" "$L/wcos-gate" "$L/wcos-scan-step" "$DIR/usr/libexec/wcos/"
   sudo install -o root -g root -m 0644 "$WD/launcher.conf" "$DIR/etc/wcos/launcher.conf"

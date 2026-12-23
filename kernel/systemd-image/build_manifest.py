@@ -3,7 +3,7 @@
 """Generate and verify reproducible build manifests and input pins for WCOS desktop images.
 
 Records SHA-256 hashes and sizes for staged desktop components (wcos-shell,
-wcos-explorer, wcos-open-gate, open-gate.json, wcos-open, wcos-hung.exe),
+wcos-explorer, wcos-open-gate, open-gate.json, wcos-open, desktop_metadata.py, wcos-hung.exe),
 alongside the image and kernel digests, without wall-clock timestamps or
 host-specific paths.
 """
@@ -25,6 +25,7 @@ SCHEMA_VERSION = 1
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("desktop-metadata", "/usr/lib/wcos/desktop_metadata.py", True),
     ("wcos-explorer", "/usr/bin/wcos-explorer", False),
     ("wcos-hung", "/usr/lib/wcos/wcos-hung.exe", True),
     ("wcos-open", "/usr/bin/wcos-open", True),
