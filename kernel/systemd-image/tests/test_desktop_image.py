@@ -190,5 +190,40 @@ class Placeholder(unittest.TestCase):
             self.assertIn("links libgtk4-layer-shell after libwayland-client", r.stderr)
 
 
+    def test_explorer_desktop_and_win_e_wiring(self):
+        script = (ROOT / "kernel/systemd-image/desktop/install-desktop.sh").read_text()
+        self.assertIn("WCOS_EXPLORER_BIN", script)
+        self.assertIn("/usr/bin/wcos-explorer", script)
+        self.assertIn("/usr/share/applications/wcos-explorer.desktop", script)
+        rc_xml = (ROOT / "shell/session/labwc/rc.xml").read_text()
+        self.assertIn('key="W-e"', rc_xml)
+        self.assertIn("/usr/bin/wcos-explorer", rc_xml)
+        desktop = (ROOT / "shell/session/applications/wcos-explorer.desktop").read_text()
+        self.assertIn("Exec=/usr/bin/wcos-explorer", desktop)
+
+    def test_install_desktop_check_rejects_missing_explorer_bin(self):
+        env = os.environ.copy()
+        env["WCOS_EXPLORER_BIN"] = "/nonexistent/wcos-explorer"
+        r = subprocess.run(
+            ["bash", str(ROOT / "kernel/systemd-image/desktop/install-desktop.sh"), "--check"],
+            capture_output=True, text=True, env=env, cwd=ROOT,
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("missing WCOS_EXPLORER_BIN", r.stderr)
+
+    def test_install_desktop_check_accepts_staged_explorer_bin(self):
+        staged = pathlib.Path("<box>/wcos-shell-build/handoff/wcos-explorer-e0ee032")
+        if not staged.is_file():
+            return
+        env = os.environ.copy()
+        env["WCOS_EXPLORER_BIN"] = str(staged)
+        r = subprocess.run(
+            ["bash", str(ROOT / "kernel/systemd-image/desktop/install-desktop.sh"), "--check"],
+            capture_output=True, text=True, env=env, cwd=ROOT,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("files ok", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

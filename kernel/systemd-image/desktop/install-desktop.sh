@@ -6,6 +6,8 @@
 #        install-desktop.sh ROOTFS         install, enable and check
 # Env: WCOS_SHELL_BIN=<path> is installed as wcos-shell. Default: wcos-shell-placeholder, which only fills the
 # screen with colours so that a screenshot test can tell a drawn screen from a blank one.
+#      WCOS_EXPLORER_BIN=<path> (optional) is installed as /usr/bin/wcos-explorer alongside
+# /usr/share/applications/wcos-explorer.desktop.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"
 PKGS="libpam-systemd,dbus-user-session,labwc,libegl1,libgles2,libgl1-mesa-dri,libgtk-4-1,libgtk4-layer-shell0,at-spi2-core,fonts-inter,fonts-wine"
@@ -13,9 +15,17 @@ if [ "${1:-}" = --packages ]; then echo "$PKGS"; exit 0; fi
 DIR="${1:?usage: install-desktop.sh --packages | --check | ROOTFS}"
 die() { echo "install-desktop: $*" >&2; exit 1; }
 S="$ROOT/shell/session"; L="$ROOT/compat/launcher"; SHELL_BIN="${WCOS_SHELL_BIN:-$HERE/wcos-shell-placeholder}"
-for f in "$S/wcos-desktop-session" "$S/labwc/rc.xml" "$S/labwc/menu.xml" "$SHELL_BIN" "$L/wcos-open" "$L/hung/wcos-hung.c"; do
+EXPLORER_BIN="${WCOS_EXPLORER_BIN:-}"
+EXPLORER_DESKTOP="$S/applications/wcos-explorer.desktop"
+for f in "$S/wcos-desktop-session" "$S/labwc/rc.xml" "$S/labwc/menu.xml" "$EXPLORER_DESKTOP" "$SHELL_BIN" "$L/wcos-open" "$L/hung/wcos-hung.c"; do
   [ -f "$f" ] || die "missing $f"
 done
+if [ -n "$EXPLORER_BIN" ]; then
+  [ -f "$EXPLORER_BIN" ] || die "missing WCOS_EXPLORER_BIN: $EXPLORER_BIN"
+fi
+grep -q 'key="W-e"' "$S/labwc/rc.xml" || die "shell/session/labwc/rc.xml is missing the Win+E (W-e) keybind"
+grep -q '/usr/bin/wcos-explorer' "$S/labwc/rc.xml" || die "shell/session/labwc/rc.xml does not launch /usr/bin/wcos-explorer"
+grep -q '^Exec=/usr/bin/wcos-explorer' "$EXPLORER_DESKTOP" || die "wcos-explorer.desktop Exec does not point to /usr/bin/wcos-explorer"
 # The desktop asks wcos-open whether an app responds with SIGUSR1, which would end an older wcos-open.
 grep -q 'signal.signal(signal.SIGUSR1' "$L/wcos-open" || die "compat/launcher/wcos-open is too old: it doesn't handle SIGUSR1"
 # gtk4-layer-shell interposes libwayland-client symbols at load time: if libgtk4-layer-shell
@@ -38,6 +48,12 @@ put 0755 "$S/wcos-desktop-session" /usr/libexec/wcos/wcos-desktop-session
 put 0644 "$S/labwc/rc.xml" /usr/share/wcos/labwc/rc.xml
 put 0644 "$S/labwc/menu.xml" /usr/share/wcos/labwc/menu.xml
 put 0755 "$SHELL_BIN" /usr/libexec/wcos/wcos-shell
+if [ -n "$EXPLORER_BIN" ]; then
+  put 0755 "$EXPLORER_BIN" /usr/bin/wcos-explorer
+  put 0644 "$EXPLORER_DESKTOP" /usr/share/applications/wcos-explorer.desktop
+else
+  sudo rm -f "$DIR/usr/bin/wcos-explorer" "$DIR/usr/share/applications/wcos-explorer.desktop"
+fi
 put 0644 "$HUNG/wcos-hung.exe" /usr/lib/wcos/wcos-hung.exe
 put 0755 "$HERE/wcos-app-display" /usr/libexec/wcos/wcos-app-display
 put 0644 "$HERE/wcos-app-display.tmpfiles.conf" /usr/lib/tmpfiles.d/wcos-app-display.conf
@@ -57,4 +73,4 @@ if sudo chroot "$DIR" id -nG wcos-user | tr ' ' '\n' | grep -qxE 'video|input|re
 fi
 python3 "$ROOT/compat/apps/wayland_readiness.py" --rootfs "$DIR" --require-wayland-ready || die "Wine isn't ready for Wayland in this rootfs"
 cmp -s "$L/wcos-open" "$DIR/usr/bin/wcos-open" || die "the image has a different wcos-open"
-echo "install-desktop: ok, shell=$(basename "$SHELL_BIN"), wcos-hung.exe sha256 $(sha256sum "$DIR/usr/lib/wcos/wcos-hung.exe" | cut -d' ' -f1)"
+echo "install-desktop: ok, shell=$(basename "$SHELL_BIN"), explorer=${EXPLORER_BIN:+$(basename "$EXPLORER_BIN")}, wcos-hung.exe sha256 $(sha256sum "$DIR/usr/lib/wcos/wcos-hung.exe" | cut -d' ' -f1)"
