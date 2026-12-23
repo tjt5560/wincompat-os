@@ -15,6 +15,7 @@ RestartSec=1s
 FileDescriptorStoreMax=4
 RuntimeDirectory=wcos-sec
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 
 # Hardening (needs CAP_SYS_ADMIN for fanotify and CAP_DAC_READ_SEARCH for /proc/<pid>/cgroup)
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH

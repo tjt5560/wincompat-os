@@ -191,5 +191,20 @@ class DesktopStatusGuestHarnessTests(unittest.TestCase):
             self.assertTrue(saved["passed"])
 
 
+    def test_build_setpriv_cmd_resolves_nobody_primary_gid(self):
+        import pwd
+
+        pw = pwd.getpwnam("nobody")
+        cmd = guest.build_setpriv_cmd("nobody", "print(1)", "argA")
+        self.assertEqual(cmd[:5], ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups", "/usr/bin/python3"])
+        self.assertNotIn("--regid=nobody", cmd)
+        self.assertEqual(cmd[-1], "argA")
+
+    def test_pre_scan_engine_states(self):
+        self.assertTrue(guest.is_valid_pre_scan_engine_state("starting"))
+        self.assertTrue(guest.is_valid_pre_scan_engine_state("ready"))
+        for bad in ("blocked", "error", "degraded", "", None):
+            self.assertFalse(guest.is_valid_pre_scan_engine_state(bad))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

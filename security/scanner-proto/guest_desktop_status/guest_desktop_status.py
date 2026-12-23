@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import pwd
 import stat
 import subprocess
 import sys
@@ -162,11 +163,21 @@ def _wait_broker_active(prev_pid: int = 0, timeout_s: float = 20.0) -> tuple[boo
     return False, pid
 
 
-def _run_as_user(user: str, code: str, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    cmd = [
+PRE_SCAN_ENGINE_STATES = ("starting", "ready")
+
+
+def resolve_user_ids(user: str) -> tuple[int, int]:
+    """Return (uid, primary_gid) for user via passwd (handles e.g. nobody -> nogroup on Debian)."""
+    pw = pwd.getpwnam(user)
+    return pw.pw_uid, pw.pw_gid
+
+
+def build_setpriv_cmd(user: str, code: str, *args: str) -> list[str]:
+    uid, gid = resolve_user_ids(user)
+    return [
         "setpriv",
-        f"--reuid={user}",
-        f"--regid={user}",
+        f"--reuid={uid}",
+        f"--regid={gid}",
         "--init-groups",
         "/usr/bin/python3",
         "-B",
@@ -174,6 +185,15 @@ def _run_as_user(user: str, code: str, *args: str, timeout: int = 30) -> subproc
         code,
         *args,
     ]
+
+
+def is_valid_pre_scan_engine_state(state: Any) -> bool:
+    """Before the first Scan, wcos_dbus.py starts the engine lazily so 'starting' or 'ready' is valid."""
+    return state in PRE_SCAN_ENGINE_STATES
+
+
+def _run_as_user(user: str, code: str, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    cmd = build_setpriv_cmd(user, code, *args)
     return subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=timeout)
 
 
@@ -290,15 +310,7 @@ def _call_scan(user: str, paths: list[str], *, scope_unit: str | None = None) ->
             "--slice=wcos.slice",
             f"--unit={scope_unit}",
             "--",
-            "setpriv",
-            f"--reuid={user}",
-            f"--regid={user}",
-            "--init-groups",
-            "/usr/bin/python3",
-            "-B",
-            "-c",
-            _DBUS_SCAN_SNIPPET,
-            *paths,
+            *build_setpriv_cmd(user, _DBUS_SCAN_SNIPPET, *paths),
         ]
         cp = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=60)
     data = _parse_json_stdout(cp)
@@ -327,7 +339,7 @@ def run_guest_checks() -> int:
         status = st_payload["status"]
         clean_ok = (
             dir_ok
-            and status.get("engine") == "ready"
+            and is_valid_pre_scan_engine_state(status.get("engine"))
             and status.get("detection_record") == "ok"
             and status.get("detections") == []
             and status.get("detections_total") == 0
@@ -356,12 +368,23 @@ def run_guest_checks() -> int:
         a_status_denied = (not a_st_ok) and _is_access_denied(a_st.get("error_name"))
         a_no_leak = "ready" not in " ".join(a_st.get("body", [])) and "defs_version" not in " ".join(a_st.get("body", []))
         a_scan_clean = a_sc_ran and len(a_sc) == 1 and a_sc[0].get("ok") and a_sc[0]["reply"].get("verdict") == "clean"
-        a8_ok = u_st_ok and u_st["status"].get("engine") == "ready" and u_scan_denied and a_status_denied and a_no_leak and a_scan_clean
+        post_st_ok, post_st = _call_get_status("wcos-user")
+        post_engine = post_st["status"].get("engine") if post_st_ok else None
+        a8_ok = (
+            u_st_ok
+            and is_valid_pre_scan_engine_state(u_st["status"].get("engine"))
+            and u_scan_denied
+            and a_status_denied
+            and a_no_leak
+            and a_scan_clean
+            and post_st_ok
+            and post_engine == "ready"
+        )
         record(
             "A8_real_accounts_wcos_user_and_wcos_app",
             a8_ok,
-            f"user_status={u_st_ok} user_scan_denied={u_scan_denied} app_status_denied={a_status_denied} "
-            f"app_scan_clean={a_scan_clean}",
+            f"user_status={u_st_ok} pre_engine={u_st.get('status', {}).get('engine')} post_engine={post_engine} "
+            f"user_scan_denied={u_scan_denied} app_status_denied={a_status_denied} app_scan_clean={a_scan_clean}",
         )
 
     # 3. A7: refused callers (wcos-app, nobody) while broker is stopped -> AccessDenied and broker stays inactive
@@ -381,7 +404,7 @@ def run_guest_checks() -> int:
         and state_after == "inactive"
         and pid_after == 0
         and wake_ok
-        and wake_rep["status"].get("engine") == "ready"
+        and is_valid_pre_scan_engine_state(wake_rep["status"].get("engine"))
         and state_woke == "active"
         and pid_woke > 0
     )

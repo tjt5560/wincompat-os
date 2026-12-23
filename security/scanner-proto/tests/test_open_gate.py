@@ -28,7 +28,9 @@ import configparser
 import json
 import mmap
 import os
+import pathlib
 import socket
+import stat
 import struct
 import sys
 import tempfile
@@ -906,6 +908,109 @@ class OpenGateDeadlockAndDiagnosticsTests(GateTestBase):
         for bad in (b'{"slow_warn_s": -0.1}', b'{"slow_warn_s": true}', b'{"slow_warn_s": "1"}'):
             with self.assertRaises(ValueError):
                 og.GateConfig.parse(bad)
+
+
+class TestGateSocketWiringAndHardening(GateTestBase):
+    def test_shipped_guest_config_and_units_wire_gate_socket_disabled_by_default(self):
+        broker_cfg = json.loads((pathlib.Path(__file__).resolve().parent.parent / "dbus" / "broker.guest.json").read_text(encoding="utf-8"))
+        gate_cfg = json.loads((pathlib.Path(__file__).resolve().parent.parent / "dbus" / "open-gate.json").read_text(encoding="utf-8"))
+        self.assertEqual(broker_cfg.get("gate_socket"), "/run/wcos-sec/gate.sock")
+        self.assertEqual(gate_cfg.get("broker_socket"), "/run/wcos-sec/gate.sock")
+        self.assertIs(gate_cfg.get("enabled"), False)
+        for unit in ("wcos-security-broker.service", "wcos-open-gate.service"):
+            utxt = (pathlib.Path(__file__).resolve().parent.parent / "systemd" / unit).read_text(encoding="utf-8")
+            self.assertIn("RuntimeDirectory=wcos-sec", utxt, unit)
+            self.assertIn("RuntimeDirectoryMode=0700", utxt, unit)
+            self.assertIn("RuntimeDirectoryPreserve=yes", utxt, unit)
+
+    def test_gate_socket_lazy_engine_startup_and_peercred_uid_rejection(self):
+        async def run():
+            sdir = os.path.join(self.d, "status-lazy")
+            os.makedirs(sdir, exist_ok=True)
+            cfg = wd.Config(status_dir=sdir, gate_socket=self.sock_path)
+            svc = wd.SecurityService(cfg)
+            await svc.start_gate_socket()
+            try:
+                # Socket is bound 0600, but gate_engine is NOT spawned until first scan_fd
+                st = os.lstat(self.sock_path)
+                self.assertTrue(stat.S_ISSOCK(st.st_mode))
+                self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+                self.assertIsNone(svc.gate_engine.proc)
+
+                # Unauthorized peer UID is closed without starting gate_engine
+                s1, s2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    other_uid = 65534 if os.geteuid() != 65534 else 65533
+                    orig_getsockopt = s1.getsockopt
+                    class _FakeSock:
+                        def __init__(self, inner):
+                            self._inner = inner
+                        def getsockopt(self, level, optname, buflen=0):
+                            if level == socket.SOL_SOCKET and optname == socket.SO_PEERCRED:
+                                return struct.pack("3i", os.getpid(), other_uid, other_uid)
+                            return orig_getsockopt(level, optname, buflen)
+                        def close(self):
+                            self._inner.close()
+                    await svc._handle_gate_conn(_FakeSock(s1))
+                    self.assertEqual(s2.recv(16), b"")
+                    self.assertIsNone(svc.gate_engine.proc)
+                finally:
+                    s1.close()
+                    s2.close()
+
+                # First real scan_fd lazily spawns gate_engine and returns clean verdict
+                clean_pe = self._make_file("lazy_clean.exe", b"MZ\x90\x00" + b"ok" * 8)
+                fd = os.open(clean_pe, os.O_RDONLY)
+                cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    cli.connect(self.sock_path)
+                    cli.settimeout(10.0)
+                    ipc.send_msg(cli, {"v": ipc.PROTO, "op": "scan_fd", "bg": False, "pid": os.getpid()}, fds=[fd])
+                    # Yield to event loop so _gate_accept_loop accepts & runs scan in threadpool
+                    cli.setblocking(False)
+                    loop = asyncio.get_running_loop()
+                    def _recv():
+                        cli.setblocking(True)
+                        return ipc.recv_msg(cli, expect_fds=0)
+                    rep, _ = await loop.run_in_executor(None, _recv)
+                    self.assertEqual(rep.get("verdict"), "clean")
+                    self.assertIsNotNone(svc.gate_engine.proc)
+                finally:
+                    os.close(fd)
+                    cli.close()
+            finally:
+                await svc.stop()
+
+        asyncio.run(run())
+
+    def test_gate_socket_refuses_symlink_parent_and_non_socket_target(self):
+        async def run():
+            sdir = os.path.join(self.d, "status-sym")
+            os.makedirs(sdir, exist_ok=True)
+            real_dir = os.path.join(self.d, "real-dir")
+            os.makedirs(real_dir, exist_ok=True)
+            sym_dir = os.path.join(self.d, "sym-dir")
+            os.symlink(real_dir, sym_dir)
+
+            svc1 = wd.SecurityService(wd.Config(status_dir=sdir, gate_socket=os.path.join(sym_dir, "gate.sock")))
+            try:
+                with self.assertRaises(OSError):
+                    await svc1.start_gate_socket()
+            finally:
+                await svc1.stop()
+
+            reg_path = os.path.join(real_dir, "not-a-sock")
+            with open(reg_path, "wb") as f:
+                f.write(b"keep")
+            svc2 = wd.SecurityService(wd.Config(status_dir=sdir, gate_socket=reg_path))
+            try:
+                with self.assertRaises(OSError):
+                    await svc2.start_gate_socket()
+                self.assertTrue(os.path.isfile(reg_path))
+            finally:
+                await svc2.stop()
+
+        asyncio.run(run())
 
 if __name__ == "__main__":
     unittest.main()

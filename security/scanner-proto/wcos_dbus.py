@@ -1031,6 +1031,8 @@ class SecurityService:
         bus = MessageBus(bus_address=address, bus_type=BusType.SYSTEM if system else BusType.SESSION,
                          negotiate_unix_fd=True)
         try:
+            if self.cfg.gate_socket:
+                await self.start_gate_socket()
             await bus.connect()
             self.bus = bus
             bus.add_message_handler(self._on_message)
@@ -1040,14 +1042,13 @@ class SecurityService:
         except BaseException:
             self.bus = None
             await close_bus(bus)
+            await self._close_gate_socket()
             if self._load_task is not None:
                 try:
                     await self._load_task
                 except Exception:
                     pass
             raise
-        if self.cfg.gate_socket:
-            await self.start_gate_socket()
         self.name_ms = _ms_since_start()
         if background_engine:
             wb.log(f"BUS-NAME owned ms={self.name_ms} engine={self.engine_state}")
@@ -1115,7 +1116,11 @@ class SecurityService:
             raise ScanError("NotReady", "the scan engine is still loading; retry shortly")
 
     async def start_gate_socket(self) -> None:
-        """Start the private AF_UNIX scan socket and dedicated engine for wcos_open_gate (DN-0005)."""
+        """Bind the private AF_UNIX scan socket for wcos_open_gate (DN-0005).
+
+        The dedicated gate_engine worker starts lazily on the first scan_fd request so that
+        broker startup stays fast and uses no extra worker memory while DN-0005 is disabled.
+        """
         if not self.cfg.gate_socket:
             return
         if self.gate_engine is None:
@@ -1124,21 +1129,41 @@ class SecurityService:
                 max_file_mb=max(1, (self.cfg.max_file_size + (1 << 20) - 1) >> 20))
         if self.gate_pool is None:
             self.gate_pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="wcos-gate-engine")
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(self.gate_pool, self._start_gate_engine)
         path = self.cfg.gate_socket
+        parent = os.path.dirname(path) or "/"
+        # Refuse symlinked parent directory (fail closed, matching wcos_broker.serve).
+        pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        os.close(pfd)
         try:
-            os.unlink(path)
+            st = os.lstat(path)
         except FileNotFoundError:
-            pass
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode):
+                raise OSError(f"gate_socket path exists and is not a socket: {path}")
+            os.unlink(path)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        srv.bind(path)
-        os.chmod(path, 0o600)
-        srv.listen(64)
-        srv.setblocking(False)
+        try:
+            srv.bind(path)
+            os.chmod(path, 0o600)
+            srv.listen(64)
+            srv.setblocking(False)
+        except BaseException:
+            srv.close()
+            try:
+                if os.path.lexists(path) and stat.S_ISSOCK(os.lstat(path).st_mode):
+                    os.unlink(path)
+            except OSError:
+                pass
+            raise
+        loop = asyncio.get_running_loop()
         self._gate_server = srv
         self._gate_sock_path = path
         self._gate_task = loop.create_task(self._gate_accept_loop(srv))
+        wb.log(f"GATE-SOCKET listening path={wb.printable(path, 160)}")
+
+    async def _close_gate_socket(self) -> None:
+        await self._close_gate_socket()
 
     def _start_gate_engine(self) -> None:
         if self.gate_engine is None:
@@ -1209,6 +1234,8 @@ class SecurityService:
             if changed:
                 return {"v": ipc.PROTO, "verdict": "error", "defs_version": self.defs_version}
             try:
+                if self.gate_engine.proc is None:
+                    self.gate_engine.start()
                 eng = self.gate_engine.scan_fd(mfd, "gate-open")
             except wb.BrokerError:
                 try:
@@ -1403,7 +1430,7 @@ class SecurityService:
                         break                       # the rollback has started the engine on the older set
             return self.defs_version
         v = await self._in_pool(work)
-        if self.gate_engine is not None and self.gate_pool is not None:
+        if self.gate_engine is not None and self.gate_pool is not None and self.gate_engine.proc is not None:
             def _reload_gate():
                 self.gate_engine.close()
                 self._start_gate_engine()

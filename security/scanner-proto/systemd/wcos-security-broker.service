@@ -48,6 +48,10 @@ UMask=0077
 # Saved detection record for GetStatus: /var/lib/wcos-sec, root only, created at start if missing.
 StateDirectory=wcos-sec
 StateDirectoryMode=0700
+# Private AF_UNIX scan socket for DN-0005 wcos-open-gate.service (/run/wcos-sec/gate.sock).
+RuntimeDirectory=wcos-sec
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 # The broker is a system service, not an app: it stays in system.slice, never in wcos.slice
 # or an app-<id>.scope.
 Slice=system.slice

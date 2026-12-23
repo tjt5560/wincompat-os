@@ -9,5 +9,6 @@
   "engine_timeout": 20.0,
   "cache_entries": 4096,
   "defs_store_dir": "/var/lib/wcos/security/definitions",
-  "defs_keys_dir": "/usr/lib/wcos/security/keys"
+  "defs_keys_dir": "/usr/lib/wcos/security/keys",
+  "gate_socket": "/run/wcos-sec/gate.sock"
 }
