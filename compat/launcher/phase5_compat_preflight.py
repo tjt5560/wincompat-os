@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Unified host-only Phase 5 offline compatibility preflight runner.
+
+Zero network imports. Wires together:
+  1. compat/launcher/firstboot_migrate.py  (read-only Windows user-data inspection + core 5-app Wine prefix)
+  2. compat/launcher/live_compat_check.py  (binfmt_misc, offline Wine prefix & .exe/.msi associations, 3 scenarios)
+  3. compat/apps/tester_bundle.py          (compat_gate.py + deterministic Live-USB Tester Bundle + SHA-256 verify)
+
+Emits structured, secret-free, zero-PII evidence JSON (schema: wcos-phase5-compat-preflight-v1)
+with atomic 0600 O_NOFOLLOW writes refusing /dev, /proc, /sys, and symlinks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import tempfile
+from typing import Any
+
+SCHEMA_VERSION = "wcos-phase5-compat-preflight-v1"
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEFAULT_BINFMT = REPO_ROOT / "kernel" / "systemd-image" / "wine" / "wcos-wine.binfmt.conf"
+DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
+DEFAULT_CORPUS = REPO_ROOT / "compat" / "apps" / "corpus.toml"
+DEFAULT_STATUS_DOC = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_STATUS.md"
+
+FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _load_module(name: str, path: pathlib.Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load module {name} from {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _check_safe_output_path(path: pathlib.Path) -> None:
+    s = str(path)
+    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+        if s == prefix or s.startswith(prefix + "/"):
+            raise ValueError(f"refusing system path: {path}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink output path: {path}")
+    if path.exists() and path.is_dir():
+        raise ValueError(f"output path is a directory: {path}")
+
+
+def _make_synthetic_readonly_windows_profile(root: pathlib.Path) -> pathlib.Path:
+    """Create a minimal read-only (0o555) synthetic Windows profile fixture for self-contained dry runs."""
+    prof = root / "SyntheticProfile"
+    for sub in ("Documents", "Pictures", "Downloads"):
+        d = prof / sub
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "sample.dat").write_bytes(b"wcos-fixture")
+    for p in sorted(prof.rglob("*"), reverse=True):
+        os.chmod(p, 0o444 if p.is_file() else 0o555)
+    os.chmod(prof, 0o555)
+    return prof
+
+
+def _restore_writable(root: pathlib.Path) -> None:
+    if not root.exists():
+        return
+    for p in sorted(root.rglob("*")):
+        try:
+            os.chmod(p, 0o700 if p.is_dir() else 0o600)
+        except OSError:
+            pass
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+
+
+def run_phase5_compat_preflight(
+    *,
+    windows_profile_dir: pathlib.Path | None = None,
+    bundle_out_dir: pathlib.Path | None = None,
+    binfmt_path: pathlib.Path = DEFAULT_BINFMT,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+    corpus_path: pathlib.Path = DEFAULT_CORPUS,
+    status_doc_path: pathlib.Path = DEFAULT_STATUS_DOC,
+) -> dict[str, Any]:
+    """Run all Phase 5 offline compat checks and return structured evidence JSON."""
+    fbm = _load_module("firstboot_migrate", REPO_ROOT / "compat" / "launcher" / "firstboot_migrate.py")
+    lcc = _load_module("live_compat_check", REPO_ROOT / "compat" / "launcher" / "live_compat_check.py")
+    tb = _load_module("tester_bundle", REPO_ROOT / "compat" / "apps" / "tester_bundle.py")
+
+    errors: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="wcos-p5-compat-") as td:
+        td_path = pathlib.Path(td)
+        synthetic_prof: pathlib.Path | None = None
+        try:
+            prof_dir = windows_profile_dir
+            if prof_dir is None:
+                synthetic_prof = _make_synthetic_readonly_windows_profile(td_path / "win")
+                prof_dir = synthetic_prof
+
+            # 1. Read-only Windows user-data inspection + core 5-app offline Wine prefix
+            migrate_res = fbm.build_firstboot_handoff(
+                windows_profile_dir=prof_dir,
+                compat_center_path=compat_center_path,
+            )
+            if not migrate_res.get("ok"):
+                errors.extend(f"firstboot_migrate: {e}" for e in migrate_res.get("errors", []))
+
+            # 2. binfmt_misc + offline Wine prefix & .exe/.msi associations + 3 tester scenarios
+            live_res = lcc.run_all_checks(
+                binfmt_path=binfmt_path,
+                compat_center_path=compat_center_path,
+            )
+            if not live_res.get("ok"):
+                errors.extend(f"live_compat_check: {e}" for e in live_res.get("errors", []))
+
+            # 3. compat_gate.py + deterministic Live-USB Tester Bundle staging & SHA-256 verification
+            target_bundle_dir = bundle_out_dir if bundle_out_dir is not None else (td_path / "tester-bundle")
+            stage_res = tb.stage_tester_bundle(
+                target_bundle_dir,
+                corpus_path=corpus_path,
+                compat_center_path=compat_center_path,
+                status_doc_path=status_doc_path,
+            )
+            if not stage_res.get("ok"):
+                errors.extend(f"tester_bundle.stage: {e}" for e in stage_res.get("errors", []))
+                verify_res: dict[str, Any] = {"ok": False, "verified_files": [], "errors": ["stage failed"]}
+            else:
+                verify_res = tb.verify_tester_bundle(target_bundle_dir)
+                if not verify_res.get("ok"):
+                    errors.extend(f"tester_bundle.verify: {e}" for e in verify_res.get("errors", []))
+        finally:
+            if synthetic_prof is not None:
+                _restore_writable(synthetic_prof)
+
+    win_data = migrate_res.get("windows_user_data", {})
+    wine_pfx = migrate_res.get("wine_prefix", {})
+    scenarios = live_res.get("scenarios", {})
+    folders_present = sorted(
+        k for k, v in win_data.get("folders", {}).items() if isinstance(v, dict) and v.get("present")
+    )
+    suppressed = list(wine_pfx.get("offline_dlls_suppressed", []))
+    core_families = sorted(wine_pfx.get("core_apps", {}).keys())
+
+    # Strip local absolute paths from evidence so output stays strictly clean-room / portable.
+    return {
+        "schema": SCHEMA_VERSION,
+        "ok": len(errors) == 0,
+        "offline_only": True,
+        "checks": {
+            "windows_user_data_readonly": {
+                "ok": bool(win_data.get("ok")),
+                "read_only_verified": bool(win_data.get("read_only")) and not bool(win_data.get("ntfs_modified")),
+                "folders_found": folders_present,
+                "total_files": int(win_data.get("totals", {}).get("files", 0)),
+                "total_bytes": int(win_data.get("totals", {}).get("bytes", 0)),
+            },
+            "wine_prefix_and_core_corpus": {
+                "ok": bool(wine_pfx.get("ok")),
+                "network_downloads_suppressed": all(d in suppressed for d in ("mscoree", "mshtml", "winemenubuilder.exe")),
+                "core_corpus_verified": core_families,
+            },
+            "launcher_and_binfmt": {
+                "ok": bool(live_res.get("ok")),
+                "binfmt_ok": bool(live_res.get("binfmt", {}).get("ok")),
+                "firstboot_associations_ok": bool(live_res.get("firstboot", {}).get("ok")),
+                "scenarios_passed": sum(
+                    1 for v in scenarios.values() if isinstance(v, dict) and v.get("try_anyway_via") == "wcos-run"
+                ),
+                "scenarios_total": len(scenarios),
+            },
+            "tester_bundle_integrity": {
+                "ok": bool(stage_res.get("ok") and verify_res.get("ok")),
+                "compat_center_entries": int(stage_res.get("entry_count", 0)),
+                "verified_files": sorted(verify_res.get("verified_files", [])),
+                "sha256": dict(sorted(stage_res.get("files", {}).items())),
+            },
+        },
+        "errors": errors,
+    }
+
+
+def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -> None:
+    """Atomically write evidence JSON with mode 0600 and O_NOFOLLOW."""
+    _check_safe_output_path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(evidence, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(str(tmp), str(out_path))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Run unified Phase 5 offline compatibility preflight checks.")
+    ap.add_argument("--windows-profile", type=pathlib.Path, default=None, help="Optional Windows profile dir")
+    ap.add_argument("--bundle-dir", type=pathlib.Path, default=None, help="Optional dir to keep staged tester bundle")
+    ap.add_argument("--out", type=pathlib.Path, default=None, help="Write 0600 evidence JSON to this path")
+    ap.add_argument("--json", action="store_true", help="Print full evidence JSON to stdout")
+    args = ap.parse_args(argv)
+
+    ev = run_phase5_compat_preflight(
+        windows_profile_dir=args.windows_profile,
+        bundle_out_dir=args.bundle_dir,
+    )
+    if args.out is not None:
+        write_preflight_evidence(ev, args.out)
+
+    if args.json:
+        print(json.dumps(ev, indent=2, sort_keys=True))
+    else:
+        verdict = "PASS" if ev["ok"] else "FAIL"
+        c = ev["checks"]
+        print(
+            f"PHASE5-COMPAT-PREFLIGHT: {verdict} "
+            f"(win_ro={c['windows_user_data_readonly']['ok']}, "
+            f"prefix={c['wine_prefix_and_core_corpus']['ok']}, "
+            f"launcher={c['launcher_and_binfmt']['ok']}, "
+            f"bundle={c['tester_bundle_integrity']['ok']}, "
+            f"errors={len(ev['errors'])})"
+        )
+        for err in ev["errors"]:
+            print(f"  - {err}", file=sys.stderr)
+    return 0 if ev["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
