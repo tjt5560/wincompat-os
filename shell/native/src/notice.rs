@@ -27,7 +27,7 @@ pub struct Notice {
 
 pub struct Notices {
     app: gtk::Application,
-    edge: Edge,
+    edge: Cell<Edge>,
     rtl: bool,
     waiting: RefCell<VecDeque<Notice>>,
     window: RefCell<Option<gtk::ApplicationWindow>>,
@@ -39,13 +39,21 @@ impl Notices {
     pub fn new(app: &gtk::Application, edge: Edge, rtl: bool) -> Rc<Notices> {
         Rc::new(Notices {
             app: app.clone(),
-            edge,
+            edge: Cell::new(edge),
             rtl,
             waiting: RefCell::default(),
             window: RefCell::default(),
             current: Cell::new(0),
             current_card: RefCell::default(),
         })
+    }
+
+    /// Move future and currently displayed notices to follow a taskbar edge change.
+    pub fn set_edge(&self, edge: Edge) {
+        self.edge.set(edge);
+        if let Some(win) = self.window.borrow().as_ref() {
+            apply_notice_anchors(win, edge, self.rtl);
+        }
     }
 
     pub fn show(self: &Rc<Self>, notice: Notice) {
@@ -101,17 +109,7 @@ impl Notices {
         } else {
             KeyboardMode::None
         });
-        let side = if self.edge.vertical() {
-            LsEdge::Bottom
-        } else if self.rtl {
-            LsEdge::Left
-        } else {
-            LsEdge::Right
-        };
-        for e in [crate::ls_edge(self.edge), side] {
-            win.set_anchor(e, true);
-            win.set_margin(e, START_GAP);
-        }
+        apply_notice_anchors(&win, self.edge.get(), self.rtl);
 
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         body.set_margin_start(14);
@@ -151,5 +149,17 @@ impl Notices {
         }
         win.set_child(Some(&body));
         win
+    }
+}
+
+fn apply_notice_anchors(win: &gtk::ApplicationWindow, edge: Edge, rtl: bool) {
+    for all in [LsEdge::Bottom, LsEdge::Top, LsEdge::Left, LsEdge::Right] {
+        win.set_anchor(all, false);
+        win.set_margin(all, 0);
+    }
+    let side = crate::ls_edge(edge.notice_side(rtl));
+    for e in [crate::ls_edge(edge), side] {
+        win.set_anchor(e, true);
+        win.set_margin(e, START_GAP);
     }
 }

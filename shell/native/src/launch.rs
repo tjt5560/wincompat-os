@@ -63,6 +63,11 @@ impl Launcher {
         })
     }
 
+    /// Update notice placement when the taskbar moves to another screen edge.
+    pub fn set_edge(&self, edge: Edge) {
+        self.notices.set_edge(edge);
+    }
+
     /// False if it couldn't be started. The user has been told by then.
     pub fn open(self: &Rc<Self>, app: &App) -> bool {
         let result = if app.command.is_some() {

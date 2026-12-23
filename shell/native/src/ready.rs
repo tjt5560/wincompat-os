@@ -2,7 +2,7 @@
 //! Ready lines for the screenshot test (testing/smoke/desktop_screenshot.py and
 //! desktop_window.py), physical pixels.
 
-use crate::geometry::Rect;
+use crate::geometry::{Edge, Rect};
 use crate::theme::Theme;
 use std::io::Write;
 
@@ -27,12 +27,20 @@ pub fn theme_line(theme: Theme) -> String {
     format!("WCOS-SHELL-THEME {}", theme.name())
 }
 
+pub fn edge_line(edge: Edge) -> String {
+    format!("WCOS-SHELL-EDGE {}", edge.name())
+}
+
 pub fn emit(part: Part, r: Rect) {
     print(&ready_line(part, r));
 }
 
 pub fn emit_theme(theme: Theme) {
     print(&theme_line(theme));
+}
+
+pub fn emit_edge(edge: Edge) {
+    print(&edge_line(edge));
 }
 
 /// Print a line and flush, so a reader of the serial console sees it at once.
@@ -75,5 +83,7 @@ mod tests {
             "WCOS-SHELL-CLOSE-ITEM 0 748 1280 52"
         );
         assert_eq!(theme_line(Theme::GlassSilk), "WCOS-SHELL-THEME glass-silk");
+        assert_eq!(edge_line(Edge::Top), "WCOS-SHELL-EDGE top");
+        assert_eq!(edge_line(Edge::Left), "WCOS-SHELL-EDGE left");
     }
 }

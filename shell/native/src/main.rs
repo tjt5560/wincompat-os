@@ -90,6 +90,41 @@ fn after_next_paint(w: &impl IsA<gtk::Widget>, done: impl Fn() + 'static) {
     });
 }
 
+fn menu_position(edge: Edge) -> gtk::PositionType {
+    match edge.menu_side() {
+        Edge::Top => gtk::PositionType::Top,
+        Edge::Bottom => gtk::PositionType::Bottom,
+        Edge::Right => gtk::PositionType::Right,
+        Edge::Left => gtk::PositionType::Left,
+    }
+}
+
+fn apply_bar_edge(bar: &gtk::ApplicationWindow, edge: Edge) {
+    let a = edge.bar_anchors();
+    bar.set_anchor(LsEdge::Bottom, a.bottom);
+    bar.set_anchor(LsEdge::Top, a.top);
+    bar.set_anchor(LsEdge::Left, a.left);
+    bar.set_anchor(LsEdge::Right, a.right);
+    let thick = edge.thickness();
+    bar.set_exclusive_zone(thick);
+    if edge.vertical() {
+        bar.set_size_request(thick, -1);
+        bar.set_default_size(thick, -1);
+    } else {
+        bar.set_size_request(-1, thick);
+        bar.set_default_size(-1, thick);
+    }
+}
+
+fn apply_start_anchors(win: &gtk::ApplicationWindow, edge: Edge, rtl: bool) {
+    for all in [LsEdge::Bottom, LsEdge::Top, LsEdge::Left, LsEdge::Right] {
+        win.set_anchor(all, false);
+        win.set_margin(all, 0);
+    }
+    win.set_anchor(ls_edge(edge), true);
+    win.set_anchor(ls_edge(edge.start_side(rtl)), true);
+}
+
 /// The menu for window buttons: a popover with one entry, opening away from the screen edge.
 fn build_menu(edge: Edge, parent: &gtk::Box) -> (gtk::Popover, gtk::Button) {
     let close = gtk::Button::builder()
@@ -101,12 +136,7 @@ fn build_menu(edge: Edge, parent: &gtk::Box) -> (gtk::Popover, gtk::Button) {
         .accessible_role(gtk::AccessibleRole::Menu)
         .has_arrow(false)
         .child(&close)
-        .position(match edge {
-            Edge::Bottom => gtk::PositionType::Top,
-            Edge::Top => gtk::PositionType::Bottom,
-            Edge::Left => gtk::PositionType::Right,
-            Edge::Right => gtk::PositionType::Left,
-        })
+        .position(menu_position(edge))
         .build();
     menu.add_css_class("wcos-menu");
     menu.set_parent(parent);
@@ -114,13 +144,16 @@ fn build_menu(edge: Edge, parent: &gtk::Box) -> (gtk::Popover, gtk::Button) {
 }
 
 struct Shell {
-    edge: Edge,
+    edge: Cell<Edge>,
     rtl: bool,
     bar: gtk::ApplicationWindow,
+    row: gtk::Box,
+    start_text: gtk::Label,
     pinned_box: gtk::Box,
     pinned_sep: gtk::Box,
     pinned_ids: RefCell<Vec<String>>,
     tasks: gtk::Box,
+    scroll: gtk::ScrolledWindow,
     security_btn: gtk::Button,
     security_label: gtk::Label,
     security_client: Rc<security_status::SecurityClient>,
@@ -157,7 +190,7 @@ impl Shell {
     fn bar_rect(&self) -> Option<Rect> {
         let (mx, my, mw, mh, scale) = self.monitor_geometry(&self.bar)?;
         Some(geometry::taskbar_rect(
-            self.edge,
+            self.edge.get(),
             mx,
             my,
             mw,
@@ -186,11 +219,18 @@ impl Shell {
         let start = self.start.borrow().clone()?;
         let (mx, my, mw, mh, scale) = self.monitor_geometry(&start)?;
         let bar = self.bar_rect()?;
-        let mut place = geometry::start_placement(self.edge, mw, mh);
+        let mut place = geometry::start_placement(self.edge.get(), mw, mh);
         // Report the size it was drawn at, which can be larger if the content needs more room.
         (place.width, place.height) = (start.width(), start.height());
         Some(geometry::start_rect(
-            self.edge, self.rtl, bar, mx, my, mw, place, scale,
+            self.edge.get(),
+            self.rtl,
+            bar,
+            mx,
+            my,
+            mw,
+            place,
+            scale,
         ))
     }
 
@@ -215,7 +255,7 @@ impl Shell {
 
     fn update_security_indicator(&self, state: &security_status::ClientState) {
         let ind = security_status::taskbar_indicator(state, security_panel::now_unix());
-        let text = if self.edge.vertical() {
+        let text = if self.edge.get().vertical() {
             ind.compact_label
         } else {
             ind.label
@@ -334,7 +374,7 @@ impl Shell {
             h: mh,
         };
         Some(geometry::popup_item_rect(
-            self.edge,
+            self.edge.get(),
             mon,
             (self.bar.width(), self.bar.height()),
             (
@@ -349,27 +389,21 @@ impl Shell {
 
     /// The screen edge Start sits against, besides the taskbar.
     fn start_side(&self) -> LsEdge {
-        if self.edge.vertical() {
-            LsEdge::Top
-        } else if self.rtl {
-            LsEdge::Right
-        } else {
-            LsEdge::Left
-        }
+        ls_edge(self.edge.get().start_side(self.rtl))
     }
 
     /// Fit Start to the screen as it is now; the scale may have changed since it was last open.
     fn place_start(&self, win: &gtk::ApplicationWindow) {
         let place = self
             .monitor_geometry(&self.bar)
-            .map(|(_, _, mw, mh, _)| geometry::start_placement(self.edge, mw, mh))
+            .map(|(_, _, mw, mh, _)| geometry::start_placement(self.edge.get(), mw, mh))
             .unwrap_or(geometry::StartPlacement {
                 width: geometry::START_WIDTH,
                 height: geometry::START_HEIGHT,
                 gap: geometry::START_GAP,
                 side_margin: geometry::START_GAP,
             });
-        win.set_margin(ls_edge(self.edge), place.gap);
+        win.set_margin(ls_edge(self.edge.get()), place.gap);
         win.set_margin(self.start_side(), place.side_margin);
         win.set_default_size(place.width, place.height);
     }
@@ -391,9 +425,7 @@ impl Shell {
         win.set_title(Some("Start"));
         win.init_layer_shell();
         win.set_layer(Layer::Top);
-        let side = self.start_side();
-        win.set_anchor(ls_edge(self.edge), true);
-        win.set_anchor(side, true);
+        apply_start_anchors(&win, self.edge.get(), self.rtl);
         win.set_keyboard_mode(KeyboardMode::OnDemand);
         win.set_namespace(Some("wcos-start"));
 
@@ -464,7 +496,74 @@ impl Shell {
         });
     }
 
-    /// Apply a changed theme while running. The taskbar's edge is still read only at start.
+    /// Move the taskbar (and its popups, Start menu, and notices) to another screen edge live.
+    fn set_edge(self: &Rc<Self>, edge: Edge) {
+        if self.edge.get() == edge {
+            return;
+        }
+        self.edge.set(edge);
+        self.menu.popdown();
+        self.menu.set_position(menu_position(edge));
+
+        let vertical = edge.vertical();
+        let dir = if vertical {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        apply_bar_edge(&self.bar, edge);
+
+        self.row.set_orientation(dir);
+        self.start_text.set_visible(!vertical);
+        self.pinned_box.set_orientation(dir);
+        self.pinned_sep.set_orientation(dir);
+        self.tasks.set_orientation(dir);
+        self.tasks.set_hexpand(!vertical);
+        self.tasks.set_vexpand(vertical);
+        self.scroll.set_policy(
+            if vertical {
+                gtk::PolicyType::Never
+            } else {
+                gtk::PolicyType::Automatic
+            },
+            if vertical {
+                gtk::PolicyType::Automatic
+            } else {
+                gtk::PolicyType::Never
+            },
+        );
+        self.scroll.set_hexpand(!vertical);
+        self.scroll.set_vexpand(vertical);
+        if vertical {
+            self.security_btn.set_halign(gtk::Align::Center);
+            self.security_btn.set_valign(gtk::Align::Fill);
+        } else {
+            self.security_btn.set_halign(gtk::Align::Fill);
+            self.security_btn.set_valign(gtk::Align::Center);
+        }
+
+        self.rebuild_pinned();
+        self.update_security_indicator(&self.security_client.state());
+        self.launcher.set_edge(edge);
+
+        if let Some(start_win) = self.start.borrow().clone() {
+            apply_start_anchors(&start_win, edge, self.rtl);
+            self.place_start(&start_win);
+            if start_win.is_visible() {
+                self.announce_start(&start_win);
+            }
+        }
+
+        let me = self.clone();
+        after_redraw(&self.bar, move || {
+            if me.edge.get() == edge {
+                ready::emit_edge(edge);
+                me.announce_bar(None);
+            }
+        });
+    }
+
+    /// Apply changed theme, pinned apps, and taskbar screen edge while running.
     fn watch_settings(self: &Rc<Self>) {
         let file = gio::File::for_path(settings_path());
         let monitor =
@@ -489,6 +588,9 @@ impl Shell {
                 if next.theme != me.theme.get() {
                     me.show_theme(next.theme);
                 }
+                if next.taskbar != me.edge.get() {
+                    me.set_edge(next.taskbar);
+                }
                 if next.pinned != *me.pinned_ids.borrow() {
                     *me.pinned_ids.borrow_mut() = next.pinned;
                     me.rebuild_pinned();
@@ -508,7 +610,7 @@ impl Shell {
             .collect();
         let ids = self.pinned_ids.borrow().clone();
         let items = pinned::resolve_pinned(&ids, &installed);
-        let vertical = self.edge.vertical();
+        let vertical = self.edge.get().vertical();
         self.pinned_box.set_visible(!items.is_empty());
         self.pinned_sep.set_visible(!items.is_empty());
         for item in items {
@@ -643,25 +745,9 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     }
     bar.set_layer(Layer::Top);
     let vertical = edge.vertical();
-    let thick = edge.thickness();
-    bar.set_anchor(ls_edge(edge), true);
-    bar.set_anchor(if vertical { LsEdge::Top } else { LsEdge::Left }, true);
-    bar.set_anchor(
-        if vertical {
-            LsEdge::Bottom
-        } else {
-            LsEdge::Right
-        },
-        true,
-    );
-    bar.set_exclusive_zone(thick);
+    apply_bar_edge(&bar, edge);
     bar.set_keyboard_mode(KeyboardMode::OnDemand);
     bar.set_namespace(Some("wcos-taskbar"));
-    if vertical {
-        bar.set_default_size(thick, -1);
-    } else {
-        bar.set_default_size(-1, thick);
-    }
 
     let dir = if vertical {
         gtk::Orientation::Vertical
@@ -679,9 +765,9 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     mark.set_widget_name("wcos-start-mark");
     mark.set_valign(gtk::Align::Center);
     sb.append(&mark);
-    if !vertical {
-        sb.append(&gtk::Label::new(Some("Start")));
-    }
+    let start_text = gtk::Label::new(Some("Start"));
+    start_text.set_visible(!vertical);
+    sb.append(&start_text);
     start_btn.set_child(Some(&sb));
     label_accessible(&start_btn, "Start");
     start_btn.set_tooltip_text(Some("Start"));
@@ -744,13 +830,16 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     let security_panel = security_panel::SecurityPanel::new(app, security_client.clone());
 
     let shell = Rc::new(Shell {
-        edge,
+        edge: Cell::new(edge),
         rtl,
         bar: bar.clone(),
+        row: row.clone(),
+        start_text,
         pinned_box,
         pinned_sep,
         pinned_ids: RefCell::new(cfg.pinned.clone()),
         tasks,
+        scroll,
         security_btn: security_btn.clone(),
         security_label,
         security_client: security_client.clone(),

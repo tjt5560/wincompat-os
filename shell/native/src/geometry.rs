@@ -27,6 +27,16 @@ impl Edge {
         matches!(self, Edge::Left | Edge::Right)
     }
 
+    /// Canonical lowercase name for config files and ready lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            Edge::Bottom => "bottom",
+            Edge::Top => "top",
+            Edge::Left => "left",
+            Edge::Right => "right",
+        }
+    }
+
     /// Thickness of the bar and its exclusive zone, logical pixels (mockup: 52 px, 64 px vertical).
     pub fn thickness(self) -> i32 {
         if self.vertical() {
@@ -35,6 +45,77 @@ impl Edge {
             52
         }
     }
+
+    /// Layer-shell anchors for a taskbar spanning this screen edge.
+    pub fn bar_anchors(self) -> BarAnchors {
+        match self {
+            Edge::Bottom => BarAnchors {
+                bottom: true,
+                top: false,
+                left: true,
+                right: true,
+            },
+            Edge::Top => BarAnchors {
+                bottom: false,
+                top: true,
+                left: true,
+                right: true,
+            },
+            Edge::Left => BarAnchors {
+                bottom: true,
+                top: true,
+                left: true,
+                right: false,
+            },
+            Edge::Right => BarAnchors {
+                bottom: true,
+                top: true,
+                left: false,
+                right: true,
+            },
+        }
+    }
+
+    /// Screen edge the Start menu sits against alongside this taskbar edge.
+    pub fn start_side(self, rtl: bool) -> Edge {
+        if self.vertical() {
+            Edge::Top
+        } else if rtl {
+            Edge::Right
+        } else {
+            Edge::Left
+        }
+    }
+
+    /// Screen edge notices sit against alongside this taskbar edge (opposite Start).
+    pub fn notice_side(self, rtl: bool) -> Edge {
+        if self.vertical() {
+            Edge::Bottom
+        } else if rtl {
+            Edge::Left
+        } else {
+            Edge::Right
+        }
+    }
+
+    /// Direction a taskbar popover opens (away from the screen edge).
+    pub fn menu_side(self) -> Edge {
+        match self {
+            Edge::Bottom => Edge::Top,
+            Edge::Top => Edge::Bottom,
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+        }
+    }
+}
+
+/// Which of the four screen edges a layer-shell taskbar is anchored to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarAnchors {
+    pub bottom: bool,
+    pub top: bool,
+    pub left: bool,
+    pub right: bool,
 }
 
 /// A rectangle in whole pixels.
@@ -353,5 +434,80 @@ mod tests {
         let bar = taskbar_rect(Edge::Top, 0, 0, 1280, 800, 1280, 52, 1.0);
         let r = start_rect(Edge::Top, false, bar, 0, 0, 1280, p, 1.0);
         assert_eq!(r.y, 58);
+    }
+
+    #[test]
+    fn edge_anchors_sides_and_names_cover_all_four_edges() {
+        for (edge, name, anchors, menu, start_ltr, start_rtl, notice_ltr, notice_rtl) in [
+            (
+                Edge::Bottom,
+                "bottom",
+                BarAnchors {
+                    bottom: true,
+                    top: false,
+                    left: true,
+                    right: true,
+                },
+                Edge::Top,
+                Edge::Left,
+                Edge::Right,
+                Edge::Right,
+                Edge::Left,
+            ),
+            (
+                Edge::Top,
+                "top",
+                BarAnchors {
+                    bottom: false,
+                    top: true,
+                    left: true,
+                    right: true,
+                },
+                Edge::Bottom,
+                Edge::Left,
+                Edge::Right,
+                Edge::Right,
+                Edge::Left,
+            ),
+            (
+                Edge::Left,
+                "left",
+                BarAnchors {
+                    bottom: true,
+                    top: true,
+                    left: true,
+                    right: false,
+                },
+                Edge::Right,
+                Edge::Top,
+                Edge::Top,
+                Edge::Bottom,
+                Edge::Bottom,
+            ),
+            (
+                Edge::Right,
+                "right",
+                BarAnchors {
+                    bottom: true,
+                    top: true,
+                    left: false,
+                    right: true,
+                },
+                Edge::Left,
+                Edge::Top,
+                Edge::Top,
+                Edge::Bottom,
+                Edge::Bottom,
+            ),
+        ] {
+            assert_eq!(edge.name(), name);
+            assert_eq!(Edge::parse(name), Some(edge));
+            assert_eq!(edge.bar_anchors(), anchors);
+            assert_eq!(edge.menu_side(), menu);
+            assert_eq!(edge.start_side(false), start_ltr);
+            assert_eq!(edge.start_side(true), start_rtl);
+            assert_eq!(edge.notice_side(false), notice_ltr);
+            assert_eq!(edge.notice_side(true), notice_rtl);
+        }
     }
 }
