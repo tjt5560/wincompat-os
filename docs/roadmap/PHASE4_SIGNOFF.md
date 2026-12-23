@@ -1,6 +1,6 @@
-# Phase 4 sign-off record (READY FOR SIGN-OFF — 7/7 exits PASS)
+# Phase 4 sign-off record — SIGNED OFF (Coordinator, 2026-12-23)
 
-**Status:** Updated 2026-12-23 (America/Toronto). **Ready for Coordinator sign-off — all 7/7 Phase 4 exit criteria
+**Status:** **SIGNED OFF (Coordinator, 2026-12-23, America/Toronto) — all 7/7 Phase 4 exit criteria
 PASS** (`testing/smoke/phase4_signoff_check.py --run-dir testing/results/phase4-run-20261223-0121` returns
 `PHASE4-SIGNOFF: PASS (7/7 exits)` after `6cd20e0`). Exits 1–6 passed in guest on desktop image `bcc4044e`, and Exit 7
 (`make smoke`) passed cleanly with **81 passed, 0 failed, 0 skipped, 0 timed out** at `78a6cb4`
