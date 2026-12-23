@@ -2,18 +2,20 @@
 //! Shell settings. The file is untrusted input: an unreadable or hostile file falls back to
 //! defaults per key and never stops the shell (M1_SPEC section 6, "Settings are validated input").
 //!
-//! Format: one `key = value` per line, `#` starts a comment. Used: `taskbar`, `theme`.
+//! Format: one `key = value` per line, `#` starts a comment. Used: `taskbar`, `theme`, `pinned`.
 
 use crate::geometry::Edge;
+use crate::pinned;
 use crate::theme::Theme;
 
 /// Largest settings file read, in bytes. Anything longer is ignored as a whole.
 pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub taskbar: Edge,
     pub theme: Theme,
+    pub pinned: Vec<String>,
 }
 
 impl Default for Settings {
@@ -21,6 +23,7 @@ impl Default for Settings {
         Settings {
             taskbar: Edge::Bottom,
             theme: Theme::Aurora,
+            pinned: pinned::default_pinned_ids(),
         }
     }
 }
@@ -42,6 +45,11 @@ pub fn parse(text: &str) -> Settings {
         match key.trim() {
             "taskbar" => s.taskbar = Edge::parse(value).unwrap_or(s.taskbar),
             "theme" => s.theme = Theme::parse(value).unwrap_or(s.theme),
+            "pinned" => {
+                if let Some(ids) = pinned::parse_pinned_ids(value) {
+                    s.pinned = ids;
+                }
+            }
             _ => {}
         }
     }
@@ -103,5 +111,34 @@ mod tests {
         assert_eq!(s.taskbar, Edge::Top);
         let s = with_edge_override(parse("taskbar=left"), Some("nope"));
         assert_eq!(s.taskbar, Edge::Left);
+    }
+
+    #[test]
+    fn pinned_defaults_override_empty_and_hostile() {
+        assert_eq!(parse("").pinned, vec!["wcos-explorer.desktop"]);
+        assert_eq!(
+            parse(
+                "pinned =
+"
+            )
+            .pinned,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse(
+                "pinned = wcos-explorer.desktop, notes.desktop # comment
+"
+            )
+            .pinned,
+            vec!["wcos-explorer.desktop", "notes.desktop"]
+        );
+        assert_eq!(
+            parse(
+                "pinned = ../bad.desktop, ;rm -rf /
+"
+            )
+            .pinned,
+            vec!["wcos-explorer.desktop"]
+        );
     }
 }

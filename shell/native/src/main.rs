@@ -7,7 +7,7 @@
 //! `wcos-shell`                start the taskbar (single instance on the session bus)
 //! `wcos-shell --toggle-start` open or close Start in the running instance
 //!
-//! Not finished: settings and files in search, pinned apps, tray, calendar.
+//! Not finished: settings and files in search, tray, calendar.
 #![forbid(unsafe_code)]
 
 mod apps;
@@ -20,6 +20,7 @@ mod geometry;
 mod json;
 mod launch;
 mod notice;
+mod pinned;
 mod ready;
 mod security_panel;
 mod security_status;
@@ -116,6 +117,9 @@ struct Shell {
     edge: Edge,
     rtl: bool,
     bar: gtk::ApplicationWindow,
+    pinned_box: gtk::Box,
+    pinned_sep: gtk::Box,
+    pinned_ids: RefCell<Vec<String>>,
     tasks: gtk::Box,
     security_btn: gtk::Button,
     security_label: gtk::Label,
@@ -481,13 +485,54 @@ impl Shell {
             let (me, waiting) = (me.clone(), waiting.clone());
             glib::timeout_add_local_once(Duration::from_millis(50), move || {
                 waiting.set(false);
-                let theme = load_settings().theme;
-                if theme != me.theme.get() {
-                    me.show_theme(theme);
+                let next = load_settings();
+                if next.theme != me.theme.get() {
+                    me.show_theme(next.theme);
+                }
+                if next.pinned != *me.pinned_ids.borrow() {
+                    *me.pinned_ids.borrow_mut() = next.pinned;
+                    me.rebuild_pinned();
                 }
             });
         });
         *self.settings_watch.borrow_mut() = Some(monitor);
+    }
+
+    fn rebuild_pinned(self: &Rc<Self>) {
+        while let Some(child) = self.pinned_box.first_child() {
+            self.pinned_box.remove(&child);
+        }
+        let installed: Vec<(String, String)> = start::installed()
+            .into_iter()
+            .map(|a| (a.id, a.name))
+            .collect();
+        let ids = self.pinned_ids.borrow().clone();
+        let items = pinned::resolve_pinned(&ids, &installed);
+        let vertical = self.edge.vertical();
+        self.pinned_box.set_visible(!items.is_empty());
+        self.pinned_sep.set_visible(!items.is_empty());
+        for item in items {
+            let text = pinned::button_label(&item.label, vertical);
+            let label = gtk::Label::new(Some(&text));
+            label.set_use_markup(false);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let btn = gtk::Button::new();
+            btn.set_widget_name(&format!("wcos-pinned-{}", item.id));
+            btn.add_css_class("wcos-pinned-btn");
+            if vertical {
+                btn.set_halign(gtk::Align::Center);
+            } else {
+                btn.set_valign(gtk::Align::Center);
+            }
+            btn.set_child(Some(&label));
+            label_accessible(&btn, &item.label);
+            btn.set_tooltip_text(Some(&item.label));
+            let launcher = self.launcher.clone();
+            btn.connect_clicked(move |_| {
+                launcher.open_pinned(&item);
+            });
+            self.pinned_box.append(&btn);
+        }
     }
 
     /// A window still open some seconds after "Close window" may only be asking to save, so
@@ -642,6 +687,14 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
     start_btn.set_tooltip_text(Some("Start"));
     row.append(&start_btn);
 
+    let pinned_box = gtk::Box::new(dir, 2);
+    pinned_box.set_widget_name("wcos-pinned-apps");
+    row.append(&pinned_box);
+
+    let pinned_sep = gtk::Box::new(dir, 0);
+    pinned_sep.add_css_class("wcos-pinned-sep");
+    row.append(&pinned_sep);
+
     let tasks = gtk::Box::new(dir, 2);
     tasks.set_hexpand(!vertical);
     tasks.set_vexpand(vertical);
@@ -694,6 +747,9 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         edge,
         rtl,
         bar: bar.clone(),
+        pinned_box,
+        pinned_sep,
+        pinned_ids: RefCell::new(cfg.pinned.clone()),
         tasks,
         security_btn: security_btn.clone(),
         security_label,
@@ -713,6 +769,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         settings_watch: RefCell::new(None),
     });
     shell.show_theme(cfg.theme);
+    shell.rebuild_pinned();
     shell.watch_settings();
     shell.update_clock();
     shell.update_security_indicator(&security_client.state());

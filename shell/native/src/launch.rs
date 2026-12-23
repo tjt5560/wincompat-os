@@ -15,6 +15,7 @@ use crate::center::Center;
 use crate::events::{self, Action, Card, Event};
 use crate::geometry::Edge;
 use crate::notice::{Notice, Notices};
+use crate::pinned::PinnedApp;
 use crate::start;
 
 const WCOS_OPEN: &str = "/usr/bin/wcos-open";
@@ -72,6 +73,30 @@ impl Launcher {
         if let Err(e) = &result {
             eprintln!("wcos-shell: can't open {:?}: {e}", app.id);
             self.show(0, events::could_not_open(&app.name), None);
+        }
+        result.is_ok()
+    }
+
+    /// Launch a pinned taskbar app through its desktop entry when installed, or its clean-room
+    /// local fallback binary (dropping `DISPLAY` so it stays native Wayland).
+    pub fn open_pinned(self: &Rc<Self>, pinned: &PinnedApp) -> bool {
+        if let Some(app) = start::installed().into_iter().find(|a| a.id == pinned.id) {
+            return self.open(&app);
+        }
+        let result = match pinned.fallback_exec.as_deref() {
+            Some(exec) => {
+                let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+                launcher.unsetenv("DISPLAY");
+                launcher
+                    .spawn(&[OsStr::new(exec)])
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+            None => Err("its desktop entry is gone".into()),
+        };
+        if let Err(e) = &result {
+            eprintln!("wcos-shell: can't open pinned {:?}: {e}", pinned.id);
+            self.show(0, events::could_not_open(&pinned.label), None);
         }
         result.is_ok()
     }
