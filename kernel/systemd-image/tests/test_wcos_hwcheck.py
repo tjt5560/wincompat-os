@@ -292,7 +292,7 @@ class WcosHwcheckTests(unittest.TestCase):
         self.assertEqual(cp.get("Service", "NoNewPrivileges"), "yes")
         self.assertEqual(cp.get("Service", "ProtectSystem"), "strict")
         self.assertEqual(cp.get("Service", "ProtectHome"), "yes")
-        self.assertEqual(cp.get("Service", "PrivateTmp"), "yes")
+        self.assertEqual(cp.get("Service", "PrivateTmp"), "disconnected")
         self.assertEqual(cp.get("Service", "PrivateNetwork"), "yes")
         self.assertEqual(cp.get("Service", "CapabilityBoundingSet"), "")
         self.assertIn("/run/wcos", cp.get("Service", "ReadWritePaths").split())
