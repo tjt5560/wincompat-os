@@ -1149,3 +1149,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 60
+
+# Phase 4 sign-off evaluator (Exits 1-7) host unit tests.
+[[test]]
+name = "testing.phase4-signoff-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_phase4_signoff_check.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 60
