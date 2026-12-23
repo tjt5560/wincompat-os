@@ -165,8 +165,8 @@ console-mode keep
 editor no
 LOADER_EOF
 
-TRY_CMDLINE="console=ttyS0,115200n8 console=tty0 wcos.live=1 wcos.mode=try wcos.offline=1 quiet"
-INSTALL_CMDLINE="console=ttyS0,115200n8 console=tty0 wcos.live=1 wcos.mode=install wcos.offline=1 quiet"
+TRY_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=try wcos.offline=1 quiet"
+INSTALL_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=install wcos.offline=1 quiet"
 
 cat <<TRY_EOF > "$ESP_STAGE/loader/entries/wcos-try.conf"
 title   Try WCOS without installing
@@ -350,7 +350,6 @@ xorriso -as mkisofs \
   -e "EFI/wcos/efiboot.img" \
   -no-emul-boot \
   -isohybrid-gpt-basdat \
-  -append_partition 2 0xef "$EFI_IMG" \
   -output "$TMP_ISO" \
   "$ISO_ROOT" >/dev/null 2>&1
 
