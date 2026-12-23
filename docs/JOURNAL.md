@@ -504,3 +504,9 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - Extended `shell/native/src/settings.rs` with `combine_buttons`, `show_recommended`, `hide_recent_files`, `Settings::serialize()`, symlink-safe `save_atomic()`, and `clear_recent_history()` (P5).
 - Extended `shell/native/src/windows.rs` with `TaskButton` and `group_for_taskbar()` (P6/P7 combined vs never-combine mode) and wired live `apply_settings_live()` into `main.rs` without restart.
 - Verified: `cargo fmt --check`, `cargo clippy --all-targets --locked --offline -j2 -- -D warnings`, 197/197 Rust tests OK, `SHELL-QUIET-TEXT: PASS`, `SHELL-QUIET: PASS` (0 network attempts), headless `labwc` live `--show-personalization` + Aurora/Glass Silk/Dusk Ridges + Bottom/Left/Bottom transitions PASS, `privacy_lint.py` 0 hits, `gitleaks` 0 leaks. Did not cut a new handoff binary yet.
+
+### 2026-12-23 — Shell: P13 fallback-font layout test & wcos-shell-ab420ec handoff (ab420ec)
+- Cleaned up leftover headless `labwc`/`wcos-shell`/`dbus-daemon` processes (`0` remaining).
+- Added `shell/native/tests/test_p13_fallback_font.py` (M1_SPEC P13: DejaVu Serif 13 fallback font + `WCOS_SHELL_TIME=23:59` across all 4 taskbar edges + Start open, verifying on-screen bounds, zero overlap, zero GTK/Pango warnings, and process-group cleanup) and wide-glyph truncation unit test in `shell/native/src/text.rs`.
+- Cut release handoff binary `<box>/wcos-shell-build/handoff/wcos-shell-ab420ec` (1786432 B, SHA-256 `886bb0224466664049a024761a9425d1cbc4e4a089d29fb27b76e85c6caf79b5`, first `DT_NEEDED`: `[libgtk4-layer-shell.so.0]`).
+- Verified: `cargo fmt --check`, `cargo clippy`, 199/199 Rust tests OK, `P13-FALLBACK-FONT: PASS` against staged handoff binary, `SHELL-QUIET-TEXT: PASS`, `privacy_lint.py` 0 hits, `gitleaks` 0 leaks.
