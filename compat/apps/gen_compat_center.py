@@ -245,9 +245,11 @@ def desktop_data(corpus):
             "summary": e.get("status_summary") or default[r["tier"]],
             "alternative": alternative(corpus, r, by_id),
         }
+        gpu_meta = gt.gpu_metadata_for_app(e)
         if exe_name:
-            hints = dm.window_hints_for_app(item)
-            mime_types = list(dm.mime_types_for_app(item))
+            merged = {**item, **gpu_meta}
+            hints = dm.window_hints_for_app(merged)
+            mime_types = list(dm.mime_types_for_app(merged))
             wm_class = hints["startup_wm_class"]
             if not wm_class or any(ord(c) < 0x20 or ord(c) == 0x7F for c in wm_class):
                 raise ValueError(f"{r['id']}: invalid startup_wm_class")
@@ -260,8 +262,14 @@ def desktop_data(corpus):
             item["mime_types"] = mime_types
             item["terminal"] = (r["kind"] == "console")
             item["wayland_ready"] = (r["kind"] == "gui" and r["tier"] == "works")
-            rendered = dm.render_desktop_entry(item, f"/opt/wcos/app/{exe_name}")
-            problems = dm.validate_desktop_entry(rendered, {item["id"]: item})
+            merged.update({
+                "startup_wm_class": wm_class,
+                "mime_types": mime_types,
+                "terminal": item["terminal"],
+                "wayland_ready": item["wayland_ready"],
+            })
+            rendered = dm.render_desktop_entry(merged, f"/opt/wcos/app/{exe_name}")
+            problems = dm.validate_desktop_entry(rendered, {merged["id"]: merged})
             if problems:
                 raise ValueError(f"{r['id']}: invalid desktop metadata: {'; '.join(problems)}")
         else:
@@ -269,7 +277,7 @@ def desktop_data(corpus):
             item["mime_types"] = []
             item["terminal"] = (r["kind"] == "console")
             item["wayland_ready"] = False
-        item.update(gt.gpu_metadata_for_app(e))
+        item.update(gpu_meta)
         apps.append(item)
     apps.sort(key=lambda a: (a["name"].casefold(), a["id"]))
     payload = {

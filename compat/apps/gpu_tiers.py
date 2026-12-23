@@ -104,7 +104,7 @@ def gpu_metadata_for_app(entry: dict[str, Any]) -> dict[str, str]:
     """
     app_id = str(entry.get("id", "<unknown>"))
     kind = str(entry.get("kind", "")).strip().lower()
-    explicit_tier = entry.get("gpu_tier")
+    explicit_tier = entry["gpu_tier"] if "gpu_tier" in entry else entry.get("min_gpu_tier")
     explicit_backend = entry.get("d3d_backend")
     explicit_note = entry.get("gpu_fallback_note")
 
