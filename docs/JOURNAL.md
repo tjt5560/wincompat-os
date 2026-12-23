@@ -673,3 +673,20 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - Staged release handoff binary `<box>/wcos-shell-build/handoff/wcos-shell-624d676` (2,166,368 bytes, SHA-256 `2867d640318f43060faa44d97870f375f69993b6346e87a7785a9a9551592cc7`).
 - 06:32 PM ET · Testing — Registered `compat.launcher.firstboot-migrate`, `installer.live-usb-builder-unit`, `compat.tester-bundle-unit`, and `security.installer-security-gate` in `testing/smoke/suite.toml`, and extended `testing/phase5/check_phase5_exits.py` (+ 7 unit tests) to cover all Phase 5 Exits 1–6 (power-loss recovery, A/B rollback policy, OOBE `<= 5` screens / `<= 6` clicks budget, installer security gate, and optional Live-USB `.iso` + `.sha256` verification; `PHASE5-EXITS-1-6-DRYRUN: PASS (6/6 exits)`).
 - 6:36 PM ET · Kernel — Built installer/make_live_iso.sh and installer/tests/test_make_live_iso.py (c0678ff..dcc3404, 42/42 installer tests OK under -W error::ResourceWarning) and produced a real 67,547,136-byte El Torito UEFI + protective-MBR GPT hybrid Live ISO (SHA-256 b099f4d207818420a160b2f71bdfa2ab1c13e65016004cf0d0bac9f9ad51f2de) with Try/Install UEFI boot entries and embedded tester bundle; boot-verified under QEMU OVMF + KVM in both -cdrom (3 s) and raw USB disk (4 s) modes through kernel 7.3.9-wcos to WCOS-BOOT-OK.
+
+### 2026-12-23 18:38 ET — Shell — Post-OOBE Privacy & Updates + Offline About / Live Session in Settings (`8344df1`)
+- **What changed:**
+  - Exposed fail-closed `oobe::load_privacy()` in `shell/native/src/oobe.rs` (symlink, non-regular, size-capped, ADR-0005 default fallback).
+  - Wired `privacy.conf` (`local_username`, `diagnostic_reports`, `security_cloud_lookups`, `location_services`, `anonymous_update_checks`) into `PersonalizationPanel` (`shell/native/src/personalize.rs`) alongside the existing neutral `search_provider` selector, reusing `oobe::DATA_SHARING_ITEMS` and `oobe::UPDATES_ITEM` with expandable `What is sent` disclosures and atomic `0600` symlink-safe persistence via `oobe::save_privacy_atomic()`. `Reset to defaults` restores ADR-0005 privacy defaults while preserving `local_username` and `oobe_completed`.
+  - Added a strictly offline, read-only **About / Live session** section in `PersonalizationPanel` reading `boot_entries.json` (`WCOS_BOOT_ENTRIES_PATH` -> `<config_dir>/boot_entries.json` -> `/etc/wcos/boot_entries.json`, fail-closed on symlinks/non-regular/>32 KiB/corrupt/invalid-slot) showing WCOS version, active theme, session mode, and active A/B slot + security epoch, with graceful `Live session` fallback when absent.
+  - Added 3 Rust unit tests in `personalize.rs` and headless `labwc` live test `shell/native/tests/test_settings_privacy_about_live.py` (Live session fallback, `boot_entries.json` Slot B epoch 2 readout, keyboard privacy toggle + `0600` `privacy.conf` persistence, screenshot verified).
+- **Verification (host-only, no QEMU):**
+  - `cargo fmt --check`: PASS
+  - `cargo clippy --all-targets --locked --offline -j2 -- -D warnings`: PASS (0 warnings)
+  - `cargo test --locked --offline -j2`: PASS (263/263: 115 lib + 14 + 133 bin + 1 integration)
+  - `test_settings_privacy_about_live.py`: `SETTINGS-PRIVACY-ABOUT-LIVE: PASS` (0 GTK/Pango warnings, 0 `AF_INET`/`AF_INET6`, 0 orphans; screenshot verified)
+  - `test_oobe_live.py`: `OOBE-LIVE: PASS`; `test_dpi_keyboard_live.py`: `DPI-KBD-LIVE: PASS`
+  - `shell_quiet.py --scan-only`: `SHELL-QUIET-TEXT: PASS` (3347 strings)
+  - `check_phase5_exits.py --dry-run`: `PHASE5-EXITS-1-6-DRYRUN: PASS (6/6 exits)`
+  - `./testing/privacy/privacy_lint.py --no-gitleaks --rev HEAD`: 0 hits
+- **Staged handoff binary:** `<box>/wcos-shell-build/handoff/wcos-shell-8344df1` (2189176 bytes, SHA-256 `72975f759d45f847f6416c4cdf39c2709edba7b71d9b61c0163d372b9662acd8`).
