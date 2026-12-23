@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -100,6 +100,7 @@ enum JobKind {
 pub struct Explorer {
     win: gtk::ApplicationWindow,
     address: gtk::Entry,
+    search: gtk::SearchEntry,
     back: gtk::Button,
     forward: gtk::Button,
     up: gtk::Button,
@@ -271,6 +272,11 @@ impl Explorer {
         toolbar.append(&forward);
         toolbar.append(&up);
         toolbar.append(&address);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search this folder"));
+        search.set_width_chars(22);
+        search.update_property(&[gtk::accessible::Property::Label("Search this folder")]);
+        toolbar.append(&search);
 
         let places = gtk::ListBox::new();
         places.add_css_class("wcos-places");
@@ -340,6 +346,7 @@ impl Explorer {
         let this = Rc::new(Explorer {
             win,
             address,
+            search,
             back,
             forward,
             up,
@@ -428,14 +435,118 @@ impl Explorer {
         col
     }
 
-    fn add_columns(&self) {
-        let name_col = Self::column("Name", true, SortBy::Name, |r| {
-            if r.is_dir {
-                format!("{}  (folder)", r.name)
+    fn name_column(self: &Rc<Self>) -> gtk::ColumnViewColumn {
+        let factory = gtk::SignalListItemFactory::new();
+        let me_setup = self.clone();
+        factory.connect_setup(move |_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let label = gtk::Label::new(None);
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            label.set_use_markup(false);
+
+            let drag = gtk::DragSource::new();
+            drag.set_actions(gdk::DragAction::MOVE | gdk::DragAction::COPY);
+            let me = me_setup.clone();
+            let item_weak = item.downgrade();
+            drag.connect_prepare(move |_, _, _| {
+                if me.in_trash() {
+                    return None;
+                }
+                let item = item_weak.upgrade()?;
+                let obj = item.item()?;
+                let obj = obj.downcast_ref::<glib::BoxedAnyObject>()?;
+                let dragged = obj.borrow::<Row>().path.clone();
+                if dragged.as_os_str().is_empty() {
+                    return None;
+                }
+                let selected: Vec<PathBuf> = me.selected().into_iter().map(|r| r.path).collect();
+                let paths = if selected.iter().any(|p| p == &dragged) {
+                    selected
+                } else {
+                    vec![dragged]
+                };
+                Some(file_list_provider(&paths))
+            });
+            label.add_controller(drag);
+
+            let drop_target = gtk::DropTarget::new(
+                gdk::FileList::static_type(),
+                gdk::DragAction::MOVE | gdk::DragAction::COPY,
+            );
+            let me = me_setup.clone();
+            let item_weak = item.downgrade();
+            drop_target.connect_drop(move |target, value, _, _| {
+                if me.in_trash() {
+                    return false;
+                }
+                let Some(item) = item_weak.upgrade() else {
+                    return false;
+                };
+                let Some(obj) = item.item() else {
+                    return false;
+                };
+                let Some(obj) = obj.downcast_ref::<glib::BoxedAnyObject>() else {
+                    return false;
+                };
+                let row = obj.borrow::<Row>().clone();
+                if !row.is_dir || row.path.as_os_str().is_empty() {
+                    return false;
+                }
+                let Ok(list) = value.get::<gdk::FileList>() else {
+                    return false;
+                };
+                let paths = local_paths_from_file_list(&list);
+                let copy = target
+                    .current_drop()
+                    .map(|d| d.actions() == gdk::DragAction::COPY)
+                    .unwrap_or(false);
+                me.handle_drop(paths, row.path, copy)
+            });
+            label.add_controller(drop_target);
+
+            item.set_child(Some(&label));
+        });
+        factory.connect_bind(move |_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let (Some(obj), Some(child)) = (item.item(), item.child()) else {
+                return;
+            };
+            let (Some(obj), Some(label)) = (
+                obj.downcast_ref::<glib::BoxedAnyObject>(),
+                child.downcast_ref::<gtk::Label>(),
+            ) else {
+                return;
+            };
+            let row = obj.borrow::<Row>();
+            if row.is_dir {
+                label.set_text(&format!("{}  (folder)", row.name));
             } else {
-                r.name.clone()
+                label.set_text(&row.name);
             }
         });
+        let sorter = gtk::CustomSorter::new(move |a, b| {
+            let (Some(a), Some(b)) = (
+                a.downcast_ref::<glib::BoxedAnyObject>(),
+                b.downcast_ref::<glib::BoxedAnyObject>(),
+            ) else {
+                return gtk::Ordering::Equal;
+            };
+            let (ra, rb) = (a.borrow::<Row>(), b.borrow::<Row>());
+            compare_rows(&ra, &rb, SortBy::Name).into()
+        });
+        let col = gtk::ColumnViewColumn::new(Some("Name"), Some(factory));
+        col.set_expand(true);
+        col.set_sorter(Some(&sorter));
+        col
+    }
+
+    fn add_columns(self: &Rc<Self>) {
+        let name_col = self.name_column();
         self.view.append_column(&name_col);
         self.view
             .append_column(&Self::column("Size", false, SortBy::Size, |r| {
@@ -473,9 +584,39 @@ impl Explorer {
             row.set_child(Some(&label));
             self.places.append(&row);
             let me = self.clone();
+            let click_place = place.clone();
             let gesture = gtk::GestureClick::new();
-            gesture.connect_released(move |_, _, _, _| me.go(place.clone(), true));
+            gesture.connect_released(move |_, _, _, _| me.go(click_place.clone(), true));
             row.add_controller(gesture);
+
+            let drop_target = gtk::DropTarget::new(
+                gdk::FileList::static_type(),
+                gdk::DragAction::MOVE | gdk::DragAction::COPY,
+            );
+            let me = self.clone();
+            drop_target.connect_drop(move |target, value, _, _| {
+                let Ok(list) = value.get::<gdk::FileList>() else {
+                    return false;
+                };
+                let paths = local_paths_from_file_list(&list);
+                if paths.is_empty() {
+                    return false;
+                }
+                match &place {
+                    Place::Folder(dest) => {
+                        let copy = target
+                            .current_drop()
+                            .map(|d| d.actions() == gdk::DragAction::COPY)
+                            .unwrap_or(false);
+                        me.handle_drop(paths, dest.clone(), copy)
+                    }
+                    Place::Trash => {
+                        me.start(Job::Recycle(paths));
+                        true
+                    }
+                }
+            });
+            row.add_controller(drop_target);
         }
     }
 
@@ -491,6 +632,9 @@ impl Explorer {
             }
         }
         *self.place.borrow_mut() = place;
+        if !self.search.text().is_empty() {
+            self.search.set_text("");
+        }
         self.reload();
     }
 
@@ -545,25 +689,8 @@ impl Explorer {
                 }
             }
         }
-        self.store.remove_all();
-        for r in &rows {
-            self.store.append(&glib::BoxedAnyObject::new(r.clone()));
-        }
-        let n = rows.len();
         *self.rows.borrow_mut() = rows;
-        match problem {
-            Some(p) => self.say(&p),
-            None if n == 0 => self.say(if place == Place::Trash {
-                "The Recycle Bin is empty."
-            } else {
-                "This folder is empty."
-            }),
-            None => self.say(&if n == 1 {
-                "1 item".to_string()
-            } else {
-                format!("{n} items")
-            }),
-        }
+        self.apply_filter_with_problem(problem);
         self.back.set_sensitive(!self.history.borrow().is_empty());
         self.forward.set_sensitive(!self.future.borrow().is_empty());
         let can_up = matches!(&place, Place::Folder(p) if p.parent().is_some());
@@ -572,6 +699,46 @@ impl Explorer {
 
     fn say(&self, text: &str) {
         self.status.set_text(text);
+    }
+
+    fn apply_filter(&self) {
+        self.apply_filter_with_problem(None);
+    }
+
+    fn apply_filter_with_problem(&self, problem: Option<String>) {
+        let query = self.search.text().to_string();
+        let all_rows = self.rows.borrow();
+        let total = all_rows.len();
+        let visible = filter_rows(&all_rows, &query);
+        self.store.remove_all();
+        for r in &visible {
+            self.store.append(&glib::BoxedAnyObject::new(r.clone()));
+        }
+        let shown = visible.len();
+        let place = self.place.borrow().clone();
+        let trimmed = query.trim();
+        match problem {
+            Some(p) => self.say(&p),
+            None if !trimmed.is_empty() && shown == 0 => {
+                self.say(&format!("No items match \"{}\".", clean(trimmed, 60)));
+            }
+            None if !trimmed.is_empty() => {
+                self.say(&format!(
+                    "{shown} of {total} items matching \"{}\"",
+                    clean(trimmed, 60)
+                ));
+            }
+            None if shown == 0 => self.say(if place == Place::Trash {
+                "The Recycle Bin is empty."
+            } else {
+                "This folder is empty."
+            }),
+            None => self.say(&if shown == 1 {
+                "1 item".to_string()
+            } else {
+                format!("{shown} items")
+            }),
+        }
     }
 
     fn go_back(self: &Rc<Self>) {
@@ -1131,6 +1298,13 @@ impl Explorer {
             return;
         }
         let n = paths.len();
+        let gnome = glib::Bytes::from_owned(encode_clipboard_files(&paths, cut).into_bytes());
+        let uris = glib::Bytes::from_owned(encode_uri_list(&paths).into_bytes());
+        let provider = gdk::ContentProvider::new_union(&[
+            gdk::ContentProvider::for_bytes("x-special/gnome-copied-files", &gnome),
+            gdk::ContentProvider::for_bytes("text/uri-list", &uris),
+        ]);
+        let _ = self.win.clipboard().set_content(Some(&provider));
         *self.clipboard.borrow_mut() = Some(Clipboard { paths, cut });
         self.say(&format!(
             "{} {}. Open a folder and choose Paste.",
@@ -1148,15 +1322,68 @@ impl Explorer {
             self.say("Items can't be pasted into the Recycle Bin.");
             return;
         };
-        let Some(clip) = self.clipboard.borrow().clone() else {
-            self.say("Nothing has been copied yet.");
+        if let Some(clip) = self.clipboard.borrow().clone() {
+            match plan_paste(&clip, &dest) {
+                Ok(plan) => {
+                    if !plan.copy {
+                        *self.clipboard.borrow_mut() = None;
+                    }
+                    self.run_drop_plan(plan);
+                }
+                Err(msg) => self.say(msg),
+            }
             return;
-        };
-        if clip.cut {
-            *self.clipboard.borrow_mut() = None;
-            self.start(Job::Move(clip.paths, dest));
+        }
+        let me = self.clone();
+        self.win.clipboard().read_async(
+            &["x-special/gnome-copied-files", "text/uri-list"],
+            glib::Priority::DEFAULT,
+            None::<&gio::Cancellable>,
+            move |res| {
+                let Ok((stream, _mime)) = res else {
+                    me.say("Nothing has been copied yet.");
+                    return;
+                };
+                let mut bytes = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buf, None::<&gio::Cancellable>) {
+                    if n == 0 || bytes.len() > 1_048_576 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let Some((paths, cut)) = decode_clipboard_files(&text) else {
+                    me.say("Nothing has been copied yet.");
+                    return;
+                };
+                let clip = Clipboard { paths, cut };
+                match plan_paste(&clip, &dest) {
+                    Ok(plan) => me.run_drop_plan(plan),
+                    Err(msg) => me.say(msg),
+                }
+            },
+        );
+    }
+
+    fn handle_drop(self: &Rc<Self>, paths: Vec<PathBuf>, dest: PathBuf, copy: bool) -> bool {
+        match plan_drop(&paths, &dest, copy) {
+            Ok(plan) => {
+                self.run_drop_plan(plan);
+                true
+            }
+            Err(msg) => {
+                self.say(msg);
+                false
+            }
+        }
+    }
+
+    fn run_drop_plan(self: &Rc<Self>, plan: DropPlan) {
+        if plan.copy {
+            self.start(Job::Copy(plan.paths, plan.dest));
         } else {
-            self.start(Job::Copy(clip.paths, dest));
+            self.start(Job::Move(plan.paths, plan.dest));
         }
     }
 
@@ -1592,7 +1819,31 @@ impl Explorer {
         let me = self.clone();
         self.address.connect_activate(move |_| me.go_address());
         let me = self.clone();
+        self.search
+            .connect_search_changed(move |_| me.apply_filter());
+        let me = self.clone();
         self.view.connect_activate(move |_, pos| me.activate(pos));
+
+        let view_drop = gtk::DropTarget::new(
+            gdk::FileList::static_type(),
+            gdk::DragAction::MOVE | gdk::DragAction::COPY,
+        );
+        let me = self.clone();
+        view_drop.connect_drop(move |target, value, _, _| {
+            let Some(dest) = me.current_folder() else {
+                return false;
+            };
+            let Ok(list) = value.get::<gdk::FileList>() else {
+                return false;
+            };
+            let paths = local_paths_from_file_list(&list);
+            let copy = target
+                .current_drop()
+                .map(|d| d.actions() == gdk::DragAction::COPY)
+                .unwrap_or(false);
+            me.handle_drop(paths, dest, copy)
+        });
+        self.view.add_controller(view_drop);
         let me = self.clone();
         self.cancel_button
             .connect_clicked(move |_| me.cancel_running());
@@ -1607,13 +1858,24 @@ impl Explorer {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let me = self.clone();
         let address = self.address.clone();
+        let search = self.search.clone();
         keys.connect_key_pressed(move |_, key, _, state| {
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
             let alt = state.contains(gdk::ModifierType::ALT_MASK);
-            // Typing in the address bar keeps its own keys, except Enter which it handles.
-            let typing = address.has_focus();
             use gdk::Key;
+            if ctrl && matches!(key, Key::f | Key::F) {
+                search.grab_focus();
+                search.select_region(0, -1);
+                return glib::Propagation::Stop;
+            }
+            if key == Key::Escape && (search.has_focus() || !search.text().is_empty()) {
+                search.set_text("");
+                me.view.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            // Typing in the address or search bar keeps its own keys.
+            let typing = address.has_focus() || search.has_focus();
             if alt {
                 match key {
                     Key::Left => me.go_back(),
@@ -1911,6 +2173,170 @@ fn run_job(job: Job, trash: Option<Trash>, mut undo: UndoStack, cancel: Cancel, 
 
 pub const ID: &str = APP_ID;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DropPlan {
+    paths: Vec<PathBuf>,
+    dest: PathBuf,
+    copy: bool,
+}
+
+fn filter_rows(rows: &[Row], query: &str) -> Vec<Row> {
+    let terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
+    if terms.is_empty() {
+        return rows.to_vec();
+    }
+    rows.iter()
+        .filter(|r| {
+            let hay = r.name.to_lowercase();
+            terms.iter().all(|t| hay.contains(t.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+fn encode_file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        let keep = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_file_uri(uri: &str) -> Option<PathBuf> {
+    let rest = uri.trim().strip_prefix("file://")?;
+    let path_part = if rest.starts_with('/') {
+        rest
+    } else if let Some(after_local) = rest.strip_prefix("localhost/") {
+        return decode_file_uri(&format!("file:///{after_local}"));
+    } else {
+        // Reject remote hosts or non-local file URIs.
+        return None;
+    };
+    let raw = path_part.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(raw[i + 1]), hex_val(raw[i + 2])) {
+                let byte = (hi << 4) | lo;
+                if byte == 0 {
+                    return None;
+                }
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        if raw[i] == 0 {
+            return None;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_vec(out)))
+}
+
+fn encode_uri_list(paths: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for p in paths {
+        out.push_str(&encode_file_uri(p));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+fn encode_clipboard_files(paths: &[PathBuf], cut: bool) -> String {
+    let mut out = String::from(if cut { "cut" } else { "copy" });
+    for p in paths {
+        out.push('\n');
+        out.push_str(&encode_file_uri(p));
+    }
+    out
+}
+
+fn decode_clipboard_files(text: &str) -> Option<(Vec<PathBuf>, bool)> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let first = lines.next()?;
+    let (cut, first_uri) = match first {
+        "copy" => (false, None),
+        "cut" => (true, None),
+        uri => (false, Some(uri)),
+    };
+    let mut paths = Vec::new();
+    for uri in first_uri.into_iter().chain(lines) {
+        if let Some(p) = decode_file_uri(uri) {
+            paths.push(p);
+        }
+    }
+    if paths.is_empty() {
+        None
+    } else {
+        Some((paths, cut))
+    }
+}
+
+fn plan_drop(sources: &[PathBuf], dest: &Path, copy: bool) -> Result<DropPlan, &'static str> {
+    if sources.is_empty() {
+        return Err("Nothing to drop.");
+    }
+    let mut kept = Vec::with_capacity(sources.len());
+    for src in sources {
+        if dest == src || dest.starts_with(src) {
+            return Err("A folder can't be moved or copied into itself.");
+        }
+        if !copy && src.parent() == Some(dest) {
+            continue;
+        }
+        kept.push(src.clone());
+    }
+    if kept.is_empty() {
+        return Err("Already in this folder.");
+    }
+    Ok(DropPlan {
+        paths: kept,
+        dest: dest.to_path_buf(),
+        copy,
+    })
+}
+
+fn plan_paste(clip: &Clipboard, dest: &Path) -> Result<DropPlan, &'static str> {
+    plan_drop(&clip.paths, dest, !clip.cut)
+}
+
+fn file_list_provider(paths: &[PathBuf]) -> gdk::ContentProvider {
+    let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
+    let list = gdk::FileList::from_array(&files);
+    let uris = glib::Bytes::from_owned(encode_uri_list(paths).into_bytes());
+    gdk::ContentProvider::new_union(&[
+        gdk::ContentProvider::for_value(&list.to_value()),
+        gdk::ContentProvider::for_bytes("text/uri-list", &uris),
+    ])
+}
+
+fn local_paths_from_file_list(list: &gdk::FileList) -> Vec<PathBuf> {
+    list.files().into_iter().filter_map(|f| f.path()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1980,6 +2406,119 @@ mod tests {
         assert_eq!(
             compare_rows(&a, &b, SortBy::Modified),
             std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
+    fn in_folder_search_filters_case_insensitively_and_by_multiple_terms() {
+        let mk = |name: &str, is_dir: bool| Row {
+            name: name.into(),
+            size: String::new(),
+            size_bytes: 0,
+            modified: String::new(),
+            modified_ts: 0,
+            is_dir,
+            path: PathBuf::from(name),
+            trash_name: None,
+            original: None,
+        };
+        let rows = vec![
+            mk("Project Notes", true),
+            mk("budget-2026.csv", false),
+            mk("Quarterly Report 2026.pdf", false),
+            mk("readme.txt", false),
+        ];
+        assert_eq!(filter_rows(&rows, "").len(), 4);
+        assert_eq!(filter_rows(&rows, "   ").len(), 4);
+        let hits: Vec<String> = filter_rows(&rows, "2026 report")
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(hits, vec!["Quarterly Report 2026.pdf"]);
+        let notes: Vec<String> = filter_rows(&rows, "NOTE")
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(notes, vec!["Project Notes"]);
+        assert!(filter_rows(&rows, "nonexistent").is_empty());
+    }
+
+    #[test]
+    fn clipboard_uri_round_trip_handles_spaces_cut_copy_and_rejects_network_uris() {
+        let paths = vec![
+            PathBuf::from("/home/user/My Notes (1).txt"),
+            PathBuf::from("/home/user/100% done.pdf"),
+        ];
+        let cut_payload = encode_clipboard_files(&paths, true);
+        assert_eq!(
+            decode_clipboard_files(&cut_payload),
+            Some((paths.clone(), true))
+        );
+        let copy_payload = encode_clipboard_files(&paths, false);
+        assert_eq!(
+            decode_clipboard_files(&copy_payload),
+            Some((paths.clone(), false))
+        );
+        let uri_list = encode_uri_list(&paths);
+        assert_eq!(
+            decode_clipboard_files(&uri_list),
+            Some((paths.clone(), false))
+        );
+        // Network URIs and remote hosts must be refused (P12 no-network).
+        assert_eq!(
+            decode_clipboard_files("copy\nhttps://example.com/a.txt\nfile://remote/share/x"),
+            None
+        );
+        // Non-UTF-8 Unix path round-trip.
+        let weird = PathBuf::from(OsStr::from_bytes(b"/tmp/bad-\xff-name"));
+        assert_eq!(decode_file_uri(&encode_file_uri(&weird)), Some(weird));
+    }
+
+    #[test]
+    fn drop_and_paste_plan_handles_move_copy_same_folder_and_self_drop() {
+        let a = PathBuf::from("/home/user/a.txt");
+        let dir = PathBuf::from("/home/user/docs");
+        let sub = PathBuf::from("/home/user/docs/sub");
+
+        // Move into same parent is a no-op; copy into same parent is allowed.
+        assert!(plan_drop(std::slice::from_ref(&a), Path::new("/home/user"), false).is_err());
+        assert_eq!(
+            plan_drop(std::slice::from_ref(&a), Path::new("/home/user"), true),
+            Ok(DropPlan {
+                paths: vec![a.clone()],
+                dest: PathBuf::from("/home/user"),
+                copy: true,
+            })
+        );
+
+        // Moving or copying a folder into itself or a descendant is refused.
+        assert!(plan_drop(std::slice::from_ref(&dir), &dir, false).is_err());
+        assert!(plan_drop(std::slice::from_ref(&dir), &sub, true).is_err());
+
+        // Cut vs Copy paste plans.
+        let cut_clip = Clipboard {
+            paths: vec![a.clone()],
+            cut: true,
+        };
+        assert_eq!(
+            plan_paste(&cut_clip, &dir),
+            Ok(DropPlan {
+                paths: vec![a.clone()],
+                dest: dir.clone(),
+                copy: false,
+            })
+        );
+        let copy_clip = Clipboard {
+            paths: vec![a],
+            cut: false,
+        };
+        assert_eq!(
+            plan_paste(&copy_clip, &dir),
+            Ok(DropPlan {
+                paths: vec![PathBuf::from("/home/user/a.txt")],
+                dest: dir,
+                copy: true,
+            })
         );
     }
 }
