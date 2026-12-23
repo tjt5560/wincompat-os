@@ -170,5 +170,20 @@ dm = read(os.path.join(G, "wcos-data-mount"))
 ok("wcos-data-mount locates app-data by fixed DATA_UUID (slot-rollback safe)",
    bool(data_u) and data_u.group(1) in dm and "/dev/disk/by-partuuid/$PARTUUID" in dm)
 
+ok("build-image.sh never hardcodes /dev/vda, /dev/sd*, or /dev/nvme* in root= cmdlines",
+   not re.search(r'root=/dev/(?:vd|sd|nvme)', bi))
+ok("A/B loader entries point to distinct bzImage-wcos-{a,b} kernels with shared PARTUUID root",
+   bool(re.search(r'linux\s+/EFI/wcos/bzImage-wcos-\$slot', bi)) and 'wcos-a+3.conf' in bi and 'wcos-b+3.conf' in bi)
+
+# Token-boundary edge cases for wcos.abtest=bootcheck in wcos-boot-check
+for desc, cl, expect_rc in (
+    ("wcos.abtest=bootcheck at start of cmdline fails", "wcos.abtest=bootcheck console=ttyS0", 1),
+    ("wcos.abtest=bootcheck in middle of cmdline fails", "console=ttyS0 wcos.abtest=bootcheck root=PARTUUID=x", 1),
+    ("wcos.abtest=bootcheck2 does not false-trigger", "console=ttyS0 wcos.abtest=bootcheck2", 0),
+    ("prefix-attached mywcos.abtest=bootcheck does not false-trigger", "console=ttyS0 mywcos.abtest=bootcheck", 0),
+):
+    rc_, out_ = run_check(cl, "policy")
+    ok(desc, rc_ == expect_rc, out_)
+
 print(f"test_bless: {P} passed, {F} failed")
 sys.exit(1 if F else 0)
