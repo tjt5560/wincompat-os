@@ -1289,3 +1289,44 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 60
+
+# Three-way GPU-tier end-to-end parity tests across Compat Center, launcher, and fixtures (compat/launcher/tests/test_gpu_tier_e2e_parity.py).
+[[test]]
+name = "compat.launcher.gpu-tier-e2e-parity"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_gpu_tier_e2e_parity.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Phase 5 installer fail-closed Ed25519 image verification and ADR-0005 privacy gate unit tests (security/scanner-proto/tests/test_installer_image_verify.py).
+[[test]]
+name = "security.installer-image-verify"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_installer_image_verify.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
+
+# Phase 5 installer systemd-repart A/B partition layout & sparse GPT simulator unit tests (installer/tests/test_repart_layout.py).
+[[test]]
+name = "installer.repart-layout-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_repart_layout.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Offline first-boot Wine prefix & .exe/.msi file-association handoff unit tests (compat/launcher/tests/test_firstboot_handoff.py).
+[[test]]
+name = "compat.launcher.firstboot-handoff"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_firstboot_handoff.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
