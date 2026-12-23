@@ -34,3 +34,7 @@ python3 -W error::ResourceWarning -m unittest discover -s installer/tests -v
 ## Dry-Run Installer Pipeline & Dual-Boot Preflight
 
 `installer/install_plan.py` wires `repart_validate.py`, `answer_file.py`, and `security/scanner-proto/installer_image_verify.py` (`verify_and_open_verified_image()` TOCTOU-safe FD handoff) into an end-to-end fail-closed sparse-file installer pipeline with Windows/NTFS/BitLocker dual-boot preflight and post-write GPT + Slot A SHA-256 + untouched Slot B verification.
+
+## Power-Loss Recovery Verification & Live-USB Layout Prep
+
+`installer/recovery_verify.py` verifies Installer M1 Criterion 15 (Phase 5 Exit 5) by injecting simulated power loss before partition commit, mid-Slot-A write, and pre-ESP-entry switch against sparse temporary images (proving the disk stays unchanged or Windows remains bootable with one clear recovery step and zero FD leaks), and plans/materializes the 3-partition UEFI GPT Live-USB layout (`WCOS-LIVE-ESP`, `WCOS-LIVE-ROOT`, `WCOS-LIVE-LOGS`).
