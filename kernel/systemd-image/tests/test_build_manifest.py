@@ -46,6 +46,7 @@ def _make_fake_rootfs(
         "/etc/wcos/security/open-gate.json": json.dumps({"enabled": gate_enabled}).encode("utf-8"),
         "/usr/bin/wcos-open": b"#!/usr/bin/env python3\n# fake wcos-open\n",
         "/usr/lib/wcos/desktop_metadata.py": b"# fake desktop_metadata\n",
+        "/usr/lib/wcos/gpu_tiers.py": b"# fake gpu_tiers\n",
         "/usr/lib/wcos/wcos-hung.exe": b"MZfake-hung-pe\n",
     }
     if with_explorer:

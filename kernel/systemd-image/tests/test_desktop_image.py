@@ -69,7 +69,7 @@ class SharedFiles(unittest.TestCase):
         env = {"ROOT": str(ROOT), "HERE": str(IMG), "DIR": "@DIR@"}
         files = {str(p) for d in ("compat", "security") for p in (ROOT / d).rglob("*") if p.is_file()}
         wine, base = (c.parse_installs(BUILD.read_text(), env, files, v)[0] for v in ("wine", "base"))
-        for path in ("/usr/bin/wcos-open", "/usr/lib/wcos/desktop_metadata.py", "/usr/share/wcos/compat_center.json"):
+        for path in ("/usr/bin/wcos-open", "/usr/lib/wcos/desktop_metadata.py", "/usr/lib/wcos/gpu_tiers.py", "/usr/share/wcos/compat_center.json"):
             self.assertIn(path, wine)
             self.assertNotIn(path, base)
         for path in ("/usr/lib/systemd/system/wcos-update-check.service", "/usr/lib/systemd/system/wcos-update-check.timer",
