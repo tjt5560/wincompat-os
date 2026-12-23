@@ -1089,3 +1089,13 @@ forbid_stdout = ["FAIL", "Traceback"]
 requires = ["python3", "labwc"]
 tags = ["fast", "shell"]
 timeout = 60
+
+# Phase 4 Exits 1-4 broker/engine end-to-end host unit tests (security/scanner-proto/tests/test_phase4_exits.py).
+[[test]]
+name = "security.phase4-exits-unit"
+cmd = "python3 -W error::ResourceWarning security/scanner-proto/tests/test_phase4_exits.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
