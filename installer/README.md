@@ -38,3 +38,7 @@ python3 -W error::ResourceWarning -m unittest discover -s installer/tests -v
 ## Power-Loss Recovery Verification & Live-USB Layout Prep
 
 `installer/recovery_verify.py` verifies Installer M1 Criterion 15 (Phase 5 Exit 5) by injecting simulated power loss before partition commit, mid-Slot-A write, and pre-ESP-entry switch against sparse temporary images (proving the disk stays unchanged or Windows remains bootable with one clear recovery step and zero FD leaks), and plans/materializes the 3-partition UEFI GPT Live-USB layout (`WCOS-LIVE-ESP`, `WCOS-LIVE-ROOT`, `WCOS-LIVE-LOGS`).
+
+## Offline Live-USB Builder, Unattended Install & A/B Rollback Verifier
+
+`installer/live_usb_builder.py` wires `install_plan.py`, `recovery_verify.py`, `security/scanner-proto/live_usb_trust.py`, and `security/scanner-proto/ab_slot_policy.py` into an offline Phase 5 Exits 1 & 3 pipeline: Secure Boot Live-USB verification + sparse GPT build, PII-redacted `"save log to USB"` export, timed (`<= 15 min`) unattended install with A/B state initialization, and Slot B signed update + anti-downgrade + automatic rollback verification.
