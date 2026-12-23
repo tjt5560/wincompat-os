@@ -12,6 +12,8 @@ pub mod compat;
 pub mod events;
 #[path = "geometry.rs"]
 pub mod geometry;
+#[path = "hwcheck.rs"]
+pub mod hwcheck;
 // Security's strict reader, kept identical to security/rust-verifier/src/json.rs by a test.
 #[allow(dead_code)]
 #[path = "json.rs"]

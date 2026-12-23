@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Fail-closed reader for `/run/wcos-hwcheck.json` (`docs/compat/GPU_TIER_COMPATIBILITY.md` §3).
+//! Plain Rust, no GTK, no network, no unsafe code.
+//!
+//! Opens with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, verifies `S_ISREG` on the
+//! opened descriptor, and enforces a 1 MiB cap so symlinks, FIFOs, directories, oversized,
+//! or corrupt files fail closed without hanging or crashing Compatibility Center.
+
+use std::fs::OpenOptions;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use crate::compat::{field, string};
+use crate::json::{self, Value};
+
+pub const DEFAULT_HWCHECK_PATH: &str = "/run/wcos-hwcheck.json";
+pub const ENV_HWCHECK_PATH: &str = "WCOS_HWCHECK_PATH";
+pub const MAX_HWCHECK_BYTES: u64 = 1024 * 1024;
+
+// Linux open(2) flags (safe Rust via OpenOptionsExt::custom_flags).
+const O_NONBLOCK: i32 = 0o4000;
+const O_CLOEXEC: i32 = 0o2000000;
+#[cfg(target_arch = "aarch64")]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(not(target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o400000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuTier {
+    Full,
+    VirtualKms,
+    DesktopOnly,
+    VirtualBasic,
+    Unsupported,
+}
+
+impl GpuTier {
+    fn parse(s: &str) -> GpuTier {
+        match s {
+            "Full" => GpuTier::Full,
+            "virtual-kms" => GpuTier::VirtualKms,
+            "Desktop-only" => GpuTier::DesktopOnly,
+            "virtual-basic" => GpuTier::VirtualBasic,
+            "Unsupported" => GpuTier::Unsupported,
+            _ => GpuTier::Unsupported,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            GpuTier::Full => "Full",
+            GpuTier::VirtualKms => "virtual-kms",
+            GpuTier::DesktopOnly => "Desktop-only",
+            GpuTier::VirtualBasic => "virtual-basic",
+            GpuTier::Unsupported => "Unsupported",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum D3dBackend {
+    Dxvk,
+    WineD3d,
+    Software,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HwcheckReport {
+    pub tier: GpuTier,
+    pub effective_backend: D3dBackend,
+    pub fallback_active: bool,
+    pub active_driver: Option<String>,
+    pub optional_package: Option<String>,
+}
+
+impl HwcheckReport {
+    pub fn unsupported() -> Self {
+        Self {
+            tier: GpuTier::Unsupported,
+            effective_backend: D3dBackend::Software,
+            fallback_active: true,
+            active_driver: None,
+            optional_package: None,
+        }
+    }
+
+    pub fn banner_title(&self) -> String {
+        match (self.tier, self.effective_backend) {
+            (GpuTier::Full, D3dBackend::Dxvk) => {
+                "Detected graphics: Full (DXVK / Vulkan)".to_string()
+            }
+            (GpuTier::Full, D3dBackend::WineD3d) => {
+                "Detected graphics: Full GPU on nouveau (WineD3D / OpenGL fallback)".to_string()
+            }
+            (GpuTier::VirtualKms, _) => {
+                "Detected graphics: Virtual display (WineD3D / OpenGL)".to_string()
+            }
+            (GpuTier::DesktopOnly, _) => {
+                "Detected graphics: Desktop-only (WineD3D / OpenGL)".to_string()
+            }
+            (GpuTier::VirtualBasic, _) => {
+                "Detected graphics: Basic virtual display (Software)".to_string()
+            }
+            (GpuTier::Unsupported, _) | (GpuTier::Full, D3dBackend::Software) => {
+                "Detected graphics: Unsupported GPU (Software)".to_string()
+            }
+        }
+    }
+
+    pub fn banner_note(&self) -> String {
+        match (self.tier, self.effective_backend) {
+            (GpuTier::Full, D3dBackend::Dxvk) => {
+                "Hardware Vulkan and DXVK (Direct3D 9-11) are available on this GPU. Standard 2D Windows apps also run normally.".to_string()
+            }
+            (GpuTier::Full, D3dBackend::WineD3d) => match self.optional_package.as_deref() {
+                Some(pkg) => format!(
+                    "NVIDIA GPU is currently using the built-in nouveau driver, so 3D DirectX apps fall back to WineD3D / OpenGL. Enable the optional {pkg} driver package for hardware Vulkan and DXVK."
+                ),
+                None => "NVIDIA GPU is currently using the built-in nouveau driver, so 3D DirectX apps fall back to WineD3D / OpenGL until an optional NVIDIA driver package is enabled.".to_string(),
+            },
+            (GpuTier::VirtualKms, _) => {
+                "Virtual machine display (virtio-gpu). Desktop and 2D Windows apps run via WineD3D / OpenGL; hardware Vulkan/DXVK 3D acceleration is not available.".to_string()
+            }
+            (GpuTier::DesktopOnly, _) => {
+                "Everyday desktop and 2D Windows apps run via OpenGL and WineD3D. 3D DirectX apps fall back to WineD3D with reduced performance or graphical limitations.".to_string()
+            }
+            (GpuTier::VirtualBasic, _) => {
+                "Basic virtual VGA fallback (bochs-drm). Only console and simple 2D apps are expected to run; switch the VM to virtio-gpu for the Wayland desktop.".to_string()
+            }
+            (GpuTier::Unsupported, _) | (GpuTier::Full, D3dBackend::Software) => {
+                "Unrecognized display adapter or unreadable hardware report. Running on basic software graphics; hardware 3D acceleration and DXVK are unavailable.".to_string()
+            }
+        }
+    }
+}
+
+pub fn parse_report(text: &str) -> Result<HwcheckReport, &'static str> {
+    let doc = json::parse(text)?;
+    let Some(gpus @ Value::Obj(_)) = field(&doc, "gpus") else {
+        return Err("missing required gpus object");
+    };
+    let tier = match field(gpus, "best_tier") {
+        Some(Value::Str(s)) => GpuTier::parse(s),
+        _ => GpuTier::Unsupported,
+    };
+
+    let mut active_driver: Option<String> = None;
+    let mut optional_package: Option<String> = None;
+    if let Some(Value::Arr(devices)) = field(gpus, "devices") {
+        for dev in devices {
+            if let Some(Value::Str(t)) = field(dev, "tier") {
+                if t == tier.as_str() {
+                    active_driver = string(dev, "driver_active", 64)
+                        .or_else(|| string(dev, "driver_default", 64));
+                    optional_package = string(dev, "optional_package", 64);
+                    break;
+                }
+            }
+        }
+    }
+
+    let nvidia_nouveau_fallback = tier == GpuTier::Full
+        && active_driver
+            .as_deref()
+            .is_some_and(|d| d.eq_ignore_ascii_case("nouveau"));
+
+    let (effective_backend, fallback_active) = match tier {
+        GpuTier::Full if nvidia_nouveau_fallback => (D3dBackend::WineD3d, true),
+        GpuTier::Full => (D3dBackend::Dxvk, false),
+        GpuTier::VirtualKms | GpuTier::DesktopOnly => (D3dBackend::WineD3d, false),
+        GpuTier::VirtualBasic | GpuTier::Unsupported => (D3dBackend::Software, true),
+    };
+
+    Ok(HwcheckReport {
+        tier,
+        effective_backend,
+        fallback_active,
+        active_driver,
+        optional_package,
+    })
+}
+
+pub fn read_report_from_path(path: &Path) -> Result<HwcheckReport, io::Error> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if meta.len() > MAX_HWCHECK_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "exceeds 1 MiB cap",
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_HWCHECK_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_HWCHECK_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "exceeds 1 MiB cap",
+        ));
+    }
+    let text = String::from_utf8(buf)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    parse_report(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Read the active `/run/wcos-hwcheck.json` (or `WCOS_HWCHECK_PATH` override).
+/// Returns `None` when the file is absent (so Compatibility Center omits the banner cleanly
+/// without guessing). Any present-but-unreadable, symlinked, FIFO, oversized, or corrupt report
+/// fails closed to `Unsupported`.
+#[allow(dead_code)]
+pub fn read_current_report() -> Option<HwcheckReport> {
+    let path = match std::env::var(ENV_HWCHECK_PATH) {
+        Ok(val) if !val.trim().is_empty() => PathBuf::from(val),
+        _ => PathBuf::from(DEFAULT_HWCHECK_PATH),
+    };
+    match read_report_from_path(&path) {
+        Ok(report) => Some(report),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => {
+            eprintln!(
+                "wcos-shell: hwcheck report unreadable, failing closed to Unsupported ({}): {}",
+                path.display(),
+                err
+            );
+            Some(HwcheckReport::unsupported())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wcos-hwcheck-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parses_all_five_tiers_and_unknown_tier_fails_closed_to_unsupported() {
+        let cases = [
+            (
+                "Full",
+                "amdgpu",
+                GpuTier::Full,
+                D3dBackend::Dxvk,
+                false,
+                "Full (DXVK / Vulkan)",
+            ),
+            (
+                "virtual-kms",
+                "virtio-pci",
+                GpuTier::VirtualKms,
+                D3dBackend::WineD3d,
+                false,
+                "Virtual display (WineD3D / OpenGL)",
+            ),
+            (
+                "Desktop-only",
+                "radeon",
+                GpuTier::DesktopOnly,
+                D3dBackend::WineD3d,
+                false,
+                "Desktop-only (WineD3D / OpenGL)",
+            ),
+            (
+                "virtual-basic",
+                "bochs-drm",
+                GpuTier::VirtualBasic,
+                D3dBackend::Software,
+                true,
+                "Basic virtual display (Software)",
+            ),
+            (
+                "Unsupported",
+                "simpledrm",
+                GpuTier::Unsupported,
+                D3dBackend::Software,
+                true,
+                "Unsupported GPU (Software)",
+            ),
+            (
+                "BogusTier",
+                "unknown",
+                GpuTier::Unsupported,
+                D3dBackend::Software,
+                true,
+                "Unsupported GPU (Software)",
+            ),
+        ];
+
+        for (raw_tier, driver, want_tier, want_backend, want_fb, want_substr) in cases {
+            let doc = format!(
+                r#"{{"gpus": {{"best_tier": "{raw_tier}", "devices": [{{"tier": "{raw_tier}", "driver_active": "{driver}"}}]}}}}"#
+            );
+            let r = parse_report(&doc).expect("valid json");
+            assert_eq!(r.tier, want_tier, "tier for {raw_tier}");
+            assert_eq!(r.effective_backend, want_backend, "backend for {raw_tier}");
+            assert_eq!(r.fallback_active, want_fb, "fallback for {raw_tier}");
+            assert!(
+                r.banner_title().contains(want_substr),
+                "banner_title={:?} missing {:?}",
+                r.banner_title(),
+                want_substr
+            );
+            assert!(!r.banner_note().is_empty());
+        }
+    }
+
+    #[test]
+    fn nvidia_full_on_nouveau_falls_back_to_wined3d_and_names_optional_package() {
+        let doc = r#"{
+            "gpus": {
+                "best_tier": "Full",
+                "devices": [
+                    {
+                        "tier": "Full",
+                        "driver_active": "nouveau",
+                        "optional_package": "nvidia-open-wcos"
+                    }
+                ]
+            }
+        }"#;
+        let r = parse_report(doc).expect("nvidia nouveau report");
+        assert_eq!(r.tier, GpuTier::Full);
+        assert_eq!(r.effective_backend, D3dBackend::WineD3d);
+        assert!(r.fallback_active);
+        assert_eq!(r.active_driver.as_deref(), Some("nouveau"));
+        assert_eq!(r.optional_package.as_deref(), Some("nvidia-open-wcos"));
+        assert!(r.banner_title().contains("WineD3D / OpenGL fallback"));
+        assert!(r.banner_note().contains("nvidia-open-wcos"));
+
+        // Opted-in nvidia driver uses DXVK.
+        let opted_in = doc.replace("nouveau", "nvidia");
+        let r2 = parse_report(&opted_in).expect("nvidia opted-in report");
+        assert_eq!(r2.effective_backend, D3dBackend::Dxvk);
+        assert!(!r2.fallback_active);
+    }
+
+    #[test]
+    fn fails_closed_on_missing_symlink_fifo_directory_oversized_and_corrupt_files() {
+        let dir = temp_dir("failclosed");
+
+        // 1. Missing file -> NotFound.
+        let missing = dir.join("does-not-exist.json");
+        let err = read_report_from_path(&missing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        // 2. Valid regular file works.
+        let valid = dir.join("valid.json");
+        fs::write(
+            &valid,
+            r#"{"gpus": {"best_tier": "virtual-kms", "devices": []}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_report_from_path(&valid).unwrap().tier,
+            GpuTier::VirtualKms
+        );
+
+        // 3. Symlink -> rejected via O_NOFOLLOW.
+        let link = dir.join("link.json");
+        symlink(&valid, &link).unwrap();
+        assert!(read_report_from_path(&link).is_err());
+
+        // 4. Directory -> rejected via S_ISREG.
+        assert!(read_report_from_path(&dir).is_err());
+
+        // 5. Oversized (> 1 MiB) -> rejected via size cap.
+        let big = dir.join("big.json");
+        let pad = " ".repeat((MAX_HWCHECK_BYTES as usize) + 16);
+        fs::write(
+            &big,
+            format!("{{\"gpus\":{{\"best_tier\":\"Full\"}}{pad}}}"),
+        )
+        .unwrap();
+        assert!(read_report_from_path(&big).is_err());
+
+        // 6. Corrupt JSON & missing gpus object -> rejected.
+        let corrupt = dir.join("corrupt.json");
+        fs::write(&corrupt, "{not valid json").unwrap();
+        assert!(read_report_from_path(&corrupt).is_err());
+
+        let no_gpus = dir.join("no_gpus.json");
+        fs::write(&no_gpus, r#"{"cpu": "x86_64"}"#).unwrap();
+        assert!(read_report_from_path(&no_gpus).is_err());
+
+        // 7. FIFO -> does not hang (O_NONBLOCK) and rejected via S_ISREG.
+        let fifo = dir.join("pipe.json");
+        let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success());
+        assert!(read_report_from_path(&fifo).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

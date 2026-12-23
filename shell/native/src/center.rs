@@ -13,6 +13,7 @@ use gtk4::prelude::*;
 
 use crate::apps::{center_rows, center_summary_line, matches_center_row, CenterFilter, CenterRow};
 use crate::compat::GpuTierInfo;
+use crate::hwcheck::{read_current_report, HwcheckReport};
 use crate::launch::Launcher;
 use crate::start::{installed, read_catalog, small_label};
 
@@ -22,6 +23,9 @@ pub struct Center {
     win: gtk::ApplicationWindow,
     search: gtk::SearchEntry,
     summary: gtk::Label,
+    hwcheck_banner: gtk::Box,
+    hwcheck_title: gtk::Label,
+    hwcheck_note: gtk::Label,
     gpu_expander: gtk::Expander,
     gpu_tiers_box: gtk::Box,
     list: gtk::ListBox,
@@ -65,6 +69,13 @@ impl Center {
         }
 
         let summary = wrapped("wcos-app-note", "");
+        let hwcheck_title = wrapped("wcos-app-name", "");
+        let hwcheck_note = wrapped("wcos-app-note", "");
+        let hwcheck_banner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        hwcheck_banner.add_css_class("wcos-tray-card");
+        hwcheck_banner.set_visible(false);
+        hwcheck_banner.append(&hwcheck_title);
+        hwcheck_banner.append(&hwcheck_note);
         let gpu_tiers_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         gpu_tiers_box.set_margin_top(6);
         let gpu_expander = gtk::Expander::new(Some("Graphics tiers (DXVK vs WineD3D)"));
@@ -93,6 +104,7 @@ impl Center {
         body.append(&search);
         body.append(&filter_bar);
         body.append(&summary);
+        body.append(&hwcheck_banner);
         body.append(&gpu_expander);
         body.append(&scroll);
         win.set_child(Some(&body));
@@ -124,6 +136,9 @@ impl Center {
             win,
             search: search.clone(),
             summary,
+            hwcheck_banner,
+            hwcheck_title,
+            hwcheck_note,
             gpu_expander,
             gpu_tiers_box,
             list: list.clone(),
@@ -287,6 +302,21 @@ impl Center {
         row
     }
 
+    fn render_hwcheck(&self, report: Option<&HwcheckReport>) {
+        match report {
+            Some(r) => {
+                self.hwcheck_title.set_text(&r.banner_title());
+                self.hwcheck_note.set_text(&r.banner_note());
+                self.hwcheck_banner.set_visible(true);
+            }
+            None => {
+                self.hwcheck_title.set_text("");
+                self.hwcheck_note.set_text("");
+                self.hwcheck_banner.set_visible(false);
+            }
+        }
+    }
+
     fn render_gpu_tiers(&self, tiers: &[GpuTierInfo]) {
         while let Some(child) = self.gpu_tiers_box.first_child() {
             self.gpu_tiers_box.remove(&child);
@@ -309,6 +339,7 @@ impl Center {
     pub fn show(&self, id: Option<&str>) {
         self.search.set_text("");
         self.set_filter(CenterFilter::All);
+        self.render_hwcheck(read_current_report().as_ref());
         let catalog = read_catalog();
         self.render_gpu_tiers(
             catalog

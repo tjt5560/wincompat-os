@@ -179,6 +179,7 @@ def run_scenario(
     binary: pathlib.Path,
     compat_data: pathlib.Path,
     *,
+    hwcheck_path: pathlib.Path | None = None,
     trace_net: bool,
     body,
 ) -> tuple[str, list[str]]:
@@ -232,6 +233,7 @@ def run_scenario(
                 "GDK_BACKEND": "wayland",
                 "WCOS_SHELL_TIME": "13:18",
                 "WCOS_COMPAT_DATA": str(compat_data),
+                "WCOS_HWCHECK_PATH": str(hwcheck_path if hwcheck_path is not None else (tmp / "missing-hwcheck.json")),
             }
         )
 
@@ -332,9 +334,13 @@ def main() -> int:
             raise RuntimeError("missing 'Graphics tiers (DXVK vs WineD3D)' expander")
         if "Graphics: Desktop-only tier (WineD3D / OpenGL)" not in joined:
             raise RuntimeError("missing per-app GPU tier line")
+        if "Detected graphics: Full GPU on nouveau (WineD3D / OpenGL fallback)" not in joined:
+            raise RuntimeError("missing live hwcheck NVIDIA nouveau fallback banner")
+        if "nvidia-open-wcos" not in joined:
+            raise RuntimeError("missing optional_package name in live hwcheck banner")
         if "<b>" in joined or "<span" in joined:
             raise RuntimeError("unexpected Pango markup tags in Compatibility Center text")
-        print("  real catalog: expander + per-app GPU line + plain text OK")
+        print("  real catalog: live hwcheck banner + expander + per-app GPU line + plain text OK")
 
         # Search entry starts focused: filter on GPU-tier term ("wined3d") and unmatched query.
         subprocess.run(["wtype", "wined3d"], env=env, check=True, timeout=10)
@@ -372,7 +378,27 @@ def main() -> int:
             raise RuntimeError("Escape did not close Compatibility Center")
         print("  Escape closes Compatibility Center OK")
 
-    _, net_hits = run_scenario(args.binary, REAL_COMPAT, trace_net=True, body=check_real)
+    with tempfile.TemporaryDirectory(prefix="wcos-hwcheck-live-") as hw_td:
+        hw_fixture = pathlib.Path(hw_td) / "hwcheck.json"
+        hw_fixture.write_text(
+            json.dumps(
+                {
+                    "gpus": {
+                        "best_tier": "Full",
+                        "devices": [
+                            {
+                                "tier": "Full",
+                                "driver_active": "nouveau",
+                                "optional_package": "nvidia-open-wcos",
+                            }
+                        ],
+                    }
+                }
+            )
+        )
+        _, net_hits = run_scenario(
+            args.binary, REAL_COMPAT, hwcheck_path=hw_fixture, trace_net=True, body=check_real
+        )
     if net_hits:
         raise RuntimeError(f"unexpected network attempts during Compatibility Center: {net_hits[:5]}")
     print("  zero IPv4/IPv6 network attempts OK")
@@ -401,14 +427,21 @@ def main() -> int:
             )
         )
 
+        bad_hw = pathlib.Path(td) / "bad-hwcheck.json"
+        bad_hw.write_text("{corrupt hwcheck")
+
         def check_corrupt(env: dict[str, str], app_name: str) -> None:
             joined = "\n".join(visible_texts(dump_nodes(env, app_name)))
             if "Graphics tiers (DXVK vs WineD3D)" in joined:
                 raise RuntimeError("corrupt compat_center.json must hide GPU tiers expander")
             if "Bad GPU App" in joined or "Graphics:" in joined:
                 raise RuntimeError("corrupt compat_center.json must fail closed with no guessed rows")
+            if "Detected graphics: Unsupported GPU (Software)" not in joined:
+                raise RuntimeError("corrupt hwcheck.json must fail closed to Unsupported banner")
 
-        bad_log, _ = run_scenario(args.binary, bad_json, trace_net=False, body=check_corrupt)
+        bad_log, _ = run_scenario(
+            args.binary, bad_json, hwcheck_path=bad_hw, trace_net=False, body=check_corrupt
+        )
         if "no compatibility labels, can't use" not in bad_log:
             raise RuntimeError("expected fail-closed warning in stderr for corrupt compat_center.json")
         print("  corrupt compat_center.json fails closed OK")
@@ -441,11 +474,13 @@ def main() -> int:
                 raise RuntimeError("legacy format-1 compat_center.json should still display valid apps")
             if "Graphics tiers (DXVK vs WineD3D)" in joined or "Graphics:" in joined:
                 raise RuntimeError("legacy format-1 without GPU fields must not invent GPU tier labels")
+            if "Detected graphics:" in joined:
+                raise RuntimeError("absent hwcheck.json must omit live GPU banner without guessing")
 
         run_scenario(args.binary, legacy_json, trace_net=False, body=check_legacy)
         print("  legacy format-1 (absent GPU fields) hides GPU UI without guessing OK")
 
-    print("COMPAT-CENTER-LIVE: PASS (7/7 checks)")
+    print("COMPAT-CENTER-LIVE: PASS (9/9 checks)")
     return 0
 
 
