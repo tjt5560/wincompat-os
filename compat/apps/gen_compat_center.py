@@ -172,6 +172,22 @@ def generate(corpus, out_path=OUT):
         for r in issues:
             e = {"guest_record": r["entry"].get("open_issue_record")}
             lines.append(f"- `{r['id']}`: {cell(r['entry']['open_issue'])} Record: {record_link(e, out_path)}")
+    gt = _load_gpu_tiers()
+    lines += [
+        "",
+        "## GPU tiers (DXVK vs WineD3D)",
+        "",
+        "Aligned with `kernel/systemd-image/wcos-hwcheck.py` tiers; see "
+        "[GPU_TIER_COMPATIBILITY.md](GPU_TIER_COMPATIBILITY.md).",
+        "",
+        "| Tier | Default D3D backend | Vulkan / DXVK | Fallback note |",
+        "|---|---|---|---|",
+    ]
+    for t in gt.gpu_tiers_catalog():
+        lines.append(
+            f"| **{cell(t['tier'])}** | `{cell(t['d3d_backend'])}` | "
+            f"{'Yes' if t['vulkan_dxvk'] else 'No'} | {cell(t['fallback_note'])} |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -191,19 +207,28 @@ def alternative(corpus, r, by_id):
     return {"id": a["id"], "name": a["entry"].get("display_name") or a["name"], "reason": alt["reason"]}
 
 
-def _load_desktop_metadata():
-    dm_path = pathlib.Path(__file__).resolve().parent / "desktop_metadata.py"
-    spec = importlib.util.spec_from_file_location("wcos_desktop_metadata_gen", dm_path)
+def _load_sibling_module(filename, mod_name):
+    mod_path = pathlib.Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(mod_name, mod_path)
     if not spec or not spec.loader:
-        raise RuntimeError(f"cannot load {dm_path}")
+        raise RuntimeError(f"cannot load {mod_path}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
+def _load_desktop_metadata():
+    return _load_sibling_module("desktop_metadata.py", "wcos_desktop_metadata_gen")
+
+
+def _load_gpu_tiers():
+    return _load_sibling_module("gpu_tiers.py", "wcos_gpu_tiers_gen")
+
+
 def desktop_data(corpus):
     """compat_center.json: what the desktop shows for each app. No paths, logs or machine names."""
     dm = _load_desktop_metadata()
+    gt = _load_gpu_tiers()
     rs = rows(corpus)
     by_id, apps = {r["id"]: r for r in rs}, []
     for r in rs:
@@ -244,9 +269,16 @@ def desktop_data(corpus):
             item["mime_types"] = []
             item["terminal"] = (r["kind"] == "console")
             item["wayland_ready"] = False
+        item.update(gt.gpu_metadata_for_app(e))
         apps.append(item)
     apps.sort(key=lambda a: (a["name"].casefold(), a["id"]))
-    return json.dumps({"format": 1, "source": "compat/apps/corpus.toml", "apps": apps}, indent=1, ensure_ascii=False) + "\n"
+    payload = {
+        "format": 1,
+        "source": "compat/apps/corpus.toml",
+        "gpu_tiers": gt.gpu_tiers_catalog(),
+        "apps": apps,
+    }
+    return json.dumps(payload, indent=1, ensure_ascii=False) + "\n"
 
 
 def stale(path, text):

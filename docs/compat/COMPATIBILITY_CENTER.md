@@ -276,6 +276,9 @@ apps only. It isn't in any image yet, and Shell hasn't agreed to the format yet.
 | `status`, `label` | Tier key and the label to show (section 2). They describe the tested `version`, not every version. |
 | `summary` | One sentence to show under the label. |
 | `alternative` | `null`, or `id`, `name` and `reason` of **one** app to suggest. |
+| `min_gpu_tier` | Minimum `wcos-hwcheck.py` GPU tier (`none`, `Desktop-only`, or `Full`; see [GPU_TIER_COMPATIBILITY.md](GPU_TIER_COMPATIBILITY.md)). |
+| `d3d_backend` | Expected Direct3D backend (`none`, `wined3d`, or `dxvk`). |
+| `gpu_fallback_note` | Plain-language note explaining WineD3D/software fallback on lower GPU tiers (empty for non-GUI tools). |
 
 - An app that isn't in the file is "Not tested yet". Never guess a label from a similar name.
 - An alternative is only listed for an app with known problems, and only if it Works and passed every recorded image run.
@@ -374,6 +377,7 @@ in [roadmap/PHASES.md](../roadmap/PHASES.md):
 
 ## Changelog
 
+- **2026-12-23 11:28 ET:** section 7.2: added top-level `gpu_tiers` catalog and per-app `min_gpu_tier`, `d3d_backend`, and `gpu_fallback_note` aligned with `wcos-hwcheck.py` ([GPU_TIER_COMPATIBILITY.md](GPU_TIER_COMPATIBILITY.md)).
 - **2026-12-15 12:00 ET:** document created; graceful-alternative flow added as an official part
   of the App Compatibility Center design.
 - **2026-12-22 14:21 ET:** section 7.3: a stuck app that the user ends counts towards the notice.

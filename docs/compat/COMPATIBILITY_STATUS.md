@@ -57,3 +57,15 @@ labelled **Works** when its recorded corpus status says it passed in the QEMU gu
 ## Open issues
 
 - `sqlitebrowser-3.13.1-x86`: Crashes under emulation (QEMU without hardware acceleration) with the default CPU setting: in all 3 sign-off runs on the box, in both full box runs on 2026-12-21, in both emulated boots on the test PC, and in 2 of 6 launches in a separate test. It has passed every recorded run with hardware acceleration. Most likely a QEMU AVX2 emulation fault, not proven; no backtrace yet. Record: [testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md](../../testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md)
+
+## GPU tiers (DXVK vs WineD3D)
+
+Aligned with `kernel/systemd-image/wcos-hwcheck.py` tiers; see [GPU_TIER_COMPATIBILITY.md](GPU_TIER_COMPATIBILITY.md).
+
+| Tier | Default D3D backend | Vulkan / DXVK | Fallback note |
+|---|---|---|---|
+| **Full** | `dxvk` | Yes | Hardware Vulkan and DXVK (Direct3D 9-11 over Vulkan) are supported on AMD GCN/RDNA (amdgpu), Intel Gen9+/Arc (i915/xe), and supported NVIDIA cards once the optional NVIDIA driver package is enabled. Standard 2D Windows apps also run normally. |
+| **virtual-kms** | `wined3d` | No | Virtual machine display (virtio-gpu). Desktop and 2D Windows apps run using WineD3D/OpenGL; hardware Vulkan/DXVK 3D acceleration is not available. |
+| **Desktop-only** | `wined3d` | No | Older GPU without Vulkan/DXVK support (for example pre-GCN AMD Radeon or NVIDIA Tesla/Fermi/Kepler on nouveau). Everyday desktop and 2D Windows apps run via OpenGL and WineD3D, while 3D DirectX apps fall back to WineD3D with reduced performance or graphical limitations. |
+| **virtual-basic** | `software` | No | Basic virtual VGA fallback (bochs-drm). Only console and simple 2D apps are expected to run; switch the VM to virtio-gpu for the Wayland desktop. |
+| **Unsupported** | `software` | No | Unrecognized display adapter running on basic framebuffer graphics (simpledrm). Hardware 3D acceleration and DXVK are unavailable; GUI apps may run slowly in software mode or fail to render. |

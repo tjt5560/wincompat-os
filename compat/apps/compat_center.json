@@ -1,6 +1,48 @@
 {
  "format": 1,
  "source": "compat/apps/corpus.toml",
+ "gpu_tiers": [
+  {
+   "tier": "Full",
+   "rank": 4,
+   "d3d_backend": "dxvk",
+   "vulkan_dxvk": true,
+   "label": "Full (DXVK / Vulkan)",
+   "fallback_note": "Hardware Vulkan and DXVK (Direct3D 9-11 over Vulkan) are supported on AMD GCN/RDNA (amdgpu), Intel Gen9+/Arc (i915/xe), and supported NVIDIA cards once the optional NVIDIA driver package is enabled. Standard 2D Windows apps also run normally."
+  },
+  {
+   "tier": "virtual-kms",
+   "rank": 3,
+   "d3d_backend": "wined3d",
+   "vulkan_dxvk": false,
+   "label": "Virtual display (WineD3D)",
+   "fallback_note": "Virtual machine display (virtio-gpu). Desktop and 2D Windows apps run using WineD3D/OpenGL; hardware Vulkan/DXVK 3D acceleration is not available."
+  },
+  {
+   "tier": "Desktop-only",
+   "rank": 2,
+   "d3d_backend": "wined3d",
+   "vulkan_dxvk": false,
+   "label": "Desktop-only (WineD3D / OpenGL)",
+   "fallback_note": "Older GPU without Vulkan/DXVK support (for example pre-GCN AMD Radeon or NVIDIA Tesla/Fermi/Kepler on nouveau). Everyday desktop and 2D Windows apps run via OpenGL and WineD3D, while 3D DirectX apps fall back to WineD3D with reduced performance or graphical limitations."
+  },
+  {
+   "tier": "virtual-basic",
+   "rank": 1,
+   "d3d_backend": "software",
+   "vulkan_dxvk": false,
+   "label": "Basic virtual display (software)",
+   "fallback_note": "Basic virtual VGA fallback (bochs-drm). Only console and simple 2D apps are expected to run; switch the VM to virtio-gpu for the Wayland desktop."
+  },
+  {
+   "tier": "Unsupported",
+   "rank": 0,
+   "d3d_backend": "software",
+   "vulkan_dxvk": false,
+   "label": "Unsupported GPU (basic display)",
+   "fallback_note": "Unrecognized display adapter running on basic framebuffer graphics (simpledrm). Hardware 3D acceleration and DXVK are unavailable; GUI apps may run slowly in software mode or fail to render."
+  }
+ ],
  "apps": [
   {
    "id": "7zip-7za-x64-26.06",
@@ -17,7 +59,10 @@
    "startup_wm_class": "7za.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "7zip-7zr-26.06",
@@ -34,7 +79,10 @@
    "startup_wm_class": "7zr.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "7zip-x64-installer-26.06",
@@ -51,7 +99,10 @@
    "startup_wm_class": "7z2606-x64.exe",
    "mime_types": [],
    "terminal": false,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "age-1.4.0-x64",
@@ -68,7 +119,10 @@
    "startup_wm_class": "age.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "curl-8.24.0_1",
@@ -85,7 +139,10 @@
    "startup_wm_class": "curl.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "sqlitebrowser-3.13.1-x86",
@@ -109,7 +166,10 @@
     "application/x-sqlite3"
    ],
    "terminal": false,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "flac-1.5.0-x64",
@@ -126,7 +186,10 @@
    "startup_wm_class": "flac.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "jq-1.8.2",
@@ -143,7 +206,10 @@
    "startup_wm_class": "jq.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "keepassxc-portable-2.7.12",
@@ -162,7 +228,10 @@
     "application/x-keepass2"
    ],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "nasm-3.02",
@@ -179,7 +248,10 @@
    "startup_wm_class": "nasm.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "notepadpp-x64-8.9.9.1",
@@ -201,7 +273,10 @@
     "application/json"
    ],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "notepadpp-x86-8.9.9.1",
@@ -223,7 +298,10 @@
     "application/json"
    ],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "peazip-portable-11.5.0",
@@ -244,7 +322,10 @@
     "application/x-tar"
    ],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "plink-0.85",
@@ -261,7 +342,10 @@
    "startup_wm_class": "plink.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "psftp-0.85",
@@ -278,7 +362,10 @@
    "startup_wm_class": "psftp.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "putty-0.85",
@@ -295,7 +382,10 @@
    "startup_wm_class": "putty.exe",
    "mime_types": [],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "cpython-3.13.17-x64",
@@ -312,7 +402,10 @@
    "startup_wm_class": "python.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "qview-7.1-x64",
@@ -335,7 +428,10 @@
     "image/bmp"
    ],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "ripgrep-16.0.0",
@@ -352,7 +448,10 @@
    "startup_wm_class": "rg.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "sqlite-tools-3.55.0",
@@ -369,7 +468,10 @@
    "startup_wm_class": "sqlite3.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "sumatrapdf-3.6.1-x64",
@@ -388,7 +490,10 @@
     "application/pdf"
    ],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "syncthing-2.2.0-x64",
@@ -405,7 +510,10 @@
    "startup_wm_class": "syncthing.exe",
    "mime_types": [],
    "terminal": true,
-   "wayland_ready": false
+   "wayland_ready": false,
+   "min_gpu_tier": "none",
+   "d3d_backend": "none",
+   "gpu_fallback_note": ""
   },
   {
    "id": "windirstat-2.9.3-x64",
@@ -422,7 +530,10 @@
    "startup_wm_class": "windirstat.exe",
    "mime_types": [],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   },
   {
    "id": "winscp-portable-6.7.2",
@@ -439,7 +550,10 @@
    "startup_wm_class": "winscp.exe",
    "mime_types": [],
    "terminal": false,
-   "wayland_ready": true
+   "wayland_ready": true,
+   "min_gpu_tier": "Desktop-only",
+   "d3d_backend": "wined3d",
+   "gpu_fallback_note": "2D desktop app: runs on Full, Desktop-only (WineD3D), and virtual-kms displays without requiring Vulkan/DXVK."
   }
  ]
 }

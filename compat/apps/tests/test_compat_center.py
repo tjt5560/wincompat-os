@@ -196,5 +196,21 @@ for what, change in (
     ok(_refused(change) == "refused", f"an alternative {what} is refused")
 ok(_refused(lambda c: c["app"][0].pop("status_summary")) == "refused", "an app with problems needs a summary for users")
 
+# GPU-tier metadata in compat_center.json and COMPATIBILITY_STATUS.md
+gpu_tiers = data.get("gpu_tiers")
+ok(isinstance(gpu_tiers, list) and [t["tier"] for t in gpu_tiers] == ["Full", "virtual-kms", "Desktop-only", "virtual-basic", "Unsupported"],
+   "compat_center.json carries canonical wcos-hwcheck GPU tiers in rank order")
+ok("## GPU tiers (DXVK vs WineD3D)" in text and "| **Full** |" in text and "| **Desktop-only** |" in text,
+   "COMPATIBILITY_STATUS.md includes GPU tiers (DXVK vs WineD3D) table")
+for i, a in apps.items():
+    expected_min = "Desktop-only" if a["kind"] == "gui" else "none"
+    expected_backend = "wined3d" if a["kind"] == "gui" else "none"
+    ok(a.get("min_gpu_tier") == expected_min and a.get("d3d_backend") == expected_backend,
+       f"{i}: valid GPU tier metadata ({a.get('min_gpu_tier')}/{a.get('d3d_backend')})")
+    if a["kind"] == "gui":
+        ok(bool(a.get("gpu_fallback_note")), f"{i}: GUI app has plain-language gpu_fallback_note")
+    else:
+        ok(a.get("gpu_fallback_note") == "", f"{i}: non-GUI app has empty gpu_fallback_note")
+
 print(f"test_compat_center: {'OK' if not fails else str(fails) + ' failed'}")
 sys.exit(1 if fails else 0)
