@@ -268,7 +268,6 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 180
-timeout = 60
 
 # Compat's script for emulated app runs with a chosen CPU model. Uses a stand-in for QEMU; boots nothing.
 [[test]]
