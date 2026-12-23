@@ -14,7 +14,9 @@
 //! Strictly offline: zero network access, zero markup parsing, symlink-safe atomic writes.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -23,9 +25,12 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 use crate::geometry::Edge;
+use crate::json::{self, Value as JsonValue};
+use crate::oobe::{self, PrivacyChoices, PrivacyItemSpec, DATA_SHARING_ITEMS, UPDATES_ITEM};
 use crate::search_provider::{self, SearchProvider, BUILTIN_PROVIDERS};
 use crate::settings::{self, Settings};
 use crate::start::small_label;
+use crate::text::clean;
 use crate::theme::Theme;
 use crate::wallpaper::{self, WallpaperChoice};
 
@@ -116,6 +121,138 @@ fn switch_row(title: &str, subtitle: &str) -> (gtk::Box, gtk::Switch) {
     (row, sw)
 }
 
+pub const BOOT_ENTRIES_ENV_VAR: &str = "WCOS_BOOT_ENTRIES_PATH";
+pub const SYSTEM_BOOT_ENTRIES_PATH: &str = "/etc/wcos/boot_entries.json";
+pub const MAX_BOOT_ENTRIES_BYTES: usize = 32 * 1024;
+
+/// Strictly offline, read-only system & session info for Settings > About / Live Session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AboutInfo {
+    pub version: String,
+    pub session_mode: &'static str,
+    pub slot_code: &'static str,
+    pub active_slot_label: String,
+    pub theme_label: &'static str,
+}
+
+fn json_obj_get<'a>(obj: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
+    obj.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// Resolve `boot_entries.json` path:
+/// 1) `WCOS_BOOT_ENTRIES_PATH` override if set and non-empty,
+/// 2) `<config_dir>/boot_entries.json` beside `shell.conf` if present,
+/// 3) `/etc/wcos/boot_entries.json` if present.
+pub fn resolve_boot_entries_path(shell_conf_path: &Path) -> Option<PathBuf> {
+    if let Ok(env_path) = std::env::var(BOOT_ENTRIES_ENV_VAR) {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    let user_path = shell_conf_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("boot_entries.json");
+    if fs::symlink_metadata(&user_path).is_ok() {
+        return Some(user_path);
+    }
+    let sys_path = PathBuf::from(SYSTEM_BOOT_ENTRIES_PATH);
+    if fs::symlink_metadata(&sys_path).is_ok() {
+        return Some(sys_path);
+    }
+    None
+}
+
+/// Read `boot_entries.json` read-only and fail closed to a graceful "Live session" fallback
+/// on missing, symlinked, non-regular, oversized, or malformed files.
+pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo {
+    let default_ver = format!("WCOS {}", env!("CARGO_PKG_VERSION"));
+    let live_fallback = AboutInfo {
+        version: default_ver.clone(),
+        session_mode: "Live session",
+        slot_code: "live",
+        active_slot_label: "Live session (no installed A/B slot)".to_string(),
+        theme_label: theme_display_name(theme),
+    };
+    let Some(p) = path else {
+        return live_fallback;
+    };
+    let Ok(meta) = fs::symlink_metadata(p) else {
+        return live_fallback;
+    };
+    if meta.file_type().is_symlink()
+        || !meta.is_file()
+        || (meta.len() as usize) > MAX_BOOT_ENTRIES_BYTES
+    {
+        return live_fallback;
+    }
+    let Ok(raw) = fs::read_to_string(p) else {
+        return live_fallback;
+    };
+    let Ok(JsonValue::Obj(root)) = json::parse(&raw) else {
+        return live_fallback;
+    };
+    let schema = match json_obj_get(&root, "schema_version") {
+        Some(JsonValue::Int(Some(n))) => *n,
+        _ => return live_fallback,
+    };
+    if schema != 1 {
+        return live_fallback;
+    }
+    let (slot_code, slot_name) = match json_obj_get(&root, "active_slot") {
+        Some(JsonValue::Str(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "a" => ("a", "Slot A"),
+            "b" => ("b", "Slot B"),
+            _ => return live_fallback,
+        },
+        _ => return live_fallback,
+    };
+    let version = match json_obj_get(&root, "image_version") {
+        Some(JsonValue::Str(s)) => {
+            let cleaned = clean(s, 48);
+            let trimmed = cleaned.trim();
+            if trimmed.is_empty() {
+                default_ver
+            } else if trimmed.starts_with("WCOS") {
+                trimmed.to_string()
+            } else {
+                format!("WCOS {trimmed}")
+            }
+        }
+        _ => default_ver,
+    };
+    let active_slot_label = match json_obj_get(&root, "security_epoch") {
+        Some(JsonValue::Int(Some(ep))) if *ep > 0 => format!("{slot_name} (epoch {ep})"),
+        _ => slot_name.to_string(),
+    };
+    AboutInfo {
+        version,
+        session_mode: "Installed system",
+        slot_code,
+        active_slot_label,
+        theme_label: theme_display_name(theme),
+    }
+}
+
+pub fn read_about_info(shell_conf_path: &Path, theme: Theme) -> AboutInfo {
+    let path = resolve_boot_entries_path(shell_conf_path);
+    read_about_info_from_path(path.as_deref(), theme)
+}
+
+fn privacy_disclosure_row(spec: &PrivacyItemSpec) -> (gtk::Box, gtk::Switch) {
+    let block = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let (row, sw) = switch_row(spec.title, spec.summary);
+    block.append(&row);
+    let details = gtk::Expander::new(Some("What is sent"));
+    let body = plain_label("wcos-center-note", spec.what_is_sent);
+    body.set_margin_start(12);
+    body.set_margin_top(4);
+    details.set_child(Some(&body));
+    block.append(&details);
+    (block, sw)
+}
+
 pub struct PersonalizationPanel {
     win: gtk::ApplicationWindow,
     state: RefCell<Settings>,
@@ -133,6 +270,16 @@ pub struct PersonalizationPanel {
     search_dropdown: gtk::DropDown,
     custom_search_row: gtk::Box,
     custom_search_entry: gtk::Entry,
+    privacy_state: RefCell<PrivacyChoices>,
+    local_account_label: gtk::Label,
+    diag_switch: gtk::Switch,
+    cloud_switch: gtk::Switch,
+    location_switch: gtk::Switch,
+    updates_switch: gtk::Switch,
+    about_version_label: gtk::Label,
+    about_session_label: gtk::Label,
+    about_slot_label: gtk::Label,
+    about_theme_label: gtk::Label,
     status_label: gtk::Label,
     settings_path: PathBuf,
     data_dir: PathBuf,
@@ -313,7 +460,37 @@ impl PersonalizationPanel {
         );
         body.append(&motion_row);
 
-        // 7. Reset to defaults (P10)
+        // 7. Privacy & Updates (ADR-0005 / Phase 5 post-OOBE controls)
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        body.append(&section_heading("Privacy & updates"));
+        let local_account_label = plain_label(
+            "wcos-center-note",
+            "Local account: user (local only — no online account or email required)",
+        );
+        body.append(&local_account_label);
+        let (diag_block, diag_switch) = privacy_disclosure_row(&DATA_SHARING_ITEMS[0]);
+        let (cloud_block, cloud_switch) = privacy_disclosure_row(&DATA_SHARING_ITEMS[1]);
+        let (loc_block, location_switch) = privacy_disclosure_row(&DATA_SHARING_ITEMS[2]);
+        let (upd_block, updates_switch) = privacy_disclosure_row(&UPDATES_ITEM);
+        body.append(&diag_block);
+        body.append(&cloud_block);
+        body.append(&loc_block);
+        body.append(&upd_block);
+
+        // 8. About / Live Session (read-only from boot_entries.json, strictly offline)
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        body.append(&section_heading("About / Live session"));
+        let about_version_label = plain_label("wcos-center-name", "System: WCOS");
+        let about_session_label = plain_label("wcos-center-note", "Session: Live session");
+        let about_slot_label = plain_label("wcos-center-note", "Active slot: Live session");
+        let about_theme_label = plain_label("wcos-center-note", "Theme: Aurora (Dark)");
+        body.append(&about_version_label);
+        body.append(&about_session_label);
+        body.append(&about_slot_label);
+        body.append(&about_theme_label);
+
+        // 9. Reset to defaults (P10)
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         body.append(&section_heading("Defaults"));
         let reset_btn = gtk::Button::with_label("Reset to defaults");
         reset_btn.set_halign(gtk::Align::Start);
@@ -358,12 +535,23 @@ impl PersonalizationPanel {
             search_dropdown,
             custom_search_row,
             custom_search_entry,
+            privacy_state: RefCell::new(oobe::load_privacy(&settings_path)),
+            local_account_label,
+            diag_switch,
+            cloud_switch,
+            location_switch,
+            updates_switch,
+            about_version_label,
+            about_session_label,
+            about_slot_label,
+            about_theme_label,
             status_label,
             settings_path,
             data_dir,
             on_apply: Box::new(on_apply),
         });
         panel.sync_widgets(&initial);
+        panel.sync_privacy_and_about(&initial);
 
         // Wire theme toggle buttons
         for (t, btn) in &panel.theme_buttons {
@@ -549,14 +737,63 @@ impl PersonalizationPanel {
             });
         }
 
-        // Wire Reset to defaults (P10)
+        // Wire Privacy & Updates switches (atomic 0600 symlink-safe persistence)
+        {
+            let weak = Rc::downgrade(&panel);
+            panel.diag_switch.connect_state_set(move |_, active| {
+                if let Some(p) = weak.upgrade() {
+                    p.update_privacy(move |c| c.diagnostic_reports = active);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let weak = Rc::downgrade(&panel);
+            panel.cloud_switch.connect_state_set(move |_, active| {
+                if let Some(p) = weak.upgrade() {
+                    p.update_privacy(move |c| c.security_cloud_lookups = active);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let weak = Rc::downgrade(&panel);
+            panel.location_switch.connect_state_set(move |_, active| {
+                if let Some(p) = weak.upgrade() {
+                    p.update_privacy(move |c| c.location_services = active);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let weak = Rc::downgrade(&panel);
+            panel.updates_switch.connect_state_set(move |_, active| {
+                if let Some(p) = weak.upgrade() {
+                    p.update_privacy(move |c| c.anonymous_update_checks = active);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Wire Reset to defaults (P10 + ADR-0005 privacy defaults)
         {
             let weak = Rc::downgrade(&panel);
             reset_btn.connect_clicked(move |_| {
                 if let Some(p) = weak.upgrade() {
                     let def = Settings::default();
+                    let cur_priv = p.privacy_state.borrow().clone();
+                    let def_priv = PrivacyChoices {
+                        oobe_completed: cur_priv.oobe_completed,
+                        local_username: cur_priv.local_username,
+                        ..Default::default()
+                    };
+                    p.commit_privacy(def_priv);
                     p.sync_widgets(&def);
-                    p.commit(def, "Restored default personalization settings.");
+                    p.sync_about(&def);
+                    p.commit(
+                        def,
+                        "Restored default personalization and privacy settings.",
+                    );
                 }
             });
         }
@@ -566,6 +803,17 @@ impl PersonalizationPanel {
 
     pub fn show(&self, current: &Settings) {
         self.sync_widgets(current);
+        let info = self.sync_privacy_and_about(current);
+        println!(
+            "WCOS-SHELL-SETTINGS-OPEN slot={} mode={}",
+            info.slot_code,
+            if info.slot_code == "live" {
+                "live"
+            } else {
+                "installed"
+            }
+        );
+        let _ = io::stdout().flush();
         if let Some(mon) = WidgetExt::display(&self.win)
             .monitors()
             .item(0)
@@ -588,6 +836,69 @@ impl PersonalizationPanel {
 
     pub fn sync_external(&self, current: &Settings) {
         self.sync_widgets(current);
+        self.sync_privacy_and_about(current);
+    }
+
+    fn sync_privacy_and_about(&self, s: &Settings) -> AboutInfo {
+        let priv_cfg = oobe::load_privacy(&self.settings_path);
+        self.syncing.set(true);
+        *self.privacy_state.borrow_mut() = priv_cfg.clone();
+        self.local_account_label.set_text(&format!(
+            "Local account: {} (local only — no online account or email required)",
+            priv_cfg.local_username
+        ));
+        self.diag_switch.set_active(priv_cfg.diagnostic_reports);
+        self.cloud_switch
+            .set_active(priv_cfg.security_cloud_lookups);
+        self.location_switch.set_active(priv_cfg.location_services);
+        self.updates_switch
+            .set_active(priv_cfg.anonymous_update_checks);
+        self.syncing.set(false);
+        self.sync_about(s)
+    }
+
+    fn sync_about(&self, s: &Settings) -> AboutInfo {
+        let info = read_about_info(&self.settings_path, s.theme);
+        self.about_version_label
+            .set_text(&format!("System: {}", info.version));
+        self.about_session_label
+            .set_text(&format!("Session: {}", info.session_mode));
+        self.about_slot_label
+            .set_text(&format!("Active slot: {}", info.active_slot_label));
+        self.about_theme_label
+            .set_text(&format!("Theme: {}", info.theme_label));
+        info
+    }
+
+    fn update_privacy(&self, mutate: impl FnOnce(&mut PrivacyChoices)) {
+        if self.syncing.get() {
+            return;
+        }
+        let mut next = self.privacy_state.borrow().clone();
+        mutate(&mut next);
+        self.commit_privacy(next);
+    }
+
+    fn commit_privacy(&self, next: PrivacyChoices) {
+        *self.privacy_state.borrow_mut() = next.clone();
+        let priv_path = oobe::privacy_path_for(&self.settings_path);
+        match oobe::save_privacy_atomic(&priv_path, &next) {
+            Ok(()) => {
+                self.status_label.set_text("Saved privacy setting.");
+                println!(
+                    "WCOS-SHELL-PRIVACY-SAVED diag={} cloud={} loc={} updates={}",
+                    next.diagnostic_reports,
+                    next.security_cloud_lookups,
+                    next.location_services,
+                    next.anonymous_update_checks
+                );
+                let _ = io::stdout().flush();
+            }
+            Err(e) => {
+                self.status_label
+                    .set_text(&format!("Could not save privacy setting: {e}"));
+            }
+        }
     }
 
     fn sync_widgets(&self, s: &Settings) {
@@ -597,6 +908,7 @@ impl PersonalizationPanel {
             btn.set_active(*t == s.theme);
         }
         self.sync_wallpaper_preview(s);
+        self.sync_about(s);
         for (e, btn) in &self.edge_buttons {
             btn.set_active(*e == s.taskbar);
         }
@@ -719,5 +1031,73 @@ mod tests {
             custom_dropdown_index()
         );
         assert!(dropdown_index_to_builtin(custom_dropdown_index()).is_none());
+    }
+
+    #[test]
+    fn about_info_falls_back_gracefully_to_live_session_when_boot_entries_absent() {
+        let info = read_about_info_from_path(None, Theme::Aurora);
+        assert_eq!(info.session_mode, "Live session");
+        assert_eq!(info.slot_code, "live");
+        assert!(info.active_slot_label.contains("Live session"));
+        assert_eq!(info.theme_label, "Aurora (Dark)");
+    }
+
+    #[test]
+    fn about_info_reads_installed_ab_slot_and_epoch_from_boot_entries_json() {
+        let dir = std::env::temp_dir().join(format!("wcos-about-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("boot_entries.json");
+        fs::write(
+            &p,
+            r#"{
+  "schema_version": 1,
+  "active_slot": "b",
+  "image_version": "0.1.0-phase5",
+  "security_epoch": 2
+}"#,
+        )
+        .unwrap();
+
+        let info = read_about_info_from_path(Some(&p), Theme::GlassSilk);
+        assert_eq!(info.session_mode, "Installed system");
+        assert_eq!(info.slot_code, "b");
+        assert_eq!(info.active_slot_label, "Slot B (epoch 2)");
+        assert_eq!(info.version, "WCOS 0.1.0-phase5");
+        assert_eq!(info.theme_label, "Glass Silk (Light)");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn about_info_fails_closed_on_symlink_corrupt_or_invalid_slot() {
+        let dir = std::env::temp_dir().join(format!("wcos-about-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let real = dir.join("real.json");
+        fs::write(&real, r#"{"schema_version": 1, "active_slot": "a"}"#).unwrap();
+        let link = dir.join("link.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            read_about_info_from_path(Some(&link), Theme::DuskRidges).slot_code,
+            "live"
+        );
+
+        let bad_slot = dir.join("bad_slot.json");
+        fs::write(&bad_slot, r#"{"schema_version": 1, "active_slot": "c"}"#).unwrap();
+        assert_eq!(
+            read_about_info_from_path(Some(&bad_slot), Theme::Aurora).slot_code,
+            "live"
+        );
+
+        let corrupt = dir.join("corrupt.json");
+        fs::write(&corrupt, "{not valid json").unwrap();
+        assert_eq!(
+            read_about_info_from_path(Some(&corrupt), Theme::Aurora).slot_code,
+            "live"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

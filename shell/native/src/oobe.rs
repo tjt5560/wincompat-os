@@ -410,6 +410,23 @@ pub fn privacy_path_for(settings_path: &Path) -> PathBuf {
         .join("privacy.conf")
 }
 
+/// Load `privacy.conf` beside `settings_path`. Fails closed to safe ADR-0005 defaults
+/// on missing, symlinked, non-regular, oversized, or malformed files.
+pub fn load_privacy(settings_path: &Path) -> PrivacyChoices {
+    let p = privacy_path_for(settings_path);
+    let Ok(meta) = fs::symlink_metadata(&p) else {
+        return PrivacyChoices::default();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || (meta.len() as usize) > MAX_PRIVACY_BYTES
+    {
+        return PrivacyChoices::default();
+    }
+    match fs::read_to_string(&p) {
+        Ok(raw) => parse_privacy(&raw),
+        Err(_) => PrivacyChoices::default(),
+    }
+}
+
 /// Local account display name from environment (purely informational, offline).
 pub fn local_account_label() -> String {
     for var in ["USER", "LOGNAME"] {
