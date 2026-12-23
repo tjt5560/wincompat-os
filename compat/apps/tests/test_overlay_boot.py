@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
 """overlay-boot.sh: the log verdicts, and one whole run against a stand-in QEMU. Boots nothing."""
-import os, pathlib, subprocess, sys, tempfile
+import os, pathlib, shutil, subprocess, sys, tempfile
 SH = pathlib.Path(__file__).resolve().parents[1] / "overlay-boot.sh"
 fails = 0
 def ok(c, m):
@@ -39,6 +39,10 @@ with tempfile.TemporaryDirectory() as td:
     q.write_text('#!/bin/sh\n[ "$1" = --version ] && { echo fake; exit 0; }\nprintf "%s\\n" "$@" > "$ARGS"\n'
                  'echo "WCOS-CPU avx2 0 of 4"; echo "PHASE1-NONROOT: uid 1001 PASS"; echo "WCOS-WINE: summary 44 passed, 0 failed"\n')
     q.chmod(0o755)
+    if shutil.which("mkfs.ext4") is None:
+        m = fake / "mkfs.ext4"
+        m.write_text('#!/bin/sh\nexit 0\n')
+        m.chmod(0o755)
     for f in ("k", "img", "ov"): (td / f).write_text(f)
     env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", ARGS=str(td / "args"), WCOS_KERNEL=str(td / "k"), WINE_IMG=str(td / "img"))
     cmd = [SH, "--overlay", td / "ov", "--out", td / "out", "--cpu", OFF]

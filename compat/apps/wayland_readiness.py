@@ -17,8 +17,11 @@ import argparse
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -82,31 +85,87 @@ GRAPHICS_LIBS: dict[str, tuple[str, list[str]]] = {
 COMPOSITORS = ("labwc", "weston", "cage", "sway")
 
 
-class RootfsInspector:
-    """Read-only abstraction over either a directory tree or an ext4 image."""
+EXT4_SUPERBLOCK_OFFSET = 1024
+EXT4_MAGIC_OFFSET = 0x38
+EXT4_SUPER_MAGIC = b"\x53\xef"
 
-    def __init__(self, target: Path) -> None:
+
+def _find_debugfs() -> str | None:
+    for candidate in ("/sbin/debugfs", "/usr/sbin/debugfs"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which("debugfs")
+
+
+def _check_ext4_magic(path: Path) -> None:
+    """Fail closed unless path is a regular file carrying an ext2/3/4 superblock magic."""
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"target is not a regular file: {path}")
+        if st.st_size < EXT4_SUPERBLOCK_OFFSET + EXT4_MAGIC_OFFSET + 2:
+            raise ValueError(f"ext4 image too small ({st.st_size} bytes): {path}")
+        os.lseek(fd, EXT4_SUPERBLOCK_OFFSET + EXT4_MAGIC_OFFSET, os.SEEK_SET)
+        magic = os.read(fd, 2)
+        if magic != EXT4_SUPER_MAGIC:
+            raise ValueError(f"not a valid ext4 image (bad superblock magic): {path}")
+    finally:
+        os.close(fd)
+
+
+class RootfsInspector:
+    """Read-only fail-closed abstraction over either a directory tree or an ext4 image."""
+
+    def __init__(self, target: Path, debugfs_bin: str | None = None) -> None:
         self.target = target
-        self.is_image = target.is_file()
+        try:
+            lst = os.lstat(target)
+        except OSError as exc:
+            raise FileNotFoundError(f"target not found: {target}") from exc
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f"refusing symlink target: {target}")
+        if stat.S_ISDIR(lst.st_mode):
+            self.is_image = False
+            self.debugfs_bin = None
+        elif stat.S_ISREG(lst.st_mode):
+            _check_ext4_magic(target)
+            self.is_image = True
+            self.debugfs_bin = debugfs_bin if debugfs_bin is not None else _find_debugfs()
+            if not self.debugfs_bin:
+                raise RuntimeError("debugfs binary not found; cannot inspect ext4 image")
+        else:
+            raise ValueError(f"refusing non-directory, non-regular target: {target}")
+
+    def _safe_rel(self, rel_abs_path: str) -> str:
+        rel = rel_abs_path.lstrip("/")
+        parts = Path(rel).parts
+        if any(part in ("..", "") for part in parts):
+            raise ValueError(f"unsafe relative path: {rel_abs_path!r}")
+        return rel
 
     def _debugfs(self, cmd: str) -> str:
+        assert self.debugfs_bin is not None
         proc = subprocess.run(
-            ["/sbin/debugfs", "-R", cmd, str(self.target)],
+            [self.debugfs_bin, "-R", cmd, str(self.target)],
             capture_output=True,
             text=True,
+            timeout=15,
             check=False,
         )
+        if "Bad magic number in super-block" in proc.stderr:
+            raise ValueError(f"corrupt ext4 image: {self.target}")
         return proc.stdout
 
     def exists(self, rel_abs_path: str) -> bool:
-        p = rel_abs_path.lstrip("/")
+        p = self._safe_rel(rel_abs_path)
         if not self.is_image:
             full = self.target / p
             return full.exists() or full.is_symlink()
         return "Inode:" in self._debugfs(f"stat /{p}")
 
     def list_dir(self, rel_abs_path: str) -> list[str]:
-        p = rel_abs_path.lstrip("/")
+        p = self._safe_rel(rel_abs_path)
         if not self.is_image:
             d = self.target / p
             if not d.is_dir():
@@ -119,6 +178,26 @@ class RootfsInspector:
             if len(parts) >= 6 and parts[5] not in ("", ".", ".."):
                 names.append(parts[5])
         return sorted(names)
+
+
+def load_corpus_gui_apps(repo_root: Path = REPO_ROOT) -> list[dict[str, str]]:
+    """Return all pinned GUI entries ([[app]] + [[bundle]]) from compat/apps/corpus.toml."""
+    corpus_path = repo_root / "compat" / "apps" / "corpus.toml"
+    with corpus_path.open("rb") as fh:
+        data = tomllib.load(fh)
+    gui_apps: list[dict[str, str]] = []
+    for section in ("app", "bundle"):
+        for entry in data.get(section, []):
+            if entry.get("kind") == "gui":
+                gui_apps.append(
+                    {
+                        "id": str(entry["id"]),
+                        "arch": str(entry.get("arch", "")),
+                        "status": str(entry.get("status", "")),
+                        "section": section,
+                    }
+                )
+    return gui_apps
 
 
 def check_launcher_env(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
@@ -257,10 +336,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Exit 1 if any P0 Wayland readiness gap remains",
     )
     args = ap.parse_args(argv)
-    if not args.rootfs.exists():
-        print(f"wayland-readiness: target not found: {args.rootfs}", file=sys.stderr)
+    try:
+        report = audit_rootfs(args.rootfs)
+    except (FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
+        print(f"wayland-readiness: {exc}", file=sys.stderr)
         return 2
-    report = audit_rootfs(args.rootfs)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

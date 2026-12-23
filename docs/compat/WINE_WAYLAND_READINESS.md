@@ -102,8 +102,10 @@ when ready) is owned by **Kernel**. Exact packages needed on top of the current 
 
 ## 3. Migrating Our GUI Corpus Off `Xvfb`
 
-We currently have **9 pinned Windows GUI apps** (plus Wine's built-in `notepad.exe`) verified
-under `Xvfb :99` across 7 distinct UI toolkits:
+`compat/apps/corpus.toml` pins **24 entries** (`15` `[[app]]` + `9` `[[bundle]]`): **13 console apps**,
+**1 installer** (`7zip-x64-installer-26.06`), and **10 pinned Windows GUI apps** (plus Wine's built-in
+`notepad.exe`) spanning 8 distinct UI toolkits (`9` passing in guest, `1` currently `unstable` with its
+crash open):
 
 | App (`compat/apps/corpus.toml`) | Arch | Toolkit | Wayland Bring-Up Priority & Notes |
 |---|---|---|---|
@@ -115,7 +117,8 @@ under `Xvfb :99` across 7 distinct UI toolkits:
 | `windirstat-2.9.3-x64` | x64 | MFC / Win32 | Validates tree-view + custom treemap painting |
 | `winscp-portable-6.7.2` | x86 | Delphi / VCL (WoW64) | Validates 32-bit multi-window / dialog focus under Wayland |
 | `keepassxc-portable-2.7.12` | x64 | Qt 5.15 (x64) | Exercises Qt5 `Qt51518QWindowIcon` + EGL/software fallback |
-| `sqlitebrowser-3.13.1-x86` | x86 | Qt 5.15 (WoW64) | Exercises 32-bit Qt5 `Qt5152QWindowIcon` + modal dialog dismiss |
+| `qview-7.1-x64` | x64 | Qt 6 (x64) | Exercises 64-bit Qt 6 image-viewer window open/close under Wayland |
+| `sqlitebrowser-3.13.1-x86` | x86 | Qt 5.15 (WoW64) | Currently **Unstable** (open crash; exercises 32-bit Qt5 + modal dialog dismiss) |
 | `peazip-portable-11.5.0` | x64 | Lazarus / LCL (FreePascal) | Exercises non-standard Win32 LCL window framing |
 
 ### What Changes in Guest Tests (`wcos-wine-tests.sh` & Phase 3 Desktop Tests)
