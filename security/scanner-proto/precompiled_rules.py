@@ -464,6 +464,128 @@ def load_rules_from_memfd(mfd: int, expected_rule_count: int) -> Any:
     return rules
 
 
+
+def compile_pack_bytes(defs_dir: str, keys: dict) -> tuple[bytes, bytes, int]:
+    """Compile verified signed definitions into raw YARA bytecode without writing a pack.
+
+    Returns (rules_bytes, manifest_bytes, rule_count).
+    """
+    rules, manifest_bytes, rule_count = compile_source_rules(defs_dir, keys)
+    fd, tmp_bin = tempfile.mkstemp(prefix=".wcos-rules-bytes.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            rules.save(file=fh)
+            fh.flush()
+        with open(tmp_bin, "rb") as fh:
+            rules_bytes = fh.read(MAX_PACK_RULES_BYTES + 1)
+    finally:
+        try:
+            os.unlink(tmp_bin)
+        except OSError:
+            pass
+    if not rules_bytes or len(rules_bytes) > MAX_PACK_RULES_BYTES:
+        raise PrecompiledRulesError("size_limit", f"compiled rules.bin size invalid ({len(rules_bytes)} bytes)")
+    return rules_bytes, manifest_bytes, rule_count
+
+
+def verify_reproducible_build(
+    defs_dir: str,
+    pack_dir: str,
+    keys: dict,
+    *,
+    keys_dir: str | None = None,
+    yara_build: str | None = None,
+) -> dict[str, Any]:
+    """Verify a signed pack AND independently recompile the signed definitions in a fresh process.
+
+    Per docs/security/PRECOMPILED_RULES_DESIGN.md, independent recompilation confirms the signed
+    rules.bin SHA-256 and size match the signed source rules byte-for-byte.
+    """
+    import subprocess
+
+    try:
+        defs.verify_set(defs_dir, keys)
+        manifest_bytes = defs.read_exact(defs_dir, "manifest.json", limit=defs.MAX_MANIFEST)
+    except defs.DefinitionsError as e:
+        raise PrecompiledRulesError("io", f"definitions verification failed: {e}") from None
+    defs_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    meta = verify_pack_metadata(pack_dir, keys, defs_sha256, expected_yara_build=yara_build)
+
+    # First verify the pack's own rules.bin integrity via sealed memfd.
+    mfd = copy_rules_to_sealed_memfd(pack_dir, meta)
+    os.close(mfd)
+
+    if keys_dir is not None:
+        # Compile in a completely separate Python interpreter process to test cross-process reproducibility.
+        code = (
+            "import hashlib, json, sys; "
+            "sys.path.insert(0, sys.argv[1]); "
+            "import definitions as d, precompiled_rules as p; "
+            "ks = d.load_keys(sys.argv[3]); "
+            "rb, _, rc = p.compile_pack_bytes(sys.argv[2], ks); "
+            "print(json.dumps({'size': len(rb), 'sha256': hashlib.sha256(rb).hexdigest(), 'rule_count': rc}))"
+        )
+        cp = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", code, HERE, defs_dir, keys_dir],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if cp.returncode != 0:
+            raise PrecompiledRulesError("yara_error", f"isolated recompilation failed: {cp.stderr.strip()}")
+        repro = json.loads(cp.stdout)
+        repro_size, repro_sha, repro_count = repro["size"], repro["sha256"], repro["rule_count"]
+    else:
+        rb, _, repro_count = compile_pack_bytes(defs_dir, keys)
+        repro_size = len(rb)
+        repro_sha = hashlib.sha256(rb).hexdigest()
+
+    if repro_size != meta["size"] or repro_sha != meta["sha256"] or repro_count != meta["rule_count"]:
+        raise PrecompiledRulesError(
+            "repro_mismatch",
+            f"recompiled rules differ from pack (got size={repro_size} sha={repro_sha[:12]} count={repro_count})",
+        )
+    return {
+        "reproducible": True,
+        "size": repro_size,
+        "sha256": repro_sha,
+        "rule_count": repro_count,
+        "definitions_sha256": defs_sha256,
+        "yara_build": meta["yara_build"],
+    }
+
+
+def verify_memfd_load_in_subprocess(mfd: int, expected_rule_count: int, *, timeout_s: float = 15.0) -> int:
+    """Verify loading a sealed memfd in a separate child process so a YARA crash cannot kill the caller.
+
+    Returns the verified rule count, or raises PrecompiledRulesError on crash/mismatch.
+    """
+    import subprocess
+
+    os.lseek(mfd, 0, os.SEEK_SET)
+    code = (
+        "import os, sys, yara; "
+        "fd = int(sys.argv[1]); exp = int(sys.argv[2]); "
+        "os.lseek(fd, 0, os.SEEK_SET); "
+        "fh = os.fdopen(fd, 'rb'); "
+        "rules = yara.load(file=fh); fh.close(); "
+        "cnt = sum(1 for _ in rules); "
+        "sys.exit(0 if cnt == exp else 3)"
+    )
+    cp = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", code, str(mfd), str(expected_rule_count)],
+        pass_fds=(mfd,),
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+    )
+    if cp.returncode == 3:
+        raise PrecompiledRulesError("rule_count_mismatch", "subprocess rule_count mismatch")
+    if cp.returncode != 0:
+        raise PrecompiledRulesError("yara_error", f"subprocess yara.load exited rc={cp.returncode}")
+    return expected_rule_count
+
+
 class BadPackGuard:
     """Persistent bad-pack skip record (PRECOMPILED_RULES_DESIGN.md).
 
@@ -621,6 +743,21 @@ def main(argv: list[str] | None = None) -> int:
     p_verify.add_argument("--pack", required=True, help="Compiled pack directory")
     p_verify.add_argument("--keys", required=True, help="Trusted public keys directory")
 
+    p_repro = sub.add_parser(
+        "check-repro", help="Verify a compiled pack matches an independent fresh compilation byte-for-byte"
+    )
+    p_repro.add_argument("--source", required=True, help="Signed definitions directory")
+    p_repro.add_argument("--pack", required=True, help="Compiled pack directory")
+    p_repro.add_argument("--keys", required=True, help="Trusted public keys directory")
+
+    p_load = sub.add_parser(
+        "load-check", help="Run load_rules_with_fallback against a definition set and optional pack"
+    )
+    p_load.add_argument("--source", required=True, help="Signed definitions directory")
+    p_load.add_argument("--pack", default=None, help="Optional compiled pack directory")
+    p_load.add_argument("--keys", required=True, help="Trusted public keys directory")
+    p_load.add_argument("--skip-record", default=None, help="Optional bad-pack skip record file path")
+
     args = ap.parse_args(argv)
     try:
         keys = defs.load_keys(args.keys)
@@ -663,6 +800,19 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 os.close(mfd)
             print(json.dumps(meta, indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "check-repro":
+            res = verify_reproducible_build(args.source, args.pack, keys, keys_dir=args.keys)
+            print(json.dumps(res, indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "load-check":
+            _, info = load_rules_with_fallback(
+                args.source,
+                keys,
+                pack_dir=args.pack,
+                skip_record_path=args.skip_record,
+            )
+            print(json.dumps(info, indent=2, sort_keys=True))
             return 0
     except (defs.DefinitionsError, PrecompiledRulesError, OSError) as e:
         print(f"precompiled-rules: {e}", file=sys.stderr)

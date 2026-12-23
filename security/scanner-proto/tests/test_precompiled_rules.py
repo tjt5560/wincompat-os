@@ -379,5 +379,191 @@ class PrecompiledRulesTests(unittest.TestCase):
         self.assertIn("precompiled-rules:", err_buf.getvalue())
 
 
+    def test_reproducible_build_cross_process_and_tamper_rejection(self):
+        pr.build_pack(self.defs_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        res = pr.verify_reproducible_build(
+            self.defs_dir, self.pack_dir, self.keys, keys_dir=self.keys_dir
+        )
+        self.assertTrue(res["reproducible"])
+        self.assertEqual(res["rule_count"], 3)
+
+        # CLI check-repro passes on intact pack
+        out_buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", out_buf):
+            rc = pr.main([
+                "check-repro",
+                "--source", self.defs_dir,
+                "--pack", self.pack_dir,
+                "--keys", self.keys_dir,
+            ])
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(out_buf.getvalue())["reproducible"])
+
+        # Build a valid pack from DIFFERENT rules, re-sign with self.defs_dir's manifest hash -> repro_mismatch
+        alt_defs = _write_signed_defs(
+            self.tmp,
+            self.sk,
+            seq=3,
+            main_rules='rule synth_alt { strings: $z = "WCOS_SYNTH_ALT_99" condition: $z }\n',
+            extra_rules={},
+        )
+        alt_pack = os.path.join(self.tmp, "alt_pack")
+        alt_meta = pr.build_pack(alt_defs, alt_pack, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        orig_mb = defs.read_exact(self.defs_dir, "manifest.json", limit=defs.MAX_MANIFEST)
+        forged_meta = dict(alt_meta, definitions_sha256=hashlib.sha256(orig_mb).hexdigest())
+        pj = (json.dumps(forged_meta, indent=1, sort_keys=True) + "\n").encode("utf-8")
+        sig = self.sk.sign(pr.PACK_DOMAIN + pj)
+        with open(os.path.join(alt_pack, "pack.json"), "wb") as fh:
+            fh.write(pj)
+        with open(os.path.join(alt_pack, "pack.sig"), "wb") as fh:
+            fh.write(f"{pr.PACK_SIG_MAGIC} {self.sk.key_id} {base64.b64encode(sig).decode()}\n".encode())
+
+        with self.assertRaises(pr.PrecompiledRulesError) as cm:
+            pr.verify_reproducible_build(self.defs_dir, alt_pack, self.keys, keys_dir=self.keys_dir)
+        self.assertEqual(cm.exception.code, "repro_mismatch")
+
+    def test_subprocess_sigabrt_crash_leaves_skip_record_and_restart_falls_back(self):
+        import subprocess
+
+        meta = pr.build_pack(
+            self.defs_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+        skip_path = os.path.join(self.tmp, "crash_skip.json")
+
+        # 1. Verify isolated subprocess memfd loader succeeds on intact pack
+        mfd = pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        try:
+            self.assertEqual(pr.verify_memfd_load_in_subprocess(mfd, meta["rule_count"]), 3)
+        finally:
+            os.close(mfd)
+
+        # 2. Spawn a child process that calls load_rules_with_fallback with a loader that calls os.abort()
+        crash_script = (
+            "import os, sys; "
+            "sys.path.insert(0, sys.argv[1]); "
+            "import definitions as d, precompiled_rules as p; "
+            "ks = d.load_keys(sys.argv[3]); "
+            "p.load_rules_with_fallback(sys.argv[2], ks, pack_dir=sys.argv[4], "
+            "skip_record_path=sys.argv[5], loader_fn=lambda mfd, cnt: os.abort())"
+        )
+        cp = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", crash_script, SP, self.defs_dir, self.keys_dir, self.pack_dir, skip_path],
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertTrue(os.path.isfile(skip_path), "skip record must survive SIGABRT mid-load")
+
+        # 3. Fresh process via CLI load-check sees skip record, skips pack, falls back to source rules
+        out_buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", out_buf):
+            rc = pr.main([
+                "load-check",
+                "--source", self.defs_dir,
+                "--pack", self.pack_dir,
+                "--keys", self.keys_dir,
+                "--skip-record", skip_path,
+            ])
+        self.assertEqual(rc, 0)
+        info = json.loads(out_buf.getvalue())
+        self.assertEqual(info["source"], "source_fallback")
+        self.assertEqual(info["fallback_reason"], "skip_record")
+        self.assertEqual(info["rule_count"], 3)
+
+    def test_malformed_pack_json_and_pack_sig_edge_cases_fail_closed(self):
+        meta = pr.build_pack(
+            self.defs_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+
+        # Extra key, missing key, bool for int, size=0, size > limit, lone surrogate
+        bad_docs = [
+            dict(meta, extra="nope"),
+            {k: v for k, v in meta.items() if k != "rule_count"},
+            dict(meta, format=True),
+            dict(meta, size=False),
+            dict(meta, size=0),
+            dict(meta, size=pr.MAX_PACK_RULES_BYTES + 1),
+            dict(meta, rule_count=True),
+            dict(meta, yara_build="bad-build-no-colon"),
+        ]
+        for doc in bad_docs:
+            with self.assertRaises(pr.PrecompiledRulesError):
+                pr._parse_pack_json(json.dumps(doc).encode("utf-8"))
+
+        # Lone surrogate in pack.json
+        surrogate_raw = json.dumps(meta).replace(pr.PACK_TYPE, r"\ud800").encode("utf-8")
+        with self.assertRaises(pr.PrecompiledRulesError):
+            pr._parse_pack_json(surrogate_raw)
+
+        # Malformed pack.sig cases
+        for bad_sig in (
+            b"wrong-magic " + self.sk.key_id.encode() + b" " + base64.b64encode(b"x" * 64) + b"\n",
+            f"{pr.PACK_SIG_MAGIC} {self.sk.key_id} not!base64!\n".encode(),
+            f"{pr.PACK_SIG_MAGIC} {self.sk.key_id} {base64.b64encode(b'short').decode()}\n".encode(),
+            b"\xff\xfe\xfd",
+        ):
+            with self.assertRaises(pr.PrecompiledRulesError) as cm:
+                pr._parse_pack_sig(bad_sig)
+            self.assertEqual(cm.exception.code, "bad_sig")
+
+    def test_build_pack_refuses_symlinked_out_dir_and_target_files(self):
+        real_out = os.path.join(self.tmp, "real_out")
+        os.mkdir(real_out)
+        link_out = os.path.join(self.tmp, "link_out")
+        os.symlink(real_out, link_out)
+        with self.assertRaises(pr.PrecompiledRulesError) as cm:
+            pr.build_pack(
+                self.defs_dir, link_out, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+            )
+        self.assertEqual(cm.exception.code, "io")
+
+        # Symlinked rules.bin inside out_dir refused
+        out2 = os.path.join(self.tmp, "out2")
+        os.mkdir(out2)
+        os.symlink(os.path.join(self.tmp, "victim.bin"), os.path.join(out2, "rules.bin"))
+        with self.assertRaises(pr.PrecompiledRulesError) as cm2:
+            pr.build_pack(
+                self.defs_dir, out2, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+            )
+        self.assertEqual(cm2.exception.code, "io")
+
+    def test_200_synthetic_rules_cross_file_parity_and_reproducibility(self):
+        extra = {}
+        for shard in range(4):
+            lines = [
+                f'rule synth_s{shard}_r{i} {{ strings: $m = "WCOS_SCALE_S{shard}_R{i:03d}" condition: $m }}'
+                for i in range(50)
+            ]
+            extra[f"shard_{shard}.yar"] = "\n".join(lines) + "\n"
+        scale_defs = _write_signed_defs(
+            self.tmp,
+            self.sk,
+            seq=10,
+            main_rules='rule synth_base { strings: $b = "WCOS_SCALE_BASE" condition: $b }\n',
+            extra_rules=extra,
+        )
+        scale_pack = os.path.join(self.tmp, "scale_pack")
+        meta = pr.build_pack(
+            scale_defs, scale_pack, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )
+        self.assertEqual(meta["rule_count"], 201)
+
+        repro = pr.verify_reproducible_build(scale_defs, scale_pack, self.keys, keys_dir=self.keys_dir)
+        self.assertTrue(repro["reproducible"])
+
+        r_pre, i_pre = pr.load_rules_with_fallback(scale_defs, self.keys, pack_dir=scale_pack)
+        r_src, i_src = pr.load_rules_with_fallback(scale_defs, self.keys, pack_dir=None)
+        self.assertEqual(i_pre["source"], "precompiled")
+        self.assertEqual(i_src["source"], "source_fallback")
+        self.assertEqual(i_pre["rule_count"], 201)
+
+        for blob in (
+            b"harmless",
+            b"WCOS_SCALE_BASE",
+            b"WCOS_SCALE_S0_R000 and WCOS_SCALE_S3_R049",
+            b"WCOS_SCALE_S2_R025",
+        ):
+            self.assertEqual(_match_names(r_pre, blob), _match_names(r_src, blob))
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
