@@ -1059,3 +1059,33 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 60
+
+# Preview packager WCOS-TEST-ONLY refusal unit tests (kernel/preview/tests/test_check_test_only.py).
+[[test]]
+name = "kernel.preview.test-only-unit"
+cmd = "python3 -m unittest kernel/preview/tests/test_check_test_only.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Host QEMU stall-watcher unit tests (kernel/systemd-image/tests/test_host_watch.py).
+[[test]]
+name = "kernel.systemd-image.host-watch-unit"
+cmd = "python3 -m unittest kernel/systemd-image/tests/test_host_watch.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 90
+
+# Headless labwc foreign-toplevel window-listing check (shell/spike/tests/test_toplevels.py).
+[[test]]
+name = "shell.spike.toplevels"
+cmd = "python3 shell/spike/tests/test_toplevels.py 2>&1"
+expect_stdout = ["OK: all window-listing checks passed"]
+forbid_stdout = ["FAIL", "Traceback"]
+requires = ["python3", "labwc"]
+tags = ["fast", "shell"]
+timeout = 60
