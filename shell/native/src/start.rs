@@ -402,4 +402,51 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn files_desktop_entry_parses_and_searches_in_start() {
+        let desktop = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../session/applications/wcos-explorer.desktop");
+        let keys = glib::KeyFile::new();
+        keys.load_from_file(&desktop, glib::KeyFileFlags::NONE)
+            .expect("wcos-explorer.desktop must load as a valid KeyFile");
+        let group = "Desktop Entry";
+        assert_eq!(keys.string(group, "Type").unwrap().as_str(), "Application");
+        assert_eq!(keys.string(group, "Name").unwrap().as_str(), "Files");
+        assert!(!keys.boolean(group, "Terminal").unwrap_or(true));
+        let exec = keys.string(group, "Exec").unwrap();
+        let argv: Vec<String> = glib::shell_parse_argv(exec.as_str())
+            .expect("Exec line must parse")
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(apps::program(&argv), Some("wcos-explorer"));
+        assert!(!matches!(
+            apps::program(&argv),
+            Some("wcos-run" | "wcos-open")
+        ));
+
+        let mut words = vec!["wcos-explorer".to_string()];
+        for key in ["GenericName", "Keywords"] {
+            if let Ok(text) = keys.locale_string(group, key, None) {
+                words.extend(text.split([';', ' ']).map(|w| clean(w, MAX_NAME_CHARS)));
+            }
+        }
+        words.retain(|w| !w.is_empty());
+        let app = App {
+            id: "wcos-explorer.desktop".into(),
+            name: clean(keys.string(group, "Name").unwrap().as_str(), MAX_NAME_CHARS),
+            words,
+            ..App::default()
+        };
+        let idx = apps::index(vec![center_app(), security_app(), app]);
+        for q in ["Files", "explorer", "folders", "file manager"] {
+            let hits = apps::search(&idx, q);
+            assert!(
+                hits.iter()
+                    .any(|&i| idx[i].app.id == "wcos-explorer.desktop"),
+                "query {q:?} did not match Files"
+            );
+        }
+    }
 }

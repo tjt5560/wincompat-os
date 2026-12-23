@@ -11,6 +11,9 @@
     <keybind key="Super_L" onRelease="yes">
       <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --toggle-start"/>
     </keybind>
+    <keybind key="W-e">
+      <action name="Execute" command="env -u DISPLAY /usr/bin/wcos-explorer"/>
+    </keybind>
     <keybind key="A-Tab"><action name="NextWindow"/></keybind>
     <keybind key="A-S-Tab"><action name="PreviousWindow"/></keybind>
     <keybind key="A-F4"><action name="Close"/></keybind>

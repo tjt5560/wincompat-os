@@ -191,7 +191,13 @@ class Settings(unittest.TestCase):
         ET.parse(os.path.join(CONFIG, "menu.xml"))
         self.assertIsNone(rc.find("keyboard/default"), "labwc's own key list must stay off")
         commands = [a.get("command") for a in rc.iter("action") if a.get("name") == "Execute"]
-        self.assertEqual(commands, [f"env -u DISPLAY {INSTALLED_SHELL} --toggle-start"])
+        self.assertEqual(
+            commands,
+            [
+                f"env -u DISPLAY {INSTALLED_SHELL} --toggle-start",
+                "env -u DISPLAY /usr/bin/wcos-explorer",
+            ],
+        )
 
 
 @unittest.skipUnless(shutil.which("labwc") and shutil.which("wtype"), "labwc or wtype is not installed")
@@ -269,6 +275,44 @@ class Live(Base):
         self.wait_for("^shell ", 2)
         self.assertEqual(os.stat(folder + "/wayland-0").st_ino, inode)
         self.assertEqual(self.lines().count("WCOS-APP-DISPLAY-READY"), 1)
+
+
+class DesktopIntegrationTest(unittest.TestCase):
+    def test_rc_xml_binds_win_e_to_wcos_explorer_without_display(self):
+        import xml.etree.ElementTree as ET
+
+        tree = ET.parse(os.path.join(SESSION, "labwc", "rc.xml"))
+        binds = {
+            kb.attrib.get("key"): [
+                (a.attrib.get("name"), a.attrib.get("command", ""))
+                for a in kb.findall("action")
+            ]
+            for kb in tree.findall(".//keyboard/keybind")
+        }
+        self.assertIn("W-e", binds)
+        self.assertEqual(
+            binds["W-e"],
+            [("Execute", "env -u DISPLAY /usr/bin/wcos-explorer")],
+        )
+
+    def test_wcos_explorer_desktop_entry_is_valid_and_offline(self):
+        import configparser
+
+        path = os.path.join(SESSION, "applications", "wcos-explorer.desktop")
+        self.assertTrue(os.path.isfile(path), path)
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+        self.assertNotRegex(raw, r"(?i)https?://")
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.optionxform = str
+        cp.read_string(raw)
+        self.assertIn("Desktop Entry", cp)
+        de = cp["Desktop Entry"]
+        self.assertEqual(de.get("Type"), "Application")
+        self.assertEqual(de.get("Name"), "Files")
+        self.assertEqual(de.get("Exec"), "/usr/bin/wcos-explorer %f")
+        self.assertEqual(de.get("Terminal"), "false")
+        self.assertIn("inode/directory;", de.get("MimeType", ""))
 
 
 if __name__ == "__main__":

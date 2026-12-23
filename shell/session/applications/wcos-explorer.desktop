@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File Manager
+Comment=Browse folders and files on this computer
+Exec=/usr/bin/wcos-explorer %f
+Icon=system-file-manager
+Terminal=false
+StartupNotify=true
+Categories=System;FileTools;FileManager;
+Keywords=files;folders;explorer;directory;trash;recycle;
+MimeType=inode/directory;
