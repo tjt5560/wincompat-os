@@ -269,6 +269,9 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "  data_uuid=$DATA_UUID"
   fi
   echo "  root_label=$ROOT_LABEL"
+  if [ "$WCOS_DESKTOP" = 1 ]; then
+    echo "  manifest=$IMG.manifest.json"
+  fi
   echo "  packages=$PKGS"
   if [ -n "$GPU_SYSEXT" ]; then
     echo "  gpu_sysext=$GPU_SYSEXT"
@@ -590,6 +593,22 @@ sudo rm -f "$ESP_PART" "$ROOT_PART" "$DATA_PART"
 sudo chown "$(id -u):$(id -g)" "$IMG"
 if [ "$WCOS_DESKTOP" = 1 ]; then
   sudo chroot "$DIR" dpkg-query -W -f '${source:Package} ${source:Version} ${binary:Package}\n' | sort > "$IMG.packages.txt"
+  git_rev=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  shell_src=$(basename "${WCOS_SHELL_BIN:-$HERE/desktop/wcos-shell-placeholder}")
+  explorer_src=${WCOS_EXPLORER_BIN:+$(basename "$WCOS_EXPLORER_BIN")}
+  sudo python3 "$HERE/build_manifest.py" \
+    --rootfs "$DIR" \
+    --image "$IMG" \
+    --kernel "$KERNEL" \
+    --git-rev "$git_rev" \
+    --wcos-wine "$WCOS_WINE" \
+    --wcos-desktop "$WCOS_DESKTOP" \
+    --wcos-data "$WCOS_DATA" \
+    --root-label "$ROOT_LABEL" \
+    --shell-source "$shell_src" \
+    --explorer-source "$explorer_src" \
+    --output "$IMG.manifest.json"
+  sudo chown "$(id -u):$(id -g)" "$IMG.manifest.json"
 fi
 if [ "${KEEP_ROOTFS:-1}" != 1 ]; then sudo rm -rf "$DIR"; fi
 echo "image: $IMG (${TOTAL_MB} MB apparent, $(du -sm "$IMG" | cut -f1) MB on disk), work/ total $(sudo du -sm "$WORK" | cut -f1) MB, built in $(( $(date +%s) - start ))s"
