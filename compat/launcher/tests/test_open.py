@@ -919,6 +919,162 @@ class StatusContract(Case):
                 self.assertTrue(alt["name"] and alt["reason"])
 
 
+
+class RegisterContract(unittest.TestCase):
+    """Host contract tests for wcos-open register / unregister (.desktop + MIME associations)."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="wcos-open-reg-"))
+        self.data_home = self.tmp / "xdg-data"
+        self.npp_exe = self.tmp / "notepad++.exe"
+        self.npp_exe.write_bytes(b"MZ-fake-npp-x64")
+        self.npp_sha = hashlib.sha256(self.npp_exe.read_bytes()).hexdigest()
+
+        self.cli_exe = self.tmp / "7zr.exe"
+        self.cli_exe.write_bytes(b"MZ-fake-7zr")
+        self.cli_sha = hashlib.sha256(self.cli_exe.read_bytes()).hexdigest()
+
+        self.unknown_exe = self.tmp / "mystery.exe"
+        self.unknown_exe.write_bytes(b"MZ-unknown")
+
+        self.data = self.tmp / "compat_center.json"
+        self.data.write_text(json.dumps({
+            "format": 1,
+            "apps": [
+                {
+                    "id": "notepadpp-x64-8.9.9.1",
+                    "name": "Notepad++",
+                    "exe": "notepad++.exe",
+                    "sha256": self.npp_sha,
+                    "kind": "gui",
+                    "status": "works",
+                    "label": "Works",
+                    "summary": "Tested and works.",
+                    "alternative": None,
+                },
+                {
+                    "id": "7zip-7zr-26.06",
+                    "name": "7-Zip Console",
+                    "exe": "7zr.exe",
+                    "sha256": self.cli_sha,
+                    "kind": "console",
+                    "status": "works",
+                    "label": "Works",
+                    "summary": "Tested and works.",
+                    "alternative": None,
+                },
+            ],
+        }), encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_cli(self, *args, env_extra=None):
+        env = {"XDG_DATA_HOME": str(self.data_home)}
+        if env_extra:
+            env.update(env_extra)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(O, "DATA", str(self.data)),              mock.patch.dict(os.environ, env),              contextlib.redirect_stdout(out),              contextlib.redirect_stderr(err):
+            rc = O.main(list(args))
+        raw = out.getvalue().strip()
+        ev = json.loads(raw) if raw else None
+        return rc, ev, err.getvalue()
+
+    def test_register_and_unregister_gui_app_updates_xdg_data_home_and_mimeapps(self):
+        rc, ev, err = self.run_cli("register", "--json", str(self.npp_exe))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(ev["event"], "registered")
+        self.assertEqual(ev["app_id"], "notepadpp-x64-8.9.9.1")
+        self.assertEqual(ev["startup_wm_class"], "notepad++.exe")
+        self.assertFalse(ev["no_display"])
+        self.assertIn("text/plain", ev["mime_types"])
+
+        desktop_file = pathlib.Path(ev["desktop_file"])
+        mimeapps = pathlib.Path(ev["mimeapps"])
+        self.assertTrue(desktop_file.is_file())
+        self.assertEqual(desktop_file.parent, self.data_home / "applications")
+        self.assertIn("X-WCOS-App=notepadpp-x64-8.9.9.1", desktop_file.read_text(encoding="utf-8"))
+        self.assertIn("wcos-notepadpp-x64-8.9.9.1.desktop", mimeapps.read_text(encoding="utf-8"))
+
+        rc2, ev2, err2 = self.run_cli("unregister", "--json", "notepadpp-x64-8.9.9.1")
+        self.assertEqual((rc2, err2), (0, ""))
+        self.assertEqual((ev2["event"], ev2["removed"]), ("unregistered", True))
+        self.assertFalse(desktop_file.exists())
+        self.assertNotIn("wcos-notepadpp-x64-8.9.9.1.desktop", mimeapps.read_text(encoding="utf-8"))
+
+        rc3, ev3, _ = self.run_cli("unregister", "notepadpp-x64-8.9.9.1")
+        self.assertEqual((rc3, ev3["removed"]), (0, False))
+
+    def test_register_with_explicit_id_verifies_sha_and_name(self):
+        rc, ev, _ = self.run_cli("register", "--id", "notepadpp-x64-8.9.9.1", str(self.npp_exe))
+        self.assertEqual((rc, ev["app_id"]), (0, "notepadpp-x64-8.9.9.1"))
+
+        tampered = self.tmp / "sub" / "notepad++.exe"
+        tampered.parent.mkdir()
+        tampered.write_bytes(b"MZ-tampered")
+        rc2, ev2, err2 = self.run_cli("register", "--id", "notepadpp-x64-8.9.9.1", str(tampered))
+        self.assertEqual((rc2, ev2), (2, None))
+        self.assertIn("sha256", err2)
+
+        rc3, ev3, err3 = self.run_cli("register", "--id", "no-such-id", str(self.npp_exe))
+        self.assertEqual((rc3, ev3), (2, None))
+        self.assertIn("unknown app id", err3)
+
+    def test_register_refuses_symlinks_relative_xdg_data_home_and_untested_exe(self):
+        link = self.tmp / "npp-link.exe"
+        link.symlink_to(self.npp_exe)
+        rc, ev, err = self.run_cli("register", str(link))
+        self.assertEqual((rc, ev), (2, None))
+        self.assertIn("symlinked executable", err)
+
+        rc2, ev2, err2 = self.run_cli("register", str(self.unknown_exe))
+        self.assertEqual((rc2, ev2), (2, None))
+        self.assertIn("untested or unverified", err2)
+
+        rc3, ev3, err3 = self.run_cli("register", str(self.npp_exe), env_extra={"XDG_DATA_HOME": "relative/path"})
+        self.assertEqual((rc3, ev3), (2, None))
+        self.assertIn("absolute path", err3)
+
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        sym_home = self.tmp / "sym-home"
+        sym_home.symlink_to(victim)
+        rc4, ev4, err4 = self.run_cli("register", str(self.npp_exe), env_extra={"XDG_DATA_HOME": str(sym_home)})
+        self.assertEqual((rc4, ev4), (2, None))
+        self.assertIn("symlinked XDG_DATA_HOME", err4)
+
+        apps_dir = self.data_home / "applications"
+        apps_dir.mkdir(parents=True)
+        secret = self.tmp / "secret.txt"
+        secret.write_text("keep", encoding="utf-8")
+        (apps_dir / "mimeapps.list").symlink_to(secret)
+        rc5, ev5, err5 = self.run_cli("register", str(self.npp_exe))
+        self.assertEqual((rc5, ev5), (2, None))
+        self.assertIn("symlinked mimeapps.list", err5)
+        self.assertEqual(secret.read_text(encoding="utf-8"), "keep")
+
+    def test_unregister_refuses_path_traversal_and_symlink_target(self):
+        rc, ev, _ = self.run_cli("unregister", "../evil")
+        self.assertEqual((rc, ev), (2, None))
+
+        apps_dir = self.data_home / "applications"
+        apps_dir.mkdir(parents=True)
+        secret = self.tmp / "secret.txt"
+        secret.write_text("keep", encoding="utf-8")
+        (apps_dir / "wcos-notepadpp-x64-8.9.9.1.desktop").symlink_to(secret)
+        rc2, ev2, err2 = self.run_cli("unregister", "notepadpp-x64-8.9.9.1")
+        self.assertEqual((rc2, ev2), (2, None))
+        self.assertIn("symlink", err2.lower())
+        self.assertEqual(secret.read_text(encoding="utf-8"), "keep")
+
+    def test_register_console_app_sets_terminal_and_no_mime_types(self):
+        rc, ev, err = self.run_cli("register", "--json", str(self.cli_exe))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue(ev["terminal"])
+        self.assertFalse(ev["no_display"])
+        self.assertEqual(ev["mime_types"], [])
+        self.assertIn("Terminal=true", pathlib.Path(ev["desktop_file"]).read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     r = unittest.main(exit=False).result
     print("test_open: " + ("OK" if r.wasSuccessful() else "FAILED"))

@@ -5,6 +5,8 @@
   wcos-open start EXE [ARGS...]            ask first if the app has known problems, otherwise start it
   wcos-open start --anyway EXE [ARGS...]   "Try anyway": start it without asking
   wcos-open status EXE                     read-only JSON status badge & quiet-prompt state (never starts the app)
+  wcos-open register [--json] [--id ID] EXE  register clean-room .desktop & MIME associations in XDG_DATA_HOME
+  wcos-open unregister [--json] ID         remove registered .desktop & MIME associations from XDG_DATA_HOME
   wcos-open later EXE                      "Not now": don't ask again until the app's status changes
   wcos-open mute EXE | unmute EXE          never show the question or the crash notice for this app
 
@@ -15,12 +17,14 @@ Prints one JSON object per line on stdout. Runs as the desktop user. It never st
 through wcos-run, so the scan runs every time, and nothing here can skip it or answer for it.
 What it remembers stays in the user's state folder, without file paths.
 """
-import fcntl, hashlib, json, os, re, selectors, signal, subprocess, sys, time
+import fcntl, hashlib, importlib.util, json, os, pathlib, re, selectors, signal, stat, subprocess, sys, time
 
 WCOS_RUN = "/usr/bin/wcos-run"
 HUNG = "/usr/lib/wcos/wcos-hung.exe"        # asks Wine whether an app's windows respond (compat/launcher/hung/)
 HUNG_WAIT = 15                              # seconds, then the answer is "can't tell"
 DATA = "/usr/share/wcos/compat_center.json"
+DESKTOP_METADATA = None                     # optional path override; defaults to repo or /usr/lib/wcos/desktop_metadata.py
+_DESKTOP_METADATA_MOD = None
 WINDOW, LIMIT = 600, 2                      # a notice after 2 crashes within 10 minutes
 ASK = ("unstable", "not_working")
 BLOCKED = 126
@@ -280,8 +284,172 @@ def status(exe, now=time.time):
     return 0
 
 
+def _load_desktop_metadata():
+    global _DESKTOP_METADATA_MOD
+    if DESKTOP_METADATA is None and _DESKTOP_METADATA_MOD is not None:
+        return _DESKTOP_METADATA_MOD
+    candidates = [DESKTOP_METADATA] if DESKTOP_METADATA else [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "apps", "desktop_metadata.py"),
+        "/usr/lib/wcos/desktop_metadata.py",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path) and not os.path.islink(path):
+            spec = importlib.util.spec_from_file_location("wcos_desktop_metadata", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                if DESKTOP_METADATA is None:
+                    _DESKTOP_METADATA_MOD = mod
+                return mod
+    raise RuntimeError("desktop_metadata.py not found")
+
+
+def _check_safe_path_str(value, label):
+    if not value or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        raise ValueError("unsafe %s path" % label)
+
+
+def _resolve_xdg_data_home():
+    raw = os.environ.get("XDG_DATA_HOME")
+    if raw is not None and raw != "":
+        _check_safe_path_str(raw, "XDG_DATA_HOME")
+        if not os.path.isabs(raw) or ".." in pathlib.PurePath(raw).parts:
+            raise ValueError("XDG_DATA_HOME must be an absolute path without '..'")
+        data_home = pathlib.Path(raw)
+    else:
+        data_home = pathlib.Path(os.path.expanduser("~/.local/share"))
+    if data_home.is_symlink():
+        raise ValueError("refusing symlinked XDG_DATA_HOME")
+    apps_dir = data_home / "applications"
+    if apps_dir.is_symlink():
+        raise ValueError("refusing symlinked applications directory")
+    mimeapps = apps_dir / "mimeapps.list"
+    if mimeapps.is_symlink():
+        raise ValueError("refusing symlinked mimeapps.list")
+    return apps_dir, mimeapps
+
+
+def register_app(exe_arg, compat_id=None):
+    """Register clean-room .desktop and MIME associations for a verified Windows app."""
+    _check_safe_path_str(exe_arg, "executable")
+    try:
+        st = os.lstat(exe_arg)
+    except OSError as e:
+        raise ValueError("no such file: %s" % plain(exe_arg, 4096)) from e
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError("refusing symlinked executable: %s" % plain(exe_arg, 4096))
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("not a regular file: %s" % plain(exe_arg, 4096))
+    abs_exe = os.path.abspath(exe_arg)
+    if ".." in pathlib.PurePath(abs_exe).parts:
+        raise ValueError("unsafe executable path")
+
+    apps = load_apps(DATA)
+    apps_by_id = {a["id"]: a for a in apps if isinstance(a, dict) and isinstance(a.get("id"), str)}
+    if compat_id is not None:
+        app = apps_by_id.get(compat_id)
+        if app is None:
+            raise ValueError("unknown app id: %s" % plain(compat_id, 100))
+        if app.get("exe", "").casefold() != os.path.basename(abs_exe).casefold():
+            raise ValueError("executable name does not match app id: %s" % plain(compat_id, 100))
+        expected_sha = app.get("sha256")
+        if expected_sha:
+            with open(abs_exe, "rb") as f:
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            if digest != expected_sha:
+                raise ValueError("executable sha256 does not match app id: %s" % plain(compat_id, 100))
+    else:
+        app = find_app(abs_exe, apps)
+        if not app.get("id"):
+            raise ValueError("untested or unverified app: %s" % plain(os.path.basename(abs_exe), 100))
+
+    dm = _load_desktop_metadata()
+    apps_dir, mimeapps = _resolve_xdg_data_home()
+    dest = dm.register_desktop_entry(app, abs_exe, apps_dir, mimeapps, apps_by_id)
+    hints = dm.window_hints_for_app(app)
+    mime_types = dm.mime_types_for_app(app)
+    emit("registered", app_id=app["id"], desktop_file=str(dest), mimeapps=str(mimeapps),
+         mime_types=list(mime_types), startup_wm_class=hints["startup_wm_class"],
+         terminal=(app.get("kind") == "console"), no_display=(app.get("kind") == "installer"))
+    return 0
+
+
+def unregister_app(compat_id):
+    """Remove clean-room .desktop and MIME associations for a registered app id."""
+    _check_safe_path_str(compat_id, "app id")
+    dm = _load_desktop_metadata()
+    fname = dm.desktop_entry_filename(compat_id)
+    apps_dir, mimeapps = _resolve_xdg_data_home()
+    desktop_path = apps_dir / fname
+    removed = dm.unregister_desktop_entry(compat_id, apps_dir, mimeapps)
+    emit("unregistered", app_id=compat_id, removed=bool(removed),
+         desktop_file=str(desktop_path), mimeapps=str(mimeapps))
+    return 0
+
+
+def _parse_register_args(argv):
+    compat_id = None
+    pos = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--json":
+            i += 1
+        elif tok == "--id":
+            if i + 1 >= len(argv) or compat_id is not None:
+                return None, None
+            compat_id = argv[i + 1]
+            i += 2
+        elif tok.startswith("--"):
+            return None, None
+        else:
+            pos.append(tok)
+            i += 1
+    if len(pos) != 1:
+        return None, None
+    return pos[0], compat_id
+
+
+def _parse_unregister_args(argv):
+    pos = []
+    for tok in argv:
+        if tok == "--json":
+            continue
+        if tok.startswith("--"):
+            return None
+        pos.append(tok)
+    return pos[0] if len(pos) == 1 else None
+
+
 def main(argv):
     cmd, argv = (argv[0], argv[1:]) if argv else ("", [])
+    if cmd == "register":
+        exe_arg, compat_id = _parse_register_args(argv)
+        if exe_arg is None:
+            print(__doc__, file=sys.stderr)
+            return 2
+        try:
+            return register_app(exe_arg, compat_id=compat_id)
+        except ValueError as e:
+            print("wcos-open: %s" % e, file=sys.stderr)
+            return 2
+        except (OSError, RuntimeError) as e:
+            print("wcos-open: %s" % e, file=sys.stderr)
+            return 1
+    if cmd == "unregister":
+        compat_id = _parse_unregister_args(argv)
+        if compat_id is None:
+            print(__doc__, file=sys.stderr)
+            return 2
+        try:
+            return unregister_app(compat_id)
+        except ValueError as e:
+            print("wcos-open: %s" % e, file=sys.stderr)
+            return 2
+        except (OSError, RuntimeError) as e:
+            print("wcos-open: %s" % e, file=sys.stderr)
+            return 1
+
     anyway = cmd == "start" and argv[:1] == ["--anyway"]
     argv = argv[1:] if anyway else argv
     if cmd not in ("start", "status", "later", "mute", "unmute") or not argv or (cmd != "start" and len(argv) != 1):
