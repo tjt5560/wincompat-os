@@ -291,5 +291,50 @@ class Dn0006WiredCasesAndMutators(unittest.TestCase):
             self.assertEqual(gdp.check_full_by_inodes(td, max_files=20, create_fn=fake_create), [])
 
 
+    def test_missing_partition_timeout_and_persist_reboot_two_boot_flow(self):
+        # DN-0006 missing-partition waits 300 s; effective_timeout must enforce >= 420 s.
+        self.assertGreaterEqual(dguest.effective_timeout("missing-partition", 300), 420)
+        self.assertEqual(dguest.effective_timeout("missing-partition", 600), 600)
+        self.assertEqual(dguest.effective_timeout("mounts", 180), 180)
+        self.assertGreaterEqual(dguest.effective_timeout("persist-reboot-rollback", 300), 420)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            st = dguest.stage_guest_unit(td_p / "persist", "persist-reboot-rollback")
+            unit = (st / "etc/systemd/system/wcos-data-guest.service").read_text()
+            self.assertIn("persist-reboot wcos-dn0006-sentinel", unit)
+            self.assertIn("wcos-data-mount.service", unit)
+
+            _argv, env_no_reboot = dguest.build_qemu_invocation(td_p / "img", st, td_p / "a.log", timeout=300)
+            self.assertNotIn("QEMU_REBOOT", env_no_reboot)
+            _argv, env_reboot = dguest.build_qemu_invocation(td_p / "img", st, td_p / "b.log", timeout=420, reboot=True)
+            self.assertEqual(env_reboot["QEMU_REBOOT"], "1")
+            self.assertEqual(env_reboot["QEMU_TIMEOUT"], "420")
+
+            # Two-boot persist-reboot helper: boot 1 writes sentinel + reboots; boot 2 verifies without rebooting.
+            sent = td_p / "home" / "wcos-persist-sentinel.txt"
+            reboots = []
+            buf1 = io.StringIO()
+            with contextlib.redirect_stdout(buf1):
+                rc1 = gdp.run_persist_reboot(sent, "wcos-dn0006-sentinel", reboot_fn=lambda: reboots.append(1))
+            self.assertEqual(rc1, 0)
+            self.assertEqual(len(reboots), 1)
+            self.assertIn("DATA-GUEST: STEP persist-write done", buf1.getvalue())
+            self.assertTrue(sent.is_file())
+
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = gdp.run_persist_reboot(sent, "wcos-dn0006-sentinel", reboot_fn=lambda: reboots.append(2))
+            self.assertEqual(rc2, 0)
+            self.assertEqual(len(reboots), 1)
+            self.assertIn("DATA-GUEST: CHECK persist-reboot-rollback PASS", buf2.getvalue())
+
+            buf3 = io.StringIO()
+            with contextlib.redirect_stdout(buf3):
+                rc3 = gdp.run_persist_reboot(sent, "wrong-token", reboot_fn=lambda: reboots.append(3))
+            self.assertEqual(rc3, 1)
+            self.assertEqual(len(reboots), 1)
+            self.assertIn("DATA-GUEST: CHECK persist-reboot-rollback FAIL", buf3.getvalue())
+
 if __name__ == "__main__":
     unittest.main()

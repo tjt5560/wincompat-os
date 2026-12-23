@@ -9,6 +9,7 @@ Each check prints:
 import errno
 import os
 import pathlib
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -159,6 +160,21 @@ def check_persist_sentinel(path, expected_token):
     return []
 
 
+
+def run_persist_reboot(sentinel_path, token, reboot_fn=None):
+    """Two-boot persistence check for QEMU_REBOOT=1: boot 1 writes sentinel + reboots, boot 2 verifies."""
+    p = pathlib.Path(sentinel_path)
+    if p.exists():
+        bad = check_persist_sentinel(p, token)
+        return 0 if report("persist-reboot-rollback", bad) else 1
+    write_persist_sentinel(p, token)
+    print(f"DATA-GUEST: STEP persist-write done ({p}), rebooting", flush=True)
+    if reboot_fn is not None:
+        reboot_fn()
+    else:
+        subprocess.run(["systemctl", "reboot"], check=True)
+    return 0
+
 def check_grow(data_root=DATA_ROOT, min_mib=4096, sentinel_path=None, expected_token=None, statvfs_fn=os.statvfs):
     """DN-0006 test 7: verify /var/wcos-data grew past min_mib while preserving existing files."""
     problems = []
@@ -263,7 +279,7 @@ def main(argv=None):
     if not args:
         print(
             "usage: guest_data_partition.py "
-            "<mounts|persist-write TOKEN|persist-check TOKEN|missing-partition|damaged-partition|grow|full-by-size|full-by-inodes>",
+            "<mounts|persist-write TOKEN|persist-check TOKEN|persist-reboot TOKEN|missing-partition|damaged-partition|grow|full-by-size|full-by-inodes>",
             file=sys.stderr,
         )
         return 2
@@ -277,6 +293,8 @@ def main(argv=None):
     if cmd == "persist-check" and len(args) == 2:
         bad = check_persist_sentinel(DEFAULT_SENTINEL, args[1])
         return 0 if report("persist-reboot-rollback", bad) else 1
+    if cmd == "persist-reboot" and len(args) == 2:
+        return run_persist_reboot(DEFAULT_SENTINEL, args[1])
     if cmd in ("missing-partition", "damaged-partition"):
         bad = check_missing_or_damaged(pathlib.Path("/proc/self/mountinfo").read_text())
         return 0 if report(cmd, bad) else 1

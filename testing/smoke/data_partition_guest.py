@@ -63,13 +63,24 @@ SCREENSHOT_CASES = ("missing-partition", "damaged-partition")
 
 STAGEABLE_CASES = {
     "mounts": ("mounts", True),
-    "persist-reboot-rollback": ("persist-check wcos-dn0006-sentinel", True),
+    "persist-reboot-rollback": ("persist-reboot wcos-dn0006-sentinel", True),
     "missing-partition": ("missing-partition", False),
     "damaged-partition": ("damaged-partition", False),
     "grow-8gib": ("grow", True),
     "full-by-size": ("full-by-size", True),
     "full-by-inodes": ("full-by-inodes", True),
 }
+
+# Minimum QEMU timeouts (seconds): missing-partition waits 300 s per DN-0006; persist-reboot-rollback boots twice.
+CASE_MIN_TIMEOUT = {
+    "missing-partition": 420,
+    "persist-reboot-rollback": 420,
+}
+
+
+def effective_timeout(case_name, timeout):
+    """Enforce per-case minimum QEMU timeout so long DN-0006 waits and two-boot flows are not cut short."""
+    return max(int(timeout), CASE_MIN_TIMEOUT.get(case_name, 0))
 
 
 def is_blank_ppm(data):
@@ -211,7 +222,7 @@ def stage_guest_unit(stage_dir, case_name):
     return stage_dir
 
 
-def build_qemu_invocation(image, stage_dir, log_path, timeout=300):
+def build_qemu_invocation(image, stage_dir, log_path, timeout=300, reboot=False):
     """Return (argv, env_overrides) for run-uefi-qemu.sh."""
     argv = [
         "bash",
@@ -224,6 +235,8 @@ def build_qemu_invocation(image, stage_dir, log_path, timeout=300):
         "QEMU_LOG": str(log_path),
         "QEMU_TIMEOUT": str(int(timeout)),
     }
+    if reboot:
+        env["QEMU_REBOOT"] = "1"
     return argv, env
 
 
@@ -314,7 +327,9 @@ def run_case(image, case_name, results_dir, timeout=300):
         elif case_name == "grow-8gib":
             boot_img = prepare_grow_image(image, td_p / "grow.img", target_mib=8192)
         log_path = out / f"{case_name}.serial.log"
-        argv, env_over = build_qemu_invocation(boot_img, stage, log_path, timeout=timeout)
+        eff_timeout = effective_timeout(case_name, timeout)
+        reboot = case_name == "persist-reboot-rollback"
+        argv, env_over = build_qemu_invocation(boot_img, stage, log_path, timeout=eff_timeout, reboot=reboot)
         env = {**os.environ, **env_over}
         rc = subprocess.run(argv, env=env, check=False).returncode
         if case_name == "damaged-partition":
@@ -327,6 +342,7 @@ def run_case(image, case_name, results_dir, timeout=300):
             and case_name in checks
             and checks[case_name][0] == "PASS"
             and (case_name != "damaged-partition" or facts["damaged_sha256_before"] == facts["damaged_sha256_after"])
+            and (case_name != "persist-reboot-rollback" or "DATA-GUEST: STEP persist-write done" in log)
         )
         print(f"DATA-PARTITION-GUEST[{case_name}]: {'PASS' if ok else 'FAIL'} (qemu_rc={rc})")
         return 0 if ok else 1
