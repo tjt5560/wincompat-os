@@ -157,6 +157,8 @@ ok("build-image.sh puts the drop-in under network-pre.target.d", "network-pre.ta
 ok("build-image.sh masks nftables.service", re.search(r"systemctl mask [^\n]*nftables\.service", bi) is not None)
 ok("firewall unit enabled", "wcos-firewall.service" in en)
 ok("security broker unit NOT enabled (bus-activated)", "wcos-security-broker" not in en)
+tf = read(os.path.join(G, "wcos.tmpfiles.conf"))
+ok("tmpfiles creates /run/wcos-sec 0700 root root for gate.sock", re.search(r"^d /run/wcos-sec 0700 root root -$", tf, re.M) is not None)
 ok("Security's wcos_fw + policy copied from security/firewall", "security/firewall/wcos_fw.py" in bi and "security/firewall/fw_policy.py" in bi)
 ok("Security's broker files installed via install-security.sh", "kernel/boot/install-security.sh" in bi)
 isec = read(os.path.join(KROOT, "boot", "install-security.sh"))

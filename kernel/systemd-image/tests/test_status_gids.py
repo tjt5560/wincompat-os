@@ -73,5 +73,14 @@ class StatusGids(unittest.TestCase):
             self.assertRegex((IMG / f / "wcos-users.sysusers.conf").read_text(), r"(?m)^g wcos-users -$")
 
 
+    def test_preserves_gate_socket_settings_in_broker_config(self):
+        cfg = {**json.loads(SHIPPED), "gate_socket": "/run/wcos-sec/gate.sock", "gate_allow_uids": [0]}
+        rc, out = self.run_on(config=json.dumps(cfg, indent=2) + "\n")
+        self.assertEqual(rc, 0)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["status_gids"], [991])
+        self.assertEqual(parsed["gate_socket"], "/run/wcos-sec/gate.sock")
+        self.assertEqual(parsed["gate_allow_uids"], [0])
+
 if __name__ == "__main__":
     unittest.main()
