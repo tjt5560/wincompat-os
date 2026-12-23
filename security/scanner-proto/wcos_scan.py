@@ -112,6 +112,68 @@ def compile_rules(paths: list, explicit: bool = False):
         raise RuleError(f"cannot compile rules: {e}") from None
 
 
+MAX_COMPILED_RULES_BYTES = 128 << 20  # 128 MiB cap per PRECOMPILED_RULES_DESIGN.md
+
+
+def load_compiled_rules_fd(fd: int, expected_rule_count: int | None = None):
+    """Load precompiled YARA rules from an already-open, verified regular fd (such as a sealed memfd).
+
+    Fails closed (raises RuleError) on missing yara module, non-regular or oversized fd,
+    corrupt/ABI-mismatched bytes, or unexpected rule count. Never closes caller's fd.
+    """
+    if yara is None:
+        raise RuleError("precompiled rules requested but the yara module is not installed")
+    if type(fd) is not int or fd < 0:
+        raise RuleError("invalid compiled rules file descriptor")
+    if expected_rule_count is not None and (type(expected_rule_count) is not int or expected_rule_count < 0):
+        raise RuleError("invalid expected_rule_count")
+    try:
+        st = os.fstat(fd)
+    except OSError as e:
+        raise RuleError(f"cannot stat compiled rules fd: {e.strerror or e}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise RuleError("compiled rules fd is not a regular file")
+    if st.st_size <= 0 or st.st_size > MAX_COMPILED_RULES_BYTES:
+        raise RuleError(f"compiled rules size out of bounds ({st.st_size} bytes)")
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        dup_fd = os.dup(fd)
+    except OSError as e:
+        raise RuleError(f"cannot prepare compiled rules fd: {e.strerror or e}") from None
+    try:
+        with os.fdopen(dup_fd, "rb") as f:
+            rules = yara.load(file=f)
+    except (yara.Error, OSError, ValueError) as e:
+        raise RuleError(f"cannot load compiled rules: {e}") from None
+    if expected_rule_count is not None:
+        try:
+            actual = sum(1 for _ in rules)
+        except (yara.Error, TypeError, ValueError) as e:
+            raise RuleError(f"cannot count compiled rules: {e}") from None
+        if actual != expected_rule_count:
+            raise RuleError(f"compiled rule count mismatch: got {actual}, expected {expected_rule_count}")
+    return rules
+
+
+def load_rules(paths: list, explicit: bool = False,
+               compiled_fd: int | None = None,
+               expected_rule_count: int | None = None) -> tuple:
+    """Load precompiled rules from compiled_fd if given, falling back fail-closed to source compile.
+
+    Returns (rules, source, fallback_reason) where source is 'compiled', 'source', or 'none'.
+    If both compiled loading and source compilation fail, raises RuleError.
+    """
+    fallback_reason = None
+    if compiled_fd is not None:
+        try:
+            rules = load_compiled_rules_fd(compiled_fd, expected_rule_count=expected_rule_count)
+            return rules, "compiled", None
+        except RuleError as e:
+            fallback_reason = str(e)
+    rules = compile_rules(paths, explicit=explicit)
+    return rules, ("source" if rules is not None else "none"), fallback_reason
+
+
 def pe_info(data: bytes) -> dict | None:
     """Minimal PE header read: returns None if not a PE file."""
     if len(data) < 0x40 or data[:2] != b"MZ":

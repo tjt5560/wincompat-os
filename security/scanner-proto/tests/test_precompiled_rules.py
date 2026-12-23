@@ -857,5 +857,207 @@ class PrecompiledRulesTests(unittest.TestCase):
         self.assertEqual(info["fallback_reason"], "mismatch")
         self.assertEqual(_match_names(rules, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
 
+    def test_wcos_scan_load_compiled_fd_and_fail_closed_fallback(self):
+        import wcos_scan as ws
+
+        store_dir = os.path.join(self.tmp, "defs-store-ws")
+        store = defs.DefinitionStore(store_dir, self.keys)
+        store.apply(self.defs_dir)
+        act = store.active()
+        meta = pr.build_pack_for_store(
+            store_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )["meta"]
+
+        before = set(os.listdir("/proc/self/fd"))
+        mfd = pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        try:
+            rules, source, reason = ws.load_rules(
+                act["rules"], explicit=True, compiled_fd=mfd, expected_rule_count=meta["rule_count"]
+            )
+            self.assertEqual(source, "compiled")
+            self.assertIsNone(reason)
+            res_hit = ws.scan_data({"path": "hit", "verdict": "clean", "detections": [], "sha256": None},
+                                   b"WCOS_SYNTH_ALPHA_01", 0.0, rules, {})
+            self.assertEqual(res_hit["verdict"], "malicious")
+            self.assertEqual([d["name"] for d in res_hit["detections"]], ["synth_alpha"])
+            res_clean = ws.scan_data({"path": "ok", "verdict": "clean", "detections": [], "sha256": None},
+                                     b"harmless bytes", 0.0, rules, {})
+            self.assertEqual(res_clean["verdict"], "clean")
+
+            # Rule-count mismatch must fail closed and fall back to verified source compile
+            rules_rc, source_rc, reason_rc = ws.load_rules(
+                act["rules"], explicit=True, compiled_fd=mfd, expected_rule_count=meta["rule_count"] + 1
+            )
+            self.assertEqual(source_rc, "source")
+            self.assertIn("rule count mismatch", reason_rc)
+            self.assertEqual(_match_names(rules_rc, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
+        finally:
+            os.close(mfd)
+
+        # Corrupt / ABI-mismatched memfd falls back cleanly
+        bad_mfd = os.memfd_create("wcos-bad-pack", os.MFD_CLOEXEC)
+        try:
+            os.write(bad_mfd, b"YARA\x99\xffCORRUPT_ABI_MISMATCH")
+            rules_bad, source_bad, reason_bad = ws.load_rules(
+                act["rules"], explicit=True, compiled_fd=bad_mfd, expected_rule_count=meta["rule_count"]
+            )
+            self.assertEqual(source_bad, "source")
+            self.assertIsNotNone(reason_bad)
+            self.assertEqual(_match_names(rules_bad, b"WCOS_SYNTH_BETA_02"), ["synth_beta"])
+        finally:
+            os.close(bad_mfd)
+
+        # Non-regular fd (pipe) and invalid fd (-1) both fall back fail-closed
+        rfd, wfd = os.pipe()
+        try:
+            rules_pipe, source_pipe, reason_pipe = ws.load_rules(act["rules"], explicit=True, compiled_fd=rfd)
+            self.assertEqual(source_pipe, "source")
+            self.assertIn("not a regular file", reason_pipe)
+            self.assertEqual(_match_names(rules_pipe, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
+        finally:
+            os.close(rfd)
+            os.close(wfd)
+
+        rules_inv, source_inv, reason_inv = ws.load_rules(act["rules"], explicit=True, compiled_fd=-1)
+        self.assertEqual(source_inv, "source")
+        self.assertIn("invalid compiled rules", reason_inv)
+        self.assertEqual(_match_names(rules_inv, b"WCOS_SYNTH_ALPHA_01"), ["synth_alpha"])
+
+        after = set(os.listdir("/proc/self/fd"))
+        self.assertEqual(after, before)
+
+    def test_engine_worker_loads_sealed_compiled_pack_inside_sandbox_and_falls_back(self):
+        import socket
+        import subprocess
+        import ipc
+
+        store_dir = os.path.join(self.tmp, "defs-store-ew")
+        store = defs.DefinitionStore(store_dir, self.keys)
+        store.apply(self.defs_dir)
+        act = store.active()
+        meta = pr.build_pack_for_store(
+            store_dir, self.pack_dir, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys
+        )["meta"]
+        worker_py = os.path.join(SP, "engine_worker.py")
+
+        def run_worker(compiled_fd=None, expected_count=None):
+            parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                os.set_inheritable(child_sock.fileno(), True)
+                cmd = [sys.executable, worker_py, "--fd", str(child_sock.fileno()), "--hashes", act["hashes"]]
+                pass_fds = [child_sock.fileno()]
+                if compiled_fd is not None:
+                    os.set_inheritable(compiled_fd, True)
+                    cmd += ["--compiled-fd", str(compiled_fd)]
+                    if expected_count is not None:
+                        cmd += ["--expected-rule-count", str(expected_count)]
+                    pass_fds.append(compiled_fd)
+                else:
+                    for rp in act["rules"]:
+                        cmd += ["--rules", rp]
+                proc = subprocess.Popen(cmd, pass_fds=tuple(pass_fds),
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                child_sock.close()
+                parent_sock.settimeout(15.0)
+                hello, _ = ipc.recv_msg(parent_sock, expect_fds=(0,))
+                return proc, parent_sock, hello
+            except Exception:
+                parent_sock.close()
+                child_sock.close()
+                raise
+
+        def scan_sample(parent_sock, rid, data, name):
+            sample = os.path.join(self.tmp, name)
+            pathlib.Path(sample).write_bytes(data)
+            fd = os.open(sample, os.O_RDONLY)
+            try:
+                ipc.send_msg(parent_sock, {"v": ipc.PROTO, "id": rid, "op": "scan", "name": name}, [fd])
+            finally:
+                os.close(fd)
+            rep, _ = ipc.recv_msg(parent_sock, expect_fds=(0,))
+            return rep
+
+        # 1. Valid sealed memfd loads inside the sandbox and matches identically
+        mfd = pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        try:
+            proc, psock, hello = run_worker(compiled_fd=mfd, expected_count=meta["rule_count"])
+        finally:
+            os.close(mfd)
+        try:
+            self.assertTrue(hello["ok"], hello)
+            self.assertEqual(hello["rules_source"], "compiled")
+            self.assertIn("yara", hello["engines"])
+            self.assertTrue(hello["sandbox"].get("seccomp"), hello["sandbox"])
+
+            rep_hit = scan_sample(psock, 1, b"WCOS_SYNTH_ALPHA_01", "ew_hit.bin")
+            self.assertTrue(rep_hit["ok"])
+            self.assertEqual(rep_hit["result"]["verdict"], "malicious")
+            self.assertEqual([d["name"] for d in rep_hit["result"]["detections"]], ["synth_alpha"])
+
+            rep_ok = scan_sample(psock, 2, b"clean payload", "ew_clean.bin")
+            self.assertTrue(rep_ok["ok"])
+            self.assertEqual(rep_ok["result"]["verdict"], "clean")
+
+            ipc.send_msg(psock, {"v": ipc.PROTO, "id": 3, "op": "quit"})
+            qrep, _ = ipc.recv_msg(psock, expect_fds=(0,))
+            self.assertTrue(qrep["ok"])
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            psock.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+        # 2. Corrupt/ABI-mismatched memfd fails closed inside worker (hello ok=False, exit 2)
+        bad_mfd = os.memfd_create("wcos-bad-worker-pack", os.MFD_CLOEXEC)
+        os.write(bad_mfd, b"YARA\x00CORRUPT_WORKER_PACK")
+        os.lseek(bad_mfd, 0, os.SEEK_SET)
+        try:
+            proc_b, psock_b, hello_b = run_worker(compiled_fd=bad_mfd, expected_count=meta["rule_count"])
+        finally:
+            os.close(bad_mfd)
+        try:
+            self.assertFalse(hello_b["ok"])
+            self.assertTrue(hello_b.get("compiled_pack_failed"))
+            self.assertEqual(proc_b.wait(timeout=10), 2)
+        finally:
+            psock_b.close()
+            if proc_b.stderr is not None:
+                proc_b.stderr.close()
+
+        # 3. Rule-count mismatch fails closed inside worker (hello ok=False, exit 2)
+        mfd_rc = pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        try:
+            proc_r, psock_r, hello_r = run_worker(compiled_fd=mfd_rc, expected_count=meta["rule_count"] + 5)
+        finally:
+            os.close(mfd_rc)
+        try:
+            self.assertFalse(hello_r["ok"])
+            self.assertTrue(hello_r.get("compiled_pack_failed"))
+            self.assertEqual(proc_r.wait(timeout=10), 2)
+        finally:
+            psock_r.close()
+            if proc_r.stderr is not None:
+                proc_r.stderr.close()
+
+        # 4. Fallback restart without --compiled-fd compiles verified source rules cleanly
+        proc_s, psock_s, hello_s = run_worker(compiled_fd=None)
+        try:
+            self.assertTrue(hello_s["ok"], hello_s)
+            self.assertEqual(hello_s["rules_source"], "source")
+            rep_fb = scan_sample(psock_s, 1, b"WCOS_SYNTH_BETA_02", "ew_fb_hit.bin")
+            self.assertTrue(rep_fb["ok"])
+            self.assertEqual(rep_fb["result"]["verdict"], "malicious")
+            self.assertEqual([d["name"] for d in rep_fb["result"]["detections"]], ["synth_beta"])
+            ipc.send_msg(psock_s, {"v": ipc.PROTO, "id": 2, "op": "quit"})
+            ipc.recv_msg(psock_s, expect_fds=(0,))
+            self.assertEqual(proc_s.wait(timeout=10), 0)
+        finally:
+            psock_s.close()
+            if proc_s.stderr is not None:
+                proc_s.stderr.close()
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

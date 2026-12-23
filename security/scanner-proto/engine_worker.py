@@ -142,6 +142,10 @@ def main(argv=None) -> int:
     ap.add_argument("--fd", type=int, required=True)
     ap.add_argument("--rules", action="append")
     ap.add_argument("--hashes")
+    ap.add_argument("--compiled-fd", type=int, default=None,
+                    help="inherited sealed memfd with verified precompiled YARA rules (loaded after sandbox)")
+    ap.add_argument("--expected-rule-count", type=int, default=None,
+                    help="exact rule count expected when loading --compiled-fd")
     ap.add_argument("--max-file-mb", type=int, default=256)
     ap.add_argument("--as-mb", type=int, default=4096)
     ap.add_argument("--test-probes", action="store_true")
@@ -156,20 +160,37 @@ def main(argv=None) -> int:
         sock.close()
 
 
+def _close_quiet(fd: int | None) -> None:
+    if fd is not None and fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _run_worker(a, sock: socket.socket) -> int:
+    compiled_fd = getattr(a, "compiled_fd", None)
+    expected_rule_count = getattr(a, "expected_rule_count", None)
+    limits = ws.ascan.Limits(max_seconds=12.0)     # answer before the broker gives up (20 s) and kills us
     try:
-        rules = ws.compile_rules(a.rules or [ws.DEFAULT_RULES], explicit=bool(a.rules))
         hashes = ws.load_hashes(a.hashes or ws.DEFAULT_HASHES, required=True)
-        if rules is None and not hashes:
-            raise ws.RuleError("no detection engine available")
+        if compiled_fd is None:
+            rules = ws.compile_rules(a.rules or [ws.DEFAULT_RULES], explicit=bool(a.rules))
+            if rules is None and not hashes:
+                raise ws.RuleError("no detection engine available")
+            rules_source = "source" if rules is not None else "none"
+        else:
+            rules = None
+            rules_source = "compiled"
     except ws.RuleError as e:
+        _close_quiet(compiled_fd)
         ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False, "error": str(e)})
         return 2
-    limits = ws.ascan.Limits(max_seconds=12.0)     # answer before the broker gives up (20 s) and kills us
     try:
         warm_up(rules, hashes, limits)
         status = {} if a.no_sandbox else sandbox.apply(address_space_mb=a.as_mb, require_uid_drop=a.require_uid_drop)
     except Exception as e:
+        _close_quiet(compiled_fd)
         # Tell the broker why (hello ok=false) and leave the traceback on stderr, which the broker logs.
         # Without this a failure here is only a dead socket, with no reason in the journal.
         import traceback
@@ -180,8 +201,23 @@ def _run_worker(a, sock: socket.socket) -> int:
         except (ipc.IpcError, OSError):
             pass
         return 4
+    if compiled_fd is not None:
+        try:
+            # PRECOMPILED_RULES_DESIGN.md: sandbox first, parse compiled bytecode second.
+            rules = ws.load_compiled_rules_fd(compiled_fd, expected_rule_count=expected_rule_count)
+            if rules is None and not hashes:
+                raise ws.RuleError("no detection engine available")
+            rules.match(data=b"plain text", timeout=10)
+        except Exception as e:
+            ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": False,
+                                "error": f"compiled pack load failed: {e}"[:200],
+                                "compiled_pack_failed": True})
+            return 2
+        finally:
+            _close_quiet(compiled_fd)
     ipc.send_msg(sock, {"v": ipc.PROTO, "op": "hello", "ok": True, "pid": os.getpid(), "sandbox": status,
-                        "engines": (["yara"] if rules is not None else []) + (["sha256"] if hashes else [])})
+                        "engines": (["yara"] if rules is not None else []) + (["sha256"] if hashes else []),
+                        "rules_source": rules_source})
     max_bytes = a.max_file_mb << 20
     while True:
         try:
