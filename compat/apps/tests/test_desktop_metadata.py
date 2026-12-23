@@ -4,13 +4,20 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import importlib.machinery
 import importlib.util
+import io
+import os
+import shlex
 import json
 import tomllib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -315,6 +322,174 @@ class DesktopMetadataTests(unittest.TestCase):
         ]}
         with self.assertRaises(ValueError):
             gen.desktop_data(bad_corpus)
+
+
+class CorpusGuiRoundTripTests(unittest.TestCase):
+    """End-to-end host contract: wcos-open register/unregister -> .desktop + mimeapps.list -> compat_center.json across all corpus GUI apps."""
+
+    def setUp(self) -> None:
+        loader = importlib.machinery.SourceFileLoader("wcos_open_gui_rt", str(REPO_ROOT / "compat/launcher/wcos-open"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.O = mod
+
+        self.corpus = tomllib.loads((REPO_ROOT / "compat/apps/corpus.toml").read_text(encoding="utf-8"))
+        self.committed = json.loads((REPO_ROOT / "compat/apps/compat_center.json").read_text(encoding="utf-8"))
+        self.gui_apps = [a for a in self.committed["apps"] if a["kind"] == "gui"]
+
+    def _run_open(self, data_path: Path, data_home: Path, *args: str, env_override: dict | None = None):
+        env = {"XDG_DATA_HOME": str(data_home)}
+        if env_override:
+            env.update(env_override)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.O, "DATA", str(data_path)),              mock.patch.dict(os.environ, env),              contextlib.redirect_stdout(out),              contextlib.redirect_stderr(err):
+            rc = self.O.main(list(args))
+        raw = out.getvalue().strip()
+        return rc, (json.loads(raw) if raw else None), err.getvalue()
+
+    def test_all_corpus_gui_apps_register_and_unregister_round_trip(self) -> None:
+        corpus_gui_ids = {
+            e["id"] for e in (self.corpus.get("app", []) + self.corpus.get("bundle", []))
+            if e.get("kind") == "gui"
+        }
+        self.assertEqual({a["id"] for a in self.gui_apps}, corpus_gui_ids)
+        self.assertGreaterEqual(len(self.gui_apps), 10)
+
+        with tempfile.TemporaryDirectory(prefix="wcos-gui-rt-") as td:
+            root = Path(td)
+            data_home = root / "xdg-data"
+            apps_dir = data_home / "applications"
+            apps_dir.mkdir(parents=True)
+            mimeapps = apps_dir / "mimeapps.list"
+            mimeapps.write_text(
+                "[Default Applications]\ntext/plain=org.example.Keep.desktop;\n",
+                encoding="utf-8",
+            )
+
+            # Build per-app dummy EXEs matching the committed compat_center.json metadata
+            exe_by_id: dict[str, Path] = {}
+            patched_apps = []
+            for app in self.committed["apps"]:
+                copy_app = dict(app)
+                if app["kind"] == "gui":
+                    app_dir = root / "installed" / app["id"]
+                    app_dir.mkdir(parents=True)
+                    exe = app_dir / app["exe"]
+                    payload = f"MZ-dummy-{app['id']}".encode("utf-8")
+                    exe.write_bytes(payload)
+                    copy_app["sha256"] = hashlib.sha256(payload).hexdigest()
+                    exe_by_id[app["id"]] = exe
+                patched_apps.append(copy_app)
+
+            patched_data = root / "compat_center.json"
+            patched_data.write_text(json.dumps({"format": 1, "apps": patched_apps}), encoding="utf-8")
+            by_id = {a["id"]: a for a in patched_apps}
+
+            # Register every corpus GUI app via wcos-open register --json
+            for app in self.gui_apps:
+                exe = exe_by_id[app["id"]]
+                rc, ev, err = self._run_open(patched_data, data_home, "register", "--json", str(exe))
+                self.assertEqual((rc, err), (0, ""), app["id"])
+                self.assertEqual(ev["event"], "registered", app["id"])
+                self.assertEqual(ev["app_id"], app["id"])
+                self.assertEqual(ev["startup_wm_class"], app["startup_wm_class"])
+                self.assertEqual(ev["mime_types"], app["mime_types"])
+                self.assertFalse(ev["terminal"])
+                self.assertFalse(ev["no_display"])
+
+                df = Path(ev["desktop_file"])
+                self.assertTrue(df.is_file() and not df.is_symlink(), app["id"])
+                dtxt = df.read_text(encoding="utf-8")
+                self.assertEqual(dm.validate_desktop_entry(dtxt, by_id), [], app["id"])
+                exec_line = next(l.split("=", 1)[1] for l in dtxt.splitlines() if l.startswith("Exec="))
+                self.assertEqual(shlex.split(exec_line), ["/usr/bin/wcos-open", "start", str(exe)] + (["%f"] if app["mime_types"] else []), app["id"])
+
+                mtxt = mimeapps.read_text(encoding="utf-8")
+                for mt in app["mime_types"]:
+                    self.assertIn(f"{mt}=", mtxt, app["id"])
+                    self.assertIn(df.name, mtxt, app["id"])
+
+            # Verify all 10 installed entries parse and match windows cleanly
+            installed = dm.parse_installed_desktop_entries(apps_dir)
+            self.assertEqual(len(installed), len(self.gui_apps))
+            wm_counts: dict[str, int] = {}
+            for app in self.gui_apps:
+                wm_counts[app["startup_wm_class"]] = wm_counts.get(app["startup_wm_class"], 0) + 1
+            for app in self.gui_apps:
+                win = {"app_id": app["startup_wm_class"], "title": f"{app['name']} - sample"}
+                if wm_counts[app["startup_wm_class"]] == 1:
+                    matched = dm.match_window_to_installed(win, installed)
+                    self.assertIsNotNone(matched, app["id"])
+                    self.assertEqual(matched["X-WCOS-App"], app["id"])
+                else:
+                    self.assertIsNone(dm.match_window_to_installed(win, installed), app["id"])
+                    matched = dm.match_window_to_installed(win, installed, exe_path_hint=str(exe_by_id[app["id"]]))
+                    self.assertIsNotNone(matched, app["id"])
+                    self.assertEqual(matched["X-WCOS-App"], app["id"])
+
+            # Unregister every corpus GUI app and verify complete cleanup
+            for app in self.gui_apps:
+                rc, ev, err = self._run_open(patched_data, data_home, "unregister", "--json", app["id"])
+                self.assertEqual((rc, err, ev["removed"]), (0, "", True), app["id"])
+
+            self.assertEqual(dm.parse_installed_desktop_entries(apps_dir), [])
+            self.assertEqual(list(apps_dir.glob("wcos-*.desktop")), [])
+            final_mime = mimeapps.read_text(encoding="utf-8")
+            self.assertNotIn("wcos-", final_mime)
+            self.assertIn("text/plain=org.example.Keep.desktop;", final_mime)
+
+    def test_corpus_gui_untrusted_paths_and_symlinks_rejected_fail_closed(self) -> None:
+        npp = next(a for a in self.gui_apps if a["id"] == "notepadpp-x64-8.9.9.1")
+        sumatra = next(a for a in self.gui_apps if a["id"] == "sumatrapdf-3.6.1-x64")
+
+        with tempfile.TemporaryDirectory(prefix="wcos-gui-sec-") as td:
+            root = Path(td)
+            data_home = root / "xdg-data"
+            apps_dir = data_home / "applications"
+            apps_dir.mkdir(parents=True)
+
+            exe = root / npp["exe"]
+            exe.write_bytes(b"MZ-npp-sec")
+            sha = hashlib.sha256(exe.read_bytes()).hexdigest()
+            data_path = root / "compat_center.json"
+            data_path.write_text(json.dumps({
+                "format": 1,
+                "apps": [dict(npp, sha256=sha), dict(sumatra, sha256="0" * 64)],
+            }), encoding="utf-8")
+
+            # 1. Symlinked exe refused
+            link_exe = root / "link.exe"
+            link_exe.symlink_to(exe)
+            rc, ev, _ = self._run_open(data_path, data_home, "register", "--json", str(link_exe))
+            self.assertEqual((rc, ev), (2, None))
+
+            # 2. Relative / traversal XDG_DATA_HOME refused
+            for bad_home in ("relative/xdg", str(root / "xdg-data" / ".." / "escape")):
+                rc, ev, _ = self._run_open(data_path, data_home, "register", "--json", str(exe),
+                                           env_override={"XDG_DATA_HOME": bad_home})
+                self.assertEqual((rc, ev), (2, None), bad_home)
+
+            # 3. Mismatched --id refused
+            rc, ev, _ = self._run_open(data_path, data_home, "register", "--id", sumatra["id"], str(exe))
+            self.assertEqual((rc, ev), (2, None))
+
+            # 4. Control character in exe path refused
+            rc, ev, _ = self._run_open(data_path, data_home, "register", str(root / "bad\nname.exe"))
+            self.assertEqual((rc, ev), (2, None))
+
+            # 5. Path traversal on unregister refused
+            rc, ev, _ = self._run_open(data_path, data_home, "unregister", "../evil")
+            self.assertEqual((rc, ev), (2, None))
+
+            # 6. Symlinked mimeapps.list refused with victim untouched
+            victim = root / "victim.txt"
+            victim.write_text("untouched", encoding="utf-8")
+            (apps_dir / "mimeapps.list").symlink_to(victim)
+            rc, ev, _ = self._run_open(data_path, data_home, "register", "--json", str(exe))
+            self.assertEqual((rc, ev), (2, None))
+            self.assertEqual(victim.read_text(encoding="utf-8"), "untouched")
+            self.assertEqual(list(apps_dir.glob("wcos-*.desktop")), [])
 
 
 if __name__ == "__main__":
