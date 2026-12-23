@@ -550,6 +550,30 @@ class Blocked(Case):
         self.assertIsNotNone(end2["notice"])
         self.assertEqual(end2["app"]["alternative"], alt)
 
+    def test_explorer_plumbing_desktop_unavailable_blocked_reason(self):
+        # shell/native/src/events.rs checks reason == "desktop unavailable" for no_display=true.
+        self.runner('echo "wcos-run: blocked: %s: desktop unavailable" >&2; exit 126' % self.exe)
+        ev = self.cli("start", "--anyway", self.exe)
+        self.assertEqual(self.rc, 126)
+        self.assertEqual(ev["event"], "blocked")
+        self.assertEqual(ev.get("reason"), "desktop unavailable")
+        self.assertTrue(isinstance(ev.get("file"), str) and len(ev["file"]) <= 100)
+
+    def test_explorer_plumbing_stdout_is_clean_single_json_line_under_limit(self):
+        # wcos-explorer reads STDOUT_PIPE only and drops lines > 64 KiB (events::MAX_LINE_BYTES).
+        self.runner('echo "noisy wine stderr line" >&2; echo "wcos-run-helper: not-mz: no" >&2; exit 2')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(O.start, "__defaults__", (lambda: self.now,)):
+            rc = O.main(["start", "--anyway", str(self.exe)])
+        raw = out.getvalue()
+        lines = raw.splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertLess(len(lines[0].encode("utf-8")), 64 * 1024)
+        ev = json.loads(lines[0])
+        self.assertEqual(ev["event"], "not-started")
+        self.assertTrue(isinstance(ev.get("file"), str) and ev["file"])
+        self.assertNotEqual(rc, 0)
+
     def test_file_name_is_cleaned(self):
         odd = self.tmp / "a\u202egpj\n.exe"
         odd.write_bytes(b"MZ")

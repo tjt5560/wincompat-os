@@ -231,6 +231,22 @@ else:
         rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
         case("step-degraded-no-exec", rc == 126 and calls == [] and "scanner degraded" in err and fk.scans(off) == [], "rc=%s %r" % (rc, err))
 
+        off = fk.set("unscannable", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-unscannable-no-exec", rc == 126 and calls == [] and "not fully scanned" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("error", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-error-no-exec", rc == 126 and calls == [] and "scan failed" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("access-denied", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-dbus-access-denied-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("no-reply", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"), bus_timeout=1)
+        case("step-broker-timeout-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
         # the file is swapped while the fake answers Busy: refused, no retry, not exec'd
         sw = mkexe("swap.exe")
         off = fk.set("busy,clean")
