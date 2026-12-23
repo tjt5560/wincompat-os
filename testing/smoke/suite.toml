@@ -1099,3 +1099,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 60
+
+# Phase 4 Exits 1/2/4 guest smoke harness host unit tests (security/scanner-proto/tests/test_phase4_guest_harness.py).
+[[test]]
+name = "security.phase4-guest-harness-unit"
+cmd = "python3 -W error::ResourceWarning security/scanner-proto/tests/test_phase4_guest_harness.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
