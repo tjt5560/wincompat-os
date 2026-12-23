@@ -235,23 +235,27 @@ fn read_app(info: &gio::AppInfo) -> Option<App> {
     Some(app)
 }
 
-pub fn read_records() -> Option<Records> {
+pub fn read_catalog() -> Option<compat::Catalog> {
     let path = std::env::var("WCOS_COMPAT_DATA").unwrap_or_else(|_| compat::DATA_FILE.to_string());
-    let read = || -> Result<Records, String> {
+    let read = || -> Result<compat::Catalog, String> {
         let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
         if size > compat::MAX_DATA_BYTES {
             return Err("too large".to_string());
         }
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        compat::parse(&text).map_err(String::from)
+        compat::parse_catalog(&text).map_err(String::from)
     };
     match read() {
-        Ok(r) => Some(r),
+        Ok(c) => Some(c),
         Err(e) => {
             eprintln!("wcos-shell: no compatibility labels, can't use {path}: {e}");
             None
         }
     }
+}
+
+pub fn read_records() -> Option<Records> {
+    read_catalog().map(|c| c.records)
 }
 
 pub fn small_label(class: &str) -> gtk::Label {

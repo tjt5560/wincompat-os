@@ -81,7 +81,42 @@ pub struct Record {
     pub terminal: bool,
     /// Whether Compat verified GUI desktop readiness for this app.
     pub wayland_ready: bool,
+    /// Minimum GPU tier from `compat_center.json` (`Full`, `Desktop-only`, `virtual-kms`, etc.).
+    pub min_gpu_tier: Option<String>,
+    /// Direct3D backend (`dxvk`, `wined3d`, `software`, or `none`).
+    pub d3d_backend: Option<String>,
+    /// Plain-language graphics fallback note from `compat_center.json`.
+    pub gpu_fallback_note: Option<String>,
 }
+
+/// One GPU tier entry from the top-level `gpu_tiers` catalog in `compat_center.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuTierInfo {
+    pub tier: String,
+    pub rank: i64,
+    pub d3d_backend: String,
+    pub vulkan_dxvk: bool,
+    pub label: String,
+    pub fallback_note: String,
+}
+
+/// Parsed Compatibility Center catalog: per-app records plus optional GPU tier descriptions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Catalog {
+    pub records: Records,
+    pub gpu_tiers: Vec<GpuTierInfo>,
+}
+
+const VALID_GPU_TIERS: &[&str] = &[
+    "Full",
+    "virtual-kms",
+    "Desktop-only",
+    "virtual-basic",
+    "Unsupported",
+    "none",
+];
+
+const VALID_D3D_BACKENDS: &[&str] = &["dxvk", "wined3d", "software", "none"];
 
 impl Record {
     /// Short plain-language desktop-integration summary for Compatibility Center and Start.
@@ -98,6 +133,41 @@ impl Record {
             Some("Opens associated files".into())
         } else {
             None
+        }
+    }
+
+    /// Plain-language graphics tier and DXVK/WineD3D backend line for Compatibility Center.
+    /// Returns None when GPU metadata is absent or `"none"` (fail-closed: never guesses).
+    pub fn gpu_status_line(&self) -> Option<String> {
+        let tier = self.min_gpu_tier.as_deref().filter(|t| *t != "none");
+        let backend = self.d3d_backend.as_deref().filter(|b| *b != "none");
+        fn backend_label(b: &str) -> &str {
+            match b {
+                "dxvk" => "DXVK / Vulkan",
+                "wined3d" => "WineD3D / OpenGL",
+                "software" => "Software",
+                other => other,
+            }
+        }
+        fn tier_label(t: &str) -> &str {
+            match t {
+                "Full" => "Full GPU tier",
+                "Desktop-only" => "Desktop-only tier",
+                "virtual-kms" => "Virtual display tier",
+                "virtual-basic" => "Basic virtual display",
+                "Unsupported" => "Unsupported GPU",
+                other => other,
+            }
+        }
+        match (tier, backend) {
+            (Some(t), Some(b)) => Some(format!(
+                "Graphics: {} ({})",
+                tier_label(t),
+                backend_label(b)
+            )),
+            (Some(t), None) => Some(format!("Graphics: {}", tier_label(t))),
+            (None, Some(b)) => Some(format!("Graphics: {}", backend_label(b))),
+            (None, None) => None,
         }
     }
 }
@@ -190,6 +260,79 @@ fn optional_mime_types(obj: &Value) -> Option<Vec<String>> {
     }
 }
 
+fn optional_enum(obj: &Value, key: &str, allowed: &[&str]) -> Option<Option<String>> {
+    match field(obj, key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Str(s)) => {
+            if allowed.contains(&s.as_str()) {
+                Some(Some(s.clone()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn optional_clean_note(obj: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match field(obj, key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Str(s)) => {
+            let cleaned = clean(s, max);
+            if cleaned.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(cleaned))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_gpu_tiers(doc: &Value) -> Result<Vec<GpuTierInfo>, &'static str> {
+    let Some(val) = field(doc, "gpu_tiers") else {
+        return Ok(Vec::new());
+    };
+    let Value::Arr(items) = val else {
+        return Err("gpu_tiers must be an array");
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let tier = match field(item, "tier") {
+            Some(Value::Str(s)) if VALID_GPU_TIERS.contains(&s.as_str()) && s != "none" => {
+                s.clone()
+            }
+            _ => return Err("gpu_tiers entry has invalid tier"),
+        };
+        let rank = match field(item, "rank") {
+            Some(Value::Int(Some(n))) => *n,
+            _ => return Err("gpu_tiers entry has invalid rank"),
+        };
+        let d3d_backend = match field(item, "d3d_backend") {
+            Some(Value::Str(s)) if VALID_D3D_BACKENDS.contains(&s.as_str()) && s != "none" => {
+                s.clone()
+            }
+            _ => return Err("gpu_tiers entry has invalid d3d_backend"),
+        };
+        let vulkan_dxvk = match field(item, "vulkan_dxvk") {
+            Some(Value::Bool(b)) => *b,
+            _ => return Err("gpu_tiers entry has invalid vulkan_dxvk"),
+        };
+        let label = string(item, "label", 80).ok_or("gpu_tiers entry has invalid label")?;
+        let fallback_note = string(item, "fallback_note", 320)
+            .ok_or("gpu_tiers entry has invalid fallback_note")?;
+        out.push(GpuTierInfo {
+            tier,
+            rank,
+            d3d_backend,
+            vulkan_dxvk,
+            label,
+            fallback_note,
+        });
+    }
+    Ok(out)
+}
+
 fn record(app: &Value) -> Option<(String, Record)> {
     let id = match field(app, "id") {
         Some(Value::Str(s)) if !s.is_empty() => s.clone(),
@@ -204,6 +347,9 @@ fn record(app: &Value) -> Option<(String, Record)> {
     let mime_types = optional_mime_types(app)?;
     let terminal = optional_bool(app, "terminal")?;
     let wayland_ready = optional_bool(app, "wayland_ready")?;
+    let min_gpu_tier = optional_enum(app, "min_gpu_tier", VALID_GPU_TIERS)?;
+    let d3d_backend = optional_enum(app, "d3d_backend", VALID_D3D_BACKENDS)?;
+    let gpu_fallback_note = optional_clean_note(app, "gpu_fallback_note", 280)?;
     Some((
         id,
         Record {
@@ -219,6 +365,9 @@ fn record(app: &Value) -> Option<(String, Record)> {
             mime_types,
             terminal,
             wayland_ready,
+            min_gpu_tier,
+            d3d_backend,
+            gpu_fallback_note,
         },
     ))
 }
@@ -248,12 +397,14 @@ pub fn match_window<'a>(
     Some((first.0.as_str(), first.1))
 }
 
-/// Read the whole file. One bad entry refuses the file: a wrong label is worse than none.
-pub fn parse(text: &str) -> Result<Records, &'static str> {
+/// Read the whole catalog (app records + optional GPU tier catalog). One bad entry refuses
+/// the file: a wrong label is worse than none.
+pub fn parse_catalog(text: &str) -> Result<Catalog, &'static str> {
     let doc = json::parse(text)?;
     if field(&doc, "format") != Some(&Value::Int(Some(FORMAT))) {
         return Err("unknown format");
     }
+    let gpu_tiers = parse_gpu_tiers(&doc)?;
     let Some(Value::Arr(apps)) = field(&doc, "apps") else {
         return Err("no app list");
     };
@@ -264,7 +415,16 @@ pub fn parse(text: &str) -> Result<Records, &'static str> {
             return Err("an app is listed twice");
         }
     }
-    Ok(out)
+    Ok(Catalog {
+        records: out,
+        gpu_tiers,
+    })
+}
+
+/// Read the whole file. One bad entry refuses the file: a wrong label is worse than none.
+#[allow(dead_code)]
+pub fn parse(text: &str) -> Result<Records, &'static str> {
+    parse_catalog(text).map(|c| c.records)
 }
 
 #[cfg(test)]
@@ -400,5 +560,60 @@ mod tests {
         for bad in bad_payloads {
             assert!(parse(bad).is_err(), "expected Err for payload: {bad:?}");
         }
+    }
+
+    #[test]
+    fn reads_gpu_tier_metadata_and_fails_closed_when_malformed_or_absent() {
+        let cat = parse_catalog(REAL).expect("real compat_center.json catalog");
+        assert_eq!(cat.gpu_tiers.len(), 5);
+        assert_eq!(cat.gpu_tiers[0].tier, "Full");
+        assert_eq!(cat.gpu_tiers[0].d3d_backend, "dxvk");
+        assert!(cat.gpu_tiers[0].vulkan_dxvk);
+
+        let npp = &cat.records["notepadpp-x64-8.9.9.1"];
+        assert_eq!(npp.min_gpu_tier.as_deref(), Some("Desktop-only"));
+        assert_eq!(npp.d3d_backend.as_deref(), Some("wined3d"));
+        assert_eq!(
+            npp.gpu_status_line().as_deref(),
+            Some("Graphics: Desktop-only tier (WineD3D / OpenGL)")
+        );
+        assert!(npp
+            .gpu_fallback_note
+            .as_deref()
+            .is_some_and(|n| n.contains("WineD3D")));
+
+        let seven_zip = &cat.records["7zip-7za-x64-26.06"];
+        assert_eq!(seven_zip.min_gpu_tier.as_deref(), Some("none"));
+        assert_eq!(seven_zip.d3d_backend.as_deref(), Some("none"));
+        assert_eq!(seven_zip.gpu_status_line(), None);
+        assert_eq!(seven_zip.gpu_fallback_note, None);
+
+        // Absent GPU metadata in older format-1 JSON stays None (fail-closed: never guesses).
+        let legacy = parse_catalog(&one("works", "null")).expect("legacy format-1");
+        assert!(legacy.gpu_tiers.is_empty());
+        assert_eq!(legacy.records["a"].gpu_status_line(), None);
+        assert_eq!(legacy.records["a"].gpu_fallback_note, None);
+
+        // Unknown tier, unknown backend, wrong-type note, or malformed gpu_tiers fail closed.
+        let bad_tier = one("works", "null").replace(
+            r#""alternative": null"#,
+            r#""alternative": null, "min_gpu_tier": "Ultra""#,
+        );
+        assert!(parse_catalog(&bad_tier).is_err());
+
+        let bad_backend = one("works", "null").replace(
+            r#""alternative": null"#,
+            r#""alternative": null, "d3d_backend": "metal""#,
+        );
+        assert!(parse_catalog(&bad_backend).is_err());
+
+        let bad_note = one("works", "null").replace(
+            r#""alternative": null"#,
+            r#""alternative": null, "gpu_fallback_note": 42"#,
+        );
+        assert!(parse_catalog(&bad_note).is_err());
+
+        let bad_tiers = r#"{"format": 1, "gpu_tiers": [{"tier": "Bogus"}], "apps": []}"#;
+        assert!(parse_catalog(bad_tiers).is_err());
     }
 }

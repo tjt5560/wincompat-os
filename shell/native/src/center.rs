@@ -7,11 +7,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use gtk4 as gtk;
+use gtk4::gdk;
+use gtk4::glib;
 use gtk4::prelude::*;
 
 use crate::apps::{center_rows, center_summary_line, matches_center_row, CenterFilter, CenterRow};
+use crate::compat::GpuTierInfo;
 use crate::launch::Launcher;
-use crate::start::{installed, read_records, small_label};
+use crate::start::{installed, read_catalog, small_label};
 
 pub const TITLE: &str = "Compatibility Center";
 
@@ -19,6 +22,8 @@ pub struct Center {
     win: gtk::ApplicationWindow,
     search: gtk::SearchEntry,
     summary: gtk::Label,
+    gpu_expander: gtk::Expander,
+    gpu_tiers_box: gtk::Box,
     list: gtk::ListBox,
     filter: Rc<Cell<CenterFilter>>,
     filter_buttons: Vec<(CenterFilter, gtk::Button)>,
@@ -60,6 +65,12 @@ impl Center {
         }
 
         let summary = wrapped("wcos-app-note", "");
+        let gpu_tiers_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        gpu_tiers_box.set_margin_top(6);
+        let gpu_expander = gtk::Expander::new(Some("Graphics tiers (DXVK vs WineD3D)"));
+        gpu_expander.set_use_markup(false);
+        gpu_expander.set_visible(false);
+        gpu_expander.set_child(Some(&gpu_tiers_box));
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
         list.set_activate_on_single_click(false);
@@ -82,8 +93,21 @@ impl Center {
         body.append(&search);
         body.append(&filter_bar);
         body.append(&summary);
+        body.append(&gpu_expander);
         body.append(&scroll);
         win.set_child(Some(&body));
+
+        let keys = gtk::EventControllerKey::new();
+        let win_esc = win.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                win_esc.set_visible(false);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        win.add_controller(keys);
 
         let rows: Rc<RefCell<Vec<CenterRow>>> = Rc::default();
         {
@@ -100,6 +124,8 @@ impl Center {
             win,
             search: search.clone(),
             summary,
+            gpu_expander,
+            gpu_tiers_box,
             list: list.clone(),
             filter: filter.clone(),
             filter_buttons,
@@ -165,6 +191,8 @@ impl Center {
         let notes = [
             r.tested.as_deref(),
             r.desktop_note.as_deref(),
+            r.gpu_note.as_deref(),
+            r.gpu_fallback_note.as_deref(),
             Some(r.summary.as_str()),
             alternative.as_deref(),
         ];
@@ -259,11 +287,36 @@ impl Center {
         row
     }
 
+    fn render_gpu_tiers(&self, tiers: &[GpuTierInfo]) {
+        while let Some(child) = self.gpu_tiers_box.first_child() {
+            self.gpu_tiers_box.remove(&child);
+        }
+        if tiers.is_empty() {
+            self.gpu_expander.set_visible(false);
+            return;
+        }
+        for tier in tiers {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            card.add_css_class("wcos-tray-card");
+            card.append(&wrapped("wcos-app-name", &tier.label));
+            card.append(&wrapped("wcos-app-note", &tier.fallback_note));
+            self.gpu_tiers_box.append(&card);
+        }
+        self.gpu_expander.set_visible(true);
+    }
+
     /// Read everything again and show the window, at one app if its Compat ID is given.
     pub fn show(&self, id: Option<&str>) {
         self.search.set_text("");
         self.set_filter(CenterFilter::All);
-        let rows = center_rows(read_records().as_ref(), &installed());
+        let catalog = read_catalog();
+        self.render_gpu_tiers(
+            catalog
+                .as_ref()
+                .map(|c| c.gpu_tiers.as_slice())
+                .unwrap_or(&[]),
+        );
+        let rows = center_rows(catalog.as_ref().map(|c| &c.records), &installed());
         // The filter reads `rows`, so set it before the list changes.
         self.list.remove_all();
         *self.rows.borrow_mut() = rows;

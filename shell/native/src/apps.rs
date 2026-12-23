@@ -260,6 +260,10 @@ pub struct CenterRow {
     pub label: String,
     /// Plain-language desktop-integration summary (desktop app, associated files, command-line).
     pub desktop_note: Option<String>,
+    /// Plain-language GPU tier and DXVK/WineD3D backend summary when declared.
+    pub gpu_note: Option<String>,
+    /// Plain-language GPU fallback note from `compat_center.json` when declared.
+    pub gpu_fallback_note: Option<String>,
     /// Normalized lowercase window class from `compat_center.json`.
     pub startup_wm_class: Option<String>,
     /// Declared MIME types from `compat_center.json`.
@@ -327,8 +331,10 @@ pub fn matches_center_row(row: &CenterRow, filter: CenterFilter, query: &str) ->
         .map(|a| format!("{} {}", a.name, a.reason))
         .unwrap_or_default();
     let extra = format!(
-        "{} {} {}",
+        "{} {} {} {} {}",
         row.desktop_note.as_deref().unwrap_or(""),
+        row.gpu_note.as_deref().unwrap_or(""),
+        row.gpu_fallback_note.as_deref().unwrap_or(""),
         row.startup_wm_class.as_deref().unwrap_or(""),
         row.mime_types.join(" ")
     );
@@ -373,6 +379,8 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
             status: r.status,
             label: r.label.clone(),
             desktop_note: r.desktop_status_line(),
+            gpu_note: r.gpu_status_line(),
+            gpu_fallback_note: r.gpu_fallback_note.clone(),
             startup_wm_class: r.startup_wm_class.clone(),
             mime_types: r.mime_types.clone(),
             terminal: r.terminal,
@@ -399,6 +407,8 @@ pub fn center_rows(records: Option<&Records>, installed: &[App]) -> Vec<CenterRo
             status: Status::Unknown,
             label: label.into(),
             desktop_note: None,
+            gpu_note: None,
+            gpu_fallback_note: None,
             startup_wm_class: a.startup_wm_class.clone(),
             mime_types: Vec::new(),
             terminal: false,
@@ -589,6 +599,8 @@ mod tests {
                 status: Status::Works,
                 label: "Works".into(),
                 desktop_note: Some("Desktop app · Opens associated files".into()),
+                gpu_note: Some("Graphics: Desktop-only tier (WineD3D / OpenGL)".into()),
+                gpu_fallback_note: Some("Runs on WineD3D without requiring DXVK.".into()),
                 startup_wm_class: Some("notepad++.exe".into()),
                 mime_types: vec!["text/plain".into()],
                 terminal: false,
@@ -605,6 +617,8 @@ mod tests {
                 status: Status::Unstable,
                 label: "Unstable".into(),
                 desktop_note: Some("Opens associated files".into()),
+                gpu_note: Some("Graphics: Full GPU tier (DXVK / Vulkan)".into()),
+                gpu_fallback_note: None,
                 startup_wm_class: Some("oldeditor.exe".into()),
                 mime_types: vec!["application/pdf".into()],
                 terminal: false,
@@ -625,6 +639,8 @@ mod tests {
                 status: Status::Unknown,
                 label: NOT_TESTED.into(),
                 desktop_note: None,
+                gpu_note: None,
+                gpu_fallback_note: None,
                 startup_wm_class: None,
                 mime_types: Vec::new(),
                 terminal: false,
@@ -647,6 +663,11 @@ mod tests {
         assert_eq!(count(CenterFilter::All, "exporting pdf"), 1);
         assert_eq!(count(CenterFilter::WithProblems, "reliable"), 1);
         assert_eq!(count(CenterFilter::Works, "reliable"), 0);
+        // Search matches GPU tier and DXVK/WineD3D notes as well.
+        assert_eq!(count(CenterFilter::All, "wined3d"), 1);
+        assert_eq!(count(CenterFilter::All, "dxvk"), 2);
+        assert_eq!(count(CenterFilter::All, "desktop-only"), 1);
+        assert_eq!(count(CenterFilter::All, "vulkan"), 1);
         assert_eq!(center_summary_line(&rows, 3), "3 apps (2 installed)");
         assert_eq!(
             center_summary_line(&rows, 1),
