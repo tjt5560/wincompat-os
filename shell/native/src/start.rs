@@ -17,6 +17,7 @@ use crate::center;
 use crate::compat::{self, Records};
 use crate::events::StatusReport;
 use crate::launch::Launcher;
+use crate::local_files;
 use crate::personalize;
 use crate::security_panel;
 use crate::text::clean;
@@ -26,6 +27,7 @@ use wcos_shell::registry::{self, RegisteredApp};
 const CENTER_ID: &str = "/compatibility-center";
 const SECURITY_ID: &str = "/security-status";
 const PERSONALIZATION_ID: &str = "/personalization";
+const FILES_FALLBACK_ID: &str = "/files-builtin";
 const MAX_NAME_CHARS: usize = 80;
 
 pub struct StartList {
@@ -41,6 +43,7 @@ pub struct StartList {
     statuses: Rc<RefCell<HashMap<String, StatusReport>>>,
     /// An app was added or removed since the list was read.
     stale: Cell<bool>,
+    hide_recent_files: Cell<bool>,
     launcher: Rc<Launcher>,
     open_security: Box<dyn Fn()>,
     open_personalization: Box<dyn Fn()>,
@@ -109,6 +112,18 @@ fn center_app() -> App {
     }
 }
 
+/// Built-in Files entry fallback so Files is always searchable in Start (P8).
+fn files_app() -> App {
+    App {
+        id: FILES_FALLBACK_ID.into(),
+        name: "Files".into(),
+        words: ["files", "folders", "file manager", "explorer", "documents"]
+            .map(String::from)
+            .into(),
+        ..App::default()
+    }
+}
+
 /// The unified Settings > Personalization window, part of the shell (M1_SPEC P1/P4/P5/P7/P10).
 fn personalization_app() -> App {
     App {
@@ -139,6 +154,7 @@ fn security_app() -> App {
         name: security_panel::TITLE.into(),
         words: [
             "security",
+            "center",
             "scanner",
             "status",
             "detections",
@@ -248,6 +264,7 @@ impl StartList {
         launcher: Rc<Launcher>,
         open_security: impl Fn() + 'static,
         open_personalization: impl Fn() + 'static,
+        hide_recent_files: bool,
         opened: impl Fn() + 'static,
     ) -> Rc<StartList> {
         let search = gtk::SearchEntry::new();
@@ -356,6 +373,7 @@ impl StartList {
             records,
             statuses,
             stale: Cell::new(true),
+            hide_recent_files: Cell::new(hide_recent_files),
             launcher,
             open_security: Box::new(open_security),
             open_personalization: Box::new(open_personalization),
@@ -413,6 +431,13 @@ impl StartList {
         me
     }
 
+    /// Update P5 privacy setting and mark the Start index for refresh.
+    pub fn set_hide_recent_files(&self, hide: bool) {
+        if self.hide_recent_files.replace(hide) != hide {
+            self.stale.set(true);
+        }
+    }
+
     /// Get ready to be shown: an empty search and the apps as they are now.
     pub fn refresh(&self) {
         if self.stale.replace(false) {
@@ -422,6 +447,13 @@ impl StartList {
             found.push(center_app());
             found.push(security_app());
             found.push(personalization_app());
+            if !found.iter().any(|a| a.id == "wcos-explorer.desktop") {
+                found.push(files_app());
+            }
+            found.extend(local_files::index_user_files(
+                &glib::home_dir(),
+                self.hide_recent_files.get(),
+            ));
             let records = read_records();
             if let Some(recs) = records.as_ref() {
                 apps::enrich_from_records(&mut found, recs);
@@ -502,6 +534,25 @@ impl StartList {
         }
         if entry.app.id == PERSONALIZATION_ID {
             (self.open_personalization)();
+            return true;
+        }
+        if entry.app.id == FILES_FALLBACK_ID {
+            let ok = std::process::Command::new("wcos-explorer")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok();
+            if !ok {
+                self.say("Files couldn't be opened.");
+            }
+            return ok;
+        }
+        if let Some(path) = local_files::file_path_from_id(&entry.app.id) {
+            if !local_files::open_local_file(&path) {
+                self.say(&format!("{} couldn't be opened.", entry.app.name));
+                return false;
+            }
             return true;
         }
         if !self.launcher.open(&entry.app) {

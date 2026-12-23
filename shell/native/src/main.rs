@@ -19,6 +19,7 @@ mod geometry;
 #[allow(dead_code)]
 mod json;
 mod launch;
+mod local_files;
 mod notice;
 mod personalize;
 mod pinned;
@@ -462,6 +463,7 @@ impl Shell {
             self.launcher.clone(),
             move || me_sec.show_security(),
             move || me_pers.show_personalization(),
+            self.current_settings.borrow().hide_recent_files,
             move || me.close_start(),
         );
         list.root.set_margin_start(10);
@@ -617,6 +619,9 @@ impl Shell {
             self.rebuild_tasks(&wins);
         }
         scroll::apply_motion_setting(next.reduce_motion);
+        if let Some(l) = self.start_list.borrow().as_ref() {
+            l.set_hide_recent_files(next.hide_recent_files);
+        }
         if from_disk {
             if let Some(p) = self.personalize_panel.borrow().as_ref() {
                 p.sync_external(&next);
