@@ -41,6 +41,7 @@ RUN_UEFI_QEMU = ROOT / "kernel/systemd-image/run-uefi-qemu.sh"
 DATA_LAYOUT_CHECK = ROOT / "testing/smoke/data_partition_layout.py"
 
 CHECK_RE = re.compile(r"INST-GATE: CHECK (\S+) (PASS|FAIL) - (.*)")
+STEP_RE = re.compile(r"INST-GATE: STEP (.*)")
 RESULT_RE = re.compile(r"INST-GATE: RESULT (\{.*\})")
 SUMMARY_RE = re.compile(r"INST-GATE: SUMMARY (\{.*\})")
 
@@ -154,11 +155,15 @@ def judge_log(log_text: str) -> tuple[list[str], dict[str, Any]]:
     """Judge a guest serial/stdout log against DN-0005 real-installer criteria."""
     clean = log_text.replace("\r", "")
     checks: dict[str, tuple[str, str]] = {}
+    steps: list[str] = []
     phases: dict[str, dict[str, Any]] = {}
     summary: dict[str, Any] | None = None
     problems: list[str] = []
 
     for line in clean.splitlines():
+        m_step = STEP_RE.search(line)
+        if m_step:
+            steps.append(m_step.group(1).strip())
         m = CHECK_RE.search(line)
         if m:
             checks[m.group(1)] = (m.group(2), m.group(3))
@@ -212,6 +217,7 @@ def judge_log(log_text: str) -> tuple[list[str], dict[str, Any]]:
 
     report = {
         "checks": {k: {"status": v[0], "detail": v[1]} for k, v in checks.items()},
+        "steps": steps,
         "phases": phases,
         "summary": summary,
         "problems": problems,

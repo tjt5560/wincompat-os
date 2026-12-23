@@ -354,6 +354,112 @@ class GateInstallerHostTests(unittest.TestCase):
             self.assertEqual(host.main(["--delay", "-1"]), 2)
             self.assertEqual(host.main(["--deadline", "0"]), 2)
 
+    def test_systemd_unit_enables_unbuffered_python_output(self) -> None:
+        unit_txt = (ROOT / "compat/apps/gate_installer/wcos-installer-gate.service").read_text(encoding="utf-8")
+        self.assertIn("Environment=PYTHONUNBUFFERED=1", unit_txt)
+        self.assertIn("ExecStart=/usr/bin/python3 -u -I -B /usr/local/sbin/wcos-installer-gate", unit_txt)
+
+    def test_default_emit_flushes_stdout(self) -> None:
+        class _Recorder:
+            def __init__(self) -> None:
+                self.buf: list[str] = []
+                self.flushed = 0
+
+            def write(self, s: str) -> int:
+                self.buf.append(s)
+                return len(s)
+
+            def flush(self) -> None:
+                self.flushed += 1
+
+        rec = _Recorder()
+        orig = sys.stdout
+        try:
+            sys.stdout = rec  # type: ignore[assignment]
+            guest._default_emit("INST-GATE: STEP t=0.0s phase=init event=suite-start")
+        finally:
+            sys.stdout = orig
+        self.assertGreaterEqual(rec.flushed, 1)
+        self.assertIn("suite-start", "".join(rec.buf))
+
+    def test_step_markers_and_gate_journal_tail_emitted_on_failure(self) -> None:
+        class _GateWithJournal(FakeGate):
+            def read_journal_tail(self, max_lines: int = 20) -> list[str]:
+                return ["WCOS-GATE started", "WCOS-GATE mock diagnostic line"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            fixture_dir = td / "fixture"
+            fixture_dir.mkdir()
+            inst = fixture_dir / "7z2606-x64.exe"
+            inst.write_bytes(b"MZ-fake-7z-installer")
+            (fixture_dir / "expected.json").write_text(
+                json.dumps(
+                    {
+                        "id": "7zip-x64-installer-26.06",
+                        "file": "7z2606-x64.exe",
+                        "sha256": host.sha256_file(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            install_root = td / "drive_c"
+            lines: list[str] = []
+            res = guest.run_suite(
+                fixture_dir,
+                install_root,
+                gate=_GateWithJournal(deny_reason="malicious"),
+                run_app=make_fake_run_app(install_root, fail_gate_on=True),
+                require_separate_partition=False,
+                emit=lines.append,
+            )
+            self.assertFalse(res["all_ok"])
+            step_lines = [ln for ln in lines if ln.startswith("INST-GATE: STEP ")]
+            self.assertTrue(any("phase=init event=suite-start" in ln for ln in step_lines))
+            self.assertTrue(any("phase=gate-on event=installer-done" in ln for ln in step_lines))
+            self.assertTrue(any("phase=cleanup event=suite-done" in ln for ln in step_lines))
+            gate_logs = [ln for ln in lines if ln.startswith("INST-GATE: GATE-LOG phase=gate-on ")]
+            self.assertEqual(len(gate_logs), 2)
+            self.assertIn("gate_journal_tail", res["phases"]["gate-on"])
+
+            problems, report = host.judge_log("\n".join(lines) + "\n")
+            self.assertTrue(problems)
+            self.assertEqual(len(report["steps"]), len(step_lines))
+
+    def test_default_run_app_timeout_kills_process_group_without_pipe_hang(self) -> None:
+        # Spawn a child that forks a long-sleeping grandchild inheriting stdout/stderr;
+        # file-backed capture + process-group SIGKILL must return rc=124 promptly.
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            launcher = td / "fake-launcher.sh"
+            launcher.write_text(
+                "#!/bin/sh\n"
+                "echo started\n"
+                "(sleep 60) &\n"
+                "sleep 60\n",
+                encoding="utf-8",
+            )
+            launcher.chmod(0o755)
+            rc, elapsed, out, _err, timed_out = guest._default_run_app(
+                str(launcher), td / "dummy.exe", [], timeout_s=0.3
+            )
+            self.assertTrue(timed_out)
+            self.assertEqual(rc, 124)
+            self.assertLess(elapsed, 3.0)
+            self.assertIn("started", out)
+
+    def test_judge_log_preserves_steps_from_partial_timed_out_log(self) -> None:
+        partial = (
+            "INST-GATE: STEP t=0.0s phase=init event=suite-start app=7zip-x64-installer-26.06\n"
+            "INST-GATE: CHECK fixture-sha256 PASS - got=9b697f65ecc2 want=9b697f65ecc2\n"
+            "INST-GATE: STEP t=200.1s phase=gate-on event=installer-start target=C:\\wcos-inst-gate-on\n"
+        )
+        problems, report = host.judge_log(partial)
+        self.assertFalse(report["passed"])
+        self.assertTrue(problems)
+        self.assertEqual(len(report["steps"]), 2)
+        self.assertIn("phase=gate-on event=installer-start", report["steps"][-1])
+
 
 if __name__ == "__main__":
     unittest.main()

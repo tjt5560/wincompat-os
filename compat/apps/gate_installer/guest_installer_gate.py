@@ -24,8 +24,10 @@ import pathlib
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable
 
@@ -190,6 +192,22 @@ class GateController:
             chunks.append(proc.stdout)
         return parse_gate_denials("\n".join(chunks))
 
+    def read_journal_tail(self, max_lines: int = 20) -> list[str]:
+        """Return the last max_lines from wcos-open-gate.service journal since mode switch."""
+        cmd = ["journalctl", "-u", self.unit, "--no-pager", "-o", "cat", "-n", str(max_lines)]
+        if self._since_ts:
+            cmd.extend(["--since", self._since_ts])
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        return [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()][-max_lines:]
+
+
+def _default_emit(line: str) -> None:
+    """Emit a single line and flush immediately so console logs survive hard timeouts."""
+    print(line, flush=True)
+
 
 def _default_run_app(
     launcher: str,
@@ -197,20 +215,41 @@ def _default_run_app(
     args: list[str],
     timeout_s: float,
 ) -> tuple[int, float, str, str, bool]:
+    """Run launcher in its own session with file-backed stdio so a stuck child cannot hang capture."""
     t0 = time.monotonic()
-    try:
-        proc = subprocess.run(
+    with tempfile.TemporaryFile(mode="w+b") as out_f, tempfile.TemporaryFile(mode="w+b") as err_f:
+        proc = subprocess.Popen(
             [launcher, str(exe_path), *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=out_f,
+            stderr=err_f,
+            start_new_session=True,
         )
-        return proc.returncode, round(time.monotonic() - t0, 3), proc.stdout, proc.stderr, False
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        return 124, round(time.monotonic() - t0, 3), out, err, True
+        timed_out = False
+        try:
+            rc = proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            rc = 124
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+        elapsed = round(time.monotonic() - t0, 3)
+        out_f.seek(0)
+        err_f.seek(0)
+        out = out_f.read().decode("utf-8", "replace")
+        err = err_f.read().decode("utf-8", "replace")
+        return rc, elapsed, out, err, timed_out
 
 
 def _verify_installed_7z(
@@ -270,7 +309,7 @@ def run_suite(
     root_dir: pathlib.Path = pathlib.Path("/"),
     require_separate_partition: bool = True,
     timeout_s: float = 180.0,
-    emit: Callable[[str], None] = print,
+    emit: Callable[[str], None] = _default_emit,
 ) -> dict[str, Any]:
     """Run all four DN-0005 real-installer phases and emit structured markers."""
     meta = json.loads((fixture_dir / "expected.json").read_text(encoding="utf-8"))
@@ -278,9 +317,18 @@ def run_suite(
     want_sha = meta["sha256"]
     gate = gate or GateController()
 
+    suite_t0 = time.monotonic()
+
+    def step(phase: str, event: str, detail: str = "") -> None:
+        dt = round(time.monotonic() - suite_t0, 2)
+        suffix = f" {detail}" if detail else ""
+        emit(f"INST-GATE: STEP t={dt}s phase={phase} event={event}{suffix}")
+
     def check(name: str, ok: bool, detail: str) -> bool:
         emit(f"INST-GATE: CHECK {name} {'PASS' if ok else 'FAIL'} - {detail}")
         return ok
+
+    step("init", "suite-start", f"app={meta['id']} timeout={timeout_s}s")
 
     results: dict[str, Any] = {
         "app_id": meta["id"],
@@ -337,11 +385,15 @@ def run_suite(
             eicar_dll.write_bytes(make_eicar_mz_payload())
             _chown_app_user(eicar_dll)
 
+        step(phase, "gate-mode-start", f"mode={gate_mode}")
         gate_state = gate.set_mode(gate_mode)
+        step(phase, "gate-mode-done", f"mode={gate_mode} rc={gate_state.get('systemctl_rc')}")
         win_target = f"C:\\wcos-inst-{phase}"
+        step(phase, "installer-start", f"target={win_target}")
         rc, elapsed_s, stdout, stderr, timed_out = run_app(
             launcher, installer, ["/S", f"/D={win_target}"], timeout_s
         )
+        step(phase, "installer-done", f"rc={rc} elapsed={elapsed_s}s timed_out={timed_out}")
         leftover = sorted(p.name for p in phase_dir.iterdir()) if phase_dir.exists() else []
         phase_rec: dict[str, Any] = {
             "phase": phase,
@@ -355,7 +407,14 @@ def run_suite(
         }
 
         if phase in ("baseline", "gate-on"):
+            step(phase, "verify-start")
             verify = _verify_installed_7z(launcher, phase_dir, work_dir, run_app, timeout_s)
+            step(
+                phase,
+                "verify-done",
+                f"has_exe={verify.get('has_7z_exe')} add_rc={verify.get('add_rc')} "
+                f"extract_rc={verify.get('extract_rc')} roundtrip={verify.get('roundtrip_ok')}",
+            )
             phase_rec["verify"] = verify
             if phase == "baseline":
                 baseline_elapsed = elapsed_s
@@ -369,7 +428,9 @@ def run_suite(
             check(f"phase-{phase}", ok, detail)
             results["all_ok"] = results["all_ok"] and ok
         elif phase == "gate-delay":
+            step(phase, "verify-start")
             verify = _verify_installed_7z(launcher, phase_dir, work_dir, run_app, timeout_s)
+            step(phase, "verify-done", f"roundtrip={verify.get('roundtrip_ok')}")
             phase_rec["verify"] = verify
             # Record installer reaction to a slow scan; fail only if it hung past timeout.
             ok = not timed_out
@@ -390,11 +451,22 @@ def run_suite(
             check("phase-gate-deny", ok, detail)
             results["all_ok"] = results["all_ok"] and ok
 
+        if (not ok) or timed_out:
+            read_tail = getattr(gate, "read_journal_tail", None)
+            if callable(read_tail):
+                tail_lines = read_tail(20)
+                if tail_lines:
+                    phase_rec["gate_journal_tail"] = tail_lines
+                    for jline in tail_lines:
+                        emit(f"INST-GATE: GATE-LOG phase={phase} {jline}")
+
         results["phases"][phase] = phase_rec
         emit(f"INST-GATE: RESULT {json.dumps(phase_rec, sort_keys=True)}")
 
     # Always restore gate to off at the end of the test run.
+    step("cleanup", "gate-off-start")
     gate.set_mode("off")
+    step("cleanup", "suite-done", f"all_ok={results['all_ok']}")
     emit(f"INST-GATE: SUMMARY {json.dumps(results, sort_keys=True)}")
     return results
 

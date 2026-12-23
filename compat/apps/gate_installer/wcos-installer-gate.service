@@ -6,7 +6,8 @@ Before=wcos-selftest.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/wcos-installer-gate --fixture-dir /usr/local/share/wcos-installer-gate
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -u -I -B /usr/local/sbin/wcos-installer-gate --fixture-dir /usr/local/share/wcos-installer-gate
 StandardOutput=journal+console
 StandardError=journal+console
 TimeoutStartSec=900
