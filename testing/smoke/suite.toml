@@ -1109,3 +1109,23 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 60
+
+# Phase 4 Exit 3 guest smoke harness host unit tests (security/scanner-proto/tests/test_phase4_exit3_guest_harness.py).
+[[test]]
+name = "security.phase4-exit3-guest-harness-unit"
+cmd = "python3 -W error::ResourceWarning security/scanner-proto/tests/test_phase4_exit3_guest_harness.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
+
+# Headless labwc zero-network live launch smoke test for wcos-explorer (skips with 77 if binary/labwc absent).
+[[test]]
+name = "shell.native.explorer-live"
+cmd = "python3 shell/native/tests/test_explorer_live.py --idle 2 2>&1"
+expect_stdout = ["EXPLORER-LIVE: PASS"]
+forbid_stdout = ["EXPLORER-LIVE: FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 60
