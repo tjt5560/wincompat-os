@@ -2,6 +2,7 @@
 """host-watch.py against a stand-in process named qemu-system-test. No QEMU, no root."""
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -49,13 +50,34 @@ class Watch(unittest.TestCase):
         self.assertNotIn("QUIET", text)
         self.assertNotIn("GAP", text)
 
+    @staticmethod
+    def _parse_pause_gap(text):
+        m = re.search(r"GAP expected 0\.2s: wall ([+-]\d+\.\d)s, monotonic \+(\d+\.\d)s", text)
+        return (float(m.group(1)), float(m.group(2))) if m else None
+
     def test_paused_recorder_is_a_gap(self):
         def pause(w):
             w.send_signal(signal.SIGSTOP)
             time.sleep(3)
             w.send_signal(signal.SIGCONT)
         _, text = watch("import time; time.sleep(60)", pause)
-        self.assertRegex(text, r"GAP expected 0\.2s: wall \+[23]\.\ds, monotonic \+[23]\.\ds")
+        parsed = self._parse_pause_gap(text)
+        self.assertIsNotNone(parsed, f"expected GAP line in:\n{text}")
+        _, mono = parsed
+        # Monotonic time tracks the 3s SIGSTOP even if the host VM paused/resumed
+        # and caused a large wall-clock jump in the same interval.
+        self.assertGreaterEqual(mono, 2.0, f"monotonic gap too small in:\n{text}")
+        self.assertLess(mono, 10.0, f"monotonic gap too large in:\n{text}")
+
+    def test_gap_parser_tolerates_vm_wall_clock_jump(self):
+        vm_fork_log = (
+            "2026-12-23 08:15:28 GAP expected 0.2s: wall +2202.6s, monotonic +3.2s, "
+            "QEMU CPU +0.0s, memory-wait 168.2s io-wait 364.9s\n"
+        )
+        parsed = self._parse_pause_gap(vm_fork_log)
+        self.assertEqual(parsed, (2202.6, 3.2))
+        ntp_step_log = "2026-12-23 08:15:28 GAP expected 0.2s: wall -12.4s, monotonic +3.1s, QEMU CPU +0.0s\n"
+        self.assertEqual(self._parse_pause_gap(ntp_step_log), (-12.4, 3.1))
 
 
 class Wiring(unittest.TestCase):
