@@ -1,0 +1,448 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Offline first-boot Wine prefix & .exe/.msi file-association handoff for WCOS.
+
+Used by wcos-open (init-session / .msi preflight) and wcos-run-helper (prefix
+integrity and offline guardrails) so fresh user sessions (live ISO or fresh
+install) start fail-closed with zero network requests:
+
+- Suppresses Wine-Mono (mscoree), Wine-Gecko (mshtml), and unmanaged
+  winemenubuilder.exe desktop spam via prefix registry overrides and offline env.
+- Rejects missing, symlinked, read-only, unwritable, or corrupt prefixes with
+  structured, actionable diagnostics.
+- Installs clean-room .desktop, mimeapps.list, and shared-mime-info XML
+  associations for .exe and .msi files routing through wcos-open.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import tempfile
+from typing import Any
+
+# Suppress Wine-Mono (mscoree) and Wine-Gecko (mshtml) auto-download prompts,
+# and disable winemenubuilder.exe so WCOS owns .desktop/MIME associations.
+OFFLINE_WINEDLLOVERRIDES = "mscoree,mshtml=;winemenubuilder.exe=d"
+
+WINE_REG_MAGIC = b"WINE REGISTRY Version"
+MZ_MAGIC = b"MZ"
+OLE2_MSI_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+OFFLINE_MARKER = ".wcos-offline"
+COPY_MARK = ".wcos-copying"
+
+DESKTOP_ENTRY_NAME = "wcos-open-windows.desktop"
+MIME_PACKAGE_NAME = "wcos-windows-exec.xml"
+
+EXE_MIME_TYPES = (
+    "application/vnd.microsoft.portable-executable",
+    "application/x-ms-dos-executable",
+    "application/x-msdownload",
+)
+MSI_MIME_TYPES = (
+    "application/x-msi",
+)
+ALL_WINDOWS_MIME_TYPES = EXE_MIME_TYPES + MSI_MIME_TYPES
+
+OFFLINE_USER_REG = (
+    "WINE REGISTRY Version 2\n"
+    ";; WCOS offline first-boot defaults: suppress Gecko/Mono downloads and winemenubuilder\n"
+    "\n"
+    "[Software\\Wine\\DllOverrides]\n"
+    '"mscoree"=""\n'
+    '"mshtml"=""\n'
+    '"winemenubuilder.exe"=""\n'
+)
+
+
+class PrefixError(OSError):
+    """Structured fail-closed prefix error with machine-readable diagnostic code."""
+
+    def __init__(self, code: str, message: str, err_no: int = errno.EINVAL) -> None:
+        super().__init__(err_no, message)
+        self.code = code
+        self.message = message
+
+
+def offline_wine_env(home: str, prefix: str, path_env: str = "/usr/bin:/bin") -> dict[str, str]:
+    """Return a zero-network Wine environment for offline prefix initialization."""
+    return {
+        "HOME": home,
+        "PATH": path_env,
+        "WINEPREFIX": prefix,
+        "WINEDLLOVERRIDES": OFFLINE_WINEDLLOVERRIDES,
+        "WINEDEBUG": "-all",
+        "http_proxy": "",
+        "https_proxy": "",
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "no_proxy": "*",
+    }
+
+
+def _check_not_symlink(path: str, label: str) -> os.stat_result | None:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise PrefixError("prefix-corrupt", f"cannot stat {label} {path}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise PrefixError("prefix-corrupt", f"refusing symlinked {label}: {path}", errno.ELOOP)
+    return st
+
+
+def _check_writable_dir(path: str, label: str) -> None:
+    try:
+        stv = os.statvfs(path)
+        if stv.f_flag & getattr(os, "ST_RDONLY", 1):
+            raise PrefixError("app-data-readonly", f"{label} {path} is on a read-only filesystem", errno.EROFS)
+    except PrefixError:
+        raise
+    except OSError:
+        pass
+    if not os.access(path, os.W_OK | os.X_OK):
+        raise PrefixError("app-data-unwritable", f"{label} {path} is not writable", errno.EACCES)
+
+
+def _validate_reg_file(reg_path: str, label: str) -> None:
+    st = _check_not_symlink(reg_path, label)
+    if st is None:
+        return
+    if not stat.S_ISREG(st.st_mode):
+        raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {reg_path}", errno.EINVAL)
+    if st.st_size < len(WINE_REG_MAGIC):
+        raise PrefixError("prefix-corrupt", f"{label} is empty or truncated ({st.st_size} bytes): {reg_path}", errno.EINVAL)
+    fd = os.open(reg_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        head = os.read(fd, 64)
+    finally:
+        os.close(fd)
+    if not head.startswith(WINE_REG_MAGIC):
+        raise PrefixError("prefix-corrupt", f"{label} has corrupt header (expected Wine registry): {reg_path}", errno.EINVAL)
+
+
+def validate_prefix_dir(home: str | None, prefix: str) -> None:
+    """Fail closed if home or prefix is missing, symlinked, read-only, unwritable, or corrupt."""
+    if home:
+        hst = _check_not_symlink(home, "app data home")
+        if hst is None:
+            raise PrefixError("app-data-missing", f"app data folder {home} is missing or not mounted", errno.ENOENT)
+        if not stat.S_ISDIR(hst.st_mode):
+            raise PrefixError("app-data-missing", f"app data path {home} is not a directory", errno.ENOTDIR)
+
+    parent = os.path.dirname(os.path.normpath(prefix))
+    if parent and parent != home:
+        pst = _check_not_symlink(parent, "prefix parent")
+        if pst is not None and not stat.S_ISDIR(pst.st_mode):
+            raise PrefixError("prefix-corrupt", f"prefix parent {parent} is not a directory", errno.ENOTDIR)
+
+    pref_st = _check_not_symlink(prefix, "Wine prefix")
+    if pref_st is not None:
+        if not stat.S_ISDIR(pref_st.st_mode):
+            raise PrefixError("prefix-corrupt", f"Wine prefix path {prefix} is not a directory", errno.ENOTDIR)
+        _check_writable_dir(prefix, "Wine prefix")
+        dd_st = _check_not_symlink(os.path.join(prefix, "dosdevices"), "dosdevices")
+        if dd_st is not None and not stat.S_ISDIR(dd_st.st_mode):
+            raise PrefixError("prefix-corrupt", f"dosdevices is not a directory in {prefix}", errno.ENOTDIR)
+        dc_st = _check_not_symlink(os.path.join(prefix, "drive_c"), "drive_c")
+        if dc_st is not None and not stat.S_ISDIR(dc_st.st_mode):
+            raise PrefixError("prefix-corrupt", f"drive_c is not a directory in {prefix}", errno.ENOTDIR)
+        _validate_reg_file(os.path.join(prefix, "system.reg"), "system.reg")
+        _validate_reg_file(os.path.join(prefix, "user.reg"), "user.reg")
+    else:
+        check_target = parent if (parent and os.path.isdir(parent)) else home
+        if check_target:
+            _check_writable_dir(check_target, "app data folder")
+
+
+def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> None:
+    if dest.is_symlink():
+        raise PrefixError("prefix-corrupt", f"refusing to overwrite symlink: {dest}", errno.ELOOP)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-tmp-", dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def write_offline_guardrails(prefix: str) -> dict[str, Any]:
+    """Write offline Wine registry defaults (if user.reg absent) and .wcos-offline metadata."""
+    pref = pathlib.Path(prefix)
+    user_reg = pref / "user.reg"
+    wrote_user_reg = False
+    if not user_reg.exists() and not user_reg.is_symlink():
+        _atomic_write_text(user_reg, OFFLINE_USER_REG, mode=0o600)
+        wrote_user_reg = True
+    marker_data = {
+        "schema": "wcos-offline-prefix-v1",
+        "network_downloads": False,
+        "winedlloverrides": OFFLINE_WINEDLLOVERRIDES,
+        "suppressed": ["mscoree", "mshtml", "winemenubuilder.exe"],
+    }
+    _atomic_write_text(pref / OFFLINE_MARKER, json.dumps(marker_data, indent=2) + "\n", mode=0o600)
+    return {"wrote_user_reg": wrote_user_reg, "marker": str(pref / OFFLINE_MARKER), "winedlloverrides": OFFLINE_WINEDLLOVERRIDES}
+
+
+def _template_matches_wine(template_dir: str, wine_bin: str | None) -> bool:
+    if not template_dir or not os.path.isdir(template_dir):
+        return False
+    ver_file = os.path.join(template_dir, ".wcos-template-version")
+    reg_file = os.path.join(template_dir, "system.reg")
+    if not os.path.isfile(ver_file) or not os.path.isfile(reg_file):
+        return False
+    try:
+        tpl_ver = pathlib.Path(ver_file).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return False
+    if not tpl_ver:
+        return False
+    if not wine_bin:
+        return False
+    try:
+        proc = subprocess.run([wine_bin, "--version"], capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == tpl_ver
+
+
+def init_offline_prefix(
+    home: str | None,
+    prefix: str,
+    template_dir: str | None = None,
+    wine_bin: str | None = None,
+) -> dict[str, Any]:
+    """Initialize or verify a per-user Wine prefix completely offline, fail-closed."""
+    validate_prefix_dir(home, prefix)
+    sys_reg = os.path.join(prefix, "system.reg")
+    if os.path.isfile(sys_reg):
+        guard = write_offline_guardrails(prefix)
+        return {"mode": "existing", "prefix": prefix, "offline": guard}
+
+    parent = os.path.dirname(os.path.normpath(prefix))
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+
+    # Recover from an interrupted copy if present
+    mark = os.path.join(prefix, COPY_MARK)
+    if os.path.lexists(mark):
+        for name in os.listdir(prefix):
+            p = os.path.join(prefix, name)
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            else:
+                os.unlink(p)
+
+    if template_dir and _template_matches_wine(template_dir, wine_bin):
+        os.makedirs(prefix, mode=0o700, exist_ok=True)
+        os.chmod(prefix, 0o700)
+        _atomic_write_text(pathlib.Path(mark), "copying\n", mode=0o600)
+        try:
+            shutil.copytree(
+                template_dir,
+                prefix,
+                symlinks=True,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("system.reg", ".wcos-template-version"),
+            )
+            shutil.copy2(os.path.join(template_dir, "system.reg"), sys_reg)
+            os.unlink(mark)
+        except BaseException:
+            if os.path.exists(sys_reg):
+                try:
+                    os.unlink(sys_reg)
+                except OSError:
+                    pass
+            raise
+        validate_prefix_dir(home, prefix)
+        guard = write_offline_guardrails(prefix)
+        return {"mode": "template", "prefix": prefix, "offline": guard}
+
+    # Clean offline skeleton (zero network requests)
+    if not os.path.isdir(prefix):
+        os.mkdir(prefix, 0o700)
+    os.chmod(prefix, 0o700)
+    dd = os.path.join(prefix, "dosdevices")
+    dc = os.path.join(prefix, "drive_c")
+    if not os.path.lexists(dc):
+        os.mkdir(dc, 0o700)
+    if not os.path.lexists(dd):
+        os.mkdir(dd, 0o700)
+        os.symlink("../drive_c", os.path.join(dd, "c:"))
+        os.symlink("/", os.path.join(dd, "z:"))
+    guard = write_offline_guardrails(prefix)
+    return {"mode": "skeleton", "prefix": prefix, "offline": guard}
+
+
+def _check_safe_xdg_dir(xdg_data_home: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    raw = str(xdg_data_home)
+    if not raw or not os.path.isabs(raw) or ".." in xdg_data_home.parts:
+        raise ValueError("XDG_DATA_HOME must be an absolute path without '..'")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError("XDG_DATA_HOME contains control characters")
+    for p in (xdg_data_home, xdg_data_home / "applications", xdg_data_home / "mime", xdg_data_home / "mime" / "packages"):
+        if p.is_symlink():
+            raise ValueError(f"refusing symlinked XDG directory: {p}")
+    if xdg_data_home.exists() and not xdg_data_home.is_dir():
+        raise ValueError(f"XDG_DATA_HOME is not a directory: {xdg_data_home}")
+    apps_dir = xdg_data_home / "applications"
+    mimeapps = apps_dir / "mimeapps.list"
+    mime_pkg_dir = xdg_data_home / "mime" / "packages"
+    if mimeapps.is_symlink():
+        raise ValueError(f"refusing symlinked mimeapps.list: {mimeapps}")
+    check_dir = apps_dir if apps_dir.is_dir() else (xdg_data_home if xdg_data_home.is_dir() else xdg_data_home.parent)
+    if check_dir.is_dir():
+        _check_writable_dir(str(check_dir), "XDG_DATA_HOME")
+    return apps_dir, mimeapps, mime_pkg_dir
+
+
+def _update_mimeapps(mimeapps_path: pathlib.Path, desktop_name: str, mime_types: tuple[str, ...]) -> None:
+    sections: dict[str, list[tuple[str, str]]] = {}
+    order: list[str] = []
+    cur: str | None = None
+    if mimeapps_path.exists():
+        if not mimeapps_path.is_file():
+            raise PrefixError("mimeapps-corrupt", f"mimeapps.list is not a regular file: {mimeapps_path}", errno.EINVAL)
+        for line in mimeapps_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("[") and s.endswith("]"):
+                cur = s[1:-1]
+                if cur not in sections:
+                    sections[cur] = []
+                    order.append(cur)
+            elif "=" in s and cur is not None:
+                k, v = s.split("=", 1)
+                sections[cur].append((k.strip(), v.strip()))
+
+    for sec in ("Default Applications", "Added Associations"):
+        if sec not in sections:
+            sections[sec] = []
+            order.append(sec)
+        existing = {k: v for k, v in sections[sec]}
+        for mt in mime_types:
+            if sec == "Default Applications":
+                existing[mt] = desktop_name
+            else:
+                vals = [x for x in existing.get(mt, "").split(";") if x]
+                if desktop_name not in vals:
+                    vals.insert(0, desktop_name)
+                existing[mt] = ";".join(vals) + ";"
+        sections[sec] = list(existing.items())
+
+    out_lines: list[str] = []
+    for sec in order:
+        out_lines.append(f"[{sec}]")
+        for k, v in sections[sec]:
+            out_lines.append(f"{k}={v}")
+        out_lines.append("")
+    _atomic_write_text(mimeapps_path, "\n".join(out_lines), mode=0o644)
+
+
+def install_file_associations(
+    xdg_data_home: pathlib.Path,
+    wcos_open_bin: str = "/usr/bin/wcos-open",
+) -> dict[str, Any]:
+    """Install clean-room .exe/.msi desktop entry, mimeapps.list, and MIME XML in XDG_DATA_HOME."""
+    apps_dir, mimeapps, mime_pkg_dir = _check_safe_xdg_dir(xdg_data_home)
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    mime_pkg_dir.mkdir(parents=True, exist_ok=True)
+
+    desktop_path = apps_dir / DESKTOP_ENTRY_NAME
+    desktop_content = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Version=1.5\n"
+        "Name=WCOS Windows App Launcher\n"
+        "Comment=Run Windows executables through the WCOS compatibility and security launcher\n"
+        f"Exec={wcos_open_bin} start %f\n"
+        "Terminal=false\n"
+        "NoDisplay=true\n"
+        f"MimeType={';'.join(ALL_WINDOWS_MIME_TYPES)};\n"
+        "Categories=System;\n"
+    )
+    _atomic_write_text(desktop_path, desktop_content, mode=0o644)
+    _update_mimeapps(mimeapps, DESKTOP_ENTRY_NAME, ALL_WINDOWS_MIME_TYPES)
+
+    mime_xml_path = mime_pkg_dir / MIME_PACKAGE_NAME
+    mime_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+        '  <mime-type type="application/vnd.microsoft.portable-executable">\n'
+        "    <comment>Windows executable</comment>\n"
+        '    <glob pattern="*.exe"/>\n'
+        "  </mime-type>\n"
+        '  <mime-type type="application/x-msi">\n'
+        "    <comment>Windows Installer package</comment>\n"
+        '    <glob pattern="*.msi"/>\n'
+        "  </mime-type>\n"
+        "</mime-info>\n"
+    )
+    _atomic_write_text(mime_xml_path, mime_xml, mode=0o644)
+
+    return {
+        "desktop_file": str(desktop_path),
+        "mimeapps": str(mimeapps),
+        "mime_package": str(mime_xml_path),
+        "mime_types": list(ALL_WINDOWS_MIME_TYPES),
+    }
+
+
+def classify_windows_target(path: str) -> dict[str, Any]:
+    """Fail-closed preflight classification for .exe vs .msi vs corrupt/invalid targets."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return {"kind": "invalid", "supported": False, "code": "missing", "message": f"Target file not found: {path}"}
+    except OSError as exc:
+        return {"kind": "invalid", "supported": False, "code": "unreadable", "message": f"Cannot access target {path}: {exc.strerror or exc}"}
+
+    if stat.S_ISLNK(st.st_mode):
+        return {"kind": "invalid", "supported": False, "code": "symlink", "message": f"Refusing symlink target: {path}"}
+    if not stat.S_ISREG(st.st_mode):
+        return {"kind": "invalid", "supported": False, "code": "not-regular", "message": f"Target is not a regular file: {path}"}
+    if st.st_size < 2:
+        return {"kind": "invalid", "supported": False, "code": "empty", "message": f"Target file is empty or truncated: {path}"}
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            head = os.read(fd, 8)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        return {"kind": "invalid", "supported": False, "code": "unreadable", "message": f"Cannot read target {path}: {exc.strerror or exc}"}
+
+    lower = os.path.basename(path).casefold()
+    if lower.endswith(".msi") or head.startswith(OLE2_MSI_MAGIC):
+        return {
+            "kind": "msi",
+            "supported": False,
+            "code": "msi-unsupported",
+            "message": "Windows Installer (.msi) packages are not supported yet; WCOS refuses .msi files until package-level scanning is enabled.",
+        }
+    if head.startswith(MZ_MAGIC):
+        return {"kind": "exe", "supported": True, "code": "ok", "message": "Valid MZ/PE executable"}
+    return {
+        "kind": "other",
+        "supported": False,
+        "code": "not-mz",
+        "message": f"File is not a Windows PE/MZ executable: {os.path.basename(path)}",
+    }

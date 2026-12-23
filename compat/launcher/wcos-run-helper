@@ -188,6 +188,20 @@ def d3d_module():
     return _D3D[0]
 
 
+_FIRSTBOOT = []
+
+
+def firstboot_module():
+    """wcos_firstboot.py from this program's own directory (root-owned /usr/libexec/wcos when installed)."""
+    if not _FIRSTBOOT:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos_firstboot.py")
+        spec = importlib.util.spec_from_file_location("wcos_firstboot", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _FIRSTBOOT.append(mod)
+    return _FIRSTBOOT[0]
+
+
 def scan_context(plan, S):
     # No app_id: the broker derives it from the caller's cgroup (see wcos-scan-step).
     return {"exe_path": plan["exe"], "purpose": S.PURPOSE}
@@ -735,26 +749,17 @@ def prepare_prefix(prefix, template_dir=None, wine_bin=None):
             os.chmod(prefix, 0o700)
         except OSError:
             pass
+        try:
+            firstboot_module().write_offline_guardrails(prefix)
+        except OSError:
+            pass
     return "skeleton"
 
 
 def check_app_data_dir(home, prefix):
     """Fail fast with a structured OSError when the DN-0006 app-data home or Wine prefix is missing,
-    unmounted, on a read-only filesystem, or not writable by the app user. Must run AS THE APP USER."""
-    if home and not os.path.isdir(home):
-        raise OSError(errno.ENOENT, "app data folder %s is missing or not mounted" % home)
-    target = prefix if (prefix and os.path.isdir(prefix)) else home
-    if not target:
-        return
-    try:
-        st = os.statvfs(target)
-        if st.f_flag & getattr(os, "ST_RDONLY", 1):
-            raise OSError(errno.EROFS, "app data folder %s is read-only" % target)
-    except OSError as e:
-        if e.errno == errno.EROFS:
-            raise
-    if not os.access(target, os.W_OK | os.X_OK):
-        raise OSError(errno.EACCES, "app data folder %s is not writable" % target)
+    unmounted, on a read-only filesystem, not writable, symlinked, or corrupt. Must run AS THE APP USER."""
+    firstboot_module().validate_prefix_dir(home, prefix)
 
 
 def ensure_prefix_skeleton(plan, conf=None):
@@ -788,6 +793,8 @@ def ensure_prefix_skeleton(plan, conf=None):
                 code = 13
             elif e.errno in (errno.ENOENT, errno.ENOTDIR) and home and not os.path.isdir(home):
                 code = 2
+            elif e.errno in (errno.EINVAL, errno.ELOOP, errno.ENOTDIR):
+                code = 22
             else:
                 code = 1
         except BaseException:
@@ -804,6 +811,8 @@ def ensure_prefix_skeleton(plan, conf=None):
             raise OSError(errno.EACCES, "app data folder %s is not writable" % (plan["prefix"] if os.path.isdir(plan["prefix"]) else home))
         if rc == 2:
             raise OSError(errno.ENOENT, "app data folder %s is missing or not mounted" % home)
+        if rc == 22:
+            raise OSError(errno.EINVAL, "Wine prefix %s is corrupt or invalid" % plan["prefix"])
         return rc == 0
     return False
 
@@ -828,6 +837,8 @@ def ensure_wineserver(plan, conf):
             fatal("app-data-unwritable", e.strerror, 1)
         if e.errno in (errno.ENOENT, errno.ENOTDIR) and plan.get("home") and not os.path.isdir(plan["home"]):
             fatal("app-data-missing", e.strerror, 1)
+        if e.errno in (errno.EINVAL, errno.ELOOP, errno.ENOTDIR):
+            fatal("prefix-corrupt", e.strerror, 1)
         ok = False
     if ok is False:
         sys.stderr.write("wcos-run-helper: warning: could not prepare the Wine prefix %s as %s\n"

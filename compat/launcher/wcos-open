@@ -5,6 +5,8 @@
   wcos-open start EXE [ARGS...]            ask first if the app has known problems, otherwise start it
   wcos-open start --anyway EXE [ARGS...]   "Try anyway": start it without asking
   wcos-open status EXE                     read-only JSON status badge & quiet-prompt state (never starts the app)
+  wcos-open init-session [--json] [--home DIR] [--prefix DIR] [--template DIR] [--wine BIN]
+                                           offline first-boot Wine prefix & .exe/.msi MIME association handoff
   wcos-open register [--json] [--id ID] EXE  register clean-room .desktop & MIME associations in XDG_DATA_HOME
   wcos-open unregister [--json] ID         remove registered .desktop & MIME associations from XDG_DATA_HOME
   wcos-open later EXE                      "Not now": don't ask again until the app's status changes
@@ -27,6 +29,7 @@ HWCHECK = "/run/wcos-hwcheck.json"
 DESKTOP_METADATA = None                     # optional path override; defaults to repo or /usr/lib/wcos/desktop_metadata.py
 _DESKTOP_METADATA_MOD = None
 _D3D_MOD = None
+_FIRSTBOOT_MOD = None
 WINDOW, LIMIT = 600, 2                      # a notice after 2 crashes within 10 minutes
 ASK = ("unstable", "not_working")
 BLOCKED = 126
@@ -307,6 +310,70 @@ def _load_d3d():
     raise RuntimeError("wcos_d3d.py not found")
 
 
+def _load_firstboot():
+    global _FIRSTBOOT_MOD
+    if _FIRSTBOOT_MOD is not None:
+        return _FIRSTBOOT_MOD
+    for path in (
+        os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos_firstboot.py"),
+        "/usr/libexec/wcos/wcos_firstboot.py",
+    ):
+        if os.path.isfile(path) and not os.path.islink(path):
+            spec = importlib.util.spec_from_file_location("wcos_firstboot", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _FIRSTBOOT_MOD = mod
+                return mod
+    raise RuntimeError("wcos_firstboot.py not found")
+
+
+def init_session(home=None, prefix=None, template_dir=None, wine_bin=None):
+    """Initialize an offline first-boot Wine prefix and install .exe/.msi XDG associations."""
+    fb = _load_firstboot()
+    resolved_home = home if home is not None else os.path.expanduser("~")
+    resolved_prefix = prefix if prefix is not None else os.path.join(resolved_home, ".wcos", "prefix")
+    pref_res = fb.init_offline_prefix(
+        resolved_home,
+        resolved_prefix,
+        template_dir=template_dir,
+        wine_bin=wine_bin,
+    )
+    raw_xdg = os.environ.get("XDG_DATA_HOME")
+    xdg_home = pathlib.Path(raw_xdg) if raw_xdg else pathlib.Path(os.path.join(resolved_home, ".local", "share"))
+    assoc_res = fb.install_file_associations(xdg_home)
+    emit(
+        "session_initialized",
+        prefix=pref_res["prefix"],
+        prefix_mode=pref_res["mode"],
+        offline_overrides=pref_res["offline"]["winedlloverrides"],
+        network_downloads=False,
+        desktop_file=assoc_res["desktop_file"],
+        mimeapps=assoc_res["mimeapps"],
+        mime_package=assoc_res["mime_package"],
+        mime_types=assoc_res["mime_types"],
+    )
+    return 0
+
+
+def _parse_init_session_args(argv):
+    opts = {"home": None, "prefix": None, "template_dir": None, "wine_bin": None}
+    flag_map = {"--home": "home", "--prefix": "prefix", "--template": "template_dir", "--wine": "wine_bin"}
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--json":
+            i += 1
+        elif tok in flag_map:
+            if i + 1 >= len(argv) or opts[flag_map[tok]] is not None:
+                return None
+            opts[flag_map[tok]] = argv[i + 1]
+            i += 2
+        else:
+            return None
+    return opts
+
+
 def _load_desktop_metadata():
     global _DESKTOP_METADATA_MOD
     if DESKTOP_METADATA is None and _DESKTOP_METADATA_MOD is not None:
@@ -446,6 +513,22 @@ def _parse_unregister_args(argv):
 
 def main(argv):
     cmd, argv = (argv[0], argv[1:]) if argv else ("", [])
+    if cmd == "init-session":
+        opts = _parse_init_session_args(argv)
+        if opts is None:
+            print(__doc__, file=sys.stderr)
+            return 2
+        try:
+            return init_session(**opts)
+        except ValueError as e:
+            print("wcos-open: %s" % e, file=sys.stderr)
+            return 2
+        except (OSError, RuntimeError) as e:
+            code = getattr(e, "code", "init-failed")
+            msg = getattr(e, "message", str(e))
+            emit("refused", code=code, message=msg)
+            print("wcos-open: %s: %s" % (code, msg), file=sys.stderr)
+            return 1
     if cmd == "register":
         exe_arg, compat_id = _parse_register_args(argv)
         if exe_arg is None:
@@ -483,6 +566,12 @@ def main(argv):
         print("wcos-open: no such file: %s" % plain(argv[0], 4096), file=sys.stderr)
         return 2
     try:
+        if cmd in ("start", "status"):
+            target_info = _load_firstboot().classify_windows_target(exe)
+            if target_info["kind"] == "msi":
+                emit("refused", code=target_info["code"], kind="msi", message=target_info["message"])
+                print("wcos-open: %s: %s" % (target_info["code"], target_info["message"]), file=sys.stderr)
+                return 2
         if cmd == "start":
             return start(exe, argv[1:], anyway)
         if cmd == "status":
