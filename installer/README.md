@@ -21,3 +21,12 @@ Standard `systemd-repart` (`repart.d(5)`) drop-ins creating an A/B-ready GPT lay
 python3 -W error::ResourceWarning installer/repart_validate.py --verify-temp-gpt
 python3 -W error::ResourceWarning -m unittest discover -s installer/tests -v
 ```
+
+## Unattended Answer-File Validator & Package Allow-List Gate
+
+`installer/answer_file.py` and `installer/package_allowlist.toml` implement Installer M1 criteria 9 (unattended answer file), 11–13 (offline local account, ADR-0005 privacy defaults, neutral search choice), 14 (100% allow-list package diff, zero third-party apps/bloatware), and 17 (validated input: one-line fail-closed errors or safe defaults, never a crash).
+
+```bash
+python3 -W error::ResourceWarning installer/answer_file.py check-build-image
+python3 -W error::ResourceWarning -m unittest discover -s installer/tests -v
+```

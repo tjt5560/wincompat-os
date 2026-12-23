@@ -1,0 +1,95 @@
+# WCOS Installed Package Allow-List (Installer M1 criterion 14, ADR-0005 item 4).
+# Clean-room baseline: OS components, WCOS first-party apps, and Wine compatibility
+# packages only. No bundled third-party apps, trials, or telemetry packages.
+
+[meta]
+schema_version = 1
+policy = "ADR-0005"
+description = "WCOS Phase 5 installed package allow-list (zero third-party apps or bloatware)"
+
+[groups]
+base_os = [
+  "dbus",
+  "dbus-daemon",
+  "dosfstools",
+  "e2fsprogs",
+  "fdisk",
+  "iproute2",
+  "kmod",
+  "mount",
+  "mtools",
+  "nftables",
+  "procps",
+  "python3",
+  "python3-dbus-next",
+  "systemd",
+  "systemd-boot",
+  "systemd-boot-efi",
+  "systemd-repart",
+  "systemd-sysv",
+  "udev",
+  "util-linux",
+]
+
+compat_wine = [
+  "fonts-dejavu-core",
+  "python3-yara",
+  "sudo",
+  "wine",
+  "wine32:i386",
+  "wine64",
+]
+
+desktop_shell = [
+  "at-spi2-core",
+  "dbus-user-session",
+  "fonts-inter",
+  "fonts-wine",
+  "labwc",
+  "libegl1",
+  "libgl1-mesa-dri",
+  "libgles2",
+  "libgtk-4-1",
+  "libgtk4-layer-shell0",
+  "libpam-systemd",
+]
+
+wcos_first_party = [
+  "wcos-d3d",
+  "wcos-explorer",
+  "wcos-installer",
+  "wcos-open",
+  "wcos-run-helper",
+  "wcos-scanner",
+  "wcos-security-broker",
+  "wcos-shell",
+]
+
+[forbidden]
+exact = [
+  "aisleriot",
+  "apport",
+  "chromium",
+  "discord",
+  "dropbox",
+  "firefox-esr",
+  "gnome-games",
+  "google-chrome-stable",
+  "libreoffice-common",
+  "microsoft-edge-stable",
+  "onedrive",
+  "popularity-contest",
+  "snapd",
+  "spotify-client",
+  "steam-installer",
+  "thunderbird",
+  "ubuntu-report",
+  "whoopsie",
+]
+
+prefixes = [
+  "adware-",
+  "google-chrome",
+  "microsoft-",
+  "telemetry-",
+]
