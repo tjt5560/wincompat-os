@@ -180,7 +180,20 @@ class ScanHook:
             why = printable(e, 200)
         else:
             return
-        # dbus-next leaves the socket of a failed connect in a reference cycle; free it now
+        # dbus-next leaves the socket of a failed connect open in a reference cycle; close and free it now
+        if self.bus is not None:
+            for attr in ("_stream", "_sock"):
+                obj = getattr(self.bus, attr, None)
+                if obj is not None:
+                    try:
+                        obj.close()
+                    except OSError:
+                        pass
+            try:
+                self.bus.disconnect()
+            except Exception:
+                pass
+            self.bus = None
         import gc
         gc.collect()
         raise Blocked("scan unavailable", "cannot connect to the bus: %s" % why)

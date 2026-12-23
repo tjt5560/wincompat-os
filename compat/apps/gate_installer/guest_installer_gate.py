@@ -25,6 +25,7 @@ import pwd
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,11 +60,22 @@ def make_eicar_mz_payload() -> bytes:
 
 
 def sha256_file(path: pathlib.Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    """Hash a regular file without following symlinks or blocking on FIFOs."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"expected regular file: {path}")
+        h = hashlib.sha256()
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def parse_gate_denials(text: str) -> list[dict[str, Any]]:
@@ -179,11 +191,18 @@ class GateController:
 
     def read_denials(self) -> list[dict[str, Any]]:
         chunks: list[str] = []
-        if self.deny_log.exists():
+        try:
+            dfd = os.open(self.deny_log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
             try:
-                chunks.append(self.deny_log.read_text(encoding="utf-8", errors="replace"))
-            except OSError:
-                pass
+                if stat.S_ISREG(os.fstat(dfd).st_mode):
+                    with os.fdopen(dfd, "r", encoding="utf-8", errors="replace") as df:
+                        dfd = -1
+                        chunks.append(df.read())
+            finally:
+                if dfd >= 0:
+                    os.close(dfd)
+        except OSError:
+            pass
         cmd = ["journalctl", "-u", self.unit, "--no-pager", "-o", "cat"]
         if self._since_ts:
             cmd.extend(["--since", self._since_ts])

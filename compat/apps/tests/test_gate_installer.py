@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -459,6 +463,257 @@ class GateInstallerHostTests(unittest.TestCase):
         self.assertTrue(problems)
         self.assertEqual(len(report["steps"]), 2)
         self.assertIn("phase=gate-on event=installer-start", report["steps"][-1])
+
+
+
+
+class _MockGateSocketServer:
+    """Fast host-side AF_UNIX mock listener for gate.sock scan_fd protocol tests."""
+
+    def __init__(self, sock_path: pathlib.Path, handler) -> None:
+        self.sock_path = sock_path
+        self.handler = handler
+        self.calls: list[dict] = []
+        self._stop = threading.Event()
+        self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._srv.bind(str(sock_path))
+        self._srv.listen(16)
+        self._srv.settimeout(0.05)
+        self._workers: list[threading.Thread] = []
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            t = threading.Thread(target=self._handle, args=(conn,), daemon=True)
+            self._workers.append(t)
+            t.start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        sec_dir = str(ROOT / "security/scanner-proto")
+        if sec_dir not in sys.path:
+            sys.path.insert(0, sec_dir)
+        import ipc  # noqa: E402
+
+        fds: list[int] = []
+        try:
+            conn.settimeout(2.0)
+            obj, fds = ipc.recv_msg(conn, expect_fds=1)
+            data = os.pread(fds[0], 1 << 20, 0)
+            self.calls.append({"op": obj.get("op"), "pid": obj.get("pid"), "size": len(data)})
+            rep = self.handler(obj, data)
+            if rep is not None:
+                ipc.send_msg(conn, rep)
+        except (OSError, ipc.IpcError):
+            pass
+        finally:
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2.0)
+        for t in self._workers:
+            t.join(timeout=1.0)
+        try:
+            self.sock_path.unlink()
+        except OSError:
+            pass
+
+
+class GateSocketMockListenerTests(unittest.TestCase):
+    """Host-side integration tests between wcos_open_gate and installer_gate_test over gate.sock."""
+
+    def setUp(self) -> None:
+        sec_dir = str(ROOT / "security/scanner-proto")
+        if sec_dir not in sys.path:
+            sys.path.insert(0, sec_dir)
+        import wcos_open_gate as og  # noqa: E402
+
+        self.og = og
+        self._td = tempfile.TemporaryDirectory(prefix="wcos-gate-sock-")
+        self.addCleanup(self._td.cleanup)
+        self.td = pathlib.Path(self._td.name)
+        self.proc_root = self.td / "proc"
+        (self.proc_root / "self" / "fdinfo").mkdir(parents=True)
+        (self.proc_root / "self" / "fd").mkdir(parents=True)
+        (self.proc_root / "4242").mkdir(parents=True)
+        (self.proc_root / "4242" / "cgroup").write_text("0::/wcos.slice/app-7zip.scope\n", encoding="utf-8")
+        self.sock_path = self.td / "gate.sock"
+        self.deny_log = self.td / "gate-deny.jsonl"
+        self.pending_file = self.td / "gate-pending.json"
+        self.responses: list[tuple[int, int]] = []
+        self.fan_r, self.fan_w = os.pipe()
+        os.set_blocking(self.fan_r, False)
+        self.addCleanup(lambda: og._close_quiet(self.fan_r))
+        self.addCleanup(lambda: og._close_quiet(self.fan_w))
+
+    def _record_resp(self, _fan_fd: int, payload: bytes) -> None:
+        fd, resp = self.og.RESP_STRUCT.unpack(payload)
+        self.responses.append((fd, resp))
+
+    def _make_gate(self, *, deadline_s: float = 2.0):
+        cfg = self.og.GateConfig(
+            enabled=True,
+            broker_socket=str(self.sock_path),
+            deadline_s=deadline_s,
+            pending_file=str(self.pending_file),
+            deny_log=str(self.deny_log),
+        )
+        gate = self.og.OpenGate(
+            cfg,
+            self.fan_r,
+            system_dev=-1,
+            proc_root=str(self.proc_root),
+            fs_type_fn=lambda _fd: 0xEF53,
+            lease_fn=lambda _fd: True,
+            write_response_fn=self._record_resp,
+        )
+        self.addCleanup(gate.close)
+        return gate
+
+    def _emit_open_perm(self, path: pathlib.Path, pid: int = 4242) -> int:
+        fd = os.open(path, os.O_RDONLY)
+        meta_len = self.og.EVENT_STRUCT.size
+        ev = self.og.EVENT_STRUCT.pack(
+            meta_len,
+            self.og.FANOTIFY_METADATA_VERSION,
+            0,
+            meta_len,
+            self.og.FAN_OPEN_PERM,
+            fd,
+            pid,
+        )
+        os.write(self.fan_w, ev)
+        return fd
+
+    def _pump(self, gate, want: int, timeout_s: float = 3.0) -> None:
+        end = time.monotonic() + timeout_s
+        while len(self.responses) < want and time.monotonic() < end:
+            gate.step(timeout=0.02)
+
+    def test_gate_sock_allow_path_clean_file(self) -> None:
+        srv = _MockGateSocketServer(
+            self.sock_path,
+            lambda _obj, _data: {"v": 1, "verdict": "clean", "defs_version": "mock-1", "detections": []},
+        )
+        self.addCleanup(srv.close)
+        target = self.td / "7z.exe"
+        target.write_bytes(b"MZ-clean-7z-binary")
+
+        gate = self._make_gate()
+        self._emit_open_perm(target)
+        self._pump(gate, 1)
+
+        self.assertEqual(len(self.responses), 1)
+        self.assertEqual(self.responses[0][1], self.og.FAN_ALLOW)
+        self.assertEqual(len(srv.calls), 1)
+        self.assertEqual(srv.calls[0]["op"], "scan_fd")
+        denials = guest.parse_gate_denials(self.deny_log.read_text(encoding="utf-8") if self.deny_log.exists() else "")
+        self.assertEqual(denials, [])
+
+    def test_gate_sock_deny_path_malicious_payload(self) -> None:
+        eicar_mz = guest.make_eicar_mz_payload()
+
+        def _handler(_obj, data: bytes):
+            if b"EICAR-STANDARD-" in data:
+                return {"v": 1, "verdict": "malicious", "defs_version": "mock-1", "detections": ["eicar-test"]}
+            return {"v": 1, "verdict": "clean", "defs_version": "mock-1", "detections": []}
+
+        srv = _MockGateSocketServer(self.sock_path, _handler)
+        self.addCleanup(srv.close)
+        target = self.td / "7z.dll"
+        target.write_bytes(eicar_mz)
+
+        gate = self._make_gate()
+        self._emit_open_perm(target)
+        self._pump(gate, 1)
+
+        self.assertEqual(len(self.responses), 1)
+        self.assertEqual(self.responses[0][1], self.og.FAN_DENY)
+        denials = guest.parse_gate_denials(self.deny_log.read_text(encoding="utf-8"))
+        self.assertEqual([d["reason"] for d in denials], ["malicious"])
+
+    def test_gate_sock_scanner_down_fails_closed_when_missing_or_eof(self) -> None:
+        # Case 1: no listener on gate.sock (matches guest missing-listener bug).
+        target = self.td / "7z.exe"
+        target.write_bytes(b"MZ-7z-binary")
+        gate = self._make_gate()
+        self._emit_open_perm(target)
+        self._pump(gate, 1)
+        self.assertEqual(len(self.responses), 1)
+        self.assertEqual(self.responses[0][1], self.og.FAN_DENY)
+        denials = guest.parse_gate_denials(self.deny_log.read_text(encoding="utf-8"))
+        self.assertEqual([d["reason"] for d in denials], ["scanner_down"])
+
+        # Case 2: listener accepts then drops connection without replying -> also scanner_down.
+        srv = _MockGateSocketServer(self.sock_path, lambda _obj, _data: None)
+        self.addCleanup(srv.close)
+        target2 = self.td / "7z2.exe"
+        target2.write_bytes(b"MZ-7z-binary-2")
+        self._emit_open_perm(target2)
+        self._pump(gate, 2)
+        self.assertEqual(len(self.responses), 2)
+        self.assertEqual(self.responses[1][1], self.og.FAN_DENY)
+        denials = guest.parse_gate_denials(self.deny_log.read_text(encoding="utf-8"))
+        self.assertEqual([d["reason"] for d in denials], ["scanner_down", "scanner_down"])
+
+    def test_gate_sock_deadline_passed_fails_closed(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def _slow(_obj, _data: bytes):
+            release.wait(timeout=2.0)
+            return {"v": 1, "verdict": "clean", "defs_version": "mock-1", "detections": []}
+
+        srv = _MockGateSocketServer(self.sock_path, _slow)
+        self.addCleanup(srv.close)
+        target = self.td / "slow.exe"
+        target.write_bytes(b"MZ-slow-binary")
+
+        gate = self._make_gate(deadline_s=0.15)
+        self._emit_open_perm(target)
+        self._pump(gate, 1, timeout_s=2.0)
+
+        self.assertEqual(len(self.responses), 1)
+        self.assertEqual(self.responses[0][1], self.og.FAN_DENY)
+        denials = guest.parse_gate_denials(self.deny_log.read_text(encoding="utf-8"))
+        self.assertEqual([d["reason"] for d in denials], ["deadline_passed"])
+
+    def test_sha256_file_refuses_symlink_directory_and_fifo(self) -> None:
+        real_f = self.td / "real.exe"
+        real_f.write_bytes(b"MZ-real")
+        link_f = self.td / "link.exe"
+        link_f.symlink_to(real_f)
+        sub_dir = self.td / "adir"
+        sub_dir.mkdir()
+        fifo_f = self.td / "pipe.exe"
+        os.mkfifo(fifo_f)
+
+        for fn in (host.sha256_file, guest.sha256_file):
+            with self.assertRaises(OSError):
+                fn(link_f)
+            with self.assertRaises((OSError, ValueError)):
+                fn(sub_dir)
+            with self.assertRaises((OSError, ValueError)):
+                fn(fifo_f)
 
 
 if __name__ == "__main__":

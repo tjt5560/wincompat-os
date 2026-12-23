@@ -8,6 +8,7 @@ Uses the Compat test double notready_broker.py (Security's fake broker plus a no
 Cases SKIP with a reason if dbus-daemon or dbus-next is missing. Ends with "test_notready: OK" or "FAILED (n)".
 """
 import importlib.machinery, importlib.util, os, queue, shutil, subprocess, sys, tempfile, threading, time
+import pathlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
@@ -47,7 +48,8 @@ class Double:
     def scans(self):
         if not os.path.exists(self.log):
             return 0
-        return sum(1 for l in open(self.log) if '"Scan"' in l)
+        with open(self.log) as f:
+            return sum(1 for l in f if '"Scan"' in l)
 
     def stop(self):
         self.p.terminate()
@@ -55,6 +57,13 @@ class Double:
             self.p.wait(10)
         except subprocess.TimeoutExpired:
             self.p.kill()
+            self.p.wait()
+        for stream in (self.p.stdin, self.p.stdout, self.p.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def prescan(address):
@@ -107,7 +116,7 @@ else:
     d = Double("not-ready")
     try:
         cg = os.path.join(tmp, "cg")
-        open(cg, "w").write("0::/wcos.slice/app-abc123.scope\n")
+        pathlib.Path(cg).write_text("0::/wcos.slice/app-abc123.scope\n")
         l2 = importlib.machinery.SourceFileLoader("wcos_scan_step", STEP)
         ST = importlib.util.module_from_spec(importlib.util.spec_from_loader("wcos_scan_step", l2))
         l2.exec_module(ST)

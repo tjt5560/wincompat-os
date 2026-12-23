@@ -15,6 +15,7 @@ from a real /proc/<pid>/cgroup; that is the guest check (compat/launcher/tests/l
 Prints one "STEP-CASE name: PASS|FAIL|SKIP" line per case and ends with "test_scan_step: OK" or "FAILED (n)".
 """
 import importlib.machinery, importlib.util, json, os, queue, shutil, stat, subprocess, sys, tempfile, textwrap, threading, time
+import pathlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
@@ -135,6 +136,12 @@ class Fake:
             except subprocess.TimeoutExpired:
                 self.p.kill()
                 self.p.wait()
+        for stream in (self.p.stdin, self.p.stdout, self.p.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def run_step(address, argv, cgroup_file, bus_timeout=5, environ=None):
@@ -387,9 +394,9 @@ def chain(exe, scan_step):
 exe = mkexe("chain.exe")
 p = chain(exe, recstep)
 ident = next((l.split()[3] for l in p.stdout.splitlines() if l.startswith("PLAN-SCAN-IN-SCOPE")), "?")
-recd = open(rec).read().split() if os.path.exists(rec) else []
+recd = pathlib.Path(rec).read_text().split() if os.path.exists(rec) else []
 case("helper-gate-step-app-chain-runs", p.returncode == 0 and recd == [ident, os.path.realpath(exe), "--"]
-     and os.path.exists(wine_marker) and open(wine_marker).read().strip() == "%s arg one two" % os.path.realpath(exe),
+     and os.path.exists(wine_marker) and pathlib.Path(wine_marker).read_text().strip() == "%s arg one two" % os.path.realpath(exe),
      "rc=%d rec=%s out=%r err=%r" % (p.returncode, recd, p.stdout[-200:], p.stderr[-300:]))
 case("helper-does-not-scan-itself", "scan" not in p.stderr.lower(), p.stderr[-200:])
 p = chain(exe, STEP)

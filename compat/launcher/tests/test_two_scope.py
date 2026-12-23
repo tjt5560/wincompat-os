@@ -11,6 +11,7 @@ for the config shape the guest uses (as far as this box allows). Not covered: an
 guest (systemd-run --scope --uid, the real cgroup layout, the helper on the image's Python).
 """
 import importlib.machinery, importlib.util, json, os, re, stat, subprocess, sys, tempfile, shutil
+import pathlib
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,23 +74,23 @@ check("mode helpers accept 0022/0002 umasks and reject world-write or wrong exec
 check("host script is executable", os.access(HOST, os.X_OK))
 check("host script parses (bash -n)", run(["bash", "-n", HOST]).returncode == 0)
 check("guest checker is executable (0755/0775)", is_exec_mode(mode(GUEST)), oct(mode(GUEST)))
-check("guest checker compiles", run([sys.executable, "-B", "-c", "import sys; compile(open(sys.argv[1]).read(), 'g', 'exec')", GUEST]).returncode == 0)
-unit_text = open(UNIT).read()
+check("guest checker compiles", run([sys.executable, "-B", "-c", "import pathlib, sys; compile(pathlib.Path(sys.argv[1]).read_text(), 'g', 'exec')", GUEST]).returncode == 0)
+unit_text = pathlib.Path(UNIT).read_text()
 check("guest unit is 0644/0664 and runs the checker before the selftest",
       is_file_mode(mode(UNIT)) and "ExecStart=/usr/local/sbin/wcos-phase1-scopes\n" in unit_text and "Before=wcos-selftest.service" in unit_text,
       oct(mode(UNIT)))
 check("stand-in wine is 0755/0775 and parses (sh -n)",
       is_exec_mode(mode(STANDIN)) and run(["sh", "-n", STANDIN]).returncode == 0,
       oct(mode(STANDIN)))
-check("stand-in only sleeps", "exec /bin/sleep" in open(STANDIN).read())
-hs = open(HOST).read()
+check("stand-in only sleeps", "exec /bin/sleep" in pathlib.Path(STANDIN).read_text())
+hs = pathlib.Path(HOST).read_text()
 check("host script boots through systemd-boot-test.sh --extra-units with the staged payload",
       "systemd-image/systemd-boot-test.sh" in hs and '--extra-units "$STAGE"' in hs and "PAYLOAD=compat/launcher/guest/phase1-scopes-units" in hs)
 check("host script installs the real helper into /usr/libexec/wcos", 'HELPER=compat/launcher/wcos-run-helper' in hs and 'usr/libexec/wcos/wcos-run-helper' in hs)
 check("host script prints the exact PASS marker", 'echo "PHASE1-SCOPES: 2 apps, 2 scopes PASS"' in hs)
 check("host script has FAIL (reason) and SKIP/77 paths", "2 apps, 2 scopes FAIL (" in hs and "PHASE1-SCOPES: SKIP" in hs and "exit 77" in hs)
-check("pending.sh expects this hook path", "compat/launcher/tests/two-scope-test.sh" in open(os.path.join(REPO, "testing/smoke/phase1/pending.sh")).read())
-gs = open(GUEST).read()
+check("pending.sh expects this hook path", "compat/launcher/tests/two-scope-test.sh" in pathlib.Path(REPO, "testing/smoke/phase1/pending.sh").read_text())
+gs = pathlib.Path(GUEST).read_text()
 check("guest never hard-codes a scope name (uses the helper plan)", re.search(r"--unit=app-[a-z0-9]", gs) is None and "app-scopeprobe" not in gs)
 check("guest runs the helper in plan mode with the test switch", '"--plan"' in gs and 'WCOS_TEST_MODE' in gs and "--config" in gs)
 check("guest turns every problem into FAIL, never SKIP", "exit(77)" not in gs and "PHASE1-SCOPES: SKIP" not in gs and "RESULT 2 apps, 2 scopes FAIL" in gs)
@@ -99,7 +100,7 @@ check("no raw EICAR string in the new files", "EICAR-STANDARD" not in gs + hs)
 r = run([HOST], env=dict(os.environ, WCOS_SCOPES_IMAGE="/nonexistent/wcos.img"))
 check("missing image: SKIP and exit 77", r.returncode == 77 and r.stdout.startswith("PHASE1-SCOPES: SKIP ") and "missing" in r.stdout, repr(r.stdout))
 emptybin = tempfile.mkdtemp(prefix="wcos-nobin-")
-img = os.path.join(emptybin, "fake.img"); open(img, "w").write("x")
+img = os.path.join(emptybin, "fake.img"); pathlib.Path(img).write_text("x")
 r = run(["/bin/bash", HOST], env={"PATH": emptybin, "WCOS_SCOPES_IMAGE": img, "HOME": emptybin})
 check("missing qemu/OVMF: SKIP and exit 77, nothing booted", r.returncode == 77 and "PHASE1-SCOPES: SKIP" in r.stdout, repr((r.returncode, r.stdout, r.stderr)))
 shutil.rmtree(emptybin, ignore_errors=True)
@@ -124,7 +125,7 @@ JUDGE = hs.split('if [ "' + "$" + '{1:-}" = --verdict-only ]')[0].split("skip() 
 
 def verdict(text, bootrc=0, changed=0, name="log"):
     p = os.path.join(tmp, name)
-    open(p, "w").write(text)
+    pathlib.Path(p).write_text(text)
     if bootrc == 0 and changed == 0:
         return run([HOST, "--verdict-only", p])
     return run(["bash", "-c", "set -u\n" + JUDGE + '\njudge "$1" "$2" "$3"\n', "x", p, str(bootrc), str(changed)])
@@ -171,8 +172,8 @@ def fake_tree(root, specs):
         for pid, path, uid in procs:
             pd = os.path.join(proc, str(pid))
             os.makedirs(pd, exist_ok=True)
-            open(os.path.join(pd, "cgroup"), "w").write("0::%s\n" % path)
-            open(os.path.join(pd, "status"), "w").write("Name:\tsleep\nUid:\t%d\t%d\t%d\t%d\nGid:\t1001\t1001\t1001\t1001\n" % (uid, uid, uid, uid))
+            pathlib.Path(pd, "cgroup").write_text("0::%s\n" % path)
+            pathlib.Path(pd, "status").write_text("Name:\tsleep\nUid:\t%d\t%d\t%d\t%d\nGid:\t1001\t1001\t1001\t1001\n" % (uid, uid, uid, uid))
     return proc, cg
 
 
@@ -243,9 +244,9 @@ else:
     d = os.path.join(tmp, "realplan"); os.makedirs(d)
     exes = []
     for n in G_MOD.APPS:
-        p = os.path.join(d, n); open(p, "wb").write(b"MZ" + b"\0" * 126); os.chmod(p, 0o644); exes.append(p)
+        p = os.path.join(d, n); pathlib.Path(p).write_bytes(b"MZ" + b"\0" * 126); os.chmod(p, 0o644); exes.append(p)
     conf = os.path.join(d, "launcher.conf")
-    open(conf, "w").write('run_as = "invoker"\nallow_world_writable_dirs = true\nwine = "%s"\nuse_gate = false\n' % G_MOD.STANDIN)
+    pathlib.Path(conf).write_text('run_as = "invoker"\nallow_world_writable_dirs = true\nwine = "%s"\nuse_gate = false\n' % G_MOD.STANDIN)
     plans = []
     for p in exes:
         r = run([sys.executable, HELPER, "--plan", "--json", "--config", conf, "--exec", p, "--cwd", "/"],

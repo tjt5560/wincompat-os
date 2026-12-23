@@ -7,6 +7,7 @@ synthetic serial logs. This does NOT show that a guest prints those lines; that 
 Ends with "test_launch_scan: OK" or "FAILED (n)".
 """
 import importlib.machinery, importlib.util, os, re, subprocess, sys, tempfile
+import pathlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
@@ -74,7 +75,7 @@ for name, scans, rc, out, err, want in [
     check(bool(got) and any(want in x for x in got), "blocked judge catches: %s (got %r)" % (name, got))
 e = G.eicar()
 check(len(e) == 68 and e.startswith(b"X5O!P%@AP") and e.endswith(b"$H+H*"), "the EICAR string is built at run time with the standard 68 bytes")
-src = open(GUEST).read()
+src = pathlib.Path(GUEST).read_text()
 check(src.count("X5O!P%@AP[4") == 1 and "EICAR-STANDARD-ANTIVIRUS-TEST-FILE" not in src, "the guest script never stores the EICAR string in one piece")
 
 # ---- the host judge on synthetic serial logs ---------------------------------------------------------------------------
@@ -179,7 +180,7 @@ rc, out = judge2(GOOD + "LAUNCHSCAN-GUEST: hash defs: bind mount removed (umount
 check(rc == 1 and "did not return" in out, "host judge: hash cleanup MISMATCH fails: %r" % out)
 rc, out = judge2(GOOD.replace("LAUNCHSCAN-GUEST: hash defs: bind mount removed (umount rc=0), defs_version now local-aaaa, original local-aaaa\n", ""), [])
 check(rc == 1 and "no cleanup line" in out, "host judge: hash mode without the cleanup line fails: %r" % out)
-src = open(GUEST).read()
+src = pathlib.Path(GUEST).read_text()
 code = chr(10).join(l for l in src.splitlines() if not l.lstrip().startswith("#") and "never" not in l)
 check("broker.json" not in code and "BROKER_CONF" not in src, "the guest script no longer touches broker.json")
 check('"--bind"' in src and '"umount"' in src, "the guest script bind-mounts and unmounts the test hash list")
@@ -272,12 +273,12 @@ G.journal_all, G.broker_pid, G.os.kill, G.time.sleep = _saved
 
 rc, out = judge2(G7.replace("uid=1001", "uid=0"), ["--mode", "7zip"])
 check(rc == 1 and "uid=1001" in out, "host judge: 7zip without a SCAN line with uid=1001 fails: %r" % out)
-hsrc = open(HOST).read()
+hsrc = pathlib.Path(HOST).read_text()
 check(re.search(r'grep -a "LAUNCHSCAN-GUEST[^"]*" "\$OUTDIR/serial\.clean\.log"', hsrc) is not None,
       "host script copies the LAUNCHSCAN-GUEST lines from the serial log to its stdout (suite expects them)")
 
 # ---- 7zip payload leaves out wcos-run (binfmt F flag holds the image's copy open: "Text file busy"), sha check ----
-RUN_SHA = __import__("hashlib").sha256(open(os.path.join(LAUNCHER, "wcos-run"), "rb").read()).hexdigest()
+RUN_SHA = __import__("hashlib").sha256(pathlib.Path(LAUNCHER, "wcos-run").read_bytes()).hexdigest()
 _stage_root = tempfile.mkdtemp(prefix="wcos-launchscan-stage-")
 for _m in ("standin", "7zip"):
     _out = os.path.join(_stage_root, _m)
@@ -288,11 +289,11 @@ for _m in ("standin", "7zip"):
     if _m == "7zip":
         check(not os.path.exists(os.path.join(_pl, "usr/bin/wcos-run")), "7zip payload does not contain usr/bin/wcos-run")
         _sf = os.path.join(_pl, "etc/wcos-launch-scan.wcos-run-sha256")
-        check(os.path.exists(_sf) and open(_sf).read().strip() == RUN_SHA,
+        check(os.path.exists(_sf) and pathlib.Path(_sf).read_text().strip() == RUN_SHA,
               "7zip payload stages the checkout wcos-run sha256 in etc/wcos-launch-scan.wcos-run-sha256")
     else:
         _sr = os.path.join(_pl, "usr/bin/wcos-run")
-        check(os.path.exists(_sr) and open(_sr, "rb").read() == open(os.path.join(LAUNCHER, "wcos-run"), "rb").read()
+        check(os.path.exists(_sr) and pathlib.Path(_sr).read_bytes() == pathlib.Path(LAUNCHER, "wcos-run").read_bytes()
               and os.access(_sr, os.X_OK), "standin payload still stages the checkout's usr/bin/wcos-run (0755)")
         check(not os.path.exists(os.path.join(_pl, "etc/wcos-launch-scan.wcos-run-sha256")),
               "standin payload does not need the wcos-run sha file")
@@ -312,7 +313,7 @@ for _nm, _exp, _act, _want in [
 ]:
     _ok, _t = G.judge_wcos_run(_exp, _act)
     check(not _ok and _want in _t, "wcos-run check fails: %s: %r" % (_nm, _t))
-_gsrc = open(GUEST).read()
+_gsrc = pathlib.Path(GUEST).read_text()
 check('say("wcos-run check: " + txt)' in _gsrc and 'problems.append("setup: wcos-run check: " + txt)' in _gsrc,
       "guest script prints the wcos-run check line and fails the run on a mismatch")
 check(_gsrc.index('if mode == "7zip":\n        gp = app_group_problem()') < _gsrc.index('say("wcos-run check: "'),
@@ -344,15 +345,15 @@ check(len(_m) == G.DIAG_PS_MAX + 2 and "more matching" in _m[-1], "diag ps: matc
 
 with tempfile.TemporaryDirectory() as _pd:
     os.makedirs(os.path.join(_pd, "drive_c", "windows", "system32", "deep"))
-    open(os.path.join(_pd, "system.reg"), "w").write("x" * 123)
-    open(os.path.join(_pd, "drive_c", "windows", "system32", "deep", "f"), "w").write("y")
+    pathlib.Path(_pd, "system.reg").write_text("x" * 123)
+    pathlib.Path(_pd, "drive_c", "windows", "system32", "deep", "f").write_text("y")
     _pl = G.diag_prefix_listing(_pd)
     check(any(l.endswith(" drive_c/") for l in _pl) and any(l.endswith(" drive_c/windows/") for l in _pl)
           and not any("system32" in l for l in _pl), "diag prefix: two levels deep, not three: %r" % _pl)
     check("system.reg exists=yes size=123" in _pl and "user.reg exists=no size=-" in _pl,
           "diag prefix: reports system.reg/user.reg existence and size")
     for _i in range(100):
-        open(os.path.join(_pd, "f%03d" % _i), "w").close()
+        pathlib.Path(_pd, "f%03d" % _i).write_text("")
     _pl = G.diag_prefix_listing(_pd)
     check(len(_pl) <= G.DIAG_PREFIX_MAX + 4 and "first %d shown" % G.DIAG_PREFIX_MAX in _pl[0], "diag prefix: bounded")
 check(G.diag_prefix_listing("/nonexistent-wcos-prefix")[0].startswith("prefix /nonexistent-wcos-prefix missing"),
@@ -417,7 +418,7 @@ _orig_sel = G.diag_ps_select
 G.diag_ps_select = lambda _t: _big
 check(len(G.first_launch_diag(1, "600")) == G.DIAG_MAX_LINES - 2, "first_launch_diag is hard-capped")
 G.diag_ps_select = _orig_sel
-_src = open(GUEST).read()
+_src = pathlib.Path(GUEST).read_text()
 check(_src.index("emit_first_launch_diag(p.pid, elapsed)") < _src.index("p.kill()"), "diag is printed before the kill")
 
 # host judge: a TIMEOUT log with diag lines is still TIMEOUT (77), and diag lines never fake a FAIL or PASS
@@ -444,14 +445,14 @@ with tempfile.TemporaryDirectory() as _ho:
     _r = subprocess.run(["bash", HOST, "--mode", "7zip", "--stage-only"], capture_output=True, text=True, timeout=60,
                         env=dict(os.environ, WCOS_LAUNCHSCAN_OUT=os.path.join(_ho, "o")))
     _h = os.path.join(_ho, "o", "host.out")
-    check(_r.returncode == 0 and os.path.exists(_h) and "LAUNCHSCAN: staged 7zip payload" in open(_h).read()
+    check(_r.returncode == 0 and os.path.exists(_h) and "LAUNCHSCAN: staged 7zip payload" in pathlib.Path(_h).read_text()
           and "LAUNCHSCAN: staged 7zip payload" in _r.stdout, "host.out keeps the script's own output (and stdout still has it)")
 
 with tempfile.TemporaryDirectory() as _wp:
     os.makedirs(os.path.join(_wp, "drive_c", "windows", "system32"))
-    open(os.path.join(_wp, "drive_c", "windows", "system32", "KERNEL32.dll"), "w").close()
-    open(os.path.join(_wp, "system.reg"), "w").write("WINE REGISTRY Version 2\n;; All keys relative to \\Machine\n\n#arch=win64\n")
-    open(os.path.join(_wp, ".update-timestamp"), "w").write("1750000000\n")
+    pathlib.Path(_wp, "drive_c", "windows", "system32", "KERNEL32.dll").write_text("")
+    pathlib.Path(_wp, "system.reg").write_text("WINE REGISTRY Version 2\n;; All keys relative to \\Machine\n\n#arch=win64\n")
+    pathlib.Path(_wp, ".update-timestamp").write_text("1750000000\n")
     _wd = G.diag_wine_dirs(_wp)
     check(_wd == ["windows/system32 exists=yes entries=1 kernel32.dll=yes", "windows/syswow64 exists=no (No such file or directory)",
                   "system.reg arch=win64", ".update-timestamp 1750000000"], "diag wine dirs: %r" % _wd)

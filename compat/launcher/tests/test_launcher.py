@@ -8,6 +8,7 @@ private dbus-daemon and SKIP with a reason when dbus-daemon or dbus-next is miss
     test_launcher: OK
 """
 import json, os, pwd, re, shlex, shutil, socket, stat, subprocess, sys, tempfile
+import pathlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
@@ -298,7 +299,7 @@ rejects("writable-exe", mkexe("ww.exe", mode=0o666))
 rejects("writable-exe", mkexe("gw.exe", mode=0o775))
 rejects("bad-path", "")
 STRICT = os.path.join(tmp, "strict.toml")
-open(STRICT, "w").write('run_as = "invoker"\n')
+pathlib.Path(STRICT).write_text('run_as = "invoker"\n')
 rejects("writable-dir", exe, config=STRICT)   # default allow_world_writable_dirs=false: /tmp is group/world writable
 bad_cwd = run_helper(exe, cwd="/nonexistent-dir-xyz")[1]
 check(bad_cwd and bad_cwd.get("error") == "bad-cwd", "bad cwd rejected")
@@ -311,7 +312,7 @@ check(pp.returncode == 2 and "error=not-found" in pp.stdout, "client dry-run sur
 badconf = os.path.join(tmp, "bad.toml")
 for body, why in [("nonsense = 1\n", "unknown key"), ('slice = "wcos-x.slice"\n', "dash in slice"),
                   ('use_gate = "yes"\n', "wrong type"), ('on_firewall_failure = "maybe"\n', "bad enum")]:
-    open(badconf, "w").write(body)
+    pathlib.Path(badconf).write_text(body)
     pp = subprocess.run([sys.executable, HELPER, "--plan", "--json", "--config", badconf, "--exec", exe],
                         capture_output=True, text=True)
     check(pp.returncode == 2 and '"ok": false' in pp.stdout, "config rejected: " + why)
@@ -324,7 +325,7 @@ if os.geteuid() != 0:
 # --- 5. recursion guard -------------------------------------------------------
 cg = os.path.join(tmp, "cgroup")
 def guard(content):
-    open(cg, "w").write(content)
+    pathlib.Path(cg).write_text(content)
     pp, pl = run_client(exe, ["arg"], env=clean_env(WCOS_RUN_PROC_CGROUP=cg))
     return pl
 g = guard("0::/wcos.slice/app-foo-12345678.scope\n")
@@ -344,15 +345,15 @@ check(pp.returncode == 0, "missing cgroup file means not-in-scope, not a crash")
 root = os.path.join(tmp, "cgroot")
 ident = run_client(exe)[1]["id"]
 os.makedirs(os.path.join(root, "wcos.slice", "app-%s.scope" % ident))
-open(os.path.join(root, "wcos.slice", "app-%s.scope" % ident, "cgroup.procs"), "w").write("")
+pathlib.Path(os.path.join(root, "wcos.slice", "app-%s.scope" % ident, "cgroup.procs")).write_text("")
 cgconf = os.path.join(tmp, "cg.toml")
-open(cgconf, "w").write('run_as = "invoker"\nallow_world_writable_dirs = true\ncgroup_root = "%s"\n' % root)
+pathlib.Path(cgconf).write_text('run_as = "invoker"\nallow_world_writable_dirs = true\ncgroup_root = "%s"\n' % root)
 pl = run_helper(exe, config=cgconf)[1]
 check(pl["mode"] == "new-scope" and not pl["wineserver_running"], "empty scope cgroup + no wineserver: new scope, start wineserver")
-open(os.path.join(root, "wcos.slice", "app-%s.scope" % ident, "cgroup.procs"), "w").write("4242\n")
+pathlib.Path(os.path.join(root, "wcos.slice", "app-%s.scope" % ident, "cgroup.procs")).write_text("4242\n")
 WS = "wineserver-%d.scope" % os.getuid()      # default wineserver_scope = wineserver-uid, uid = run_as (invoker here)
 os.makedirs(os.path.join(root, "wcos.slice", WS))
-open(os.path.join(root, "wcos.slice", WS, "cgroup.procs"), "w").write("77\n")
+pathlib.Path(os.path.join(root, "wcos.slice", WS, "cgroup.procs")).write_text("77\n")
 pl = run_helper(exe, config=cgconf)[1]
 check(pl["mode"] == "join-scope" and pl["wineserver_running"], "active scope: join it; wineserver already running")
 check(pl["steps"][0]["skipped"] and not pl["steps"][1]["skipped"], "join skips the wineserver start but still applies the firewall")
@@ -405,7 +406,7 @@ else:
 
 # --- 9. run-as account: dry-run placeholder, real path fails closed ------------
 DEF = os.path.join(tmp, "defaults.toml")
-open(DEF, "w").write("allow_world_writable_dirs = true\n")      # no run_as: default is the dedicated account
+pathlib.Path(DEF).write_text("allow_world_writable_dirs = true\n")      # no run_as: default is the dedicated account
 pp, pl = run_helper(exe, config=DEF)
 import pwd as _pwd
 try:
@@ -474,7 +475,7 @@ pld = run_helper(exe)[1]
 check(pld and pld.get("wineserver_cgroup") == "wcos.slice/wineserver-%d.scope" % pld["uid"],
       "default plan uses wcos.slice/wineserver-<uid>.scope, got %s" % (pld or {}).get("wineserver_cgroup"))
 OLDWS = os.path.join(tmp, "oldws.toml")
-open(OLDWS, "w").write('run_as = "invoker"\nallow_world_writable_dirs = true\nwineserver_scope = "wineserver"\n')
+pathlib.Path(OLDWS).write_text('run_as = "invoker"\nallow_world_writable_dirs = true\nwineserver_scope = "wineserver"\n')
 plo = run_helper(exe, config=OLDWS)[1]
 check(plo and plo.get("wineserver_cgroup") == "wcos.slice/wineserver.scope", "wineserver_scope=wineserver still selects wineserver.scope")
 
@@ -679,6 +680,12 @@ class Fake:
             except subprocess.TimeoutExpired:
                 self.p.kill()
                 self.p.wait()
+        for stream in (self.p.stdin, self.p.stdout, self.p.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def scan_env(address, timeout="2", extra=None, switch=True):
@@ -1068,7 +1075,7 @@ with tempfile.TemporaryDirectory() as _sk:
     def _fake_run(argv, **kw):
         _seen.append(os.path.isdir(os.path.join(_pf4, "drive_c")))
         os.makedirs(os.path.join(_cgr, "wcos.slice", "wineserver-1.scope"), exist_ok=True)
-        open(os.path.join(_cgr, "wcos.slice", "wineserver-1.scope", "cgroup.procs"), "w").write("42\n")
+        pathlib.Path(os.path.join(_cgr, "wcos.slice", "wineserver-1.scope", "cgroup.procs")).write_text("42\n")
         return subprocess.CompletedProcess(argv, 0)
     _orig_run = H.subprocess.run
     H.subprocess.run = _fake_run
@@ -1101,18 +1108,18 @@ with tempfile.TemporaryDirectory() as _sk:
     _tpl = os.path.join(_sk, "tpl")
     os.makedirs(os.path.join(_tpl, "drive_c", "windows", "system32"), exist_ok=True)
     os.makedirs(os.path.join(_tpl, "dosdevices"), exist_ok=True)
-    open(os.path.join(_tpl, ".wcos-template-version"), "w").write("wine-10.0\n")
-    open(os.path.join(_tpl, "system.reg"), "w").write("WINE REGISTRY Version 2\n")
+    pathlib.Path(os.path.join(_tpl, ".wcos-template-version")).write_text("wine-10.0\n")
+    pathlib.Path(os.path.join(_tpl, "system.reg")).write_text("WINE REGISTRY Version 2\n")
     os.symlink("../drive_c", os.path.join(_tpl, "dosdevices", "c:"))
     os.symlink("/usr/lib/wine/kernel32.dll", os.path.join(_tpl, "drive_c", "windows", "system32", "kernel32.dll"))
     # mimic root-owned read-only template permissions (a+rX, go-w)
     os.chmod(os.path.join(_tpl, "system.reg"), 0o444)
     os.chmod(os.path.join(_tpl, "drive_c", "windows", "system32"), 0o555)
     _fake_wine = os.path.join(_sk, "fake-wine")
-    open(_fake_wine, "w").write("#!/bin/sh\necho wine-10.0\n")
+    pathlib.Path(_fake_wine).write_text("#!/bin/sh\necho wine-10.0\n")
     os.chmod(_fake_wine, 0o755)
     _fake_wine_old = os.path.join(_sk, "fake-wine-old")
-    open(_fake_wine_old, "w").write("#!/bin/sh\necho wine-9.0\n")
+    pathlib.Path(_fake_wine_old).write_text("#!/bin/sh\necho wine-9.0\n")
     os.chmod(_fake_wine_old, 0o755)
 
     try:
@@ -1136,9 +1143,9 @@ with tempfile.TemporaryDirectory() as _sk:
               "matching template creates absent prefix with mode 0700")
 
         # 3) already-initialised prefix (system.reg present) is never overwritten
-        open(os.path.join(_tp1, "system.reg"), "w").write("CUSTOM\n")
+        pathlib.Path(os.path.join(_tp1, "system.reg")).write_text("CUSTOM\n")
         check(H.prepare_prefix(_tp1, _tpl, _fake_wine) == "existing"
-              and open(os.path.join(_tp1, "system.reg")).read() == "CUSTOM\n",
+              and pathlib.Path(os.path.join(_tp1, "system.reg")).read_text() == "CUSTOM\n",
               "existing prefix with system.reg is untouched")
 
         # 4) version mismatch -> fallback to skeleton (so Wine runs wineboot -i)
@@ -1170,7 +1177,7 @@ with tempfile.TemporaryDirectory() as _sk:
         _tp6 = os.path.join(_sk, "tp6"); os.mkdir(_tp6, 0o700)
         _orig_copytree = H.shutil.copytree
         def _boom_copytree(src, dst, **kw):
-            open(os.path.join(dst, "partial.reg"), "w").write("partial")
+            pathlib.Path(os.path.join(dst, "partial.reg")).write_text("partial")
             raise OSError(H.errno.EIO, "Input/output error")
         H.shutil.copytree = _boom_copytree
         try:
@@ -1293,10 +1300,10 @@ with tempfile.TemporaryDirectory() as _sk:
 
         # 7g) cut-off copy leaving read-only subdirs + symlinks + COPY_MARK is wiped and redone on next start
         _tp_ro = os.path.join(_sk, "tpk-readonly"); os.mkdir(_tp_ro, 0o700)
-        open(os.path.join(_tp_ro, H.COPY_MARK), "w").close()
+        pathlib.Path(os.path.join(_tp_ro, H.COPY_MARK)).write_text("")
         os.makedirs(os.path.join(_tp_ro, "drive_c", "windows", "system32"), exist_ok=True)
         os.symlink("/usr/lib/wine/kernel32.dll", os.path.join(_tp_ro, "drive_c", "windows", "system32", "kernel32.dll"))
-        open(os.path.join(_tp_ro, "drive_c", "windows", "system32", "stale.txt"), "w").write("partial")
+        pathlib.Path(os.path.join(_tp_ro, "drive_c", "windows", "system32", "stale.txt")).write_text("partial")
         os.chmod(os.path.join(_tp_ro, "drive_c", "windows", "system32", "stale.txt"), 0o444)
         os.chmod(os.path.join(_tp_ro, "drive_c", "windows", "system32"), 0o555)
         check(H.prepare_prefix(_tp_ro, _tpl, _fake_wine) == "template"
@@ -1307,9 +1314,9 @@ with tempfile.TemporaryDirectory() as _sk:
 
         # 7h) _clear_dir_contents removes COPY_MARK strictly last so an interrupted clean-up resumes next boot
         _tp_ord = os.path.join(_sk, "tpk-order"); os.mkdir(_tp_ord, 0o700)
-        open(os.path.join(_tp_ord, H.COPY_MARK), "w").close()
-        open(os.path.join(_tp_ord, "aaa"), "w").close()
-        open(os.path.join(_tp_ord, "zzz"), "w").close()
+        pathlib.Path(os.path.join(_tp_ord, H.COPY_MARK)).write_text("")
+        pathlib.Path(os.path.join(_tp_ord, "aaa")).write_text("")
+        pathlib.Path(os.path.join(_tp_ord, "zzz")).write_text("")
         _unlinked = []
         _orig_unlink = H.os.unlink
         def _rec_unlink(path, *a, **kw):
@@ -1333,7 +1340,7 @@ with tempfile.TemporaryDirectory() as _sk:
             _seen_reg.append(os.path.isfile(os.path.join(_tp7, "system.reg")))
             _seen_stdio.append((kw.get("stdin"), kw.get("stdout"), kw.get("stderr")))
             os.makedirs(os.path.join(_cgr2, "wcos.slice", "wineserver-1.scope"), exist_ok=True)
-            open(os.path.join(_cgr2, "wcos.slice", "wineserver-1.scope", "cgroup.procs"), "w").write("42\n")
+            pathlib.Path(os.path.join(_cgr2, "wcos.slice", "wineserver-1.scope", "cgroup.procs")).write_text("42\n")
             return subprocess.CompletedProcess(argv, 0)
         H.subprocess.run = _fake_run_tpl
         try:
@@ -1389,7 +1396,7 @@ with tempfile.TemporaryDirectory(prefix="wcos-appdata-") as _ad:
     _ro_home = os.path.join(_ad, "ro-home")
     _ro_pref = os.path.join(_ro_home, ".wcos", "prefix")
     os.makedirs(_ro_pref, exist_ok=True)
-    open(os.path.join(_ro_pref, "system.reg"), "w").write("WINE REGISTRY Version 2\n")
+    pathlib.Path(os.path.join(_ro_pref, "system.reg")).write_text("WINE REGISTRY Version 2\n")
     H.os.statvfs = lambda _p: types.SimpleNamespace(f_flag=getattr(os, "ST_RDONLY", 1))
     try:
         _run_ws_expect_fatal(_ro_home, _ro_pref, "app-data-readonly")
@@ -1401,7 +1408,7 @@ with tempfile.TemporaryDirectory(prefix="wcos-appdata-") as _ad:
         _uw_home = os.path.join(_ad, "uw-home")
         _uw_pref = os.path.join(_uw_home, ".wcos", "prefix")
         os.makedirs(_uw_pref, exist_ok=True)
-        open(os.path.join(_uw_pref, "system.reg"), "w").write("WINE REGISTRY Version 2\n")
+        pathlib.Path(os.path.join(_uw_pref, "system.reg")).write_text("WINE REGISTRY Version 2\n")
         os.chmod(_uw_pref, 0o555)
         try:
             _run_ws_expect_fatal(_uw_home, _uw_pref, "app-data-unwritable")
@@ -1416,7 +1423,7 @@ with tempfile.TemporaryDirectory(prefix="wcos-appdata-") as _ad:
         finally:
             os.chmod(_uw_home2, 0o700)
 
-_hsrc = open(HELPER).read()
+_hsrc = pathlib.Path(HELPER).read_text()
 check(_hsrc.index("os.setuid(plan[\"uid\"])\n            os.umask") < _hsrc.index("prepare_prefix(plan[\"prefix\"], tpl, wine_bin)\n            code = 0"),
       "as root the prefix template/skeleton is made only after dropping to the app user")
 
