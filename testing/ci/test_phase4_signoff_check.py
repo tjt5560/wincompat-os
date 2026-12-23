@@ -113,5 +113,21 @@ class Phase4SignoffCheckTests(unittest.TestCase):
             self.assertEqual(res["passed_exits"], 0)
 
 
+
+    def test_exit7_reads_smoke_schema3_counts_and_rejects_timeouts(self):
+        ok = p4.eval_exit7(json.dumps({
+            "schema": 3,
+            "counts": {"pass": 81, "fail": 0, "skip": 0, "timeout": 0, "xfail": 0, "xpass": 0},
+        }))
+        self.assertTrue(ok["passed"])
+        self.assertIn("81 passed", ok["count"])
+        timed = p4.eval_exit7(json.dumps({
+            "schema": 3,
+            "counts": {"pass": 80, "fail": 0, "skip": 0, "timeout": 1},
+        }))
+        self.assertFalse(timed["passed"])
+        self.assertIn("timeout=1", timed["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

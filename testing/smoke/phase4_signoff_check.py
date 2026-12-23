@@ -134,14 +134,15 @@ def eval_exit7(text):
     except json.JSONDecodeError:
         return {"passed": False, "detail": "invalid smoke summary.json"}
     counts = obj.get("counts") or obj
-    passed_n = int(counts.get("passed", 0))
-    failed_n = int(counts.get("failed", 0))
-    skipped_n = int(counts.get("skipped", 0))
-    ok = passed_n > 0 and failed_n == 0 and skipped_n == 0
+    passed_n = int(counts.get("pass", counts.get("passed", 0)))
+    failed_n = int(counts.get("fail", counts.get("failed", 0)))
+    skipped_n = int(counts.get("skip", counts.get("skipped", 0)))
+    timeout_n = int(counts.get("timeout", 0))
+    ok = passed_n > 0 and failed_n == 0 and skipped_n == 0 and timeout_n == 0
     return {
         "passed": ok,
-        "count": f"{passed_n} passed, {failed_n} failed, {skipped_n} skipped",
-        "detail": "clean make smoke" if ok else f"passed={passed_n} failed={failed_n} skipped={skipped_n}",
+        "count": f"{passed_n} passed, {failed_n} failed, {skipped_n} skipped, {timeout_n} timed out",
+        "detail": "clean make smoke" if ok else f"passed={passed_n} failed={failed_n} skipped={skipped_n} timeout={timeout_n}",
     }
 
 
