@@ -696,4 +696,51 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn center_resilience_with_missing_or_empty_compat_data_and_filter_labels() {
+        // Missing or empty compat_center.json produces empty rows and safe summary line.
+        assert!(center_rows(None, &[]).is_empty());
+        assert!(center_rows(Some(&Records::new()), &[]).is_empty());
+        assert_eq!(center_summary_line(&[], 0), "0 apps (0 installed)");
+
+        // Every Compatibility Center filter tab has a non-empty plain-text accessible label.
+        for tab in CenterFilter::ALL {
+            assert!(!tab.label().trim().is_empty());
+            assert!(!tab.label().contains('<'));
+        }
+
+        // An installed Windows app still appears cleanly when compat_center.json is unavailable.
+        let win_app = App {
+            id: "wcos-untested.desktop".into(),
+            name: "Untested Tool".into(),
+            windows: true,
+            compat_id: Some("untested-1".into()),
+            ..App::default()
+        };
+        let rows = center_rows(None, &[win_app]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Untested Tool");
+        assert!(rows[0].installed.is_some());
+        assert!(!rows[0].label.trim().is_empty());
+        assert_eq!(center_summary_line(&rows, 1), "1 apps (1 installed)");
+    }
+
+    #[test]
+    fn start_search_and_notes_tolerate_empty_index_and_missing_records() {
+        let empty_idx = index(vec![]);
+        assert!(search(&empty_idx, "").is_empty());
+        assert!(search(&empty_idx, "   ").is_empty());
+        assert!(search(&empty_idx, "notepad").is_empty());
+
+        let win_app = App {
+            id: "tool.desktop".into(),
+            name: "Tool".into(),
+            windows: true,
+            ..App::default()
+        };
+        let n = notes_with_status(&win_app, None, None).expect("unavailable note for Windows app");
+        assert_eq!(n.label, "Compatibility information unavailable");
+        assert!(n.desktop_note.is_none() && n.summary.is_none() && n.alternative.is_none());
+    }
 }

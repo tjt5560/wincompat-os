@@ -1264,4 +1264,23 @@ mod tests {
         fallback.start();
         assert_eq!(fallback.state(), ClientState::Unavailable);
     }
+
+    #[test]
+    fn display_model_pending_unavailable_and_corrupt_variant_fail_closed() {
+        for state in [ClientState::Pending, ClientState::Unavailable] {
+            let dm = DisplayModel::from_state(&state, NOW);
+            assert!(!dm.engine_line.trim().is_empty());
+            assert!(!dm.engine_line.contains('<'));
+            let lower = dm.engine_line.to_lowercase();
+            assert_ne!(dm.engine_line, MSG_READY, "must not claim ready: {lower}");
+            assert!(!lower.contains("safe"), "must not claim safe: {lower}");
+            assert!(dm.detections.is_empty());
+            assert!(dm.not_inspected.is_none());
+        }
+
+        // Wrong-type, empty-tuple, and empty-dict D-Bus replies must fail closed (None).
+        assert!(parse_variant(&"corrupt".to_variant()).is_none());
+        assert!(parse_variant(&42u32.to_variant()).is_none());
+        assert!(parse_variant(&wrap_tuple(entry_dict(vec![]))).is_none());
+    }
 }

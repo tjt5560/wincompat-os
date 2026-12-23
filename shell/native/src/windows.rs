@@ -247,4 +247,39 @@ mod tests {
     fn odd_state_bytes_ignored() {
         assert_eq!(decode_state(&[1, 0, 0]), (false, false, false, false));
     }
+
+    #[test]
+    fn taskbar_error_states_and_focus_order_remain_consistent() {
+        let mut list = WindowList::new();
+        // Unknown window operations fail safely without panicking.
+        assert_eq!(list.get(999), None);
+        assert_eq!(list.click_action(999), None);
+        assert!(!list.remove(999));
+        assert!(!list.done(999));
+
+        // Rapid add / empty-title / control-char / remove cycle keeps remaining windows valid.
+        let id1 = list.add().expect("id1");
+        list.set_title(
+            id1, "   
+	  ",
+        );
+        list.set_app_id(id1, "notepad++.exe");
+        assert!(list.done(id1));
+
+        let id2 = list.add().expect("id2");
+        list.set_title(id2, "Files");
+        list.set_app_id(id2, "wcos-explorer");
+        assert!(list.done(id2));
+
+        let shown = list.windows();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].id, id1);
+        assert_eq!(shown[1].id, id2);
+        // Removing id1 twice returns true then false, leaving id2 intact and clickable.
+        assert!(list.remove(id1));
+        assert!(!list.remove(id1));
+        assert_eq!(list.windows().len(), 1);
+        assert!(list.click_action(id2).is_some());
+        assert_eq!(list.click_action(id1), None);
+    }
 }

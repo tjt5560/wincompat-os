@@ -2829,4 +2829,34 @@ MimeType=text/plain;application/json;
             vec![std::ffi::OsString::from("/home/user/My Notes (1).txt")]
         );
     }
+
+    #[test]
+    fn files_error_states_and_address_bar_reject_missing_and_corrupt_paths() {
+        use wcos_shell::address::{self, Locations};
+        use wcos_shell::fsops::{self, Error};
+
+        let missing = PathBuf::from("/tmp/wcos-definitely-missing-dir-999999");
+        let err = fsops::list_dir(&missing).expect_err("missing dir must fail");
+        let msg = err.to_string();
+        assert!(!msg.trim().is_empty());
+        assert!(!msg.contains('<'));
+        assert!(permanent_delete_prompt(&err).is_none());
+
+        // Permission-denied error contracts produce non-empty plain text.
+        let perm = Error::PermissionDenied(PathBuf::from("/root/secret"));
+        assert!(!perm.to_string().trim().is_empty());
+        assert!(permanent_delete_prompt(&perm).is_none());
+
+        // Missing or unmapped drives and empty address inputs return plain-text errors.
+        let loc = Locations {
+            home: Some(PathBuf::from("/tmp")),
+            prefix: None,
+        };
+        let cur = Path::new("/tmp");
+        for bad in ["", "   ", r"C:\Users", r"Z:\missing"] {
+            let e = address::resolve(bad, cur, &loc).expect_err("invalid address must fail");
+            assert!(!e.message().trim().is_empty());
+            assert!(!e.message().contains('<'));
+        }
+    }
 }

@@ -375,4 +375,30 @@ mod tests {
         let t = one("works", "null").replace("\"L\"", "\"Wo\\u202erks\\n\"");
         assert_eq!(parse(&t).unwrap()["a"].label, "Works");
     }
+
+    #[test]
+    fn empty_corrupt_truncated_and_duplicate_compat_json_fail_closed() {
+        // Valid empty apps list returns empty Records cleanly.
+        let empty = parse(r#"{"format": 1, "apps": []}"#).expect("valid empty apps list");
+        assert!(empty.is_empty());
+
+        // Empty, whitespace, truncated, wrong-type, and duplicate-ID payloads fail closed.
+        let bad_payloads = [
+            "",
+            "   
+	  ",
+            "{}",
+            r#"{"format": 1, "apps": null}"#,
+            r#"{"format": 1, "apps": {}}"#,
+            r#"{"format": 1, "apps": [{"id": "a""#,
+            r#"{"format": 1, "apps": []} trailing"#,
+            r#"{"format": 1, "apps": [
+                {"id": "dup", "name": "A", "arch": "x64", "status": "works", "label": "Works", "version": "1", "summary": "S", "alternative": null},
+                {"id": "dup", "name": "B", "arch": "x64", "status": "works", "label": "Works", "version": "1", "summary": "S", "alternative": null}
+            ]}"#,
+        ];
+        for bad in bad_payloads {
+            assert!(parse(bad).is_err(), "expected Err for payload: {bad:?}");
+        }
+    }
 }
