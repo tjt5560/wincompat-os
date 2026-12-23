@@ -1179,3 +1179,83 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 60
+
+# Signed precompiled YARA pack verification, fail-closed fallback, and load-time parity unit tests.
+[[test]]
+name = "security.precompiled-rules-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_precompiled_rules.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
+
+# Desktop security status guest harness unit tests (no QEMU).
+[[test]]
+name = "security.desktop-status-guest-harness-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_desktop_status_guest_harness.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
+
+# Systemd desktop image build-manifest and shell-handoff pin verification unit tests.
+[[test]]
+name = "kernel.systemd-image.build-manifest-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_build_manifest.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Compatibility Center desktop metadata unit tests.
+[[test]]
+name = "compat.desktop-metadata-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_metadata.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# M1_SPEC P13 fallback-font layout check across all 4 taskbar edges under headless labwc (skips with 77 if binary/labwc absent).
+[[test]]
+name = "shell.native.p13-fallback-font"
+cmd = "[ -x <box>/wcos-shell-build/target/release/wcos-shell ] && command -v labwc >/dev/null 2>&1 || { echo 'SKIP: wcos-shell binary or labwc absent'; exit 77; }; python3 shell/native/tests/test_p13_fallback_font.py 2>&1"
+expect_stdout = ["P13-FALLBACK-FONT: PASS"]
+forbid_stdout = ["P13-FALLBACK-FONT: FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 90
+
+# Headless labwc live per-theme default + safe custom wallpaper fallback test (skips with 77 if binary/labwc absent).
+[[test]]
+name = "shell.native.wallpaper-live"
+cmd = "python3 shell/native/tests/test_wallpaper_live.py 2>&1"
+expect_stdout = ["WALLPAPER-LIVE: PASS"]
+forbid_stdout = ["WALLPAPER-LIVE: FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 90
+
+# GPU-tier (Full DXVK vs Desktop-only WineD3D) Compatibility Center metadata unit tests.
+[[test]]
+name = "compat.gpu-tiers-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_gpu_tiers.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Headless labwc live verification for taskbar clock calendar flyout and plain-text tray (skips with 77 if binary/labwc absent).
+[[test]]
+name = "shell.native.tray-live"
+cmd = "python3 shell/native/tests/test_tray_live.py 2>&1"
+expect_stdout = ["TRAY-LIVE: PASS"]
+forbid_stdout = ["TRAY-LIVE: FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 90
