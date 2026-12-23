@@ -139,7 +139,7 @@ def main():
     expect("off-button", button_check, "off")
     other_timers()
     rc, out, err = as_user_file("/usr/bin/wcos-run", APP, limit=600)
-    report("windows-app", rc == 0, f"exit {rc}: {out[-120:]} {err[-120:] if rc else ''}")
+    report("windows-app", rc == 42, f"exit {rc}: {out[-120:]} {err[-120:] if rc != 42 else ''}")
     time.sleep(60)
 
     phase("default")

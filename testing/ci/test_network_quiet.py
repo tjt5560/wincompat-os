@@ -142,5 +142,11 @@ class Wiring(unittest.TestCase):
         self.assertEqual(out, "done")
 
 
+
+    def test_windows_app_expects_hello_min_exit_42(self):
+        src = (nq.ROOT / "testing/smoke/network/guest_network.py").read_text()
+        self.assertIn("report(\"windows-app\", rc == 42", src)
+
+
 if __name__ == "__main__":
     unittest.main()
