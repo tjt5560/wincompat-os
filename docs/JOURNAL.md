@@ -574,3 +574,17 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
   - `SHELL-QUIET-TEXT: PASS` (2,894 strings); live `SHELL-QUIET: PASS` (0 network attempts); `TRAY-LIVE: PASS` (5/5); `P13-FALLBACK-FONT: PASS` (4/4 edges, 0 layout warnings); `privacy-lint`: 0 hits; `gitleaks`: 0 leaks.
   - Staged release binary `<box>/wcos-shell-build/handoff/wcos-shell-fed4c8c` (`2,018,224` B, SHA-256 `6d67b916403ec436ee0ed423b9cacc5332afd14295cab89792b324a26228a6b2`, first `DT_NEEDED: libgtk4-layer-shell.so.0`).
 - 12:31 PM ET · Testing — Ran a host-only lint, ResourceWarning, and CI container parity pass across `testing/smoke/smoke.py`, `testing/ci/container/run-job.sh`, and `testing/ci/` (`f4a1b75`): updated `run-job.sh` to print the full `/etc/wcos-ci/versions.txt` header up to `--- ` (fixing line-16 truncation of Rust toolchain versions after adding GTK4 lines), verify `gtk4` and `gtk4-layer-shell-0` via `pkg-config` in the `rust` job, and clean up `mktemp` directories on exit; hardened `smoke.py` `run_test()` pipe/process cleanup in a `finally` block. Verified `shellcheck -S warning` 0 warnings across all 9 tracked `testing/**/*.sh` scripts, `-W error::ResourceWarning` clean across all 426 `testing/ci/` tests (plus 1 new contract test), 54 `testing/{docs,hooks,contracts,preview}` tests, and 71 `testing/**/*.py` syntax checks.
+
+## 2026-12-23 13:21 ET — Shell: Headless labwc live test for Compatibility Center GPU tiers (`f6422f5`)
+
+- **What changed:** Added `shell/native/tests/test_compat_center_live.py` verifying the live `wcos-shell` binary (`wcos-shell-fed4c8c`) under headless `labwc` + private `dbus-daemon` with `os.killpg` teardown in `finally` and `strace` IPv4/IPv6 network monitoring:
+  1. Real `compat/apps/compat_center.json`: Compatibility Center opens from Start, renders the collapsible `Graphics tiers (DXVK vs WineD3D)` expander and per-app `Graphics: Desktop-only tier (WineD3D / OpenGL)` line as plain text (zero Pango markup tags).
+  2. Live search filters on GPU-tier terms (`wined3d` keeps Notepad++ and filters out console 7-Zip `7za`; unmatched query shows `Showing 0 of ...`).
+  3. Activating the `Graphics tiers (DXVK vs WineD3D)` expander via AT-SPI exposes `Full (DXVK / Vulkan)`, `Desktop-only (WineD3D / OpenGL)`, and `Virtual display (WineD3D)`.
+  4. `Tab` + `Escape` closes Compatibility Center cleanly, with **0 IPv4/IPv6 network attempts** recorded by `strace`.
+  5. Corrupt `compat_center.json` (`min_gpu_tier: "Ultra"`) fails closed with stderr warning and zero guessed GPU rows/UI.
+  6. Legacy format-1 `compat_center.json` (absent GPU fields) loads valid apps cleanly while keeping GPU-tier UI hidden without guessing.
+- **Verification (host-only, `nice -n 19`, `-j2`, no QEMU):**
+  - `python3 -W error::ResourceWarning shell/native/tests/test_compat_center_live.py --bin <box>/wcos-shell-build/handoff/wcos-shell-fed4c8c`: **COMPAT-CENTER-LIVE: PASS (7/7 checks)** (`13.2 s`).
+  - `cargo fmt --check`, `cargo clippy --all-targets --locked --offline -j2 -- -D warnings`: **0 warnings**; `cargo test --locked --offline -j2`: **238/238 passed**.
+  - `SHELL-QUIET-TEXT: PASS` (2,894 strings); `privacy-lint`: **0 hits**; `gitleaks`: **0 leaks**.
