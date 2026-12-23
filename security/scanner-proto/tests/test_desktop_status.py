@@ -679,21 +679,25 @@ class Detections(Base):
     def test_L12_L13_damaged_record(self):
         good = json.dumps({"v": 1, "entries": [], "total": 0, "dropped": False}).encode()
 
+        def _wb(path, data):
+            with open(path, "wb") as fh:
+                fh.write(data)
+
         def cut(d):
-            open(os.path.join(d, "detections.json"), "wb").write(good[:10])
+            _wb(os.path.join(d, "detections.json"), good[:10])
 
         def notjson(d):
-            open(os.path.join(d, "detections.json"), "wb").write(b"not json")
+            _wb(os.path.join(d, "detections.json"), b"not json")
 
         def types(d):
-            open(os.path.join(d, "detections.json"), "wb").write(b'{"v":1,"entries":[],"total":"x","dropped":false}')
+            _wb(os.path.join(d, "detections.json"), b'{"v":1,"entries":[],"total":"x","dropped":false}')
 
         def symlink(d):
-            open(os.path.join(d, "other"), "wb").write(good)
+            _wb(os.path.join(d, "other"), good)
             os.symlink("other", os.path.join(d, "detections.json"))
 
         def big(d):
-            open(os.path.join(d, "detections.json"), "wb").write(b" " * (wd.RECORD_MAX + 1))
+            _wb(os.path.join(d, "detections.json"), b" " * (wd.RECORD_MAX + 1))
 
         for setup in (cut, notjson, types, symlink, big):
             with self.subTest(setup.__name__):
@@ -758,9 +762,58 @@ class Detections(Base):
         d = h.dir
         h.lt.run(h.svc.stop())
         h.lt.close()
-        saved = json.load(open(os.path.join(d, "detections.json")))
+        with open(os.path.join(d, "detections.json"), encoding="utf-8") as fh:
+            saved = json.load(fh)
         shutil.rmtree(d, ignore_errors=True)
         self.assertEqual(saved["total"], 101)
+
+    def test_L11_restart_keeps_dropped_flag_and_bounded_entries(self):
+        h = Svc()
+        for i in range(9):
+            h.scan_bytes(fx.eicar(), f"app{i}", f"e{i}")
+        before = h.status()
+        self.assertEqual(before["detections_total"], 9)
+        self.assertEqual(len(before["detections"]), 8)
+        self.assertTrue(before["detections_dropped"])
+        d = h.dir
+        h.lt.run(h.svc.stop())
+        h.lt.close()
+        h2 = Svc.__new__(Svc)
+        h2.dir = d
+        h2.clock = None
+        h2.lt = dh.LoopThread()
+        h2.svc = wd.SecurityService(wd.Config(status_dir=d), Engine())
+        h2.lt.run(h2.svc.start(address=BUS.address))
+        self.addCleanup(h2.close)
+        self.assertEqual(h2.status(), before)
+        self.assertEqual(oct(os.stat(os.path.join(d, "detections.json")).st_mode & 0o777), "0o600")
+
+    def test_L16_unit_spec_and_clean_empty_state_dir(self):
+        unit_path = os.path.join(ROOT, "systemd", "wcos-security-broker.service")
+        with open(unit_path, encoding="utf-8") as fh:
+            unit_text = fh.read()
+        self.assertIn("StateDirectory=wcos-sec", unit_text)
+        self.assertIn("StateDirectoryMode=0700", unit_text)
+        self.assertIn("UMask=0077", unit_text)
+        self.assertRegex(unit_text, r"ReadWritePaths=.*-/var/lib/wcos-sec")
+
+        d = tempfile.mkdtemp(prefix="wcos-l16-")
+        os.chmod(d, 0o700)
+        self.addCleanup(shutil.rmtree, d, True)
+        lt = dh.LoopThread()
+        svc = wd.SecurityService(wd.Config(status_dir=d), Engine())
+        lt.run(svc.start(address=BUS.address))
+        try:
+            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+            s = svc.status_dict()
+            self.assertEqual(s["detection_record"], "ok")
+            self.assertEqual(s["detections"], [])
+            self.assertEqual(s["detections_total"], 0)
+            self.assertFalse(s["detections_dropped"])
+            self.assertFalse(os.path.exists(os.path.join(d, "detections.json")))
+        finally:
+            lt.run(svc.stop())
+            lt.close()
 
 
 class Signals(Base):
@@ -979,7 +1032,8 @@ class Access(Base):
             self.skipTest("root is allowed everything by the policy")
         me, mygroup = pwd.getpwuid(ME).pw_name, grp.getgrgid(os.getgid()).gr_name
         policy = os.path.join(ROOT, "dbus", "org.wcos.Security1.conf")
-        text = open(policy, encoding="utf-8").read()
+        with open(policy, encoding="utf-8") as fh:
+            text = fh.read()
 
         def bus_with(pol):
             d = tempfile.mkdtemp(prefix="wcos-pol-")
@@ -987,7 +1041,8 @@ class Access(Base):
             path = os.path.join(d, "p.conf")
             owner = f'<policy user="{me}"><allow own="org.wcos.Security1"/></policy>\n'
             pol = pol.replace('<policy context="default">', owner + '  <policy context="default">')
-            open(path, "w").write(pol)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(pol)
             b = private_bus.PrivateBus(f"<include>{path}</include>")
             b.start()
             self.addCleanup(b.stop)
@@ -1024,6 +1079,71 @@ class Access(Base):
         c3 = self.client(b3.address)
         r = c3.call("GetStatus")
         self.assertEqual(r.message_type, MessageType.ERROR)
+
+    def test_A7_refused_caller_does_not_activate_stopped_broker(self):
+        """Host pre-flight for A7: bus policy rejects an unauthorized caller before bus activation."""
+        if ME == 0:
+            self.skipTest("root is allowed everything by the policy")
+        svc_spec = os.path.join(ROOT, "dbus", "org.wcos.Security1.service")
+        with open(svc_spec, encoding="utf-8") as fh:
+            svc_text = fh.read()
+        self.assertIn("Name=org.wcos.Security1", svc_text)
+        self.assertIn("User=root", svc_text)
+        self.assertIn("SystemdService=wcos-security-broker.service", svc_text)
+
+        policy = os.path.join(ROOT, "dbus", "org.wcos.Security1.conf")
+        with open(policy, encoding="utf-8") as fh:
+            pol_text = fh.read()
+
+        d = tempfile.mkdtemp(prefix="wcos-a7-")
+        self.addCleanup(shutil.rmtree, d, True)
+        pol_path = os.path.join(d, "p.conf")
+        with open(pol_path, "w", encoding="utf-8") as fh:
+            fh.write(pol_text)
+        svc_dir = os.path.join(d, "services")
+        os.mkdir(svc_dir)
+        sentinel = os.path.join(d, "activated")
+        with open(os.path.join(svc_dir, "org.wcos.Security1.service"), "w", encoding="utf-8") as fh:
+            fh.write(f"[D-BUS Service]\nName=org.wcos.Security1\nExec=/bin/sh -c 'touch {sentinel}'\n")
+
+        b = private_bus.PrivateBus(f"<servicedir>{svc_dir}</servicedir>\n  <include>{pol_path}</include>")
+        b.start()
+        self.addCleanup(b.stop)
+        c = self.client(b.address)
+        r = c.call("GetStatus")
+        self.assertEqual(r.message_type, MessageType.ERROR)
+        self.assertEqual(r.error_name, "org.freedesktop.DBus.Error.AccessDenied")
+        self.assertFalse(os.path.exists(sentinel), "refused caller must not trigger bus activation")
+
+    def test_A8_shipped_bus_policy_wcos_users_and_wcos_app_separation(self):
+        """Host pre-flight for A8: verify shipped policy grants wcos-users GetStatus only and denies it to wcos-app."""
+        import xml.etree.ElementTree as ET
+        policy = os.path.join(ROOT, "dbus", "org.wcos.Security1.conf")
+        tree = ET.parse(policy)
+        root = tree.getroot()
+
+        users_policies = [p for p in root.findall("policy") if p.get("group") == "wcos-users"]
+        self.assertEqual(len(users_policies), 1)
+        users_allows = users_policies[0].findall("allow")
+        self.assertEqual(len(users_allows), 1)
+        self.assertEqual(users_allows[0].get("send_destination"), "org.wcos.Security1")
+        self.assertEqual(users_allows[0].get("send_interface"), "org.wcos.Security1")
+        self.assertEqual(users_allows[0].get("send_member"), "GetStatus")
+        self.assertEqual(users_allows[0].get("send_type"), "method_call")
+
+        for attr in ("user", "group"):
+            app_policies = [p for p in root.findall("policy") if p.get(attr) == "wcos-app"]
+            self.assertEqual(len(app_policies), 1, attr)
+            members = {a.get("send_member") for a in app_policies[0].findall("allow")}
+            self.assertIn("Scan", members)
+            self.assertNotIn("GetStatus", members)
+            self.assertFalse(any(a.get("own") for a in app_policies[0].findall("allow")))
+
+        default_policies = [p for p in root.findall("policy") if p.get("context") == "default"]
+        self.assertEqual(len(default_policies), 1)
+        denies = default_policies[0].findall("deny")
+        self.assertTrue(any(el.get("own") == "org.wcos.Security1" for el in denies))
+        self.assertTrue(any(el.get("send_destination") == "org.wcos.Security1" for el in denies))
 
 
 if __name__ == "__main__":

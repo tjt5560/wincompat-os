@@ -154,7 +154,7 @@ class ManifestParser(Env):
 
 
 class Signatures(Env):
-    backends = ["openssl"] + (["cryptography"] if HAVE_CRYPTO else [])
+    backends = ["openssl"] + (["cryptography"] if HAVE_CRYPTO else []) + (["libcrypto"] if d._load_libcrypto() is not None else [])
 
     def test_valid_and_tampered_on_every_backend(self):
         p = self.src()
@@ -221,6 +221,32 @@ class Signatures(Env):
     def test_min_engine(self):
         p = self.src(mutate=lambda m: m.update(min_engine=99))
         self.assertEqual(self.code(self.store().apply, p), "unsupported_engine")
+
+    def test_ed25519_libcrypto_bad_input_sizes_and_empty_msg(self):
+        if d._load_libcrypto() is None:
+            self.skipTest("libcrypto.so.3 not available")
+        valid_sig = self.key.sign(b"")
+        self.assertTrue(d.ed25519_verify(self.key.pub, valid_sig, b"", backend="libcrypto"))
+        for bad_pub in (b"", bytes(31), bytes(33)):
+            self.assertFalse(d.ed25519_verify(bad_pub, valid_sig, b"", backend="libcrypto"))
+        for bad_sig in (b"", bytes(63), bytes(65), bytes(64)):
+            self.assertFalse(d.ed25519_verify(self.key.pub, bad_sig, b"", backend="libcrypto"))
+        flipped_pub = bytearray(self.key.pub)
+        flipped_pub[0] ^= 1
+        self.assertFalse(d.ed25519_verify(bytes(flipped_pub), valid_sig, b"", backend="libcrypto"))
+
+    def test_key_store_rejects_symlink_and_bad_name(self):
+        other = fx.TestKey(use_openssl=not HAVE_CRYPTO)
+        self.addCleanup(other.cleanup)
+        target = os.path.join(self._t, "ext.pub")
+        wr(target, f"ed25519 {base64.b64encode(other.pub).decode()}\n")
+        sym = os.path.join(self.keys_dir, other.key_id + ".pub")
+        os.symlink(target, sym)
+        self.assertEqual(self.code(d.load_keys, self.keys_dir), "corrupt")
+        os.remove(sym)
+        bad_name = os.path.join(self.keys_dir, "not-a-hex-keyid.pub")
+        wr(bad_name, f"ed25519 {base64.b64encode(other.pub).decode()}\n")
+        self.assertEqual(self.code(d.load_keys, self.keys_dir), "corrupt")
 
 
 class ApplyAndRollbackProtection(Env):
@@ -323,6 +349,59 @@ class ApplyAndRollbackProtection(Env):
         finally:
             os.close(fd)
 
+    def test_clock_skew_and_validity_exact_boundaries(self):
+        s = self.store()
+        # expires_ts == now is expired; now + 1 is accepted
+        self.assertEqual(self.code(s.apply, self.src(sequence=1, created=NOW - 10, expires=NOW)), "expired")
+        # created_ts == now + CLOCK_SKEW + 1 is not_yet_valid; == now + CLOCK_SKEW is accepted
+        self.assertEqual(
+            self.code(s.apply, self.src(sequence=1, created=NOW + d.CLOCK_SKEW + 1, expires=NOW + d.CLOCK_SKEW + 100)),
+            "not_yet_valid",
+        )
+        # validity > MAX_VALIDITY is bad_manifest; == MAX_VALIDITY is accepted
+        self.assertEqual(
+            self.code(s.apply, self.src(sequence=1, created=NOW, expires=NOW + d.MAX_VALIDITY + 1)),
+            "bad_manifest",
+        )
+        self.assertEqual(
+            s.apply(self.src(sequence=1, created=NOW, expires=NOW + d.MAX_VALIDITY))["sequence"],
+            1,
+        )
+        # exact CLOCK_SKEW back is allowed and keeps last_time monotonic; CLOCK_SKEW + 1 back is rejected
+        self.clock[0] = NOW - d.CLOCK_SKEW - 1
+        self.assertEqual(
+            self.code(s.apply, self.src(sequence=2, created=self.clock[0], expires=self.clock[0] + 60)),
+            "clock",
+        )
+        self.clock[0] = NOW - d.CLOCK_SKEW
+        self.assertEqual(
+            s.apply(self.src(sequence=2, created=self.clock[0] + d.CLOCK_SKEW, expires=self.clock[0] + d.CLOCK_SKEW + 60))["sequence"],
+            2,
+        )
+        self.assertEqual(s.load_state()["last_time"], NOW)
+
+    def test_builtin_fallback_rollback_and_replay_protection(self):
+        # First signed set fails health_check with builtin_fallback=True: rolls back to None, preserves highest_sequence
+        s_bad = self.store(
+            builtin_fallback=True,
+            health_check=lambda _p: (_ for _ in ()).throw(d.DefinitionsError("health_check_failed", "bad first set")),
+        )
+        self.assertEqual(self.code(s_bad.apply, self.src(sequence=1)), "health_check_failed")
+        st = s_bad.load_state()
+        self.assertEqual((st["active"], st["previous"], st["highest_sequence"], st["slots"]), (None, None, 1, {}))
+        self.assertFalse(os.path.lexists(os.path.join(self.root, "current")))
+        self.assertEqual(self.code(s_bad.active), "no_definitions")
+        # Replaying sequence 1 is still rejected; sequence 2 succeeds with healthy store
+        s_ok = self.store(builtin_fallback=True)
+        self.assertEqual(self.code(s_ok.apply, self.src(sequence=1)), "rollback")
+        self.assertEqual(s_ok.apply(self.src(sequence=2))["sequence"], 2)
+        # Manual rollback from the single active slot returns slot=None and preserves highest_sequence=2
+        rb = s_ok.rollback("manual-builtin")
+        self.assertEqual((rb["rolled_back"], rb["slot"], rb["from"]), (True, None, "A"))
+        self.assertEqual(s_ok.load_state()["highest_sequence"], 2)
+        self.assertFalse(os.path.lexists(os.path.join(self.root, "current")))
+        self.assertEqual(self.code(s_ok.apply, self.src(sequence=2)), "rollback")
+
 
 class TamperingAtRest(Env):
     def two(self):
@@ -377,6 +456,73 @@ class TamperingAtRest(Env):
         fresh = d.DefinitionStore(self.root, {"0" * 16: bytes(32)}, now=lambda: NOW)    # key store without our key
         self.assertEqual(self.code(fresh.active), "no_definitions")
         del s
+
+    def test_rollback_with_tampered_previous_slot(self):
+        s = self.two()
+        with open(os.path.join(self.root, "slots", "A", "hashes.json"), "ab") as f:
+            f.write(b" ")
+        before = rd(os.path.join(self.root, "state.json"), "r")
+        self.assertEqual(self.code(s.rollback, "manual"), "no_definitions")
+        self.assertEqual(rd(os.path.join(self.root, "state.json"), "r"), before)
+
+        s_fb = self.store(builtin_fallback=True)
+        rb = s_fb.rollback("fallback-after-tampered-prev")
+        self.assertEqual((rb["rolled_back"], rb["slot"], rb["from"]), (True, None, "B"))
+        self.assertEqual(s_fb.load_state()["highest_sequence"], 2)
+        self.assertFalse(os.path.lexists(os.path.join(self.root, "current")))
+
+    def test_key_rotation_revoking_newer_key_falls_back_to_previous_slot(self):
+        k2 = fx.TestKey(use_openssl=not HAVE_CRYPTO)
+        self.addCleanup(k2.cleanup)
+        k2.write_pub(self.keys_dir)
+        both_keys = d.load_keys(self.keys_dir)
+        s = d.DefinitionStore(self.root, both_keys, now=lambda: self.clock[0])
+        s.apply(self.src(sequence=1))
+        src2 = os.path.join(self._t, "src_k2")
+        fx.make_set(src2, k2, sequence=2)
+        s.apply(src2)
+        self.assertEqual(s.active()["manifest"]["sequence"], 2)
+
+        # Revoke k2: active() must fall back to slot A (signed by still-trusted k1) and keep highest_sequence=2
+        with open(os.path.join(self.keys_dir, k2.key_id + ".revoked"), "w", encoding="utf-8") as fh:
+            fh.write("revoked\n")
+        after_keys = d.load_keys(self.keys_dir)
+        s_after = d.DefinitionStore(self.root, after_keys, now=lambda: self.clock[0])
+        act = s_after.active()
+        self.assertEqual((act["slot"], act["manifest"]["sequence"], act["fell_back"]), ("A", 1, True))
+        self.assertEqual(s_after.load_state()["active"], "A")
+        self.assertEqual(s_after.load_state()["highest_sequence"], 2)
+        self.assertEqual(self.code(s_after.apply, self.src(sequence=2)), "rollback")
+
+    def test_loadable_is_readonly_and_handles_tampered_or_corrupt_state(self):
+        s = self.two()
+        self.assertEqual(s.loadable()["slot"], "B")
+        # Tamper active slot B: loadable() falls back to A without mutating state.json
+        with open(os.path.join(self.root, "slots", "B", "hashes.json"), "ab") as f:
+            f.write(b" ")
+        state_before = rd(os.path.join(self.root, "state.json"), "r")
+        self.assertEqual(s.loadable()["slot"], "A")
+        self.assertEqual(rd(os.path.join(self.root, "state.json"), "r"), state_before)
+        # Tamper previous slot A too: loadable() returns None
+        with open(os.path.join(self.root, "slots", "A", "hashes.json"), "ab") as f:
+            f.write(b" ")
+        self.assertIsNone(s.loadable())
+        # Corrupt state.json (symlink, duplicate keys, float, bool): loadable() and active() raise corrupt
+        state_path = os.path.join(self.root, "state.json")
+        for bad_raw in (
+            '{"v":1,"v":1,"active":"A","previous":null,"highest_sequence":1,"last_time":0,"slots":{}}',
+            '{"v":1,"active":"A","previous":null,"highest_sequence":1.5,"last_time":0,"slots":{}}',
+            '{"v":1,"active":"A","previous":null,"highest_sequence":true,"last_time":0,"slots":{}}',
+        ):
+            wr(state_path, bad_raw)
+            self.assertEqual(self.code(s.loadable), "corrupt")
+            self.assertEqual(self.code(s.active), "corrupt")
+        real_copy = os.path.join(self._t, "state_copy.json")
+        wr(real_copy, state_before)
+        os.remove(state_path)
+        os.symlink(real_copy, state_path)
+        self.assertEqual(self.code(s.loadable), "corrupt")
+        self.assertEqual(self.code(s.active), "corrupt")
 
 
 class AtomicityAndFaults(Env):

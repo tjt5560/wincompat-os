@@ -1,8 +1,12 @@
 # Desktop security status: test cases
 
-Status, 2026-12-22: `GetStatus`, `StatusChanged` and the self-check are implemented (contract 1.1). The unit and
-bus cases are in `security/scanner-proto/tests/test_desktop_status.py`, run by the security smoke test. The guest
-cases (A7, A8, L7, L11 in the guest, L16) wait for a later image. The fake cases are Shell's. They follow
+Status, 2026-12-23: `GetStatus`, `StatusChanged` and the self-check are implemented (contract 1.2). The unit,
+bus, and host pre-flight cases (including bus-activation denial for A7, shipped policy XML separation for A8,
+`StateDirectory=wcos-sec` / `0700` empty-dir startup for L16, and restart persistence with `detections_dropped=True`
+for L11) are in `security/scanner-proto/tests/test_desktop_status.py`, run by the security smoke test. Full
+live-guest runs are still required for real systemd activation (A7), real `wcos-user`/`wcos-app` system-bus calls
+(A8), `app-<id>.scope` grouping (L7), real `systemctl restart` persistence (L11), and booted `/var/lib/wcos-sec`
+ownership/mode (L16). The fake cases are Shell's. They follow
 [DN-0001](../design-notes/DN-0001-desktop-security-status.md).
 
 **Where:** *unit* is the service with a stub engine, *bus* is a private `dbus-daemon`, *fake* is a scripted broker for the
