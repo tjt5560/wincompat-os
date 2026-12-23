@@ -190,7 +190,11 @@ case("cli-usage-errors-exit-2", not usage_bad, repr(usage_bad))
 why = fake_unavailable()
 NAMES = ["step-clean-execs", "step-context-no-app-id", "step-malicious-no-exec", "step-not-in-scope-no-scan",
          "step-wrong-id-no-scan", "step-nested-cgroup-no-scan", "step-two-cgroup-lines-no-scan", "step-degraded-no-exec",
-         "step-swap-during-scan-blocks", "step-real-exec-closes-fds"]
+         "step-unscannable-no-exec", "step-error-no-exec", "step-dbus-access-denied-no-exec", "step-broker-timeout-no-exec",
+         "step-unreadable-state-no-exec", "step-malformed-verdict-no-exec", "step-wrong-type-verdict-no-exec",
+         "step-unknown-verdict-no-exec", "step-busy-twice-no-exec", "step-timeout-error-no-exec",
+         "step-engine-unavailable-no-exec", "step-swap-during-scan-blocks", "step-real-exec-closes-fds",
+         "step-broker-disconnect-no-exec"]
 exe = mkexe("clean.exe")
 cmd = ["/usr/bin/wine", exe, "x"]
 REQUIRE_DBUS = os.environ.get("WCOS_REQUIRE_DBUS") == "1"
@@ -247,6 +251,35 @@ else:
         rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"), bus_timeout=1)
         case("step-broker-timeout-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
 
+        off = fk.set("clean", "unreadable")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-unreadable-state-no-exec", rc == 126 and calls == [] and fk.scans(off) == [] and "wcos-run: blocked:" in err,
+             "rc=%s scans=%d %r" % (rc, len(fk.scans(off)), err))
+
+        off = fk.set("malformed", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-malformed-verdict-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("wrong-type", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-wrong-type-verdict-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("unknown-verdict", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-unknown-verdict-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("busy,busy", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-busy-twice-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("timeout", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-timeout-error-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
+        off = fk.set("engine-unavailable", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"))
+        case("step-engine-unavailable-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
+
         # the file is swapped while the fake answers Busy: refused, no retry, not exec'd
         sw = mkexe("swap.exe")
         off = fk.set("busy,clean")
@@ -280,6 +313,11 @@ else:
         fds = [x for x in p.stdout.split() if x.isdigit()]
         case("step-real-exec-closes-fds", p.returncode == 0 and len(fk.scans(off)) == 1 and set(fds) <= {"0", "1", "2", "3"},
              "rc=%d fds=%s err=%r" % (p.returncode, fds, p.stderr[-200:]))
+
+        # broker disconnects mid-scan without replying -> fail-closed exit 126, zero exec (run last as it stops fake)
+        off = fk.set("disconnect", "ok")
+        rc, calls, err = run_step(A, ["abc123", exe, "--"] + cmd, cgfile("abc123"), bus_timeout=3)
+        case("step-broker-disconnect-no-exec", rc == 126 and calls == [] and "wcos-run: blocked:" in err, "rc=%s %r" % (rc, err))
     finally:
         fk.stop()
 try:

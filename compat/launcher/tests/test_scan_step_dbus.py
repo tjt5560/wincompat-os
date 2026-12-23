@@ -54,7 +54,7 @@ if have:
     for req in (False, True):
         rc, out = run(hide=False, require=req)
         check("present-require-%d-passes" % req, rc == 0 and "test_scan_step: OK" in out
-              and "test_scan_step cases: 25 passed, 0 skipped, 0 failed" in out, "rc=%d %s" % (rc, out[-300:]))
+              and "test_scan_step cases: 33 passed, 0 skipped, 0 failed" in out, "rc=%d %s" % (rc, out[-300:]))
 else:
     print("DBUS-CASE present-runs: SKIP (dbus_next not installed here)")
 
