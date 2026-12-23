@@ -23,8 +23,10 @@ WCOS_RUN = "/usr/bin/wcos-run"
 HUNG = "/usr/lib/wcos/wcos-hung.exe"        # asks Wine whether an app's windows respond (compat/launcher/hung/)
 HUNG_WAIT = 15                              # seconds, then the answer is "can't tell"
 DATA = "/usr/share/wcos/compat_center.json"
+HWCHECK = "/run/wcos-hwcheck.json"
 DESKTOP_METADATA = None                     # optional path override; defaults to repo or /usr/lib/wcos/desktop_metadata.py
 _DESKTOP_METADATA_MOD = None
+_D3D_MOD = None
 WINDOW, LIMIT = 600, 2                      # a notice after 2 crashes within 10 minutes
 ASK = ("unstable", "not_working")
 BLOCKED = 126
@@ -272,7 +274,10 @@ def status(exe, now=time.time):
     asked = mine.get("asked") if isinstance(mine.get("asked"), str) else None
     noticed = mine.get("noticed") if isinstance(mine.get("noticed"), str) else None
     will_ask = app["status"] in ASK and not muted and asked != app["status"]
-    emit("status", app=app, prompt={
+    d3d_mod = _load_d3d()
+    d3d_sel = d3d_mod.select_d3d_backend(app if app.get("id") else None, hwcheck_path=HWCHECK)
+    d3d_info = {k: v for k, v in d3d_sel.items() if k != "env"}
+    emit("status", app=app, d3d=d3d_info, prompt={
         "will_ask": will_ask,
         "muted": muted,
         "asked_status": asked,
@@ -282,6 +287,24 @@ def status(exe, now=time.time):
         "crash_limit": LIMIT,
     })
     return 0
+
+
+def _load_d3d():
+    global _D3D_MOD
+    if _D3D_MOD is not None:
+        return _D3D_MOD
+    for path in (
+        os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos_d3d.py"),
+        "/usr/libexec/wcos/wcos_d3d.py",
+    ):
+        if os.path.isfile(path) and not os.path.islink(path):
+            spec = importlib.util.spec_from_file_location("wcos_d3d", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _D3D_MOD = mod
+                return mod
+    raise RuntimeError("wcos_d3d.py not found")
 
 
 def _load_desktop_metadata():

@@ -43,6 +43,8 @@ DEFAULTS = {
     "display": "none",            # "none": apps get no display. "wayland": the socket below, or the app doesn't open (DN-0003)
     "display_socket": "/run/wcos-app-display/wayland-0",
     "display_user": "wcos-user",  # the signed-in desktop account, which owns the socket and its folder
+    "hwcheck_path": "/run/wcos-hwcheck.json",
+    "compat_center_path": "/usr/share/wcos/compat_center.json",
 }
 ARG_MAX_COUNT, ARG_MAX_BYTES = 1024, 128 * 1024
 PATH_MAX = 4096
@@ -172,6 +174,20 @@ def scan_module():
     return _SCAN[0]
 
 
+_D3D = []
+
+
+def d3d_module():
+    """wcos_d3d.py from this program's own directory (root-owned /usr/libexec/wcos when installed)."""
+    if not _D3D:
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wcos_d3d.py")
+        spec = importlib.util.spec_from_file_location("wcos_d3d", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _D3D.append(mod)
+    return _D3D[0]
+
+
 def scan_context(plan, S):
     # No app_id: the broker derives it from the caller's cgroup (see wcos-scan-step).
     return {"exe_path": plan["exe"], "purpose": S.PURPOSE}
@@ -291,6 +307,11 @@ def validate_exe(path, conf, uid, owner_uids=None):
 # The caller never chooses the display (DN-0003). These are dropped whatever their value; make_plan sets
 # WAYLAND_DISPLAY itself. XDG_RUNTIME_DIR goes too: a desktop caller has its own folder there, not the app's.
 DISPLAY_VARS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR")
+# Caller never chooses Direct3D/DXVK overrides; make_plan selects them fail-closed from /run/wcos-hwcheck.json.
+D3D_VARS = (
+    "WINEDLLOVERRIDES", "WCOS_D3D_BACKEND", "WCOS_GPU_TIER", "WCOS_HWCHECK_PATH",
+    "DXVK_HUD", "DXVK_CONFIG_FILE", "DXVK_LOG_LEVEL", "DXVK_STATE_CACHE_PATH",
+)
 
 ENV_RULES = {
     "LANG": r"[A-Za-z0-9_.@\-]{1,64}",
@@ -306,7 +327,7 @@ def filter_env(pairs, conf, pw, prefix):
         if "=" not in item:
             raise Reject("bad-env", "malformed --env %r" % item)
         k, v = item.split("=", 1)
-        if k in DISPLAY_VARS:
+        if k in DISPLAY_VARS or k in D3D_VARS or k.startswith("DXVK_"):
             dropped.append(k)
             continue
         if "\0" in v or "\n" in v or len(v) > 4096:
@@ -403,6 +424,12 @@ def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
     display = app_display(conf, pw, plan_mode)
     if display:
         env["WAYLAND_DISPLAY"] = display
+    D = d3d_module()
+    app_meta = D.lookup_app_metadata(exe, conf["compat_center_path"])
+    d3d_sel = D.select_d3d_backend(app_meta, hwcheck_path=conf["hwcheck_path"])
+    if d3d_sel["dxvk_overrides_enabled"]:
+        env.update(d3d_sel["env"])
+    d3d_info = {k: v for k, v in d3d_sel.items() if k != "env"}
     ident = app_id(exe, conf)
     unit = "app-" + ident
     cg = "%s/%s.scope" % (conf["slice"], unit)
@@ -438,7 +465,7 @@ def make_plan(conf, pw, exe, cwd, env_pairs, args, plan_mode):
         "ok": True, "id": ident, "unit": unit + ".scope", "cgroup": cg, "level": 2,
         "exe": exe, "args": list(args), "cwd": cwd, "mode": mode,
         "uid": pw.pw_uid, "gid": pw.pw_gid, "user": pw.pw_name, "home": pw.pw_dir,
-        "prefix": prefix, "env": env, "dropped_env": dropped,
+        "prefix": prefix, "env": env, "dropped_env": dropped, "d3d": d3d_info,
         "wineserver_running": ws_running, "wineserver_cgroup": ws_cg, "scan_in_scope": scan_in_scope,
         "steps": [
             {"name": "wineserver", "skipped": ws_running, "argv": ws_argv},
@@ -485,6 +512,12 @@ def clean_env(plan):
     wd = e.get("WAYLAND_DISPLAY")
     if wd is not None and (not isinstance(wd, str) or not wd.startswith("/")):
         e.pop("WAYLAND_DISPLAY", None)
+    for k in list(e):
+        if k.startswith("DXVK_"):
+            e.pop(k, None)
+    if not plan.get("d3d", {}).get("dxvk_overrides_enabled"):
+        e.pop("WINEDLLOVERRIDES", None)
+        e.pop("WCOS_D3D_BACKEND", None)
     return e
 
 
