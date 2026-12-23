@@ -574,6 +574,33 @@ class Blocked(Case):
         self.assertTrue(isinstance(ev.get("file"), str) and ev["file"])
         self.assertNotEqual(rc, 0)
 
+    def test_dn0006_appdata_errors_emit_not_started_without_crash_count(self):
+        # Missing, read-only, unwritable, or full app-data must report not-started cleanly (no crash count),
+        # even if wcos-open's own state folder is simultaneously unwritable.
+        for tag, msg in (
+            ("app-data-missing", "app data folder /var/lib/wcos-app is missing or not mounted"),
+            ("app-data-readonly", "app data folder /var/lib/wcos-app/.wcos/prefix is read-only"),
+            ("app-data-unwritable", "app data folder /var/lib/wcos-app/.wcos/prefix is not writable"),
+            ("disk-full", "not enough disk space to set up Windows apps for this account"),
+        ):
+            self.runner('echo "wcos-run-helper: %s: %s" >&2; exit 1' % (tag, msg))
+            ev = self.cli("start", "--anyway", self.exe)
+            self.assertEqual(self.rc, 1)
+            self.assertEqual(ev, {"event": "not-started", "file": "Shaky App.exe", "code": 1})
+        # Also verify when XDG_STATE_HOME itself is unwritable (same broken app-data partition).
+        if os.geteuid() != 0:
+            ro_state = self.tmp / "ro-state"
+            ro_state.mkdir()
+            ro_state.chmod(0o555)
+            try:
+                with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(ro_state)}):
+                    self.runner('echo "wcos-run-helper: app-data-readonly: app data folder is read-only" >&2; exit 1')
+                    ev = self.cli("start", "--anyway", self.exe)
+                    self.assertEqual(self.rc, 1)
+                    self.assertEqual(ev, {"event": "not-started", "file": "Shaky App.exe", "code": 1})
+            finally:
+                ro_state.chmod(0o700)
+
     def test_file_name_is_cleaned(self):
         odd = self.tmp / "a\u202egpj\n.exe"
         odd.write_bytes(b"MZ")

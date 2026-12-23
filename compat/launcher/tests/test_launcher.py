@@ -1350,6 +1350,72 @@ with tempfile.TemporaryDirectory() as _sk:
         os.chmod(os.path.join(_tpl, "drive_c", "windows", "system32"), 0o755)
         os.chmod(os.path.join(_tpl, "system.reg"), 0o644)
 
+# --- 13. DN-0006 app-data mount edge cases (missing / read-only / unwritable home or prefix) ---
+import contextlib, io, types
+with tempfile.TemporaryDirectory(prefix="wcos-appdata-") as _ad:
+    _cgr_ad = os.path.join(_ad, "cg")
+    _orig_run_ad = H.subprocess.run
+    _orig_statvfs_ad = H.os.statvfs
+    _ws_started = []
+
+    def _rec_run_ad(*a, **kw):
+        _ws_started.append(a[0])
+        return types.SimpleNamespace(returncode=0)
+
+    def _run_ws_expect_fatal(home_dir, pref_dir, tag):
+        _ws_started.clear()
+        _buf = io.StringIO()
+        H.subprocess.run = _rec_run_ad
+        try:
+            with contextlib.redirect_stderr(_buf):
+                H.ensure_wineserver(
+                    {"steps": [{"argv": ["wineserver", "-p"]}], "wineserver_cgroup": "wcos.slice/none.scope",
+                     "uid": os.getuid(), "gid": os.getgid(), "user": "me", "home": home_dir, "prefix": pref_dir},
+                    {"cgroup_root": _cgr_ad},
+                )
+            _code = 0
+        except SystemExit as _e:
+            _code = _e.code
+        finally:
+            H.subprocess.run = _orig_run_ad
+        _err = _buf.getvalue()
+        check(_code == 1 and ("wcos-run-helper: %s:" % tag) in _err and _ws_started == [],
+              "DN-0006 %s: rc=%r ws=%r err=%r" % (tag, _code, _ws_started, _err))
+
+    # a) missing / unmounted app-data home
+    _run_ws_expect_fatal(os.path.join(_ad, "unmounted-home"), os.path.join(_ad, "unmounted-home", ".wcos", "prefix"), "app-data-missing")
+
+    # b) read-only filesystem (ST_RDONLY) on existing prefix with system.reg
+    _ro_home = os.path.join(_ad, "ro-home")
+    _ro_pref = os.path.join(_ro_home, ".wcos", "prefix")
+    os.makedirs(_ro_pref, exist_ok=True)
+    open(os.path.join(_ro_pref, "system.reg"), "w").write("WINE REGISTRY Version 2\n")
+    H.os.statvfs = lambda _p: types.SimpleNamespace(f_flag=getattr(os, "ST_RDONLY", 1))
+    try:
+        _run_ws_expect_fatal(_ro_home, _ro_pref, "app-data-readonly")
+    finally:
+        H.os.statvfs = _orig_statvfs_ad
+
+    # c) unwritable existing prefix and unwritable home (non-root)
+    if os.geteuid() != 0:
+        _uw_home = os.path.join(_ad, "uw-home")
+        _uw_pref = os.path.join(_uw_home, ".wcos", "prefix")
+        os.makedirs(_uw_pref, exist_ok=True)
+        open(os.path.join(_uw_pref, "system.reg"), "w").write("WINE REGISTRY Version 2\n")
+        os.chmod(_uw_pref, 0o555)
+        try:
+            _run_ws_expect_fatal(_uw_home, _uw_pref, "app-data-unwritable")
+        finally:
+            os.chmod(_uw_pref, 0o700)
+
+        _uw_home2 = os.path.join(_ad, "uw-home2")
+        os.makedirs(_uw_home2, exist_ok=True)
+        os.chmod(_uw_home2, 0o555)
+        try:
+            _run_ws_expect_fatal(_uw_home2, os.path.join(_uw_home2, ".wcos", "prefix"), "app-data-unwritable")
+        finally:
+            os.chmod(_uw_home2, 0o700)
+
 _hsrc = open(HELPER).read()
 check(_hsrc.index("os.setuid(plan[\"uid\"])\n            os.umask") < _hsrc.index("prepare_prefix(plan[\"prefix\"], tpl, wine_bin)\n            code = 0"),
       "as root the prefix template/skeleton is made only after dropping to the app user")

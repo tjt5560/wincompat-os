@@ -655,14 +655,35 @@ def prepare_prefix(prefix, template_dir=None, wine_bin=None):
     return "skeleton"
 
 
+def check_app_data_dir(home, prefix):
+    """Fail fast with a structured OSError when the DN-0006 app-data home or Wine prefix is missing,
+    unmounted, on a read-only filesystem, or not writable by the app user. Must run AS THE APP USER."""
+    if home and not os.path.isdir(home):
+        raise OSError(errno.ENOENT, "app data folder %s is missing or not mounted" % home)
+    target = prefix if (prefix and os.path.isdir(prefix)) else home
+    if not target:
+        return
+    try:
+        st = os.statvfs(target)
+        if st.f_flag & getattr(os, "ST_RDONLY", 1):
+            raise OSError(errno.EROFS, "app data folder %s is read-only" % target)
+    except OSError as e:
+        if e.errno == errno.EROFS:
+            raise
+    if not os.access(target, os.W_OK | os.X_OK):
+        raise OSError(errno.EACCES, "app data folder %s is not writable" % target)
+
+
 def ensure_prefix_skeleton(plan, conf=None):
     """prepare_prefix() in a child that has dropped to the app user (the prefix is the user's, so root never
     creates or follows anything in it). Without root (tests) it runs only if the plan's uid is our own."""
     tpl = (conf or {}).get("wine_prefix_template", DEFAULTS["wine_prefix_template"])
     wine_bin = (conf or {}).get("wine", DEFAULTS["wine"])
+    home = plan.get("home")
     if os.getuid() != 0:
         if plan["uid"] != os.getuid():
             return None
+        check_app_data_dir(home, plan["prefix"])
         return prepare_prefix(plan["prefix"], tpl, wine_bin)
     pid = os.fork()
     if pid == 0:
@@ -672,17 +693,36 @@ def ensure_prefix_skeleton(plan, conf=None):
             os.setgid(plan["gid"])
             os.setuid(plan["uid"])
             os.umask(0o022)
+            check_app_data_dir(home, plan["prefix"])
             prepare_prefix(plan["prefix"], tpl, wine_bin)
             code = 0
         except OSError as e:
-            code = 28 if e.errno == errno.ENOSPC else 1
+            if e.errno == errno.ENOSPC:
+                code = 28
+            elif e.errno == errno.EROFS:
+                code = 30
+            elif e.errno in (errno.EACCES, errno.EPERM):
+                code = 13
+            elif e.errno in (errno.ENOENT, errno.ENOTDIR) and home and not os.path.isdir(home):
+                code = 2
+            else:
+                code = 1
         except BaseException:
             pass
         os._exit(code)
     _, st = os.waitpid(pid, 0)
-    if os.WIFEXITED(st) and os.WEXITSTATUS(st) == 28:
-        raise OSError(errno.ENOSPC, "not enough disk space to set up Windows apps for this account")
-    return os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0
+    if os.WIFEXITED(st):
+        rc = os.WEXITSTATUS(st)
+        if rc == 28:
+            raise OSError(errno.ENOSPC, "not enough disk space to set up Windows apps for this account")
+        if rc == 30:
+            raise OSError(errno.EROFS, "app data folder %s is read-only" % (plan["prefix"] if os.path.isdir(plan["prefix"]) else home))
+        if rc == 13:
+            raise OSError(errno.EACCES, "app data folder %s is not writable" % (plan["prefix"] if os.path.isdir(plan["prefix"]) else home))
+        if rc == 2:
+            raise OSError(errno.ENOENT, "app data folder %s is missing or not mounted" % home)
+        return rc == 0
+    return False
 
 
 def ensure_wineserver(plan, conf):
@@ -692,14 +732,19 @@ def ensure_wineserver(plan, conf):
         return os.path.exists(procs) and bool(open(procs).read().strip())
     if up():
         return
-    # before the server starts: copy the pre-baked Wine prefix template if it matches `wine --version`,
-    # otherwise lay out the prefix skeleton so wineserver + wineboot -i can initialise it cleanly.
-    # Best effort, never fatal: if it cannot be done, Wine reports its own error on the launch.
+    # before the server starts: verify the app-data home/prefix is mounted and writable, then copy the
+    # pre-baked Wine prefix template if it matches `wine --version`, or lay out the prefix skeleton.
     try:
         ok = ensure_prefix_skeleton(plan, conf)
     except OSError as e:
         if e.errno == errno.ENOSPC:
             fatal("disk-full", e.strerror, 1)
+        if e.errno == errno.EROFS:
+            fatal("app-data-readonly", e.strerror, 1)
+        if e.errno in (errno.EACCES, errno.EPERM):
+            fatal("app-data-unwritable", e.strerror, 1)
+        if e.errno in (errno.ENOENT, errno.ENOTDIR) and plan.get("home") and not os.path.isdir(plan["home"]):
+            fatal("app-data-missing", e.strerror, 1)
         ok = False
     if ok is False:
         sys.stderr.write("wcos-run-helper: warning: could not prepare the Wine prefix %s as %s\n"
