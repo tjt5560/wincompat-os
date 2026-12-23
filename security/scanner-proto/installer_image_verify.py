@@ -59,7 +59,9 @@ REQUIRED_MANIFEST_KEYS = frozenset({
 })
 OPTIONAL_MANIFEST_KEYS = frozenset({
     "build_manifest_sha256",
+    "security_epoch",
 })
+MAX_SECURITY_EPOCH = (1 << 63) - 1
 ALLOWED_MANIFEST_KEYS = REQUIRED_MANIFEST_KEYS | OPTIONAL_MANIFEST_KEYS
 
 # Exact ADR-0005 required values for every immutable privacy/zero-egress default.
@@ -218,6 +220,11 @@ def _parse_manifest_json(raw: bytes) -> dict[str, Any]:
         bm = doc["build_manifest_sha256"]
         if not isinstance(bm, str) or not SHA256_RE.fullmatch(bm):
             raise InstallerTrustError("bad_manifest", "invalid build_manifest_sha256")
+
+    if "security_epoch" in doc:
+        ep = doc["security_epoch"]
+        if type(ep) is not int or ep < 1 or ep > MAX_SECURITY_EPOCH:
+            raise InstallerTrustError("bad_manifest", "security_epoch must be a positive integer")
 
     validate_privacy_defaults(doc["privacy_defaults"])
     return doc
@@ -411,6 +418,7 @@ def build_signed_image_manifest(
     sign_fn: Callable[[bytes], bytes],
     privacy_defaults: dict[str, Any] | None = None,
     build_manifest_sha256: str | None = None,
+    security_epoch: int | None = None,
 ) -> dict[str, Any]:
     """Hash bundle_dir/image_file and write signed manifest.json + manifest.sig atomically."""
     if not isinstance(image_version, str) or not VERSION_RE.fullmatch(image_version):
@@ -472,6 +480,10 @@ def build_signed_image_manifest(
         if not isinstance(build_manifest_sha256, str) or not SHA256_RE.fullmatch(build_manifest_sha256):
             raise InstallerTrustError("bad_manifest", "invalid build_manifest_sha256")
         doc["build_manifest_sha256"] = build_manifest_sha256
+    if security_epoch is not None:
+        if type(security_epoch) is not int or security_epoch < 1 or security_epoch > MAX_SECURITY_EPOCH:
+            raise InstallerTrustError("bad_manifest", "security_epoch must be a positive integer")
+        doc["security_epoch"] = security_epoch
 
     raw_manifest = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode("utf-8")
     sig = sign_fn(IMAGE_MANIFEST_DOMAIN + raw_manifest)
