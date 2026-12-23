@@ -45,6 +45,8 @@ def _make_fake_rootfs(
         "/usr/lib/wcos/security/wcos_open_gate.py": b"#!/usr/bin/env python3\n# fake open gate\n",
         "/etc/wcos/security/open-gate.json": json.dumps({"enabled": gate_enabled}).encode("utf-8"),
         "/usr/bin/wcos-open": b"#!/usr/bin/env python3\n# fake wcos-open\n",
+        "/usr/libexec/wcos/wcos_d3d.py": b"# fake wcos_d3d\n",
+        "/usr/libexec/wcos/wcos-run-helper": b"#!/usr/bin/env python3\n# fake wcos-run-helper\n",
         "/usr/lib/wcos/desktop_metadata.py": b"# fake desktop_metadata\n",
         "/usr/lib/wcos/gpu_tiers.py": b"# fake gpu_tiers\n",
         "/usr/lib/wcos/wcos-hung.exe": b"MZfake-hung-pe\n",
@@ -295,6 +297,42 @@ class ManifestGenerationTests(unittest.TestCase):
             target.unlink()
             with self.assertRaises(build_manifest.ManifestError):
                 build_manifest.build_manifest(rootfs=rootfs, git_rev="fe572c6")
+
+    def test_wcos_d3d_and_run_helper_tracked_and_fail_closed_on_missing_symlink_or_tamper(self) -> None:
+        for comp_name, guest_path in (
+            ("wcos-d3d", "/usr/libexec/wcos/wcos_d3d.py"),
+            ("wcos-run-helper", "/usr/libexec/wcos/wcos-run-helper"),
+        ):
+            with self.subTest(component=comp_name), tempfile.TemporaryDirectory() as td:
+                tmp = pathlib.Path(td)
+                rootfs = tmp / "rootfs"
+                payloads = _make_fake_rootfs(rootfs)
+                manifest_path = tmp / "test.img.manifest.json"
+                m = build_manifest.build_manifest(rootfs=rootfs, git_rev="248eb33")
+                entry = m["components"][comp_name]
+                self.assertEqual(entry["guest_path"], guest_path)
+                self.assertTrue(entry["present"])
+                self.assertEqual(entry["sha256"], _sha256(payloads[guest_path]))
+                self.assertEqual(entry["size_bytes"], len(payloads[guest_path]))
+
+                build_manifest.write_manifest_atomic(manifest_path, m)
+                self.assertEqual(build_manifest.verify_manifest(manifest_path, rootfs=rootfs), [])
+
+                target = rootfs / guest_path.lstrip("/")
+                target.write_bytes(b"# tampered component\n")
+                errs = build_manifest.verify_manifest(manifest_path, rootfs=rootfs)
+                self.assertTrue(any(comp_name in e and "sha256 mismatch" in e for e in errs), errs)
+
+                outside = tmp / "outside.py"
+                outside.write_bytes(b"# outside\n")
+                target.unlink()
+                target.symlink_to(outside)
+                with self.assertRaises(build_manifest.ManifestError):
+                    build_manifest.build_manifest(rootfs=rootfs, git_rev="248eb33")
+
+                target.unlink()
+                with self.assertRaises(build_manifest.ManifestError):
+                    build_manifest.build_manifest(rootfs=rootfs, git_rev="248eb33")
 
     def test_verify_detects_tampering_across_staged_components(self):
         with tempfile.TemporaryDirectory() as td:

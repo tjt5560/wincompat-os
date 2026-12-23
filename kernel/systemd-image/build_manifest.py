@@ -27,11 +27,13 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("desktop-metadata", "/usr/lib/wcos/desktop_metadata.py", True),
     ("gpu-tiers", "/usr/lib/wcos/gpu_tiers.py", True),
+    ("wcos-d3d", "/usr/libexec/wcos/wcos_d3d.py", True),
     ("wcos-explorer", "/usr/bin/wcos-explorer", False),
     ("wcos-hung", "/usr/lib/wcos/wcos-hung.exe", True),
     ("wcos-open", "/usr/bin/wcos-open", True),
     ("wcos-open-gate", "/usr/lib/wcos/security/wcos_open_gate.py", True),
     ("wcos-open-gate-config", "/etc/wcos/security/open-gate.json", True),
+    ("wcos-run-helper", "/usr/libexec/wcos/wcos-run-helper", True),
     ("wcos-shell", "/usr/libexec/wcos/wcos-shell", True),
 )
 
