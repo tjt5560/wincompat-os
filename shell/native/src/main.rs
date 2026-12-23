@@ -108,11 +108,27 @@ fn apply_bar_edge(bar: &gtk::ApplicationWindow, edge: Edge) {
     let thick = edge.thickness();
     bar.set_exclusive_zone(thick);
     if edge.vertical() {
+        bar.add_css_class("wcos-bar-vertical");
         bar.set_size_request(thick, -1);
         bar.set_default_size(thick, -1);
     } else {
+        bar.remove_css_class("wcos-bar-vertical");
         bar.set_size_request(-1, thick);
         bar.set_default_size(-1, thick);
+    }
+}
+
+fn apply_row_margins(row: &gtk::Box, vertical: bool) {
+    if vertical {
+        row.set_margin_start(2);
+        row.set_margin_end(2);
+        row.set_margin_top(6);
+        row.set_margin_bottom(6);
+    } else {
+        row.set_margin_start(6);
+        row.set_margin_end(6);
+        row.set_margin_top(0);
+        row.set_margin_bottom(0);
     }
 }
 
@@ -514,6 +530,7 @@ impl Shell {
         apply_bar_edge(&self.bar, edge);
 
         self.row.set_orientation(dir);
+        apply_row_margins(&self.row, vertical);
         self.start_text.set_visible(!vertical);
         self.pinned_box.set_orientation(dir);
         self.pinned_sep.set_orientation(dir);
@@ -755,8 +772,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         gtk::Orientation::Horizontal
     };
     let row = gtk::Box::new(dir, 4);
-    row.set_margin_start(6);
-    row.set_margin_end(6);
+    apply_row_margins(&row, vertical);
 
     let start_btn = gtk::Button::new();
     start_btn.set_widget_name("wcos-start-button");

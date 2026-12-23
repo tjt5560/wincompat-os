@@ -61,6 +61,9 @@ button.wcos-filter-active { background-color: alpha(@wcos_accent,0.20); border: 
 button.wcos-security-alert { background-color: alpha(@wcos_accent,0.20); border: 1px solid @wcos_line; font-weight: 600; }
 .wcos-pinned-btn { font-weight: 500; padding: 4px 10px; }
 .wcos-pinned-sep { background-color: alpha(@wcos_line,0.45); min-width: 1px; min-height: 1px; margin: 6px 2px; }
+window.wcos-bar-vertical .wcos-clock { padding: 4px 2px; font-size: 13px; }
+window.wcos-bar-vertical .wcos-security-btn { padding: 4px 3px; font-size: 12px; }
+window.wcos-bar-vertical .wcos-pinned-btn { padding: 4px 3px; font-size: 13px; }
 ";
 
 impl Theme {
@@ -210,6 +213,10 @@ mod tests {
             let css = t.css();
             assert!(css.contains(".wcos-security-btn"), "{t:?}");
             assert!(css.contains(".wcos-pinned-btn"), "{t:?}");
+            assert!(
+                css.contains("window.wcos-bar-vertical .wcos-clock"),
+                "{t:?}"
+            );
             assert!(css.contains("button.wcos-security-alert"), "{t:?}");
             assert!(css.contains("window.wcos-center"), "{t:?}");
             let p = t.palette();
