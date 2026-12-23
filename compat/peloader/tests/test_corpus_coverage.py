@@ -8,6 +8,7 @@ ROOT = os.path.abspath(os.path.join(PELOAD_DIR, "..", ".."))
 TOOL = os.path.join(PELOAD_DIR, "tools", "corpus_coverage.py")
 PELOAD = os.path.join(PELOAD_DIR, "build", "wcos-peload")
 FIXTURES = os.path.join(PELOAD_DIR, "fixtures", "bin")
+SYNTH = os.path.join(PELOAD_DIR, "build", "synth")
 CORPUS = os.path.join(ROOT, "compat", "apps", "corpus.toml")
 REPORT = os.path.join(ROOT, "docs", "compat", "PE_COVERAGE_REPORT.md")
 
@@ -85,6 +86,37 @@ def main():
         os.makedirs(empty_work)
         rc_skip = run_tool("--work", empty_work, "--corpus", mini_corpus, "--check", "--out", out_md)
         ok(rc_skip.returncode == 77, "--check returns 77 SKIP when no binaries are fetched")
+
+    # 1b. Synthetic PE directory tests (exports, forwarders, delay imports, TLS callbacks, bad dir)
+    synth_needed = ("exports64.exe", "delay64.exe", "tls64.exe", "bad_exports64.exe")
+    if all(os.path.isfile(os.path.join(SYNTH, fn)) for fn in synth_needed):
+        with tempfile.TemporaryDirectory() as td:
+            apps_dir = os.path.join(td, "apps")
+            os.makedirs(apps_dir)
+            for fn in synth_needed:
+                shutil.copy2(os.path.join(SYNTH, fn), os.path.join(apps_dir, fn))
+            synth_corpus = os.path.join(td, "corpus.toml")
+            open(synth_corpus, "w", encoding="utf-8").write(
+                '[[app]]\nid = "sx-exp"\nname = "Synth Exports"\nfile = "exports64.exe"\n\n'
+                '[[app]]\nid = "sx-dly"\nname = "Synth Delay"\nfile = "delay64.exe"\n\n'
+                '[[app]]\nid = "sx-tls"\nname = "Synth TLS"\nfile = "tls64.exe"\n\n'
+                '[[app]]\nid = "sx-bad"\nname = "Synth Bad Exports"\nfile = "bad_exports64.exe"\n'
+            )
+            rs = run_tool("--work", td, "--corpus", synth_corpus, "--json")
+            ok(rs.returncode == 0, "--json exits 0 on synthetic PE directory corpus")
+            sdata = json.loads(rs.stdout)
+            ss = sdata.get("summary", {})
+            sby = {a["id"]: a for a in sdata["apps"]}
+            ok(sby["sx-exp"]["exports"] >= 3 and sby["sx-exp"]["forwarders"] >= 1,
+               "synth exports64 reports exports=%r forwarders=%r" % (sby["sx-exp"]["exports"], sby["sx-exp"]["forwarders"]))
+            ok(sby["sx-dly"]["delay_imports"] >= 2 and sby["sx-dly"]["delay_implemented"] >= 1
+               and ss.get("total_delay_imports", 0) >= 2,
+               "synth delay64 reports delay_imports=%r delay_implemented=%r" % (
+                   sby["sx-dly"]["delay_imports"], sby["sx-dly"]["delay_implemented"]))
+            ok(sby["sx-tls"]["tls_callbacks"] >= 1,
+               "synth tls64 reports tls_callbacks=%r" % sby["sx-tls"]["tls_callbacks"])
+            ok(bool(sby["sx-bad"]["errors"]),
+               "synth bad_exports64 surfaces directory error=%r" % (sby["sx-bad"]["errors"],))
 
     # 2. Structural check on committed docs/compat/PE_COVERAGE_REPORT.md (always runs, even in CI)
     corpus = tomllib.load(open(CORPUS, "rb"))
