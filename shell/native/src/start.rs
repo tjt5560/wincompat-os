@@ -262,6 +262,7 @@ impl StartList {
         list.update_property(&[gtk::accessible::Property::Label("Apps")]);
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        crate::scroll::enable_smooth_scroll(&scroll, "start");
         scroll.set_child(Some(&list));
         scroll.set_vexpand(true);
 

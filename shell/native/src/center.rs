@@ -66,6 +66,7 @@ impl Center {
         list.set_placeholder(Some(&wrapped("wcos-app-note", "No apps to show")));
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        crate::scroll::enable_smooth_scroll(&scroll, "center");
         scroll.set_vexpand(true);
         scroll.set_child(Some(&list));
 

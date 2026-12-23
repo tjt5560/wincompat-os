@@ -6,6 +6,9 @@
 
 #[path = "../explorer.rs"]
 mod explorer;
+#[path = "../scroll.rs"]
+mod scroll;
+use wcos_shell::timing;
 
 use std::path::PathBuf;
 

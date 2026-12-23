@@ -26,6 +26,8 @@ pub mod settings;
 pub mod text;
 #[path = "theme.rs"]
 pub mod theme;
+#[path = "timing.rs"]
+pub mod timing;
 
 pub mod address;
 pub mod fsops;

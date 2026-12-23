@@ -22,12 +22,14 @@ mod launch;
 mod notice;
 mod pinned;
 mod ready;
+mod scroll;
 mod security_panel;
 mod security_status;
 mod settings;
 mod start;
 mod text;
 mod theme;
+mod timing;
 mod toplevels;
 mod windows;
 
@@ -612,6 +614,7 @@ impl Shell {
                     *me.pinned_ids.borrow_mut() = next.pinned;
                     me.rebuild_pinned();
                 }
+                scroll::apply_motion_setting(next.reduce_motion);
             });
         });
         *self.settings_watch.borrow_mut() = Some(monitor);

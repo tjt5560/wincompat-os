@@ -2,7 +2,7 @@
 //! Shell settings. The file is untrusted input: an unreadable or hostile file falls back to
 //! defaults per key and never stops the shell (M1_SPEC section 6, "Settings are validated input").
 //!
-//! Format: one `key = value` per line, `#` starts a comment. Used: `taskbar`, `theme`, `pinned`.
+//! Format: one `key = value` per line, `#` starts a comment. Used: `taskbar`, `theme`, `pinned`, `reduce_motion`.
 
 use crate::geometry::Edge;
 use crate::pinned;
@@ -16,6 +16,7 @@ pub struct Settings {
     pub taskbar: Edge,
     pub theme: Theme,
     pub pinned: Vec<String>,
+    pub reduce_motion: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +25,7 @@ impl Default for Settings {
             taskbar: Edge::Bottom,
             theme: Theme::Aurora,
             pinned: pinned::default_pinned_ids(),
+            reduce_motion: false,
         }
     }
 }
@@ -50,10 +52,23 @@ pub fn parse(text: &str) -> Settings {
                     s.pinned = ids;
                 }
             }
+            "reduce_motion" => {
+                if let Some(b) = parse_bool(value) {
+                    s.reduce_motion = b;
+                }
+            }
             _ => {}
         }
     }
     s
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "1" | "on" => Some(true),
+        "false" | "no" | "0" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 /// Apply an override such as the `WCOS_SHELL_EDGE` environment variable, if it is valid.
@@ -140,5 +155,14 @@ mod tests {
             .pinned,
             vec!["wcos-explorer.desktop"]
         );
+    }
+
+    #[test]
+    fn reduce_motion_defaults_and_validation() {
+        assert!(!parse("").reduce_motion);
+        assert!(parse("reduce_motion = true\n").reduce_motion);
+        assert!(parse("reduce_motion = YES # accessibility\n").reduce_motion);
+        assert!(!parse("reduce_motion = false\n").reduce_motion);
+        assert!(!parse("reduce_motion = maybe\n").reduce_motion);
     }
 }

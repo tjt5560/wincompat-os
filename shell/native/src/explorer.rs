@@ -26,7 +26,6 @@ use wcos_shell::fsops::{
 };
 use wcos_shell::settings;
 use wcos_shell::text::clean;
-use wcos_shell::theme::Theme;
 
 const WCOS_OPEN: &str = "/usr/bin/wcos-open";
 const APP_ID: &str = "org.wcos.Explorer";
@@ -133,10 +132,10 @@ pub struct Explorer {
     show_hidden: Cell<bool>,
 }
 
-fn theme_from_settings() -> Theme {
+fn load_shell_settings() -> settings::Settings {
     let path = glib::user_config_dir().join("wcos").join("shell.conf");
     let text = fs::read_to_string(path).unwrap_or_default();
-    settings::parse(&text).theme
+    settings::parse(&text)
 }
 
 fn human_size(bytes: u64) -> String {
@@ -226,7 +225,8 @@ fn button(label: &str, tip: &str) -> gtk::Button {
 
 impl Explorer {
     pub fn build(app: &gtk::Application, start: Option<PathBuf>) -> Rc<Explorer> {
-        let theme = theme_from_settings();
+        let shell_settings = load_shell_settings();
+        let theme = shell_settings.theme;
         let provider = gtk::CssProvider::new();
         provider.load_from_string(&format!(
             "{}\n{}",
@@ -249,6 +249,7 @@ impl Explorer {
             if let Some(gtk_settings) = gtk::Settings::default() {
                 gtk_settings.set_gtk_application_prefer_dark_theme(theme.is_dark());
             }
+            crate::scroll::apply_motion_setting(shell_settings.reduce_motion);
         }
 
         let win = gtk::ApplicationWindow::builder()
@@ -309,10 +310,12 @@ impl Explorer {
             .hexpand(true)
             .vexpand(true)
             .build();
+        crate::scroll::enable_smooth_scroll(&scrolled, "files");
         let side = gtk::ScrolledWindow::builder()
             .child(&places)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
+        crate::scroll::enable_smooth_scroll(&side, "places");
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&side);
         body.append(&scrolled);
