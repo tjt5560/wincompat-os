@@ -6,6 +6,7 @@
 //! - Taskbar screen edge (Bottom, Top, Left, Right) applied immediately
 //! - Taskbar combine-buttons toggle (preserving pinned apps and order)
 //! - Start menu Recommended section toggle and recent-files privacy switch + clear
+//! - Web search provider selector (P9: off by default, neutral alphabetical list, Custom URL)
 //! - Reduce motion toggle
 //! - Reset to defaults button
 //!
@@ -21,6 +22,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 use crate::geometry::Edge;
+use crate::search_provider::{self, SearchProvider, BUILTIN_PROVIDERS};
 use crate::settings::{self, Settings};
 use crate::start::small_label;
 use crate::theme::Theme;
@@ -42,6 +44,42 @@ pub fn edge_display_name(e: Edge) -> &'static str {
         Edge::Left => "Left",
         Edge::Right => "Right",
     }
+}
+
+pub fn provider_dropdown_labels() -> Vec<&'static str> {
+    let mut labels = Vec::with_capacity(BUILTIN_PROVIDERS.len() + 2);
+    labels.push("None (off)");
+    for p in BUILTIN_PROVIDERS {
+        labels.push(p.name);
+    }
+    labels.push("Custom URL");
+    labels
+}
+
+pub fn custom_dropdown_index() -> u32 {
+    (BUILTIN_PROVIDERS.len() + 1) as u32
+}
+
+pub fn provider_to_dropdown_index(provider: &SearchProvider) -> u32 {
+    match provider {
+        SearchProvider::None => 0,
+        SearchProvider::Builtin(id) => BUILTIN_PROVIDERS
+            .iter()
+            .position(|p| p.id == *id)
+            .map(|i| (i + 1) as u32)
+            .unwrap_or(0),
+        SearchProvider::Custom(_) => custom_dropdown_index(),
+    }
+}
+
+pub fn dropdown_index_to_builtin(idx: u32) -> Option<SearchProvider> {
+    if idx == 0 {
+        return Some(SearchProvider::None);
+    }
+    let bi = (idx as usize).checked_sub(1)?;
+    BUILTIN_PROVIDERS
+        .get(bi)
+        .map(|p| SearchProvider::Builtin(p.id))
 }
 
 pub fn should_close_on_key(key: gdk::Key) -> bool {
@@ -86,6 +124,9 @@ pub struct PersonalizationPanel {
     recommended_switch: gtk::Switch,
     hide_recent_switch: gtk::Switch,
     reduce_motion_switch: gtk::Switch,
+    search_dropdown: gtk::DropDown,
+    custom_search_row: gtk::Box,
+    custom_search_entry: gtk::Entry,
     status_label: gtk::Label,
     settings_path: PathBuf,
     data_dir: PathBuf,
@@ -185,7 +226,35 @@ impl PersonalizationPanel {
         )]);
         body.append(&clear_btn);
 
-        // 5. Accessibility / motion
+        // 5. Web search provider (P9: off by default, neutral alphabetical list + Custom URL)
+        body.append(&section_heading("Web search"));
+        body.append(&plain_label(
+            "wcos-center-note",
+            "Start always searches apps, settings, and files on this computer first. Web search is off until you choose a provider.",
+        ));
+        let provider_labels = provider_dropdown_labels();
+        let search_dropdown = gtk::DropDown::from_strings(&provider_labels);
+        search_dropdown.set_halign(gtk::Align::Start);
+        search_dropdown.update_property(&[gtk::accessible::Property::Label("Web search provider")]);
+        body.append(&search_dropdown);
+
+        let custom_search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let custom_search_entry = gtk::Entry::new();
+        custom_search_entry.set_hexpand(true);
+        custom_search_entry.set_placeholder_text(Some("example.org/search?q=%s (HTTPS only)"));
+        custom_search_entry.update_property(&[gtk::accessible::Property::Label(
+            "Custom search URL template",
+        )]);
+        let custom_apply_btn = gtk::Button::with_label("Apply");
+        custom_apply_btn.update_property(&[gtk::accessible::Property::Label(
+            "Apply custom search provider",
+        )]);
+        custom_search_row.append(&custom_search_entry);
+        custom_search_row.append(&custom_apply_btn);
+        custom_search_row.set_visible(false);
+        body.append(&custom_search_row);
+
+        // 6. Accessibility / motion
         body.append(&section_heading("Motion"));
         let (motion_row, reduce_motion_switch) = switch_row(
             "Reduce motion",
@@ -193,7 +262,7 @@ impl PersonalizationPanel {
         );
         body.append(&motion_row);
 
-        // 6. Reset to defaults (P10)
+        // 7. Reset to defaults (P10)
         body.append(&section_heading("Defaults"));
         let reset_btn = gtk::Button::with_label("Reset to defaults");
         reset_btn.set_halign(gtk::Align::Start);
@@ -231,6 +300,9 @@ impl PersonalizationPanel {
             recommended_switch,
             hide_recent_switch,
             reduce_motion_switch,
+            search_dropdown,
+            custom_search_row,
+            custom_search_entry,
             status_label,
             settings_path,
             data_dir,
@@ -310,6 +382,54 @@ impl PersonalizationPanel {
                 });
         }
 
+        // Wire Web search provider dropdown & Custom URL (P9)
+        {
+            let weak = Rc::downgrade(&panel);
+            panel.search_dropdown.connect_selected_notify(move |dd| {
+                let Some(p) = weak.upgrade() else {
+                    return;
+                };
+                if p.syncing.get() {
+                    return;
+                }
+                let idx = dd.selected();
+                if idx == custom_dropdown_index() {
+                    p.custom_search_row.set_visible(true);
+                    p.status_label
+                        .set_text("Enter an HTTPS host and path containing %s, then click Apply.");
+                    p.custom_search_entry.grab_focus();
+                } else if let Some(prov) = dropdown_index_to_builtin(idx) {
+                    p.custom_search_row.set_visible(false);
+                    p.update_setting(move |s| s.search_provider = prov);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&panel);
+            let apply_custom = Rc::new(move || {
+                let Some(p) = weak.upgrade() else {
+                    return;
+                };
+                let raw = p.custom_search_entry.text();
+                match search_provider::parse_custom_template(&raw) {
+                    Some(tpl) => {
+                        p.custom_search_entry.set_text(&tpl);
+                        p.update_setting(move |s| s.search_provider = SearchProvider::Custom(tpl));
+                    }
+                    None => {
+                        p.status_label.set_text(
+                            "Enter a valid HTTPS host and path containing %s for the query.",
+                        );
+                    }
+                }
+            });
+            let cb1 = apply_custom.clone();
+            custom_apply_btn.connect_clicked(move |_| cb1());
+            panel
+                .custom_search_entry
+                .connect_activate(move |_| apply_custom());
+        }
+
         // Wire Clear recent files history (P5)
         {
             let weak = Rc::downgrade(&panel);
@@ -365,6 +485,17 @@ impl PersonalizationPanel {
         self.recommended_switch.set_active(s.show_recommended);
         self.hide_recent_switch.set_active(s.hide_recent_files);
         self.reduce_motion_switch.set_active(s.reduce_motion);
+        self.search_dropdown
+            .set_selected(provider_to_dropdown_index(&s.search_provider));
+        match &s.search_provider {
+            SearchProvider::Custom(tpl) => {
+                self.custom_search_entry.set_text(tpl);
+                self.custom_search_row.set_visible(true);
+            }
+            _ => {
+                self.custom_search_row.set_visible(false);
+            }
+        }
         self.syncing.set(false);
     }
 
@@ -409,5 +540,31 @@ mod tests {
         assert!(should_close_on_key(gdk::Key::Escape));
         assert!(!should_close_on_key(gdk::Key::Return));
         assert!(!should_close_on_key(gdk::Key::Tab));
+    }
+
+    #[test]
+    fn search_provider_dropdown_is_neutral_and_maps_all_states() {
+        let labels = provider_dropdown_labels();
+        assert_eq!(labels.first().copied(), Some("None (off)"));
+        assert_eq!(labels.last().copied(), Some("Custom URL"));
+        assert_eq!(labels.len(), BUILTIN_PROVIDERS.len() + 2);
+        assert_eq!(provider_to_dropdown_index(&SearchProvider::None), 0);
+        assert_eq!(dropdown_index_to_builtin(0), Some(SearchProvider::None));
+        for (i, p) in BUILTIN_PROVIDERS.iter().enumerate() {
+            let idx = (i + 1) as u32;
+            assert_eq!(
+                provider_to_dropdown_index(&SearchProvider::Builtin(p.id)),
+                idx
+            );
+            assert_eq!(
+                dropdown_index_to_builtin(idx),
+                Some(SearchProvider::Builtin(p.id))
+            );
+        }
+        assert_eq!(
+            provider_to_dropdown_index(&SearchProvider::Custom("example.org/?q=%s".into())),
+            custom_dropdown_index()
+        );
+        assert!(dropdown_index_to_builtin(custom_dropdown_index()).is_none());
     }
 }

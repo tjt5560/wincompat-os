@@ -19,6 +19,7 @@ use crate::events::StatusReport;
 use crate::launch::Launcher;
 use crate::local_files;
 use crate::personalize;
+use crate::search_provider::{self, SearchProvider};
 use crate::security_panel;
 use crate::text::clean;
 use wcos_shell::registry::{self, RegisteredApp};
@@ -28,6 +29,8 @@ const CENTER_ID: &str = "/compatibility-center";
 const SECURITY_ID: &str = "/security-status";
 const PERSONALIZATION_ID: &str = "/personalization";
 const FILES_FALLBACK_ID: &str = "/files-builtin";
+/// Sentinel index for Start's optional P9 web search row (only present when a provider is chosen).
+const WEB_ROW_SENTINEL: usize = usize::MAX;
 const MAX_NAME_CHARS: usize = 80;
 
 pub struct StartList {
@@ -44,6 +47,7 @@ pub struct StartList {
     /// An app was added or removed since the list was read.
     stale: Cell<bool>,
     hide_recent_files: Cell<bool>,
+    search_provider: Rc<RefCell<SearchProvider>>,
     launcher: Rc<Launcher>,
     open_security: Box<dyn Fn()>,
     open_personalization: Box<dyn Fn()>,
@@ -140,6 +144,8 @@ fn personalization_app() -> App {
             "appearance",
             "privacy",
             "motion",
+            "search",
+            "web",
         ]
         .map(String::from)
         .into(),
@@ -265,6 +271,7 @@ impl StartList {
         open_security: impl Fn() + 'static,
         open_personalization: impl Fn() + 'static,
         hide_recent_files: bool,
+        initial_search_provider: SearchProvider,
         opened: impl Fn() + 'static,
     ) -> Rc<StartList> {
         let search = gtk::SearchEntry::new();
@@ -275,6 +282,8 @@ impl StartList {
         let apps: Rc<RefCell<Vec<Indexed>>> = Rc::default();
         let records: Rc<RefCell<Option<Records>>> = Rc::default();
         let statuses: Rc<RefCell<HashMap<String, StatusReport>>> = Rc::default();
+        let search_provider: Rc<RefCell<SearchProvider>> =
+            Rc::new(RefCell::new(initial_search_provider));
         let model = gio::ListStore::new::<glib::BoxedAnyObject>();
         let chosen = gtk::SingleSelection::new(Some(model.clone()));
         let factory = gtk::SignalListItemFactory::new();
@@ -290,7 +299,13 @@ impl StartList {
             item.set_child(Some(&row));
         });
         {
-            let (apps, records, statuses) = (apps.clone(), records.clone(), statuses.clone());
+            let (apps, records, statuses, search_provider, search_for_bind) = (
+                apps.clone(),
+                records.clone(),
+                statuses.clone(),
+                search_provider.clone(),
+                search.clone(),
+            );
             factory.connect_bind(move |_, item| {
                 let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                     return;
@@ -301,8 +316,36 @@ impl StartList {
                 ) else {
                     return;
                 };
+                let idx = *obj.borrow::<usize>();
+                if idx == WEB_ROW_SENTINEL {
+                    let q = search_for_bind.text();
+                    let label = search_provider
+                        .borrow()
+                        .web_row_label(&q)
+                        .unwrap_or_default();
+                    let lines = [
+                        Some(label),
+                        Some("Opens in your default web browser when you press Enter.".to_string()),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ];
+                    let mut child = row.first_child();
+                    for line in &lines {
+                        let Some(l) = child.and_downcast::<gtk::Label>() else {
+                            return;
+                        };
+                        l.set_visible(line.is_some());
+                        l.set_text(line.as_deref().unwrap_or(""));
+                        child = l.next_sibling();
+                    }
+                    let all: Vec<&str> = lines.iter().flatten().map(String::as_str).collect();
+                    item.set_accessible_label(&all.join(", "));
+                    return;
+                }
                 let apps = apps.borrow();
-                let Some(entry) = apps.get(*obj.borrow::<usize>()) else {
+                let Some(entry) = apps.get(idx) else {
                     return;
                 };
                 let statuses = statuses.borrow();
@@ -374,6 +417,7 @@ impl StartList {
             statuses,
             stale: Cell::new(true),
             hide_recent_files: Cell::new(hide_recent_files),
+            search_provider,
             launcher,
             open_security: Box::new(open_security),
             open_personalization: Box::new(open_personalization),
@@ -438,6 +482,14 @@ impl StartList {
         }
     }
 
+    /// Update P9 web search provider immediately (no restart, applies live to open Start).
+    pub fn set_search_provider(&self, provider: SearchProvider) {
+        if *self.search_provider.borrow() != provider {
+            *self.search_provider.borrow_mut() = provider;
+            self.show_matches();
+        }
+    }
+
     /// Get ready to be shown: an empty search and the apps as they are now.
     pub fn refresh(&self) {
         if self.stale.replace(false) {
@@ -494,8 +546,17 @@ impl StartList {
     fn show_matches(&self) {
         let query = self.search.text();
         let hits = apps::search(&self.apps.borrow(), &query);
-        let rows: Vec<glib::BoxedAnyObject> =
+        let mut rows: Vec<glib::BoxedAnyObject> =
             hits.into_iter().map(glib::BoxedAnyObject::new).collect();
+        // P8/P9: local results always come first; the web row exists only when the user chose a provider.
+        if self
+            .search_provider
+            .borrow()
+            .web_row_label(&query)
+            .is_some()
+        {
+            rows.push(glib::BoxedAnyObject::new(WEB_ROW_SENTINEL));
+        }
         self.model.splice(0, self.model.n_items(), &rows);
         if rows.is_empty() {
             self.say(if self.apps.borrow().is_empty() {
@@ -520,8 +581,20 @@ impl StartList {
         let Some(obj) = self.model.item(pos).and_downcast::<glib::BoxedAnyObject>() else {
             return false;
         };
+        let idx = *obj.borrow::<usize>();
+        if idx == WEB_ROW_SENTINEL {
+            let query = self.search.text();
+            let Some(url) = self.search_provider.borrow().build_url(&query) else {
+                return false;
+            };
+            if !search_provider::open_web_url(&url) {
+                self.say("No web browser is available to open that search.");
+                return false;
+            }
+            return true;
+        }
         let apps = self.apps.borrow();
-        let Some(entry) = apps.get(*obj.borrow::<usize>()) else {
+        let Some(entry) = apps.get(idx) else {
             return false;
         };
         if entry.app.id == CENTER_ID {

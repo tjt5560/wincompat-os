@@ -7,7 +7,7 @@
 //! `wcos-shell`                start the taskbar (single instance on the session bus)
 //! `wcos-shell --toggle-start` open or close Start in the running instance
 //!
-//! Not finished: settings and files in search, tray, calendar.
+//! Not finished: tray, calendar.
 #![forbid(unsafe_code)]
 
 mod apps;
@@ -25,6 +25,7 @@ mod personalize;
 mod pinned;
 mod ready;
 mod scroll;
+mod search_provider;
 mod security_panel;
 mod security_status;
 mod settings;
@@ -464,6 +465,7 @@ impl Shell {
             move || me_sec.show_security(),
             move || me_pers.show_personalization(),
             self.current_settings.borrow().hide_recent_files,
+            self.current_settings.borrow().search_provider.clone(),
             move || me.close_start(),
         );
         list.root.set_margin_start(10);
@@ -621,6 +623,7 @@ impl Shell {
         scroll::apply_motion_setting(next.reduce_motion);
         if let Some(l) = self.start_list.borrow().as_ref() {
             l.set_hide_recent_files(next.hide_recent_files);
+            l.set_search_provider(next.search_provider.clone());
         }
         if from_disk {
             if let Some(p) = self.personalize_panel.borrow().as_ref() {

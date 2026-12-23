@@ -4,7 +4,7 @@
 //!
 //! Format: one `key = value` per line, `#` starts a comment.
 //! Keys: `taskbar`, `theme`, `pinned`, `reduce_motion`, `combine_buttons`,
-//! `show_recommended`, `hide_recent_files`.
+//! `show_recommended`, `hide_recent_files`, `search_provider`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -12,6 +12,7 @@ use std::path::Path;
 
 use crate::geometry::Edge;
 use crate::pinned;
+use crate::search_provider::SearchProvider;
 use crate::theme::Theme;
 
 /// Largest settings file read, in bytes. Anything longer is ignored as a whole.
@@ -29,6 +30,8 @@ pub struct Settings {
     pub show_recommended: bool,
     /// P5: "never show recent files anywhere" privacy switch.
     pub hide_recent_files: bool,
+    /// P9: user-chosen web search provider (off by default).
+    pub search_provider: SearchProvider,
 }
 
 impl Default for Settings {
@@ -41,6 +44,7 @@ impl Default for Settings {
             combine_buttons: true,
             show_recommended: false,
             hide_recent_files: false,
+            search_provider: SearchProvider::None,
         }
     }
 }
@@ -56,6 +60,10 @@ impl Settings {
         out.push_str(&format!("combine_buttons = {}\n", self.combine_buttons));
         out.push_str(&format!("show_recommended = {}\n", self.show_recommended));
         out.push_str(&format!("hide_recent_files = {}\n", self.hide_recent_files));
+        out.push_str(&format!(
+            "search_provider = {}\n",
+            self.search_provider.to_setting_value()
+        ));
         out
     }
 }
@@ -100,6 +108,11 @@ pub fn parse(text: &str) -> Settings {
             "hide_recent_files" => {
                 if let Some(b) = parse_bool(value) {
                     s.hide_recent_files = b;
+                }
+            }
+            "search_provider" => {
+                if let Some(p) = SearchProvider::parse_setting(value) {
+                    s.search_provider = p;
                 }
             }
             _ => {}
@@ -314,6 +327,7 @@ unknown_key = anything
             combine_buttons: false,
             show_recommended: true,
             hide_recent_files: true,
+            search_provider: SearchProvider::Builtin("ddg"),
         };
         assert_eq!(parse(&custom.serialize()), custom);
 
@@ -342,5 +356,32 @@ unknown_key = anything
         assert!(path.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_provider_defaults_off_roundtrips_and_rejects_hostile() {
+        assert_eq!(parse("").search_provider, SearchProvider::None);
+        let s = parse("search_provider = ddg\n");
+        assert_eq!(s.search_provider, SearchProvider::Builtin("ddg"));
+        assert_eq!(parse(&s.serialize()), s);
+
+        let c = parse("search_provider = custom:example.org/search?q=%s\n");
+        assert_eq!(
+            c.search_provider,
+            SearchProvider::Custom("example.org/search?q=%s".into())
+        );
+        assert_eq!(parse(&c.serialize()), c);
+
+        for bad in [
+            "search_provider = bogus",
+            "search_provider = custom:javascript:alert(%s)",
+            "search_provider = custom:example.org/no-placeholder",
+        ] {
+            assert_eq!(
+                parse(bad).search_provider,
+                SearchProvider::None,
+                "{bad:?} should fall back to None"
+            );
+        }
     }
 }

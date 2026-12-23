@@ -20,6 +20,8 @@ pub mod json;
 pub mod pinned;
 #[path = "registry.rs"]
 pub mod registry;
+#[path = "search_provider.rs"]
+pub mod search_provider;
 #[path = "security_status.rs"]
 pub mod security_status;
 #[path = "settings.rs"]
