@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Generate and verify reproducible build manifests for WCOS desktop images.
+"""Generate and verify reproducible build manifests and input pins for WCOS desktop images.
 
 Records SHA-256 hashes and sizes for staged desktop components (wcos-shell,
 wcos-explorer, wcos-open-gate, open-gate.json, wcos-open, wcos-hung.exe),
@@ -15,12 +15,14 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import stat
 import sys
 import tempfile
 from typing import Any
 
 SCHEMA_VERSION = 1
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("wcos-explorer", "/usr/bin/wcos-explorer", False),
@@ -33,7 +35,7 @@ COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
 
 
 class ManifestError(RuntimeError):
-    """Raised when a manifest input is missing, unsafe, or fails verification."""
+    """Raised when a manifest or pin input is missing, unsafe, or fails verification."""
 
 
 def _validate_source_name(name: str, label: str) -> str:
@@ -42,6 +44,13 @@ def _validate_source_name(name: str, label: str) -> str:
     if "/" in name or "\\" in name or name in (".", ".."):
         raise ManifestError(f"unsafe {label} source name: {name!r}")
     return name
+
+
+def _validate_sha256(value: str, label: str) -> str:
+    norm = value.strip().lower()
+    if not SHA256_RE.fullmatch(norm):
+        raise ManifestError(f"invalid sha256 for {label}: {value!r}")
+    return norm
 
 
 def _open_regular_nofollow(path: pathlib.Path) -> tuple[int, os.stat_result]:
@@ -118,6 +127,154 @@ def _parse_flag(value: str, name: str) -> bool:
     if value in ("1", "true", "True"):
         return True
     raise ManifestError(f"invalid boolean flag for {name}: {value!r}")
+
+
+def load_pins(pins_path: pathlib.Path) -> dict[str, Any]:
+    if pins_path.is_symlink():
+        raise ManifestError(f"pins path must not be a symlink: {pins_path}")
+    fd, _ = _open_regular_nofollow(pins_path)
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            data = json.loads(fh.read().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ManifestError(f"cannot parse pins file {pins_path}: {exc}") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
+        raise ManifestError(f"unsupported pins schema_version in {pins_path}")
+    shell_rev = data.get("shell_rev")
+    if not isinstance(shell_rev, str) or not shell_rev:
+        raise ManifestError(f"missing shell_rev in {pins_path}")
+    for key in ("wcos-shell", "wcos-explorer"):
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            raise ManifestError(f"missing {key} pin in {pins_path}")
+        fname = entry.get("filename")
+        if not isinstance(fname, str) or not fname:
+            raise ManifestError(f"missing {key}.filename in {pins_path}")
+        _validate_source_name(fname, key)
+        _validate_sha256(str(entry.get("sha256", "")), f"{key}.sha256")
+        size = entry.get("size_bytes")
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            raise ManifestError(f"invalid {key}.size_bytes in {pins_path}")
+    return data
+
+
+def check_inputs(
+    shell_bin: pathlib.Path,
+    *,
+    explorer_bin: pathlib.Path | None = None,
+    pins_path: pathlib.Path | None = None,
+    shell_sha256: str = "",
+    explorer_sha256: str = "",
+    require_pinned: bool = False,
+) -> dict[str, str]:
+    pins = load_pins(pins_path) if pins_path is not None else None
+    if require_pinned and pins is None:
+        raise ManifestError("--require-pinned requires --pins")
+
+    if shell_bin.is_symlink():
+        raise ManifestError(f"wcos-shell input must not be a symlink: {shell_bin}")
+    shell_sha, shell_size, _ = _hash_regular_file(shell_bin)
+
+    exp_sha = "none"
+    exp_size = 0
+    if explorer_bin is not None:
+        if explorer_bin.is_symlink():
+            raise ManifestError(f"wcos-explorer input must not be a symlink: {explorer_bin}")
+        exp_sha, exp_size, _ = _hash_regular_file(explorer_bin)
+    elif require_pinned:
+        raise ManifestError("pinned desktop build requires WCOS_EXPLORER_BIN")
+
+    if shell_sha256:
+        want = _validate_sha256(shell_sha256, "--shell-sha256")
+        if shell_sha != want:
+            raise ManifestError(f"wcos-shell sha256 mismatch: got {shell_sha}, expected {want}")
+    if explorer_sha256:
+        if explorer_bin is None:
+            raise ManifestError("--explorer-sha256 set but no --explorer-bin provided")
+        want = _validate_sha256(explorer_sha256, "--explorer-sha256")
+        if exp_sha != want:
+            raise ManifestError(f"wcos-explorer sha256 mismatch: got {exp_sha}, expected {want}")
+
+    pins_rev = pins["shell_rev"] if pins is not None else "none"
+    pins_status = "custom"
+
+    if pins is not None:
+        ps = pins["wcos-shell"]
+        pe = pins["wcos-explorer"]
+        shell_matches_name = shell_bin.name == ps["filename"]
+        exp_matches_name = explorer_bin is not None and explorer_bin.name == pe["filename"]
+
+        if shell_matches_name or require_pinned:
+            if shell_bin.name != ps["filename"]:
+                raise ManifestError(
+                    f"wcos-shell input {shell_bin.name!r} does not match pinned {ps['filename']!r}"
+                )
+            if shell_sha != ps["sha256"].lower():
+                raise ManifestError(
+                    f"wcos-shell pin sha256 mismatch for {shell_bin.name}: got {shell_sha}, pinned {ps['sha256']}"
+                )
+            if shell_size != ps["size_bytes"]:
+                raise ManifestError(
+                    f"wcos-shell pin size mismatch for {shell_bin.name}: got {shell_size}, pinned {ps['size_bytes']}"
+                )
+
+        if exp_matches_name or require_pinned:
+            assert explorer_bin is not None
+            if explorer_bin.name != pe["filename"]:
+                raise ManifestError(
+                    f"wcos-explorer input {explorer_bin.name!r} does not match pinned {pe['filename']!r}"
+                )
+            if exp_sha != pe["sha256"].lower():
+                raise ManifestError(
+                    f"wcos-explorer pin sha256 mismatch for {explorer_bin.name}: got {exp_sha}, pinned {pe['sha256']}"
+                )
+            if exp_size != pe["size_bytes"]:
+                raise ManifestError(
+                    f"wcos-explorer pin size mismatch for {explorer_bin.name}: got {exp_size}, pinned {pe['size_bytes']}"
+                )
+
+        if shell_matches_name and exp_matches_name:
+            pins_status = "pinned"
+        elif shell_bin.name == "wcos-shell-placeholder" and explorer_bin is None:
+            pins_status = "placeholder"
+
+    return {
+        "explorer_bin_sha256": exp_sha,
+        "pins_rev": pins_rev,
+        "pins_status": pins_status,
+        "shell_bin_sha256": shell_sha,
+    }
+
+
+def check_manifest_pins(manifest_path: pathlib.Path, pins_path: pathlib.Path) -> list[str]:
+    pins = load_pins(pins_path)
+    if manifest_path.is_symlink():
+        raise ManifestError(f"manifest path must not be a symlink: {manifest_path}")
+    fd, _ = _open_regular_nofollow(manifest_path)
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            recorded = json.loads(fh.read().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ManifestError(f"cannot parse manifest {manifest_path}: {exc}") from exc
+
+    errors: list[str] = []
+    if not isinstance(recorded, dict) or recorded.get("schema_version") != SCHEMA_VERSION:
+        return ["unsupported manifest schema_version"]
+    comps = recorded.get("components")
+    if not isinstance(comps, dict):
+        return ["missing or invalid 'components' object"]
+
+    for key in ("wcos-shell", "wcos-explorer"):
+        pin = pins[key]
+        rec = comps.get(key)
+        if not isinstance(rec, dict) or not rec.get("present"):
+            errors.append(f"{key}: absent in manifest (pinned {pin['filename']})")
+            continue
+        if rec.get("sha256") != pin["sha256"].lower():
+            errors.append(f"{key}: manifest sha256 drift ({rec.get('sha256')} != pinned {pin['sha256']})")
+        if rec.get("size_bytes") != pin["size_bytes"]:
+            errors.append(f"{key}: manifest size drift ({rec.get('size_bytes')} != pinned {pin['size_bytes']})")
+    return errors
 
 
 def build_manifest(
@@ -342,9 +499,17 @@ def verify_manifest(
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Generate or verify a reproducible WCOS desktop build manifest.")
-    p.add_argument("--rootfs", required=True, type=pathlib.Path, help="Path to staged guest rootfs directory")
+    p.add_argument("--rootfs", type=pathlib.Path, help="Path to staged guest rootfs directory")
     p.add_argument("--output", type=pathlib.Path, help="Write manifest JSON atomically to this path")
     p.add_argument("--verify", type=pathlib.Path, help="Verify an existing manifest JSON against rootfs/image/kernel")
+    p.add_argument("--check-inputs", action="store_true", help="Preflight-check staged shell/explorer inputs against pins")
+    p.add_argument("--check-manifest-pins", type=pathlib.Path, help="Check an existing manifest JSON against pinned shell handoffs")
+    p.add_argument("--pins", type=pathlib.Path, help="Path to shell-handoff.pins.json")
+    p.add_argument("--shell-bin", type=pathlib.Path, help="Host path to wcos-shell binary for --check-inputs")
+    p.add_argument("--explorer-bin", type=pathlib.Path, help="Host path to wcos-explorer binary for --check-inputs")
+    p.add_argument("--shell-sha256", default="", help="Optional explicit expected SHA-256 for wcos-shell")
+    p.add_argument("--explorer-sha256", default="", help="Optional explicit expected SHA-256 for wcos-explorer")
+    p.add_argument("--require-pinned", action="store_true", help="Fail unless inputs match the pinned handoff filenames & SHA-256s")
     p.add_argument("--image", type=pathlib.Path, help="Built disk image path to hash/verify")
     p.add_argument("--kernel", type=pathlib.Path, help="Kernel bzImage path to hash/verify")
     p.add_argument("--git-rev", default="unknown", help="Short git commit revision")
@@ -359,11 +524,44 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    if bool(args.output) == bool(args.verify):
-        print("build-manifest: specify exactly one of --output or --verify", file=sys.stderr)
+    modes = sum(bool(x) for x in (args.output, args.verify, args.check_inputs, args.check_manifest_pins))
+    if modes != 1:
+        print("build-manifest: specify exactly one of --output, --verify, --check-inputs, or --check-manifest-pins", file=sys.stderr)
         return 2
 
     try:
+        if args.check_inputs:
+            if args.shell_bin is None:
+                print("build-manifest: --check-inputs requires --shell-bin", file=sys.stderr)
+                return 2
+            info = check_inputs(
+                args.shell_bin,
+                explorer_bin=args.explorer_bin,
+                pins_path=args.pins,
+                shell_sha256=args.shell_sha256,
+                explorer_sha256=args.explorer_sha256,
+                require_pinned=args.require_pinned,
+            )
+            for k in sorted(info):
+                print(f"  {k}={info[k]}")
+            return 0
+
+        if args.check_manifest_pins:
+            if args.pins is None:
+                print("build-manifest: --check-manifest-pins requires --pins", file=sys.stderr)
+                return 2
+            errors = check_manifest_pins(args.check_manifest_pins, args.pins)
+            if errors:
+                for err in errors:
+                    print(f"build-manifest: DRIFT: {err}", file=sys.stderr)
+                return 1
+            print(f"build-manifest: pins OK ({args.check_manifest_pins.name})")
+            return 0
+
+        if args.rootfs is None:
+            print("build-manifest: --rootfs is required for --output and --verify", file=sys.stderr)
+            return 2
+
         if args.verify:
             errors = verify_manifest(
                 args.verify,

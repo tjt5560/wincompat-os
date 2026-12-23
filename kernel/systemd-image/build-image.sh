@@ -270,7 +270,20 @@ if [ "$DRY_RUN" = 1 ]; then
   fi
   echo "  root_label=$ROOT_LABEL"
   if [ "$WCOS_DESKTOP" = 1 ]; then
+    shell_pins="${WCOS_SHELL_PINS:-$HERE/desktop/shell-handoff.pins.json}"
+    shell_in="${WCOS_SHELL_BIN:-$HERE/desktop/wcos-shell-placeholder}"
+    explorer_in="${WCOS_EXPLORER_BIN:-}"
     echo "  manifest=$IMG.manifest.json"
+    echo "  shell_pins=$shell_pins"
+    pin_args=(python3 "$HERE/build_manifest.py" --check-inputs --pins "$shell_pins" --shell-bin "$shell_in")
+    [ -z "$explorer_in" ] || pin_args+=(--explorer-bin "$explorer_in")
+    [ -z "${WCOS_SHELL_SHA256:-}" ] || pin_args+=(--shell-sha256 "$WCOS_SHELL_SHA256")
+    [ -z "${WCOS_EXPLORER_SHA256:-}" ] || pin_args+=(--explorer-sha256 "$WCOS_EXPLORER_SHA256")
+    [ "${WCOS_REQUIRE_PINNED_SHELL:-0}" != 1 ] || pin_args+=(--require-pinned)
+    "${pin_args[@]}"
+    if [ -n "${WCOS_VERIFY_MANIFEST:-}" ]; then
+      python3 "$HERE/build_manifest.py" --check-manifest-pins "$WCOS_VERIFY_MANIFEST" --pins "$shell_pins"
+    fi
   fi
   echo "  packages=$PKGS"
   if [ -n "$GPU_SYSEXT" ]; then
@@ -283,7 +296,18 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
-[ "$WCOS_DESKTOP" != 1 ] || "$HERE/desktop/install-desktop.sh" --check || exit 1   # before any slow step
+if [ "$WCOS_DESKTOP" = 1 ]; then
+  "$HERE/desktop/install-desktop.sh" --check || exit 1   # before any slow step
+  shell_pins="${WCOS_SHELL_PINS:-$HERE/desktop/shell-handoff.pins.json}"
+  shell_in="${WCOS_SHELL_BIN:-$HERE/desktop/wcos-shell-placeholder}"
+  explorer_in="${WCOS_EXPLORER_BIN:-}"
+  pin_args=(python3 "$HERE/build_manifest.py" --check-inputs --pins "$shell_pins" --shell-bin "$shell_in")
+  [ -z "$explorer_in" ] || pin_args+=(--explorer-bin "$explorer_in")
+  [ -z "${WCOS_SHELL_SHA256:-}" ] || pin_args+=(--shell-sha256 "$WCOS_SHELL_SHA256")
+  [ -z "${WCOS_EXPLORER_SHA256:-}" ] || pin_args+=(--explorer-sha256 "$WCOS_EXPLORER_SHA256")
+  [ "${WCOS_REQUIRE_PINNED_SHELL:-0}" != 1 ] || pin_args+=(--require-pinned)
+  "${pin_args[@]}"
+fi
 mkdir -p "$WORK" "$CACHE"
 start=$(date +%s)
 
@@ -609,6 +633,7 @@ if [ "$WCOS_DESKTOP" = 1 ]; then
     --explorer-source "$explorer_src" \
     --output "$IMG.manifest.json"
   sudo chown "$(id -u):$(id -g)" "$IMG.manifest.json"
+  sudo python3 "$HERE/build_manifest.py" --verify "$IMG.manifest.json" --rootfs "$DIR" --image "$IMG" --kernel "$KERNEL"
 fi
 if [ "${KEEP_ROOTFS:-1}" != 1 ]; then sudo rm -rf "$DIR"; fi
 echo "image: $IMG (${TOTAL_MB} MB apparent, $(du -sm "$IMG" | cut -f1) MB on disk), work/ total $(sudo du -sm "$WORK" | cut -f1) MB, built in $(( $(date +%s) - start ))s"

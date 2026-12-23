@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Host-only unit tests and shellcheck coverage for reproducible desktop build manifests.
+"""Host-only unit tests and shellcheck coverage for reproducible desktop build manifests & input pins.
 
 No root, no disk image build, no QEMU.
 """
@@ -22,6 +22,7 @@ BUILD_SCRIPT = IMG_DIR / "build-image.sh"
 INSTALL_DESKTOP = IMG_DIR / "desktop" / "install-desktop.sh"
 VIRTIO_GPU_TEST = IMG_DIR / "virtio-gpu-test.sh"
 MANIFEST_SCRIPT = IMG_DIR / "build_manifest.py"
+PINS_FILE = IMG_DIR / "desktop" / "shell-handoff.pins.json"
 
 sys.path.insert(0, str(IMG_DIR))
 import build_manifest  # noqa: E402
@@ -31,22 +32,59 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _make_fake_rootfs(root: pathlib.Path, *, with_explorer: bool = True, gate_enabled: bool = False) -> dict[str, bytes]:
+def _make_fake_rootfs(
+    root: pathlib.Path,
+    *,
+    with_explorer: bool = True,
+    gate_enabled: bool = False,
+    shell_bytes: bytes = b"\x7fELFfake-wcos-shell-binary-v1\n",
+    explorer_bytes: bytes = b"\x7fELFfake-wcos-explorer-binary-v1\n",
+) -> dict[str, bytes]:
     payloads: dict[str, bytes] = {
-        "/usr/libexec/wcos/wcos-shell": b"\x7fELFfake-wcos-shell-binary-v1\n",
+        "/usr/libexec/wcos/wcos-shell": shell_bytes,
         "/usr/lib/wcos/security/wcos_open_gate.py": b"#!/usr/bin/env python3\n# fake open gate\n",
         "/etc/wcos/security/open-gate.json": json.dumps({"enabled": gate_enabled}).encode("utf-8"),
         "/usr/bin/wcos-open": b"#!/usr/bin/env python3\n# fake wcos-open\n",
         "/usr/lib/wcos/wcos-hung.exe": b"MZfake-hung-pe\n",
     }
     if with_explorer:
-        payloads["/usr/bin/wcos-explorer"] = b"\x7fELFfake-wcos-explorer-binary-v1\n"
+        payloads["/usr/bin/wcos-explorer"] = explorer_bytes
 
     for guest_path, content in payloads.items():
         dest = root / guest_path.lstrip("/")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(content)
     return payloads
+
+
+def _make_fake_pins(base: pathlib.Path, shell_bytes: bytes, explorer_bytes: bytes) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    shell_bin = base / "wcos-shell-fake001"
+    exp_bin = base / "wcos-explorer-fake001"
+    shell_bin.write_bytes(shell_bytes)
+    exp_bin.write_bytes(explorer_bytes)
+    pins = base / "pins.json"
+    pins.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "shell_rev": "fake001",
+                "wcos-shell": {
+                    "filename": shell_bin.name,
+                    "sha256": _sha256(shell_bytes),
+                    "size_bytes": len(shell_bytes),
+                },
+                "wcos-explorer": {
+                    "filename": exp_bin.name,
+                    "sha256": _sha256(explorer_bytes),
+                    "size_bytes": len(explorer_bytes),
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    return pins, shell_bin, exp_bin
 
 
 def _dry_run(**env: str) -> tuple[int, dict[str, str], str]:
@@ -90,13 +128,13 @@ class ManifestGenerationTests(unittest.TestCase):
                         "--rootfs", str(rootfs),
                         "--image", str(img),
                         "--kernel", str(kern),
-                        "--git-rev", "5e9ff6e",
+                        "--git-rev", "c8ba30b",
                         "--wcos-wine", "1",
                         "--wcos-desktop", "1",
                         "--wcos-data", "0",
                         "--root-label", "WCOS-TEST-ONLY",
-                        "--shell-source", "wcos-shell-b9f5559",
-                        "--explorer-source", "wcos-explorer-b9f5559",
+                        "--shell-source", "wcos-shell-c8ba30b",
+                        "--explorer-source", "wcos-explorer-c8ba30b",
                         "--output", str(out),
                     ],
                     capture_output=True,
@@ -108,13 +146,12 @@ class ManifestGenerationTests(unittest.TestCase):
             raw1 = out1.read_bytes()
             raw2 = out2.read_bytes()
             self.assertEqual(raw1, raw2)
-            # Reproducible: must not leak temporary host directory path.
             self.assertNotIn(str(base).encode("utf-8"), raw1)
 
             data = json.loads(raw1.decode("utf-8"))
             self.assertEqual(data["schema_version"], 1)
             self.assertEqual(data["variant"], {
-                "git_rev": "5e9ff6e",
+                "git_rev": "c8ba30b",
                 "root_label": "WCOS-TEST-ONLY",
                 "wcos_data": False,
                 "wcos_desktop": True,
@@ -133,16 +170,15 @@ class ManifestGenerationTests(unittest.TestCase):
 
             comps = data["components"]
             self.assertEqual(comps["wcos-shell"]["sha256"], _sha256(payloads["/usr/libexec/wcos/wcos-shell"]))
-            self.assertEqual(comps["wcos-shell"]["source_name"], "wcos-shell-b9f5559")
+            self.assertEqual(comps["wcos-shell"]["source_name"], "wcos-shell-c8ba30b")
             self.assertEqual(comps["wcos-explorer"]["sha256"], _sha256(payloads["/usr/bin/wcos-explorer"]))
-            self.assertEqual(comps["wcos-explorer"]["source_name"], "wcos-explorer-b9f5559")
+            self.assertEqual(comps["wcos-explorer"]["source_name"], "wcos-explorer-c8ba30b")
             self.assertEqual(comps["wcos-open-gate"]["sha256"], _sha256(payloads["/usr/lib/wcos/security/wcos_open_gate.py"]))
             self.assertEqual(comps["wcos-open-gate-config"]["sha256"], _sha256(payloads["/etc/wcos/security/open-gate.json"]))
             self.assertIs(comps["wcos-open-gate-config"]["enabled"], False)
             self.assertEqual(comps["wcos-open"]["sha256"], _sha256(payloads["/usr/bin/wcos-open"]))
             self.assertEqual(comps["wcos-hung"]["sha256"], _sha256(payloads["/usr/lib/wcos/wcos-hung.exe"]))
 
-            # --verify passes on exact match
             v_res = subprocess.run(
                 [
                     sys.executable,
@@ -169,7 +205,7 @@ class ManifestGenerationTests(unittest.TestCase):
             self.assertIsNone(manifest["components"]["wcos-explorer"]["sha256"])
 
             with self.assertRaisesRegex(build_manifest.ManifestError, "missing required component wcos-explorer"):
-                build_manifest.build_manifest(rootfs, explorer_source="wcos-explorer-b9f5559")
+                build_manifest.build_manifest(rootfs, explorer_source="wcos-explorer-c8ba30b")
 
     def test_missing_required_components_fail_closed(self):
         required_paths = (
@@ -205,7 +241,6 @@ class ManifestGenerationTests(unittest.TestCase):
             with self.assertRaisesRegex(build_manifest.ManifestError, "symlinked component"):
                 build_manifest.build_manifest(rootfs)
 
-            # Restore regular shell, test symlinked output target
             shell_path.unlink()
             shell_path.write_bytes(b"restored")
             manifest = build_manifest.build_manifest(rootfs)
@@ -214,7 +249,6 @@ class ManifestGenerationTests(unittest.TestCase):
             with self.assertRaisesRegex(build_manifest.ManifestError, "symlinked output"):
                 build_manifest.write_manifest_atomic(sym_out, manifest)
 
-            # Unsafe source name
             with self.assertRaisesRegex(build_manifest.ManifestError, "unsafe wcos-shell source name"):
                 build_manifest.build_manifest(rootfs, shell_source="../evil")
 
@@ -241,7 +275,6 @@ class ManifestGenerationTests(unittest.TestCase):
             mpath = base / "desktop.img.manifest.json"
             build_manifest.write_manifest_atomic(mpath, manifest)
 
-            # Tamper wcos-open-gate
             gate = rootfs / "usr/lib/wcos/security/wcos_open_gate.py"
             orig_gate = gate.read_bytes()
             gate.write_bytes(orig_gate + b"# tampered\n")
@@ -249,7 +282,6 @@ class ManifestGenerationTests(unittest.TestCase):
             self.assertTrue(any("wcos-open-gate: sha256 mismatch" in e for e in errs), errs)
             gate.write_bytes(orig_gate)
 
-            # Tamper wcos-shell
             shell_bin = rootfs / "usr/libexec/wcos/wcos-shell"
             orig_shell = shell_bin.read_bytes()
             shell_bin.write_bytes(orig_shell + b"X")
@@ -257,28 +289,176 @@ class ManifestGenerationTests(unittest.TestCase):
             self.assertTrue(any("wcos-shell: sha256 mismatch" in e for e in errs), errs)
             shell_bin.write_bytes(orig_shell)
 
-            # Tamper image
             img.write_bytes(b"img-v2")
             errs = build_manifest.verify_manifest(mpath, rootfs, image=img)
             self.assertTrue(any("image: sha256 mismatch" in e for e in errs), errs)
 
 
+class InputPinningAndManifestDriftTests(unittest.TestCase):
+    def test_tracked_c8ba30b_pins_file_is_valid_and_matches_staged_handoffs(self):
+        pins = build_manifest.load_pins(PINS_FILE)
+        self.assertEqual(pins["shell_rev"], "c8ba30b")
+        self.assertEqual(pins["wcos-shell"]["filename"], "wcos-shell-c8ba30b")
+        self.assertEqual(pins["wcos-explorer"]["filename"], "wcos-explorer-c8ba30b")
+
+        handoff_dir = pathlib.Path("<box>/wcos-shell-build/handoff")
+        staged_shell = handoff_dir / pins["wcos-shell"]["filename"]
+        staged_exp = handoff_dir / pins["wcos-explorer"]["filename"]
+        if staged_shell.is_file() and staged_exp.is_file():
+            info = build_manifest.check_inputs(
+                staged_shell,
+                explorer_bin=staged_exp,
+                pins_path=PINS_FILE,
+                require_pinned=True,
+            )
+            self.assertEqual(info["pins_status"], "pinned")
+            self.assertEqual(info["pins_rev"], "c8ba30b")
+            self.assertEqual(info["shell_bin_sha256"], pins["wcos-shell"]["sha256"])
+            self.assertEqual(info["explorer_bin_sha256"], pins["wcos-explorer"]["sha256"])
+
+    def test_input_pinning_detects_hash_drift_unpinned_inputs_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            shell_bytes = b"\x7fELFshell-pinned-v1"
+            exp_bytes = b"\x7fELFexplorer-pinned-v1"
+            pins, shell_bin, exp_bin = _make_fake_pins(base, shell_bytes, exp_bytes)
+
+            ok = build_manifest.check_inputs(shell_bin, explorer_bin=exp_bin, pins_path=pins, require_pinned=True)
+            self.assertEqual(ok["pins_status"], "pinned")
+
+            # Tamper pinned shell binary -> fail closed even without require_pinned
+            shell_bin.write_bytes(b"\x7fELFshell-drifted")
+            with self.assertRaisesRegex(build_manifest.ManifestError, "wcos-shell pin sha256 mismatch"):
+                build_manifest.check_inputs(shell_bin, explorer_bin=exp_bin, pins_path=pins)
+            shell_bin.write_bytes(shell_bytes)
+
+            # Tamper pinned explorer binary -> fail closed
+            exp_bin.write_bytes(b"\x7fELFexplorer-drifted")
+            with self.assertRaisesRegex(build_manifest.ManifestError, "wcos-explorer pin sha256 mismatch"):
+                build_manifest.check_inputs(shell_bin, explorer_bin=exp_bin, pins_path=pins)
+            exp_bin.write_bytes(exp_bytes)
+
+            # Unpinned custom name rejected under require_pinned
+            other_shell = base / "wcos-shell-other"
+            other_shell.write_bytes(shell_bytes)
+            with self.assertRaisesRegex(build_manifest.ManifestError, "does not match pinned"):
+                build_manifest.check_inputs(other_shell, explorer_bin=exp_bin, pins_path=pins, require_pinned=True)
+
+            # Explicit --shell-sha256 mismatch fails closed
+            with self.assertRaisesRegex(build_manifest.ManifestError, "wcos-shell sha256 mismatch"):
+                build_manifest.check_inputs(shell_bin, shell_sha256="0" * 64)
+
+            # Symlinked input rejected
+            sym_shell = base / "sym-shell"
+            sym_shell.symlink_to(shell_bin)
+            with self.assertRaisesRegex(build_manifest.ManifestError, "must not be a symlink"):
+                build_manifest.check_inputs(sym_shell, pins_path=pins)
+
+    def test_check_manifest_pins_catches_manifest_drift(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            shell_bytes = b"\x7fELFshell-pinned-v1"
+            exp_bytes = b"\x7fELFexplorer-pinned-v1"
+            pins, _, _ = _make_fake_pins(base, shell_bytes, exp_bytes)
+
+            rootfs_ok = base / "rootfs-ok"
+            rootfs_ok.mkdir()
+            _make_fake_rootfs(rootfs_ok, shell_bytes=shell_bytes, explorer_bytes=exp_bytes)
+            m_ok = base / "ok.manifest.json"
+            build_manifest.write_manifest_atomic(m_ok, build_manifest.build_manifest(rootfs_ok))
+            self.assertEqual(build_manifest.check_manifest_pins(m_ok, pins), [])
+
+            # Stale shell + missing explorer -> drift errors for both
+            rootfs_stale = base / "rootfs-stale"
+            rootfs_stale.mkdir()
+            _make_fake_rootfs(rootfs_stale, with_explorer=False, shell_bytes=b"\x7fELFshell-old-rev")
+            m_stale = base / "stale.manifest.json"
+            build_manifest.write_manifest_atomic(m_stale, build_manifest.build_manifest(rootfs_stale))
+            errs = build_manifest.check_manifest_pins(m_stale, pins)
+            self.assertTrue(any("wcos-shell: manifest sha256 drift" in e for e in errs), errs)
+            self.assertTrue(any("wcos-explorer: absent in manifest" in e for e in errs), errs)
+
+
 class BuildImageWiringAndShellcheckTests(unittest.TestCase):
-    def test_dry_run_exposes_manifest_only_for_desktop_variant(self):
+    def test_dry_run_exposes_manifest_and_pin_preflight_for_desktop_variant(self):
         rc_base, vals_base, out_base = _dry_run()
         self.assertEqual(rc_base, 0, out_base)
         self.assertNotIn("manifest", vals_base)
+        self.assertNotIn("pins_rev", vals_base)
 
         rc_desk, vals_desk, out_desk = _dry_run(WCOS_WINE="1", WCOS_DESKTOP="1")
         self.assertEqual(rc_desk, 0, out_desk)
         self.assertTrue(vals_desk["manifest"].endswith("/wcos-systemd-desktop.img.manifest.json"), vals_desk)
+        self.assertEqual(vals_desk["pins_rev"], "c8ba30b")
+        self.assertEqual(vals_desk["pins_status"], "placeholder")
 
-    def test_build_image_writes_manifest_before_cleaning_rootfs(self):
+        # Strict pinned mode rejects default placeholder
+        rc_req, _, out_req = _dry_run(WCOS_WINE="1", WCOS_DESKTOP="1", WCOS_REQUIRE_PINNED_SHELL="1")
+        self.assertNotEqual(rc_req, 0)
+        self.assertIn("pinned desktop build requires WCOS_EXPLORER_BIN", out_req)
+
+        # Explicit wrong SHA-256 fails dry-run preflight
+        rc_bad, _, out_bad = _dry_run(WCOS_WINE="1", WCOS_DESKTOP="1", WCOS_SHELL_SHA256="0" * 64)
+        self.assertNotEqual(rc_bad, 0)
+        self.assertIn("wcos-shell sha256 mismatch", out_bad)
+
+    def test_dry_run_with_pinned_inputs_and_manifest_drift_preflight(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            shell_bytes = b"\x7fELFshell-pinned-dryrun"
+            exp_bytes = b"\x7fELFexplorer-pinned-dryrun"
+            pins, shell_bin, exp_bin = _make_fake_pins(base, shell_bytes, exp_bytes)
+
+            rootfs = base / "rootfs"
+            rootfs.mkdir()
+            _make_fake_rootfs(rootfs, shell_bytes=shell_bytes, explorer_bytes=exp_bytes)
+            m_ok = base / "ok.manifest.json"
+            build_manifest.write_manifest_atomic(m_ok, build_manifest.build_manifest(rootfs))
+
+            rc, vals, out = _dry_run(
+                WCOS_WINE="1",
+                WCOS_DESKTOP="1",
+                WCOS_SHELL_PINS=str(pins),
+                WCOS_SHELL_BIN=str(shell_bin),
+                WCOS_EXPLORER_BIN=str(exp_bin),
+                WCOS_REQUIRE_PINNED_SHELL="1",
+                WCOS_VERIFY_MANIFEST=str(m_ok),
+            )
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(vals["pins_status"], "pinned")
+            self.assertEqual(vals["shell_bin_sha256"], _sha256(shell_bytes))
+            self.assertEqual(vals["explorer_bin_sha256"], _sha256(exp_bytes))
+
+            # Manifest with drifted shell fails dry-run preflight
+            rootfs_bad = base / "rootfs-bad"
+            rootfs_bad.mkdir()
+            _make_fake_rootfs(rootfs_bad, shell_bytes=b"old-shell", explorer_bytes=exp_bytes)
+            m_bad = base / "bad.manifest.json"
+            build_manifest.write_manifest_atomic(m_bad, build_manifest.build_manifest(rootfs_bad))
+
+            rc_bad, _, out_bad = _dry_run(
+                WCOS_WINE="1",
+                WCOS_DESKTOP="1",
+                WCOS_SHELL_PINS=str(pins),
+                WCOS_SHELL_BIN=str(shell_bin),
+                WCOS_EXPLORER_BIN=str(exp_bin),
+                WCOS_REQUIRE_PINNED_SHELL="1",
+                WCOS_VERIFY_MANIFEST=str(m_bad),
+            )
+            self.assertNotEqual(rc_bad, 0)
+            self.assertIn("wcos-shell: manifest sha256 drift", out_bad)
+
+    def test_build_image_writes_and_verifies_manifest_before_cleaning_rootfs(self):
         text = BUILD_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('build_manifest.py"', text)
         self.assertIn('--output "$IMG.manifest.json"', text)
+        self.assertIn('--verify "$IMG.manifest.json"', text)
         self.assertLess(
-            text.index('build_manifest.py"'),
+            text.index('--output "$IMG.manifest.json"'),
+            text.index('--verify "$IMG.manifest.json"'),
+        )
+        self.assertLess(
+            text.index('--verify "$IMG.manifest.json"'),
             text.index('if [ "${KEEP_ROOTFS:-1}" != 1 ]; then sudo rm -rf "$DIR"; fi'),
         )
 

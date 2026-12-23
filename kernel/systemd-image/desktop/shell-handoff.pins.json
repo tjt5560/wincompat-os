@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "shell_rev": "c8ba30b",
+  "wcos-explorer": {
+    "filename": "wcos-explorer-c8ba30b",
+    "sha256": "1c377b4fb25d65956747a2f897ebc5b8b3181f43e4a092ed7c34017e214e945d",
+    "size_bytes": 1580664
+  },
+  "wcos-shell": {
+    "filename": "wcos-shell-c8ba30b",
+    "sha256": "b5ba13d2a3c4f8d0e8b135a87b1e172b7b52efffea5c8a1a366a41cebd08833a",
+    "size_bytes": 1711648
+  }
+}
