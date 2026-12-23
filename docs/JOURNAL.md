@@ -431,3 +431,5 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
   - `<box>/wcos-shell-build/handoff/wcos-shell-68b73cc` (`1,643,048` bytes, SHA-256 `3c96d56ef68d48d80d4b106c7450532830eb0f5031e9b3608177576a242f5914`, `libgtk4-layer-shell.so.0` first in `DT_NEEDED`).
   - `<box>/wcos-shell-build/handoff/wcos-explorer-68b73cc` (`1,505,576` bytes, SHA-256 `f792858fde0d24558dee27c7441ff6f1939eeeb4ce64c59716caeb539ea250fb`).
   - `install-desktop.sh --check`: `files ok`.
+
+- 4:28 AM ET · Kernel — Rebuilt and QEMU boot-verified both desktop images from `0cf41b3` (picking up `1740d3f`, `1f42c80`, `85e12a2`, `108f39a`, `wcos-shell-68b73cc`, and `wcos-explorer-68b73cc`). `wcos-systemd-desktop.img` (`49c0e22e7e78b7eb5fab8250f84917a34a4dc7460d238440de98ec50685d7f77`, 2 partitions) and `wcos-systemd-desktop-data.img` (`a2433315c842aacf74ebde8779f9065865189ac7e00ee32cd155cf43f794fad5`, 3 partitions with `/var/wcos-data` mounted) both booted cleanly in 23 s with `WCOS-BOOTCHECK: OK`, `failed-units=[]`, `WCOS-APP-DISPLAY-READY`, `WCOS-SHELL-READY`, and `WCOS-SYSTEMD-OK`, and `virtio-gpu-test.sh` passed 16/16 checks in 23 s.
