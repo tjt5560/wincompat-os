@@ -35,13 +35,15 @@ class TestUpdatePrivacyHarness(unittest.TestCase):
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(cp.returncode, 0, cp.stderr)
-            py = out / "guest_update_privacy.py"
-            svc = out / "wcos-update-privacy-test.service"
+            py = out / "usr/local/sbin/wcos-update-privacy-guest"
+            svc = out / "etc/systemd/system/wcos-update-privacy-test.service"
+            link = out / "etc/systemd/system/multi-user.target.wants/wcos-update-privacy-test.service"
             self.assertTrue(py.is_file())
             self.assertTrue(svc.is_file())
+            self.assertTrue(link.is_symlink())
             self.assertEqual(stat.S_IMODE(py.stat().st_mode), 0o755)
             self.assertEqual(stat.S_IMODE(svc.stat().st_mode), 0o644)
-            self.assertIn("/run/wcos-extra-units/guest_update_privacy.py", svc.read_text(encoding="utf-8"))
+            self.assertIn("/usr/local/sbin/wcos-update-privacy-guest", svc.read_text(encoding="utf-8"))
 
     def test_host_selftest_verifies_privacy_and_opt_out_end_to_end(self):
         cp = subprocess.run(

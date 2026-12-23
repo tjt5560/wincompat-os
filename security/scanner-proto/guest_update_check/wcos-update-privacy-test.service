@@ -1,14 +1,14 @@
 [Unit]
-Description=WCOS Phase 4 Exit 6 update-check privacy and opt-out guest test
-After=wcos-boot-check.service
-Wants=wcos-boot-check.service
+Description=WCOS Phase 4 Exit 6 update-check privacy and opt-out guest test (test-only, injected with --extra-units)
+After=dbus.service multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I -B /run/wcos-extra-units/guest_update_privacy.py
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/wcos-update-privacy-guest
 StandardOutput=journal+console
 StandardError=journal+console
-TimeoutStartSec=90s
+TimeoutStartSec=90
 
 [Install]
 WantedBy=multi-user.target

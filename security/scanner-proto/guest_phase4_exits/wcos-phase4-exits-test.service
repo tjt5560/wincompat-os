@@ -1,0 +1,14 @@
+[Unit]
+Description=WCOS Phase 4 Exits 1, 2, 4 guest smoke test (test-only, injected with --extra-units)
+After=dbus.service multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Before=wcos-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/wcos-phase4-exits-guest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target

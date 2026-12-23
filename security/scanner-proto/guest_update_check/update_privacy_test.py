@@ -24,7 +24,7 @@ from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-RUN_QEMU = ROOT / "kernel/systemd-image/run-qemu.sh"
+RUN_UEFI_QEMU = ROOT / "kernel/systemd-image/run-uefi-qemu.sh"
 DEFAULT_RESULTS_DIR = ROOT / "testing/results/phase4-exit6-update-privacy"
 
 sys.path[:0] = [str(HERE)]
@@ -35,17 +35,27 @@ SUMMARY_RE = re.compile(r"UPDATE-PRIVACY: SUMMARY (\{.*\})")
 
 
 def stage_extra_units(dest: pathlib.Path) -> pathlib.Path:
-    dest.mkdir(parents=True, exist_ok=True)
-    for name in ("guest_update_privacy.py", "wcos-update-privacy-test.service"):
-        src = HERE / name
+    """Stage the guest-root --extra-units tree expected by run-uefi-qemu.sh."""
+    sbin_dir = dest / "usr/local/sbin"
+    unit_dir = dest / "etc/systemd/system"
+    wants_dir = unit_dir / "multi-user.target.wants"
+    for d in (sbin_dir, unit_dir, wants_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    py_src = HERE / "guest_update_privacy.py"
+    svc_src = HERE / "wcos-update-privacy-test.service"
+    for src in (py_src, svc_src):
         if not src.is_file():
             raise FileNotFoundError(f"missing staged source: {src}")
-        dst = dest / name
-        shutil.copy2(src, dst)
-        if name.endswith(".py"):
-            os.chmod(dst, 0o755)
-        else:
-            os.chmod(dst, 0o644)
+    py_dst = sbin_dir / "wcos-update-privacy-guest"
+    shutil.copy2(py_src, py_dst)
+    os.chmod(py_dst, 0o755)
+    svc_dst = unit_dir / "wcos-update-privacy-test.service"
+    shutil.copy2(svc_src, svc_dst)
+    os.chmod(svc_dst, 0o644)
+    link = wants_dir / "wcos-update-privacy-test.service"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to("/etc/systemd/system/wcos-update-privacy-test.service")
     return dest
 
 
@@ -116,12 +126,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     args.results_dir.mkdir(parents=True, exist_ok=True)
+    if not RUN_UEFI_QEMU.is_file():
+        print(f"missing QEMU runner: {RUN_UEFI_QEMU}", file=sys.stderr)
+        return 2
     with tempfile.TemporaryDirectory(prefix="wcos-exit6-stage-") as tmp:
-        stage_dir = stage_extra_units(pathlib.Path(tmp))
+        stage_dir = stage_extra_units(pathlib.Path(tmp) / "extra-units")
         log_path = args.results_dir / "serial.log"
+        env = dict(os.environ)
+        env["QEMU_LOG"] = str(log_path)
+        env["QEMU_TIMEOUT"] = str(args.timeout)
         cp = subprocess.run(
-            [str(RUN_QEMU), "--image", str(args.image), "--extra-units", str(stage_dir), "--serial-log", str(log_path)],
-            timeout=args.timeout,
+            [str(RUN_UEFI_QEMU), "--extra-units", str(stage_dir), str(args.image)],
+            env=env,
+            timeout=args.timeout + 30,
             check=False,
         )
         text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
