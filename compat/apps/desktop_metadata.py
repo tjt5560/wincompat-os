@@ -15,6 +15,7 @@ Provides clean-room, host-testable helpers for:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -70,9 +71,56 @@ def mime_types_for_app(app: dict[str, Any]) -> tuple[str, ...]:
     return DEFAULT_MIME_TYPES.get(wine_app_id_for_exe(str(app.get("exe", ""))), ())
 
 
+_GPU_TIERS_MOD: Any = None
+
+
+def _load_gpu_tiers() -> Any:
+    global _GPU_TIERS_MOD
+    if _GPU_TIERS_MOD is None:
+        mod_path = Path(__file__).resolve().parent / "gpu_tiers.py"
+        spec = importlib.util.spec_from_file_location("wcos_gpu_tiers_dm", mod_path)
+        if not spec or not spec.loader:
+            raise RuntimeError(f"cannot load {mod_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _GPU_TIERS_MOD = mod
+    return _GPU_TIERS_MOD
+
+
+def gpu_metadata_for_desktop_app(app: dict[str, Any]) -> dict[str, str]:
+    """Return validated GPU-tier metadata for a compat_center.json or corpus app entry.
+
+    Reads min_gpu_tier / d3d_backend / gpu_fallback_note when present in compat_center.json,
+    otherwise derives them via compat/apps/gpu_tiers.py. Fails closed with ValueError on
+    invalid values or control characters.
+    """
+    gt = _load_gpu_tiers()
+    derived = gt.gpu_metadata_for_app(app)
+    min_tier = app.get("min_gpu_tier", derived["min_gpu_tier"])
+    backend = app.get("d3d_backend", derived["d3d_backend"])
+    note = app.get("gpu_fallback_note", derived["gpu_fallback_note"])
+
+    if not isinstance(min_tier, str) or min_tier not in gt.VALID_APP_MIN_TIERS:
+        raise ValueError(f"invalid min_gpu_tier: {min_tier!r}")
+    if not isinstance(backend, str) or backend not in gt.VALID_D3D_BACKENDS:
+        raise ValueError(f"invalid d3d_backend: {backend!r}")
+    if min_tier == "none" and backend != "none":
+        raise ValueError(f"min_gpu_tier 'none' cannot use d3d_backend {backend!r}")
+    if backend == "dxvk" and min_tier != "Full":
+        raise ValueError("d3d_backend 'dxvk' requires min_gpu_tier 'Full'")
+    if not isinstance(note, str) or any(ord(c) < 0x20 or ord(c) == 0x7F for c in note):
+        raise ValueError("invalid gpu_fallback_note")
+    return {
+        "min_gpu_tier": min_tier,
+        "d3d_backend": backend,
+        "gpu_fallback_note": note.strip(),
+    }
+
+
 def window_hints_for_app(app: dict[str, Any]) -> dict[str, Any]:
-    """Expected Phase 3 Wayland window hints for a compat_center.json app."""
+    """Expected Phase 3 Wayland window hints and GPU-tier metadata for a compat_center.json app."""
     app_id = wine_app_id_for_exe(str(app.get("exe", "")))
+    gpu = gpu_metadata_for_desktop_app(app)
     return {
         "compat_id": app.get("id"),
         "app_id": app_id,
@@ -80,6 +128,9 @@ def window_hints_for_app(app: dict[str, Any]) -> dict[str, Any]:
         "display_backend": "wayland",
         "forbidden_env": list(FORBIDDEN_DISPLAY_VARS),
         "title_max_len": 120,
+        "min_gpu_tier": gpu["min_gpu_tier"],
+        "d3d_backend": gpu["d3d_backend"],
+        "gpu_fallback_note": gpu["gpu_fallback_note"],
     }
 
 
@@ -151,6 +202,10 @@ def render_desktop_entry(app: dict[str, Any], exe_path: str) -> str:
         f"StartupWMClass={wm_class}",
         f"X-WCOS-App={compat_id}",
     ]
+    gpu = gpu_metadata_for_desktop_app(app)
+    if gpu["min_gpu_tier"] != "none":
+        lines.append(f"X-WCOS-Min-GPU-Tier={gpu['min_gpu_tier']}")
+        lines.append(f"X-WCOS-D3D-Backend={gpu['d3d_backend']}")
     if kind == "installer":
         lines.append("NoDisplay=true")
     if mimes:
@@ -236,17 +291,56 @@ def validate_desktop_entry(
             if not MIME_TOKEN_RE.fullmatch(tok):
                 problems.append(f"invalid MimeType token: {tok!r}")
 
+    gt = _load_gpu_tiers()
+    got_gpu_tier = fields.get("X-WCOS-Min-GPU-Tier", "")
+    got_d3d = fields.get("X-WCOS-D3D-Backend", "")
+    if got_gpu_tier and got_gpu_tier not in gt.VALID_APP_MIN_TIERS:
+        problems.append(f"invalid X-WCOS-Min-GPU-Tier: {got_gpu_tier!r}")
+    if got_d3d and got_d3d not in gt.VALID_D3D_BACKENDS:
+        problems.append(f"invalid X-WCOS-D3D-Backend: {got_d3d!r}")
+    if compat_id in apps_by_id and (got_gpu_tier or got_d3d):
+        try:
+            exp_gpu = gpu_metadata_for_desktop_app(apps_by_id[compat_id])
+        except ValueError as exc:
+            problems.append(f"invalid expected GPU metadata: {exc}")
+        else:
+            if got_gpu_tier and got_gpu_tier != exp_gpu["min_gpu_tier"]:
+                problems.append(
+                    f"X-WCOS-Min-GPU-Tier {got_gpu_tier!r} != expected {exp_gpu['min_gpu_tier']!r}"
+                )
+            if got_d3d and got_d3d != exp_gpu["d3d_backend"]:
+                problems.append(
+                    f"X-WCOS-D3D-Backend {got_d3d!r} != expected {exp_gpu['d3d_backend']!r}"
+                )
+
     return problems
 
 
 def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict[str, Any]:
-    """Audit every app in compat_center.json for Phase 3 desktop metadata readiness."""
+    """Audit every app in compat_center.json for Phase 3 desktop & GPU-tier metadata readiness."""
+    gt = _load_gpu_tiers()
     data = json.loads(compat_center_path.read_text(encoding="utf-8"))
     apps = data.get("apps", [])
     by_id = {a["id"]: a for a in apps}
     problems: list[str] = []
     wm_classes: dict[str, list[str]] = {}
     gui_with_mime = 0
+    gpu_tier_counts: dict[str, int] = {}
+
+    raw_tiers = data.get("gpu_tiers")
+    expected_tiers = [(t["tier"], t["rank"]) for t in gt.gpu_tiers_catalog()]
+    if not isinstance(raw_tiers, list):
+        problems.append("compat_center.json missing top-level gpu_tiers list")
+        gpu_tiers_checked = 0
+    else:
+        gpu_tiers_checked = len(raw_tiers)
+        got_tiers = [
+            (t.get("tier"), t.get("rank"))
+            for t in raw_tiers
+            if isinstance(t, dict)
+        ]
+        if got_tiers != expected_tiers:
+            problems.append(f"gpu_tiers catalog mismatch: got {got_tiers!r}, expected {expected_tiers!r}")
 
     for app in apps:
         aid = app["id"]
@@ -254,6 +348,12 @@ def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict
         if not exe:
             problems.append(f"{aid}: missing exe")
             continue
+        try:
+            gpu = gpu_metadata_for_desktop_app(app)
+        except ValueError as exc:
+            problems.append(f"{aid}: {exc}")
+            continue
+        gpu_tier_counts[gpu["min_gpu_tier"]] = gpu_tier_counts.get(gpu["min_gpu_tier"], 0) + 1
         wm = wine_app_id_for_exe(exe)
         wm_classes.setdefault(wm, []).append(aid)
         desktop_text = render_desktop_entry(app, f"/opt/wcos/apps/{aid}/{exe}")
@@ -267,6 +367,8 @@ def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict
         "schema": "wcos-desktop-metadata-audit-v1",
         "apps_checked": len(apps),
         "gui_apps_with_mime": gui_with_mime,
+        "gpu_tiers_checked": gpu_tiers_checked,
+        "gpu_tier_counts": gpu_tier_counts,
         "shared_wm_classes": shared_wm,
         "problems": problems,
         "ok": len(problems) == 0,
@@ -522,6 +624,13 @@ def parse_installed_desktop_entries(apps_dir: Path) -> list[dict[str, str]]:
             fields["exe_path"] = argv[2]
         else:
             continue
+        gt = _load_gpu_tiers()
+        raw_tier = fields.get("X-WCOS-Min-GPU-Tier", "")
+        raw_d3d = fields.get("X-WCOS-D3D-Backend", "")
+        if raw_tier in gt.VALID_APP_MIN_TIERS:
+            fields["min_gpu_tier"] = raw_tier
+        if raw_d3d in gt.VALID_D3D_BACKENDS:
+            fields["d3d_backend"] = raw_d3d
         canonical = f"wcos-{cid}.desktop"
         if cid not in by_app or name == canonical:
             by_app[cid] = fields

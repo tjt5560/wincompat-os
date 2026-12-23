@@ -665,5 +665,94 @@ class DesktopMetadataErrorRecoveryTests(unittest.TestCase):
             self.assertTrue(err_bad.strip())
 
 
+
+class DesktopMetadataGpuTierTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.doc = json.loads(dm.COMPAT_CENTER_JSON.read_text(encoding="utf-8"))
+        cls.apps = cls.doc["apps"]
+        cls.by_id = {a["id"]: a for a in cls.apps}
+
+    def test_window_hints_and_desktop_entry_expose_gpu_tier_metadata(self) -> None:
+        gui = self.by_id["qview-7.1-x64"]
+        hints = dm.window_hints_for_app(gui)
+        self.assertEqual(hints["min_gpu_tier"], "Desktop-only")
+        self.assertEqual(hints["d3d_backend"], "wined3d")
+        self.assertIn("WineD3D", hints["gpu_fallback_note"])
+
+        gui_txt = dm.render_desktop_entry(gui, "/opt/wcos/qView.exe")
+        self.assertIn("X-WCOS-Min-GPU-Tier=Desktop-only", gui_txt)
+        self.assertIn("X-WCOS-D3D-Backend=wined3d", gui_txt)
+        self.assertEqual(dm.validate_desktop_entry(gui_txt, self.by_id), [])
+
+        cli = self.by_id["7zip-7zr-26.06"]
+        cli_hints = dm.window_hints_for_app(cli)
+        self.assertEqual(cli_hints["min_gpu_tier"], "none")
+        self.assertEqual(cli_hints["d3d_backend"], "none")
+        self.assertEqual(cli_hints["gpu_fallback_note"], "")
+        cli_txt = dm.render_desktop_entry(cli, "/opt/wcos/7zr.exe")
+        self.assertNotIn("X-WCOS-Min-GPU-Tier=", cli_txt)
+        self.assertNotIn("X-WCOS-D3D-Backend=", cli_txt)
+        self.assertEqual(dm.validate_desktop_entry(cli_txt, self.by_id), [])
+
+    def test_validate_and_parse_reject_invalid_or_mismatched_gpu_fields(self) -> None:
+        bad = (
+            "[Desktop Entry]\nType=Application\nName=qView\n"
+            "Exec=/usr/bin/wcos-open start /opt/qView.exe\n"
+            "StartupWMClass=qview.exe\nX-WCOS-App=qview-7.1-x64\n"
+            "X-WCOS-Min-GPU-Tier=Full\nX-WCOS-D3D-Backend=dxvk\n"
+        )
+        probs = dm.validate_desktop_entry(bad, self.by_id)
+        self.assertTrue(any("X-WCOS-Min-GPU-Tier" in p for p in probs))
+        self.assertTrue(any("X-WCOS-D3D-Backend" in p for p in probs))
+
+        bogus = bad.replace("Full", "Turbo").replace("dxvk", "metal")
+        probs2 = dm.validate_desktop_entry(bogus, self.by_id)
+        self.assertTrue(any("invalid X-WCOS-Min-GPU-Tier" in p for p in probs2))
+        self.assertTrue(any("invalid X-WCOS-D3D-Backend" in p for p in probs2))
+
+        with tempfile.TemporaryDirectory(prefix="wcos-dm-gpu-") as td:
+            apps_dir = Path(td)
+            dm.register_desktop_entry(self.by_id["qview-7.1-x64"], "/opt/wcos/qView.exe", apps_dir, None, self.by_id)
+            installed = dm.parse_installed_desktop_entries(apps_dir)
+            self.assertEqual(len(installed), 1)
+            self.assertEqual(installed[0]["min_gpu_tier"], "Desktop-only")
+            self.assertEqual(installed[0]["d3d_backend"], "wined3d")
+
+            # Corrupt X-WCOS-Min-GPU-Tier in an installed file is dropped fail-closed
+            (apps_dir / "wcos-qview-7.1-x64.desktop").write_text(bogus, encoding="utf-8")
+            installed_bad = dm.parse_installed_desktop_entries(apps_dir)
+            self.assertEqual(len(installed_bad), 1)
+            self.assertNotIn("min_gpu_tier", installed_bad[0])
+            self.assertNotIn("d3d_backend", installed_bad[0])
+
+    def test_audit_corpus_metadata_validates_gpu_tiers_catalog_and_counts(self) -> None:
+        rep = dm.audit_corpus_metadata(dm.COMPAT_CENTER_JSON)
+        self.assertTrue(rep["ok"], rep["problems"])
+        self.assertEqual(rep["gpu_tiers_checked"], 5)
+        self.assertEqual(sum(rep["gpu_tier_counts"].values()), 24)
+        self.assertGreater(rep["gpu_tier_counts"].get("Desktop-only", 0), 0)
+        self.assertGreater(rep["gpu_tier_counts"].get("none", 0), 0)
+
+        with tempfile.TemporaryDirectory(prefix="wcos-dm-audit-") as td:
+            bad_cc = Path(td) / "compat_center.json"
+            broken = dict(self.doc)
+            broken["gpu_tiers"] = [{"tier": "Full", "rank": 4}]
+            bad_cc.write_text(json.dumps(broken), encoding="utf-8")
+            rep_bad = dm.audit_corpus_metadata(bad_cc)
+            self.assertFalse(rep_bad["ok"])
+            self.assertTrue(any("gpu_tiers catalog mismatch" in p for p in rep_bad["problems"]))
+
+    def test_gpu_metadata_for_desktop_app_rejects_invalid_values(self) -> None:
+        for bad_app in (
+            {"id": "x1", "kind": "gui", "min_gpu_tier": "Ultra"},
+            {"id": "x2", "kind": "gui", "d3d_backend": "opengl-fake"},
+            {"id": "x3", "kind": "console", "min_gpu_tier": "none", "d3d_backend": "wined3d"},
+            {"id": "x4", "kind": "gui", "min_gpu_tier": "Desktop-only", "d3d_backend": "dxvk"},
+            {"id": "x5", "kind": "gui", "gpu_fallback_note": "bad\nline"},
+        ):
+            with self.assertRaises(ValueError):
+                dm.gpu_metadata_for_desktop_app(bad_app)
+
 if __name__ == "__main__":
     unittest.main()
