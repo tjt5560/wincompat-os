@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -36,7 +37,8 @@ CORPUS_TOML = ROOT / "compat/apps/corpus.toml"
 INSTALLER_ID = "7zip-x64-installer-26.06"
 DEFAULT_INSTALLER_CACHE = ROOT / "kernel/boot/work/apps/7z2606-x64.exe"
 DEFAULT_RESULTS_DIR = ROOT / "testing/results/dn0005-installer-gate"
-RUN_QEMU = ROOT / "kernel/systemd-image/run-qemu.sh"
+RUN_UEFI_QEMU = ROOT / "kernel/systemd-image/run-uefi-qemu.sh"
+DATA_LAYOUT_CHECK = ROOT / "testing/smoke/data_partition_layout.py"
 
 CHECK_RE = re.compile(r"INST-GATE: CHECK (\S+) (PASS|FAIL) - (.*)")
 RESULT_RE = re.compile(r"INST-GATE: RESULT (\{.*\})")
@@ -137,7 +139,13 @@ def stage_payload(
     link = wants_dir / "wcos-installer-gate.service"
     if link.exists() or link.is_symlink():
         link.unlink()
-    link.symlink_to("../wcos-installer-gate.service")
+    link.symlink_to("/etc/systemd/system/wcos-installer-gate.service")
+
+    selftest_d = unit_dir / "wcos-selftest.service.d"
+    selftest_d.mkdir(parents=True, exist_ok=True)
+    dropin = selftest_d / "10-after-installer-gate.conf"
+    dropin.write_text("[Unit]\nAfter=wcos-installer-gate.service\n", encoding="utf-8")
+    dropin.chmod(0o644)
 
     return expected
 
@@ -212,6 +220,50 @@ def judge_log(log_text: str) -> tuple[list[str], dict[str, Any]]:
     return problems, report
 
 
+def check_dn0006_image(
+    image: pathlib.Path,
+    *,
+    checker: pathlib.Path = DATA_LAYOUT_CHECK,
+) -> tuple[bool, str]:
+    """Verify that image has a valid DN-0006 WCOS_DATA=1 layout before booting QEMU."""
+    if not image.is_file():
+        return False, f"image not found: {image}"
+    if not checker.is_file():
+        return False, f"DN-0006 layout checker not found: {checker}"
+    proc = subprocess.run(
+        [sys.executable, str(checker), "--image", str(image)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 0:
+        return False, f"image failed DN-0006 layout preflight (rc={proc.returncode}): {out or 'no output'}"
+    return True, out
+
+
+def build_qemu_invocation(
+    image: pathlib.Path,
+    stage_dir: pathlib.Path,
+    serial_log: pathlib.Path,
+    timeout_s: int,
+    *,
+    runner: pathlib.Path = RUN_UEFI_QEMU,
+    base_env: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Build the run-uefi-qemu.sh command line and environment."""
+    cmd = [
+        str(runner),
+        "--extra-units",
+        str(stage_dir),
+        str(image),
+    ]
+    env = dict(os.environ if base_env is None else base_env)
+    env["QEMU_LOG"] = str(serial_log)
+    env["QEMU_TIMEOUT"] = str(timeout_s)
+    return cmd, env
+
+
 def run_guest(
     image: pathlib.Path,
     out_dir: pathlib.Path,
@@ -220,13 +272,19 @@ def run_guest(
     deadline_s: float | None = None,
     delay_s: float = 2.0,
     timeout_s: int = 900,
+    require_data_image: bool = True,
 ) -> int:
     if not image.is_file():
         print(f"error: image not found: {image}", file=sys.stderr)
         return 1
-    if not RUN_QEMU.is_file():
-        print(f"error: QEMU runner not found: {RUN_QEMU}", file=sys.stderr)
+    if not RUN_UEFI_QEMU.is_file():
+        print(f"error: QEMU runner not found: {RUN_UEFI_QEMU}", file=sys.stderr)
         return 1
+    if require_data_image:
+        ok, detail = check_dn0006_image(image)
+        if not ok:
+            print(f"error: {detail}", file=sys.stderr)
+            return 1
 
     out_dir.mkdir(parents=True, exist_ok=True)
     serial_log = out_dir / "serial.log"
@@ -238,20 +296,10 @@ def run_guest(
             deadline_s=deadline_s,
             delay_s=delay_s,
         )
-        cmd = [
-            str(RUN_QEMU),
-            "--image",
-            str(image),
-            "--extra-units",
-            str(stage_dir),
-            "--serial-log",
-            str(serial_log),
-            "--timeout",
-            str(timeout_s),
-        ]
-        proc = subprocess.run(cmd, check=False)
+        cmd, env = build_qemu_invocation(image, stage_dir, serial_log, timeout_s)
+        proc = subprocess.run(cmd, env=env, check=False)
         if proc.returncode != 0:
-            print(f"warning: run-qemu.sh exited {proc.returncode}", file=sys.stderr)
+            print(f"warning: run-uefi-qemu.sh exited {proc.returncode}", file=sys.stderr)
 
     if not serial_log.is_file():
         print(f"FAIL: no serial log produced at {serial_log}", file=sys.stderr)
@@ -276,7 +324,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--deadline", type=float, default=None, help="Optional gate open deadline override in seconds")
     ap.add_argument("--delay", type=float, default=2.0, help="Simulated slow-scan delay in seconds")
     ap.add_argument("--timeout", type=int, default=900, help="QEMU boot timeout in seconds")
+    ap.add_argument(
+        "--allow-non-data-image",
+        action="store_true",
+        help="Skip the host DN-0006 WCOS_DATA=1 layout preflight before launching QEMU",
+    )
     args = ap.parse_args(argv)
+
+    if args.deadline is not None and (not math.isfinite(args.deadline) or args.deadline <= 0):
+        print("error: --deadline must be a finite number > 0", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.delay) or args.delay < 0:
+        print("error: --delay must be a finite number >= 0", file=sys.stderr)
+        return 2
+    if args.timeout <= 0:
+        print("error: --timeout must be > 0", file=sys.stderr)
+        return 2
 
     if args.stage_only is not None:
         meta = stage_payload(
@@ -315,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         deadline_s=args.deadline,
         delay_s=args.delay,
         timeout_s=args.timeout,
+        require_data_image=not args.allow_non_data_image,
     )
 
 

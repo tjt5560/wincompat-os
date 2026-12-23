@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import pathlib
+import pwd
 import re
 import shutil
 import subprocess
@@ -29,6 +30,8 @@ import time
 from typing import Any, Callable
 
 DENY_REASONS = frozenset({"malicious", "deadline_passed", "scanner_down"})
+DEFAULT_INSTALL_ROOT = pathlib.Path("/var/lib/wcos-app/.wcos/prefix/drive_c")
+GATE_EXEC_BASE = "/usr/bin/python3 /usr/lib/wcos/security/wcos_open_gate.py run --config /etc/wcos/security/open-gate.json"
 GATE_LINE_RE = re.compile(r"WCOS-GATE\s+(\{.*\})")
 REQUIRED_PHASES = ("baseline", "gate-on", "gate-delay", "gate-deny")
 REQUIRED_CHECKS = (
@@ -93,6 +96,50 @@ def is_separate_partition(target_dir: pathlib.Path, root_dir: pathlib.Path = pat
     return os.stat(probe).st_dev != os.stat(root_dir).st_dev
 
 
+def _chown_app_user(path: pathlib.Path, user: str = "wcos-app") -> None:
+    """When running as root on a WCOS guest, hand created files/dirs to wcos-app."""
+    if os.geteuid() != 0:
+        return
+    try:
+        pw = pwd.getpwnam(user)
+    except KeyError:
+        return
+    try:
+        os.chown(path, pw.pw_uid, pw.pw_gid)
+    except OSError:
+        pass
+
+
+def render_gate_dropin(
+    mode: str,
+    *,
+    deadline_s: float | None = None,
+    delay_s: float = 2.0,
+) -> str | None:
+    """Render the transient systemd drop-in for wcos-open-gate.service.
+
+    open-gate.json ships with enabled=false, so on/delay/deny override ExecStart=
+    to pass --enable (and --deadline when requested). Returns None for mode=='off'.
+    """
+    if mode == "off":
+        return None
+    if mode not in ("on", "delay", "deny"):
+        raise ValueError(f"unsupported gate mode: {mode!r}")
+    cmd = f"{GATE_EXEC_BASE} --enable"
+    if deadline_s is not None:
+        cmd += f" --deadline {deadline_s}"
+    lines = [
+        "[Service]",
+        "ExecStart=",
+        f"ExecStart={cmd}",
+    ]
+    if mode == "delay":
+        lines.append(f"Environment=WCOS_GATE_TEST_DELAY_S={delay_s}")
+    elif mode == "deny":
+        lines.append("Environment=WCOS_GATE_TEST_DENY=1")
+    return "\n".join(lines) + "\n"
+
+
 class GateController:
     """Controls wcos-open-gate.service and collects its deny log on a real guest."""
 
@@ -112,24 +159,18 @@ class GateController:
     def set_mode(self, mode: str) -> dict[str, Any]:
         """Configure gate state for a phase: off, on, delay, or deny."""
         self._since_ts = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        dropin_dir = pathlib.Path(f"/run/systemd/system/{self.unit}.d")
+        dropin = dropin_dir / "90-installer-gate-test.conf"
         if mode == "off":
+            if dropin.exists():
+                dropin.unlink()
+            subprocess.run(["systemctl", "daemon-reload"], check=False)
             rc = subprocess.run(["systemctl", "stop", self.unit], check=False).returncode
             return {"mode": mode, "systemctl_rc": rc}
-        # Ensure service is running for on / delay / deny.
-        dropin_dir = pathlib.Path(f"/run/systemd/system/{self.unit}.d")
         dropin_dir.mkdir(parents=True, exist_ok=True)
-        env_lines = []
-        if self.deadline_s is not None:
-            env_lines.append(f"Environment=WCOS_GATE_DEADLINE_S={self.deadline_s}")
-        if mode == "delay":
-            env_lines.append(f"Environment=WCOS_GATE_TEST_DELAY_S={self.delay_s}")
-        elif mode == "deny":
-            env_lines.append("Environment=WCOS_GATE_TEST_DENY=1")
-        dropin = dropin_dir / "90-installer-gate-test.conf"
-        if env_lines:
-            dropin.write_text("[Service]\n" + "\n".join(env_lines) + "\n", encoding="utf-8")
-        elif dropin.exists():
-            dropin.unlink()
+        content = render_gate_dropin(mode, deadline_s=self.deadline_s, delay_s=self.delay_s)
+        assert content is not None
+        dropin.write_text(content, encoding="utf-8")
         subprocess.run(["systemctl", "daemon-reload"], check=False)
         rc = subprocess.run(["systemctl", "restart", self.unit], check=False).returncode
         return {"mode": mode, "systemctl_rc": rc}
@@ -190,13 +231,16 @@ def _verify_installed_7z(
         return info
 
     work_dir.mkdir(parents=True, exist_ok=True)
+    _chown_app_user(work_dir)
     src = work_dir / "payload.txt"
     payload = b"wcos-dn0005-real-installer-roundtrip-check\n"
     src.write_bytes(payload)
+    _chown_app_user(src)
     want_sha = hashlib.sha256(payload).hexdigest()
     archive = work_dir / "test.7z"
     out_dir = work_dir / "out"
     out_dir.mkdir(exist_ok=True)
+    _chown_app_user(out_dir)
 
     rc_add, _, _, err_add, to_add = run_app(launcher, exe, ["a", str(archive), str(src)], timeout_s)
     info["add_rc"] = rc_add
@@ -258,6 +302,7 @@ def run_suite(
     results["all_ok"] = results["all_ok"] and sha_ok
 
     install_root.mkdir(parents=True, exist_ok=True)
+    _chown_app_user(install_root)
     separate_fs = is_separate_partition(install_root, root_dir=root_dir)
     results["separate_app_data_partition"] = separate_fs
     part_ok = separate_fs or not require_separate_partition
@@ -283,11 +328,14 @@ def run_suite(
         if work_dir.exists():
             shutil.rmtree(work_dir, ignore_errors=True)
         phase_dir.mkdir(parents=True, exist_ok=True)
+        _chown_app_user(phase_dir)
 
         if phase == "gate-deny":
             # Pre-seed an EICAR-tagged MZ payload inside the target folder so a
             # deny-path open is exercised with zero raw EICAR committed in git.
-            (phase_dir / "7z.dll").write_bytes(make_eicar_mz_payload())
+            eicar_dll = phase_dir / "7z.dll"
+            eicar_dll.write_bytes(make_eicar_mz_payload())
+            _chown_app_user(eicar_dll)
 
         gate_state = gate.set_mode(gate_mode)
         win_target = f"C:\\wcos-inst-{phase}"
@@ -357,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--install-root",
         type=pathlib.Path,
-        default=pathlib.Path("/home/wcos-app/.wine/drive_c"),
+        default=DEFAULT_INSTALL_ROOT,
     )
     ap.add_argument("--launcher", default="/usr/bin/wcos-run")
     ap.add_argument("--deadline", type=float, default=None, help="Optional gate open deadline override in seconds")

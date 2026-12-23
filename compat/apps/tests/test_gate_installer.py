@@ -242,5 +242,118 @@ class GateInstallerHostTests(unittest.TestCase):
             self.assertIn("gate-deny", joined)
 
 
+
+    def test_qemu_runner_exists_and_invocation_matches_run_uefi_qemu(self) -> None:
+        self.assertTrue(
+            host.RUN_UEFI_QEMU.is_file(),
+            f"expected real runner at {host.RUN_UEFI_QEMU}",
+        )
+        cmd, env = host.build_qemu_invocation(
+            pathlib.Path("/tmp/wcos-systemd-desktop-data.img"),
+            pathlib.Path("/tmp/stage-extra"),
+            pathlib.Path("/tmp/out/serial.log"),
+            720,
+            base_env={"PATH": "/usr/bin"},
+        )
+        self.assertEqual(
+            cmd,
+            [
+                str(host.RUN_UEFI_QEMU),
+                "--extra-units",
+                "/tmp/stage-extra",
+                "/tmp/wcos-systemd-desktop-data.img",
+            ],
+        )
+        self.assertEqual(env["QEMU_LOG"], "/tmp/out/serial.log")
+        self.assertEqual(env["QEMU_TIMEOUT"], "720")
+
+    def test_stage_payload_unit_ordering_and_selftest_dropin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            fake_bin = td / "7z2606-x64.exe"
+            fake_bin.write_bytes(b"MZ-stub-installer-bytes")
+            fake_sha = host.sha256_file(fake_bin)
+            corpus = td / "corpus.toml"
+            corpus.write_text(
+                f'[[app]]\nid = "7zip-x64-installer-26.06"\nname = "7-Zip"\nversion = "26.06"\n'
+                f'url = "https://example.invalid/7z.exe"\nfile = "7z2606-x64.exe"\n'
+                f'kind = "installer"\narch = "x64"\nsha256 = "{fake_sha}"\n',
+                encoding="utf-8",
+            )
+            stage_dir = td / "stage"
+            host.stage_payload(stage_dir, installer_path=fake_bin, corpus_path=corpus)
+            unit_txt = (stage_dir / "etc/systemd/system/wcos-installer-gate.service").read_text(encoding="utf-8")
+            self.assertIn("wcos-security-broker.service", unit_txt)
+            self.assertNotIn("wcos-sec-broker.service", unit_txt)
+            self.assertIn("Before=wcos-selftest.service", unit_txt)
+            dropin = stage_dir / "etc/systemd/system/wcos-selftest.service.d/10-after-installer-gate.conf"
+            self.assertTrue(dropin.is_file())
+            self.assertIn("After=wcos-installer-gate.service", dropin.read_text(encoding="utf-8"))
+
+    def test_guest_default_install_root_and_gate_dropin_rendering(self) -> None:
+        self.assertEqual(
+            guest.DEFAULT_INSTALL_ROOT,
+            pathlib.Path("/var/lib/wcos-app/.wcos/prefix/drive_c"),
+        )
+        self.assertIsNone(guest.render_gate_dropin("off"))
+        on_txt = guest.render_gate_dropin("on", deadline_s=15.0)
+        assert on_txt is not None
+        self.assertIn("ExecStart=\nExecStart=", on_txt)
+        self.assertIn("--enable --deadline 15.0", on_txt)
+        delay_txt = guest.render_gate_dropin("delay", delay_s=3.5)
+        assert delay_txt is not None
+        self.assertIn("--enable", delay_txt)
+        self.assertIn("Environment=WCOS_GATE_TEST_DELAY_S=3.5", delay_txt)
+        deny_txt = guest.render_gate_dropin("deny")
+        assert deny_txt is not None
+        self.assertIn("--enable", deny_txt)
+        self.assertIn("Environment=WCOS_GATE_TEST_DENY=1", deny_txt)
+        with self.assertRaises(ValueError):
+            guest.render_gate_dropin("bogus")
+
+    def test_dn0006_image_preflight_rejects_missing_or_non_data_image(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            ok, msg = host.check_dn0006_image(td / "missing.img")
+            self.assertFalse(ok)
+            self.assertIn("image not found", msg)
+
+            bogus = td / "not-gpt.img"
+            bogus.write_bytes(b"\x00" * 4096)
+            ok, msg = host.check_dn0006_image(bogus)
+            self.assertFalse(ok)
+            self.assertIn("DN-0006 layout preflight", msg)
+
+            # run_guest must fail fast before launching QEMU on a non-data image.
+            rc = host.run_guest(bogus, td / "out")
+            self.assertEqual(rc, 1)
+
+    def test_verdict_only_and_cli_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            # Missing serial.log -> rc 1
+            self.assertEqual(host.main(["--verdict-only", str(td)]), 1)
+
+            # Malformed RESULT/SUMMARY JSON + failed app-data-partition -> rc 1
+            (td / "serial.log").write_text(
+                "INST-GATE: CHECK app-data-partition FAIL - separate_fs=False\n"
+                "INST-GATE: RESULT {bad json}\n"
+                "INST-GATE: SUMMARY {also bad}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(host.main(["--verdict-only", str(td)]), 1)
+            verdict = json.loads((td / "verdict.json").read_text(encoding="utf-8"))
+            self.assertFalse(verdict["passed"])
+            joined = "\n".join(verdict["problems"])
+            self.assertIn("app-data-partition", joined)
+            self.assertIn("malformed RESULT JSON", joined)
+            self.assertIn("malformed SUMMARY JSON", joined)
+
+            # Invalid numeric CLI args -> rc 2
+            self.assertEqual(host.main(["--timeout", "0"]), 2)
+            self.assertEqual(host.main(["--delay", "-1"]), 2)
+            self.assertEqual(host.main(["--deadline", "0"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

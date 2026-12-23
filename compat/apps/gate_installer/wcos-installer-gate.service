@@ -1,11 +1,12 @@
 [Unit]
-Description=WCOS DN-0005 real-installer scan-on-open gate fixture
-After=multi-user.target wcos-sec-broker.service
-Wants=wcos-sec-broker.service
+Description=WCOS DN-0005 real-installer scan-on-open gate fixture (test-only, injected with --extra-units)
+After=dbus.service multi-user.target wcos-security-broker.service wcos-boot-check.service boot-complete.target systemd-bless-boot.service
+Wants=wcos-security-broker.service
+Before=wcos-selftest.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/wcos-installer-gate --fixture-dir /usr/local/share/wcos-installer-gate
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/wcos-installer-gate --fixture-dir /usr/local/share/wcos-installer-gate
 StandardOutput=journal+console
 StandardError=journal+console
 TimeoutStartSec=900
