@@ -282,9 +282,9 @@ timeout = 60
 # Compat's Phase 3 Wine Wayland / compositor readiness auditor unit tests (stdlib only, no QEMU).
 [[test]]
 name = "compat.wayland-readiness"
-cmd = "python3 compat/apps/tests/test_wayland_readiness.py"
-expect_stdout = ["test_wayland_readiness:", ", 0 failed"]
-forbid_stdout = ["FAIL:", "Traceback"]
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_wayland_readiness.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
@@ -1430,3 +1430,23 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 60
+
+# Offline live-USB / first-boot Windows-app readiness verifier unit tests (compat/launcher/tests/test_live_compat_check.py).
+[[test]]
+name = "compat.launcher.live-compat-check"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_live_compat_check.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Consolidated Phase 5 Exit 1-4 checker unit tests (testing/phase5/test_check_phase5_exits.py).
+[[test]]
+name = "testing.phase5.exits-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase5/test_check_phase5_exits.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 120
