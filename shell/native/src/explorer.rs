@@ -2446,7 +2446,9 @@ fn plan_drop(sources: &[PathBuf], dest: &Path, copy: bool) -> Result<DropPlan, &
         if !copy && src.parent() == Some(dest) {
             continue;
         }
-        kept.push(src.clone());
+        if !kept.iter().any(|existing| existing == src) {
+            kept.push(src.clone());
+        }
     }
     if kept.is_empty() {
         return Err("Already in this folder.");
@@ -2717,6 +2719,114 @@ mod tests {
         assert!(permanent_delete_prompt(&Error::Cancelled).is_none());
         assert!(
             permanent_delete_prompt(&Error::PermissionDenied(PathBuf::from("/root/a"))).is_none()
+        );
+    }
+
+    #[test]
+    fn clipboard_decodes_rfc2483_comments_crlf_localhost_and_rejects_nul_or_remote_uris() {
+        let payload = concat!(
+            "# comment line from RFC 2483
+",
+            "file://localhost/home/user/Report%20%231.txt
+",
+            "file:///home/user/nul%00bad.txt
+",
+            "smb://nas.local/share/doc.txt
+",
+            "ftp://files.local/file.txt
+",
+            "file://remotehost/etc/passwd
+",
+            "file:///home/user/100%25%20ready.pdf
+",
+        );
+        let (paths, cut) = decode_clipboard_files(payload).expect("valid local URIs survive");
+        assert!(!cut);
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/home/user/Report #1.txt"),
+                PathBuf::from("/home/user/100% ready.pdf"),
+            ]
+        );
+        assert_eq!(decode_file_uri("file:///tmp/a%00b"), None);
+        assert_eq!(decode_file_uri("file://other-host/tmp/a"), None);
+        assert_eq!(
+            decode_clipboard_files(
+                "# only comments
+
+"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn file_list_provider_exposes_uri_list_and_round_trips_local_paths() {
+        let paths = vec![
+            PathBuf::from("/tmp/My File #1.txt"),
+            PathBuf::from("/tmp/50% budget.csv"),
+        ];
+        let provider = file_list_provider(&paths);
+        assert!(provider.formats().contain_mime_type("text/uri-list"));
+
+        let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
+        let list = gdk::FileList::from_array(&files);
+        assert_eq!(local_paths_from_file_list(&list), paths);
+    }
+
+    #[test]
+    fn drop_and_paste_plan_dedupes_sources_and_handles_mixed_and_empty_drops() {
+        let dest = Path::new("/home/user/docs");
+        assert!(plan_drop(&[], dest, false).is_err());
+
+        let in_dest = PathBuf::from("/home/user/docs/existing.txt");
+        let external = PathBuf::from("/home/user/downloads/new.txt");
+
+        // Move drops same-folder items and deduplicates repeated external sources.
+        let plan = plan_drop(
+            &[in_dest.clone(), external.clone(), external.clone()],
+            dest,
+            false,
+        )
+        .expect("mixed move keeps external item once");
+        assert_eq!(plan.paths, vec![external.clone()]);
+        assert!(!plan.copy);
+
+        // Copy keeps both unique items even when one is already in dest.
+        let copy_plan = plan_drop(
+            &[in_dest.clone(), external.clone(), in_dest.clone()],
+            dest,
+            true,
+        )
+        .expect("copy keeps deduplicated items");
+        assert_eq!(copy_plan.paths, vec![in_dest, external]);
+        assert!(copy_plan.copy);
+    }
+
+    #[test]
+    fn registered_windows_file_association_builds_wcos_open_args_with_file_path() {
+        let desktop = "\
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Notepad++
+Exec=/usr/bin/wcos-open start \"/opt/wcos/apps/notepadpp-x64-8.9.9.1/notepad++.exe\" %f
+Terminal=false
+StartupWMClass=notepad++.exe
+X-WCOS-App=notepadpp-x64-8.9.9.1
+MimeType=text/plain;application/json;
+";
+        let reg = wcos_shell::registry::parse_registered_desktop(
+            "wcos-notepadpp-x64-8.9.9.1.desktop",
+            PathBuf::from("/tmp/wcos-notepadpp-x64-8.9.9.1.desktop"),
+            desktop,
+        )
+        .expect("registered desktop entry parses");
+        let doc = Path::new("/home/user/My Notes (1).txt");
+        assert_eq!(
+            reg.file_launch_args(doc),
+            vec![std::ffi::OsString::from("/home/user/My Notes (1).txt")]
         );
     }
 }
