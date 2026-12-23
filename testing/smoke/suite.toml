@@ -1330,3 +1330,73 @@ requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
 
+
+# Phase 5 installer unattended answer-file validator & package allow-list gate unit tests (installer/tests/test_answer_file.py).
+[[test]]
+name = "installer.answer-file-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_answer_file.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Phase 5 dry-run / sparse-file installer pipeline & dual-boot BitLocker preflight unit tests (installer/tests/test_install_plan.py).
+[[test]]
+name = "installer.install-plan-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_install_plan.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Phase 5 A/B slot anti-downgrade & boot-health rollback policy verifier unit tests (security/scanner-proto/tests/test_ab_slot_policy.py).
+[[test]]
+name = "security.ab-rollback-policy"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_ab_slot_policy.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 60
+
+# Compatibility Center 24-entry integrity & release-readiness gate unit tests (compat/apps/tests/test_compat_gate.py).
+[[test]]
+name = "compat.center-integrity"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_gate.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Bounded offline Windows installer preflight classifier unit tests (compat/launcher/tests/test_installer_preflight.py).
+[[test]]
+name = "compat.installer-preflight"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_installer_preflight.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Headless labwc live verification for 150%/200% DPI scaling and keyboard-only accessibility (skips with 77 if binary/labwc absent).
+[[test]]
+name = "shell.native.dpi-keyboard-live"
+cmd = "python3 -W error::ResourceWarning shell/native/tests/test_dpi_keyboard_live.py 2>&1"
+expect_stdout = ["DPI-KBD-LIVE: PASS"]
+forbid_stdout = ["DPI-KBD-LIVE: FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 90
+
+# Headless labwc live verification for First-Boot OOBE Privacy & Search-Provider screens (skips with 77 if binary/labwc absent).
+[[test]]
+name = "shell.native.oobe-live"
+cmd = "python3 -W error::ResourceWarning shell/native/tests/test_oobe_live.py 2>&1"
+expect_stdout = ["OOBE-LIVE: PASS"]
+forbid_stdout = ["OOBE-LIVE: FAIL", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 90
