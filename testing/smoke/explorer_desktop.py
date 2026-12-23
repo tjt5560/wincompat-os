@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Live guest desktop smoke test for Files (wcos-explorer): pinned taskbar button + Win+E.
+
+    python3 testing/smoke/explorer_desktop.py --image IMAGE [--timeout 180]
+    python3 testing/smoke/explorer_desktop.py --verdict-only DIR
+
+Works a real keyboard and mouse from outside the guest over QMP:
+  1. Boots the desktop image and captures `desktop.ppm` once the taskbar is drawn.
+  2. Clicks the pinned `Files` taskbar button -> verifies a non-blank window + taskbar button
+     appear (`pinned_open.ppm`), then closes it with Alt+F4 (`pinned_closed.ppm`).
+  3. Presses Win+E (`meta_l` + `e`) -> verifies a non-blank window + taskbar button appear
+     (`shortcut_open.ppm`), then closes it with Alt+F4 (`shortcut_closed.ppm`).
+  4. Shuts down cleanly and checks `WCOS-SYSTEMD-OK` with zero `wcos-explorer` crashes.
+
+Exit 0 pass, 1 fail, 77 no image.
+"""
+import argparse
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import desktop_screenshot as shot  # noqa: E402
+import desktop_window as dw  # noqa: E402
+
+STEPS = ("desktop", "pinned_open", "pinned_closed", "shortcut_open", "shortcut_closed")
+PINNED_FILES_RE = re.compile(r"WCOS-SHELL-PINNED-FILES (\d+) (\d+) (\d+) (\d+)\s*$", re.M)
+CRASH_PATTERNS = ("wcos-explorer.*core-dump", "wcos-explorer.*SIGSEGV", "wcos-explorer.*panicked")
+
+
+def pinned_files_point(desktop, bar, log=""):
+    """Locate the click point (x, y) for the pinned Files button on the taskbar.
+
+    Prefers an explicit `WCOS-SHELL-PINNED-FILES X Y W H` log line when emitted by the shell;
+    otherwise finds the second bright/text cluster on the left side of the taskbar (right after Start).
+    """
+    m = PINNED_FILES_RE.findall(log.replace("\r", ""))
+    if m:
+        rect = [int(v) for v in m[-1]]
+        return dw.middle(rect)
+    bx, by, bw, bh = bar
+    # Background colour is the median/common colour near the middle of the taskbar.
+    mid_y = by + bh // 2
+    bg = desktop.row(mid_y, bx + bw // 2, bx + bw // 2 + 1)[0]
+    # Scan the left third of the taskbar for columns that differ from bg.
+    scan_end = bx + min(bw // 3, 360)
+    active_cols = []
+    for x in range(bx, scan_end):
+        diff = sum(
+            1 for y in range(by + 4, by + bh - 4)
+            if any(abs(a - b) > 12 for a, b in zip(desktop.row(y, x, x + 1)[0], bg))
+        )
+        if diff >= 3:
+            active_cols.append(x)
+    # Group active columns into button clusters separated by >= 10 px.
+    clusters = []
+    for x in active_cols:
+        if clusters and x - clusters[-1][1] <= 10:
+            clusters[-1][1] = x
+        else:
+            clusters.append([x, x])
+    # Cluster 0 is Start; cluster 1 is pinned Files.
+    if len(clusters) >= 2:
+        c = clusters[1]
+        return (c[0] + c[1]) // 2, mid_y
+    # Fallback coordinate matching Aurora 1280x800 taskbar layout (Start ~12..72, Files ~86..126).
+    return bx + 106, mid_y
+
+
+def judge_step(step, pics, bar):
+    """Judge one screenshot step against `desktop`."""
+    if step == "desktop":
+        return []
+    if step in ("pinned_open", "shortcut_open"):
+        _win, _btn, probs = dw.find_window(pics["desktop"], pics[step], bar)
+        return [p.replace("open:", f"{step}:", 1) for p in probs]
+    if step in ("pinned_closed", "shortcut_closed"):
+        return dw.out_of_sight(pics["desktop"], pics[step], bar, step)
+    return [f"unknown step: {step}"]
+
+
+def judge(log, raw_pics):
+    """Judge a completed live Files desktop run. Returns a list of problems."""
+    log = log.replace("\r", "")
+    problems = []
+    rects = shot.rects(log)
+    bar = rects.get("taskbar")
+    if not bar:
+        problems.append("no WCOS-SHELL-READY taskbar rect in serial log")
+
+    pics = {}
+    for step in STEPS:
+        data = raw_pics.get(step)
+        if not data:
+            problems.append(f"missing screenshot: {step}.ppm")
+            continue
+        try:
+            pics[step] = dw.Picture(data)
+        except ValueError as e:
+            problems.append(f"{step}.ppm invalid: {e}")
+
+    if bar and "desktop" in pics:
+        for step in STEPS[1:]:
+            if step in pics:
+                problems.extend(judge_step(step, pics, bar))
+
+    if not re.search(r"WCOS-SYSTEMD-OK\s*$", log, re.M) or "WCOS-SYSTEMD-FAIL" in log:
+        problems.append("the image's own self-test did not pass")
+    for pat in CRASH_PATTERNS:
+        if re.search(pat, log, re.I):
+            problems.append(f"wcos-explorer crash marker in serial log ({pat})")
+    return problems
+
+
+def verdict(out):
+    out = pathlib.Path(out)
+    log = (out / "serial.log").read_text(errors="replace") if (out / "serial.log").is_file() else ""
+    raw = {s: (out / f"{s}.ppm").read_bytes() for s in STEPS if (out / f"{s}.ppm").is_file()}
+    problems = judge(log, raw)
+    for p in problems:
+        print(f"  problem: {p}")
+    print(f"EXPLORER-DESKTOP: {'FAIL' if problems else 'PASS'}")
+    return 1 if problems else 0
+
+
+def send_chord(qmp, keys, pause=0.3):
+    qmp("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
+    time.sleep(pause)
+
+
+def drive_guest(qmp, serial, proc, out, end, pause=0.3):
+    """Click pinned Files -> Alt+F4 -> press Win+E -> Alt+F4, saving screenshots at each step."""
+    if not shot.wait_for("taskbar", serial, proc, end()):
+        return
+    bar = shot.rects(serial.read_text(errors="replace"))["taskbar"]
+    pics = {}
+
+    def take(step, tries=20):
+        def good(data):
+            try:
+                pics[step] = dw.Picture(data)
+                return step == "desktop" or not judge_step(step, pics, bar)
+            except ValueError:
+                return False
+        return shot.shoot(qmp, out / f"{step}.ppm", good, tries=tries, pause=pause * 3)
+
+    shot.shoot(qmp, out / "desktop.ppm", lambda p: shot.drawn(p, bar), pause=pause * 3)
+    size = dw.Picture((out / "desktop.ppm").read_bytes())
+    mouse = dw.Mouse(qmp, size.w, size.h, pause)
+    mouse.park(bar)
+    take("desktop")
+
+    # 1. Click pinned Files taskbar button.
+    fx, fy = pinned_files_point(pics["desktop"], bar, serial.read_text(errors="replace"))
+    mouse.click(fx, fy)
+    mouse.park(bar)
+    if take("pinned_open"):
+        send_chord(qmp, ("alt", "f4"), pause)
+        take("pinned_closed")
+
+    # 2. Launch Files via Win+E.
+    send_chord(qmp, ("meta_l", "e"), pause)
+    if take("shortcut_open"):
+        send_chord(qmp, ("alt", "f4"), pause)
+        take("shortcut_closed")
+
+
+def boot(image, out, limit):
+    serial = out / "serial.log"
+    with tempfile.TemporaryDirectory(prefix="wcos-exp-") as tmp, open(out / "qemu.out", "w") as err:
+        tmp = pathlib.Path(tmp)
+        extra = (
+            "-vga none -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci "
+            f"-qmp unix:{tmp}/qmp,server=on,wait=off"
+        )
+        env = dict(
+            os.environ,
+            QEMU_LOG=str(serial),
+            QEMU_TIMEOUT=str(4 * limit),
+            QEMU_EXTRA=f"{os.environ.get('QEMU_EXTRA', '')} {extra}".strip(),
+        )
+        proc = subprocess.Popen([str(shot.UEFI), str(image)], env=env, stdout=err, stderr=subprocess.STDOUT)
+        start = time.monotonic()
+        end = lambda: start + limit
+        try:
+            qmp = shot.connect_qmp(tmp / "qmp", proc, end())
+            drive_guest(qmp, serial, proc, out, end)
+            shot.wait_until(lambda log: "WCOS-SYSTEMD-OK" in log or "WCOS-SYSTEMD-FAIL" in log, serial, proc, end())
+        finally:
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+    for step in STEPS:
+        ppm = out / f"{step}.ppm"
+        if ppm.is_file():
+            try:
+                shot.save_png(ppm, out / f"{step}.png")
+            except Exception:
+                pass
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Live Files (wcos-explorer) guest desktop smoke test.")
+    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
+    ap.add_argument("--timeout", type=int, default=180)
+    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    args = ap.parse_args(argv)
+    if args.verdict_only:
+        return verdict(args.verdict_only)
+    if not args.image:
+        print("SKIP: no desktop image given (set --image or WCOS_DESKTOP_IMAGE)")
+        return 77
+    out = pathlib.Path("testing/results/explorer-desktop") / time.strftime(f"%Y%m%d-%H%M%S-{os.getpid()}")
+    out.mkdir(parents=True, exist_ok=True)
+    boot(args.image, out, args.timeout)
+    print(f"EXPLORER-DESKTOP: pictures and logs in {out}")
+    return verdict(out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1139,3 +1139,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 90
+
+# Live Files (wcos-explorer) guest desktop harness host unit tests (pinned taskbar + Win+E).
+[[test]]
+name = "testing.explorer-desktop-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_explorer_desktop.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 60

@@ -1,18 +1,19 @@
-# Phase 4 sign-off record (DRAFT — pending guest verification and final `make smoke`)
+# Phase 4 sign-off record (DRAFT — pending Exit 2 & Exit 6 guest reruns)
 
-**Status:** Drafted 2026-12-22 (America/Toronto). Not signed off yet. Host-side unit tests for the scanner,
+**Status:** Updated 2026-12-23 (America/Toronto). Not signed off yet. Host-side unit tests for the scanner,
 fail-closed scan hook, D-Bus broker contract, A/B rollback scripts, and update-check privacy harness are in
-`testing/smoke/suite.toml`. Guest-side verification on the rebuilt image (with `install-extras.sh`) and the final
-clean `make smoke` run remain open.
+`testing/smoke/suite.toml`. Guest runs on `7b5e6e22` and `d15b88bb` already pass Exits 1, 3, and 4 plus Exit 7
+(`79/79` fast smoke); Exit 2 (`exit2_dbus_broker_and_status`) and Exit 6 (`anonymous-request-bytes`,
+`cross-environment-identical`) await a final rerun once Security's fixes land.
 
 The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phase 4", which stays the authority.
 
 ## What is being signed off
 
-- **Sign-off image SHA-256:** _TBD — fill in once the desktop/systemd image is rebuilt with `77e39f0`
-  (`install-extras.sh --with-open-gate`, `wcos-update-check.path`, `wcos-update-install.path`, `/etc/hosts`
-  `127.0.1.1 wcos`) and Phase 4 guest tests run on it._
-- **Commit under test:** _TBD_
+- **Latest tested desktop image SHA-256:** `d15b88bb176c24f457b2854dfc46c312c7b614bc0b2ccd40bae7a5ce05f92646`
+  (`WCOS_DATA=0`, `wcos-shell-d585a36` + `wcos-explorer-80e2030`, built from `a53b09f`); prior Exit 3 run on
+  `7b5e6e221e41bf4d4ee48dc15cf5ef1e16c7487ebd8fd7a080f4a3d2459f6492`. Final sign-off SHA-256 will be filled in
+  once Exits 1–7 all pass on the same image/commit.
 - **Scope:** Security IPC over D-Bus, fail-closed scanning (including Wine scan hook), YARA + SHA-256 detection
   (EICAR generated at test time + synthetic samples; ClamAV stays deferred per ADR-0006 #3), seccomp-sandboxed
   unprivileged engine worker, A/B automatic rollback, anonymous update checks with opt-out, and a clean `make smoke`.
@@ -20,36 +21,15 @@ The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phas
 
 ## Exit criteria
 
-| # | Criterion | Evidence today (host / prior runs) | Still missing for sign-off |
+| # | Criterion | Evidence today | Still missing for sign-off |
 |---|---|---|---|
-| 1 | Fail-closed smoke check passes: scanner crash, rules that fail to load, and IPC loss each leave the file blocked (Testing M1 §3a) | Host unit coverage in `suite.toml`: `security.scanner-proto`, `compat.launcher-scan-step`, `compat.launcher-launch-scan`, `compat.launcher-notready`, `compat.launcher-child-start` | Dedicated guest fail-closed smoke run on the sign-off image verifying crash, bad-rules, and IPC-loss cases end to end |
-| 2 | D-Bus smoke checks pass for broker, CLI, and scan-hook calls | Host tests: `compat.launcher-scan-step-dbus`, `testing/contracts/test_security_broker_contract.py` (contract 1.2); guest broker observed live on `a6b41156…` (`wcos-security-broker.service` healthy, `PrivateTmp=disconnected`) | Live guest D-Bus smoke check on the sign-off image exercising broker, CLI, and scan-hook calls + open broker cases (A7, A8, L16, guest L11) |
-| 3 | EICAR (plain, in zip/7z/cab) and 100% of synthetic detection samples are detected, with zero false positives on files shipped in the image | `security.scanner-proto` covers host scanner tests | Host/guest audit closing EICAR in `zip`/`7z`/`cab` + 100% synthetic sample detection + zero-FP scan across all files shipped in the sign-off image |
-| 4 | Engine worker runs unprivileged under seccomp, shown in the guest | Host seccomp/worker tests in `security.scanner-proto` | Guest check on the sign-off image verifying the running engine worker UID/GID (`unprivileged`) and active `Seccomp` mode in `/proc/<pid>/status` |
-| 5 | A/B rollback test passes: a corrupted slot B boots slot A automatically | `kernel.ab-rollback.bootcheck` and `kernel.ab-rollback.watchdog` in `suite.toml` (previously passed on Phase 1 systemd image) | Re-verify both A/B rollback tests on the Phase 4 sign-off image / current `main` and record exact results |
-| 6 | Update-check test shows no personal data in the request, and no request at all after opt-out | Host harness + unit tests committed (`b9c77cf`, `security.update-privacy-unit` 4/4 PASS in `suite.toml`); `network_quiet.py` verifies whole-system silence when off | Guest run of `security/scanner-proto/guest_update_check/update_privacy_test.py --image <IMAGE>` + `network_quiet.py` PASS on the sign-off image |
-| 7 | `make smoke` passes with 0 failed | Latest fast suite has 97 entries in `suite.toml` | Clean-tree `make smoke` at the sign-off commit with `0 failed` |
-
-## Run plan
-
-- **Box (emulation, `QEMU_ACCEL=tcg`):** run the Phase 4 guest checks (Exits 1–6) on the rebuilt sign-off image, plus
-  a clean-tree `make smoke` (Exit 7).
-- **Test PC (KVM, optional accelerator):** if any heavy guest scan (e.g., full image zero-FP scan or A/B rollback
-  repeat) benefits from KVM, record machine, commit, and image SHA-256 alongside box results.
-- **Suite promotion:** guest tests stay out of default fast `suite.toml` until they pass on a real image and are
-  properly tagged (`slow` / `guest`).
-
-## Sign-off run (to be filled in)
-
-- Image SHA-256: _TBD_
-- Commit under test: _TBD_
-- Exit 1 (fail-closed smoke): _TBD_
-- Exit 2 (D-Bus broker / CLI / scan-hook): _TBD_
-- Exit 3 (EICAR plain/zip/7z/cab + synthetic samples + 0 FP on image): _TBD_
-- Exit 4 (guest unprivileged + seccomp worker proof): _TBD_
-- Exit 5 (`kernel.ab-rollback.bootcheck` & `kernel.ab-rollback.watchdog`): _TBD_
-- Exit 6 (`update_privacy_test.py --image` & `network_quiet.py`): _TBD_
-- Exit 7 (`make smoke` clean tree): _TBD_
+| 1 | Fail-closed smoke check passes: scanner crash, rules that fail to load, and IPC loss each leave the file blocked (Testing M1 §3a) | **PASS in guest** on `d15b88bb` (`testing/results/phase4-run-20261222-2337/exits124.log`): `exit1_bad_rules_fail_closed`, `exit1_ipc_loss_fail_closed`, `exit1_worker_crash_fail_closed` all PASS | Reconfirm on final sign-off image alongside Exit 2 |
+| 2 | D-Bus smoke checks pass for broker, CLI, and scan-hook calls | **2/3 PASS in guest** on `d15b88bb` (`exit2_cli_clean_and_eicar` PASS `clean_rc=0 eicar_rc=1`, `exit2_scan_hook_clean_and_eicar` PASS `clean_rc=0 eicar_rc=126`); host contract tests PASS | Fix `exit2_dbus_broker_and_status` Variant JSON serialization in `guest_phase4_exits.py` and rerun in QEMU; close open broker cases (A7, A8, L16, guest L11) |
+| 3 | EICAR (plain, in zip/7z/cab) and 100% of synthetic detection samples are detected, with zero false positives on files shipped in the image | **3/3 PASS in guest** on `7b5e6e22` (`testing/results/phase4-run-20261222-2226/`): `exit3_eicar_plain_and_archives` (7/7), `exit3_synthetic_samples_100pct` (4/4), `exit3_zero_fp_shipped_files` (369 scanned, 0 FP, 0 errors) | Reconfirm on final sign-off image if shipped files change |
+| 4 | Engine worker runs unprivileged under seccomp, shown in the guest | **PASS in guest** on `d15b88bb`: `exit4_worker_unprivileged_and_seccomp` PASS (`uids=[65534]*4`, `gids=[65534]*4`, `NoNewPrivs=1`, `Seccomp=2`, `CapEff=0000000000000000`, `slice=system.slice`, `PrivateTmp=yes`) | Reconfirm on final sign-off image |
+| 5 | A/B rollback test passes: a corrupted slot B boots slot A automatically | Host audit PASS (`test_bless.py` 44/44 with `WCOS_DATA=1` in `2e04b57`); `kernel.ab-rollback.bootcheck` and `kernel.ab-rollback.watchdog` in `suite.toml` | Rerun both A/B rollback guest tests on the Phase 4 sign-off image |
+| 6 | Update-check test shows no personal data in the request, and no request at all after opt-out | **5/7 PASS in guest** on `d15b88bb` (`testing/results/phase4-run-20261222-2337/exit6/serial.log`, zero guest `openssl`), plus `NETWORK-QUIET: PASS` on `7b5e6e22` | Fix `anonymous-request-bytes` and `cross-environment-identical` (`rc=2 state=failed` despite `exact=True`/`identical=True`) and rerun `update_privacy_test.py` to 7/7 PASS |
+| 7 | `make smoke` passes with 0 failed | Clean-tree fast smoke at `38fc040`: **79 passed, 0 failed, 0 skipped** (`testing/results/20261222-232816-box-4ec7`) | Final clean-tree `make smoke` at the sign-off commit (`0 failed`) |
 
 ## Known limits, whatever the result
 
@@ -62,10 +42,10 @@ The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phas
 
 | # | State |
 |---|---|
-| 1 | Open — host unit tests pass; awaiting guest fail-closed smoke run on rebuilt image |
-| 2 | Open — contract/host tests pass; awaiting live guest D-Bus smoke run on rebuilt image |
-| 3 | Open — awaiting EICAR archive (`zip`/`7z`/`cab`), synthetic-sample, and zero-FP image scan |
-| 4 | Open — awaiting guest proof of unprivileged + seccomp worker |
-| 5 | Open — `kernel.ab-rollback.*` in `suite.toml`; awaiting rerun on Phase 4 sign-off image |
-| 6 | Open — host harness (`security.update-privacy-unit`) passing; awaiting guest run on rebuilt image |
-| 7 | Open — awaiting clean-tree `make smoke` (0 failed) at sign-off commit |
+| 1 | Passed in guest on `d15b88bb` (3/3 fail-closed checks); will reconfirm on final sign-off image |
+| 2 | Open — 2/3 guest checks pass on `d15b88bb`; awaiting `exit2_dbus_broker_and_status` fix and rerun |
+| 3 | Passed in guest on `7b5e6e22` (3/3 checks, 369 shipped files / 0 FP); will reconfirm on final sign-off image |
+| 4 | Passed in guest on `d15b88bb` (unprivileged `65534` + `Seccomp=2` + `NoNewPrivs=1`); will reconfirm on final sign-off image |
+| 5 | Open — host audit 44/44 PASS; awaiting guest rerun of `kernel.ab-rollback.*` on sign-off image |
+| 6 | Open — 5/7 guest checks pass on `d15b88bb`; awaiting Ed25519 verify fix and 7/7 rerun |
+| 7 | Ready — 79/79 fast smoke PASS at `38fc040`; will rerun at final sign-off commit |
