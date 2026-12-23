@@ -42,3 +42,11 @@ python3 -W error::ResourceWarning -m unittest discover -s installer/tests -v
 ## Offline Live-USB Builder, Unattended Install & A/B Rollback Verifier
 
 `installer/live_usb_builder.py` wires `install_plan.py`, `recovery_verify.py`, `security/scanner-proto/live_usb_trust.py`, and `security/scanner-proto/ab_slot_policy.py` into an offline Phase 5 Exits 1 & 3 pipeline: Secure Boot Live-USB verification + sparse GPT build, PII-redacted `"save log to USB"` export, timed (`<= 15 min`) unattended install with A/B state initialization, and Slot B signed update + anti-downgrade + automatic rollback verification.
+
+### UEFI Hybrid Live ISO Builder (`make_live_iso.sh`)
+
+`installer/make_live_iso.sh` builds a clean-room, offline UEFI El Torito + GPT hybrid Live ISO
+suitable for QEMU UEFI (`OVMF` + `-cdrom`) or USB flashing (`dd`, Rufus, Ventoy), with two
+boot entries (`Try WCOS without installing` and `Install WCOS`), zero network calls, and output
+defaulting to git-ignored `<box>/wcos-efi-build/live-iso/wcos-live-x86_64.iso` (+ `.sha256`).
+Use `--dry-run` / `--plan-only` for fast host-only validation without `xorriso`/`mtools`.
