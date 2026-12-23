@@ -1,0 +1,1005 @@
+// SPDX-License-Identifier: MPL-2.0
+//! First-Boot OOBE Privacy & Search-Provider Choice screens
+//! (`installer/M1_SPEC.md` criteria 11-13, 17; ADR-0005; Shell M1 P9).
+//!
+//! Two calm, offline screens designed for at most 2 clicks on the default path:
+//! 1. **Privacy & Updates**: confirms the local account (never asks for email or online sign-in),
+//!    lists every data-sharing switch **off** by default with a one-line description and expandable
+//!    "What is sent" disclosure, and shows anonymous **Updates** separately (**on** by default
+//!    with an easy opt-out, per owner decision Dec 14, 2026 / ADR-0005 item 7).
+//! 2. **Search provider choice**: neutral alphabetical list of built-in providers with **nothing
+//!    preselected**, alongside "None, search this computer only", "Custom URL", and "Decide later".
+//!    Writes the user's choice to the Shell settings file (`shell.conf`, P9) and persists privacy
+//!    choices atomically to `privacy.conf` (symlink-safe, mode 0600).
+//!
+//! Strictly offline: zero network access, zero unsafe code, zero markup parsing.
+
+use std::cell::{Cell, RefCell};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::prelude::*;
+
+use crate::search_provider::{self, SearchProvider, BUILTIN_PROVIDERS};
+use crate::settings::{self, Settings};
+use crate::text::clean;
+
+pub const TITLE: &str = "Welcome to WCOS";
+#[allow(dead_code)]
+pub const MAX_PRIVACY_BYTES: usize = 16 * 1024;
+#[allow(dead_code)]
+pub const MAX_DEFAULT_PATH_CLICKS: u32 = 2;
+
+/// First-boot privacy choices (ADR-0005 + installer M1 criteria 11-12).
+///
+/// Every data-sharing switch defaults to `false` (off). Anonymous update checks
+/// are shown separately and default to `true` (on, easy opt-out).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivacyChoices {
+    pub diagnostic_reports: bool,
+    pub security_cloud_lookups: bool,
+    pub location_services: bool,
+    /// Separate Updates toggle: stateless, anonymous manifest checks (ADR-0005 item 7).
+    pub anonymous_update_checks: bool,
+    pub oobe_completed: bool,
+}
+
+impl Default for PrivacyChoices {
+    fn default() -> Self {
+        PrivacyChoices {
+            diagnostic_reports: false,
+            security_cloud_lookups: false,
+            location_services: false,
+            anonymous_update_checks: true,
+            oobe_completed: false,
+        }
+    }
+}
+
+impl PrivacyChoices {
+    /// True only when all data-sharing toggles are off (ADR-0005 default guarantee).
+    #[allow(dead_code)]
+    pub fn all_data_sharing_off(&self) -> bool {
+        !self.diagnostic_reports && !self.security_cloud_lookups && !self.location_services
+    }
+
+    pub fn serialize(&self) -> String {
+        format!(
+            "oobe_completed = {}\ndiagnostic_reports = {}\nsecurity_cloud_lookups = {}\nlocation_services = {}\nanonymous_update_checks = {}\n",
+            self.oobe_completed,
+            self.diagnostic_reports,
+            self.security_cloud_lookups,
+            self.location_services,
+            self.anonymous_update_checks,
+        )
+    }
+}
+
+/// Parse `privacy.conf` text. Untrusted input: oversized, unknown, or malformed lines
+/// fall back to safe ADR-0005 defaults (never enables data sharing on corrupt input).
+#[allow(dead_code)]
+pub fn parse_privacy(text: &str) -> PrivacyChoices {
+    let mut c = PrivacyChoices::default();
+    if text.len() > MAX_PRIVACY_BYTES {
+        return c;
+    }
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let Some(b) = parse_bool(value) else {
+            continue;
+        };
+        match key.trim() {
+            "oobe_completed" => c.oobe_completed = b,
+            "diagnostic_reports" => c.diagnostic_reports = b,
+            "security_cloud_lookups" => c.security_cloud_lookups = b,
+            "location_services" => c.location_services = b,
+            "anonymous_update_checks" => c.anonymous_update_checks = b,
+            _ => {}
+        }
+    }
+    c
+}
+
+#[allow(dead_code)]
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Atomically persist `privacy.conf` with mode 0600, refusing symlinked targets or parents.
+pub fn save_privacy_atomic(path: &Path, choices: &PrivacyChoices) -> io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "privacy path has no parent directory",
+        ));
+    };
+    if let Ok(meta) = fs::symlink_metadata(parent) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing symlinked or non-directory config parent",
+            ));
+        }
+    } else {
+        fs::create_dir_all(parent)?;
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to overwrite symlink or non-regular privacy file",
+            ));
+        }
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("privacy.conf"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let _ = fs::remove_file(&tmp_path);
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp_path)?;
+    f.write_all(choices.serialize().as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Derive `privacy.conf` beside `shell.conf`.
+pub fn privacy_path_for(settings_path: &Path) -> PathBuf {
+    settings_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("privacy.conf")
+}
+
+/// Local account display name from environment (purely informational, offline).
+pub fn local_account_label() -> String {
+    let raw = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default();
+    let cleaned = clean(&raw, 48);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Local account".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+/// Descriptive metadata for one privacy toggle row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrivacyItemSpec {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub what_is_sent: &'static str,
+    pub default_on: bool,
+    pub is_updates: bool,
+}
+
+/// All data-sharing switches shown on Screen 1 (all OFF by default).
+pub const DATA_SHARING_ITEMS: &[PrivacyItemSpec] = &[
+    PrivacyItemSpec {
+        id: "diagnostic_reports",
+        title: "Diagnostic reports",
+        summary: "Crash reports and logs stay on this computer only.",
+        what_is_sent: "When off, nothing leaves this computer. When on, only a crash summary you review first can be shared.",
+        default_on: false,
+        is_updates: false,
+    },
+    PrivacyItemSpec {
+        id: "security_cloud_lookups",
+        title: "Security cloud lookups",
+        summary: "File scanning runs locally on this computer without cloud queries.",
+        what_is_sent: "When off, no file hashes or names leave this computer. When on, only cryptographic file hashes are checked.",
+        default_on: false,
+        is_updates: false,
+    },
+    PrivacyItemSpec {
+        id: "location_services",
+        title: "Location",
+        summary: "Apps do not receive your location.",
+        what_is_sent: "When off, no location lookups are made. When on, apps you allow can ask for your approximate region.",
+        default_on: false,
+        is_updates: false,
+    },
+];
+
+/// Separate Updates switch shown on Screen 1 (ON by default, anonymous, easy opt-out).
+pub const UPDATES_ITEM: PrivacyItemSpec = PrivacyItemSpec {
+    id: "anonymous_update_checks",
+    title: "Anonymous update checks",
+    summary: "Checks signed update manifests with no account, device ID, or personal data.",
+    what_is_sent: "Only a stateless manifest fetch with no device ID, no cookies, and no installed-app list. Turn off anytime for manual updates.",
+    default_on: true,
+    is_updates: true,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OobeStep {
+    Privacy,
+    Search,
+}
+
+/// Selection state on Screen 2 (Search Provider Choice).
+/// Starts as `Unselected` — nothing is ever preselected (ADR-0005 item 6, criterion 13).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum SearchSelection {
+    #[default]
+    Unselected,
+    None,
+    Builtin(&'static str),
+    Custom,
+}
+
+/// Pure, UI-independent state machine for the two-screen First-Boot OOBE flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OobeState {
+    pub step: OobeStep,
+    pub privacy: PrivacyChoices,
+    pub search: SearchSelection,
+    pub custom_template: String,
+    pub clicks: u32,
+}
+
+impl Default for OobeState {
+    fn default() -> Self {
+        OobeState {
+            step: OobeStep::Privacy,
+            privacy: PrivacyChoices::default(),
+            search: SearchSelection::Unselected,
+            custom_template: String::new(),
+            clicks: 0,
+        }
+    }
+}
+
+/// Verified final output produced when the user finishes OOBE.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OobeOutcome {
+    pub privacy: PrivacyChoices,
+    pub search_provider: SearchProvider,
+    pub clicks: u32,
+}
+
+impl OobeState {
+    /// Advance from Privacy screen to Search screen (Click 1 on default path).
+    pub fn continue_from_privacy(&mut self) {
+        self.clicks = self.clicks.saturating_add(1);
+        self.step = OobeStep::Search;
+    }
+
+    pub fn back_to_privacy(&mut self) {
+        self.step = OobeStep::Privacy;
+    }
+
+    /// Complete OOBE via "Decide later" (Click 2 on default path -> keeps web search off).
+    pub fn decide_later(&mut self) -> OobeOutcome {
+        self.clicks = self.clicks.saturating_add(1);
+        let mut privacy = self.privacy.clone();
+        privacy.oobe_completed = true;
+        OobeOutcome {
+            privacy,
+            search_provider: SearchProvider::None,
+            clicks: self.clicks,
+        }
+    }
+
+    /// Resolve the currently selected search choice. Returns `Err` with a plain-language
+    /// message if nothing is chosen yet or if Custom URL is invalid.
+    pub fn resolve_search(&self) -> Result<SearchProvider, &'static str> {
+        match &self.search {
+            SearchSelection::Unselected => Err("Choose a search option or click Decide later."),
+            SearchSelection::None => Ok(SearchProvider::None),
+            SearchSelection::Builtin(id) => match search_provider::builtin_by_id(id) {
+                Some(p) => Ok(SearchProvider::Builtin(p.id)),
+                None => Err("Unknown search provider."),
+            },
+            SearchSelection::Custom => {
+                match search_provider::parse_custom_template(&self.custom_template) {
+                    Some(norm) => Ok(SearchProvider::Custom(norm)),
+                    None => Err("Enter a valid HTTPS host and path containing %s."),
+                }
+            }
+        }
+    }
+
+    /// Complete OOBE using the explicitly chosen search option.
+    pub fn finish_with_choice(&mut self) -> Result<OobeOutcome, &'static str> {
+        let provider = self.resolve_search()?;
+        self.clicks = self.clicks.saturating_add(1);
+        let mut privacy = self.privacy.clone();
+        privacy.oobe_completed = true;
+        Ok(OobeOutcome {
+            privacy,
+            search_provider: provider,
+            clicks: self.clicks,
+        })
+    }
+}
+
+/// Apply an `OobeOutcome` to the Shell settings file (`shell.conf`) and `privacy.conf`.
+pub fn persist_outcome(
+    settings_path: &Path,
+    current_settings: &Settings,
+    outcome: &OobeOutcome,
+) -> io::Result<Settings> {
+    let mut updated = current_settings.clone();
+    updated.search_provider = outcome.search_provider.clone();
+    settings::save_atomic(settings_path, &updated)?;
+    let privacy_path = privacy_path_for(settings_path);
+    save_privacy_atomic(&privacy_path, &outcome.privacy)?;
+    Ok(updated)
+}
+
+pub fn should_close_on_key(key: gdk::Key) -> bool {
+    key == gdk::Key::Escape
+}
+
+/// GTK 4 First-Boot OOBE window (Privacy & Updates -> Search Provider Choice).
+pub struct OobePanel {
+    win: gtk::Window,
+    stack: gtk::Stack,
+    continue_btn: gtk::Button,
+    state: Rc<RefCell<OobeState>>,
+    current: Rc<RefCell<Settings>>,
+    diag_sw: gtk::Switch,
+    cloud_sw: gtk::Switch,
+    loc_sw: gtk::Switch,
+    upd_sw: gtk::Switch,
+    custom_entry: gtk::Entry,
+    custom_row: gtk::Box,
+    status_label: gtk::Label,
+    finish_btn: gtk::Button,
+    choice_buttons: Rc<RefCell<Vec<(SearchSelection, gtk::ToggleButton)>>>,
+    syncing: Rc<Cell<bool>>,
+}
+
+impl OobePanel {
+    pub fn new(
+        app: &gtk::Application,
+        settings_path: PathBuf,
+        initial: Settings,
+        on_apply: Rc<dyn Fn(Settings)>,
+    ) -> Rc<Self> {
+        let win = gtk::Window::builder()
+            .application(app)
+            .title(TITLE)
+            .default_width(580)
+            .default_height(620)
+            .resizable(true)
+            .build();
+        win.set_titlebar(Some(&gtk::HeaderBar::new()));
+        win.set_hide_on_close(true);
+
+        let keys = gtk::EventControllerKey::new();
+        let w_esc = win.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if should_close_on_key(key) {
+                w_esc.set_visible(false);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        win.add_controller(keys);
+
+        let stack = gtk::Stack::new();
+        stack.set_transition_type(gtk::StackTransitionType::None);
+
+        let state = Rc::new(RefCell::new(OobeState::default()));
+        let current = Rc::new(RefCell::new(initial));
+        let syncing = Rc::new(Cell::new(false));
+
+        // ── Screen 1: Privacy & Updates ──────────────────────────────────
+        let p_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        p_page.set_margin_top(18);
+        p_page.set_margin_bottom(18);
+        p_page.set_margin_start(22);
+        p_page.set_margin_end(22);
+
+        let acct_heading = section_heading("Local account ready");
+        let acct_note = body_label(&format!(
+            "Signed in locally as {}. No online account, email address, or internet connection is required.",
+            local_account_label()
+        ));
+        acct_note.set_wrap(true);
+        p_page.append(&acct_heading);
+        p_page.append(&acct_note);
+
+        let priv_heading = section_heading("Privacy choices");
+        let priv_intro = body_label(
+            "Every data-sharing switch starts off. Press Continue without changing anything to share nothing.",
+        );
+        priv_intro.set_wrap(true);
+        p_page.append(&priv_heading);
+        p_page.append(&priv_intro);
+
+        let diag_sw = add_privacy_row(&p_page, &DATA_SHARING_ITEMS[0]);
+        let cloud_sw = add_privacy_row(&p_page, &DATA_SHARING_ITEMS[1]);
+        let loc_sw = add_privacy_row(&p_page, &DATA_SHARING_ITEMS[2]);
+
+        p_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let upd_heading = section_heading("Updates");
+        p_page.append(&upd_heading);
+        let upd_sw = add_privacy_row(&p_page, &UPDATES_ITEM);
+
+        let p_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&p_page)
+            .build();
+
+        let p_footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        p_footer.set_margin_top(8);
+        p_footer.set_margin_bottom(14);
+        p_footer.set_margin_start(22);
+        p_footer.set_margin_end(22);
+        p_footer.set_halign(gtk::Align::End);
+        let continue_btn = gtk::Button::with_label("Continue");
+        continue_btn.add_css_class("wcos-primary");
+        p_footer.append(&continue_btn);
+
+        let p_outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        p_outer.append(&p_scroll);
+        p_outer.append(&p_footer);
+        stack.add_named(&p_outer, Some("privacy"));
+
+        // ── Screen 2: Search provider choice ─────────────────────────────
+        let s_page = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        s_page.set_margin_top(18);
+        s_page.set_margin_bottom(18);
+        s_page.set_margin_start(22);
+        s_page.set_margin_end(22);
+
+        let s_heading = section_heading("Choose a web search provider (optional)");
+        let s_intro = body_label(
+            "Start searches apps, settings, and files on this computer. Nothing is preselected — pick a provider, choose None, or click Decide later.",
+        );
+        s_intro.set_wrap(true);
+        s_page.append(&s_heading);
+        s_page.append(&s_intro);
+
+        let choice_buttons: Rc<RefCell<Vec<(SearchSelection, gtk::ToggleButton)>>> =
+            Rc::new(RefCell::new(Vec::new()));
+
+        let none_btn = gtk::ToggleButton::with_label("None, search this computer only");
+        none_btn.set_halign(gtk::Align::Fill);
+        s_page.append(&none_btn);
+        choice_buttons
+            .borrow_mut()
+            .push((SearchSelection::None, none_btn));
+
+        for p in BUILTIN_PROVIDERS {
+            let btn = gtk::ToggleButton::with_label(p.name);
+            btn.set_halign(gtk::Align::Fill);
+            s_page.append(&btn);
+            choice_buttons
+                .borrow_mut()
+                .push((SearchSelection::Builtin(p.id), btn));
+        }
+
+        let custom_btn = gtk::ToggleButton::with_label("Custom URL");
+        custom_btn.set_halign(gtk::Align::Fill);
+        s_page.append(&custom_btn);
+        choice_buttons
+            .borrow_mut()
+            .push((SearchSelection::Custom, custom_btn));
+
+        let custom_row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let custom_entry = gtk::Entry::new();
+        custom_entry.set_width_chars(12);
+        custom_entry.set_placeholder_text(Some("example.org/search?q=%s"));
+        custom_entry.update_property(&[gtk::accessible::Property::Label(
+            "Custom search URL template",
+        )]);
+        custom_row.append(&custom_entry);
+        custom_row.set_visible(false);
+        s_page.append(&custom_row);
+
+        let status_label = body_label("");
+        status_label.set_wrap(true);
+        s_page.append(&status_label);
+
+        let s_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&s_page)
+            .build();
+
+        let s_footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        s_footer.set_margin_top(8);
+        s_footer.set_margin_bottom(14);
+        s_footer.set_margin_start(22);
+        s_footer.set_margin_end(22);
+        let back_btn = gtk::Button::with_label("Back");
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        let later_btn = gtk::Button::with_label("Decide later");
+        let finish_btn = gtk::Button::with_label("Finish");
+        finish_btn.add_css_class("wcos-primary");
+        finish_btn.set_sensitive(false);
+        s_footer.append(&back_btn);
+        s_footer.append(&spacer);
+        s_footer.append(&later_btn);
+        s_footer.append(&finish_btn);
+
+        let s_outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        s_outer.append(&s_scroll);
+        s_outer.append(&s_footer);
+        stack.add_named(&s_outer, Some("search"));
+
+        win.set_child(Some(&stack));
+
+        // ── Wire privacy switches ────────────────────────────────────────
+        {
+            let st = state.clone();
+            let sy = syncing.clone();
+            diag_sw.connect_active_notify(move |sw| {
+                if !sy.get() {
+                    st.borrow_mut().privacy.diagnostic_reports = sw.is_active();
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let sy = syncing.clone();
+            cloud_sw.connect_active_notify(move |sw| {
+                if !sy.get() {
+                    st.borrow_mut().privacy.security_cloud_lookups = sw.is_active();
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let sy = syncing.clone();
+            loc_sw.connect_active_notify(move |sw| {
+                if !sy.get() {
+                    st.borrow_mut().privacy.location_services = sw.is_active();
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let sy = syncing.clone();
+            upd_sw.connect_active_notify(move |sw| {
+                if !sy.get() {
+                    st.borrow_mut().privacy.anonymous_update_checks = sw.is_active();
+                }
+            });
+        }
+
+        // ── Wire Continue / Back ─────────────────────────────────────────
+        {
+            let st = state.clone();
+            let stk = stack.clone();
+            let later = later_btn.clone();
+            let w = win.clone();
+            continue_btn.connect_clicked(move |_| {
+                st.borrow_mut().continue_from_privacy();
+                stk.set_visible_child_name("search");
+                println!("WCOS-SHELL-OOBE-STEP search");
+                let _ = io::stdout().flush();
+                w.set_default_widget(Some(&later));
+                gtk::prelude::GtkWindowExt::set_focus(&w, Some(&later));
+            });
+        }
+        {
+            let st = state.clone();
+            let stk = stack.clone();
+            let cont = continue_btn.clone();
+            let w = win.clone();
+            back_btn.connect_clicked(move |_| {
+                st.borrow_mut().back_to_privacy();
+                stk.set_visible_child_name("privacy");
+                w.set_default_widget(Some(&cont));
+                cont.grab_focus();
+            });
+        }
+
+        // ── Wire mutually-exclusive un-preselected search buttons ────────
+        {
+            let all = choice_buttons.borrow().clone();
+            for (sel, btn) in all {
+                let st = state.clone();
+                let sy = syncing.clone();
+                let peers = choice_buttons.clone();
+                let crow = custom_row.clone();
+                let centry = custom_entry.clone();
+                let fbtn = finish_btn.clone();
+                let slbl = status_label.clone();
+                btn.connect_toggled(move |b| {
+                    if sy.get() {
+                        return;
+                    }
+                    sy.set(true);
+                    if b.is_active() {
+                        for (_, other) in peers.borrow().iter() {
+                            if other != b {
+                                other.set_active(false);
+                            }
+                        }
+                        st.borrow_mut().search = sel.clone();
+                        let is_custom = matches!(sel, SearchSelection::Custom);
+                        crow.set_visible(is_custom);
+                        fbtn.set_sensitive(true);
+                        slbl.set_text("");
+                        if is_custom {
+                            centry.grab_focus();
+                        }
+                    } else {
+                        st.borrow_mut().search = SearchSelection::Unselected;
+                        crow.set_visible(false);
+                        fbtn.set_sensitive(false);
+                    }
+                    sy.set(false);
+                });
+            }
+        }
+        {
+            let st = state.clone();
+            let slbl = status_label.clone();
+            custom_entry.connect_changed(move |e| {
+                st.borrow_mut().custom_template = e.text().to_string();
+                slbl.set_text("");
+            });
+        }
+
+        // ── Wire Decide later & Finish ───────────────────────────────────
+        {
+            let st = state.clone();
+            let sp = settings_path.clone();
+            let cur = current.clone();
+            let cb = on_apply.clone();
+            let w = win.clone();
+            let slbl = status_label.clone();
+            later_btn.connect_clicked(move |_| {
+                let outcome = st.borrow_mut().decide_later();
+                let cur_snap = cur.borrow().clone();
+                match persist_outcome(&sp, &cur_snap, &outcome) {
+                    Ok(updated) => {
+                        *cur.borrow_mut() = updated.clone();
+                        cb(updated);
+                        println!(
+                            "WCOS-SHELL-OOBE-DONE search={} clicks={}",
+                            outcome.search_provider.to_setting_value(),
+                            outcome.clicks
+                        );
+                        let _ = io::stdout().flush();
+                        w.set_visible(false);
+                    }
+                    Err(e) => slbl.set_text(&format!("Could not save settings: {e}")),
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let sp = settings_path;
+            let cur = current.clone();
+            let cb = on_apply;
+            let w = win.clone();
+            let slbl = status_label.clone();
+            finish_btn.connect_clicked(move |_| {
+                let res = st.borrow_mut().finish_with_choice();
+                match res {
+                    Ok(outcome) => {
+                        let cur_snap = cur.borrow().clone();
+                        match persist_outcome(&sp, &cur_snap, &outcome) {
+                            Ok(updated) => {
+                                *cur.borrow_mut() = updated.clone();
+                                cb(updated);
+                                println!(
+                                    "WCOS-SHELL-OOBE-DONE search={} clicks={}",
+                                    outcome.search_provider.to_setting_value(),
+                                    outcome.clicks
+                                );
+                                let _ = io::stdout().flush();
+                                w.set_visible(false);
+                            }
+                            Err(e) => slbl.set_text(&format!("Could not save settings: {e}")),
+                        }
+                    }
+                    Err(msg) => slbl.set_text(msg),
+                }
+            });
+        }
+
+        Rc::new(OobePanel {
+            win,
+            stack,
+            continue_btn,
+            state,
+            current,
+            diag_sw,
+            cloud_sw,
+            loc_sw,
+            upd_sw,
+            custom_entry,
+            custom_row,
+            status_label,
+            finish_btn,
+            choice_buttons,
+            syncing,
+        })
+    }
+
+    pub fn show(&self, current: &Settings) {
+        *self.current.borrow_mut() = current.clone();
+        self.reset_to_defaults();
+        if let Some(d) = gdk::Display::default() {
+            if let Some(m) = d
+                .monitors()
+                .item(0)
+                .and_then(|o| o.downcast::<gdk::Monitor>().ok())
+            {
+                let g = m.geometry();
+                let (w, h) =
+                    crate::geometry::window_size_for_screen(580, 620, g.width(), g.height());
+                self.win.set_default_size(w, h);
+            }
+        }
+        self.stack.set_visible_child_name("privacy");
+        self.win.set_default_widget(Some(&self.continue_btn));
+        self.win.present();
+        gtk::prelude::GtkWindowExt::set_focus(&self.win, Some(&self.continue_btn));
+        println!("WCOS-SHELL-OOBE-OPEN");
+        let _ = io::stdout().flush();
+    }
+
+    fn reset_to_defaults(&self) {
+        self.syncing.set(true);
+        *self.state.borrow_mut() = OobeState::default();
+        self.diag_sw.set_active(false);
+        self.cloud_sw.set_active(false);
+        self.loc_sw.set_active(false);
+        self.upd_sw.set_active(true);
+        for (_, btn) in self.choice_buttons.borrow().iter() {
+            btn.set_active(false);
+        }
+        self.custom_entry.set_text("");
+        self.custom_row.set_visible(false);
+        self.finish_btn.set_sensitive(false);
+        self.status_label.set_text("");
+        self.syncing.set(false);
+    }
+}
+
+fn body_label(text: &str) -> gtk::Label {
+    let lbl = gtk::Label::new(Some(text));
+    lbl.add_css_class("wcos-app-sub");
+    lbl.set_xalign(0.0);
+    lbl.set_halign(gtk::Align::Fill);
+    lbl.set_wrap(true);
+    lbl.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    lbl
+}
+
+fn section_heading(text: &str) -> gtk::Label {
+    let lbl = gtk::Label::new(Some(text));
+    lbl.set_xalign(0.0);
+    lbl.add_css_class("wcos-section");
+    lbl
+}
+
+fn add_privacy_row(parent: &gtk::Box, spec: &PrivacyItemSpec) -> gtk::Switch {
+    let block = gtk::Box::new(gtk::Orientation::Vertical, 4);
+
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let text_col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text_col.set_hexpand(true);
+
+    let title = gtk::Label::new(Some(spec.title));
+    title.set_xalign(0.0);
+    let desc = body_label(spec.summary);
+    desc.set_wrap(true);
+    text_col.append(&title);
+    text_col.append(&desc);
+
+    let sw = gtk::Switch::new();
+    sw.set_active(spec.default_on);
+    sw.set_valign(gtk::Align::Center);
+    sw.update_property(&[gtk::accessible::Property::Label(spec.title)]);
+
+    row.append(&text_col);
+    row.append(&sw);
+    block.append(&row);
+
+    let details = gtk::Expander::new(Some("What is sent"));
+    let body = body_label(spec.what_is_sent);
+    body.set_wrap(true);
+    body.set_margin_start(8);
+    body.set_margin_top(4);
+    details.set_child(Some(&body));
+    block.append(&details);
+
+    parent.append(&block);
+    sw
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn criterion_12_all_data_sharing_defaults_off_and_updates_on_separately() {
+        let state = OobeState::default();
+        assert_eq!(state.step, OobeStep::Privacy);
+        assert!(state.privacy.all_data_sharing_off());
+        assert!(!state.privacy.diagnostic_reports);
+        assert!(!state.privacy.security_cloud_lookups);
+        assert!(!state.privacy.location_services);
+        assert!(
+            state.privacy.anonymous_update_checks,
+            "ADR-0005 item 7: anonymous update checks default on with easy opt-out"
+        );
+        assert!(!state.privacy.oobe_completed);
+
+        for item in DATA_SHARING_ITEMS {
+            assert!(!item.default_on, "{} must default off", item.id);
+            assert!(!item.is_updates);
+            assert!(!item.summary.is_empty());
+            assert!(!item.what_is_sent.is_empty());
+        }
+        let updates = std::hint::black_box(UPDATES_ITEM);
+        assert!(updates.default_on);
+        assert!(updates.is_updates);
+        assert!(!updates.what_is_sent.is_empty());
+    }
+
+    #[test]
+    fn criterion_12_and_13_default_path_is_at_most_two_clicks_and_shares_nothing() {
+        let mut state = OobeState::default();
+        assert_eq!(state.search, SearchSelection::Unselected);
+        assert!(
+            state.resolve_search().is_err(),
+            "nothing may be preselected on the Search screen"
+        );
+
+        // Click 1: Continue on Privacy without touching any switch.
+        state.continue_from_privacy();
+        assert_eq!(state.step, OobeStep::Search);
+
+        // Click 2: Decide later on Search.
+        let outcome = state.decide_later();
+        assert!(outcome.clicks <= MAX_DEFAULT_PATH_CLICKS);
+        assert_eq!(outcome.clicks, 2);
+        assert!(outcome.privacy.all_data_sharing_off());
+        assert!(outcome.privacy.anonymous_update_checks);
+        assert!(outcome.privacy.oobe_completed);
+        assert_eq!(outcome.search_provider, SearchProvider::None);
+    }
+
+    #[test]
+    fn criterion_13_search_list_is_neutral_alphabetical_and_supports_none_builtin_custom() {
+        let names: Vec<&str> = BUILTIN_PROVIDERS.iter().map(|p| p.name).collect();
+        let mut sorted = names.clone();
+        sorted.sort_by_key(|s| s.to_ascii_lowercase());
+        assert_eq!(names, sorted, "built-in search list must be alphabetical");
+
+        // Explicit "None, search this computer only"
+        let mut s_none = OobeState::default();
+        s_none.continue_from_privacy();
+        s_none.search = SearchSelection::None;
+        let out_none = s_none.finish_with_choice().expect("None must succeed");
+        assert_eq!(out_none.search_provider, SearchProvider::None);
+
+        // Explicit built-in provider
+        let mut s_ddg = OobeState::default();
+        s_ddg.continue_from_privacy();
+        s_ddg.search = SearchSelection::Builtin("ddg");
+        let out_ddg = s_ddg.finish_with_choice().expect("builtin must succeed");
+        assert_eq!(out_ddg.search_provider, SearchProvider::Builtin("ddg"));
+
+        // Custom URL: invalid rejected fail-closed, valid accepted and normalized
+        let mut s_custom = OobeState::default();
+        s_custom.continue_from_privacy();
+        s_custom.search = SearchSelection::Custom;
+        s_custom.custom_template = "not-a-valid-template".to_string();
+        assert!(s_custom.finish_with_choice().is_err());
+
+        s_custom.custom_template = "search.example.org/q?term=%s".to_string();
+        let out_custom = s_custom
+            .finish_with_choice()
+            .expect("valid custom template must succeed");
+        assert_eq!(
+            out_custom.search_provider,
+            SearchProvider::Custom("search.example.org/q?term=%s".to_string())
+        );
+    }
+
+    #[test]
+    fn persist_outcome_writes_shell_conf_and_privacy_conf_and_refuses_symlinks() {
+        let tmp = std::env::temp_dir().join(format!("wcos-oobe-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let shell_conf = tmp.join("shell.conf");
+        let mut state = OobeState::default();
+        state.privacy.anonymous_update_checks = false; // user opts out of updates
+        state.continue_from_privacy();
+        state.search = SearchSelection::Builtin("brave");
+        let outcome = state.finish_with_choice().unwrap();
+
+        let updated = persist_outcome(&shell_conf, &Settings::default(), &outcome).unwrap();
+        assert_eq!(updated.search_provider, SearchProvider::Builtin("brave"));
+
+        // Reload shell.conf through settings::parse and verify P9 round-trip.
+        let reloaded = settings::parse(&fs::read_to_string(&shell_conf).unwrap());
+        assert_eq!(reloaded.search_provider, SearchProvider::Builtin("brave"));
+
+        // Reload privacy.conf and verify round-trip + 0600 permissions.
+        let priv_path = privacy_path_for(&shell_conf);
+        let mode = fs::metadata(&priv_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let parsed_priv = parse_privacy(&fs::read_to_string(&priv_path).unwrap());
+        assert!(parsed_priv.oobe_completed);
+        assert!(parsed_priv.all_data_sharing_off());
+        assert!(!parsed_priv.anonymous_update_checks);
+
+        // Symlink refusal on privacy.conf
+        let target = tmp.join("real-target");
+        fs::write(&target, "untouched").unwrap();
+        let sym_priv = tmp.join("sym-privacy.conf");
+        symlink(&target, &sym_priv).unwrap();
+        assert!(save_privacy_atomic(&sym_priv, &parsed_priv).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn criterion_17_malformed_and_oversized_privacy_conf_falls_back_to_safe_defaults() {
+        let garbage = "not-a-kv-line\ndiagnostic_reports = maybe\nunknown_key = true\n# comment\nlocation_services = 999\n";
+        let parsed = parse_privacy(garbage);
+        assert_eq!(parsed, PrivacyChoices::default());
+        assert!(parsed.all_data_sharing_off());
+        assert!(parsed.anonymous_update_checks);
+
+        let huge = "diagnostic_reports = true\n".repeat(1000);
+        assert!(huge.len() > MAX_PRIVACY_BYTES);
+        let parsed_huge = parse_privacy(&huge);
+        assert_eq!(parsed_huge, PrivacyChoices::default());
+        assert!(parsed_huge.all_data_sharing_off());
+    }
+
+    #[test]
+    fn criterion_11_offline_local_account_copy_has_no_online_signin_or_email_prompts() {
+        for item in DATA_SHARING_ITEMS
+            .iter()
+            .chain(std::iter::once(&UPDATES_ITEM))
+        {
+            let combined = format!("{} {} {}", item.title, item.summary, item.what_is_sent)
+                .to_ascii_lowercase();
+            assert!(!combined.contains("email"));
+            assert!(!combined.contains("sign in"));
+        }
+        assert!(should_close_on_key(gdk::Key::Escape));
+        assert!(!should_close_on_key(gdk::Key::Return));
+    }
+}

@@ -22,6 +22,7 @@ mod json;
 mod launch;
 mod local_files;
 mod notice;
+mod oobe;
 mod personalize;
 mod pinned;
 mod ready;
@@ -61,6 +62,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const ACTION_TOGGLE_START: &str = "toggle-start";
 const ACTION_SHOW_SECURITY: &str = "show-security";
 const ACTION_SHOW_PERSONALIZATION: &str = "show-personalization";
+const ACTION_SHOW_OOBE: &str = "show-oobe";
 const ACTION_TOGGLE_TRAY: &str = "toggle-tray";
 
 pub fn ls_edge(e: Edge) -> LsEdge {
@@ -190,6 +192,7 @@ struct Shell {
     security_client: Rc<security_status::SecurityClient>,
     security_panel: Rc<security_panel::SecurityPanel>,
     personalize_panel: RefCell<Option<Rc<personalize::PersonalizationPanel>>>,
+    oobe_panel: RefCell<Option<Rc<oobe::OobePanel>>>,
     current_settings: RefCell<settings::Settings>,
     combine_buttons: Cell<bool>,
     last_windows: RefCell<Vec<Window>>,
@@ -729,6 +732,14 @@ impl Shell {
         }
     }
 
+    fn show_oobe(&self) {
+        self.close_start();
+        let current = self.current_settings.borrow().clone();
+        if let Some(o) = self.oobe_panel.borrow().as_ref() {
+            o.show(&current);
+        }
+    }
+
     fn apply_settings_live(self: &Rc<Self>, next: settings::Settings, from_disk: bool) {
         *self.current_settings.borrow_mut() = next.clone();
         let theme_changed = next.theme != self.theme.get();
@@ -1078,6 +1089,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         security_client: security_client.clone(),
         security_panel,
         personalize_panel: RefCell::new(None),
+        oobe_panel: RefCell::new(None),
         current_settings: RefCell::new(cfg.clone()),
         combine_buttons: Cell::new(cfg.combine_buttons),
         last_windows: RefCell::new(Vec::new()),
@@ -1111,6 +1123,20 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
             },
         );
         *shell.personalize_panel.borrow_mut() = Some(p);
+    }
+    {
+        let weak = Rc::downgrade(&shell);
+        let o = oobe::OobePanel::new(
+            app,
+            settings_path(),
+            cfg.clone(),
+            Rc::new(move |next| {
+                if let Some(s) = weak.upgrade() {
+                    s.apply_settings_live(next, false);
+                }
+            }),
+        );
+        *shell.oobe_panel.borrow_mut() = Some(o);
     }
     {
         let weak_sec = Rc::downgrade(&shell);
@@ -1291,6 +1317,15 @@ fn main() -> glib::ExitCode {
                 }
             });
             app.add_action(&toggle_tray);
+
+            let show_oobe = gio::SimpleAction::new(ACTION_SHOW_OOBE, None);
+            let slot_oobe = slot.clone();
+            show_oobe.connect_activate(move |_, _| {
+                if let Some(s) = slot_oobe.borrow().as_ref() {
+                    s.show_oobe();
+                }
+            });
+            app.add_action(&show_oobe);
         });
     }
     {
@@ -1307,6 +1342,7 @@ fn main() -> glib::ExitCode {
             let show_sec = args.iter().any(|a| a == "--show-security");
             let show_pers = args.iter().any(|a| a == "--show-personalization");
             let toggle_tray = args.iter().any(|a| a == "--toggle-tray");
+            let show_oobe = args.iter().any(|a| a == "--show-oobe");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1314,16 +1350,17 @@ fn main() -> glib::ExitCode {
                         && *a != "--show-security"
                         && *a != "--show-personalization"
                         && *a != "--toggle-tray"
+                        && *a != "--show-oobe"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe]"
                 );
                 return glib::ExitCode::from(2);
             }
-            if toggle || show_sec || show_pers || toggle_tray {
+            if toggle || show_sec || show_pers || toggle_tray || show_oobe {
                 if cmd.is_remote() {
                     if toggle {
                         app.activate_action(ACTION_TOGGLE_START, None);
@@ -1336,6 +1373,9 @@ fn main() -> glib::ExitCode {
                     }
                     if toggle_tray {
                         app.activate_action(ACTION_TOGGLE_TRAY, None);
+                    }
+                    if show_oobe {
+                        app.activate_action(ACTION_SHOW_OOBE, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }
@@ -1360,7 +1400,11 @@ fn main() -> glib::ExitCode {
     let remote_action = std::env::args().skip(1).any(|a| {
         matches!(
             a.as_str(),
-            "--toggle-start" | "--show-security" | "--show-personalization" | "--toggle-tray"
+            "--toggle-start"
+                | "--show-security"
+                | "--show-personalization"
+                | "--toggle-tray"
+                | "--show-oobe"
         )
     });
     if !remote_action && slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {
