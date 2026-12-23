@@ -1450,3 +1450,33 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 120
+
+# Phase 5 first-boot offline Wine-prefix & read-only dual-boot user-data preflight unit tests (compat/launcher/tests/test_firstboot_migrate.py).
+[[test]]
+name = "compat.launcher.firstboot-migrate"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_firstboot_migrate.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Phase 5 Exits 1 & 3 offline Live-USB builder, timed unattended install & A/B rollback unit tests (installer/tests/test_live_usb_builder.py).
+[[test]]
+name = "installer.live-usb-builder-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_live_usb_builder.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Offline Live-USB Compatibility Tester Bundle stager & fail-closed verifier unit tests (compat/apps/tests/test_tester_bundle.py).
+[[test]]
+name = "compat.tester-bundle-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_tester_bundle.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
