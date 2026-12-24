@@ -38,7 +38,7 @@ This public compatibility list is derived directly from the pinned local Compati
 
 | App ID | Name | Version | Arch | Tested Alternative | Notes |
 |---|---|---|---|---|---|
-| `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite | 3.13.1 | x86 | SQLite command line (sqlite3) (`sqlite-tools-3.55.0`) |  |
+| `sqlitebrowser-3.13.1-x86` | DB Browser for SQLite | 3.13.1 | x86 | SQLite command line (sqlite3) (`sqlite-tools-3.55.0`) — Opens and edits the same SQLite database files reliably in the terminal without the startup crash. | Crashed at startup in some software-emulated tests (likely a QEMU AVX2 emulation fault, not yet confirmed); passed on hardware-accelerated runs. Save your work often, or use the tested SQLite command-line alternative. |
 
 ## Graceful Alternatives (Tested on WCOS)
 
@@ -57,6 +57,13 @@ that are verified **Works** in the local corpus:
 | Disk usage analyzer | TreeSize, WizTree, SpaceSniffer | WinDirStat (`windirstat-2.9.3-x64`) | Visual folder-size treemap analyzer. |
 | SQLite database tool | DB Browser for SQLite, HeidiSQL, Navicat | SQLite command line (sqlite3) (`sqlite-tools-3.55.0`) | Works with the same SQLite database files via command line while DB Browser stays Unstable. |
 | Folder sync | OneDrive, Dropbox, Resilio Sync | Syncthing (`syncthing-2.2.0-x64`) | Peer-to-peer local-network folder sync with no cloud account required. |
+| File encryption | Gpg4win, AxCrypt, VeraCrypt CLI | age (`age-1.4.0-x64`) | Simple, audited offline file encryption tool. |
+| Fast text search | Agent Ransack, AstroGrep, findstr | ripgrep (`ripgrep-16.0.0`) | High-speed recursive file and regex search tool. |
+| JSON command-line tool | JSONBuddy CLI, PowerShell ConvertFrom-Json | jq (`jq-1.8.2`) | Portable offline JSON filter and formatter. |
+| Lossless audio encoder | Exact Audio Copy CLI, dBpoweramp CLI | FLAC command line (`flac-1.5.0-x64`) | Reference offline FLAC lossless audio encoder and decoder. |
+| HTTP transfer CLI | wget, HTTPie CLI, Invoke-WebRequest | curl (`curl-8.24.0_1`) | Standard curl CLI verified on WCOS (offline/loopback tested). |
+| Python runtime | ActivePython, Anaconda, WinPython | Python 3.13 (`cpython-3.13.17-x64`) | Official embeddable CPython 3.13 x64 runtime verified on WCOS. |
+| x86/x64 assembler | MASM, FASM, TASM | NASM (`nasm-3.02`) | Portable Netwide Assembler (NASM) verified on WCOS. |
 
 ## Exporting an Opt-In Redacted Compatibility Report
 

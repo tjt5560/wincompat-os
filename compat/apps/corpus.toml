@@ -601,8 +601,8 @@ checks = ["sqlitebrowser-x86-window", "sqlitebrowser-x86-close"]
 status = "unstable (2026-12-22 sign-off runs on the preview image 12fe644e, -cpu max: sqlitebrowser-x86-window and sqlitebrowser-x86-close FAIL in 3 of 3 box runs under emulation, page fault at start; both PASS in 4 of 4 KVM runs on the test PC)"
 guest_log = "testing/evidence/20261222-box-signoff/"
 guest_record = "testing/regression/RUN_20261222-box-tcg-signoff-23of24.md"
-status_summary = "It crashed in some of our tests, depending on the machine. Save your work often."
-alternative = { app = "sqlite-tools-3.55.0", reason = "Works with the same database files, but you type commands instead of using a window." }
+status_summary = "Crashed at startup in some software-emulated tests (likely a QEMU AVX2 emulation fault, not yet confirmed); passed on hardware-accelerated runs. Save your work often, or use the tested SQLite command-line alternative."
+alternative = { app = "sqlite-tools-3.55.0", reason = "Opens and edits the same SQLite database files reliably in the terminal without the startup crash." }
 open_issue = "Crashes under emulation (QEMU without hardware acceleration) with the default CPU setting: in all 3 sign-off runs on the box, in both full box runs on 2026-12-21, in both emulated boots on the test PC, and in 2 of 6 launches in a separate test. It has passed every recorded run with hardware acceleration. Most likely a QEMU AVX2 emulation fault, not proven; no backtrace yet."
 open_issue_record = "testing/regression/RUN_20261222-box-tcg-db4s-cpu-models.md"
 

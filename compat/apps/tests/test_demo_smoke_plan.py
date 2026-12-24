@@ -176,5 +176,33 @@ class DemoSmokePlanTests(unittest.TestCase):
         self.assertTrue(res["passed"], res)
 
 
+
+    def test_unstable_db_browser_workaround_and_17_verified_alternatives(self) -> None:
+        plan = dsp.build_demo_smoke_plan()
+        self.assertEqual(len(plan["graceful_alternatives"]), 17)
+        cc = json.loads((REPO_ROOT / "compat" / "apps" / "compat_center.json").read_text(encoding="utf-8"))
+        by_id = {a["id"]: a for a in cc["apps"]}
+
+        # Every graceful alternative must resolve strictly to a verified Works entry
+        for group in plan["graceful_alternatives"]:
+            self.assertTrue(group["verified_alternatives"])
+            for alt in group["verified_alternatives"]:
+                self.assertEqual(by_id[alt["id"]]["status"], "works")
+
+        # DB Browser (the 1 Unstable entry) must have clear workaround summary + verified Works alternative
+        db4s = by_id["sqlitebrowser-3.13.1-x86"]
+        self.assertEqual(db4s["status"], "unstable")
+        self.assertIn("hardware-accelerated", db4s["summary"])
+        self.assertIn("alternative", db4s["summary"])
+        self.assertEqual(db4s["alternative"]["id"], "sqlite-tools-3.55.0")
+        self.assertEqual(by_id[db4s["alternative"]["id"]]["status"], "works")
+        self.assertTrue(db4s["alternative"]["reason"].strip())
+
+        # Both workaround summary and alternative reason must appear in docs/compat/COMPATIBILITY_LIST.md
+        cl_text = (REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_LIST.md").read_text(encoding="utf-8")
+        self.assertIn(db4s["summary"], cl_text)
+        self.assertIn(db4s["alternative"]["reason"], cl_text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

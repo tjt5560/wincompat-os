@@ -85,6 +85,48 @@ GRACEFUL_ALTERNATIVE_MAPPINGS: tuple[dict[str, Any], ...] = (
         "alternative_ids": ("syncthing-2.2.0-x64",),
         "note": "Peer-to-peer local-network folder sync with no cloud account required.",
     },
+    {
+        "category": "File encryption",
+        "common_windows_apps": ("Gpg4win", "AxCrypt", "VeraCrypt CLI"),
+        "alternative_ids": ("age-1.4.0-x64",),
+        "note": "Simple, audited offline file encryption tool.",
+    },
+    {
+        "category": "Fast text search",
+        "common_windows_apps": ("Agent Ransack", "AstroGrep", "findstr"),
+        "alternative_ids": ("ripgrep-16.0.0",),
+        "note": "High-speed recursive file and regex search tool.",
+    },
+    {
+        "category": "JSON command-line tool",
+        "common_windows_apps": ("JSONBuddy CLI", "PowerShell ConvertFrom-Json"),
+        "alternative_ids": ("jq-1.8.2",),
+        "note": "Portable offline JSON filter and formatter.",
+    },
+    {
+        "category": "Lossless audio encoder",
+        "common_windows_apps": ("Exact Audio Copy CLI", "dBpoweramp CLI"),
+        "alternative_ids": ("flac-1.5.0-x64",),
+        "note": "Reference offline FLAC lossless audio encoder and decoder.",
+    },
+    {
+        "category": "HTTP transfer CLI",
+        "common_windows_apps": ("wget", "HTTPie CLI", "Invoke-WebRequest"),
+        "alternative_ids": ("curl-8.24.0_1",),
+        "note": "Standard curl CLI verified on WCOS (offline/loopback tested).",
+    },
+    {
+        "category": "Python runtime",
+        "common_windows_apps": ("ActivePython", "Anaconda", "WinPython"),
+        "alternative_ids": ("cpython-3.13.17-x64",),
+        "note": "Official embeddable CPython 3.13 x64 runtime verified on WCOS.",
+    },
+    {
+        "category": "x86/x64 assembler",
+        "common_windows_apps": ("MASM", "FASM", "TASM"),
+        "alternative_ids": ("nasm-3.02",),
+        "note": "Portable Netwide Assembler (NASM) verified on WCOS.",
+    },
 )
 
 
@@ -399,8 +441,10 @@ def render_compatibility_list_markdown(
     for a in unstable:
         alt = a.get("alternative") or {}
         alt_txt = f"{alt['name']} (`{alt['id']}`)" if alt.get("id") else "None"
-        note = str(a.get("note", "")).replace("|", "/")
-        lines.append(f"| `{a['id']}` | {a['name']} | {a['version']} | {a['arch']} | {alt_txt} | {note} |")
+        if alt.get("reason"):
+            alt_txt += f" — {alt['reason']}"
+        summary = str(a.get("summary") or a.get("note", "")).replace("|", "/")
+        lines.append(f"| `{a['id']}` | {a['name']} | {a['version']} | {a['arch']} | {alt_txt.replace('|', '/')} | {summary} |")
 
     lines.extend([
         "",

@@ -154,11 +154,11 @@
    "sha256": "000d59092cf88abb9b00896242afa7f4a8b9bdd1b1a085e079d05f2671cb1cab",
    "status": "unstable",
    "label": "Unstable",
-   "summary": "It crashed in some of our tests, depending on the machine. Save your work often.",
+   "summary": "Crashed at startup in some software-emulated tests (likely a QEMU AVX2 emulation fault, not yet confirmed); passed on hardware-accelerated runs. Save your work often, or use the tested SQLite command-line alternative.",
    "alternative": {
     "id": "sqlite-tools-3.55.0",
     "name": "SQLite command line (sqlite3)",
-    "reason": "Works with the same database files, but you type commands instead of using a window."
+    "reason": "Opens and edits the same SQLite database files reliably in the terminal without the startup crash."
    },
    "startup_wm_class": "db browser for sqlite.exe",
    "mime_types": [
