@@ -1925,3 +1925,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only unit tests verifying Phase 6 offline-by-default and telemetry privacy invariants across shipping scripts (testing/phase6/tests/test_offline_and_telemetry_invariants.py).
+[[test]]
+name = "testing.phase6.offline-telemetry-invariants-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_offline_and_telemetry_invariants.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
