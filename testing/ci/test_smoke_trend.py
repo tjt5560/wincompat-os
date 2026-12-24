@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Offline unit tests for testing/smoke/trend_report.py (smoke trend and flake report).
 
 Uses temporary results directories with synthetic summary.json and pc-jobs/*/result.json files only.

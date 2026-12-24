@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for testing/preview/check_image_contents.py.
 
 Builds a small throwaway git repo and matching GPT disk images with an ext4 root (mke2fs -d), so no

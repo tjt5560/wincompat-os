@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Host unit tests for DN-0006 layout checks, guest test scaffold, and guest mount/permission helpers. No QEMU."""
 import contextlib
 import io

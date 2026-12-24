@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Box-side job queue helper for the test mini PC (enforces docs/pc-runner/QUEUE.md).
 
 Subcommands:

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Smoke trend and flake report (offline, stdlib only).
 
 Reads the smoke runner's results and the test PC job records, and reports per-test trends:

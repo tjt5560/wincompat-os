@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Local mirror of .github/workflows/ci.yml (no Docker/act on the reference box).
 #
 #   testing/ci_local.sh [--job build-test|change-gate|tsan|fuzz|boot|all] [--base REF] [--allow-qemu]

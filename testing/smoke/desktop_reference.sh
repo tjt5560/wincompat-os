@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Phase 3 desktop tests on the 60 fps reference: the test PC, with the desktop image in a virtual machine using hardware
 # virtualisation. Claim a slot in docs/pc-runner/QUEUE.md first. Run it from a checkout of the commit under test:
 #     testing/smoke/desktop_reference.sh IMAGE IMAGE_SHA256 [OUT_FOLDER]

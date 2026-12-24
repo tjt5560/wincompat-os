@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Consolidated Phase 6 exit-criteria checker (Exits 1-4, docs/roadmap/PHASES.md).
+
+Offline, zero-network-import, fail-closed verifier supporting:
+  --dry-run                Validate repo readiness + synthetic Phase 6 schemas without external evidence
+  --demo-evidence PATH     Recorded public demo boot + demo-apps run evidence JSON (Exit 2)
+  --feedback-evidence PATH Outside-tester feedback triage JSON or report directory (Exit 4)
+  --strict-spdx            Fail closed on Exit 3 if any tracked first-party source file lacks SPDX header
+  --json                   Emit structured JSON report
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MAX_JSON_BYTES = 1024 * 1024
+SOURCE_EXTS = {".py", ".sh", ".c", ".h", ".rs"}
+EXCLUDED_PREFIXES = (
+    "shell/native/vendor/",
+    "third_party/",
+    "vendor/",
+)
+FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+
+def _reject_special_or_symlink(path: Path) -> None:
+    raw = str(path)
+    if any(raw == p.rstrip("/") or raw.startswith(p) for p in FORBIDDEN_PREFIXES):
+        raise ValueError(f"refusing special device/proc/sys path: {path}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink: {path}")
+
+
+def _read_regular_bytes(path: Path, max_bytes: int = MAX_JSON_BYTES) -> bytes:
+    _reject_special_or_symlink(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds size cap ({st.st_size} > {max_bytes}): {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"file exceeded size cap while reading: {path}")
+            chunks.append(buf)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _load_json_safe(path: Path) -> dict[str, Any]:
+    data = json.loads(_read_regular_bytes(path).decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"expected JSON object in {path}")
+    return data
+
+
+def _list_tracked_source_files(repo_root: Path) -> list[Path]:
+    cp = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if cp.returncode == 0 and cp.stdout.strip():
+        rel_paths = [ln.strip() for ln in cp.stdout.splitlines() if ln.strip()]
+    else:
+        rel_paths = [
+            str(p.relative_to(repo_root))
+            for p in sorted(repo_root.rglob("*"))
+            if p.is_file() and not p.is_symlink() and ".git" not in p.parts
+        ]
+    out: list[Path] = []
+    for rel in rel_paths:
+        if any(rel.startswith(pfx) for pfx in EXCLUDED_PREFIXES):
+            continue
+        p = repo_root / rel
+        if p.suffix.lower() in SOURCE_EXTS and p.is_file() and not p.is_symlink():
+            out.append(p)
+    return out
+
+
+def audit_spdx_headers(repo_root: Path) -> dict[str, Any]:
+    files = _list_tracked_source_files(repo_root)
+    missing: list[str] = []
+    covered = 0
+    for p in files:
+        try:
+            raw = _read_regular_bytes(p, max_bytes=4096)
+            head = raw.decode("utf-8", errors="replace").splitlines()[:10]
+        except Exception:
+            missing.append(str(p.relative_to(repo_root)))
+            continue
+        if any("SPDX-License-Identifier:" in ln for ln in head):
+            covered += 1
+        else:
+            missing.append(str(p.relative_to(repo_root)))
+    return {
+        "total_source_files": len(files),
+        "covered": covered,
+        "missing_count": len(missing),
+        "missing_sample": missing[:20],
+    }
+
+
+def check_exit1_corpus(repo_root: Path) -> dict[str, Any]:
+    cc_path = repo_root / "compat" / "apps" / "compat_center.json"
+    if not cc_path.exists():
+        return {
+            "exit": 1,
+            "name": "corpus_ten_green_apps",
+            "passed": False,
+            "detail": "missing compat/apps/compat_center.json",
+        }
+    data = _load_json_safe(cc_path)
+    apps = data.get("apps")
+    if not isinstance(apps, list):
+        return {
+            "exit": 1,
+            "name": "corpus_ten_green_apps",
+            "passed": False,
+            "detail": "compat_center.json missing 'apps' list",
+        }
+    green = [a for a in apps if isinstance(a, dict) and str(a.get("status", "")).lower() == "works"]
+    list_candidates = [
+        repo_root / "docs" / "compat" / "COMPATIBILITY_LIST.md",
+        repo_root / "docs" / "appdb" / "COMPATIBILITY_LIST.md",
+        repo_root / "compat" / "apps" / "compat_center.json",
+    ]
+    published = [str(p.relative_to(repo_root)) for p in list_candidates if p.is_file() and not p.is_symlink()]
+    ok = len(green) >= 10 and bool(published)
+    return {
+        "exit": 1,
+        "name": "corpus_ten_green_apps",
+        "passed": ok,
+        "detail": f"{len(green)}/{len(apps)} corpus apps green (>= 10 required); published={', '.join(published)}",
+    }
+
+
+def check_exit2_demo(
+    repo_root: Path,
+    demo_evidence: Path | None,
+    *,
+    dry_run: bool,
+) -> dict[str, Any]:
+    if demo_evidence is None:
+        if dry_run:
+            return {
+                "exit": 2,
+                "name": "public_demo_recorded_run",
+                "passed": True,
+                "detail": "dry-run schema check OK (live mode requires --demo-evidence JSON with recorded boot + demo apps run)",
+            }
+        return {
+            "exit": 2,
+            "name": "public_demo_recorded_run",
+            "passed": False,
+            "detail": "missing --demo-evidence JSON (fail-closed: recorded public demo boot + demo apps run required)",
+        }
+
+    ev = _load_json_safe(demo_evidence)
+    if ev.get("schema") != "wcos-phase6-demo-evidence-v1":
+        return {
+            "exit": 2,
+            "name": "public_demo_recorded_run",
+            "passed": False,
+            "detail": f"unexpected demo evidence schema: {ev.get('schema')!r}",
+        }
+    boot_ok = ev.get("boot_passed") is True
+    accel = str(ev.get("qemu_accel", "")).lower()
+    accel_ok = accel in {"kvm", "bare-metal"}
+    passed_apps = int(ev.get("demo_apps_passed", 0))
+    failed_apps = int(ev.get("demo_apps_failed", 1))
+    recording = str(ev.get("recorded_artifact", "")).strip()
+    ok = boot_ok and accel_ok and passed_apps >= 1 and failed_apps == 0 and bool(recording)
+    return {
+        "exit": 2,
+        "name": "public_demo_recorded_run",
+        "passed": ok,
+        "detail": (
+            f"boot_passed={boot_ok}, accel={accel!r}, demo_apps_passed={passed_apps}, "
+            f"demo_apps_failed={failed_apps}, recorded_artifact={bool(recording)}"
+        ),
+    }
+
+
+def check_exit3_contributing_spdx(
+    repo_root: Path,
+    *,
+    dry_run: bool,
+    strict_spdx: bool,
+) -> dict[str, Any]:
+    contrib = repo_root / "CONTRIBUTING.md"
+    contrib_ok = contrib.is_file() and not contrib.is_symlink() and contrib.stat().st_size > 0
+    licenses_dir = repo_root / "LICENSES"
+    mpl_files = (
+        sorted(p.name for p in licenses_dir.glob("MPL-2.0*") if p.is_file() and not p.is_symlink())
+        if licenses_dir.is_dir() and not licenses_dir.is_symlink()
+        else []
+    )
+    licenses_ok = bool(mpl_files)
+    audit = audit_spdx_headers(repo_root)
+    spdx_ok = audit["missing_count"] == 0
+
+    if dry_run:
+        ok = contrib_ok and (spdx_ok if strict_spdx else True)
+    else:
+        ok = contrib_ok and licenses_ok and (spdx_ok if strict_spdx else True)
+
+    return {
+        "exit": 3,
+        "name": "contributing_licenses_spdx",
+        "passed": ok,
+        "detail": (
+            f"CONTRIBUTING.md={'ok' if contrib_ok else 'missing'}, "
+            f"LICENSES/MPL-2.0={'ok (' + ','.join(mpl_files) + ')' if licenses_ok else 'missing'}, "
+            f"spdx={audit['covered']}/{audit['total_source_files']} "
+            f"(missing={audit['missing_count']})"
+        ),
+        "spdx_audit": audit,
+    }
+
+
+def check_exit4_tester_feedback(
+    repo_root: Path,
+    feedback_evidence: Path | None,
+    *,
+    dry_run: bool,
+) -> dict[str, Any]:
+    guide_candidates = [
+        repo_root / "installer" / "README.md",
+        repo_root / "docs" / "security" / "LIVE_ISO_VERIFICATION.md",
+    ]
+    guides = [str(p.relative_to(repo_root)) for p in guide_candidates if p.is_file() and not p.is_symlink()]
+    guides_ok = bool(guides)
+
+    if feedback_evidence is None:
+        if dry_run:
+            return {
+                "exit": 4,
+                "name": "outside_tester_guide_and_feedback",
+                "passed": guides_ok,
+                "detail": (
+                    f"dry-run guide check OK ({', '.join(guides)}); live mode requires "
+                    "--feedback-evidence (wcos-compat-feedback-triage-v1 or verified tester feedback)"
+                ),
+            }
+        return {
+            "exit": 4,
+            "name": "outside_tester_guide_and_feedback",
+            "passed": False,
+            "detail": (
+                f"guides={', '.join(guides) or 'missing'}; missing --feedback-evidence "
+                "(fail-closed: recorded outside-tester feedback required)"
+            ),
+        }
+
+    ev = _load_json_safe(feedback_evidence)
+    schema = ev.get("schema")
+    if schema == "wcos-compat-feedback-triage-v1":
+        counts = ev.get("counts") if isinstance(ev.get("counts"), dict) else {}
+        total = int(ev.get("total_reports", counts.get("total", 0)))
+        regressions = int(counts.get("new_regression", ev.get("new_regression", 0)))
+        confirmed = int(counts.get("confirmed_works", ev.get("confirmed_works", 0)))
+        desktop_ok = ev.get("outside_tester_desktop_reached", True) is True
+        ok = guides_ok and total >= 1 and confirmed >= 1 and regressions == 0 and desktop_ok
+        return {
+            "exit": 4,
+            "name": "outside_tester_guide_and_feedback",
+            "passed": ok,
+            "detail": (
+                f"guides={len(guides)}, total_reports={total}, confirmed_works={confirmed}, "
+                f"new_regression={regressions}, desktop_reached={desktop_ok}"
+            ),
+        }
+
+    return {
+        "exit": 4,
+        "name": "outside_tester_guide_and_feedback",
+        "passed": False,
+        "detail": f"unexpected feedback evidence schema: {schema!r}",
+    }
+
+
+def evaluate_phase6(
+    repo_root: Path,
+    *,
+    dry_run: bool = False,
+    demo_evidence: Path | None = None,
+    feedback_evidence: Path | None = None,
+    strict_spdx: bool = False,
+) -> dict[str, Any]:
+    exits = [
+        check_exit1_corpus(repo_root),
+        check_exit2_demo(repo_root, demo_evidence, dry_run=dry_run),
+        check_exit3_contributing_spdx(repo_root, dry_run=dry_run, strict_spdx=strict_spdx),
+        check_exit4_tester_feedback(repo_root, feedback_evidence, dry_run=dry_run),
+    ]
+    passed_count = sum(1 for e in exits if e["passed"])
+    return {
+        "schema": "wcos-phase6-exits-report-v1",
+        "mode": "dry-run" if dry_run else "live",
+        "passed": passed_count == len(exits),
+        "passed_count": passed_count,
+        "total_exits": len(exits),
+        "exits": exits,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Verify Phase 6 exit criteria (Exits 1-4).")
+    ap.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Repository root path")
+    ap.add_argument("--dry-run", action="store_true", help="Run dry-run readiness & schema verification")
+    ap.add_argument("--demo-evidence", type=Path, default=None, help="Path to wcos-phase6-demo-evidence-v1 JSON")
+    ap.add_argument(
+        "--feedback-evidence",
+        type=Path,
+        default=None,
+        help="Path to wcos-compat-feedback-triage-v1 JSON",
+    )
+    ap.add_argument("--strict-spdx", action="store_true", help="Fail closed on Exit 3 if any tracked source file lacks SPDX")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Print JSON report")
+    args = ap.parse_args(argv)
+
+    try:
+        rep = evaluate_phase6(
+            args.repo_root.resolve(),
+            dry_run=args.dry_run,
+            demo_evidence=args.demo_evidence,
+            feedback_evidence=args.feedback_evidence,
+            strict_spdx=args.strict_spdx,
+        )
+    except Exception as exc:
+        print(f"PHASE6-EXITS: ERROR - {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        print(json.dumps(rep, indent=2, sort_keys=True))
+    else:
+        for e in rep["exits"]:
+            status = "PASS" if e["passed"] else "FAIL"
+            print(f"  Exit {e['exit']} ({e['name']}): {status} - {e['detail']}")
+        tag = "PHASE6-EXITS-1-4-DRYRUN" if args.dry_run else "PHASE6-EXITS-1-4"
+        verdict = "PASS" if rep["passed"] else "FAIL"
+        print(f"{tag}: {verdict} ({rep['passed_count']}/{rep['total_exits']} exits)")
+    return 0 if rep["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

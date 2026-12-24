@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for testing/ci/pc_queue.py and non-root jobs-dir support in ci_local.sh."""
 import importlib.util
 import io

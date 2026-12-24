@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Lint testing/smoke/suite.toml (offline, stdlib only).
 
   python3 testing/ci/test_suite_lint.py            run the unit tests (make test-ci, smoke entry)

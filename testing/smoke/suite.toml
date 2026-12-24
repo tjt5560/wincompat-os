@@ -1570,3 +1570,13 @@ forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120
+
+# Phase 6 exit-criteria checker (Exits 1-4) unit tests (testing/phase6/tests/test_check_phase6_exits.py).
+[[test]]
+name = "testing.phase6.exits-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_check_phase6_exits.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 60

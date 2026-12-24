@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for testing/smoke/shell_live.py, its guest side and desktop_reference.sh. No guest is booted."""
 import contextlib
 import copy

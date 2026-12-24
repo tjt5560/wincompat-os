@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Check that a preview bundle's disk image holds the files of the commit its MANIFEST.json names.
 
 verify-preview-release.sh proves an archive is intact. It cannot tell whether the image was built from

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for testing/smoke/network_quiet.py on made-up recordings. No guest is booted."""
 import json
 import pathlib

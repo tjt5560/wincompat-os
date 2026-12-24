@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Boot test for the desktop image (DN-0002) and the screenshot test for Phase 3 exit 1: the session boots in QEMU with
 virtio-gpu to a desktop that shows the taskbar and Start menu.
 

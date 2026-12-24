@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """The whole system sends nothing when update checks are off (P12). Boots the desktop image with a network card and
 records every packet outside the guest.
 

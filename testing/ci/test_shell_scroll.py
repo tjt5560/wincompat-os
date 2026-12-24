@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for testing/smoke/shell_scroll.py: made-up logs and, when labwc is installed, a stand-in list that scrolls."""
 import contextlib
 import io

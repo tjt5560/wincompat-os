@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # ci-local: run every .github/workflows/ci.yml job inside the CI parity image at ONE exact commit.
 # See testing/ci/README.md. Coordinator gates each public push on "ci-local: PASS <commit>" for that commit.
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Runs ONE .github/workflows/ci.yml job's steps inside the CI parity image (testing/ci/container/).
 # This file is the single source of each job's steps: ci.yml calls it after checkout + image build,
 # and testing/ci/ci_local.sh ('make ci-local') calls it in the same image at an exact commit.

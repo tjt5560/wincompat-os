@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for testing/smoke/shell_themes.py, with made-up pictures and, when labwc is installed, a stand-in shell."""
 import contextlib
 import io

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """The security broker must load from exactly the files the image installs (no image, sudo or QEMU needed).
 
 Kernel's test_units.py compares import lines with install-security.sh. This test runs the code: it copies

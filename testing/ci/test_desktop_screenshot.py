@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for testing/smoke/desktop_screenshot.py on made-up pictures and logs. No guest is booted."""
 import contextlib
 import io

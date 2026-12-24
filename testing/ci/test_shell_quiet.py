@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for testing/smoke/shell_quiet.py, including live runs against a stand-in shell when labwc is installed."""
 import contextlib
 import io

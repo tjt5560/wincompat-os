@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for testing/smoke/desktop/guest_desktop.py. The probes run for real, but not across accounts."""
 import os
 import pathlib

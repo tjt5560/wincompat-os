@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Contract tests for the CI parity image and ci-local (testing/ci/container/, testing/ci/ci_local.sh).
 
 They keep the pins exact and the job lists in step: every .github/workflows/ci.yml job runs its steps

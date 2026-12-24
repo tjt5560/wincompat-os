@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Every licence exception in testing/rust/deny.toml must be pinned to one crate version and
 have a matching approval row in docs/LICENSE_ALLOWLIST.md section 3."""
 import re

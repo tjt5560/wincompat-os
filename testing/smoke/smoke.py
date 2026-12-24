@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS smoke-test runner (Testing M1 seed).
 
 Runs the [[test]] entries of suite.toml, prints a table, and writes

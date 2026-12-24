@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for testing/smoke/desktop_window.py against a pretend desktop that reacts to the mouse. No QEMU."""
 import contextlib
 import io
