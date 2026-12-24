@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-32) — Opt-In Local LAN Nearby Drop Backend & CLI.
+
+Clean-room, offline-first, fail-closed LAN Nearby Drop state machine, transfer
+staging/verification manager, and CLI (schema ``wcos-nearby-drop-v1``).
+
+Design invariants:
+- Off by default (``enabled: false``): opens zero sockets in default or unit-test
+  mode; temporary receive sessions default to 10 minutes (``600 s``, max ``3600 s``)
+  and auto-expire.
+- LAN-only bind validation: accepts only RFC1918 IPv4, IPv4 link-local, or IPv6
+  ULA/link-local addresses; rejects wildcard (``0.0.0.0`` / ``::``) and public WAN
+  addresses.
+- Explicit sender confirmation: 6-digit Short Authentication String (SAS/PIN)
+  must match and user must explicitly accept before any file is promoted out of
+  quarantined staging.
+- Mandatory ``wcos_scan`` pre-accept gate (only ``clean`` verdict promoted),
+  bounded size cap (``2 GiB`` default), symlink and path-traversal refusal into
+  ``~/Downloads/NearbyDrop/``, and redacted ``P7-26`` receipt emission.
+- Zero network I/O in this module, zero telemetry, standalone (not imported by
+  ``wcos_dbus`` or ``engine_worker``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+SCHEMA_ID = "wcos-nearby-drop-v1"
+SCHEMA_VERSION = 1
+DEFAULT_TIMEOUT_SECS = 600
+MAX_TIMEOUT_SECS = 3600
+DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+PIN_RE = re.compile(r"^\d{6}$")
+
+
+def is_lan_only_address(addr: str) -> bool:
+    """Return True only for non-wildcard local LAN addresses (RFC1918, link-local, IPv6 ULA)."""
+    try:
+        ip = ipaddress.ip_address(addr.strip())
+    except ValueError:
+        return False
+    if ip.is_unspecified or ip.is_multicast or ip.is_loopback:
+        return False
+    return bool(ip.is_private or ip.is_link_local)
+
+
+def sanitize_drop_filename(raw_name: str) -> str:
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError("filename must be a non-empty string")
+    if "/" in raw_name or "\\" in raw_name or ".." in raw_name:
+        raise ValueError(f"path traversal rejected in filename: {raw_name!r}")
+    base = Path(raw_name).name
+    cleaned = SAFE_NAME_RE.sub("_", base).strip("._")
+    if not cleaned:
+        raise ValueError(f"filename has no safe characters: {raw_name!r}")
+    return cleaned[:120]
+
+
+def default_state(now_unix: int | None = None) -> dict[str, Any]:
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "enabled": False,
+        "bind_address": None,
+        "port": None,
+        "expires_unix": 0,
+        "tls_min_version": "TLSv1.3",
+        "max_file_bytes": DEFAULT_MAX_FILE_BYTES,
+        "pending_transfers": {},
+        "updated_unix": now,
+    }
+
+
+def is_receive_active(state: dict[str, Any], *, now_unix: int | None = None) -> bool:
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    return bool(state.get("enabled")) and int(state.get("expires_unix", 0)) > now
+
+
+def enable_receive_window(
+    state: dict[str, Any],
+    *,
+    bind_address: str,
+    port: int = 53317,
+    timeout_secs: int = DEFAULT_TIMEOUT_SECS,
+    now_unix: int | None = None,
+) -> dict[str, Any]:
+    if not is_lan_only_address(bind_address):
+        raise ValueError(f"refusing non-LAN or wildcard bind address: {bind_address!r}")
+    if not (1024 <= int(port) <= 65535):
+        raise ValueError(f"port must be an unprivileged port 1024..65535, got {port!r}")
+    if not (30 <= int(timeout_secs) <= MAX_TIMEOUT_SECS):
+        raise ValueError(f"timeout_secs must be within 30..{MAX_TIMEOUT_SECS}")
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    state["enabled"] = True
+    state["bind_address"] = bind_address.strip()
+    state["port"] = int(port)
+    state["expires_unix"] = now + int(timeout_secs)
+    state["updated_unix"] = now
+    return state
+
+
+def disable_receive_window(state: dict[str, Any], *, now_unix: int | None = None) -> dict[str, Any]:
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    state["enabled"] = False
+    state["bind_address"] = None
+    state["port"] = None
+    state["expires_unix"] = 0
+    state["pending_transfers"] = {}
+    state["updated_unix"] = now
+    return state
+
+
+def generate_sas_pin() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def stage_incoming_transfer(
+    state: dict[str, Any],
+    *,
+    sender_label: str,
+    filename: str,
+    payload_bytes: bytes,
+    staging_root: Path,
+    now_unix: int | None = None,
+) -> dict[str, Any]:
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    if not is_receive_active(state, now_unix=now):
+        raise PermissionError("nearby drop receive window is disabled or expired")
+    if len(payload_bytes) <= 0:
+        raise ValueError("incoming payload is empty")
+    if len(payload_bytes) > int(state.get("max_file_bytes", DEFAULT_MAX_FILE_BYTES)):
+        raise ValueError("incoming payload exceeds max_file_bytes cap")
+    safe_name = sanitize_drop_filename(filename)
+
+    if staging_root.is_symlink():
+        raise ValueError(f"refusing symlinked staging_root: {staging_root}")
+    staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tid = f"drop-{uuid.uuid4().hex[:12]}"
+    pin = generate_sas_pin()
+    staged_file = staging_root / f"{tid}.part"
+    fd = os.open(str(staged_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, payload_bytes)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+    rec = {
+        "transfer_id": tid,
+        "sender_label": SAFE_NAME_RE.sub(" ", sender_label).strip()[:64] or "LAN Peer",
+        "filename": safe_name,
+        "byte_size": len(payload_bytes),
+        "sha256": hashlib.sha256(payload_bytes).hexdigest(),
+        "sas_pin": pin,
+        "staged_path": str(staged_file),
+        "created_unix": now,
+    }
+    state.setdefault("pending_transfers", {})[tid] = rec
+    state["updated_unix"] = now
+    return rec
+
+
+def accept_staged_transfer(
+    state: dict[str, Any],
+    *,
+    transfer_id: str,
+    confirmed_pin: str,
+    user_accepted: bool,
+    scan_verdict: str,
+    dest_dir: Path,
+    now_unix: int | None = None,
+) -> dict[str, Any]:
+    """Fail-closed promotion: requires active window, exact 6-digit PIN, explicit Accept, and 'clean' scan."""
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    pending = state.get("pending_transfers", {})
+    rec = pending.get(transfer_id)
+    if not isinstance(rec, dict):
+        raise KeyError(f"unknown transfer_id: {transfer_id}")
+    staged = Path(rec["staged_path"])
+
+    def _cleanup() -> None:
+        staged.unlink(missing_ok=True)
+        pending.pop(transfer_id, None)
+
+    if not is_receive_active(state, now_unix=now):
+        _cleanup()
+        raise PermissionError("receive window expired before acceptance")
+    if not user_accepted:
+        _cleanup()
+        return {"status": "declined", "transfer_id": transfer_id, "dest_path": None}
+    if not PIN_RE.match(confirmed_pin or "") or not secrets.compare_digest(confirmed_pin, rec["sas_pin"]):
+        _cleanup()
+        raise PermissionError("SAS/PIN mismatch — transfer aborted and purged")
+    if scan_verdict != "clean":
+        _cleanup()
+        raise PermissionError(f"transfer blocked by wcos_scan verdict: {scan_verdict!r}")
+    if dest_dir.is_symlink():
+        _cleanup()
+        raise ValueError(f"refusing symlinked dest_dir: {dest_dir}")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    final_path = dest_dir / rec["filename"]
+    if final_path.is_symlink():
+        _cleanup()
+        raise ValueError(f"refusing symlinked destination file: {final_path}")
+    if final_path.exists():
+        stem = final_path.stem
+        suf = final_path.suffix
+        final_path = dest_dir / f"{stem}-{transfer_id[-6:]}{suf}"
+    dest_res = dest_dir.resolve()
+    final_res = final_path.resolve(strict=False)
+    if dest_res not in final_res.parents:
+        _cleanup()
+        raise ValueError("destination path escapes NearbyDrop directory")
+
+    shutil.move(str(staged), str(final_path))
+    os.chmod(final_path, 0o640)
+    pending.pop(transfer_id, None)
+    state["updated_unix"] = now
+    return {
+        "schema": SCHEMA_ID,
+        "status": "accepted",
+        "transfer_id": transfer_id,
+        "dest_path": str(final_path),
+        "sha256": rec["sha256"],
+        "byte_size": rec["byte_size"],
+        "receipt_event": {
+            "app_id": "wcos-nearby-drop",
+            "app_name": "WCOS Nearby Drop",
+            "event_type": "scan_verdict",
+            "resource": rec["filename"],
+            "outcome": "clean",
+            "summary": f"Accepted LAN transfer ({rec['byte_size']} bytes) after PIN & wcos_scan clean",
+        },
+    }
+
+
+def load_state(path: Path) -> dict[str, Any]:
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked state file: {path}")
+    if not path.exists():
+        return default_state()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+            raise ValueError("invalid nearby drop state file")
+        raw = os.read(fd, 1024 * 1024)
+    finally:
+        os.close(fd)
+    doc = json.loads(raw.decode("utf-8"))
+    if doc.get("schema") != SCHEMA_ID:
+        raise ValueError("unexpected nearby drop schema")
+    return doc
+
+
+def save_state_atomic(path: Path, state: dict[str, Any], mode: int = 0o640) -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-drop-", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, mode)
+        os.write(fd, payload)
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="nearby_drop.py",
+        description="WCOS P7-32 clean-room opt-in LAN Nearby Drop state & transfer CLI (off by default).",
+    )
+    parser.add_argument("--state", type=Path, default=Path(tempfile.gettempdir()) / "wcos-nearby-drop.json")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show current Nearby Drop receive state.")
+    p_en = sub.add_parser("enable", help="Enable temporary LAN-only receive window.")
+    p_en.add_argument("--bind", required=True, help="Local RFC1918/ULA LAN IP address.")
+    p_en.add_argument("--timeout-secs", type=int, default=DEFAULT_TIMEOUT_SECS)
+    sub.add_parser("disable", help="Disable receive window and clear pending transfers.")
+
+    args = parser.parse_args(argv)
+    st = load_state(args.state)
+    if args.cmd == "status":
+        out = dict(st, active=is_receive_active(st))
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0
+    if args.cmd == "enable":
+        enable_receive_window(st, bind_address=args.bind, timeout_secs=args.timeout_secs)
+        save_state_atomic(args.state, st)
+        print(json.dumps(dict(st, active=True), indent=2, sort_keys=True))
+        return 0
+    if args.cmd == "disable":
+        disable_receive_window(st)
+        save_state_atomic(args.state, st)
+        print(json.dumps(dict(st, active=False), indent=2, sort_keys=True))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-18) — Read-Only Archive Browsing & Scan-Before-Open Hook.
+
+Clean-room, offline-only, fail-closed archive inspection and single-member
+extraction hook for `.zip` and `.tar` archives (schema ``wcos-archive-hook-v1``).
+
+Design invariants:
+- Read-only listing without extraction: enforces zip-slip / path-traversal
+  rejection, symlink/device rejection, bounded entry count (``<= 4096``),
+  bounded total uncompressed size (``<= 512 MiB``), and max compression ratio
+  (``<= 100:1``) to block zip-bombs.
+- Scan-before-open extraction: extracts a single requested regular member into
+  an isolated ``0700`` staging dir, runs a fail-closed scanner callback (only
+  ``clean`` verdict is returned; any other verdict immediately purges the
+  extracted file).
+- Zero network I/O, zero telemetry, standalone (not imported by ``wcos_dbus``
+  or ``engine_worker``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import posixpath
+import shutil
+import stat
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any, Callable
+
+SCHEMA_ID = "wcos-archive-hook-v1"
+SCHEMA_VERSION = 1
+MAX_ENTRIES = 4096
+MAX_TOTAL_UNCOMPRESSED = 512 * 1024 * 1024  # 512 MiB
+MAX_MEMBER_BYTES = 128 * 1024 * 1024  # 128 MiB
+MAX_COMPRESSION_RATIO = 100.0
+
+
+def validate_member_name(name: str) -> str:
+    if not isinstance(name, str) or not name or "\x00" in name:
+        raise ValueError(f"invalid archive member name: {name!r}")
+    norm = name.replace("\\", "/")
+    if norm.startswith("/") or norm.startswith("../") or "/../" in norm or norm == "..":
+        raise ValueError(f"path traversal rejected in archive member: {name!r}")
+    cleaned = posixpath.normpath(norm)
+    if cleaned.startswith("/") or cleaned == ".." or cleaned.startswith("../"):
+        raise ValueError(f"normalized path traversal rejected: {name!r}")
+    return cleaned
+
+
+def _check_archive_path(archive_path: Path) -> None:
+    if archive_path.is_symlink():
+        raise ValueError(f"refusing symlinked archive: {archive_path}")
+    st = archive_path.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"archive must be a regular file: {archive_path}")
+
+
+def inspect_archive_readonly(archive_path: Path) -> dict[str, Any]:
+    """Inspect .zip or .tar archive metadata read-only with zip-slip and zip-bomb checks."""
+    _check_archive_path(archive_path)
+    entries: list[dict[str, Any]] = []
+    total_uncompressed = 0
+
+    if zipfile.is_zipfile(archive_path):
+        fmt = "zip"
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ENTRIES:
+                raise ValueError(f"archive exceeds {MAX_ENTRIES} entries")
+            for info in infos:
+                if info.is_dir():
+                    continue
+                # Reject symlinks encoded in Unix external_attr
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == stat.S_IFLNK:
+                    raise ValueError(f"symlink member rejected: {info.filename!r}")
+                clean_name = validate_member_name(info.filename)
+                if info.file_size > MAX_MEMBER_BYTES:
+                    raise ValueError(f"member exceeds size cap: {clean_name}")
+                if info.compress_size > 0:
+                    ratio = info.file_size / info.compress_size
+                    if ratio > MAX_COMPRESSION_RATIO:
+                        raise ValueError(f"compression ratio bomb rejected ({ratio:.1f}x): {clean_name}")
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
+                    raise ValueError("archive total uncompressed size exceeds cap")
+                entries.append(
+                    {
+                        "name": clean_name,
+                        "size": info.file_size,
+                        "compressed_size": info.compress_size,
+                    }
+                )
+    elif tarfile.is_tarfile(archive_path):
+        fmt = "tar"
+        with tarfile.open(archive_path, "r:*") as tf:
+            members = tf.getmembers()
+            if len(members) > MAX_ENTRIES:
+                raise ValueError(f"archive exceeds {MAX_ENTRIES} entries")
+            for m in members:
+                if m.isdir():
+                    continue
+                if m.issym() or m.islnk() or m.isdev() or m.isfifo():
+                    raise ValueError(f"special/symlink member rejected: {m.name!r}")
+                clean_name = validate_member_name(m.name)
+                if m.size > MAX_MEMBER_BYTES:
+                    raise ValueError(f"member exceeds size cap: {clean_name}")
+                total_uncompressed += m.size
+                if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
+                    raise ValueError("archive total uncompressed size exceeds cap")
+                entries.append({"name": clean_name, "size": m.size, "compressed_size": m.size})
+    else:
+        raise ValueError(f"unsupported archive format: {archive_path.name}")
+
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "format": fmt,
+        "entry_count": len(entries),
+        "total_uncompressed_bytes": total_uncompressed,
+        "entries": entries,
+    }
+
+
+def extract_and_scan_member(
+    archive_path: Path,
+    member_name: str,
+    *,
+    staging_root: Path,
+    scanner_fn: Callable[[Path], str],
+) -> dict[str, Any]:
+    """Extract one validated member to an isolated 0700 dir and enforce fail-closed scan before open."""
+    report = inspect_archive_readonly(archive_path)
+    wanted = validate_member_name(member_name)
+    if staging_root.is_symlink():
+        raise ValueError(f"refusing symlinked staging_root: {staging_root}")
+    staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    work_dir = Path(tempfile.mkdtemp(prefix="wcos-arc-", dir=str(staging_root)))
+    os.chmod(work_dir, 0o700)
+    out_file = work_dir / Path(wanted).name
+
+    try:
+        data: bytes | None = None
+        if report["format"] == "zip":
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for info in zf.infolist():
+                    if not info.is_dir() and validate_member_name(info.filename) == wanted:
+                        data = zf.read(info)
+                        break
+        else:
+            with tarfile.open(archive_path, "r:*") as tf:
+                for m in tf.getmembers():
+                    if m.isfile() and validate_member_name(m.name) == wanted:
+                        fobj = tf.extractfile(m)
+                        if fobj is not None:
+                            data = fobj.read(MAX_MEMBER_BYTES + 1)
+                        break
+        if data is None:
+            raise KeyError(f"member not found: {wanted}")
+        if len(data) > MAX_MEMBER_BYTES:
+            raise ValueError("extracted member exceeds MAX_MEMBER_BYTES")
+
+        fd = os.open(str(out_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+        verdict = scanner_fn(out_file)
+        if verdict != "clean":
+            raise PermissionError(f"archive member blocked by scanner verdict: {verdict!r}")
+        return {
+            "schema": SCHEMA_ID,
+            "member": wanted,
+            "verdict": verdict,
+            "extracted_path": str(out_file),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "byte_size": len(data),
+        }
+    except BaseException:
+        if out_file.exists():
+            os.chmod(out_file, 0o600)
+        shutil.rmtree(str(work_dir), ignore_errors=True)
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="archive_scan_hook.py",
+        description="WCOS P7-18 clean-room read-only archive browser & scan-before-open hook.",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_ls = sub.add_parser("inspect", help="Inspect .zip/.tar archive read-only with zip-slip/bomb checks.")
+    p_ls.add_argument("archive", type=Path)
+
+    args = parser.parse_args(argv)
+    if args.cmd == "inspect":
+        print(json.dumps(inspect_archive_readonly(args.archive), indent=2, sort_keys=True))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
