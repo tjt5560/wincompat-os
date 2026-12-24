@@ -3485,3 +3485,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for smoke desktop, network, phase1, and shell scripts (testing/phase6/tests/test_smoke_desktop_network_and_shell_scripts_contract.py).
+[[test]]
+name = "testing.phase6.smoke-desktop-network-and-shell-scripts-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_smoke_desktop_network_and_shell_scripts_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for peloader fixtures and corpus_coverage.py (compat/apps/tests/test_peloader_fixtures_and_corpus_coverage_contract.py).
+[[test]]
+name = "compat.peloader-fixtures-and-corpus-coverage-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_peloader_fixtures_and_corpus_coverage_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for docs/research UX lessons, differentiators, and reference notes (shell/native/tests/test_ux_research_and_differentiators_docs_contract.py).
+[[test]]
+name = "shell.native.ux-research-and-differentiators-docs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_ux_research_and_differentiators_docs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for release_security_audit, offline_bundle, license_inventory, live_usb_trust, precompiled_rules, security_center_status, wcos_defs, and wcos_update_install (security/scanner-proto/tests/test_release_audit_offline_bundle_and_defs_contract.py).
+[[test]]
+name = "security.release-audit-offline-bundle-and-defs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_release_audit_offline_bundle_and_defs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for open-hook-compare, shell-handoff.pins.json, wcos-fw-live, wcos-wine.tmpfiles.conf, and kernel/PHASE1_CLOSEOUT.md (kernel/systemd-image/tests/test_open_hook_compare_and_handoff_pins_contract.py).
+[[test]]
+name = "kernel.open-hook-compare-and-handoff-pins-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_open_hook_compare_and_handoff_pins_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30

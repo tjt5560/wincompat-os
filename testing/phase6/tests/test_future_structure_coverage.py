@@ -64,6 +64,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.desktop-metadata-gpu-tiers-and-firstboot-contract-unit",
         "compat.app-manifests-and-compat-architecture-docs-contract-unit",
         "compat.peloader-sources-and-remaining-compat-docs-contract-unit",
+        "compat.peloader-fixtures-and-corpus-coverage-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -98,6 +99,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.extra-units-sysusers-and-manifest-contract-unit",
         "installer.live-usb-dualboot-and-phase6-demo-proof-contract-unit",
         "kernel.qemu-harnesses-and-host-probes-contract-unit",
+        "kernel.open-hook-compare-and-handoff-pins-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -125,6 +127,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.firewall-policies-sec3-and-stub-verifier-contract-unit",
         "security.rust-verifier-modules-and-ab-policy-contract-unit",
         "security.core-scanner-modules-and-open-gate-contract-unit",
+        "security.release-audit-offline-bundle-and-defs-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -158,6 +161,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.start-tray-launch-and-windows-contract-unit",
         "shell.native.center-events-geometry-and-notice-modules-contract-unit",
         "shell.native.hwcheck-bus-and-spike-harness-contract-unit",
+        "shell.native.ux-research-and-differentiators-docs-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -218,6 +222,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.appdb-fuzz-and-pr-template-contract-unit",
         "testing.phase6.adrs-phase-signoffs-and-flakes-contract-unit",
         "testing.phase6.core-top-level-docs-contract-unit",
+        "testing.phase6.smoke-desktop-network-and-shell-scripts-contract-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",
