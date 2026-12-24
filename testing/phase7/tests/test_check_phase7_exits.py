@@ -149,5 +149,48 @@ class Phase7PlanAndExitCheckerTest(unittest.TestCase):
             self.assertEqual(roots & FORBIDDEN_NET_MODULES, set(), f"Network import in {py_file}")
 
 
+    def test_write_evidence_writes_bundle_and_refuses_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "phase7_evidence.json"
+            r = subprocess.run(
+                [
+                    sys.executable,
+                    str(CHECKER),
+                    "--dry-run",
+                    "--json",
+                    "--write-evidence",
+                    str(out),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue(out.is_file())
+            ev = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(ev["schema"], "wcos-phase7-exit-evidence-v1")
+            self.assertTrue(ev["passed"])
+            self.assertEqual(ev["passed_count"], 5)
+            self.assertEqual(len(ev["exits"]), 5)
+            self.assertTrue(ev["generated_at_utc"].endswith("Z"))
+
+            real_target = Path(td) / "real.json"
+            real_target.write_text("{}", encoding="utf-8")
+            link = Path(td) / "link.json"
+            link.symlink_to(real_target)
+            r_sym = subprocess.run(
+                [
+                    sys.executable,
+                    str(CHECKER),
+                    "--dry-run",
+                    "--write-evidence",
+                    str(link),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r_sym.returncode, 2, r_sym.stdout + r_sym.stderr)
+
 if __name__ == "__main__":
     unittest.main()

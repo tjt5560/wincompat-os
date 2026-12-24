@@ -243,6 +243,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.next-actions-and-funding-licence-decisions-contract-unit",
         "testing.phase7.check-exits-unit",
         "testing.phase7.makefile-and-ci-contract-unit",
+        "testing.phase7.cross-component-integration-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",

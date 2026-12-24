@@ -3735,3 +3735,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 7 cross-component integration tests for Kernel, Compat, Security, and Shell privacy-tray schema parity, offline AST guarantees, and fail-closed symlink handling (testing/phase7/tests/test_phase7_cross_component_integration.py).
+[[test]]
+name = "testing.phase7.cross-component-integration-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_phase7_cross_component_integration.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

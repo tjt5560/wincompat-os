@@ -12,6 +12,9 @@ Offline, zero-network-import, fail-closed verifier supporting:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import os
+import tempfile
 import json
 import re
 import subprocess
@@ -329,12 +332,76 @@ def evaluate_phase7_exits(
     }
 
 
+
+def _git_head_short(repo_root: Path) -> str:
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
+def write_evidence_bundle(
+    dest: Path,
+    report: dict,
+    *,
+    plan_path: Path,
+    repo_root: Path = REPO_ROOT,
+) -> Path:
+    """Atomically write a wcos-phase7-exit-evidence-v1 JSON bundle, refusing symlinks."""
+    if dest.exists() and dest.is_symlink():
+        raise ValueError(f"Refusing to write evidence to symlink: {dest}")
+    if dest.is_symlink():
+        raise ValueError(f"Refusing to write evidence to symlink: {dest}")
+    for parent in (dest.parent, *dest.parent.parents):
+        if parent.is_symlink():
+            raise ValueError(f"Refusing to write evidence under symlinked parent: {parent}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        rel_plan = str(plan_path.resolve().relative_to(repo_root.resolve()))
+    except ValueError:
+        rel_plan = plan_path.name
+    bundle = {
+        "schema": "wcos-phase7-exit-evidence-v1",
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "git_commit": _git_head_short(repo_root),
+        "plan": rel_plan,
+        "dry_run": report["dry_run"],
+        "strict_spdx": report["strict_spdx"],
+        "passed": report["passed"],
+        "passed_count": report["passed_count"],
+        "total_count": report["total_count"],
+        "exits": report["exits"],
+    }
+    payload = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".phase7-evidence-", suffix=".tmp", dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_name, dest)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return dest
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Verify WCOS Phase 7 exit criteria (Exits 1-5).")
     ap.add_argument("--dry-run", action="store_true", help="Validate plan parity and exit schemas without requiring all features VERIFIED.")
     ap.add_argument("--strict-spdx", action="store_true", help="Verify 100%% SPDX header coverage on tracked first-party source files.")
     ap.add_argument("--plan", type=Path, default=DEFAULT_PLAN, help="Path to PHASE7_PLAN.md.")
     ap.add_argument("--json", action="store_true", help="Output structured JSON report.")
+    ap.add_argument("--write-evidence", type=Path, default=None, help="Atomically write a wcos-phase7-exit-evidence-v1 JSON bundle to PATH (refuses symlinks).")
     args = ap.parse_args(argv)
 
     try:
@@ -350,6 +417,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"PHASE7-EXITS-ERROR: {exc}", file=sys.stderr)
         return 2
+
+    if args.write_evidence is not None:
+        try:
+            write_evidence_bundle(args.write_evidence, report, plan_path=args.plan, repo_root=REPO_ROOT)
+        except Exception as exc:
+            if args.json:
+                print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}))
+            else:
+                print(f"PHASE7-EXITS-ERROR: {exc}", file=sys.stderr)
+            return 2
 
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
