@@ -3125,3 +3125,63 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for desktop/installer-gate systemd units, wcos-wintext.c, and overlay-boot.sh (compat/apps/tests/test_desktop_and_installer_gate_guest_units_contract.py).
+[[test]]
+name = "compat.desktop-and-installer-gate-guest-units-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_and_installer_gate_guest_units_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for CI rust_check, hypothesis_check, check_change_ships_test, and CI unit suites (testing/phase6/tests/test_ci_rust_hypothesis_and_privacy_lint_contract.py).
+[[test]]
+name = "testing.phase6.ci-rust-hypothesis-and-privacy-lint-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_ci_rust_hypothesis_and_privacy_lint_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for verdict format, packaging.json, install-extras.sh, rust-verifier DESIGN.md, and security roadmap docs (security/scanner-proto/tests/test_verdict_format_packaging_and_roadmap_docs_contract.py).
+[[test]]
+name = "security.verdict-format-packaging-and-roadmap-docs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_verdict_format_packaging_and_roadmap_docs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for shell/native Cargo.toml, Cargo.lock, build.rs, and .cargo config (shell/native/tests/test_native_cargo_lock_and_build_rs_contract.py).
+[[test]]
+name = "shell.native.cargo-lock-and-build-rs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_native_cargo_lock_and_build_rs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for kernel/boot build scripts and kernel/config invariants (kernel/boot/tests/test_boot_build_scripts_and_config_invariants_contract.py).
+[[test]]
+name = "kernel.boot-build-scripts-and-config-invariants-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_build_scripts_and_config_invariants_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for fetch-apps.sh, gen_compat_center.py, compat_center.json, and launcher preflight scripts (compat/apps/tests/test_fetch_apps_compat_center_gen_and_preflight_contract.py).
+[[test]]
+name = "compat.fetch-apps-compat-center-gen-and-preflight-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_fetch_apps_compat_center_gen_and_preflight_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30

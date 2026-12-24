@@ -56,6 +56,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.launcher-scripts-and-hung-helper-contract-unit",
         "compat.peloader-fuzz-and-build-contract-unit",
         "compat.wine-docs-and-integration-parity-contract-unit",
+        "compat.desktop-and-installer-gate-guest-units-contract-unit",
+        "compat.fetch-apps-compat-center-gen-and-preflight-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -83,6 +85,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.boot-initramfs-and-nonroot-alignment-contract-unit",
         "kernel.boot-console-initrd-and-prefix-template-contract-unit",
         "kernel.baseline-reports-and-constrained-tuning-contract-unit",
+        "kernel.boot-build-scripts-and-config-invariants-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -103,6 +106,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.test-helpers-fuzzers-and-golden-fw-contract-unit",
         "security.rust-verifier-fuzz-corpus-contract-unit",
         "security.guest-desktop-status-and-security-docs-contract-unit",
+        "security.verdict-format-packaging-and-roadmap-docs-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -129,6 +133,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.test-helpers-and-toplevel-codegen-contract-unit",
         "shell.native.docs-perf-budget-and-theme-authoring-contract-unit",
         "shell.native.session-labwc-and-desktop-entries-contract-unit",
+        "shell.native.cargo-lock-and-build-rs-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -182,6 +187,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.smoke-desktop-live-configs-contract-unit",
         "testing.phase6.smoke-corpus-and-regression-evidence-contract-unit",
         "testing.phase6.ci-container-requirements-and-queue-contract-unit",
+        "testing.phase6.ci-rust-hypothesis-and-privacy-lint-contract-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",
