@@ -142,6 +142,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.disposable-sandbox-unit",
         "security.guest-session-unit",
         "security.phase7-preview-lan-drop-and-clipboard-security-contract-unit",
+        "security.phase7-wave5-nearby-archive-and-phone-link-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (

@@ -3745,3 +3745,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 7 Security Wave 5 tests for P7-32 LAN Nearby Drop, P7-18 read-only archive scan hook, and P7-41 Phone Link boundary spec (security/scanner-proto/tests/test_phase7_wave5_nearby_archive_and_phone_link.py).
+[[test]]
+name = "security.phase7-wave5-nearby-archive-and-phone-link-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase7_wave5_nearby_archive_and_phone_link.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
