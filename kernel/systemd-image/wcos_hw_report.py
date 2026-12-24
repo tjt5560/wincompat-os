@@ -56,7 +56,10 @@ SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "l
 
 
 def _load_sibling_module(filename: str, mod_name: str) -> Any:
-    path = HERE / filename
+    candidates = (HERE / filename, HERE.parent / "libexec" / "wcos" / filename)
+    path = next((cand for cand in candidates if cand.is_file() and not cand.is_symlink()), None)
+    if path is None:
+        raise RuntimeError(f"unable to locate sibling module {filename} in {[str(c) for c in candidates]}")
     spec = importlib.util.spec_from_file_location(mod_name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"unable to load sibling module {path}")

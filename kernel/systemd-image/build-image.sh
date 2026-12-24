@@ -59,6 +59,8 @@ Options (all opt-in; default behavior uses env vars as documented in header):
   --stage-firmware-only <dir>    Verify --with-firmware-dir and stage /usr/lib/firmware and
                                  /usr/share/licenses/wcos-firmware into <dir>
                                  (zero-sudo helper for offline & Live ISO rootfs tests).
+  --stage-hw-report-only <dir>   Stage /usr/bin/wcos-hw-report, /usr/bin/wcos_hw_report.py,
+                                 and diagnostic sibling modules into <dir> (0755, zero-sudo helper).
   -h, --help                     Show this help message and exit.
 EOF
 }
@@ -73,6 +75,7 @@ HARDWARE_MODULES_DIR="${WCOS_HARDWARE_MODULES_DIR:-}"
 STAGE_HARDWARE_MODULES_ONLY=""
 FIRMWARE_DIR="${WCOS_FIRMWARE_DIR:-}"
 STAGE_FIRMWARE_ONLY=""
+STAGE_HW_REPORT_ONLY=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -123,6 +126,11 @@ while [ $# -gt 0 ]; do
       STAGE_FIRMWARE_ONLY="$2"; shift 2 ;;
     --stage-firmware-only=*)
       STAGE_FIRMWARE_ONLY="${1#*=}"; shift ;;
+    --stage-hw-report-only)
+      [ $# -ge 2 ] || { echo "error: --stage-hw-report-only requires a rootfs directory" >&2; exit 2; }
+      STAGE_HW_REPORT_ONLY="$2"; shift 2 ;;
+    --stage-hw-report-only=*)
+      STAGE_HW_REPORT_ONLY="${1#*=}"; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -340,6 +348,47 @@ if [ -n "$STAGE_FIRMWARE_ONLY" ]; then
   exit $?
 fi
 
+stage_hw_report_into_rootfs() {
+  local dst="$1"
+  local use_sudo="${2:-0}"
+  case "$dst" in
+    ""|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: unsafe stage rootfs path refused: $dst" >&2
+      return 2 ;;
+  esac
+  if [ -L "$dst" ]; then
+    echo "error: symlink stage rootfs refused: $dst" >&2
+    return 2
+  fi
+  [ -d "$dst" ] || { echo "error: stage rootfs directory not found: $dst" >&2; return 2; }
+  for p in "$dst/usr" "$dst/usr/bin" "$dst/usr/libexec" "$dst/usr/libexec/wcos"; do
+    if [ -L "$p" ]; then
+      echo "error: symlink destination refused in rootfs: $p" >&2
+      return 2
+    fi
+  done
+  for src in     "$HERE/wcos-hw-report"     "$HERE/wcos_hw_report.py"     "$HERE/wcos-hwcheck.py"     "$HERE/wcos_sleep_check.py"     "$HERE/wcos_display_caps.py"     "$HERE/wcos_ab_rollback.py"; do
+    [ -f "$src" ] && [ ! -L "$src" ] || { echo "error: missing or symlinked hw-report source: $src" >&2; return 2; }
+  done
+  if [ "$use_sudo" -eq 1 ]; then
+    sudo install -d -m 0755 "$dst/usr/bin" "$dst/usr/libexec/wcos"
+    sudo install -m 0755 "$HERE/wcos-hw-report" "$dst/usr/bin/wcos-hw-report"
+    sudo install -m 0755 "$HERE/wcos_hw_report.py" "$dst/usr/bin/wcos_hw_report.py"
+    sudo install -m 0755       "$HERE/wcos-hwcheck.py"       "$HERE/wcos_sleep_check.py"       "$HERE/wcos_display_caps.py"       "$HERE/wcos_ab_rollback.py"       "$dst/usr/libexec/wcos/"
+  else
+    install -d -m 0755 "$dst/usr/bin" "$dst/usr/libexec/wcos"
+    install -m 0755 "$HERE/wcos-hw-report" "$dst/usr/bin/wcos-hw-report"
+    install -m 0755 "$HERE/wcos_hw_report.py" "$dst/usr/bin/wcos_hw_report.py"
+    install -m 0755       "$HERE/wcos-hwcheck.py"       "$HERE/wcos_sleep_check.py"       "$HERE/wcos_display_caps.py"       "$HERE/wcos_ab_rollback.py"       "$dst/usr/libexec/wcos/"
+  fi
+}
+
+if [ -n "$STAGE_HW_REPORT_ONLY" ]; then
+  stage_hw_report_into_rootfs "$STAGE_HW_REPORT_ONLY" 0 || exit $?
+  echo "STAGE-HW-REPORT: bin=/usr/bin/wcos-hw-report mod=/usr/bin/wcos_hw_report.py siblings=4 mode=0755"
+  exit 0
+fi
+
 # Host tools the build needs. All missing ones are named at once, before anything is changed.
 PATH="$PATH:/usr/sbin:/sbin"   # mkfs.ext4 and chroot live here and are not on a normal user's PATH
 NEED=(sudo mmdebstrap chroot mkfs.ext4 truncate dd python3)
@@ -419,6 +468,9 @@ if [ "$DRY_RUN" = 1 ]; then
   else
     echo "  firmware_dir=none"
   fi
+  echo "  hw_report_bin=/usr/bin/wcos-hw-report"
+  echo "  hw_report_mod=/usr/bin/wcos_hw_report.py"
+  echo "  hw_report_mode=0755"
   exit 0
 fi
 
@@ -507,6 +559,7 @@ sudo install -m 0644 "$S/wcos-extra-units.service" "$DIR/etc/systemd/system/"
 sudo install -m 0755 "$HERE/wcos-hwcheck.py" "$DIR/usr/bin/wcos-hwcheck"
 sudo install -m 0755 "$S/wcos-hwcheck-boot" "$DIR/usr/libexec/wcos/wcos-hwcheck-boot"
 sudo install -m 0644 "$S/wcos-hwcheck.service" "$DIR/etc/systemd/system/"
+stage_hw_report_into_rootfs "$DIR" 1
 # Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
 sudo install -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wcos/"
