@@ -663,6 +663,40 @@ def check_secret_leak_audit(repo_root: Path) -> dict[str, Any]:
         "findings": findings,
     }
 
+def check_host_security_env(repo_root: Path) -> dict[str, Any]:
+    """Run offline security_env_preflight.py and verify zero network imports (fail-closed)."""
+    findings: list[str] = []
+    env_path = repo_root / "security" / "scanner-proto" / "security_env_preflight.py"
+    env_net: list[str] = []
+    env_doc: dict[str, Any] | None = None
+    if not env_path.is_file() or env_path.is_symlink():
+        findings.append("security/scanner-proto/security_env_preflight.py missing or symlinked")
+    else:
+        env_net = _find_network_imports(env_path)
+        if env_net:
+            findings.append(f"security_env_preflight.py has forbidden network imports: {env_net}")
+        env_mod = _load_py_module("wcos_audit_security_env_preflight", env_path)
+        env_doc = env_mod.run_security_env_preflight(repo_root)
+        if not env_doc.get("passed"):
+            for item in env_doc.get("remediation", []):
+                findings.append(
+                    f"host_env:{item.get('check', 'unknown')}: {item.get('error', 'failed')} | fix: {item.get('hint', '')}"
+                )
+            if not env_doc.get("remediation"):
+                findings.append("security_env_preflight reported passed=False")
+
+    return {
+        "passed": len(findings) == 0,
+        "schema": (env_doc or {}).get("schema", ""),
+        "failing_checks": list((env_doc or {}).get("failing_checks", [])),
+        "remediation": list((env_doc or {}).get("remediation", [])),
+        "checks": (env_doc or {}).get("checks", {}),
+        "optional_tools": (env_doc or {}).get("optional_tools", {}),
+        "host_env_preflight_net_imports": env_net,
+        "findings": findings,
+    }
+
+
 def run_release_security_audit(
     repo_root: Path,
     *,
@@ -672,6 +706,7 @@ def run_release_security_audit(
     keys_dir: Path | None = None,
     require_signature: bool = False,
     require_authenticode: bool = False,
+    check_host_env: bool = False,
     out_path: Path | None = None,
 ) -> dict[str, Any]:
     repo_root = repo_root.resolve()
@@ -721,6 +756,9 @@ def run_release_security_audit(
             "receipt_sha256": iso_rec["receipt_sha256"],
         }
 
+    if check_host_env:
+        checks["host_security_env"] = check_host_security_env(repo_root)
+
     all_passed = all(c["passed"] for c in checks.values())
     doc: dict[str, Any] = {
         "schema": SCHEMA,
@@ -751,6 +789,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--keys", default=None, help="Optional trusted Ed25519 public keys dir")
     ap.add_argument("--require-signature", action="store_true")
     ap.add_argument("--require-authenticode", action="store_true")
+    ap.add_argument(
+        "--check-host-env",
+        action="store_true",
+        help="Also run offline host security-environment dependency preflight (fail-closed)",
+    )
     ap.add_argument("--out", default=None, help="Optional atomic 0600 JSON output path")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
@@ -764,6 +807,7 @@ def main(argv: list[str] | None = None) -> int:
             keys_dir=Path(args.keys) if args.keys else None,
             require_signature=args.require_signature,
             require_authenticode=args.require_authenticode,
+            check_host_env=args.check_host_env,
             out_path=Path(args.out) if args.out else None,
         )
     except Exception as exc:
@@ -790,8 +834,15 @@ def main(argv: list[str] | None = None) -> int:
             f"crates={inv['total_vendored_crates']}, "
             f"defaults={doc['checks']['standing_defaults']['passed']}, "
             f"opt_in_offline={doc['checks']['opt_in_reports_and_offline']['passed']}"
+            f"{(', host_env=' + str(doc['checks']['host_security_env']['passed'])) if 'host_security_env' in doc['checks'] else ''}"
             f"{iso_note}, audit={doc['audit_sha256'][:16]}...)"
         )
+        if "host_security_env" in doc["checks"] and not doc["checks"]["host_security_env"]["passed"]:
+            for item in doc["checks"]["host_security_env"].get("remediation", []):
+                print(
+                    f"  - {item.get('check', 'unknown')}: {item.get('error', '')} | fix: {item.get('hint', '')}",
+                    file=sys.stderr,
+                )
     return 0 if doc["passed"] else 2
 
 

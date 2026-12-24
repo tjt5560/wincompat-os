@@ -330,5 +330,81 @@ class ReleaseSecurityAuditTests(unittest.TestCase):
             )
             self.assertTrue(any("GPL-3.0-only" in f for f in res["findings"]))
 
+    def test_opt_in_check_host_env_passes_when_satisfied_and_fails_closed_with_hints(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+
+        # 1. Opt-in by default: omitted unless --check-host-env / check_host_env=True is passed.
+        default_doc = rsa.run_release_security_audit(REPO_ROOT)
+        self.assertTrue(default_doc["passed"])
+        self.assertNotIn("host_security_env", default_doc["checks"])
+
+        # 2. Satisfied host environment passes cleanly (exit 0) and writes atomic 0600 JSON.
+        with tempfile.TemporaryDirectory(prefix="wcos-audit-hostenv-") as td:
+            out_path = Path(td) / "audit-hostenv.json"
+            buf_out = io.StringIO()
+            buf_err = io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc = rsa.main(["--repo-root", str(REPO_ROOT), "--check-host-env", "--out", str(out_path)])
+            self.assertEqual(rc, 0, buf_err.getvalue())
+            self.assertIn("host_env=True", buf_out.getvalue())
+            self.assertEqual(stat.S_IMODE(out_path.stat().st_mode), 0o600)
+            parsed = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertTrue(parsed["passed"])
+            he = parsed["checks"]["host_security_env"]
+            self.assertTrue(he["passed"])
+            self.assertEqual(he["schema"], "wcos-security-env-preflight-v1")
+            self.assertEqual(he["failing_checks"], [])
+            self.assertEqual(he["remediation"], [])
+            self.assertEqual(he["host_env_preflight_net_imports"], [])
+
+        # 3. Missing required host dependency fails closed (exit 2) with exact remediation hints.
+        import security_env_preflight as sep  # noqa: E402
+
+        missing_report = sep.run_security_env_preflight(
+            REPO_ROOT,
+            yara_mod=False,
+            which_fn=lambda _name: None,
+        )
+        import types
+
+        fake_mod = types.SimpleNamespace(run_security_env_preflight=lambda _root: missing_report)
+        orig_load = rsa._load_py_module
+
+        def _selective_load(name: str, path: Path):
+            if name == "wcos_audit_security_env_preflight":
+                return fake_mod
+            return orig_load(name, path)
+
+        with mock.patch.object(rsa, "_load_py_module", side_effect=_selective_load):
+            # JSON mode
+            j_out = io.StringIO()
+            with contextlib.redirect_stdout(j_out):
+                rc_json = rsa.main(["--repo-root", str(REPO_ROOT), "--check-host-env", "--json"])
+            self.assertEqual(rc_json, 2)
+            j_doc = json.loads(j_out.getvalue())
+            self.assertFalse(j_doc["passed"])
+            he_fail = j_doc["checks"]["host_security_env"]
+            self.assertFalse(he_fail["passed"])
+            self.assertIn("yara_runtime", he_fail["failing_checks"])
+            self.assertIn("cpio_tool", he_fail["failing_checks"])
+            self.assertIn("busybox_static", he_fail["failing_checks"])
+            hints = {item["check"]: item["hint"] for item in he_fail["remediation"]}
+            self.assertIn("python3-yara", hints["yara_runtime"])
+            self.assertIn("cpio", hints["cpio_tool"])
+            self.assertIn("busybox-static", hints["busybox_static"])
+
+            # Non-JSON mode prints exact remediation hints to stderr
+            t_out = io.StringIO()
+            t_err = io.StringIO()
+            with contextlib.redirect_stdout(t_out), contextlib.redirect_stderr(t_err):
+                rc_txt = rsa.main(["--repo-root", str(REPO_ROOT), "--check-host-env"])
+            self.assertEqual(rc_txt, 2)
+            self.assertIn("host_env=False", t_out.getvalue())
+            self.assertIn("sudo apt-get install -y python3-yara", t_err.getvalue())
+            self.assertIn("sudo apt-get install -y busybox-static", t_err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
