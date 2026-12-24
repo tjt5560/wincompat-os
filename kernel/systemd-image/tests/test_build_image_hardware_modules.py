@@ -31,6 +31,16 @@ def _make_fake_modules_stage(base: Path, kver: str = "7.3.9-wcos", with_raw_ko: 
     return stage
 
 
+
+def _env_with_fake_kernel(base: Path) -> dict[str, str]:
+    k = base / "fake-bzImage-wcos"
+    if not k.exists():
+        k.write_bytes(b"fake-kernel")
+    env = os.environ.copy()
+    env["KERNEL"] = str(k)
+    return env
+
+
 class TestBuildImageHardwareModules(unittest.TestCase):
     def test_dry_run_reports_hardware_modules_and_gaming_udev_rule(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wcos-hwmods-dry-") as td:
@@ -38,6 +48,7 @@ class TestBuildImageHardwareModules(unittest.TestCase):
             res = subprocess.run(
                 ["bash", str(BUILD_IMAGE), "--dry-run", "--with-hardware-modules-dir", str(stage)],
                 cwd=REPO_ROOT,
+                env=_env_with_fake_kernel(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -65,6 +76,7 @@ class TestBuildImageHardwareModules(unittest.TestCase):
                     str(rootfs),
                 ],
                 cwd=REPO_ROOT,
+                env=_env_with_fake_kernel(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -105,6 +117,7 @@ class TestBuildImageHardwareModules(unittest.TestCase):
                     str(out_dir),
                 ],
                 cwd=REPO_ROOT,
+                env=_env_with_fake_kernel(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -123,6 +136,7 @@ class TestBuildImageHardwareModules(unittest.TestCase):
             r1 = subprocess.run(
                 ["bash", str(BUILD_IMAGE), "--dry-run", "--with-hardware-modules-dir", str(bad_raw)],
                 cwd=REPO_ROOT,
+                env=_env_with_fake_kernel(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -137,6 +151,7 @@ class TestBuildImageHardwareModules(unittest.TestCase):
             r2 = subprocess.run(
                 ["bash", str(BUILD_IMAGE), "--dry-run", "--with-hardware-modules-dir", str(sym_mod)],
                 cwd=REPO_ROOT,
+                env=_env_with_fake_kernel(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -159,6 +174,7 @@ class TestBuildImageHardwareModules(unittest.TestCase):
                     str(sym_rootfs),
                 ],
                 cwd=REPO_ROOT,
+                env=_env_with_fake_kernel(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -170,6 +186,7 @@ class TestBuildImageHardwareModules(unittest.TestCase):
             r4 = subprocess.run(
                 ["bash", str(BUILD_IMAGE), "--dry-run", "--with-hardware-modules-dir", "/proc/self"],
                 cwd=REPO_ROOT,
+                env=_env_with_fake_kernel(Path(td)),
                 capture_output=True,
                 text=True,
                 check=False,
