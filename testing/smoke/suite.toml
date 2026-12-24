@@ -1540,3 +1540,33 @@ forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120
+
+# Phase 5 KVM dual-boot and power-loss proof harness host dry-run unit tests (installer/tests/test_kvm_dualboot_proof.py).
+[[test]]
+name = "installer.kvm-dualboot-proof-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_kvm_dualboot_proof.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Offline Live-ISO tester feedback aggregator and triage CLI unit tests (compat/apps/tests/test_feedback_triage.py).
+[[test]]
+name = "compat.feedback-triage-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_feedback_triage.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
+
+# Headless labwc live test for the offline Live-Session Install WCOS 4-screen/4-click handoff wizard (shell/native/tests/test_install_handoff_live.py).
+[[test]]
+name = "shell.native.install-handoff-live"
+cmd = "python3 shell/native/tests/test_install_handoff_live.py 2>&1"
+expect_stdout = ["INSTALL-HANDOFF-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
