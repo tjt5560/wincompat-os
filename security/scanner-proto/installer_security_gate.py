@@ -803,7 +803,7 @@ def audit_installer_log_no_secrets(
     try:
         usb_trust.audit_redacted_log(text)
     except usb_trust.LiveUsbTrustError as exc:
-        findings.append(exc.reason)
+        findings.append(getattr(exc, "code", str(exc)))
     if RECOVERY_KEY_RE.search(text):
         findings.append("recovery_key_literal")
     if LUKS_SECRET_LINE_RE.search(text):
