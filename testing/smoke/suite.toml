@@ -1935,3 +1935,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only unit tests for Area 4 progressive-disclosure Security Status and firewall views (security/scanner-proto/tests/test_progressive_disclosure_views.py).
+[[test]]
+name = "security.progressive-disclosure-views-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_progressive_disclosure_views.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only unit tests for unified Start search deduplication and progressive disclosure in the native shell (shell/native/tests/test_start_search_and_progressive_disclosure.py).
+[[test]]
+name = "shell.native.start-search-progressive-disclosure-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_start_search_and_progressive_disclosure.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only unit tests for core desktop/security systemd supervision invariants and non-destructive A/B restore points (kernel/systemd-image/tests/test_service_supervision_and_restore_points.py).
+[[test]]
+name = "kernel.service-supervision-restore-points-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_service_supervision_and_restore_points.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only unit tests for plain-language Works app discovery, offline keyword search, and safe .desktop shortcut metadata (compat/apps/tests/test_app_discovery_and_shortcuts.py).
+[[test]]
+name = "compat.app-discovery-shortcuts-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_discovery_and_shortcuts.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
