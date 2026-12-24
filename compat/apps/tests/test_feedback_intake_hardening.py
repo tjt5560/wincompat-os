@@ -58,7 +58,7 @@ class FeedbackIntakeHardeningTests(unittest.TestCase):
             tb.stage_tester_bundle(bundle_dir)
             verify = tb.verify_tester_bundle(bundle_dir)
             self.assertTrue(verify["ok"])
-            self.assertEqual(len(verify["verified_files"]), 7)
+            self.assertEqual(len(verify["verified_files"]), 9)
             self.assertIn("HOW_TO_REPORT_APP_COMPAT.md", verify["verified_files"])
 
             # Generate clean reports through the staged offline compat_cli.py

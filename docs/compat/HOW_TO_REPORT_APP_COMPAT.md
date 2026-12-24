@@ -128,3 +128,30 @@ python3 compat/apps/feedback_triage.py /path/to/reports_dir   --out-json /tmp/tr
 Each valid report is classified into one of four buckets (`confirmed_works`, `known_unstable`,
 `new_regression`, `unknown_app`) in a deterministic `wcos-compat-feedback-triage-v1` summary, while
 any malformed, oversized, symlinked, or PII-bearing report is rejected fail-closed.
+
+## 6. Combine a Compatibility Report with Hardware Diagnostics Offline (`compat_cli.py triage-bundle`)
+
+When testing on bare metal or the WCOS Live USB, you can pair a saved `wcos-compat-report-v1`
+file with an optional redacted `wcos-hw-report-v1` hardware diagnostic bundle captured by
+`wcos-hw-report` using the offline `triage-bundle` subcommand (included in the staged Live-USB
+tester bundle so it runs completely out-of-tree):
+
+```bash
+# Combine both reports into deterministic PII-redacted JSON + plain-language Markdown:
+python3 compat_cli.py triage-bundle \
+  --compat-report /tmp/wcos-compat-feedback.json \
+  --hw-report /tmp/wcos-hw-report.json
+
+# Or save atomic 0600 JSON and Markdown files locally:
+python3 compat_cli.py triage-bundle \
+  --compat-report /tmp/wcos-compat-feedback.json \
+  --hw-report /tmp/wcos-hw-report.json \
+  --out-json /tmp/triage-bridge.json \
+  --out-md /tmp/triage-bridge.md
+```
+
+- `--hw-report` is optional; omitting it still validates and classifies the `wcos-compat-report-v1`
+  file offline (`gpu_tier_match: "not_attached"`).
+- Both inputs and the merged `wcos-compat-triage-bridge-v1` summary fail closed (exit `2`) on
+  malformed or truncated JSON, oversized files, schema/version mismatches, symlinks or
+  `/dev`/`/proc`/`/sys` paths, or any unredacted PII or secrets.

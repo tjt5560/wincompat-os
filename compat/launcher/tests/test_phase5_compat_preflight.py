@@ -64,7 +64,7 @@ class Phase5CompatPreflightTests(unittest.TestCase):
             self.assertEqual(c["tester_bundle_integrity"]["compat_center_entries"], 24)
             self.assertEqual(
                 c["tester_bundle_integrity"]["verified_files"],
-                ["HOW_TO_REPORT_APP_COMPAT.md", "QUICKSTART.md", "TESTER_COMPAT_GUIDE.md", "compat_center.json", "compat_cli.py", "compat_report.py", "installer_preflight.py"],
+                ["HOW_TO_REPORT_APP_COMPAT.md", "QUICKSTART.md", "TESTER_COMPAT_GUIDE.md", "compat_center.json", "compat_cli.py", "compat_report.py", "feedback_triage.py", "installer_preflight.py", "triage_bridge.py"],
             )
 
             # Zero PII / zero host path leakage in serialized evidence

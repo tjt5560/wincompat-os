@@ -48,7 +48,7 @@ class TesterBundleTests(unittest.TestCase):
             v1 = tb.verify_tester_bundle(d1)
             self.assertTrue(v1["ok"], v1["errors"])
             self.assertTrue(v1["cli_verified"])
-            self.assertEqual(sorted(v1["verified_files"]), ["HOW_TO_REPORT_APP_COMPAT.md", "QUICKSTART.md", "TESTER_COMPAT_GUIDE.md", "compat_center.json", "compat_cli.py", "compat_report.py", "installer_preflight.py"])
+            self.assertEqual(sorted(v1["verified_files"]), ["HOW_TO_REPORT_APP_COMPAT.md", "QUICKSTART.md", "TESTER_COMPAT_GUIDE.md", "compat_center.json", "compat_cli.py", "compat_report.py", "feedback_triage.py", "installer_preflight.py", "triage_bridge.py"])
             self.assertIn("compat_cli.py", (d1 / "TESTER_COMPAT_GUIDE.md").read_text(encoding="utf-8"))
 
             guide = (d1 / "TESTER_COMPAT_GUIDE.md").read_text(encoding="utf-8")

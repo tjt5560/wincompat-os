@@ -39,7 +39,9 @@ DEFAULT_STATUS_DOC = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_STATUS.md"
 DEFAULT_REPORT_GUIDE = REPO_ROOT / "docs" / "compat" / "HOW_TO_REPORT_APP_COMPAT.md"
 DEFAULT_COMPAT_CLI = REPO_ROOT / "compat" / "apps" / "compat_cli.py"
 DEFAULT_COMPAT_REPORT = REPO_ROOT / "compat" / "apps" / "compat_report.py"
+DEFAULT_FEEDBACK_TRIAGE = REPO_ROOT / "compat" / "apps" / "feedback_triage.py"
 DEFAULT_INSTALLER_PREFLIGHT = REPO_ROOT / "compat" / "launcher" / "installer_preflight.py"
+DEFAULT_TRIAGE_BRIDGE = REPO_ROOT / "compat" / "apps" / "triage_bridge.py"
 
 BUNDLE_PAYLOAD_FILES = (
     "HOW_TO_REPORT_APP_COMPAT.md",
@@ -48,9 +50,11 @@ BUNDLE_PAYLOAD_FILES = (
     "compat_center.json",
     "compat_cli.py",
     "compat_report.py",
+    "feedback_triage.py",
     "installer_preflight.py",
+    "triage_bridge.py",
 )
-EXECUTABLE_FILES = frozenset({"compat_cli.py", "compat_report.py"})
+EXECUTABLE_FILES = frozenset({"compat_cli.py", "compat_report.py", "feedback_triage.py", "triage_bridge.py"})
 MANIFEST_FILENAME = "MANIFEST.sha256"
 EXPECTED_ALL_FILES = frozenset((*BUNDLE_PAYLOAD_FILES, MANIFEST_FILENAME))
 
@@ -149,6 +153,10 @@ def render_tester_guide(cc_data: dict[str, Any]) -> str:
         "# Only when you have reviewed the exact redacted JSON above and want to save it:",
         "python3 compat_cli.py report --app putty-0.85 --status works \\",
         "  --save /tmp/wcos-compat-feedback.json --opt-in",
+        "",
+        "# Combine a saved compatibility report with an optional wcos-hw-report-v1 bundle offline:",
+        "python3 compat_cli.py triage-bundle --compat-report /tmp/wcos-compat-feedback.json \\",
+        "  --hw-report /tmp/wcos-hw-report.json",
         "```",
         "",
         f"## 3. Verified Works ({len(works)} apps)",
@@ -198,7 +206,9 @@ def stage_tester_bundle(
     status_doc_path: pathlib.Path = DEFAULT_STATUS_DOC,
     compat_cli_path: pathlib.Path = DEFAULT_COMPAT_CLI,
     compat_report_path: pathlib.Path = DEFAULT_COMPAT_REPORT,
+    feedback_triage_path: pathlib.Path = DEFAULT_FEEDBACK_TRIAGE,
     installer_preflight_path: pathlib.Path = DEFAULT_INSTALLER_PREFLIGHT,
+    triage_bridge_path: pathlib.Path = DEFAULT_TRIAGE_BRIDGE,
 ) -> dict[str, Any]:
     """Run compat_gate.py, then stage the self-contained Live-USB Tester Bundle + MANIFEST.sha256."""
     _check_safe_dir(out_dir, "bundle_out_dir")
@@ -227,7 +237,9 @@ def stage_tester_bundle(
     ).encode("utf-8")
     cli_bytes = _read_regular_bytes(compat_cli_path, "compat_cli.py")
     report_bytes = _read_regular_bytes(compat_report_path, "compat_report.py")
+    feedback_triage_bytes = _read_regular_bytes(feedback_triage_path, "feedback_triage.py")
     preflight_bytes = _read_regular_bytes(installer_preflight_path, "installer_preflight.py")
+    triage_bridge_bytes = _read_regular_bytes(triage_bridge_path, "triage_bridge.py")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     payload_map = {
@@ -237,7 +249,9 @@ def stage_tester_bundle(
         "compat_center.json": cc_bytes,
         "compat_cli.py": cli_bytes,
         "compat_report.py": report_bytes,
+        "feedback_triage.py": feedback_triage_bytes,
         "installer_preflight.py": preflight_bytes,
+        "triage_bridge.py": triage_bridge_bytes,
     }
 
     hashes: dict[str, str] = {}
