@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-26) — App Activity Receipts Engine & CLI.
+
+Clean-room, offline-only, bounded local-only ring buffer recording high-level
+per-app security and privacy events (schema ``wcos-app-receipt-v1``).
+
+Design invariants:
+- Bounded local-only JSONL ring buffer capped at ``10 MiB`` by default
+  (configurable for tests), rotated/trimmed atomically with mode ``0640``.
+- Refuses symlinks on both the receipts directory and ring-buffer file.
+- Records high-level summaries only (``device_access``, ``permission_denied``,
+  ``scan_verdict``, ``sandbox_run``, ``file_touch_summary``, ``network_egress``)
+  — never keystrokes, audio, video, or raw file contents.
+- Mandatory PII & token redaction on every string field before writing to disk.
+- Per-app query, retention pruning (default 7 days), and one-click clear.
+- Zero network I/O, zero telemetry, standalone (not imported by ``wcos_dbus``
+  or ``engine_worker``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+SCHEMA_ID = "wcos-app-receipt-v1"
+SCHEMA_VERSION = 1
+DEFAULT_RECEIPTS_PATH = Path("/var/lib/wcos-security/receipts/receipts.jsonl")
+DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB ring buffer cap
+DEFAULT_RETENTION_DAYS = 7
+MAX_SUMMARY_LEN = 240
+MAX_LABEL_LEN = 128
+
+EVENT_TYPES = frozenset(
+    {
+        "device_access",
+        "permission_denied",
+        "scan_verdict",
+        "sandbox_run",
+        "file_touch_summary",
+        "network_egress",
+    }
+)
+VALID_OUTCOMES = frozenset({"allowed", "denied", "started", "stopped", "clean", "quarantined", "info"})
+
+APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_HOME_PATH_RE = re.compile(r"(/home/[A-Za-z0-9._-]+|C:\\\\?Users\\\\?[A-Za-z0-9._-]+)")
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_TOKEN_RE = re.compile(r"\b(?:ghp|gho|ghu|ghs|glpat|sk|pk|xoxb|xoxp|AKIA)[_-]?[A-Za-z0-9]{10,}\b")
+
+
+def scrub_text(raw: Any, max_len: int = MAX_SUMMARY_LEN) -> str:
+    if not isinstance(raw, str):
+        return ""
+    cleaned = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in raw).strip()
+    cleaned = _EMAIL_RE.sub("<redacted-email>", cleaned)
+    cleaned = _HOME_PATH_RE.sub("<redacted-path>", cleaned)
+    cleaned = _IPV4_RE.sub("<redacted-ip>", cleaned)
+    cleaned = _TOKEN_RE.sub("<redacted-token>", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 3] + "..."
+    return cleaned
+
+
+def normalize_app_id(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("app_id must be a string")
+    aid = raw.strip().lower()
+    if not APP_ID_RE.match(aid):
+        raise ValueError(f"invalid app_id: {raw!r}")
+    return aid
+
+
+def build_receipt(
+    *,
+    app_id: str,
+    app_name: str,
+    event_type: str,
+    resource: str,
+    outcome: str,
+    summary: str,
+    timestamp_unix: int | None = None,
+) -> dict[str, Any]:
+    aid = normalize_app_id(app_id)
+    if event_type not in EVENT_TYPES:
+        raise ValueError(f"invalid event_type: {event_type!r}")
+    if outcome not in VALID_OUTCOMES:
+        raise ValueError(f"invalid outcome: {outcome!r}")
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "timestamp_unix": int(time.time()) if timestamp_unix is None else int(timestamp_unix),
+        "app_id": aid,
+        "app_name": scrub_text(app_name, max_len=MAX_LABEL_LEN) or aid,
+        "event_type": event_type,
+        "resource": scrub_text(resource, max_len=64) or "unknown",
+        "outcome": outcome,
+        "summary": scrub_text(summary, max_len=MAX_SUMMARY_LEN),
+    }
+
+
+def validate_receipt(rec: Any) -> list[str]:
+    errs: list[str] = []
+    if not isinstance(rec, dict):
+        return ["receipt must be a JSON object"]
+    if rec.get("schema") != SCHEMA_ID:
+        errs.append(f"schema must be {SCHEMA_ID!r}")
+    if rec.get("schema_version") != SCHEMA_VERSION:
+        errs.append(f"schema_version must be {SCHEMA_VERSION}")
+    if rec.get("telemetry_enabled") is not False:
+        errs.append("telemetry_enabled must be false")
+    if not isinstance(rec.get("timestamp_unix"), int):
+        errs.append("timestamp_unix must be an int")
+    aid = rec.get("app_id")
+    if not isinstance(aid, str) or not APP_ID_RE.match(aid):
+        errs.append("invalid app_id")
+    if rec.get("event_type") not in EVENT_TYPES:
+        errs.append("invalid event_type")
+    if rec.get("outcome") not in VALID_OUTCOMES:
+        errs.append("invalid outcome")
+    return errs
+
+
+def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked receipts file: {path}")
+    if path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked receipts dir: {path.parent}")
+    if not path.exists():
+        return []
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        if st.st_size > max_bytes * 2:
+            raise ValueError(f"receipts file unexpectedly large: {st.st_size} bytes")
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return [ln for ln in b"".join(chunks).splitlines() if ln.strip()]
+    finally:
+        os.close(fd)
+
+
+def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
+    payload = b"".join(ln.rstrip(b"\r\n") + b"\n" for ln in lines)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-receipts-", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, mode)
+        if payload:
+            os.write(fd, payload)
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _trim_to_cap(lines: list[bytes], max_bytes: int) -> list[bytes]:
+    if max_bytes <= 0:
+        return []
+    kept: list[bytes] = []
+    total = 0
+    for ln in reversed(lines):
+        size = len(ln) + 1
+        if total + size > max_bytes:
+            break
+        kept.append(ln)
+        total += size
+    kept.reverse()
+    return kept
+
+
+def append_receipt(
+    path: Path,
+    receipt: dict[str, Any],
+    *,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+) -> dict[str, Any]:
+    errs = validate_receipt(receipt)
+    if errs:
+        raise ValueError(f"invalid receipt: {'; '.join(errs)}")
+    encoded = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if len(encoded) + 1 > max_bytes:
+        raise ValueError("single receipt exceeds ring buffer max_bytes")
+    lines = _read_lines_no_follow(path, max_bytes=max_bytes)
+    lines.append(encoded)
+    trimmed = _trim_to_cap(lines, max_bytes)
+    _write_lines_atomic(path, trimmed)
+    return receipt
+
+
+def query_receipts(
+    path: Path,
+    *,
+    app_id: str | None = None,
+    event_type: str | None = None,
+    since_unix: int | None = None,
+    limit: int = 100,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+) -> list[dict[str, Any]]:
+    aid = normalize_app_id(app_id) if app_id is not None else None
+    if event_type is not None and event_type not in EVENT_TYPES:
+        raise ValueError(f"invalid event_type: {event_type!r}")
+    lines = _read_lines_no_follow(path, max_bytes=max_bytes)
+    results: list[dict[str, Any]] = []
+    for ln in lines:
+        try:
+            rec = json.loads(ln.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if validate_receipt(rec):
+            continue
+        if aid is not None and rec["app_id"] != aid:
+            continue
+        if event_type is not None and rec["event_type"] != event_type:
+            continue
+        if since_unix is not None and rec["timestamp_unix"] < since_unix:
+            continue
+        results.append(rec)
+    results.sort(key=lambda r: r["timestamp_unix"], reverse=True)
+    return results[: max(0, limit)]
+
+
+def prune_receipts(
+    path: Path,
+    *,
+    retention_days: int = DEFAULT_RETENTION_DAYS,
+    now_unix: int | None = None,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+) -> int:
+    if retention_days < 0:
+        raise ValueError("retention_days must be >= 0")
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    cutoff = now - (retention_days * 86400)
+    lines = _read_lines_no_follow(path, max_bytes=max_bytes)
+    kept: list[bytes] = []
+    removed = 0
+    for ln in lines:
+        try:
+            rec = json.loads(ln.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            removed += 1
+            continue
+        if validate_receipt(rec) or rec["timestamp_unix"] < cutoff:
+            removed += 1
+            continue
+        kept.append(ln)
+    if path.exists():
+        _write_lines_atomic(path, _trim_to_cap(kept, max_bytes))
+    return removed
+
+
+def clear_receipts(path: Path) -> bool:
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked receipts file: {path}")
+    if path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked receipts dir: {path.parent}")
+    if not path.exists():
+        return False
+    _write_lines_atomic(path, [])
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="app_receipts.py",
+        description="WCOS P7-26 clean-room local app activity receipts ring buffer & CLI.",
+    )
+    parser.add_argument("--path", type=Path, default=DEFAULT_RECEIPTS_PATH, help="Receipts JSONL path.")
+    parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="Ring buffer byte cap.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_rec = sub.add_parser("record", help="Append one redacted activity receipt.")
+    p_rec.add_argument("--app-id", required=True)
+    p_rec.add_argument("--app-name", required=True)
+    p_rec.add_argument("--event-type", required=True, choices=sorted(EVENT_TYPES))
+    p_rec.add_argument("--resource", required=True)
+    p_rec.add_argument("--outcome", required=True, choices=sorted(VALID_OUTCOMES))
+    p_rec.add_argument("--summary", required=True)
+
+    p_q = sub.add_parser("query", help="Query receipts (newest first) as JSON.")
+    p_q.add_argument("--app-id")
+    p_q.add_argument("--event-type", choices=sorted(EVENT_TYPES))
+    p_q.add_argument("--limit", type=int, default=100)
+
+    p_pr = sub.add_parser("prune", help="Prune receipts older than retention window.")
+    p_pr.add_argument("--retention-days", type=int, default=DEFAULT_RETENTION_DAYS)
+
+    sub.add_parser("clear", help="One-click clear all receipts.")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "record":
+        rec = build_receipt(
+            app_id=args.app_id,
+            app_name=args.app_name,
+            event_type=args.event_type,
+            resource=args.resource,
+            outcome=args.outcome,
+            summary=args.summary,
+        )
+        append_receipt(args.path, rec, max_bytes=args.max_bytes)
+        print(json.dumps(rec, indent=2, sort_keys=True))
+        return 0
+    if args.cmd == "query":
+        rows = query_receipts(
+            args.path,
+            app_id=args.app_id,
+            event_type=args.event_type,
+            limit=args.limit,
+            max_bytes=args.max_bytes,
+        )
+        print(json.dumps({"schema": SCHEMA_ID, "count": len(rows), "receipts": rows}, indent=2, sort_keys=True))
+        return 0
+    if args.cmd == "prune":
+        removed = prune_receipts(args.path, retention_days=args.retention_days, max_bytes=args.max_bytes)
+        print(json.dumps({"removed": removed}, indent=2, sort_keys=True))
+        return 0
+    if args.cmd == "clear":
+        cleared = clear_receipts(args.path)
+        print(json.dumps({"cleared": cleared}, indent=2, sort_keys=True))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
