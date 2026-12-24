@@ -3785,3 +3785,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only Phase 7 sign-off generator unit tests (testing/phase7/tests/test_generate_phase7_signoff.py).
+[[test]]
+name = "testing.phase7.generate-signoff-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_generate_phase7_signoff.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

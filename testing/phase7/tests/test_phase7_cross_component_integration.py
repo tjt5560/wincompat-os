@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -33,6 +34,11 @@ PHASE7_CLI_MODULES = [
     "kernel/systemd-image/wcos_file_history.py",
     "kernel/systemd-image/wcos_live_persistence.py",
     "kernel/systemd-image/wcos_sleep_check.py",
+    "security/scanner-proto/nearby_drop.py",
+    "security/scanner-proto/archive_scan_hook.py",
+    "compat/apps/setup_manifest.py",
+    "compat/apps/controller_launch.py",
+    "testing/phase7/generate_phase7_signoff.py",
 ]
 
 FORBIDDEN_NET_MODULES = {
@@ -259,6 +265,92 @@ class Phase7CrossComponentIntegrationTest(unittest.TestCase):
                 self.assertIn(key, indicators)
                 self.assertIn(f'"{key}"', rs_src)
 
+
+    def test_wave5_backends_schema_and_gaming_hid_udev_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # Security P7-32: nearby_drop off by default, zero telemetry
+            nd_state = tmp / "nearby_state.json"
+            r_nd = _run_cli("security/scanner-proto/nearby_drop.py", "--state", str(nd_state), "status")
+            self.assertEqual(r_nd.returncode, 0, r_nd.stdout + r_nd.stderr)
+            nd_data = json.loads(r_nd.stdout)
+            self.assertEqual(nd_data.get("schema"), "wcos-nearby-drop-v1")
+            self.assertFalse(nd_data.get("enabled", True))
+            self.assertFalse(nd_data.get("telemetry_enabled", True))
+
+            # Security P7-18: archive_scan_hook inspects clean zip and rejects zip-slip
+            good_zip = tmp / "clean.zip"
+            with zipfile.ZipFile(good_zip, "w") as zf:
+                zf.writestr("notes/readme.txt", "hello wcos")
+            r_az = _run_cli("security/scanner-proto/archive_scan_hook.py", "inspect", str(good_zip))
+            self.assertEqual(r_az.returncode, 0, r_az.stdout + r_az.stderr)
+            az_data = json.loads(r_az.stdout)
+            self.assertEqual(az_data.get("schema"), "wcos-archive-hook-v1")
+
+            bad_zip = tmp / "zipslip.zip"
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../escape.txt", "bad")
+            r_bad_zip = _run_cli("security/scanner-proto/archive_scan_hook.py", "inspect", str(bad_zip))
+            self.assertNotEqual(r_bad_zip.returncode, 0)
+
+            # Compat P7-38: setup_manifest export -> validate -> restore (dry-run) + symlink refusal
+            state_root = tmp / "compat-state"
+            profiles_dir = tmp / "compat-profiles"
+            state_root.mkdir()
+            profiles_dir.mkdir()
+            manifest_out = tmp / "setup_manifest.json"
+            r_exp = _run_cli(
+                "compat/apps/setup_manifest.py",
+                "--state-root",
+                str(state_root),
+                "--profiles-dir",
+                str(profiles_dir),
+                "export",
+                "--out",
+                str(manifest_out),
+            )
+            self.assertEqual(r_exp.returncode, 0, r_exp.stdout + r_exp.stderr)
+            man_data = json.loads(manifest_out.read_text(encoding="utf-8"))
+            self.assertEqual(man_data.get("schema"), "wcos-compat-setup-manifest-v1")
+            self.assertFalse(man_data.get("contains_binaries", True))
+            self.assertTrue(man_data.get("offline_only"))
+            self.assertFalse(man_data.get("telemetry_enabled", True))
+
+            r_val = _run_cli("compat/apps/setup_manifest.py", "validate", str(manifest_out))
+            self.assertEqual(r_val.returncode, 0, r_val.stdout + r_val.stderr)
+
+            sym_man = tmp / "sym_manifest.json"
+            sym_man.symlink_to(manifest_out)
+            r_sym_man = _run_cli("compat/apps/setup_manifest.py", "validate", str(sym_man))
+            self.assertNotEqual(r_sym_man.returncode, 0)
+
+            # Compat P7-36 + Kernel P7-36 udev rules parity
+            ctrl_dir = tmp / "controller-meta"
+            ctrl_dir.mkdir()
+            r_cat = _run_cli(
+                "compat/apps/controller_launch.py",
+                "--state-root",
+                str(state_root),
+                "--profiles-dir",
+                str(profiles_dir),
+                "--controller-dir",
+                str(ctrl_dir),
+                "catalog",
+            )
+            self.assertEqual(r_cat.returncode, 0, r_cat.stdout + r_cat.stderr)
+            cat_data = json.loads(r_cat.stdout)
+            self.assertEqual(cat_data.get("schema"), "wcos-controller-launch-v1")
+
+            udev_rules = REPO_ROOT / "kernel/systemd-image/udev/70-wcos-gaming-hid.rules"
+            self.assertTrue(udev_rules.is_file())
+            rules_txt = udev_rules.read_text(encoding="utf-8")
+            self.assertIn('TAG+="uaccess"', rules_txt)
+            self.assertIn('MODE="0660"', rules_txt)
+            active_rules = "\n".join(ln for ln in rules_txt.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+            self.assertNotIn('MODE="0666"', active_rules)
+            for drv in ("xpad", "playstation", "nintendo"):
+                self.assertIn(drv, rules_txt)
 
 if __name__ == "__main__":
     unittest.main()
