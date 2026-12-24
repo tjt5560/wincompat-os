@@ -2345,3 +2345,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only parity guard keeping docs/ROADMAP.md, docs/roadmap/PHASES.md, docs/roadmap/PHASE6_SIGNOFF.md, and docs/research/OS_UX_LESSONS.md aligned with fast smoke suites and a fail-closed Exit 4 gate (testing/phase6/tests/test_public_roadmap_and_ux_lessons_parity.py).
+[[test]]
+name = "testing.phase6.public-roadmap-ux-lessons-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_public_roadmap_and_ux_lessons_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
