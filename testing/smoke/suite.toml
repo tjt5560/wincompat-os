@@ -3755,3 +3755,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 7 Tier 2 Shell Wave 4 contract tests for P7-12 window overview, P7-13 custom snap zones, P7-14 auto-tiling/stacks, and P7-15 virtual desktops/snap groups (shell/native/tests/test_phase7_wave4_window_management_contract.py).
+[[test]]
+name = "shell.phase7-wave4-window-management-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_wave4_window_management_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 7 Compat Wave 5 tests for P7-38 setup manifest export/restore and P7-36 controller launch metadata (compat/apps/tests/test_phase7_compat_wave5.py).
+[[test]]
+name = "compat.phase7-wave5-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_compat_wave5.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 7 Kernel P7-36 non-root gaming HID udev rules contract tests (kernel/systemd-image/tests/test_phase7_gaming_hid_udev_contract.py).
+[[test]]
+name = "kernel.phase7-gaming-hid-udev-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_phase7_gaming_hid_udev_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30

@@ -69,6 +69,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.phase7-wave2-unit",
         "compat.phase7-wave3-unit",
         "compat.phase7-wave4-unit",
+        "compat.phase7-wave5-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -108,6 +109,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.ab-rollback-cli-unit",
         "kernel.phase7-wave3-unit",
         "kernel.phase7-wave4-unit",
+        "kernel.phase7-gaming-hid-udev-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -156,6 +158,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.phase7-wave1-palette-snap-and-ontop-contract-unit",
         "shell.phase7-wave2-clipboard-audio-and-night-light-contract-unit",
         "shell.phase7-wave3-capture-quicklook-files-and-privacy-contract-unit",
+        "shell.phase7-wave4-window-management-contract-unit",
         "shell.native.ux-anti-patterns-firstboot-neutrality-unit",
         "shell.native.theme-authoring-perf-budget-parity-unit",
         "shell.native.desktop-security-status-themes-doc-parity-unit",
