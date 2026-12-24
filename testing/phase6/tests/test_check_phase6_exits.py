@@ -152,5 +152,27 @@ class Phase6ExitsTests(unittest.TestCase):
         self.assertEqual(imported & FORBIDDEN_NET_IMPORTS, set())
 
 
+
+    def test_spdx_audit_handles_large_files_and_excludes_vendor(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-p6-large-") as td:
+            root = Path(td)
+            _make_synthetic_repo(root, with_licenses=True, with_spdx=True)
+            # File larger than 4 KiB with SPDX header must pass
+            big = root / "src" / "big_module.py"
+            big.write_text("#!/usr/bin/env python3\n# SPDX-License-Identifier: MPL-2.0\n" + ("x = 1\n" * 2000), encoding="utf-8")
+            # Vendored files without SPDX headers must be excluded
+            for vpath in (
+                root / "security" / "rust-verifier" / "vendor" / "crate_a" / "lib.rs",
+                root / "shell" / "native" / "vendor" / "crate_b" / "lib.rs",
+            ):
+                vpath.parent.mkdir(parents=True, exist_ok=True)
+                vpath.write_text("pub fn vendored() {}\n", encoding="utf-8")
+
+            audit = p6.audit_spdx_headers(root)
+            self.assertEqual(audit["missing_count"], 0, msg=audit)
+            self.assertEqual(audit["covered"], 2, msg=audit)
+            self.assertEqual(audit["total_source_files"], 2, msg=audit)
+
+
 if __name__ == "__main__":
     unittest.main()

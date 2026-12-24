@@ -25,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_JSON_BYTES = 1024 * 1024
 SOURCE_EXTS = {".py", ".sh", ".c", ".h", ".rs"}
 EXCLUDED_PREFIXES = (
+    "security/rust-verifier/vendor/",
     "shell/native/vendor/",
     "third_party/",
     "vendor/",
@@ -65,6 +66,28 @@ def _read_regular_bytes(path: Path, max_bytes: int = MAX_JSON_BYTES) -> bytes:
         os.close(fd)
 
 
+
+def _read_regular_prefix(path: Path, max_bytes: int = 4096) -> bytes:
+    _reject_special_or_symlink(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            buf = os.read(fd, remaining)
+            if not buf:
+                break
+            chunks.append(buf)
+            remaining -= len(buf)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _load_json_safe(path: Path) -> dict[str, Any]:
     data = json.loads(_read_regular_bytes(path).decode("utf-8"))
     if not isinstance(data, dict):
@@ -90,7 +113,8 @@ def _list_tracked_source_files(repo_root: Path) -> list[Path]:
         ]
     out: list[Path] = []
     for rel in rel_paths:
-        if any(rel.startswith(pfx) for pfx in EXCLUDED_PREFIXES):
+        parts = Path(rel).parts
+        if any(rel.startswith(pfx) for pfx in EXCLUDED_PREFIXES) or "vendor" in parts or "third_party" in parts:
             continue
         p = repo_root / rel
         if p.suffix.lower() in SOURCE_EXTS and p.is_file() and not p.is_symlink():
@@ -104,7 +128,7 @@ def audit_spdx_headers(repo_root: Path) -> dict[str, Any]:
     covered = 0
     for p in files:
         try:
-            raw = _read_regular_bytes(p, max_bytes=4096)
+            raw = _read_regular_prefix(p, max_bytes=4096)
             head = raw.decode("utf-8", errors="replace").splitlines()[:10]
         except Exception:
             missing.append(str(p.relative_to(repo_root)))

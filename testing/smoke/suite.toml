@@ -1590,3 +1590,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 60
+
+# Headless labwc live test for Phase 6 Compatibility Center graceful-alt cards, opt-in report export, and shortcuts overlay (shell/native/tests/test_compat_center_ux_live.py).
+[[test]]
+name = "shell.native.compat-center-ux-live"
+cmd = "python3 shell/native/tests/test_compat_center_ux_live.py 2>&1"
+expect_stdout = ["COMPAT-CENTER-UX-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
