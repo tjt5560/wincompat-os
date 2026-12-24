@@ -4,6 +4,7 @@
 
 Zero network imports. Runs compat_gate.py before staging, emits:
   - compat_center.json       (verified copy)
+  - QUICKSTART.md            (10-minute plain-language Live-USB Tester Quickstart)
   - TESTER_COMPAT_GUIDE.md   (clean-room plain-language tester guide, zero PII/hostnames)
   - compat_cli.py            (self-contained offline search/check/report CLI)
   - compat_report.py         (redacted opt-in feedback preview & exporter)
@@ -39,6 +40,7 @@ DEFAULT_COMPAT_REPORT = REPO_ROOT / "compat" / "apps" / "compat_report.py"
 DEFAULT_INSTALLER_PREFLIGHT = REPO_ROOT / "compat" / "launcher" / "installer_preflight.py"
 
 BUNDLE_PAYLOAD_FILES = (
+    "QUICKSTART.md",
     "TESTER_COMPAT_GUIDE.md",
     "compat_center.json",
     "compat_cli.py",
@@ -213,12 +215,17 @@ def stage_tester_bundle(
     cc_bytes = _read_regular_bytes(compat_center_path, "compat_center.json")
     cc_data = json.loads(cc_bytes.decode("utf-8"))
     guide_bytes = render_tester_guide(cc_data).encode("utf-8")
+    dsp_mod = _load_module("demo_smoke_plan", REPO_ROOT / "compat" / "apps" / "demo_smoke_plan.py")
+    quickstart_bytes = dsp_mod.render_quickstart_markdown(
+        dsp_mod.build_demo_smoke_plan(compat_center_path=compat_center_path)
+    ).encode("utf-8")
     cli_bytes = _read_regular_bytes(compat_cli_path, "compat_cli.py")
     report_bytes = _read_regular_bytes(compat_report_path, "compat_report.py")
     preflight_bytes = _read_regular_bytes(installer_preflight_path, "installer_preflight.py")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     payload_map = {
+        "QUICKSTART.md": quickstart_bytes,
         "TESTER_COMPAT_GUIDE.md": guide_bytes,
         "compat_center.json": cc_bytes,
         "compat_cli.py": cli_bytes,

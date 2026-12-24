@@ -121,5 +121,60 @@ class DemoSmokePlanTests(unittest.TestCase):
         self.assertEqual(missing, [], f"Files missing SPDX-License-Identifier: {missing}")
 
 
+
+    def test_demo_evidence_schema_matches_phase6_checker(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "testing" / "phase6"))
+        import check_phase6_exits as p6  # noqa: E402
+
+        ev = dsp.build_demo_evidence(
+            boot_passed=True,
+            qemu_accel="kvm",
+            demo_apps_passed=3,
+            demo_apps_failed=0,
+            recorded_artifact="kvm-demo-boot.log",
+            demo_apps=["7zip-7zr-26.06", "putty-0.85", "sumatrapdf-3.6.1-x64"],
+        )
+        with tempfile.TemporaryDirectory(prefix="wcos-p6ev-") as td:
+            ev_path = pathlib.Path(td) / "demo_evidence.json"
+            ev_path.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
+            res = p6.check_exit2_demo(REPO_ROOT, ev_path, dry_run=False)
+            self.assertTrue(res["passed"], res)
+
+        # Reject non-KVM accel & missing recorded_artifact
+        with self.assertRaises(ValueError):
+            dsp.build_demo_evidence(
+                boot_passed=True,
+                qemu_accel="tcg",
+                demo_apps_passed=1,
+                demo_apps_failed=0,
+                recorded_artifact="log.txt",
+            )
+        with self.assertRaises(ValueError):
+            dsp.build_demo_evidence(
+                boot_passed=True,
+                qemu_accel="kvm",
+                demo_apps_passed=1,
+                demo_apps_failed=0,
+                recorded_artifact="",
+            )
+
+    def test_compatibility_list_doc_parity(self) -> None:
+        doc_path = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_LIST.md"
+        self.assertTrue(doc_path.is_file(), "missing docs/compat/COMPATIBILITY_LIST.md")
+        rc = dsp.main(["--check-compat-list", str(doc_path)])
+        self.assertEqual(rc, 0)
+
+    def test_feedback_triage_dryrun_fixture_matches_phase6_checker(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "testing" / "phase6"))
+        import check_phase6_exits as p6  # noqa: E402
+
+        fx = REPO_ROOT / "compat" / "apps" / "fixtures" / "phase6_feedback_triage_dryrun.json"
+        self.assertTrue(fx.is_file())
+        data = json.loads(fx.read_text(encoding="utf-8"))
+        self.assertIs(data.get("synthetic_dry_run"), True)
+        res = p6.check_exit4_tester_feedback(REPO_ROOT, fx, dry_run=False)
+        self.assertTrue(res["passed"], res)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,0 +1,34 @@
+{
+  "buckets": {
+    "confirmed_works": [
+      {
+        "app_id": "putty-0.85",
+        "reported_status": "works",
+        "source": "synthetic-dry-run-1.json"
+      },
+      {
+        "app_id": "sumatrapdf-3.6.1-x64",
+        "reported_status": "works",
+        "source": "synthetic-dry-run-2.json"
+      }
+    ],
+    "known_unstable": [],
+    "new_regression": [],
+    "unknown_app": []
+  },
+  "counts": {
+    "confirmed_works": 2,
+    "known_unstable": 0,
+    "new_regression": 0,
+    "total": 2,
+    "unknown_app": 0
+  },
+  "errors": [],
+  "fixture": true,
+  "note": "Synthetic dry-run fixture for schema validation only; NOT real outside-tester feedback.",
+  "ok": true,
+  "outside_tester_desktop_reached": true,
+  "schema": "wcos-compat-feedback-triage-v1",
+  "synthetic_dry_run": true,
+  "total_reports": 2
+}

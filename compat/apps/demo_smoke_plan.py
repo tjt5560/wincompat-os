@@ -309,6 +309,136 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
     os.replace(str(tmp), str(dest))
 
 
+
+DEMO_EVIDENCE_SCHEMA = "wcos-phase6-demo-evidence-v1"
+ALLOWED_DEMO_ACCELS = frozenset({"kvm", "bare-metal"})
+DEFAULT_COMPAT_LIST_DOC = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_LIST.md"
+
+
+def build_demo_evidence(
+    *,
+    boot_passed: bool,
+    qemu_accel: str,
+    demo_apps_passed: int,
+    demo_apps_failed: int,
+    recorded_artifact: str,
+    demo_apps: list[str] | None = None,
+    iso_sha256: str = "",
+) -> dict[str, Any]:
+    """Build and validate a wcos-phase6-demo-evidence-v1 payload matching check_phase6_exits.py."""
+    ev: dict[str, Any] = {
+        "schema": DEMO_EVIDENCE_SCHEMA,
+        "boot_passed": bool(boot_passed),
+        "qemu_accel": str(qemu_accel).strip().lower(),
+        "demo_apps_passed": int(demo_apps_passed),
+        "demo_apps_failed": int(demo_apps_failed),
+        "recorded_artifact": str(recorded_artifact).strip(),
+        "demo_apps": list(demo_apps or []),
+    }
+    if iso_sha256:
+        ev["iso_sha256"] = str(iso_sha256).strip().lower()
+    errors = validate_demo_evidence(ev)
+    if errors:
+        raise ValueError("; ".join(errors))
+    return ev
+
+
+def validate_demo_evidence(ev: dict[str, Any]) -> list[str]:
+    """Validate a wcos-phase6-demo-evidence-v1 dict against check_phase6_exits.py Exit 2 rules."""
+    errors: list[str] = []
+    if ev.get("schema") != DEMO_EVIDENCE_SCHEMA:
+        errors.append(f"unexpected schema: {ev.get('schema')!r}")
+    if ev.get("boot_passed") is not True:
+        errors.append("boot_passed must be true")
+    accel = str(ev.get("qemu_accel", "")).lower()
+    if accel not in ALLOWED_DEMO_ACCELS:
+        errors.append(f"qemu_accel must be one of {sorted(ALLOWED_DEMO_ACCELS)}, got {accel!r}")
+    if not isinstance(ev.get("demo_apps_passed"), int) or ev["demo_apps_passed"] < 1:
+        errors.append("demo_apps_passed must be >= 1")
+    if not isinstance(ev.get("demo_apps_failed"), int) or ev["demo_apps_failed"] != 0:
+        errors.append("demo_apps_failed must be 0")
+    if not isinstance(ev.get("recorded_artifact"), str) or not ev["recorded_artifact"].strip():
+        errors.append("recorded_artifact must be a non-empty string")
+    return errors
+
+
+def render_compatibility_list_markdown(
+    *,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+) -> str:
+    """Render deterministic public docs/compat/COMPATIBILITY_LIST.md directly from compat_center.json."""
+    cc_index = _load_compat_center(compat_center_path)
+    works = sorted((a for a in cc_index.values() if a.get("status") == "works"), key=lambda a: a["id"])
+    unstable = sorted((a for a in cc_index.values() if a.get("status") == "unstable"), key=lambda a: a["id"])
+    alternatives = resolve_verified_alternatives(cc_index)
+
+    lines: list[str] = [
+        "# WCOS Windows App Compatibility List",
+        "",
+        "<!-- Generated directly from compat/apps/compat_center.json via compat/apps/demo_smoke_plan.py --write-compat-list -->",
+        "",
+        "This public compatibility list is derived directly from the pinned local Compatibility Center",
+        f"(`compat/apps/compat_center.json`). Current verified corpus: **{len(works)} Works**,",
+        f"**{len(unstable)} Unstable** ({len(cc_index)} total pinned entries, all tested offline).",
+        "",
+        "## Verified Works Apps",
+        "",
+        "| App ID | Name | Version | Arch | Kind |",
+        "|---|---|---|---|---|",
+    ]
+    for a in works:
+        lines.append(f"| `{a['id']}` | {a['name']} | {a['version']} | {a['arch']} | {a['kind']} |")
+
+    lines.extend([
+        "",
+        "## Known Unstable Apps",
+        "",
+        "| App ID | Name | Version | Arch | Tested Alternative | Notes |",
+        "|---|---|---|---|---|---|",
+    ])
+    for a in unstable:
+        alt = a.get("alternative") or {}
+        alt_txt = f"{alt['name']} (`{alt['id']}`)" if alt.get("id") else "None"
+        note = str(a.get("note", "")).replace("|", "/")
+        lines.append(f"| `{a['id']}` | {a['name']} | {a['version']} | {a['arch']} | {alt_txt} | {note} |")
+
+    lines.extend([
+        "",
+        "## Graceful Alternatives (Tested on WCOS)",
+        "",
+        "When an unfamiliar or unstable Windows app is encountered, WCOS only suggests alternatives",
+        "that are verified **Works** in the local corpus:",
+        "",
+        "| Category | Common Windows Apps | Verified WCOS Alternative(s) | Note |",
+        "|---|---|---|---|",
+    ])
+    for alt in alternatives:
+        common = ", ".join(alt["common_windows_apps"])
+        recs = ", ".join(f"{a['name']} (`{a['id']}`)" for a in alt["verified_alternatives"])
+        lines.append(f"| {alt['category']} | {common} | {recs} | {alt['note']} |")
+
+    lines.extend([
+        "",
+        "## Exporting an Opt-In Redacted Compatibility Report",
+        "",
+        "WCOS never sends telemetry or app reports automatically. To generate a privacy-checked",
+        "`wcos-compat-report-v1` file locally from the Live-USB tester bundle:",
+        "",
+        "```bash",
+        "# 1. Preview the exact redacted JSON first (nothing is written):",
+        'python3 compat_cli.py report --app putty-0.85 --status works --comment "Clean launch on Live USB"',
+        "",
+        "# 2. Save locally (mode 0600) only after reviewing the preview:",
+        'python3 compat_cli.py report --app putty-0.85 --status works --comment "Clean launch on Live USB" \\',
+        "  --save /tmp/wcos-compat-feedback.json --opt-in",
+        "```",
+        "",
+        "Personal file paths, emails, IP addresses, MAC addresses, UUIDs, and tokens are automatically",
+        "redacted before preview or save.",
+        "",
+    ])
+    return "\n".join(lines)
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate the 10-minute offline WCOS USB Tester Quickstart.")
     ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
@@ -316,6 +446,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markdown", action="store_true", help="Print Quickstart Markdown to stdout")
     ap.add_argument("--out-json", type=pathlib.Path, default=None, help="Write deterministic JSON (0600)")
     ap.add_argument("--out-md", type=pathlib.Path, default=None, help="Write deterministic Markdown (0600)")
+    ap.add_argument("--write-compat-list", type=pathlib.Path, default=None, help="Write public COMPATIBILITY_LIST.md (0644)")
+    ap.add_argument("--check-compat-list", type=pathlib.Path, default=None, help="Verify COMPATIBILITY_LIST.md matches compat_center.json")
     args = ap.parse_args(argv)
 
     try:
@@ -326,6 +458,14 @@ def main(argv: list[str] | None = None) -> int:
             _atomic_write_text(args.out_json, json_text, mode=0o600)
         if args.out_md is not None:
             _atomic_write_text(args.out_md, md_text, mode=0o600)
+        if args.write_compat_list is not None:
+            cl_text = render_compatibility_list_markdown(compat_center_path=args.compat_center)
+            _atomic_write_text(args.write_compat_list, cl_text, mode=0o644)
+        if args.check_compat_list is not None:
+            expected = render_compatibility_list_markdown(compat_center_path=args.compat_center)
+            actual = args.check_compat_list.read_text(encoding="utf-8")
+            if actual != expected:
+                raise ValueError(f"{args.check_compat_list} is out of sync with {args.compat_center}")
     except (OSError, ValueError) as exc:
         print(f"demo-smoke-plan: error: {exc}", file=sys.stderr)
         return 2
