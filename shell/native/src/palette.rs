@@ -7,6 +7,9 @@
 //! optional web search row.
 
 /// Maximum accepted query byte length for palette evaluation.
+use crate::text;
+use crate::theme::Theme;
+
 pub const MAX_PALETTE_QUERY_BYTES: usize = 256;
 /// Maximum number of palette results returned for a single query.
 pub const MAX_PALETTE_RESULTS: usize = 8;
@@ -621,6 +624,128 @@ pub fn evaluate_palette(raw: &str) -> Vec<PaletteResult> {
     results
 }
 
+
+/// Keyboard-only navigation keys for the Command Palette (`P7-03`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteNavKey {
+    Up,
+    Down,
+    Home,
+    End,
+    Activate,
+    Escape,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteNavState {
+    pub open: bool,
+    pub selected_index: usize,
+    pub result_count: usize,
+}
+
+impl PaletteNavState {
+    pub fn new(result_count: usize) -> Self {
+        Self {
+            open: true,
+            selected_index: 0,
+            result_count,
+        }
+    }
+
+    pub fn set_result_count(&mut self, count: usize) {
+        self.result_count = count;
+        if count == 0 {
+            self.selected_index = 0;
+        } else if self.selected_index >= count {
+            self.selected_index = count - 1;
+        }
+    }
+
+    pub fn handle_key(&mut self, key: PaletteNavKey) -> Option<usize> {
+        if !self.open {
+            return None;
+        }
+        match key {
+            PaletteNavKey::Escape => {
+                self.open = false;
+                None
+            }
+            PaletteNavKey::Up => {
+                if self.result_count > 0 && self.selected_index > 0 {
+                    self.selected_index -= 1;
+                }
+                None
+            }
+            PaletteNavKey::Down => {
+                if self.selected_index + 1 < self.result_count {
+                    self.selected_index += 1;
+                }
+                None
+            }
+            PaletteNavKey::Home => {
+                self.selected_index = 0;
+                None
+            }
+            PaletteNavKey::End => {
+                if self.result_count > 0 {
+                    self.selected_index = self.result_count - 1;
+                }
+                None
+            }
+            PaletteNavKey::Activate => {
+                if self.selected_index < self.result_count {
+                    Some(self.selected_index)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Empty and error banner for the Command Palette.
+pub fn palette_empty_state_message(query: &str, result_count: usize) -> String {
+    if query.len() > MAX_PALETTE_QUERY_BYTES {
+        return format!(
+            "Search query is too long (maximum {MAX_PALETTE_QUERY_BYTES} bytes). Shorten your query."
+        );
+    }
+    let clean_q = text::clean(query, 64);
+    if clean_q.is_empty() {
+        return "Type a command, calculation, unit conversion, or Windows setting name."
+            .to_string();
+    }
+    if result_count == 0 {
+        return format!("No commands or settings match '{clean_q}'.");
+    }
+    format!("{result_count} result(s) ready. Use Arrow keys and Enter.")
+}
+
+/// HiDPI and theme-fallback metrics for the Command Palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaletteLayoutMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub row_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl PaletteLayoutMetrics {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            row_height_px: (44u32 * u32::from(clamped) + 50) / 100,
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,5 +803,34 @@ mod tests {
         let big = "a".repeat(MAX_PALETTE_QUERY_BYTES + 10);
         assert!(evaluate_palette(&big).is_empty());
         assert!(evaluate_palette("a").len() <= MAX_PALETTE_RESULTS);
+    }
+
+    #[test]
+    fn palette_keyboard_nav_empty_error_and_hidpi_fallback_work() {
+        let mut nav = PaletteNavState::new(3);
+        nav.handle_key(PaletteNavKey::Down);
+        assert_eq!(nav.selected_index, 1);
+        nav.handle_key(PaletteNavKey::Up);
+        assert_eq!(nav.selected_index, 0);
+        nav.handle_key(PaletteNavKey::End);
+        assert_eq!(nav.handle_key(PaletteNavKey::Activate), Some(2));
+        nav.handle_key(PaletteNavKey::Home);
+        assert_eq!(nav.selected_index, 0);
+        nav.set_result_count(0);
+        assert_eq!(nav.handle_key(PaletteNavKey::Activate), None);
+        nav.handle_key(PaletteNavKey::Escape);
+        assert!(!nav.open);
+
+        assert!(palette_empty_state_message("", 0).contains("Type a command"));
+        assert!(palette_empty_state_message("zzzz", 0).contains("No commands or settings"));
+        let long_q = "a".repeat(MAX_PALETTE_QUERY_BYTES + 10);
+        assert!(palette_empty_state_message(&long_q, 0).contains("too long"));
+
+        let layout = PaletteLayoutMetrics::for_scale(0, None);
+        assert_eq!(layout.theme, Theme::Aurora);
+        assert_eq!(layout.scale_percent, 100);
+        let hi = PaletteLayoutMetrics::for_scale(200, Some(Theme::GlassSilk));
+        assert_eq!(hi.theme, Theme::GlassSilk);
+        assert_eq!(hi.row_height_px, 88);
     }
 }

@@ -11,6 +11,7 @@ use std::path::Path;
 
 use crate::json::{self, Value};
 use crate::text;
+use crate::theme::Theme;
 
 /// Default snapshot path written by `security/scanner-proto/privacy_indicators.py`.
 pub const DEFAULT_PRIVACY_INDICATORS_PATH: &str = "/run/wcos/privacy-indicators.json";
@@ -208,6 +209,110 @@ impl PrivacyBadge {
     }
 }
 
+
+/// Keyboard-only navigation keys for the Privacy Indicators tray popover (`P7-09`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyTrayNavKey {
+    Up,
+    Down,
+    OpenSecurityCenter,
+    Escape,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivacyTrayFocusState {
+    pub open: bool,
+    pub selected_channel: usize,
+}
+
+impl Default for PrivacyTrayFocusState {
+    fn default() -> Self {
+        Self {
+            open: true,
+            selected_channel: 0,
+        }
+    }
+}
+
+impl PrivacyTrayFocusState {
+    /// Returns `true` when `OpenSecurityCenter` is activated.
+    pub fn handle_key(&mut self, key: PrivacyTrayNavKey, badge: &PrivacyBadge) -> bool {
+        if !self.open {
+            return false;
+        }
+        let count = match badge {
+            PrivacyBadge::Active { channels, .. } => channels.len(),
+            PrivacyBadge::Quiet | PrivacyBadge::Degraded { .. } => 0,
+        };
+        if count == 0 {
+            self.selected_channel = 0;
+        } else if self.selected_channel >= count {
+            self.selected_channel = count - 1;
+        }
+        match key {
+            PrivacyTrayNavKey::Escape => {
+                self.open = false;
+                false
+            }
+            PrivacyTrayNavKey::Up => {
+                self.selected_channel = self.selected_channel.saturating_sub(1);
+                false
+            }
+            PrivacyTrayNavKey::Down => {
+                if self.selected_channel + 1 < count {
+                    self.selected_channel += 1;
+                }
+                false
+            }
+            PrivacyTrayNavKey::OpenSecurityCenter => true,
+        }
+    }
+}
+
+impl PrivacyBadge {
+    /// Accessible status banner for Quiet (empty), Active, and Degraded (error) states.
+    pub fn accessible_status_banner(&self) -> String {
+        match self {
+            PrivacyBadge::Quiet => {
+                "No apps are using your microphone, camera, or screen right now.".to_string()
+            }
+            PrivacyBadge::Active { summary, detail, .. } => format!("{summary} — {detail}"),
+            PrivacyBadge::Degraded { reason } => {
+                format!("Privacy indicator degraded: {}", text::clean(reason, 120))
+            }
+        }
+    }
+}
+
+/// HiDPI and theme-fallback metrics for the Privacy Indicators tray badge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrivacyTrayLayoutMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub dot_px: u32,
+    pub focus_outline_px: u32,
+    pub active_badge_hex: &'static str,
+}
+
+impl PrivacyTrayLayoutMetrics {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        let resolved = theme.unwrap_or_default();
+        let active_badge_hex = if resolved.is_dark() { "#fbbf24" } else { "#b45309" };
+        Self {
+            theme: resolved,
+            scale_percent: clamped,
+            dot_px: ((10u32 * u32::from(clamped) + 50) / 100).max(10),
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+            active_badge_hex,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +376,29 @@ mod tests {
         ));
         assert_eq!(load_from_path(&dir.join("missing.json")), PrivacyBadge::Quiet);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn privacy_tray_keyboard_nav_banners_and_hidpi_theme_fallback_work() {
+        let quiet = PrivacyBadge::Quiet;
+        assert!(quiet.accessible_status_banner().contains("No apps are using"));
+        let deg = PrivacyBadge::Degraded {
+            reason: "probe offline".to_string(),
+        };
+        assert!(deg.accessible_status_banner().contains("probe offline"));
+
+        let mut focus = PrivacyTrayFocusState::default();
+        focus.handle_key(PrivacyTrayNavKey::Down, &quiet);
+        focus.handle_key(PrivacyTrayNavKey::Up, &quiet);
+        assert!(focus.handle_key(PrivacyTrayNavKey::OpenSecurityCenter, &quiet));
+        assert!(!focus.handle_key(PrivacyTrayNavKey::Escape, &quiet));
+        assert!(!focus.open);
+
+        let dark_m = PrivacyTrayLayoutMetrics::for_scale(200, None);
+        assert_eq!(dark_m.theme, Theme::Aurora);
+        assert_eq!(dark_m.dot_px, 20);
+        assert_eq!(dark_m.active_badge_hex, "#fbbf24");
+        let light_m = PrivacyTrayLayoutMetrics::for_scale(100, Some(Theme::GlassSilk));
+        assert_eq!(light_m.active_badge_hex, "#b45309");
     }
 }

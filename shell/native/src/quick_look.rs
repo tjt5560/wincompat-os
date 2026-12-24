@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::text;
+use crate::theme::Theme;
 
 /// Maximum bytes read for inline text/code previews (256 KiB).
 pub const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
@@ -206,6 +207,103 @@ impl QuickLookState {
     }
 }
 
+
+/// Keyboard-only navigation keys for Quick Look (`P7-07`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickLookNavKey {
+    Space,
+    Prev,
+    Next,
+    Home,
+    End,
+    Escape,
+}
+
+impl QuickLookState {
+    pub fn handle_key(&mut self, key: QuickLookNavKey) -> Option<&Path> {
+        match key {
+            QuickLookNavKey::Space => {
+                self.toggle_space();
+                if self.open { self.current_path() } else { None }
+            }
+            QuickLookNavKey::Escape => {
+                self.close();
+                None
+            }
+            QuickLookNavKey::Prev => self.prev_item(),
+            QuickLookNavKey::Next => self.next_item(),
+            QuickLookNavKey::Home => {
+                self.selected_index = 0;
+                self.current_path()
+            }
+            QuickLookNavKey::End => {
+                if !self.items.is_empty() {
+                    self.selected_index = self.items.len() - 1;
+                }
+                self.current_path()
+            }
+        }
+    }
+
+    /// Empty, unsupported/executable refusal, and error status banner for Quick Look.
+    pub fn status_banner(&self, preview_error: Option<&str>) -> String {
+        if let Some(err) = preview_error
+            .map(|e| text::clean(e, 120))
+            .filter(|e| !e.is_empty())
+        {
+            return format!("Preview unavailable: {err}");
+        }
+        let Some(path) = self.current_path() else {
+            return "Select a file and press Space to preview.".to_string();
+        };
+        if matches!(self.current_kind(), PreviewKind::Unsupported) {
+            return "Preview not supported for this file type (executables are never run)."
+                .to_string();
+        }
+        let name = path
+            .file_name()
+            .map(|s| text::clean(&s.to_string_lossy(), 64))
+            .unwrap_or_else(|| "File".to_string());
+        format!("Previewing {name} (Arrow keys to step, Esc or Space to close).")
+    }
+}
+
+/// HiDPI and theme-fallback overlay metrics for Quick Look (`P7-07`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickLookLayoutMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub overlay_width_px: u32,
+    pub overlay_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl QuickLookLayoutMetrics {
+    pub fn for_viewport(
+        width_px: u32,
+        height_px: u32,
+        scale_percent: u16,
+        theme: Option<Theme>,
+    ) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        let min_w = (480u32 * u32::from(clamped) + 50) / 100;
+        let min_h = (360u32 * u32::from(clamped) + 50) / 100;
+        let overlay_width_px = ((width_px * 70) / 100).max(min_w).min(width_px.max(min_w));
+        let overlay_height_px = ((height_px * 75) / 100).max(min_h).min(height_px.max(min_h));
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            overlay_width_px,
+            overlay_height_px,
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +378,30 @@ mod tests {
         assert_eq!(ql.current_kind(), PreviewKind::Code("rust"));
         assert_eq!(ql.prev_item(), Some(Path::new("a.png")));
         assert!(!ql.toggle_space());
+    }
+
+    #[test]
+    fn quick_look_keyboard_home_end_escape_banners_and_hidpi_fallback_work() {
+        let mut ql = QuickLookState::default();
+        assert!(ql.status_banner(None).contains("Select a file"));
+        assert!(ql
+            .status_banner(Some("symlink refused"))
+            .contains("symlink refused"));
+
+        ql.set_items(
+            vec![PathBuf::from("a.png"), PathBuf::from("setup.exe")],
+            0,
+        );
+        assert_eq!(ql.handle_key(QuickLookNavKey::Space), Some(Path::new("a.png")));
+        assert_eq!(ql.handle_key(QuickLookNavKey::End), Some(Path::new("setup.exe")));
+        assert!(ql.status_banner(None).contains("executables are never run"));
+        assert_eq!(ql.handle_key(QuickLookNavKey::Home), Some(Path::new("a.png")));
+        assert_eq!(ql.handle_key(QuickLookNavKey::Escape), None);
+        assert!(!ql.open);
+
+        let layout = QuickLookLayoutMetrics::for_viewport(3840, 2160, 200, None);
+        assert_eq!(layout.theme, Theme::Aurora);
+        assert!(layout.overlay_width_px >= 960);
+        assert!(layout.focus_outline_px >= 4);
     }
 }

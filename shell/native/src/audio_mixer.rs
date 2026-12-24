@@ -8,6 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::text;
+use crate::theme::Theme;
 
 /// Maximum streams tracked in the per-app volume mixer.
 pub const MAX_AUDIO_STREAMS: usize = 32;
@@ -312,6 +313,128 @@ impl QuickSettingsState {
     }
 }
 
+
+/// Keyboard-only navigation keys for the Per-App Volume Mixer (`P7-10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioMixerNavKey {
+    Up,
+    Down,
+    VolumeUp,
+    VolumeDown,
+    ToggleMute,
+    Escape,
+}
+
+/// Focus index `0` is Master output; `1..=streams.len()` are per-app streams.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioMixerFocusState {
+    pub open: bool,
+    pub selected_row: usize,
+}
+
+impl Default for AudioMixerFocusState {
+    fn default() -> Self {
+        Self {
+            open: true,
+            selected_row: 0,
+        }
+    }
+}
+
+impl AudioMixerFocusState {
+    pub fn clamp_to(&mut self, mixer: &AudioMixer) {
+        let max_row = mixer.streams.len();
+        if self.selected_row > max_row {
+            self.selected_row = max_row;
+        }
+    }
+
+    pub fn handle_key(&mut self, key: AudioMixerNavKey, mixer: &mut AudioMixer) {
+        if !self.open {
+            return;
+        }
+        self.clamp_to(mixer);
+        match key {
+            AudioMixerNavKey::Escape => {
+                self.open = false;
+            }
+            AudioMixerNavKey::Up => {
+                self.selected_row = self.selected_row.saturating_sub(1);
+            }
+            AudioMixerNavKey::Down => {
+                if self.selected_row < mixer.streams.len() {
+                    self.selected_row += 1;
+                }
+            }
+            AudioMixerNavKey::VolumeUp => {
+                if self.selected_row == 0 {
+                    mixer.set_master_volume(mixer.master_volume_pct.saturating_add(5));
+                } else if let Some(s) = mixer.streams.get_mut(self.selected_row - 1) {
+                    s.volume_pct = clamp_volume(s.volume_pct.saturating_add(5));
+                }
+            }
+            AudioMixerNavKey::VolumeDown => {
+                if self.selected_row == 0 {
+                    mixer.set_master_volume(mixer.master_volume_pct.saturating_sub(5));
+                } else if let Some(s) = mixer.streams.get_mut(self.selected_row - 1) {
+                    s.volume_pct = clamp_volume(s.volume_pct.saturating_sub(5));
+                }
+            }
+            AudioMixerNavKey::ToggleMute => {
+                if self.selected_row == 0 {
+                    mixer.master_muted = !mixer.master_muted;
+                } else if let Some(s) = mixer.streams.get_mut(self.selected_row - 1) {
+                    s.muted = !s.muted;
+                }
+            }
+        }
+    }
+}
+
+impl AudioMixer {
+    /// Empty and error status banner for the Per-App Volume Mixer flyout.
+    pub fn status_banner(&self, snapshot_error: Option<&str>) -> String {
+        if let Some(err) = snapshot_error
+            .map(|e| text::clean(e, 120))
+            .filter(|e| !e.is_empty())
+        {
+            return format!("Audio service unavailable: {err}");
+        }
+        if self.master_muted {
+            return format!("{} is muted.", text::clean(&self.output_device, 48));
+        }
+        if self.streams.is_empty() {
+            return "No apps are playing audio right now.".to_string();
+        }
+        format!("{} active app audio stream(s).", self.streams.len())
+    }
+}
+
+/// HiDPI and theme-fallback metrics for the Per-App Volume Mixer flyout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioMixerLayoutMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub slider_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl AudioMixerLayoutMetrics {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            slider_height_px: (36u32 * u32::from(clamped) + 50) / 100,
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +538,27 @@ mod tests {
         assert!(tiles[2].active);
         assert_eq!(tiles[3].id, "do-not-disturb");
         assert!(tiles[3].active);
+    }
+
+    #[test]
+    fn mixer_keyboard_nav_empty_error_and_hidpi_fallback_work() {
+        let mut mixer = AudioMixer::default();
+        assert!(mixer.status_banner(None).contains("No apps are playing audio"));
+        assert!(mixer
+            .status_banner(Some("PipeWire disconnected"))
+            .contains("PipeWire disconnected"));
+
+        let mut focus = AudioMixerFocusState::default();
+        focus.handle_key(AudioMixerNavKey::VolumeUp, &mut mixer);
+        assert_eq!(mixer.master_volume_pct, 80);
+        focus.handle_key(AudioMixerNavKey::ToggleMute, &mut mixer);
+        assert!(mixer.master_muted);
+        assert!(mixer.status_banner(None).contains("muted"));
+        focus.handle_key(AudioMixerNavKey::Escape, &mut mixer);
+        assert!(!focus.open);
+
+        let layout = AudioMixerLayoutMetrics::for_scale(150, None);
+        assert_eq!(layout.theme, Theme::Aurora);
+        assert_eq!(layout.slider_height_px, 54);
     }
 }

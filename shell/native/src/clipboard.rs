@@ -6,6 +6,7 @@
 //! (or user-only local state when persisted) and is never synced off-device.
 
 use crate::text;
+use crate::theme::Theme;
 
 /// Maximum total entries kept in clipboard history (pinned + unpinned).
 pub const MAX_CLIPBOARD_ENTRIES: usize = 40;
@@ -431,6 +432,132 @@ impl ClipboardHistory {
     }
 }
 
+
+/// Keyboard-only navigation keys for the Clipboard History popup (`P7-04`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardNavKey {
+    Up,
+    Down,
+    Home,
+    End,
+    PasteSelected,
+    PastePlainText,
+    TogglePin,
+    DeleteSelected,
+    Escape,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardNavState {
+    pub open: bool,
+    pub selected_index: usize,
+    pub entry_count: usize,
+}
+
+impl ClipboardNavState {
+    pub fn new(entry_count: usize) -> Self {
+        Self {
+            open: true,
+            selected_index: 0,
+            entry_count,
+        }
+    }
+
+    pub fn set_entry_count(&mut self, count: usize) {
+        self.entry_count = count;
+        if count == 0 {
+            self.selected_index = 0;
+        } else if self.selected_index >= count {
+            self.selected_index = count - 1;
+        }
+    }
+
+    pub fn handle_key(&mut self, key: ClipboardNavKey) -> Option<usize> {
+        if !self.open {
+            return None;
+        }
+        match key {
+            ClipboardNavKey::Escape => {
+                self.open = false;
+                None
+            }
+            ClipboardNavKey::Up => {
+                if self.entry_count > 0 && self.selected_index > 0 {
+                    self.selected_index -= 1;
+                }
+                None
+            }
+            ClipboardNavKey::Down => {
+                if self.selected_index + 1 < self.entry_count {
+                    self.selected_index += 1;
+                }
+                None
+            }
+            ClipboardNavKey::Home => {
+                self.selected_index = 0;
+                None
+            }
+            ClipboardNavKey::End => {
+                if self.entry_count > 0 {
+                    self.selected_index = self.entry_count - 1;
+                }
+                None
+            }
+            ClipboardNavKey::PasteSelected
+            | ClipboardNavKey::PastePlainText
+            | ClipboardNavKey::TogglePin
+            | ClipboardNavKey::DeleteSelected => {
+                if self.selected_index < self.entry_count {
+                    Some(self.selected_index)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Empty and error/skip status banner for Clipboard History.
+pub fn clipboard_status_banner(entry_count: usize, last_outcome: Option<RecordOutcome>) -> String {
+    match last_outcome {
+        Some(RecordOutcome::SkippedSecret) => {
+            "Sensitive clipboard item was not saved to history.".to_string()
+        }
+        Some(RecordOutcome::SkippedEmptyOrOversized) => {
+            "Clipboard item skipped (empty or over the 64 KiB limit).".to_string()
+        }
+        _ if entry_count == 0 => {
+            "Clipboard history is empty. Copy text to see it here.".to_string()
+        }
+        _ => format!("{entry_count} item(s) in local clipboard history."),
+    }
+}
+
+/// HiDPI and theme-fallback metrics for the Clipboard History popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipboardLayoutMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub row_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl ClipboardLayoutMetrics {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            row_height_px: (48u32 * u32::from(clamped) + 50) / 100,
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,5 +663,27 @@ mod tests {
             );
         }
         assert_eq!(RetentionPolicy::from_setting_value("forever"), None);
+    }
+
+    #[test]
+    fn clipboard_keyboard_nav_empty_error_and_hidpi_fallback_work() {
+        let mut nav = ClipboardNavState::new(2);
+        nav.handle_key(ClipboardNavKey::Down);
+        assert_eq!(nav.handle_key(ClipboardNavKey::PastePlainText), Some(1));
+        nav.set_entry_count(0);
+        assert_eq!(nav.handle_key(ClipboardNavKey::PasteSelected), None);
+        nav.handle_key(ClipboardNavKey::Escape);
+        assert!(!nav.open);
+
+        assert!(clipboard_status_banner(0, None).contains("empty"));
+        assert!(clipboard_status_banner(0, Some(RecordOutcome::SkippedSecret)).contains("Sensitive"));
+        assert!(
+            clipboard_status_banner(0, Some(RecordOutcome::SkippedEmptyOrOversized))
+                .contains("64 KiB")
+        );
+
+        let layout = ClipboardLayoutMetrics::for_scale(200, None);
+        assert_eq!(layout.theme, Theme::Aurora);
+        assert_eq!(layout.row_height_px, 96);
     }
 }
