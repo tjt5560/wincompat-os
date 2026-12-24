@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-09) Privacy Indicators Monitor & State Feed.
+
+Clean-room local watcher for active microphone, camera, and screen-capture
+streams. Inspects PipeWire state (`pw-dump` JSON) and bounded xdg-desktop-portal
+session descriptors, then exports a sanitized JSON snapshot (atomic file +
+optional AF_UNIX local socket) for `wcos-shell` to display in the bar/tray.
+
+Security & privacy invariants:
+  - Offline-only, zero telemetry, zero TCP/UDP/internet sockets (AF_UNIX only).
+  - Never records audio, video, or screen pixels — metadata only.
+  - Fail-closed: malformed, oversized, symlinked, or missing probe inputs mark
+    the affected probe `degraded` rather than silently reporting `idle`.
+  - Redacts PII and token-like substrings from app names before export.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+SCHEMA_ID = "wcos-privacy-indicators-v1"
+SCHEMA_VERSION = 1
+
+DEFAULT_STATE_PATH = "/run/wcos/privacy-indicators.json"
+DEFAULT_SOCKET_PATH = "/run/wcos/privacy-indicators.sock"
+DEFAULT_PORTAL_DIR = "/run/wcos/portal-sessions"
+
+MAX_PW_DUMP_BYTES = 4 * 1024 * 1024  # 4 MiB hard cap on pw-dump JSON
+MAX_PORTAL_FILE_BYTES = 64 * 1024    # 64 KiB hard cap per portal session JSON
+MAX_PORTAL_FILES = 64                # cap session files scanned per pass
+MAX_APP_NAME_LEN = 128
+MAX_ACTIVE_SESSIONS = 128
+
+CHANNELS = ("microphone", "camera", "screen_capture")
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_HOME_PATH_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+", re.IGNORECASE)
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_SECRET_PREFIX_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
+    r"sk_(?:live|test)_[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{8,})\b"
+)
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def sanitize_app_label(raw: Any, fallback: str = "unknown-app") -> str:
+    """Return a bounded, printable, PII/secret-redacted application label."""
+    if not isinstance(raw, str):
+        return fallback
+    cleaned = _CTRL_RE.sub(" ", raw).strip()
+    if not cleaned:
+        return fallback
+    cleaned = _SECRET_PREFIX_RE.sub("<redacted-token>", cleaned)
+    cleaned = _EMAIL_RE.sub("<redacted-email>", cleaned)
+    cleaned = _HOME_PATH_RE.sub("/home/<user>", cleaned)
+    cleaned = _WIN_PATH_RE.sub(r"C:\\Users\\<user>", cleaned)
+    cleaned = _IPV4_RE.sub("<redacted-ip>", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > MAX_APP_NAME_LEN:
+        cleaned = cleaned[: MAX_APP_NAME_LEN - 3] + "..."
+    return cleaned or fallback
+
+
+def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
+    """Read a regular non-symlink file with O_NOFOLLOW and a strict byte cap."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {path.name}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} byte limit: {path.name}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"file stream exceeds {max_bytes} byte limit: {path.name}")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+@dataclass(frozen=True)
+class ActiveSession:
+    channel: str
+    app_name: str
+    binary: str
+    pid: int | None
+    source: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "channel": self.channel,
+            "app_name": self.app_name,
+            "binary": self.binary,
+            "pid": self.pid,
+            "source": self.source,
+        }
+
+
+@dataclass
+class ProbeResult:
+    sessions: list[ActiveSession] = field(default_factory=list)
+    status: str = "ok"  # "ok" | "degraded"
+    reason: str = ""
+
+
+def _classify_pipewire_node(obj: dict[str, Any]) -> ActiveSession | None:
+    """Classify a single PipeWire:Interface:Node object if it is actively capturing."""
+    if obj.get("type") != "PipeWire:Interface:Node":
+        return None
+    info = obj.get("info")
+    if not isinstance(info, dict):
+        return None
+    if info.get("state") != "running":
+        return None
+    props = info.get("props")
+    if not isinstance(props, dict):
+        return None
+
+    media_class = str(props.get("media.class") or "")
+    media_role = str(props.get("media.role") or "").lower()
+    node_name = str(props.get("node.name") or "")
+    app_name_raw = (
+        props.get("application.name")
+        or props.get("node.description")
+        or node_name
+        or "unknown-app"
+    )
+    binary_raw = props.get("application.process.binary") or node_name or "unknown"
+    pid_raw = props.get("application.process.id")
+    pid: int | None = None
+    if isinstance(pid_raw, int) and pid_raw > 0:
+        pid = pid_raw
+    elif isinstance(pid_raw, str) and pid_raw.isdigit() and int(pid_raw) > 0:
+        pid = int(pid_raw)
+
+    channel: str | None = None
+    if media_class == "Stream/Input/Audio":
+        channel = "microphone"
+    elif media_class == "Stream/Input/Video":
+        lower_hint = f"{node_name} {app_name_raw} {media_role}".lower()
+        if "screencast" in lower_hint or "screen" in lower_hint or "portal" in lower_hint:
+            channel = "screen_capture"
+        else:
+            channel = "camera"
+    elif media_class == "Video/Source" and (
+        "screencast" in node_name.lower() or "xdg-desktop-portal" in str(binary_raw).lower()
+    ):
+        channel = "screen_capture"
+
+    if channel is None:
+        return None
+
+    return ActiveSession(
+        channel=channel,
+        app_name=sanitize_app_label(str(app_name_raw)),
+        binary=sanitize_app_label(Path(str(binary_raw)).name, fallback="unknown"),
+        pid=pid,
+        source="pipewire",
+    )
+
+
+def parse_pipewire_dump(raw_bytes: bytes) -> ProbeResult:
+    """Parse pw-dump JSON bytes into active microphone/camera/screen_capture sessions."""
+    if len(raw_bytes) > MAX_PW_DUMP_BYTES:
+        return ProbeResult(status="degraded", reason="pw-dump payload exceeds size cap")
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return ProbeResult(status="degraded", reason="malformed pw-dump JSON")
+    if not isinstance(data, list):
+        return ProbeResult(status="degraded", reason="pw-dump root is not a JSON list")
+
+    sessions: list[ActiveSession] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        sess = _classify_pipewire_node(item)
+        if sess is not None:
+            sessions.append(sess)
+            if len(sessions) >= MAX_ACTIVE_SESSIONS:
+                break
+    return ProbeResult(sessions=sessions, status="ok")
+
+
+def probe_pipewire(pw_dump_path: Path | None = None) -> ProbeResult:
+    """Read PipeWire state from an injected dump file or live `pw-dump` command."""
+    if pw_dump_path is not None:
+        try:
+            raw = _read_regular_bounded(pw_dump_path, MAX_PW_DUMP_BYTES)
+        except (OSError, ValueError) as exc:
+            return ProbeResult(status="degraded", reason=f"pw-dump file error: {exc}")
+        return parse_pipewire_dump(raw)
+
+    try:
+        proc = subprocess.run(
+            ["pw-dump"],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except FileNotFoundError:
+        return ProbeResult(status="degraded", reason="pw-dump binary unavailable")
+    except subprocess.TimeoutExpired:
+        return ProbeResult(status="degraded", reason="pw-dump timed out")
+    except OSError as exc:
+        return ProbeResult(status="degraded", reason=f"pw-dump exec failed: {exc}")
+
+    if proc.returncode != 0:
+        return ProbeResult(status="degraded", reason=f"pw-dump exited {proc.returncode}")
+    return parse_pipewire_dump(proc.stdout)
+
+
+def probe_portal_sessions(portal_dir: Path | None) -> ProbeResult:
+    """Inspect bounded local xdg-desktop-portal session JSON files (fail-closed)."""
+    if portal_dir is None:
+        return ProbeResult(status="ok")
+    if not portal_dir.exists():
+        return ProbeResult(status="ok")
+    if portal_dir.is_symlink() or not portal_dir.is_dir():
+        return ProbeResult(status="degraded", reason="portal_dir is not a real directory")
+
+    sessions: list[ActiveSession] = []
+    degraded_reasons: list[str] = []
+    entries = sorted(portal_dir.iterdir(), key=lambda p: p.name)
+    if len(entries) > MAX_PORTAL_FILES:
+        degraded_reasons.append("portal_dir exceeded file cap")
+        entries = entries[:MAX_PORTAL_FILES]
+
+    for entry in entries:
+        if entry.suffix != ".json":
+            continue
+        try:
+            raw = _read_regular_bounded(entry, MAX_PORTAL_FILE_BYTES)
+            obj = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            degraded_reasons.append(f"{entry.name}: {exc}")
+            continue
+        if not isinstance(obj, dict):
+            degraded_reasons.append(f"{entry.name}: root is not object")
+            continue
+        if obj.get("active") is not True:
+            continue
+        channel = obj.get("channel")
+        if channel not in CHANNELS:
+            degraded_reasons.append(f"{entry.name}: unknown channel")
+            continue
+        pid_raw = obj.get("pid")
+        pid = pid_raw if isinstance(pid_raw, int) and pid_raw > 0 else None
+        sessions.append(
+            ActiveSession(
+                channel=channel,
+                app_name=sanitize_app_label(obj.get("app_name")),
+                binary=sanitize_app_label(obj.get("binary"), fallback="unknown"),
+                pid=pid,
+                source="portal",
+            )
+        )
+        if len(sessions) >= MAX_ACTIVE_SESSIONS:
+            break
+
+    if degraded_reasons:
+        return ProbeResult(
+            sessions=sessions,
+            status="degraded",
+            reason="; ".join(degraded_reasons[:4]),
+        )
+    return ProbeResult(sessions=sessions, status="ok")
+
+
+def build_snapshot(
+    pw_result: ProbeResult,
+    portal_result: ProbeResult,
+    timestamp_unix: int | None = None,
+) -> dict[str, Any]:
+    """Combine probe results into the canonical wcos-privacy-indicators-v1 snapshot."""
+    ts = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
+    all_sessions = (pw_result.sessions + portal_result.sessions)[:MAX_ACTIVE_SESSIONS]
+
+    # Deduplicate by (channel, app_name, pid, source)
+    seen: set[tuple[str, str, int | None, str]] = set()
+    unique: list[ActiveSession] = []
+    for s in all_sessions:
+        key = (s.channel, s.app_name, s.pid, s.source)
+        if key not in seen:
+            seen.add(key)
+            unique.append(s)
+
+    by_channel: dict[str, list[dict[str, Any]]] = {ch: [] for ch in CHANNELS}
+    for s in unique:
+        by_channel[s.channel].append(s.to_dict())
+
+    degraded = pw_result.status != "ok" or portal_result.status != "ok"
+    any_active = any(bool(by_channel[ch]) for ch in CHANNELS)
+    if any_active:
+        overall_status = "active"
+    elif degraded:
+        overall_status = "degraded"
+    else:
+        overall_status = "idle"
+
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "timestamp_unix": ts,
+        "telemetry_enabled": False,
+        "status": overall_status,
+        "indicators": {
+            ch: {
+                "active": bool(by_channel[ch]),
+                "count": len(by_channel[ch]),
+                "sessions": by_channel[ch],
+            }
+            for ch in CHANNELS
+        },
+        "probes": {
+            "pipewire": {"status": pw_result.status, "reason": pw_result.reason},
+            "portal": {"status": portal_result.status, "reason": portal_result.reason},
+        },
+    }
+
+
+def validate_snapshot(obj: Any) -> list[str]:
+    """Validate a wcos-privacy-indicators-v1 snapshot; return list of error strings."""
+    errors: list[str] = []
+    if not isinstance(obj, dict):
+        return ["snapshot root must be a JSON object"]
+    if obj.get("schema") != SCHEMA_ID:
+        errors.append(f"schema must be {SCHEMA_ID!r}")
+    if obj.get("schema_version") != SCHEMA_VERSION:
+        errors.append(f"schema_version must be {SCHEMA_VERSION}")
+    if obj.get("telemetry_enabled") is not False:
+        errors.append("telemetry_enabled must be false")
+    if obj.get("status") not in ("active", "idle", "degraded"):
+        errors.append("status must be 'active', 'idle', or 'degraded'")
+    indicators = obj.get("indicators")
+    if not isinstance(indicators, dict):
+        errors.append("indicators must be an object")
+    else:
+        for ch in CHANNELS:
+            entry = indicators.get(ch)
+            if not isinstance(entry, dict):
+                errors.append(f"missing indicator channel {ch!r}")
+                continue
+            if not isinstance(entry.get("active"), bool):
+                errors.append(f"{ch}.active must be bool")
+            sessions = entry.get("sessions")
+            if not isinstance(sessions, list):
+                errors.append(f"{ch}.sessions must be list")
+            elif entry.get("count") != len(sessions):
+                errors.append(f"{ch}.count must equal len(sessions)")
+    return errors
+
+
+def write_snapshot_atomic(out_path: Path, snapshot: dict[str, Any], mode: int = 0o640) -> None:
+    """Atomically write snapshot JSON without following symlinks on parent or target."""
+    if out_path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink: {out_path}")
+    parent = out_path.parent
+    if parent.is_symlink():
+        raise ValueError(f"refusing to write inside symlink dir: {parent}")
+    parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(snapshot, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-priv-", suffix=".tmp", dir=str(parent))
+    try:
+        os.fchmod(fd, mode)
+        os.write(fd, payload)
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(tmp_name, str(out_path))
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def serve_unix_snapshot(
+    socket_path: Path,
+    snapshot: dict[str, Any],
+    *,
+    max_requests: int = 1,
+    timeout_sec: float = 5.0,
+) -> int:
+    """Serve read-only JSON snapshots over a local AF_UNIX stream socket (no IP/TCP)."""
+    if socket_path.is_symlink():
+        raise ValueError(f"refusing to bind symlink socket path: {socket_path}")
+    if socket_path.exists():
+        st = os.lstat(str(socket_path))
+        if not stat.S_ISSOCK(st.st_mode):
+            raise ValueError(f"refusing to unlink non-socket path: {socket_path}")
+        socket_path.unlink()
+
+    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(snapshot, sort_keys=True) + "\n").encode("utf-8")
+    served = 0
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(socket_path))
+        os.chmod(str(socket_path), 0o660)
+        srv.listen(4)
+        srv.settimeout(timeout_sec)
+        while served < max_requests:
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                break
+            with conn:
+                conn.settimeout(1.0)
+                conn.sendall(payload)
+            served += 1
+    return served
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="privacy_indicators.py",
+        description="WCOS P7-09 microphone, camera, and screen-capture active indicators monitor (offline, zero telemetry).",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_snap = sub.add_parser("snapshot", help="Collect current privacy indicators and emit JSON.")
+    p_snap.add_argument("--pw-dump", type=Path, default=None, help="Read pw-dump JSON from file instead of executing pw-dump.")
+    p_snap.add_argument("--portal-dir", type=Path, default=None, help="Directory of portal session JSON files.")
+    p_snap.add_argument("--out", type=Path, default=None, help="Write snapshot atomically to this path.")
+
+    p_val = sub.add_parser("validate", help="Validate a wcos-privacy-indicators-v1 JSON file.")
+    p_val.add_argument("path", type=Path, help="Path to snapshot JSON file.")
+
+    p_srv = sub.add_parser("serve", help="Serve one or more snapshots over a local AF_UNIX socket.")
+    p_srv.add_argument("--socket", type=Path, default=Path(DEFAULT_SOCKET_PATH), help="AF_UNIX socket path.")
+    p_srv.add_argument("--pw-dump", type=Path, default=None, help="Optional pw-dump JSON file.")
+    p_srv.add_argument("--portal-dir", type=Path, default=None, help="Optional portal session dir.")
+    p_srv.add_argument("--max-requests", type=int, default=1, help="Number of client reads before exiting.")
+    p_srv.add_argument("--timeout", type=float, default=5.0, help="Accept timeout in seconds.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.cmd == "snapshot":
+        pw = probe_pipewire(args.pw_dump)
+        portal = probe_portal_sessions(args.portal_dir)
+        snap = build_snapshot(pw, portal)
+        if args.out is not None:
+            try:
+                write_snapshot_atomic(args.out, snap)
+            except (OSError, ValueError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+        else:
+            print(json.dumps(snap, indent=2, sort_keys=True))
+        return 0
+
+    if args.cmd == "validate":
+        try:
+            raw = _read_regular_bounded(args.path, MAX_PW_DUMP_BYTES)
+            obj = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(f"invalid: {exc}", file=sys.stderr)
+            return 2
+        errs = validate_snapshot(obj)
+        if errs:
+            for e in errs:
+                print(f"invalid: {e}", file=sys.stderr)
+            return 1
+        print("OK")
+        return 0
+
+    if args.cmd == "serve":
+        pw = probe_pipewire(args.pw_dump)
+        portal = probe_portal_sessions(args.portal_dir)
+        snap = build_snapshot(pw, portal)
+        try:
+            serve_unix_snapshot(
+                args.socket,
+                snap,
+                max_requests=max(1, args.max_requests),
+                timeout_sec=max(0.1, args.timeout),
+            )
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
