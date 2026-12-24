@@ -2835,3 +2835,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 hygiene & suite.toml parity guard for all testing/ci/test_*.py suites (testing/ci/test_ci_suites_hygiene_and_suite_parity.py).
+[[test]]
+name = "testing.ci.suites-hygiene-and-suite-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_ci_suites_hygiene_and_suite_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for rust-verifier cargo config, sysusers, default-deny firewall example, and fuzz corpus (security/scanner-proto/tests/test_verifier_cargo_sysusers_fw_example_and_corpus_contract.py).
+[[test]]
+name = "security.verifier-cargo-sysusers-fw-example-corpus-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_verifier_cargo_sysusers_fw_example_and_corpus_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for shell/spike/{toplevels,gtk,harness/manual_scores.json} (shell/native/tests/test_spike_toplevels_gtk_and_manual_scores_contract.py).
+[[test]]
+name = "shell.native.spike-toplevels-gtk-manual-scores-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_spike_toplevels_gtk_and_manual_scores_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

@@ -86,6 +86,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.m1-rust-verifier-firewall-decisions-parity-unit",
         "security.phase1-fw-unit-fuzz-manifest-guest-verifiers-contract-unit",
         "security.rust-verifier-json-contract-unit",
+        "security.verifier-cargo-sysusers-fw-example-corpus-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -106,6 +107,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.m1-adr0003-ux-decisions-parity-unit",
         "shell.native.tooling-and-native-modules-contract-unit",
         "shell.native.explorer-desktop-and-mockup-assets-contract-unit",
+        "shell.native.spike-toplevels-gtk-manual-scores-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -155,6 +157,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.ci-fuzz-tsan-data-partition-contract-unit",
         "testing.phase6.smoke-shell-desktop-network-corpus-contract-unit",
         "testing.ci.phase6-parity-unit",
+        "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",
         "testing.privacy.lint-unit",
         "security.secret-leak-audit-unit",
