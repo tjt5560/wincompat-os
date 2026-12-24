@@ -1,0 +1,231 @@
+{
+  "schema": "wcos-windows-terms-map-v1",
+  "license": "MPL-2.0",
+  "description": "Clean-room mapping of familiar Windows user-search terms to WCOS Shell destinations for P7-06 Windows-words search.",
+  "entries": [
+    {
+      "id": "control-panel",
+      "windows_terms": ["control panel", "settings", "system settings"],
+      "wcos_title": "System Settings",
+      "destination": "/personalization",
+      "category": "system"
+    },
+    {
+      "id": "add-remove-programs",
+      "windows_terms": ["add or remove programs", "uninstall a program", "programs and features", "apps and features", "installed apps"],
+      "wcos_title": "Compatibility Center & Installed Apps",
+      "destination": "/compatibility-center",
+      "category": "apps"
+    },
+    {
+      "id": "windows-security",
+      "windows_terms": ["windows security", "windows defender", "antivirus", "virus and threat protection", "malware scan"],
+      "wcos_title": "Security Center",
+      "destination": "/security-status",
+      "category": "security"
+    },
+    {
+      "id": "windows-firewall",
+      "windows_terms": ["windows firewall", "firewall", "network protection", "per-app firewall"],
+      "wcos_title": "Security Center — Firewall",
+      "destination": "/security-status",
+      "category": "security"
+    },
+    {
+      "id": "file-explorer",
+      "windows_terms": ["file explorer", "my computer", "this pc", "documents", "downloads"],
+      "wcos_title": "Files",
+      "destination": "/files-builtin",
+      "category": "files"
+    },
+    {
+      "id": "personalization",
+      "windows_terms": ["personalization", "wallpaper", "desktop background", "themes", "dark mode", "accent color"],
+      "wcos_title": "Theme & Wallpaper",
+      "destination": "/settings-section/theme-wallpaper",
+      "category": "appearance"
+    },
+    {
+      "id": "taskbar-settings",
+      "windows_terms": ["taskbar settings", "start menu", "system tray", "notification area", "clock"],
+      "wcos_title": "Taskbar & Start",
+      "destination": "/settings-section/taskbar",
+      "category": "appearance"
+    },
+    {
+      "id": "windows-update",
+      "windows_terms": ["windows update", "check for updates", "system updates", "security updates"],
+      "wcos_title": "Privacy & Updates",
+      "destination": "/settings-section/privacy-updates",
+      "category": "system"
+    },
+    {
+      "id": "system-restore",
+      "windows_terms": ["system restore", "recovery", "rollback", "reset this pc", "previous version"],
+      "wcos_title": "About & System Rollback",
+      "destination": "/settings-section/about-live",
+      "category": "system"
+    },
+    {
+      "id": "about-pc",
+      "windows_terms": ["about", "system information", "msinfo32", "winver", "pc specs"],
+      "wcos_title": "About WCOS",
+      "destination": "/settings-section/about-live",
+      "category": "system"
+    },
+    {
+      "id": "display-settings",
+      "windows_terms": ["display settings", "screen resolution", "refresh rate", "scale and layout", "dpi", "multiple displays"],
+      "wcos_title": "Display & Graphics",
+      "destination": "/settings-section/display-graphics",
+      "category": "hardware"
+    },
+    {
+      "id": "graphics-settings",
+      "windows_terms": ["graphics settings", "gpu preference", "dxvk", "directx", "high performance gpu", "fps overlay"],
+      "wcos_title": "Compatibility Center — Graphics Profiles",
+      "destination": "/compatibility-center",
+      "category": "apps"
+    },
+    {
+      "id": "game-mode",
+      "windows_terms": ["game mode", "game bar", "frame counter", "performance overlay"],
+      "wcos_title": "Compatibility Center — Performance & Overlay",
+      "destination": "/compatibility-center",
+      "category": "apps"
+    },
+    {
+      "id": "default-apps",
+      "windows_terms": ["default apps", "file associations", "open with", "default browser"],
+      "wcos_title": "Default Apps & File Associations",
+      "destination": "/settings-section/apps-default",
+      "category": "apps"
+    },
+    {
+      "id": "startup-apps",
+      "windows_terms": ["startup apps", "startup programs", "run at login", "msconfig"],
+      "wcos_title": "Startup & Background Apps",
+      "destination": "/settings-section/apps-default",
+      "category": "apps"
+    },
+    {
+      "id": "device-manager",
+      "windows_terms": ["device manager", "drivers", "hardware", "gpu driver", "wifi driver"],
+      "wcos_title": "Devices & Drivers",
+      "destination": "/settings-section/devices-hardware",
+      "category": "hardware"
+    },
+    {
+      "id": "printers-scanners",
+      "windows_terms": ["printers and scanners", "add a printer", "print queue", "scanner"],
+      "wcos_title": "Printers & Scanners",
+      "destination": "/settings-section/devices-hardware",
+      "category": "hardware"
+    },
+    {
+      "id": "bluetooth-devices",
+      "windows_terms": ["bluetooth", "pair device", "wireless headphones", "controllers"],
+      "wcos_title": "Bluetooth & Devices",
+      "destination": "/settings-section/devices-hardware",
+      "category": "hardware"
+    },
+    {
+      "id": "network-internet",
+      "windows_terms": ["network and internet", "wi-fi", "wifi", "ethernet", "vpn", "proxy", "airplane mode"],
+      "wcos_title": "Network & Firewall",
+      "destination": "/settings-section/network-firewall",
+      "category": "network"
+    },
+    {
+      "id": "sound-settings",
+      "windows_terms": ["sound settings", "volume mixer", "audio devices", "microphone", "speakers"],
+      "wcos_title": "Sound & Power",
+      "destination": "/settings-section/audio-power",
+      "category": "hardware"
+    },
+    {
+      "id": "power-options",
+      "windows_terms": ["power options", "battery", "sleep", "power plan", "screen timeout"],
+      "wcos_title": "Sound & Power",
+      "destination": "/settings-section/audio-power",
+      "category": "hardware"
+    },
+    {
+      "id": "privacy-permissions",
+      "windows_terms": ["privacy", "app permissions", "camera permission", "microphone permission", "telemetry"],
+      "wcos_title": "Privacy & Permissions",
+      "destination": "/settings-section/privacy-updates",
+      "category": "security"
+    },
+    {
+      "id": "accessibility",
+      "windows_terms": ["ease of access", "accessibility", "reduce motion", "high contrast", "magnifier", "large text"],
+      "wcos_title": "Accessibility",
+      "destination": "/settings-section/accessibility",
+      "category": "accessibility"
+    },
+    {
+      "id": "keyboard-shortcuts",
+      "windows_terms": ["keyboard shortcuts", "hotkeys", "snap shortcuts", "window shortcuts"],
+      "wcos_title": "Keyboard Shortcuts",
+      "destination": "/shortcuts-help",
+      "category": "productivity"
+    },
+    {
+      "id": "search-settings",
+      "windows_terms": ["search settings", "search engine", "web search", "indexing options"],
+      "wcos_title": "Search Provider",
+      "destination": "/settings-section/search-provider",
+      "category": "system"
+    },
+    {
+      "id": "task-manager",
+      "windows_terms": ["task manager", "resource monitor", "running processes", "end task", "cpu usage"],
+      "wcos_title": "System Activity & Processes",
+      "destination": "/security-status",
+      "category": "system"
+    },
+    {
+      "id": "disk-management",
+      "windows_terms": ["disk management", "storage", "storage sense", "partitions", "free space"],
+      "wcos_title": "Storage & Partitions",
+      "destination": "/settings-section/devices-hardware",
+      "category": "hardware"
+    },
+    {
+      "id": "event-viewer",
+      "windows_terms": ["event viewer", "system logs", "app activity", "audit log"],
+      "wcos_title": "Security Center — Activity & Receipts",
+      "destination": "/security-status",
+      "category": "security"
+    },
+    {
+      "id": "snipping-tool",
+      "windows_terms": ["snipping tool", "screenshot", "screen capture", "print screen"],
+      "wcos_title": "Screenshot & Capture",
+      "destination": "/shortcuts-help",
+      "category": "productivity"
+    },
+    {
+      "id": "clipboard-history",
+      "windows_terms": ["clipboard history", "win+v", "paste history"],
+      "wcos_title": "Clipboard History",
+      "destination": "/shortcuts-help",
+      "category": "productivity"
+    },
+    {
+      "id": "bitlocker",
+      "windows_terms": ["bitlocker", "disk encryption", "device encryption", "luks"],
+      "wcos_title": "Security Center — Disk Encryption",
+      "destination": "/security-status",
+      "category": "security"
+    },
+    {
+      "id": "compatibility-troubleshooter",
+      "windows_terms": ["compatibility mode", "program compatibility troubleshooter", "run as windows 7", "wine settings"],
+      "wcos_title": "Compatibility Center — Per-App Profiles",
+      "destination": "/compatibility-center",
+      "category": "apps"
+    }
+  ]
+}
