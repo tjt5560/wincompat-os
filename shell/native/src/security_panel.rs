@@ -147,8 +147,15 @@ impl SecurityPanel {
         self.body
             .append(&plain_label("wcos-title", &dm.engine_line));
         if let Some(notice) = local_snapshot_recovery_notice(state) {
-            let banner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let banner = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .accessible_role(gtk::AccessibleRole::Region)
+                .build();
             banner.add_css_class("wcos-tray-card");
+            banner.update_property(&[gtk::accessible::Property::Label(
+                "Security status recovery notice",
+            )]);
             banner.append(&plain_label("wcos-app-name", "Safe fallback active"));
             banner.append(&plain_label("wcos-app-note", notice));
             self.body.append(&banner);
@@ -294,6 +301,36 @@ mod tests {
         let ok_p = dir.join("ok.json");
         fs::write(&ok_p, r#"{"engine": "ready"}"#).unwrap();
         assert_eq!(inspect_snapshot_file(&ok_p), None);
+
+        // Symlink and oversized snapshots must also fail closed with plain-language notices.
+        let sym_p = dir.join("sym.json");
+        std::os::unix::fs::symlink(&ok_p, &sym_p).unwrap();
+        let sym_notice = inspect_snapshot_file(&sym_p).unwrap();
+        assert!(sym_notice.contains("regular file"));
+
+        let big_p = dir.join("big.json");
+        fs::write(&big_p, vec![b' '; (MAX_SNAPSHOT_BYTES + 1) as usize]).unwrap();
+        let big_notice = inspect_snapshot_file(&big_p).unwrap();
+        assert!(big_notice.contains("regular file"));
+
+        let unavail_notice = local_snapshot_recovery_notice(&ClientState::Unavailable).unwrap();
+        assert!(unavail_notice.contains("not reachable"));
+
+        for msg in [
+            inspect_snapshot_file(&dir.join("absent.json")).unwrap(),
+            inspect_snapshot_file(&empty_p).unwrap(),
+            inspect_snapshot_file(&bad_p).unwrap(),
+            sym_notice,
+            big_notice,
+            unavail_notice,
+        ] {
+            for jargon in ["os error", "errno", "EACCES", "ENOENT", "org.freedesktop.DBus", "GDBus", "zbus"] {
+                assert!(
+                    !msg.contains(jargon),
+                    "recovery notice leaked jargon {jargon}: {msg}"
+                );
+            }
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

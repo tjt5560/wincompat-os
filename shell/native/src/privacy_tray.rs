@@ -89,9 +89,10 @@ pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
         };
     };
 
-    let channel_defs: [(&'static str, &'static str); 3] = [
+    let channel_defs: [(&'static str, &'static str); 4] = [
         ("microphone", "Mic"),
         ("camera", "Camera"),
+        ("location", "Location"),
         ("screen_capture", "Screen"),
     ];
 
@@ -400,5 +401,48 @@ mod tests {
         assert_eq!(dark_m.active_badge_hex, "#fbbf24");
         let light_m = PrivacyTrayLayoutMetrics::for_scale(100, Some(Theme::GlassSilk));
         assert_eq!(light_m.active_badge_hex, "#b45309");
+    }
+
+    #[test]
+    fn all_four_channels_including_location_and_keyboard_navigation_work() {
+        let snap = r#"{
+          "schema": "wcos-privacy-indicators-v1",
+          "schema_version": 1,
+          "timestamp_unix": 1700000000,
+          "telemetry_enabled": false,
+          "status": "active",
+          "indicators": {
+            "microphone": {"active": true, "count": 1, "sessions": [{"app_name": "Zoom.exe"}]},
+            "camera": {"active": true, "count": 1, "sessions": [{"app_name": "Webcam.exe"}]},
+            "location": {"active": true, "count": 1, "sessions": [{"app_name": "Maps.exe"}]},
+            "screen_capture": {"active": true, "count": 1, "sessions": [{"app_name": "OBS"}]}
+          }
+        }"#;
+        let badge = parse_snapshot(snap);
+        match &badge {
+            PrivacyBadge::Active {
+                channels,
+                summary,
+                detail,
+            } => {
+                assert_eq!(channels.len(), 4);
+                assert_eq!(summary, "In use: Mic + Camera + Location + Screen");
+                assert!(detail.contains("Mic: Zoom.exe"));
+                assert!(detail.contains("Camera: Webcam.exe"));
+                assert!(detail.contains("Location: Maps.exe"));
+                assert!(detail.contains("Screen: OBS"));
+            }
+            other => panic!("expected Active with 4 channels, got {other:?}"),
+        }
+        let mut focus = PrivacyTrayFocusState::default();
+        assert!(!focus.handle_key(PrivacyTrayNavKey::Down, &badge));
+        assert_eq!(focus.selected_channel, 1);
+        assert!(!focus.handle_key(PrivacyTrayNavKey::Down, &badge));
+        assert_eq!(focus.selected_channel, 2);
+        assert!(!focus.handle_key(PrivacyTrayNavKey::Down, &badge));
+        assert_eq!(focus.selected_channel, 3);
+        assert!(focus.handle_key(PrivacyTrayNavKey::OpenSecurityCenter, &badge));
+        assert!(!focus.handle_key(PrivacyTrayNavKey::Escape, &badge));
+        assert!(!focus.open);
     }
 }
