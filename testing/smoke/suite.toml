@@ -4155,3 +4155,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing", "phase6"]
 timeout = 60
+
+# Host-only staged outside-tester bundle out-of-tree triage-bundle tests (compat/apps/tests/test_tester_bundle_out_of_tree_triage.py).
+[[test]]
+name = "compat.tester-bundle-out-of-tree-triage-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_tester_bundle_out_of_tree_triage.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 45
+
+# Host-only wcos-hw-report Live ISO and recovery parity contract tests (kernel/systemd-image/tests/test_hw_report_live_iso_and_recovery_parity_contract.py).
+[[test]]
+name = "kernel.systemd-image.hw-report-live-iso-and-recovery-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_hw_report_live_iso_and_recovery_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 45
+
+# Host-only diagnostic and triage bundle security contract tests (security/scanner-proto/tests/test_diagnostic_and_triage_bundle_security_contract.py).
+[[test]]
+name = "security.diagnostic-and-triage-bundle-security-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_diagnostic_and_triage_bundle_security_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 45
+
+# Host-only Security Status and privacy indicators contract tests (shell/native/tests/test_security_status_and_privacy_indicators_contract.py).
+[[test]]
+name = "shell.native.security-status-and-privacy-indicators-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_security_status_and_privacy_indicators_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
