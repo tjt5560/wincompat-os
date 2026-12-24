@@ -1787,3 +1787,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+# Unit tests for offline compat_cli.py triage subcommand and known-gap pre-report hints (compat/apps/tests/test_compat_cli_triage.py).
+[[test]]
+name = "compat.compat-cli-triage-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_cli_triage.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only consistency & offline USB flash read-back verification tests across desktop image and Live ISO (installer/tests/test_phase6_image_consistency.py).
+[[test]]
+name = "installer.phase6-image-consistency-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_phase6_image_consistency.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+
+# Headless labwc live test verifying graceful recovery banners and clean fallback on missing, empty, or malformed shell state files (shell/native/tests/test_state_recovery_live.py).
+[[test]]
+name = "shell.native.state-recovery-live"
+cmd = "python3 shell/native/tests/test_state_recovery_live.py 2>&1"
+expect_stdout = ["STATE-RECOVERY-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3", "labwc", "wtype", "strace", "dbus-run-session"]
+tags = ["fast", "shell"]
+timeout = 120
