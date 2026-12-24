@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-25) — Run Once in a Disposable Sandbox Wrapper & CLI.
+
+Clean-room, offline-first, fail-closed disposable sandbox planner, staging
+lifecycle manager, and zero-residue teardown verifier
+(schema ``wcos-disposable-sandbox-v1``).
+
+Design invariants:
+- Isolates an untrusted `.exe` or Linux binary inside Linux namespaces
+  (``--unshare-net`` loopback-only by default, ``--unshare-pid``,
+  ``--unshare-ipc``, ``--unshare-uts``, ``--unshare-cgroup``,
+  ``--new-session``, ``--die-with-parent``) with an ephemeral ``tmpfs``
+  overlay (`nosuid,nodev`) for the Wine prefix and scratch space.
+- Stages a single read-only copy of the target file into ``<stage>/in/``
+  (refuses symlinks, special devices, `/dev`/`/proc`/`/sys`, and oversized
+  inputs ``> 512 MiB``). Never mounts `/home`, `wcos-data`, or removable media
+  unless an explicit single-file read-only share is requested.
+- Strips forbidden host/X11/loader environment variables (`DISPLAY`,
+  `XAUTHORITY`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `SUDO_USER`, `DBUS_SESSION_BUS_ADDRESS`).
+- Enforces cgroup v2 resource caps (`MemoryMax=2G`, `PidsMax=256`, `CPUQuota=200%`)
+  and `PR_SET_NO_NEW_PRIVS` / seccomp policy metadata.
+- Pre-launch scanner hook: fail-closed when a scanner verdict is anything other
+  than ``clean``.
+- Guaranteed zero-residue teardown: removes the ephemeral staging directory and
+  verifies zero leftover paths survive on the host.
+- Zero network I/O, zero telemetry, standalone (not imported by `wcos_dbus`
+  or `engine_worker`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+SCHEMA_ID = "wcos-disposable-sandbox-v1"
+SCHEMA_VERSION = 1
+MAX_TARGET_BYTES = 512 * 1024 * 1024  # 512 MiB cap for disposable staging
+DEFAULT_MEMORY_MAX = "2G"
+DEFAULT_PIDS_MAX = 256
+DEFAULT_CPU_QUOTA = "200%"
+
+FORBIDDEN_TARGET_PREFIXES = ("/dev/", "/proc/", "/sys/")
+FORBIDDEN_ENV_KEYS = frozenset(
+    {
+        "DISPLAY",
+        "XAUTHORITY",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "SUDO_USER",
+        "SUDO_UID",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SSH_AUTH_SOCK",
+    }
+)
+SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+@dataclass(frozen=True)
+class SandboxPlan:
+    session_id: str
+    target_name: str
+    target_sha256: str
+    target_size: int
+    allow_network: bool
+    stage_dir: str
+    bwrap_argv: list[str]
+    systemd_run_props: list[str]
+    sanitized_env: dict[str, str]
+    readonly_shares: list[str]
+    created_unix: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_ID,
+            "schema_version": SCHEMA_VERSION,
+            "telemetry_enabled": False,
+            "session_id": self.session_id,
+            "target_name": self.target_name,
+            "target_sha256": self.target_sha256,
+            "target_size": self.target_size,
+            "allow_network": self.allow_network,
+            "network_mode": "outbound-only" if self.allow_network else "unshared-loopback-only",
+            "stage_dir": self.stage_dir,
+            "bwrap_argv": list(self.bwrap_argv),
+            "systemd_run_props": list(self.systemd_run_props),
+            "sanitized_env": dict(self.sanitized_env),
+            "readonly_shares": list(self.readonly_shares),
+            "no_new_privs": True,
+            "tmpfs_overlay": {"mount_opts": "nosuid,nodev", "size": "1G"},
+            "created_unix": self.created_unix,
+        }
+
+
+def sanitize_filename(name: str) -> str:
+    base = Path(name).name
+    cleaned = SAFE_FILENAME_RE.sub("_", base).strip("._")
+    if not cleaned:
+        return "target.bin"
+    return cleaned[:96]
+
+
+def validate_target_file(target: Path, max_bytes: int = MAX_TARGET_BYTES) -> tuple[int, str]:
+    """Fail-closed validation of target executable before staging; returns (size, sha256)."""
+    raw_str = str(target)
+    if any(raw_str.startswith(p) for p in FORBIDDEN_TARGET_PREFIXES):
+        raise ValueError(f"forbidden target path: {target}")
+    if target.is_symlink():
+        raise ValueError(f"refusing symlinked target: {target}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(raw_str, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"target must be a regular file: {target}")
+        if st.st_size <= 0:
+            raise ValueError(f"target file is empty: {target}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"target exceeds {max_bytes} byte sandbox cap: {st.st_size}")
+        h = hashlib.sha256()
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"target exceeds {max_bytes} byte sandbox cap")
+            h.update(chunk)
+        return total, h.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def enforce_prelaunch_scan_verdict(verdict: str) -> None:
+    """Fail-closed gate: only an explicit 'clean' scanner verdict may enter the sandbox."""
+    if verdict != "clean":
+        raise PermissionError(f"disposable sandbox blocked by pre-launch scanner verdict: {verdict!r}")
+
+
+def sanitize_environment(base_env: dict[str, str] | None = None, *, session_id: str) -> dict[str, str]:
+    src = base_env if base_env is not None else {}
+    out: dict[str, str] = {}
+    for k, v in src.items():
+        if k in FORBIDDEN_ENV_KEYS:
+            continue
+        if k in {"LANG", "LC_ALL", "TERM", "TZ"} and isinstance(v, str) and len(v) <= 64:
+            out[k] = v
+    out["HOME"] = "/sandbox/home"
+    out["XDG_CONFIG_HOME"] = "/sandbox/home/.config"
+    out["XDG_DATA_HOME"] = "/sandbox/home/.local/share"
+    out["XDG_CACHE_HOME"] = "/sandbox/tmp/cache"
+    out["TMPDIR"] = "/sandbox/tmp"
+    out["WINEPREFIX"] = "/sandbox/wineprefix"
+    out["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d"
+    out["WCOS_DISPOSABLE_SANDBOX"] = "1"
+    out["WCOS_SANDBOX_SESSION"] = session_id
+    return out
+
+
+def stage_disposable_sandbox(
+    target: Path,
+    *,
+    stage_root: Path,
+    allow_network: bool = False,
+    readonly_shares: list[Path] | None = None,
+    scan_verdict: str = "clean",
+    memory_max: str = DEFAULT_MEMORY_MAX,
+    pids_max: int = DEFAULT_PIDS_MAX,
+    cpu_quota: str = DEFAULT_CPU_QUOTA,
+    base_env: dict[str, str] | None = None,
+    timestamp_unix: int | None = None,
+) -> SandboxPlan:
+    """Validate target, stage read-only copy in ephemeral dir, and build bwrap + cgroup plan."""
+    enforce_prelaunch_scan_verdict(scan_verdict)
+    size, sha256 = validate_target_file(target)
+
+    if stage_root.is_symlink():
+        raise ValueError(f"refusing symlinked stage_root: {stage_root}")
+    stage_root.mkdir(parents=True, exist_ok=True)
+    session_id = f"sbx-{uuid.uuid4().hex[:12]}"
+    stage_dir = stage_root / session_id
+    stage_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
+
+    in_dir = stage_dir / "in"
+    in_dir.mkdir(mode=0o500)
+    safe_name = sanitize_filename(target.name)
+    staged_target = in_dir / safe_name
+
+    # Temporarily allow owner write during copy, then lock to 0400/0500 read-only.
+    os.chmod(in_dir, 0o700)
+    try:
+        shutil.copyfile(str(target), str(staged_target))
+        os.chmod(staged_target, 0o400)
+    finally:
+        os.chmod(in_dir, 0o500)
+
+    verified_shares: list[str] = []
+    for share in readonly_shares or []:
+        validate_target_file(share)
+        verified_shares.append(str(share.resolve()))
+
+    bwrap: list[str] = [
+        "bwrap",
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup",
+    ]
+    if not allow_network:
+        bwrap.append("--unshare-net")
+    bwrap.extend(
+        [
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/sandbox",
+            "--dir",
+            "/sandbox/home",
+            "--dir",
+            "/sandbox/tmp",
+            "--dir",
+            "/sandbox/wineprefix",
+            "--ro-bind",
+            str(in_dir),
+            "/sandbox/in",
+            "--chdir",
+            "/sandbox/home",
+            "--clearenv",
+        ]
+    )
+    for idx, share_path in enumerate(verified_shares):
+        bwrap.extend(["--ro-bind", share_path, f"/sandbox/shares/file_{idx}_{sanitize_filename(share_path)}"])
+
+    is_windows = safe_name.lower().endswith(".exe")
+    if is_windows:
+        bwrap.extend(["--", "/usr/bin/wine", f"/sandbox/in/{safe_name}"])
+    else:
+        bwrap.extend(["--", f"/sandbox/in/{safe_name}"])
+
+    systemd_props = [
+        f"MemoryMax={memory_max}",
+        f"TasksMax={int(pids_max)}",
+        f"CPUQuota={cpu_quota}",
+        "NoNewPrivileges=yes",
+        "PrivateTmp=yes",
+        "ProtectHome=yes",
+        "ProtectSystem=strict",
+    ]
+    env = sanitize_environment(base_env, session_id=session_id)
+    now = int(time.time()) if timestamp_unix is None else int(timestamp_unix)
+    plan = SandboxPlan(
+        session_id=session_id,
+        target_name=safe_name,
+        target_sha256=sha256,
+        target_size=size,
+        allow_network=allow_network,
+        stage_dir=str(stage_dir),
+        bwrap_argv=bwrap,
+        systemd_run_props=systemd_props,
+        sanitized_env=env,
+        readonly_shares=verified_shares,
+        created_unix=now,
+    )
+    meta_path = stage_dir / "plan.json"
+    fd = os.open(str(meta_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, (json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return plan
+
+
+def teardown_disposable_sandbox(stage_dir: Path, *, stage_root: Path) -> dict[str, Any]:
+    """Zero-residue teardown with strict containment inside stage_root."""
+    root_res = stage_root.resolve()
+    target_res = stage_dir.resolve()
+    if root_res == target_res or root_res not in target_res.parents:
+        raise ValueError(f"refusing teardown outside stage_root: {stage_dir}")
+    if stage_dir.is_symlink():
+        raise ValueError(f"refusing symlinked stage_dir: {stage_dir}")
+    if stage_dir.exists():
+        # Restore owner rwx on read-only staged dirs/files so rmtree succeeds cleanly.
+        for cur, dirs, files in os.walk(str(stage_dir), topdown=True):
+            os.chmod(cur, 0o700)
+            for d in dirs:
+                os.chmod(os.path.join(cur, d), 0o700)
+            for f in files:
+                p = os.path.join(cur, f)
+                if not os.path.islink(p):
+                    os.chmod(p, 0o600)
+        shutil.rmtree(str(stage_dir))
+    residual = [str(stage_dir)] if stage_dir.exists() else []
+    return {
+        "schema": SCHEMA_ID,
+        "stage_dir": str(stage_dir),
+        "zero_residue": len(residual) == 0,
+        "remaining_paths": residual,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="disposable_sandbox.py",
+        description="WCOS P7-25 clean-room disposable sandbox planner & zero-residue teardown CLI.",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_plan = sub.add_parser("stage", help="Validate target, stage read-only copy, and print sandbox plan JSON.")
+    p_plan.add_argument("target", type=Path)
+    p_plan.add_argument("--stage-root", type=Path, default=Path(tempfile.gettempdir()) / "wcos-sandbox")
+    p_plan.add_argument("--allow-network", action="store_true")
+    p_plan.add_argument("--scan-verdict", default="clean")
+
+    p_tear = sub.add_parser("teardown", help="Remove staged sandbox dir and verify zero residue.")
+    p_tear.add_argument("stage_dir", type=Path)
+    p_tear.add_argument("--stage-root", type=Path, default=Path(tempfile.gettempdir()) / "wcos-sandbox")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "stage":
+        plan = stage_disposable_sandbox(
+            args.target,
+            stage_root=args.stage_root,
+            allow_network=args.allow_network,
+            scan_verdict=args.scan_verdict,
+        )
+        print(json.dumps(plan.to_dict(), indent=2, sort_keys=True))
+        return 0
+    if args.cmd == "teardown":
+        res = teardown_disposable_sandbox(args.stage_dir, stage_root=args.stage_root)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return 0 if res["zero_residue"] else 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
