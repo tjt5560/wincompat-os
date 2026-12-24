@@ -2085,3 +2085,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only parity tests verifying documented public extension points (themes, compat reports/profiles, D-Bus security interface, shared settings schema) and versioned contracts have live docs and registered fast tests (testing/phase6/tests/test_deprecation_and_extension_docs_parity.py).
+[[test]]
+name = "testing.phase6.deprecation-extension-docs-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_deprecation_and_extension_docs_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only unit tests for boot-menu A/B rollback entry, safe-mode basic graphics target, and user-data preservation (kernel/systemd-image/tests/test_boot_menu_rollback_and_safe_mode.py).
+[[test]]
+name = "kernel.boot-menu-rollback-safe-mode-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_menu_rollback_and_safe_mode.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only unit tests for offline Windows app search synonyms, top-3 findability, and plain-language compatibility help topics (compat/apps/tests/test_compat_search_and_help_topics.py).
+[[test]]
+name = "compat.search-help-topics-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_search_and_help_topics.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only unit tests for shared shell/installer settings schema validation, progressive disclosure (<=3 steps), shared dialog components, and neutral search choice (shell/native/tests/test_settings_schema_and_dialog_components.py).
+[[test]]
+name = "shell.native.settings-schema-dialog-components-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_settings_schema_and_dialog_components.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
