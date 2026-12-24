@@ -502,6 +502,13 @@ linux    /EFI/wcos/bzImage-wcos-$slot
 options  $opt
 EOF
 done
+sudo tee "$T/safe-wcos.conf" >/dev/null <<EOF
+title    WCOS Safe Mode (basic graphics, Linux $KVER)
+sort-key wcos-safe
+version  0
+linux    /EFI/wcos/bzImage-wcos-a
+options  $CMDLINE wcos.mode=safe wcos.safe_mode=1 wcos.graphics=basic wcos.offline=1 nomodeset
+EOF
 sudo truncate -s "${ESP_MB}M" "$T/esp.img"
 sudo chroot "$DIR" sh -euc '
   cd /tmp/wcos-esp
@@ -515,6 +522,7 @@ sudo chroot "$DIR" sh -euc '
   mcopy -i esp.img loader.conf ::/loader/loader.conf
   mcopy -i esp.img "wcos-a+3.conf" "::/loader/entries/wcos-a+3.conf"
   mcopy -i esp.img "wcos-b+3.conf" "::/loader/entries/wcos-b+3.conf"
+  mcopy -i esp.img "safe-wcos.conf" "::/loader/entries/safe-wcos.conf"
   mdir -i esp.img -/ ::'
 sudo mv "$T/esp.img" "$ESP_PART"; sudo rm -rf "$T"
 

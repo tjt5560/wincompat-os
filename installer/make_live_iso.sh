@@ -168,6 +168,7 @@ LOADER_EOF
 
 TRY_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=try wcos.offline=1 quiet loglevel=3"
 INSTALL_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=install wcos.offline=1 quiet loglevel=3"
+SAFE_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=safe wcos.safe_mode=1 wcos.graphics=basic wcos.offline=1 nomodeset quiet loglevel=3"
 
 cat <<TRY_EOF > "$ESP_STAGE/loader/entries/wcos-try.conf"
 title   Try WCOS without installing
@@ -184,6 +185,14 @@ linux   /EFI/wcos/bzImage-wcos
 initrd  /EFI/wcos/initramfs.cpio.gz
 options ${INSTALL_CMDLINE}
 INST_EOF
+
+cat <<SAFE_EOF > "$ESP_STAGE/loader/entries/wcos-safe.conf"
+title   WCOS Safe Mode (basic graphics)
+version ${VERSION}
+linux   /EFI/wcos/bzImage-wcos
+initrd  /EFI/wcos/initramfs.cpio.gz
+options ${SAFE_CMDLINE}
+SAFE_EOF
 
 sha256_of() {
   sha256sum "$1" | awk '{print $1}'
@@ -242,14 +251,14 @@ WINE_TUNE_EOF
 MANIFEST_PATH="$ISO_ROOT/live/WCOS_LIVE_MANIFEST.json"
 python3 - "$MANIFEST_PATH" "$VERSION" "$ISO_NAME" "$ESP_MB" "$TIMEOUT_SEC" \
   "$KERNEL_SHA" "$KERNEL_SIZE" "$INITRD_SHA" "$INITRD_SIZE" "$EFI_SHA" "$EFI_SIZE" \
-  "$SQUASHFS_SHA" "$SQUASHFS_SIZE" "$BUNDLE_PRESENT" "$TRY_CMDLINE" "$INSTALL_CMDLINE" <<'PY'
+  "$SQUASHFS_SHA" "$SQUASHFS_SIZE" "$BUNDLE_PRESENT" "$TRY_CMDLINE" "$INSTALL_CMDLINE" "$SAFE_CMDLINE" <<'PY'
 import json, sys
 from pathlib import Path
 
 (
     out_path, version, iso_name, esp_mb, timeout_sec,
     k_sha, k_sz, i_sha, i_sz, e_sha, e_sz,
-    sq_sha, sq_sz, bundle_present, try_cmd, inst_cmd,
+    sq_sha, sq_sz, bundle_present, try_cmd, inst_cmd, safe_cmd,
 ) = sys.argv[1:]
 
 doc = {
@@ -273,6 +282,12 @@ doc = {
             "title": "Install WCOS",
             "default": False,
             "options": inst_cmd,
+        },
+        {
+            "id": "wcos-safe.conf",
+            "title": "WCOS Safe Mode (basic graphics)",
+            "default": False,
+            "options": safe_cmd,
         },
     ],
     "artifacts": {
@@ -370,6 +385,7 @@ mcopy -i "$EFI_IMG" "$INITRAMFS" ::/EFI/wcos/initramfs.cpio.gz
 mcopy -i "$EFI_IMG" "$ESP_STAGE/loader/loader.conf" ::/loader/loader.conf
 mcopy -i "$EFI_IMG" "$ESP_STAGE/loader/entries/wcos-try.conf" ::/loader/entries/wcos-try.conf
 mcopy -i "$EFI_IMG" "$ESP_STAGE/loader/entries/wcos-install.conf" ::/loader/entries/wcos-install.conf
+mcopy -i "$EFI_IMG" "$ESP_STAGE/loader/entries/wcos-safe.conf" ::/loader/entries/wcos-safe.conf
 
 # Deterministic SHA256SUMS inside /live/.
 (

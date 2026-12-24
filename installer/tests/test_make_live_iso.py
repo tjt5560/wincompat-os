@@ -61,19 +61,28 @@ class TestMakeLiveIso(unittest.TestCase):
         self.assertTrue(manifest["hybrid_gpt_uefi"])
         self.assertGreaterEqual(manifest["esp_size_mib"], 64)
         titles = [e["title"] for e in manifest["boot_entries"]]
-        self.assertEqual(titles, ["Try WCOS without installing", "Install WCOS"])
+        self.assertEqual(
+            titles,
+            [
+                "Try WCOS without installing",
+                "Install WCOS",
+                "WCOS Safe Mode (basic graphics)",
+            ],
+        )
         self.assertIn("rootfs_squashfs", manifest["artifacts"])
 
         loader = (stage / "esp-stage" / "loader" / "loader.conf").read_text(encoding="utf-8")
         try_cfg = (stage / "esp-stage" / "loader" / "entries" / "wcos-try.conf").read_text(encoding="utf-8")
         inst_cfg = (stage / "esp-stage" / "loader" / "entries" / "wcos-install.conf").read_text(encoding="utf-8")
+        safe_cfg = (stage / "esp-stage" / "loader" / "entries" / "wcos-safe.conf").read_text(encoding="utf-8")
         self.assertIn("default wcos-try.conf", loader)
         self.assertIn("editor no", loader)
         self.assertIn("wcos.mode=try wcos.offline=1", try_cfg)
         self.assertIn("wcos.mode=install wcos.offline=1", inst_cfg)
+        self.assertIn("wcos.mode=safe wcos.safe_mode=1 wcos.graphics=basic wcos.offline=1 nomodeset", safe_cfg)
 
         # Clean-room check: no bot names or network URLs in generated configs/manifest.
-        combined = loader + try_cfg + inst_cfg + p.stdout
+        combined = loader + try_cfg + inst_cfg + safe_cfg + p.stdout
         for forbidden in ("Kernel", "a Shell team", "Compat", "Security", "Testing", "http://", "https://"):
             self.assertNotIn(forbidden, combined)
 
