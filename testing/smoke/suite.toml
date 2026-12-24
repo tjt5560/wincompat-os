@@ -2665,3 +2665,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying compat/launcher/guest/child-start/README.md, testing/regression/RUN_20261222-box-tcg-signoff-23of24.md, and docs/research/DIFFERENTIATORS.md against compat/launcher/ and compat/apps/corpus.toml (compat/launcher/tests/test_child_start_and_regression_signoff_parity.py).
+[[test]]
+name = "compat.child-start-regression-signoff-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_child_start_and_regression_signoff_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying security/M2_M4_ROADMAP.md, security/scanner-proto/{README,VERDICT_FORMAT,guest/README}.md, and docs/research/security-references.md against security/scanner-proto/ and security/rust-verifier/ (security/scanner-proto/tests/test_security_docs_and_verdict_format_parity.py).
+[[test]]
+name = "security.docs-verdict-format-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_docs_and_verdict_format_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30

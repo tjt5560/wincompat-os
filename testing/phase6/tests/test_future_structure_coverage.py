@@ -47,6 +47,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.gpu-tier-wayland-pe-coverage-parity-unit",
         "compat.wine-bringup-gaps-d0006-parity-unit",
         "compat.compat-center-status-reporting-parity-unit",
+        "compat.child-start-regression-signoff-parity-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -75,6 +76,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.firewall-updates-precompiled-rules-parity-unit",
         "security.installer-trust-architecture-verify-hooks-parity-unit",
         "security.core-decisions-ipc-benchmark-parity-unit",
+        "security.docs-verdict-format-parity-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
