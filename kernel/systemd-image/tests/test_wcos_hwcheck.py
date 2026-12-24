@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline unit tests for wcos-hwcheck.py and hwcheck-test.sh using synthetic /sys /proc /dev fixtures."""
 
 from __future__ import annotations

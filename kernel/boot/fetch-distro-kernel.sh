@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Fallback kernel for the boot smoke test: extract Debian's prebuilt
 # linux-image-amd64 (no build needed). Output: kernel/boot/work/vmlinuz-distro
 # plus binfmt_misc.ko (it is a module in Debian's config, built-in in ours).

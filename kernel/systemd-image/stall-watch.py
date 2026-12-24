@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Stall watcher for run-uefi-qemu.sh (QEMU_STALL_SECS). Usage: stall-watch.py SOCK LOG SECS MAX OUT
 If LOG has not changed for SECS seconds, append the HMP state ("info status", "info registers -a")
 to OUT and send system_reset, at most MAX times. Stdlib only; ends with its parent script."""

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Refuse to package or publish an image that is marked as test-only.
 
 The desktop image signs in without a password, so it must never go into a preview or release

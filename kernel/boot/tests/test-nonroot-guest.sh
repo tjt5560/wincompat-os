@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Static + local checks for the non-root Wine guest (Phase 1 exit 2). No QEMU, no sudo.
 # 1) guest init drops to wcos-app with setpriv; 2) the test script prints the Testing contract line
 # and no longer hard-codes /root; 3) the root-side binfmt_misc FIFO server and the test's bm_write

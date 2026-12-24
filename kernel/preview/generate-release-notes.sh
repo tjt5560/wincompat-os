@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Generate publish-ready Markdown release notes for WCOS VM Image Preview archives.
 # Zero sudo, read-only on inputs. Verifies each archive's .sha256 sidecar and
 # reads MANIFEST.json from inside each archive.

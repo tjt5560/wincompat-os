@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Zero-sudo headless virtio-gpu / DRM / KMS / evdev probe for WCOS systemd UEFI images.
 #
 # Boots a throwaway qcow2 overlay of wcos-systemd.img in QEMU with

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Install packages missing from an existing rootfs tree (idempotent). build-rootfs.sh keeps a cached
 # tree (marked .complete) and skips mmdebstrap, so packages added to PKGS later are installed here.
 # Usage: ensure-pkgs.sh ROOTFS_DIR "pkg1,pkg2,..."   (Debian names, arch qualifiers allowed). Needs sudo.

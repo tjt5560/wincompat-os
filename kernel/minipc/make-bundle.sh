@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Build the WCOS mini PC transfer bundle in kernel/minipc/work/bundle/ (git-ignored).
 # Contents: bzImage-wcos (real file, not the symlink), initramfs.cpio.gz,
 # rootfs-wine.ext4.zst (zstd -T0 -10), blank 64 MiB results.tar, SHA256SUMS (compressed and

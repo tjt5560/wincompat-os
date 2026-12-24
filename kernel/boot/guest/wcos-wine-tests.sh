@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Wine bring-up and app-corpus tests, run inside the WCOS guest (PID 1 = wcos-guest-init).
 # Every step prints a "WCOS-WINE:" marker with its result and wall time (seconds); per-app checks
 # print "WCOS-WINE: CHECK <name> PASS|FAIL" and the run ends with

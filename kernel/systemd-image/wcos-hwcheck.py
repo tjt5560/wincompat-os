@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS hardware preflight & GPU-tier classifier.
 
 Inspects CPU baseline (x86-64-v2 flags), RAM, disk, UEFI/Secure Boot, TPM2,

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline check for CONFIG_DM_VERITY_VERIFY_ROOTHASH_SIG_FORCE (new in Linux 7.4).
 
 Kconfig silently drops an option whose symbol or dependencies are missing, so a fragment that asks

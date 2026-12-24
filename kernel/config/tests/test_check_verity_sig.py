@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline unit tests for check_verity_sig.py and its use in build-kernel.sh (no kernel build)."""
 
 from __future__ import annotations

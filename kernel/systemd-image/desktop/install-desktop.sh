@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Adds the testing-only desktop session to a prepared Wine rootfs (docs/design-notes/DN-0002-desktop-image.md).
 # Called by build-image.sh when WCOS_DESKTOP=1, after the accounts exist.
 # Usage: install-desktop.sh --packages     print the extra Debian packages, comma-separated

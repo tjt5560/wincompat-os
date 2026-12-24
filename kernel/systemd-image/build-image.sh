@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Build the WCOS systemd UEFI guest image: Debian (official mirror) + systemd/udev as PID 1,
 # systemd-boot on a GPT ESP, our own kernel (kernel/boot/work/bzImage-wcos, built-in drivers,
 # no initramfs, no modules), i6300esb hardware watchdog via systemd, ramoops/pstore, two

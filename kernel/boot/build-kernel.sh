@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Build a WCOS kernel: kernel.org stable + x86_64_defconfig + kernel/config/wcos.config
 # (+ optional extra --config-fragment files and optional --with-modules).
 # Output: kernel/boot/work/bzImage-wcos  (work/ is gitignored)

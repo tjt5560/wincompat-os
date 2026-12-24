@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Fast offline unit tests for kernel/preview/package-vm-preview.sh and run-wcos-vm.sh.
 # Runs entirely as a normal user (no sudo, no KVM, no network).
 set -uo pipefail

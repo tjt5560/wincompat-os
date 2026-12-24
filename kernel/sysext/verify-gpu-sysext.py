@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Verify an ABI-locked WCOS GPU systemd-sysext artifact (ext4 .raw or directory).
 
 Zero-sudo: inspects ext4 .raw images via debugfs without mounting.

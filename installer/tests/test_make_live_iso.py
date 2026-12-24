@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Host-only tests for installer/make_live_iso.sh (Phase 5 UEFI hybrid Live ISO)."""
 from __future__ import annotations
 

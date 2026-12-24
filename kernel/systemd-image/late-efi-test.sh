@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boots a copy of the systemd image whose EFI partition stays hidden from systemd, so that the first wait for
 # /efi times out (90 s). Not root: the hiding rule is written into the copy with debugfs. Three QEMU boots.
 #   late:  the partition appears at 130 s. The healthy boot must still be marked good.

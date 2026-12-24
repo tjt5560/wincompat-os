@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Diagnostics for Wine bring-up (selected with kernel parameter wcos.diag=1).
 export HOME=/root WINEPREFIX=/root/.wine
 echo "WCOS-DIAG: start"

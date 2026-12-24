@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Install the WCOS guest pieces into a Wine rootfs tree (idempotent). Called by build-rootfs.sh on
 # kernel/boot/work/rootfs-wine; tests run it on a separate scratch copy. Needs sudo.
 # Usage: install-guest.sh ROOTFS_DIR   (env WORK: dir holding apps/ and app-cache/, default kernel/boot/work)

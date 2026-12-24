@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boot smoke test: build initramfs, boot in QEMU, assert markers. Log in work/boot-<kernel>.log
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"

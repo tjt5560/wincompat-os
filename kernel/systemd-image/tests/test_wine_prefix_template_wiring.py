@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline unit tests for wiring /usr/share/wcos/wine-prefix-template into wcos-systemd-wine.img.
 No QEMU, no root, no image needed. Prints 'test_wine_prefix_template_wiring: N passed, M failed'.
 Optional: WCOS_WINE_IMAGE=<img> also checks the template inside a built image via debugfs (no sudo)."""

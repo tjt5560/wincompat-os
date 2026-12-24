@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fast offline unit tests for virtio-gpu-test.sh and gpu_timing_probe.py."""
 
 from __future__ import annotations

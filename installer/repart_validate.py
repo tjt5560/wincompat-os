@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Clean-room systemd-repart A/B partition layout validator and dry-run GPT simulator.
 
 Validates WCOS Phase 5 systemd-repart drop-in definitions (ESP + System Slot A +

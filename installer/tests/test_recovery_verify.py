@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Host-only unit tests for Phase 5 Exit 5 power-loss recovery & live-USB layout prep.
 
 Run with:

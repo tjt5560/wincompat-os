@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fast offline unit tests for kernel/systemd-image/power-loss-test.sh."""
 
 from __future__ import annotations

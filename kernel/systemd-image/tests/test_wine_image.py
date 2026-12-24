@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Static host checks for the WCOS_WINE=1 systemd image variant (build-image.sh + wine/).
 No QEMU, no root, no image needed. Prints 'test_wine_image: N passed, M failed'.
 Optional: WCOS_WINE_IMAGE=<img> also checks a built image read-only with debugfs (no sudo)."""

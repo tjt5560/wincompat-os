@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Build a clean-room, offline UEFI El Torito + GPT hybrid Live ISO for WCOS.
 #
 # Output defaults to git-ignored <box>/wcos-efi-build/live-iso/wcos-live-x86_64.iso

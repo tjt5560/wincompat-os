@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Build the WCOS Wine guest root filesystem: Debian trixie (amd64 + i386 multiarch) with the
 # distribution's Wine 10 packages, Xvfb and screenshot tools, plus the WCOS guest test init.
 # The Wine checks run as the unprivileged account wcos-app (uid 1001), see install-guest.sh.

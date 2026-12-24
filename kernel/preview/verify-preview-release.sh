@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Preflight release verifier for WCOS VM preview bundles and archives (.tar.zst / .tar.gz).
 # Zero sudo, read-only on inputs. Verifies archive .sha256 sidecars, safe tar paths,
 # bundle cleanliness, SHA256SUMS, MANIFEST.json schema, and Linux/Windows launchers.

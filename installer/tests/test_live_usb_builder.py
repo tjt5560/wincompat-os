@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Host-only unit tests for Phase 5 offline Live-USB builder, unattended install & A/B rollback.
 
 Run with:

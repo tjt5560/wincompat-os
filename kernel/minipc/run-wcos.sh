@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Run the WCOS boot test or Wine boot test from the mini PC bundle on a Linux host (for example
 # WSL2 on the test mini PC (test-pc), with KVM through nested virtualization), or on the shared box (TCG).
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boot a packaged WCOS UEFI preview VM image in QEMU without root/sudo.
 # Never modifies the base image: each run uses a per-run qcow2 overlay and a
 # private copy of OVMF_VARS (unless --persist DIR is passed).

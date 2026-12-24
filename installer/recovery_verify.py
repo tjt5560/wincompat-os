@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS Phase 5 Exit 5 power-loss / crash-injection recovery & live-USB layout prep.
 
 Verifies Installer M1 Criterion 15 ("Installer power-loss injection at every phase

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Zero-sudo power-loss / crash-recovery test for WCOS systemd UEFI images.
 #
 # 1. Creates a temporary persistent qcow2 overlay + private OVMF_VARS copy on top

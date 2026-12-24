@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Let the wcos-users group read the security status in a built root folder (DN-0001).
 
 systemd-sysusers picks the group's number, so it is looked up in ROOTFS/etc/group and written to

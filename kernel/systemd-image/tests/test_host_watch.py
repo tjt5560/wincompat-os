@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """host-watch.py against a stand-in process named qemu-system-test. No QEMU, no root."""
 import os
 import pathlib

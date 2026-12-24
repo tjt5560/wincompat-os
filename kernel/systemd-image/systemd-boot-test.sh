@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # systemd UEFI guest test: boot work/wcos-systemd.img via run-uefi-qemu.sh and check the markers
 # printed by wcos-selftest.service on the serial console. Log: $QEMU_LOG (default work/systemd-boot-test.log, flocked)
 # Usage: systemd-boot-test.sh [--extra-units DIR]

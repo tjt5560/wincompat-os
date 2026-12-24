@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Pre-populate a read-only Wine prefix template inside a rootfs tree at
 # /usr/share/wcos/wine-prefix-template (root-owned, mode a+rX,go-w), stamped with
 # `wine --version` in .wcos-template-version. Byte-identical builtin DLLs under

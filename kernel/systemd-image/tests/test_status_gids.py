@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """The image build gives wcos-users, and only that group, access to the security status. No root, no image."""
 import json
 import pathlib

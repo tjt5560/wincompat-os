@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-efi-ready with stand-in mountpoint and systemctl commands, and its wiring. No root, no QEMU."""
 import pathlib
 import subprocess

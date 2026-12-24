@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Static checks for A/B boot slots and boot assessment on the systemd image (Phase 1 exit 5):
 loader entries, systemd-bless-boot wiring, the boot health check and the rollback test variant.
 No QEMU, no root. Prints 'test_bless: N passed, M failed'."""

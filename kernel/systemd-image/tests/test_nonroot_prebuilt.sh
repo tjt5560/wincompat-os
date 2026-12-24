@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Fast offline unit tests verifying that ab-rollback-test.sh and wine-boot-test.sh
 # run without sudo or mmdebstrap when prebuilt images are present, and cleanly SKIP
 # (exit 77) when images are missing and sudo/mmdebstrap are unavailable.

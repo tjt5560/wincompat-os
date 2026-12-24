@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS Phase 5 fail-closed dry-run installer pipeline and dual-boot preflight.
 
 Wires together:

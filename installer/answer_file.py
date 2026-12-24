@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS Phase 5 unattended answer-file validator and package allow-list gate.
 
 Implements Installer M1 criteria 9 (unattended mode), 11-13 (offline local

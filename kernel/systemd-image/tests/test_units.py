@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Static checks for the systemd image's app slice, app account and boot firewall
 (Phase 1 exits 3 and 4). No QEMU, no root. Prints 'test_units: N passed, M failed'."""
 import configparser, os, re, shutil, subprocess, sys, tempfile

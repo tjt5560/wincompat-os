@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline dry-run unit tests for kernel/boot/build-kernel.sh (no kernel rebuild)."""
 
 from __future__ import annotations

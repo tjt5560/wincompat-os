@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline unit tests for kernel/config/gpu-hardware.config and kernel/sysext/*."""
 
 from __future__ import annotations

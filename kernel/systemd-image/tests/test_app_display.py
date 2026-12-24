@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-app-display: the restricted socket is published only when it is really restricted (DN-0003).
 
 Most tests use a small stand-in compositor. One uses the real labwc, headless, and is skipped without it.

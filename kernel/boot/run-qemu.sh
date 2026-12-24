@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boot a kernel + the WCOS initramfs in QEMU, serial console on stdio.
 # Usage: run-qemu.sh [kernel-image]   (default: work/bzImage-wcos, else work/vmlinuz-distro)
 # Env: INITRD (default work/initramfs.cpio.gz; work/initramfs-distro.cpio.gz for vmlinuz-distro),

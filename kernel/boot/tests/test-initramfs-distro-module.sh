@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # No-QEMU test: initramfs-distro.cpio.gz (used only by boot.qemu.distro-kernel) carries exactly one
 # binfmt_misc.ko, under lib/modules/<V>/, where V == the module's vermagic == vmlinuz-distro's version.
 # Fails on any version mismatch. Exit: 0 pass, 1 fail, 77 skipped (distro kernel or image not built).

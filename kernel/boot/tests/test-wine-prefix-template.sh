@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Unit test for the read-only Wine prefix template scripts and runtime copy/fallback logic
 # (no sudo or QEMU needed).
 set -uo pipefail

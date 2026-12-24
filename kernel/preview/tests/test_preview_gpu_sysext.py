@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline unit tests for opt-in GPU systemd-sysext metadata & lockstep verification
 in kernel/preview/package-vm-preview.sh and kernel/preview/verify-preview-release.sh.
 

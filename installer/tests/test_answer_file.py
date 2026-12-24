@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Host-only unit tests for WCOS Phase 5 unattended answer-file validator & package allow-list.
 
 Covers Installer M1 criteria 9, 11-14, and 17 plus ADR-0005 privacy defaults.

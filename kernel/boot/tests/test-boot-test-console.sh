@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # No-QEMU test for boot-test.sh's console regression check (stale binfmt_misc.ko messages).
 # Copies boot-test.sh into a temp dir with fake build-initramfs.sh and run-qemu.sh.
 set -uo pipefail

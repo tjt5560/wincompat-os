@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # No-QEMU test: boot-test.sh echoes run-qemu.sh's 'initrd <path> sha256 <sha>' line (stderr, captured in
 # the log) to stdout, so smoke.py can record which initramfs was booted.
 # Copies boot-test.sh into a temp dir with fake build-initramfs.sh and run-qemu.sh.

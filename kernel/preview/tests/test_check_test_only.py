@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Packaging must refuse an image marked test-only. Offline, no root, no QEMU boot."""
 import hashlib
 import json

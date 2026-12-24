@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # No-QEMU regression test: the initramfs must never load a kernel module built for a different kernel.
 # A Debian binfmt_misc.ko loaded on the WCOS kernel printed "module binfmt_misc: .gnu.linkonce.this_module
 # section size must match ..." into the serial console and split other lines. The Debian test kernel still

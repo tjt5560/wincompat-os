@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Host-only unit tests for WCOS Phase 5 dry-run installer pipeline & dual-boot preflight.
 
 Wires together repart_validate.py, answer_file.py, and installer_image_verify.py

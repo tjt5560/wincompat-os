@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Build an ABI-locked systemd-sysext image for optional WCOS NVIDIA GPU drivers.
 
 Design reference: docs/kernel/GPU_DRIVER_PACKAGING.md (Section 4 & 5).

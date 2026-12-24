@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # No-QEMU test for kernel/minipc/run-wcos.sh. A fake qemu-system-x86_64 and a fake pgrep are put on
 # PATH, so no emulator is ever started. Checks:
 #   1. the QEMU guard decides from pgrep's OUTPUT: exit 0 with empty output runs, any output refuses

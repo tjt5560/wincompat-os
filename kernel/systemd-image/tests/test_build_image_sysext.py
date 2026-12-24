@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline unit tests for opt-in --with-gpu-sysext wiring in build-image.sh.
 
 Zero sudo, zero QEMU, zero image rebuilds.

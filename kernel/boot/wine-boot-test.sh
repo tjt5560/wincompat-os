@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boot the WCOS kernel with the Debian+Wine root filesystem in QEMU and run the Wine bring-up
 # tests (kernel/boot/guest/wcos-wine-tests.sh). The rootfs is used with -snapshot, so every run
 # starts from the same clean image. When rootfs-wine.ext4 (or WINE_IMG) is already present, this

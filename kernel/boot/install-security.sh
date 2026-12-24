@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Install Security's scan broker files into a guest rootfs tree, copied unchanged from
 # security/scanner-proto/ (owned by Security; never edited here). Used by kernel/boot/install-guest.sh
 # (rootfs-wine) and kernel/systemd-image/build-image.sh. Idempotent. Needs sudo.

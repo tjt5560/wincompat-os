@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Testing-only desktop image (DN-0002): build options, session unit and the placeholder shell.
 
 No root, no image, no QEMU. The placeholder is drawn on a real headless labwc, or skipped without it."""

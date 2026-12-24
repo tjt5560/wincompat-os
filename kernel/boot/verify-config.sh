@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Check that every CONFIG_ line of the WCOS fragment made it into a final .config,
 # and that every LSM named in CONFIG_LSM has its option built in (=y).
 set -uo pipefail

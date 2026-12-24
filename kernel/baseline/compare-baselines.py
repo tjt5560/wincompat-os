@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Compare one or more wcos.hardware_baseline.v1 JSON measurements and emit a Markdown report.
 
 Usage:

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Checks for the firewall ReadWritePaths fix, the self-test verdict gating and the test-only
 guest-unit injection hook (kernel/systemd-image). No QEMU. Prints 'test_gate: N passed, M failed'."""
 import configparser, glob, os, re, shutil, subprocess, sys, tempfile

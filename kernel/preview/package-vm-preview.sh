@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Package a WCOS UEFI VM image into a reproducible, self-contained tester preview bundle.
 # Produces a directory containing:
 #   - wcos-<variant>.qcow2  (compressed qcow2 converted from the raw image, or raw with --raw)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boot the systemd UEFI guest image in QEMU: q35, TCG, OVMF (pflash), systemd-boot, i6300esb.
 # Test runs never modify the base image: each run gets a qcow2 overlay and its own OVMF_VARS copy
 # in work/run-*/ (deleted afterwards unless KEEP_RUN=1). Serial console goes to QEMU_LOG.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Records why a guest stopped, for run-uefi-qemu.sh. Usage: host-watch.py MARKER LOG OUT [SOCK]
 Samples the QEMU process whose command line contains MARKER once a second and writes to OUT only when something is odd:
   GAP    this recorder itself didn't run, or the wall clock moved: the whole machine was paused or its clock was set

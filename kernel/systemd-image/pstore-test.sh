@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # pstore round trip (stretch): boot with a tiny flag disk (virtio serial "wcospstore"); the
 # selftest arms a marker and triggers a panic with sysrq-c; the kernel reboots (panic=5) inside
 # the same QEMU process (RAM, and so ramoops, survives a warm reset) and the second boot must

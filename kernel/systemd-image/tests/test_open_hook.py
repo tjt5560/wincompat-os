@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """open-hook-compare: the C helper builds and runs without a hook, and the guest summary is right. No root, no QEMU."""
 import importlib.machinery
 import importlib.util

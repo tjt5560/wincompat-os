@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Zero-sudo QEMU check for wcos-hwcheck.py on wcos-systemd.img.
 #
 # Injects wcos-hwcheck.py and wcos-hwcheck-probe.service via wcos-extra-units

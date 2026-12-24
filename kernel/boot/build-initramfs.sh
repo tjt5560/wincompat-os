@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Build the WCOS M0 initramfs: static busybox + static wcos-peload + PE fixtures.
 # /init registers a binfmt_misc handler for MZ files so Windows .exe files can
 # be executed directly, runs them, prints markers, and powers off.

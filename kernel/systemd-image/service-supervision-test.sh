@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Zero-sudo supervised-service crash & hang reliability test for WCOS systemd UEFI images.
 #
 # Injects a clean-room Type=notify supervised broker (wcos-secd-broker.service,

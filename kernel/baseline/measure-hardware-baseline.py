@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Measure WCOS boot time, idle RAM, and disk footprint against the roadmap's
 proposed minimum hardware target (docs/roadmap/PHASES.md).
 
