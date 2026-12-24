@@ -3875,3 +3875,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only Phase 7 Compat/Shell P7-36/P7-38 schema parity contract tests (compat/apps/tests/test_phase7_shell_schema_parity_contract.py).
+[[test]]
+name = "compat.phase7-shell-schema-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_shell_schema_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30

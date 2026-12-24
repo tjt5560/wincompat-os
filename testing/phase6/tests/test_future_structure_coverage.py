@@ -72,6 +72,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.phase7-wave5-unit",
         "compat.phase7-setup-and-controller-e2e-contract-unit",
         "compat.phase7-setup-manifest-conflicts-contract-unit",
+        "compat.phase7-shell-schema-parity-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
