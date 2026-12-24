@@ -71,6 +71,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.phase7-wave4-unit",
         "compat.phase7-wave5-unit",
         "compat.phase7-setup-and-controller-e2e-contract-unit",
+        "compat.phase7-setup-manifest-conflicts-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -148,6 +149,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.phase7-wave5-nearby-archive-and-phone-link-unit",
         "security.phone-link-unit",
         "security.phase7-security-signoff-contract-unit",
+        "security.phase7-lan-services-default-off-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (

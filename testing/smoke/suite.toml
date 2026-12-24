@@ -3836,22 +3836,22 @@ requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
 
-[[tests]]
+# Host-only Phase 7 P7-32/P7-41 offline-first, zero-telemetry, LAN-only default-off contract tests (security/scanner-proto/tests/test_phase7_lan_services_default_off_contract.py).
+[[test]]
 name = "security.phase7-lan-services-default-off-contract-unit"
-description = "Phase 7 P7-32/P7-41 offline-first, zero-telemetry, LAN-only default-off contract tests"
-command = ["python3", "-W", "error::ResourceWarning", "-m", "unittest", "-v", "security/scanner-proto/tests/test_phase7_lan_services_default_off_contract.py"]
-timeout = 60
-tags = ["security", "fast"]
-expect_exit = 0
-expect_output = ["OK"]
-forbid_output = ["FAILED", "Traceback"]
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase7_lan_services_default_off_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
 
-[[tests]]
+# Host-only Phase 7 P7-38 setup_manifest multi-app corpus conflict-handling contract tests (compat/apps/tests/test_phase7_setup_manifest_conflicts_contract.py).
+[[test]]
 name = "compat.phase7-setup-manifest-conflicts-contract-unit"
-description = "Phase 7 P7-38 setup_manifest multi-app corpus conflict-handling and P7-21/P7-22 preservation contract tests"
-command = ["python3", "-W", "error::ResourceWarning", "-m", "unittest", "-v", "compat/apps/tests/test_phase7_setup_manifest_conflicts_contract.py"]
-timeout = 60
-tags = ["compat", "fast"]
-expect_exit = 0
-expect_output = ["OK"]
-forbid_output = ["FAILED", "Traceback"]
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_setup_manifest_conflicts_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
