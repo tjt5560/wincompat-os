@@ -4,6 +4,7 @@
 
 Zero network imports. Runs compat_gate.py before staging, emits:
   - compat_center.json       (verified copy)
+  - HOW_TO_REPORT_APP_COMPAT.md (offline guide for testing and reporting app compatibility)
   - QUICKSTART.md            (10-minute plain-language Live-USB Tester Quickstart)
   - TESTER_COMPAT_GUIDE.md   (clean-room plain-language tester guide, zero PII/hostnames)
   - compat_cli.py            (self-contained offline search/check/report CLI)
@@ -35,11 +36,13 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CORPUS = REPO_ROOT / "compat" / "apps" / "corpus.toml"
 DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
 DEFAULT_STATUS_DOC = REPO_ROOT / "docs" / "compat" / "COMPATIBILITY_STATUS.md"
+DEFAULT_REPORT_GUIDE = REPO_ROOT / "docs" / "compat" / "HOW_TO_REPORT_APP_COMPAT.md"
 DEFAULT_COMPAT_CLI = REPO_ROOT / "compat" / "apps" / "compat_cli.py"
 DEFAULT_COMPAT_REPORT = REPO_ROOT / "compat" / "apps" / "compat_report.py"
 DEFAULT_INSTALLER_PREFLIGHT = REPO_ROOT / "compat" / "launcher" / "installer_preflight.py"
 
 BUNDLE_PAYLOAD_FILES = (
+    "HOW_TO_REPORT_APP_COMPAT.md",
     "QUICKSTART.md",
     "TESTER_COMPAT_GUIDE.md",
     "compat_center.json",
@@ -215,6 +218,7 @@ def stage_tester_bundle(
     cc_bytes = _read_regular_bytes(compat_center_path, "compat_center.json")
     cc_data = json.loads(cc_bytes.decode("utf-8"))
     guide_bytes = render_tester_guide(cc_data).encode("utf-8")
+    report_guide_bytes = _read_regular_bytes(DEFAULT_REPORT_GUIDE, "HOW_TO_REPORT_APP_COMPAT.md")
     dsp_mod = _load_module("demo_smoke_plan", REPO_ROOT / "compat" / "apps" / "demo_smoke_plan.py")
     quickstart_bytes = dsp_mod.render_quickstart_markdown(
         dsp_mod.build_demo_smoke_plan(compat_center_path=compat_center_path)
@@ -225,6 +229,7 @@ def stage_tester_bundle(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     payload_map = {
+        "HOW_TO_REPORT_APP_COMPAT.md": report_guide_bytes,
         "QUICKSTART.md": quickstart_bytes,
         "TESTER_COMPAT_GUIDE.md": guide_bytes,
         "compat_center.json": cc_bytes,

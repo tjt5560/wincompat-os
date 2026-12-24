@@ -46,6 +46,30 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
+
+def format_plain_error(exc: Exception) -> str:
+    """Convert internal exceptions into plain-language guidance with zero tracebacks or internal paths."""
+    if isinstance(exc, FileNotFoundError):
+        return "Could not find that file. Check the filename and try again."
+    if isinstance(exc, PermissionError):
+        return "Could not read that file because permission was denied. Check the file permissions and try again."
+    if isinstance(exc, IsADirectoryError):
+        return "That path is a folder, not a Windows program. Choose a .exe file instead."
+    msg = str(exc)
+    low = msg.lower()
+    if "without explicit --opt-in" in low:
+        return "Report not saved: review the JSON preview above, then re-run with --opt-in if you want to save it."
+    if "refusing system path" in low:
+        return "Refused system device path. Choose a regular Windows .exe file in your personal or tester folder."
+    if "refusing symlink" in low:
+        return "Refused symbolic link for safety. Pass the real Windows .exe file directly instead of a link."
+    if "refusing non-regular file" in low:
+        return "That path is not a regular file. Choose a regular Windows .exe file instead."
+    if "exceeds" in low and "bytes" in low:
+        return "That file is larger than the offline preflight limit (256 MiB)."
+    return "Could not complete that request. Check the arguments and file path, then try again."
+
+
 def _check_safe_regular_file(path: pathlib.Path, label: str) -> None:
     s = str(path)
     for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -134,8 +158,13 @@ def check_file(
     preflight = ip.classify_installer(str(file_path))
     prompt = ip.build_graceful_prompt(preflight, matched_app, apps)
 
-    is_msi = preflight.get("kind") == "msi" or file_path.suffix.lower() == ".msi"
-    wcos_run_cmd = None if is_msi else f"wcos-run {shlex.quote(str(file_path))}"
+    is_msi = (
+        preflight.get("installer_kind") == "msi"
+        or preflight.get("code") == "msi-unsupported"
+        or file_path.suffix.lower() == ".msi"
+    )
+    is_unsupported_non_pe = (preflight.get("supported") is False) and not is_msi
+    wcos_run_cmd = None if (is_msi or is_unsupported_non_pe) else f"wcos-run {shlex.quote(str(file_path))}"
 
     alternative = None
     if matched_app and isinstance(matched_app.get("alternative"), dict):
@@ -256,15 +285,25 @@ def main(argv: list[str] | None = None) -> int:
             if args.json:
                 print(json.dumps(res, indent=2))
             else:
-                print(f"File: {res['file']} (arch={res['preflight'].get('arch', 'unknown')}, kind={res['preflight'].get('kind', 'unknown')})")
+                pf = res["preflight"]
+                kind = pf.get("installer_kind") or pf.get("kind") or "unknown"
+                print(f"File: {res['file']} (arch={pf.get('arch', 'unknown')}, kind={kind})")
                 print(f"Verdict: {res['verdict']}")
                 if res["alternative"]:
                     alt = res["alternative"]
                     print(f"Tested alternative: {alt['name']} ({alt['id']}) -- {alt.get('reason', '')}")
                 if res["wcos_run_command"]:
                     print(f"Run via scanner: {res['wcos_run_command']}")
+                elif kind == "msi" or pf.get("code") == "msi-unsupported":
+                    print(
+                        "Run via scanner: refused fail-closed (.msi installers are not supported yet). "
+                        "Next step: use a portable or standalone .exe build instead."
+                    )
                 else:
-                    print("Run via scanner: refused fail-closed (.msi installers are not supported yet).")
+                    print(
+                        "Run via scanner: refused fail-closed (file is not a valid Windows .exe). "
+                        "Next step: verify the download and choose a runnable Windows .exe file."
+                    )
             return 0
 
         if args.cmd == "report":
@@ -281,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Saved redacted report (0600) to {args.save}", file=sys.stderr)
             return 0
     except (OSError, ValueError) as exc:
-        print(f"compat-cli: error: {exc}", file=sys.stderr)
+        print(f"compat-cli: {format_plain_error(exc)}", file=sys.stderr)
         return 2
     return 0
 
