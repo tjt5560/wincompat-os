@@ -15,6 +15,17 @@ WCOS never sends telemetry or compatibility reports automatically. Everything in
   `sqlitebrowser-3.13.1-x86`, with tested alternative `sqlite-tools-3.55.0`) or the detailed
   [Compatibility Status](COMPATIBILITY_STATUS.md) and
   [Browser and PDF Feasibility Note](BROWSER_AND_PDF_FEASIBILITY.md).
+- Look up verified **Works** alternatives offline for an unstable app or unsupported category
+  (such as `SQLite GUI`, `PDF reader`, `archive manager`, or `web browser`) using `compat_cli.py`:
+
+  ```bash
+  # Human-readable suggestions (also shown automatically when `search` finds no direct match):
+  python3 compat_cli.py alternatives "SQLite GUI"
+  python3 compat_cli.py alternatives "web browser"
+
+  # Machine-readable JSON output:
+  python3 compat_cli.py alternatives "PDF reader" --json
+  ```
 
 ## 2. Test a Windows `.exe` Offline
 

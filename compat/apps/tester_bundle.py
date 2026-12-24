@@ -7,7 +7,7 @@ Zero network imports. Runs compat_gate.py before staging, emits:
   - HOW_TO_REPORT_APP_COMPAT.md (offline guide for testing and reporting app compatibility)
   - QUICKSTART.md            (10-minute plain-language Live-USB Tester Quickstart)
   - TESTER_COMPAT_GUIDE.md   (clean-room plain-language tester guide, zero PII/hostnames)
-  - compat_cli.py            (self-contained offline search/check/report CLI)
+  - compat_cli.py            (self-contained offline search/alternatives/check/report CLI)
   - compat_report.py         (redacted opt-in feedback preview & exporter)
   - installer_preflight.py   (offline .exe/.msi preflight classifier)
   - MANIFEST.sha256          (deterministic sorted SHA-256 manifest)
@@ -140,6 +140,7 @@ def render_tester_guide(cc_data: dict[str, Any]) -> str:
         "",
         "```bash",
         "python3 compat_cli.py search sqlite",
+        "python3 compat_cli.py alternatives \"SQLite GUI\" [--json]",
         "python3 compat_cli.py check /path/to/app.exe",
         "python3 compat_cli.py report --app putty-0.85 --status works \\",
         '  --comment "Launched cleanly on live USB"',

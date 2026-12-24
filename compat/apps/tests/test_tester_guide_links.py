@@ -83,6 +83,11 @@ class TesterGuideLinksTests(unittest.TestCase):
             self.assertIn(f"**{len(unstable)} known Unstable**", qs)
             self.assertIn(db4s["id"], qs)
             self.assertIn(alt_id, qs)
+            staged_how_to = (out_dir / "HOW_TO_REPORT_APP_COMPAT.md").read_text(encoding="utf-8")
+            staged_guide = (out_dir / "TESTER_COMPAT_GUIDE.md").read_text(encoding="utf-8")
+            self.assertIn("compat_cli.py alternatives", how_to)
+            self.assertIn("compat_cli.py alternatives", staged_how_to)
+            self.assertIn("compat_cli.py alternatives", staged_guide)
             self.assertIn("--opt-in", qs)
 
     def test_zero_broken_internal_links_and_clean_copy(self) -> None:
