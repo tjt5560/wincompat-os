@@ -51,6 +51,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.m1-peloader-adr0002-parity-unit",
         "compat.guest-desktop-installer-gate-child-start-unit",
         "compat.launchscan-standins-peloader-fixtures-unit",
+        "compat.bundle-file-manifests-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -72,6 +73,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.m1-and-subarea-docs-parity-unit",
         "kernel.boot-scripts-stall-watch-open-hook-unit",
         "kernel.wine-boot-guest-init-and-tests-unit",
+        "kernel.display-tmpfiles-and-shell-harnesses-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",

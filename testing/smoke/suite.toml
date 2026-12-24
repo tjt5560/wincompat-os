@@ -2865,3 +2865,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for wcos-app-display.tmpfiles.conf and boot/minipc/preview shell test harnesses (kernel/systemd-image/tests/test_display_tmpfiles_and_shell_harnesses_contract.py).
+[[test]]
+name = "kernel.display-tmpfiles-and-shell-harnesses-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_display_tmpfiles_and_shell_harnesses_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for compat/apps/manifests/*.files.sha256 parity with corpus.toml (compat/apps/tests/test_bundle_file_manifests_contract.py).
+[[test]]
+name = "compat.bundle-file-manifests-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_bundle_file_manifests_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
