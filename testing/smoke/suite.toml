@@ -2405,3 +2405,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying THEME_AUTHORING.md and PHASE6_PERF_BUDGET.md parity with shell/native theme packs, contrast/fallback rules, and locked perf budgets (shell/native/tests/test_theme_authoring_and_perf_budget_parity.py).
+[[test]]
+name = "shell.native.theme-authoring-perf-budget-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_theme_authoring_and_perf_budget_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying BROWSER_AND_PDF_FEASIBILITY.md, OFFLINE_FIRST_BOOT.md, and HOW_TO_REPORT_APP_COMPAT.md parity with corpus.toml, offline Wine prefix, and compat-report CLI redaction flags (compat/apps/tests/test_browser_pdf_and_offline_firstboot_parity.py).
+[[test]]
+name = "compat.browser-pdf-offline-firstboot-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_browser_pdf_and_offline_firstboot_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying AB_SLOT_TRUST.md, kernel/systemd-image boot-bless/slot-switching scripts, and kernel/config policy parity with installer A/B and Live ISO trust expectations (kernel/systemd-image/tests/test_ab_slot_trust_and_live_iso_verification_parity.py).
+[[test]]
+name = "kernel.ab-slot-trust-live-iso-verification-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_ab_slot_trust_and_live_iso_verification_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying PHASE6_RELEASE_SECURITY_CHECKLIST.md, THIRD_PARTY_REDISTRIBUTION.md, .gitleaks.toml vendor allowlist, and offline security audit fail-closed contracts (security/scanner-proto/tests/test_phase6_release_security_checklist_parity.py).
+[[test]]
+name = "security.phase6-release-security-checklist-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase6_release_security_checklist_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
