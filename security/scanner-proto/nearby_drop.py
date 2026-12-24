@@ -55,7 +55,7 @@ def is_lan_only_address(addr: str) -> bool:
         ip = ipaddress.ip_address(addr.strip())
     except ValueError:
         return False
-    if ip.is_unspecified or ip.is_multicast or ip.is_loopback:
+    if ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_reserved:
         return False
     return bool(ip.is_private or ip.is_link_local)
 
