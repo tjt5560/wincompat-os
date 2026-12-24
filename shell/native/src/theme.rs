@@ -2,6 +2,9 @@
 //! The three original themes (docs/design/DESKTOP_THEMES.md), for the taskbar and Start. Colours are
 //! taken by eye from the project's own wallpaper art. One style sheet, one set of colours per theme.
 
+use std::fs;
+use std::path::Path;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
@@ -155,6 +158,197 @@ impl Theme {
     }
 }
 
+/// Upper bound on an offline community theme pack JSON file (64 KiB).
+pub const MAX_THEME_PACK_BYTES: u64 = 64 * 1024;
+
+/// A validated offline community theme pack rendered through the shell's single stylesheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommunityTheme {
+    pub name: String,
+    pub dark: bool,
+    pub css: String,
+}
+
+/// Result of attempting to load a community theme pack with guaranteed fallback to the
+/// previously active built-in theme.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThemePackLoad {
+    Accepted(CommunityTheme),
+    Rejected { kept: Theme, reason: &'static str },
+}
+
+fn is_valid_hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn parse_rgb_hex(hex: &str) -> Option<[f64; 3]> {
+    if !is_valid_hex_color(hex) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[1..3], 16).ok()?;
+    let g = u8::from_str_radix(&hex[3..5], 16).ok()?;
+    let b = u8::from_str_radix(&hex[5..7], 16).ok()?;
+    Some([
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+    ])
+}
+
+fn mix_rgb(top: [f64; 3], under: [f64; 3], share: f64) -> [f64; 3] {
+    [0, 1, 2].map(|i| top[i] * share + under[i] * (1.0 - share))
+}
+
+fn relative_luminance(c: [f64; 3]) -> f64 {
+    let l = c.map(|v| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+}
+
+fn contrast_ratio(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (x, y) = (relative_luminance(a), relative_luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn obj_field<'a>(
+    entries: &'a [(String, crate::json::Value)],
+    key: &str,
+) -> Option<&'a crate::json::Value> {
+    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// Validate and render an offline community theme pack JSON file.
+///
+/// Refuses symlinks, non-regular files, empty or oversized files, malformed JSON,
+/// missing or invalid tokens, dark/light luminance mismatches, and WCAG 2.1 AA
+/// contrast failures. On any rejection, returns `ThemePackLoad::Rejected` preserving
+/// `fallback` unchanged with zero panics.
+#[allow(dead_code)]
+pub fn load_community_theme_pack(path: &Path, fallback: Theme) -> ThemePackLoad {
+    let reject = |reason: &'static str| ThemePackLoad::Rejected {
+        kept: fallback,
+        reason,
+    };
+
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(_) => return reject("theme pack file is missing or unreadable"),
+    };
+    if meta.file_type().is_symlink() {
+        return reject("theme pack cannot be a symlink");
+    }
+    if !meta.file_type().is_file() {
+        return reject("theme pack must be a regular local file");
+    }
+    if meta.len() == 0 {
+        return reject("theme pack file is empty");
+    }
+    if meta.len() > MAX_THEME_PACK_BYTES {
+        return reject("theme pack exceeds 64 KiB size limit");
+    }
+
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(_) => return reject("theme pack is not valid UTF-8"),
+    };
+    let parsed = match crate::json::parse(&raw) {
+        Ok(v) => v,
+        Err(_) => return reject("theme pack is not valid JSON"),
+    };
+    let crate::json::Value::Obj(entries) = parsed else {
+        return reject("theme pack root must be a JSON object");
+    };
+
+    let dark = match obj_field(&entries, "dark") {
+        Some(crate::json::Value::Bool(b)) => *b,
+        _ => return reject("theme pack missing boolean 'dark' token"),
+    };
+
+    let get_hex = |key: &str| -> Option<&str> {
+        match obj_field(&entries, key) {
+            Some(crate::json::Value::Str(s)) if is_valid_hex_color(s) => Some(s.as_str()),
+            _ => None,
+        }
+    };
+    let (Some(base), Some(raised), Some(text), Some(muted), Some(line), Some(accent)) = (
+        get_hex("base"),
+        get_hex("raised"),
+        get_hex("text"),
+        get_hex("muted"),
+        get_hex("line"),
+        get_hex("accent"),
+    ) else {
+        return reject("theme pack missing or invalid #rrggbb color token");
+    };
+
+    let name = match obj_field(&entries, "name") {
+        None => "Community theme".to_string(),
+        Some(crate::json::Value::Str(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(|c| c.is_control()) {
+                return reject("theme pack name is invalid");
+            }
+            trimmed.to_string()
+        }
+        _ => return reject("theme pack name must be a string"),
+    };
+
+    let (
+        Some(base_rgb),
+        Some(raised_rgb),
+        Some(text_rgb),
+        Some(muted_rgb),
+        Some(line_rgb),
+        Some(accent_rgb),
+    ) = (
+        parse_rgb_hex(base),
+        parse_rgb_hex(raised),
+        parse_rgb_hex(text),
+        parse_rgb_hex(muted),
+        parse_rgb_hex(line),
+        parse_rgb_hex(accent),
+    )
+    else {
+        return reject("theme pack color token could not be parsed");
+    };
+
+    let base_lum = relative_luminance(base_rgb);
+    if (dark && base_lum >= 0.25) || (!dark && base_lum <= 0.60) {
+        return reject("theme pack dark/light flag does not match base luminance");
+    }
+
+    for under in [base_rgb, raised_rgb] {
+        let lit = mix_rgb(accent_rgb, under, 0.20);
+        for fg in [text_rgb, muted_rgb] {
+            if contrast_ratio(fg, under) < 4.5 || contrast_ratio(fg, lit) < 4.5 {
+                return reject("theme pack fails WCAG AA text contrast (4.5:1)");
+            }
+        }
+        if contrast_ratio(accent_rgb, under) < 3.0 || contrast_ratio(line_rgb, under) < 3.0 {
+            return reject("theme pack fails WCAG AA UI contrast (3.0:1)");
+        }
+    }
+
+    let wp = crate::wallpaper::theme_wallpaper_css(fallback);
+    let css = format!(
+        "@define-color wcos_base {base};
+@define-color wcos_raised {raised};
+         @define-color wcos_text {text};
+@define-color wcos_muted {muted};
+         @define-color wcos_line {line};
+@define-color wcos_accent {accent};
+         {RULES}
+.wcos-wallpaper-surface {{ background-image: {wp}; }}
+"
+    );
+    ThemePackLoad::Accepted(CommunityTheme { name, dark, css })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +455,148 @@ mod tests {
             assert!(css.contains("switch:focus-visible"), "{t:?}");
             assert!(css.contains("expander > title:focus-visible"), "{t:?}");
         }
+    }
+
+    fn temp_dir_for(label: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("wcos-theme-pack-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn valid_pack_json() -> &'static str {
+        r##"{
+            "name": "Midnight Pine",
+            "dark": true,
+            "base": "#0b1a36",
+            "raised": "#172948",
+            "text": "#eef4fb",
+            "muted": "#b3c0d4",
+            "line": "#6b80a6",
+            "accent": "#2dd4bf"
+        }"##
+    }
+
+    #[test]
+    fn community_theme_pack_valid_is_accepted() {
+        let dir = temp_dir_for("valid");
+        let pack = dir.join("pine.json");
+        fs::write(&pack, valid_pack_json()).unwrap();
+
+        match load_community_theme_pack(&pack, Theme::Aurora) {
+            ThemePackLoad::Accepted(theme) => {
+                assert_eq!(theme.name, "Midnight Pine");
+                assert!(theme.dark);
+                assert!(theme.css.contains("@define-color wcos_base #0b1a36;"));
+                assert!(theme.css.contains("@define-color wcos_accent #2dd4bf;"));
+            }
+            ThemePackLoad::Rejected { reason, .. } => panic!("expected accepted, got: {reason}"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn community_theme_pack_rejects_malformed_empty_missing_and_oversized_keeping_fallback() {
+        let dir = temp_dir_for("malformed");
+
+        // Missing file preserves previous built-in theme (GlassSilk).
+        let missing = dir.join("does-not-exist.json");
+        assert!(matches!(
+            load_community_theme_pack(&missing, Theme::GlassSilk),
+            ThemePackLoad::Rejected {
+                kept: Theme::GlassSilk,
+                ..
+            }
+        ));
+
+        // Empty file preserves previous built-in theme (DuskRidges).
+        let empty = dir.join("empty.json");
+        fs::write(&empty, "").unwrap();
+        assert!(matches!(
+            load_community_theme_pack(&empty, Theme::DuskRidges),
+            ThemePackLoad::Rejected {
+                kept: Theme::DuskRidges,
+                ..
+            }
+        ));
+
+        // Malformed JSON preserves previous built-in theme (GlassSilk).
+        let bad_json = dir.join("broken.json");
+        fs::write(&bad_json, "{ not valid json").unwrap();
+        assert!(matches!(
+            load_community_theme_pack(&bad_json, Theme::GlassSilk),
+            ThemePackLoad::Rejected {
+                kept: Theme::GlassSilk,
+                ..
+            }
+        ));
+
+        // Oversized (> 64 KiB) file preserves previous built-in theme (Aurora).
+        let huge = dir.join("huge.json");
+        fs::write(&huge, " ".repeat((MAX_THEME_PACK_BYTES as usize) + 16)).unwrap();
+        assert!(matches!(
+            load_community_theme_pack(&huge, Theme::Aurora),
+            ThemePackLoad::Rejected {
+                kept: Theme::Aurora,
+                ..
+            }
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn community_theme_pack_rejects_missing_or_invalid_tokens_and_low_contrast_keeping_fallback() {
+        let dir = temp_dir_for("tokens");
+
+        let cases = [
+            // Missing required token (`accent`).
+            r##"{"dark":true,"base":"#0b1a36","raised":"#172948","text":"#eef4fb","muted":"#b3c0d4","line":"#6b80a6"}"##,
+            // Wrong type for `dark`.
+            r##"{"dark":"true","base":"#0b1a36","raised":"#172948","text":"#eef4fb","muted":"#b3c0d4","line":"#6b80a6","accent":"#2dd4bf"}"##,
+            // Invalid hex format.
+            r##"{"dark":true,"base":"#0b1a36","raised":"#172948","text":"white","muted":"#b3c0d4","line":"#6b80a6","accent":"#2dd4bf"}"##,
+            // Low contrast text on base (WCAG AA failure).
+            r##"{"dark":true,"base":"#0b1a36","raised":"#172948","text":"#182c54","muted":"#182c54","line":"#6b80a6","accent":"#2dd4bf"}"##,
+            // Light base flagged as dark.
+            r##"{"dark":true,"base":"#f8f6f7","raised":"#ffffff","text":"#2a2333","muted":"#5f5568","line":"#94889a","accent":"#c2414f"}"##,
+        ];
+
+        for (i, payload) in cases.iter().enumerate() {
+            let p = dir.join(format!("bad-{i}.json"));
+            fs::write(&p, payload).unwrap();
+            assert!(
+                matches!(
+                    load_community_theme_pack(&p, Theme::DuskRidges),
+                    ThemePackLoad::Rejected {
+                        kept: Theme::DuskRidges,
+                        ..
+                    }
+                ),
+                "case {i} should have been rejected"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn community_theme_pack_rejects_symlink_even_to_valid_pack_keeping_fallback() {
+        let dir = temp_dir_for("symlink");
+        let real = dir.join("real.json");
+        let link = dir.join("link.json");
+        fs::write(&real, valid_pack_json()).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        match load_community_theme_pack(&link, Theme::GlassSilk) {
+            ThemePackLoad::Rejected { kept, reason } => {
+                assert_eq!(kept, Theme::GlassSilk);
+                assert!(reason.contains("symlink"), "unexpected reason: {reason}");
+            }
+            ThemePackLoad::Accepted(_) => panic!("symlinked theme pack must be rejected"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

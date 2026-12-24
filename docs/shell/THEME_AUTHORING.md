@@ -50,6 +50,7 @@ Every theme must pass automated WCAG 2.1 AA contrast checks:
 - **UI components and focus outlines (`>= 3.0:1`):**
   - `@wcos_accent` on `@wcos_base` and `@wcos_raised`
   - `@wcos_line` on `@wcos_base` and `@wcos_raised`
+- **Safe fallback on faulty packs:** Community theme pack files that are malformed, empty, oversized (`> 64 KiB`), symlinked, missing required tokens, or below WCAG AA contrast are rejected offline by `theme::load_community_theme_pack()` while keeping the previously active built-in theme unchanged.
 - **Reduced motion:** Shell CSS keeps widget transitions off (`transition: none`) so theme switches complete in the first rendered frame and respect the **Reduce motion** preference.
 
 ## 5. Previewing and validating your theme
