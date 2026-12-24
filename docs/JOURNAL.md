@@ -21,6 +21,9 @@ For the big picture, see the [roadmap](ROADMAP.md).
 
 </details>
 
+## 2026-12-24 (Thursday)
+- 12:20 AM ET · Compat — Added fast host-only `compat/apps/tests/test_compat_search_and_help_topics.py` (`MPL-2.0`, 5 tests, `FUTURE_STRUCTURE` Areas 1 & 5, commit `360a718`) verifying top-3 local search findability for representative Windows app queries, clean `.desktop` metadata without leaked paths or Wine prefixes, offline plain-language troubleshooting/help guidance with one clear next step, verified-only alternatives, and AST zero-network imports.
+
 ## 2026-12-23 (Wednesday)
 - 11:57 PM ET · Compat — Added fast host-only `compat/apps/tests/test_profile_schema_and_migration_parity.py` (`MPL-2.0`, 4 tests, `FUTURE_STRUCTURE` Area 6, commit `3b7b729`) verifying `corpus.toml` / `compat_center.json` versioned schema parity, strict `wcos-compat-report-v1` validation and malformed-input rejection, `wcos-firstboot-migrate-v1` fail-closed safety, zero hardcoded user paths, and AST zero-network imports.
 - 11:57 PM ET · Security — Added Phase 6 (`FUTURE_STRUCTURE.md` Areas 2 & 6) host-only invariant test `security/scanner-proto/tests/test_recovery_mode_fail_closed_invariants.py` (`a1ec7f9`): verified safe-mode/recovery fail-closed scanner & default-deny inbound firewall rules, offline-bundle fail-closed rejection (missing/symlink/corrupt/traversal/tar-symlink), quarantine `0700`/`0600` non-executable scrambled storage, zero PII/secret leakage in recovery diagnostics, and AST zero-network imports (59/59 OK without `PYTHONDONTWRITEBYTECODE=1`, `testing/docs` 12/12 OK, `privacy_lint.py` 0 hits, `check_phase6_exits.py --dry-run` PASS `spdx=511/511`).
