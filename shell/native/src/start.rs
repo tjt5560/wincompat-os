@@ -29,6 +29,9 @@ const CENTER_ID: &str = "/compatibility-center";
 const SECURITY_ID: &str = "/security-status";
 const PERSONALIZATION_ID: &str = "/personalization";
 const FILES_FALLBACK_ID: &str = "/files-builtin";
+const SHORTCUTS_ID: &str = "/shortcuts-help";
+const SETTINGS_SECTION_PREFIX: &str = "/settings-section/";
+const CENTER_ENTRY_PREFIX: &str = "/compat-entry/";
 /// Sentinel index for Start's optional P9 web search row (only present when a provider is chosen).
 const WEB_ROW_SENTINEL: usize = usize::MAX;
 const MAX_NAME_CHARS: usize = 80;
@@ -51,6 +54,7 @@ pub struct StartList {
     launcher: Rc<Launcher>,
     open_security: Box<dyn Fn()>,
     open_personalization: Box<dyn Fn()>,
+    open_shortcuts: Box<dyn Fn()>,
     _monitor: gio::AppInfoMonitor,
 }
 
@@ -173,6 +177,135 @@ fn security_app() -> App {
     }
 }
 
+/// Offline Keyboard Shortcuts & Help overlay entry in Start.
+fn shortcuts_app() -> App {
+    App {
+        id: SHORTCUTS_ID.into(),
+        name: "Keyboard Shortcuts & Help".into(),
+        words: [
+            "shortcuts",
+            "keyboard",
+            "hotkeys",
+            "keys",
+            "help",
+            "f1",
+            "reference",
+            "guide",
+        ]
+        .map(String::from)
+        .into(),
+        ..App::default()
+    }
+}
+
+/// Direct Settings section jumps surfaced during unified Start search.
+fn settings_section_apps() -> Vec<App> {
+    let defs: &[(&str, &str, &[&str])] = &[
+        (
+            "theme-wallpaper",
+            "Settings: Theme & Wallpaper",
+            &[
+                "settings",
+                "personalize",
+                "theme",
+                "aurora",
+                "glass",
+                "silk",
+                "dusk",
+                "ridges",
+                "wallpaper",
+                "appearance",
+                "colors",
+                "dark",
+                "light",
+                "motion",
+                "reduce",
+            ],
+        ),
+        (
+            "taskbar",
+            "Settings: Taskbar",
+            &[
+                "settings", "taskbar", "edge", "bottom", "top", "left", "right", "combine",
+                "pinned", "bar",
+            ],
+        ),
+        (
+            "privacy-updates",
+            "Settings: Privacy & Updates",
+            &[
+                "settings",
+                "privacy",
+                "updates",
+                "telemetry",
+                "recent",
+                "files",
+                "data",
+                "offline",
+                "anonymous",
+            ],
+        ),
+        (
+            "search-provider",
+            "Settings: Search Provider",
+            &["settings", "search", "web", "provider", "browser"],
+        ),
+        (
+            "about-live",
+            "Settings: About & Live Session",
+            &[
+                "settings", "about", "version", "system", "live", "session", "install",
+            ],
+        ),
+    ];
+    defs.iter()
+        .map(|(slug, name, words)| App {
+            id: format!("{SETTINGS_SECTION_PREFIX}{slug}"),
+            name: (*name).into(),
+            words: words.iter().map(|w| (*w).to_string()).collect(),
+            ..App::default()
+        })
+        .collect()
+}
+
+/// Compatibility Center catalog entries surfaced during unified Start search for quick jump.
+fn compat_entry_apps(records: &Records, installed: &[App]) -> Vec<App> {
+    let installed_compat: std::collections::HashSet<&str> = installed
+        .iter()
+        .filter_map(|a| a.compat_id.as_deref())
+        .collect();
+    let mut out = Vec::new();
+    let mut recs: Vec<(&String, &compat::Record)> = records.iter().collect();
+    recs.sort_by(|a, b| a.0.cmp(b.0));
+    for (rec_id, rec) in recs {
+        if installed_compat.contains(rec_id.as_str()) {
+            continue;
+        }
+        let mut words = vec![
+            rec_id.clone(),
+            "compatibility".to_string(),
+            "center".to_string(),
+            "windows".to_string(),
+        ];
+        if let Some(alt) = rec.alternative.as_ref() {
+            words.push(alt.name.clone());
+        }
+        out.push(App {
+            id: format!("{CENTER_ENTRY_PREFIX}{rec_id}"),
+            name: format!("{} — Compatibility Center", rec.name),
+            words,
+            compat_id: Some(rec_id.clone()),
+            ..App::default()
+        });
+    }
+    out
+}
+
+/// Secondary jump entries stay hidden on an empty Start query so default Start stays uncluttered.
+fn is_search_only_jump(id: &str) -> bool {
+    id.starts_with(SETTINGS_SECTION_PREFIX) || id.starts_with(CENTER_ENTRY_PREFIX)
+}
+
 fn read_app(info: &gio::AppInfo) -> Option<App> {
     if !info.should_show() {
         return None;
@@ -274,12 +407,13 @@ impl StartList {
         launcher: Rc<Launcher>,
         open_security: impl Fn() + 'static,
         open_personalization: impl Fn() + 'static,
+        open_shortcuts: impl Fn() + 'static,
         hide_recent_files: bool,
         initial_search_provider: SearchProvider,
         opened: impl Fn() + 'static,
     ) -> Rc<StartList> {
         let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Search apps"));
+        search.set_placeholder_text(Some("Search apps, settings, shortcuts"));
         search.set_search_delay(0);
         search.update_property(&[gtk::accessible::Property::Label("Search apps")]);
 
@@ -425,6 +559,7 @@ impl StartList {
             launcher,
             open_security: Box::new(open_security),
             open_personalization: Box::new(open_personalization),
+            open_shortcuts: Box::new(open_shortcuts),
             _monitor: monitor.clone(),
         });
         let weak = Rc::downgrade(&me);
@@ -503,6 +638,8 @@ impl StartList {
             found.push(center_app());
             found.push(security_app());
             found.push(personalization_app());
+            found.push(shortcuts_app());
+            found.extend(settings_section_apps());
             if !found.iter().any(|a| a.id == "wcos-explorer.desktop") {
                 found.push(files_app());
             }
@@ -513,6 +650,7 @@ impl StartList {
             let records = read_records();
             if let Some(recs) = records.as_ref() {
                 apps::enrich_from_records(&mut found, recs);
+                found.extend(compat_entry_apps(recs, &found));
             }
             *self.records.borrow_mut() = records;
             *self.apps.borrow_mut() = apps::index(found);
@@ -549,9 +687,14 @@ impl StartList {
 
     fn show_matches(&self) {
         let query = self.search.text();
-        let hits = apps::search(&self.apps.borrow(), &query);
-        let mut rows: Vec<glib::BoxedAnyObject> =
-            hits.into_iter().map(glib::BoxedAnyObject::new).collect();
+        let apps_ref = self.apps.borrow();
+        let hits = apps::search(&apps_ref, &query);
+        let empty_query = query.trim().is_empty();
+        let mut rows: Vec<glib::BoxedAnyObject> = hits
+            .into_iter()
+            .filter(|&i| !empty_query || !is_search_only_jump(&apps_ref[i].app.id))
+            .map(glib::BoxedAnyObject::new)
+            .collect();
         // P8/P9: local results always come first; the web row exists only when the user chose a provider.
         if self
             .search_provider
@@ -609,8 +752,16 @@ impl StartList {
             (self.open_security)();
             return true;
         }
-        if entry.app.id == PERSONALIZATION_ID {
+        if entry.app.id == PERSONALIZATION_ID || entry.app.id.starts_with(SETTINGS_SECTION_PREFIX) {
             (self.open_personalization)();
+            return true;
+        }
+        if entry.app.id == SHORTCUTS_ID {
+            (self.open_shortcuts)();
+            return true;
+        }
+        if let Some(compat_id) = entry.app.id.strip_prefix(CENTER_ENTRY_PREFIX) {
+            self.launcher.show_center(Some(compat_id));
             return true;
         }
         if entry.app.id == FILES_FALLBACK_ID {
@@ -814,5 +965,62 @@ MimeType=text/plain;application/json;
             .map(|a| a.id.as_str()),
             Some("wcos-notepadpp-x64-8.9.9.1.desktop")
         );
+    }
+
+    #[test]
+    fn unified_start_search_finds_settings_sections_shortcuts_and_compat_entries() {
+        let records = compat::parse(include_str!("../../../compat/apps/compat_center.json"))
+            .expect("compat_center.json");
+        let mut all = vec![
+            center_app(),
+            security_app(),
+            personalization_app(),
+            shortcuts_app(),
+        ];
+        all.extend(settings_section_apps());
+        all.extend(compat_entry_apps(&records, &all));
+        let idx = apps::index(all);
+
+        // Shortcuts overlay is found by "shortcuts" and "f1".
+        for q in ["shortcuts", "f1", "keyboard"] {
+            let hits = apps::search(&idx, q);
+            assert!(
+                hits.iter().any(|&i| idx[i].app.id == SHORTCUTS_ID),
+                "query {q:?} did not find Keyboard Shortcuts & Help"
+            );
+        }
+
+        // Settings section jumps are found by specific keywords.
+        for (q, expected_id) in [
+            ("privacy", "/settings-section/privacy-updates"),
+            ("wallpaper", "/settings-section/theme-wallpaper"),
+            ("taskbar", "/settings-section/taskbar"),
+        ] {
+            let hits = apps::search(&idx, q);
+            assert!(
+                hits.iter().any(|&i| idx[i].app.id == expected_id),
+                "query {q:?} did not find {expected_id}"
+            );
+        }
+
+        // Compatibility Center entries are searchable by app name and alternative name.
+        let sqlite_hits = apps::search(&idx, "DB Browser");
+        assert!(
+            sqlite_hits
+                .iter()
+                .any(|&i| idx[i].app.id.starts_with(CENTER_ENTRY_PREFIX)
+                    && idx[i].app.name.contains("DB Browser for SQLite")),
+            "DB Browser for SQLite Compatibility Center jump missing"
+        );
+
+        // Empty query hides secondary jump rows so default Start stays clean.
+        let empty_hits = apps::search(&idx, "");
+        let visible_empty: Vec<&str> = empty_hits
+            .into_iter()
+            .filter(|&i| !is_search_only_jump(&idx[i].app.id))
+            .map(|i| idx[i].app.id.as_str())
+            .collect();
+        assert!(visible_empty.contains(&SHORTCUTS_ID));
+        assert!(!visible_empty.iter().any(|id| is_search_only_jump(id)));
     }
 }

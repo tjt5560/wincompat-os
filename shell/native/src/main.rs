@@ -555,11 +555,13 @@ impl Shell {
 
         let me_sec = self.clone();
         let me_pers = self.clone();
+        let me_short = self.clone();
         let me = self.clone();
         let list = start::StartList::new(
             self.launcher.clone(),
             move || me_sec.show_security(),
             move || me_pers.show_personalization(),
+            move || me_short.show_shortcuts(),
             self.current_settings.borrow().hide_recent_files,
             self.current_settings.borrow().search_provider.clone(),
             move || me.close_start(),
@@ -581,6 +583,10 @@ impl Shell {
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 me.close_start();
+                glib::Propagation::Stop
+            } else if key == gdk::Key::F1 {
+                me.close_start();
+                me.show_shortcuts();
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
