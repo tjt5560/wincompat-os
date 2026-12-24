@@ -3995,3 +3995,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "bash"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only offline firmware handoff & Live ISO dry-run parity contract (kernel/systemd-image/tests/test_firmware_handoff_live_iso_parity_contract.py).
+[[test]]
+name = "kernel.systemd-image.firmware-handoff-live-iso-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_firmware_handoff_live_iso_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "bash"]
+tags = ["fast", "kernel"]
+timeout = 30

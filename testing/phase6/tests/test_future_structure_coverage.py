@@ -119,6 +119,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.systemd-image.build-image-hardware-modules-unit",
         "kernel.systemd-image.hwcheck-gpu-policy-lockstep-contract-unit",
         "kernel.systemd-image.build-image-firmware-staging-unit",
+        "kernel.systemd-image.firmware-handoff-live-iso-parity-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
