@@ -123,6 +123,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.systemd-image.build-image-firmware-staging-unit",
         "kernel.systemd-image.firmware-handoff-live-iso-parity-contract-unit",
         "kernel.systemd-image.wcos-hw-report-unit",
+        "kernel.systemd-image.build-image-hw-report-staging-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",

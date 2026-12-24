@@ -4055,3 +4055,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only wcos-hw-report rootfs staging & dry-run determinism tests (kernel/systemd-image/tests/test_build_image_hw_report_staging.py).
+[[test]]
+name = "kernel.systemd-image.build-image-hw-report-staging-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_build_image_hw_report_staging.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "bash"]
+tags = ["fast", "kernel"]
+timeout = 30
