@@ -2975,3 +2975,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for kernel/preview/ and kernel/minipc/ launchers, test-only guards, and release notes (kernel/systemd-image/tests/test_preview_minipc_launchers_and_release_notes_contract.py).
+[[test]]
+name = "kernel.preview-minipc-launchers-release-notes-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_preview_minipc_launchers_and_release_notes_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30

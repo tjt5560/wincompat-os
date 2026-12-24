@@ -77,6 +77,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.wine-boot-guest-init-and-tests-unit",
         "kernel.display-tmpfiles-and-shell-harnesses-contract-unit",
         "kernel.boot-image-live-iso-demo-proof-parity-unit",
+        "kernel.preview-minipc-launchers-release-notes-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
