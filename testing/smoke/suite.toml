@@ -2355,3 +2355,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 6 guard enforcing OS_UX_LESSONS Sections 5-6 anti-patterns, neutral first-boot search choice (ADR-0006 #8), local-account defaults, and zero-network invariants (shell/native/tests/test_ux_anti_patterns_and_firstboot_neutrality.py).
+[[test]]
+name = "shell.native.ux-anti-patterns-firstboot-neutrality-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_ux_anti_patterns_and_firstboot_neutrality.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying Compat Center opt-in report preview/redaction, calm non-blaming status-tier UI copy, and Format-1 desktop metadata contract (compat/apps/tests/test_compat_center_reporting_and_copy.py).
+[[test]]
+name = "compat.compat-center-reporting-copy-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_center_reporting_and_copy.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying update channel fail-closed signature pinning, monotonic version/epoch downgrade rejection, offline/expired metadata handling, and secret-redaction invariants (security/scanner-proto/tests/test_update_channel_downgrade_and_signature_pinning.py).
+[[test]]
+name = "security.update-channel-downgrade-signature-pinning-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_update_channel_downgrade_and_signature_pinning.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 guard covering older-hardware performance tuning, minimum-hardware/GPU support policy guards, wcos-hwcheck thresholds, systemd/zram/boot memory budgets, and zero-network invariants (kernel/systemd-image/tests/test_older_hardware_perf_and_min_spec_guards.py).
+[[test]]
+name = "kernel.older-hardware-perf-min-spec-guards-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_older_hardware_perf_and_min_spec_guards.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
