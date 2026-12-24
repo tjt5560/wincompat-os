@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Offline P7-DRV linux-firmware bundle verifier and rootfs stager.
+
+Enforces redistributable license validation (WHENCE + per-vendor license files),
+SHA-256 integrity, zstd compression (.zst), required bare-metal categories
+(gpu, wifi, bluetooth, sof_audio), zero orphan blobs, and strict symlink /
+path-traversal refusal.
+
+Zero network, zero QEMU.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = "wcos-firmware-bundle-v1"
+MANIFEST_NAME = "FIRMWARE_MANIFEST.json"
+REQUIRED_CATEGORIES = ("gpu", "wifi", "bluetooth", "sof_audio")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+UNSAFE_ROOT_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+class FirmwareContractError(ValueError):
+    """Raised when a firmware bundle or destination violates the staging contract."""
+
+
+def _check_safe_root(path: Path, label: str) -> Path:
+    raw = str(path)
+    if "\x00" in raw:
+        raise FirmwareContractError(f"null byte in {label}: {raw!r}")
+    for prefix in UNSAFE_ROOT_PREFIXES:
+        if raw == prefix or raw.startswith(prefix + "/"):
+            raise FirmwareContractError(f"unsafe {label} path refused: {raw}")
+    if path.is_symlink():
+        raise FirmwareContractError(f"symlink {label} refused: {raw}")
+    if not path.is_dir():
+        raise FirmwareContractError(f"{label} directory not found: {raw}")
+    return path.resolve()
+
+
+def _validate_relpath(raw: Any, field: str) -> Path:
+    if not isinstance(raw, str) or not raw.strip():
+        raise FirmwareContractError(f"{field} must be a non-empty relative path")
+    if "\x00" in raw or "\\" in raw:
+        raise FirmwareContractError(f"{field} contains forbidden characters: {raw!r}")
+    if raw.startswith("/"):
+        raise FirmwareContractError(f"{field} must be relative, not absolute: {raw!r}")
+    parts = Path(raw).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise FirmwareContractError(f"{field} contains path traversal: {raw!r}")
+    return Path(*parts)
+
+
+def _ensure_within(root_resolved: Path, rel: Path, label: str) -> Path:
+    cur = root_resolved
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise FirmwareContractError(f"symlink refused in {label}: {cur}")
+    resolved = cur.resolve()
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError as exc:
+        raise FirmwareContractError(f"{label} escapes bundle root: {rel}") from exc
+    return resolved
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _scan_no_symlinks_and_collect_blobs(fw_root: Path) -> set[Path]:
+    """Reject any symlink anywhere under fw_root and return all relative paths under lib/firmware."""
+    for dirpath, dirnames, filenames in os.walk(fw_root, followlinks=False):
+        dp = Path(dirpath)
+        for name in dirnames:
+            cand = dp / name
+            if cand.is_symlink():
+                raise FirmwareContractError(f"symlink directory refused in firmware bundle: {cand}")
+        for name in filenames:
+            cand = dp / name
+            if cand.is_symlink():
+                raise FirmwareContractError(f"symlink file refused in firmware bundle: {cand}")
+
+    lib_fw = fw_root / "lib" / "firmware"
+    if not lib_fw.is_dir():
+        raise FirmwareContractError(f"missing lib/firmware directory under {fw_root}")
+
+    found: set[Path] = set()
+    for dirpath, _dirnames, filenames in os.walk(lib_fw, followlinks=False):
+        dp = Path(dirpath)
+        for name in filenames:
+            cand = dp / name
+            if not cand.is_file():
+                raise FirmwareContractError(f"non-regular file refused in lib/firmware: {cand}")
+            found.add(cand.relative_to(lib_fw))
+    return found
+
+
+def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
+    fw_root = _check_safe_root(fw_dir, "firmware dir")
+    actual_blobs = _scan_no_symlinks_and_collect_blobs(fw_root)
+
+    manifest_path = fw_root / MANIFEST_NAME
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise FirmwareContractError(f"missing {MANIFEST_NAME} under {fw_root}")
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise FirmwareContractError(f"invalid {MANIFEST_NAME}: {exc}") from exc
+
+    if not isinstance(manifest, dict):
+        raise FirmwareContractError(f"{MANIFEST_NAME} must be a JSON object")
+    if manifest.get("schema") != SCHEMA_VERSION:
+        raise FirmwareContractError(
+            f"unsupported schema {manifest.get('schema')!r}; expected {SCHEMA_VERSION!r}"
+        )
+    if manifest.get("offline_only") is not True:
+        raise FirmwareContractError("manifest must declare offline_only: true")
+    if manifest.get("telemetry_enabled") is not False:
+        raise FirmwareContractError("manifest must declare telemetry_enabled: false")
+
+    upstream_tag = manifest.get("upstream_tag")
+    if not isinstance(upstream_tag, str) or not upstream_tag.strip():
+        raise FirmwareContractError("manifest upstream_tag must be a non-empty string")
+
+    whence_rel = _validate_relpath(manifest.get("whence_file"), "whence_file")
+    whence_abs = _ensure_within(fw_root, whence_rel, "whence_file")
+    if not whence_abs.is_file() or whence_abs.stat().st_size == 0:
+        raise FirmwareContractError(f"missing or empty whence_file: {whence_rel}")
+
+    categories = manifest.get("categories")
+    if not isinstance(categories, dict):
+        raise FirmwareContractError("manifest categories must be a JSON object")
+
+    unknown_cats = set(categories.keys()) - set(REQUIRED_CATEGORIES)
+    if unknown_cats:
+        raise FirmwareContractError(f"unknown firmware categories: {sorted(unknown_cats)}")
+
+    lib_fw = fw_root / "lib" / "firmware"
+    declared_blobs: dict[Path, dict[str, Any]] = {}
+    license_files: set[Path] = set()
+    category_counts: dict[str, int] = {}
+
+    for cat in REQUIRED_CATEGORIES:
+        entries = categories.get(cat)
+        if not isinstance(entries, list) or len(entries) == 0:
+            raise FirmwareContractError(f"required firmware category {cat!r} must be a non-empty list")
+        category_counts[cat] = len(entries)
+
+        for idx, entry in enumerate(entries):
+            prefix = f"categories.{cat}[{idx}]"
+            if not isinstance(entry, dict):
+                raise FirmwareContractError(f"{prefix} must be a JSON object")
+            if entry.get("redistributable") is not True:
+                raise FirmwareContractError(f"{prefix} must declare redistributable: true")
+
+            blob_rel = _validate_relpath(entry.get("path"), f"{prefix}.path")
+            if blob_rel.suffix != ".zst":
+                raise FirmwareContractError(
+                    f"{prefix}.path must be zstd-compressed (.zst): {blob_rel}"
+                )
+            if blob_rel in declared_blobs:
+                raise FirmwareContractError(f"duplicate firmware blob in manifest: {blob_rel}")
+
+            blob_abs = _ensure_within(lib_fw, blob_rel, f"{prefix}.path")
+            if not blob_abs.is_file() or blob_abs.stat().st_size == 0:
+                raise FirmwareContractError(f"missing or empty firmware blob: {blob_rel}")
+
+            want_sha = entry.get("sha256")
+            if not isinstance(want_sha, str) or not SHA256_RE.fullmatch(want_sha):
+                raise FirmwareContractError(f"{prefix}.sha256 must be 64 lowercase hex chars")
+            got_sha = _sha256_file(blob_abs)
+            if got_sha != want_sha:
+                raise FirmwareContractError(
+                    f"sha256 mismatch for {blob_rel}: expected {want_sha}, got {got_sha}"
+                )
+
+            lic_rel = _validate_relpath(entry.get("license_file"), f"{prefix}.license_file")
+            lic_abs = _ensure_within(fw_root, lic_rel, f"{prefix}.license_file")
+            if not lic_abs.is_file() or lic_abs.stat().st_size == 0:
+                raise FirmwareContractError(f"missing or empty license_file: {lic_rel}")
+
+            declared_blobs[blob_rel] = {
+                "category": cat,
+                "sha256": got_sha,
+                "license_file": str(lic_rel),
+            }
+            license_files.add(lic_rel)
+
+    orphans = actual_blobs - set(declared_blobs.keys())
+    if orphans:
+        sample = ", ".join(str(p) for p in sorted(orphans)[:5])
+        raise FirmwareContractError(
+            f"unlisted firmware blobs found under lib/firmware ({len(orphans)}): {sample}"
+        )
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "upstream_tag": upstream_tag.strip(),
+        "whence_file": str(whence_rel),
+        "blob_count": len(declared_blobs),
+        "category_counts": category_counts,
+        "license_count": len(license_files),
+        "license_files": sorted(str(p) for p in license_files),
+        "blobs": sorted(str(p) for p in declared_blobs.keys()),
+    }
+
+
+def stage_firmware_bundle(fw_dir: Path, rootfs_dir: Path) -> dict[str, Any]:
+    summary = verify_firmware_bundle(fw_dir)
+    fw_root = fw_dir.resolve()
+    rootfs_root = _check_safe_root(rootfs_dir, "stage rootfs")
+
+    dest_fw = rootfs_root / "usr" / "lib" / "firmware"
+    dest_lic = rootfs_root / "usr" / "share" / "licenses" / "wcos-firmware"
+
+    for base in (rootfs_root / "usr", rootfs_root / "usr/lib", dest_fw, rootfs_root / "usr/share", rootfs_root / "usr/share/licenses", dest_lic):
+        if base.is_symlink():
+            raise FirmwareContractError(f"symlink destination refused in rootfs: {base}")
+
+    dest_fw.mkdir(parents=True, exist_ok=True, mode=0o755)
+    dest_lic.mkdir(parents=True, exist_ok=True, mode=0o755)
+
+    for rel_str in summary["blobs"]:
+        rel = Path(rel_str)
+        src = fw_root / "lib" / "firmware" / rel
+        dst = _ensure_within(dest_fw, rel, "staged firmware blob")
+        dst.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o644)
+
+    # Stage WHENCE, FIRMWARE_MANIFEST.json, and all referenced license files.
+    for extra_rel in [Path(MANIFEST_NAME), Path(summary["whence_file"]), *(Path(p) for p in summary["license_files"])]:
+        src = fw_root / extra_rel
+        dst = _ensure_within(dest_lic, extra_rel, "staged firmware license")
+        dst.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o644)
+
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Verify or stage an offline P7-DRV linux-firmware bundle.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_ver = sub.add_parser("verify", help="Verify firmware bundle manifest, licenses, and SHA-256 digests.")
+    p_ver.add_argument("--firmware-dir", type=Path, required=True)
+    p_ver.add_argument("--json", action="store_true")
+
+    p_stg = sub.add_parser("stage", help="Verify and stage firmware blobs and licenses into a rootfs.")
+    p_stg.add_argument("--firmware-dir", type=Path, required=True)
+    p_stg.add_argument("--rootfs", type=Path, required=True)
+    p_stg.add_argument("--json", action="store_true")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "verify":
+            summary = verify_firmware_bundle(args.firmware_dir)
+            if args.json:
+                print(json.dumps(summary, indent=2, sort_keys=True))
+            else:
+                cc = summary["category_counts"]
+                print(
+                    f"VERIFY-FIRMWARE: tag={summary['upstream_tag']} blobs={summary['blob_count']} "
+                    f"gpu={cc['gpu']} wifi={cc['wifi']} bluetooth={cc['bluetooth']} sof_audio={cc['sof_audio']} "
+                    f"licenses={summary['license_count']}"
+                )
+            return 0
+
+        summary = stage_firmware_bundle(args.firmware_dir, args.rootfs)
+        if args.json:
+            print(json.dumps(summary, indent=2, sort_keys=True))
+        else:
+            cc = summary["category_counts"]
+            print(
+                f"STAGE-FIRMWARE: tag={summary['upstream_tag']} blobs={summary['blob_count']} "
+                f"gpu={cc['gpu']} wifi={cc['wifi']} bluetooth={cc['bluetooth']} sof_audio={cc['sof_audio']} "
+                f"licenses={summary['license_count']}"
+            )
+        return 0
+    except FirmwareContractError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

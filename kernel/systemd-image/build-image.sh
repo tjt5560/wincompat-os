@@ -53,6 +53,12 @@ Options (all opt-in; default behavior uses env vars as documented in header):
                                  Verify --with-hardware-modules-dir and stage both /usr/lib/modules/<kver>
                                  and /usr/lib/udev/rules.d/70-wcos-gaming-hid.rules into <dir>
                                  (zero-sudo helper for offline & Live ISO rootfs tests).
+  --with-firmware-dir <dir>      Verify and install an offline P7-DRV linux-firmware bundle
+                                 (<dir>/FIRMWARE_MANIFEST.json + <dir>/lib/firmware/*.zst + licenses)
+                                 into /usr/lib/firmware and /usr/share/licenses/wcos-firmware.
+  --stage-firmware-only <dir>    Verify --with-firmware-dir and stage /usr/lib/firmware and
+                                 /usr/share/licenses/wcos-firmware into <dir>
+                                 (zero-sudo helper for offline & Live ISO rootfs tests).
   -h, --help                     Show this help message and exit.
 EOF
 }
@@ -65,6 +71,8 @@ DRY_RUN=0
 STAGE_SYSEXT_ONLY=""
 HARDWARE_MODULES_DIR="${WCOS_HARDWARE_MODULES_DIR:-}"
 STAGE_HARDWARE_MODULES_ONLY=""
+FIRMWARE_DIR="${WCOS_FIRMWARE_DIR:-}"
+STAGE_FIRMWARE_ONLY=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -105,6 +113,16 @@ while [ $# -gt 0 ]; do
       STAGE_HARDWARE_MODULES_ONLY="$2"; shift 2 ;;
     --stage-hardware-modules-only=*)
       STAGE_HARDWARE_MODULES_ONLY="${1#*=}"; shift ;;
+    --with-firmware-dir)
+      [ $# -ge 2 ] || { echo "error: --with-firmware-dir requires a directory" >&2; exit 2; }
+      FIRMWARE_DIR="$2"; shift 2 ;;
+    --with-firmware-dir=*)
+      FIRMWARE_DIR="${1#*=}"; shift ;;
+    --stage-firmware-only)
+      [ $# -ge 2 ] || { echo "error: --stage-firmware-only requires a rootfs directory" >&2; exit 2; }
+      STAGE_FIRMWARE_ONLY="$2"; shift 2 ;;
+    --stage-firmware-only=*)
+      STAGE_FIRMWARE_ONLY="${1#*=}"; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -306,6 +324,22 @@ if [ -n "$STAGE_HARDWARE_MODULES_ONLY" ]; then
   exit 0
 fi
 
+FIRMWARE_SUMMARY=""
+if [ -n "$STAGE_FIRMWARE_ONLY" ] && [ -z "$FIRMWARE_DIR" ]; then
+  echo "error: --stage-firmware-only requires --with-firmware-dir <dir>" >&2
+  exit 2
+fi
+
+if [ -n "$FIRMWARE_DIR" ]; then
+  [ -f "$HERE/stage_firmware.py" ] || { echo "error: missing $HERE/stage_firmware.py" >&2; exit 1; }
+  FIRMWARE_SUMMARY="$(python3 "$HERE/stage_firmware.py" verify --firmware-dir "$FIRMWARE_DIR")" || exit $?
+fi
+
+if [ -n "$STAGE_FIRMWARE_ONLY" ]; then
+  python3 "$HERE/stage_firmware.py" stage --firmware-dir "$FIRMWARE_DIR" --rootfs "$STAGE_FIRMWARE_ONLY"
+  exit $?
+fi
+
 # Host tools the build needs. All missing ones are named at once, before anything is changed.
 PATH="$PATH:/usr/sbin:/sbin"   # mkfs.ext4 and chroot live here and are not on a normal user's PATH
 NEED=(sudo mmdebstrap chroot mkfs.ext4 truncate dd python3)
@@ -376,6 +410,14 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "  hardware_modules_dest=/usr/lib/modules/$HW_MODULES_KVER"
   else
     echo "  hardware_modules_dir=none"
+  fi
+  if [ -n "$FIRMWARE_DIR" ]; then
+    echo "  firmware_dir=$FIRMWARE_DIR"
+    echo "  firmware_summary=$FIRMWARE_SUMMARY"
+    echo "  firmware_dest=/usr/lib/firmware"
+    echo "  firmware_licenses_dest=/usr/share/licenses/wcos-firmware"
+  else
+    echo "  firmware_dir=none"
   fi
   exit 0
 fi
@@ -450,6 +492,9 @@ if [ -n "$HARDWARE_MODULES_DIR" ]; then
   sudo cp -a "$HARDWARE_MODULES_DIR/lib/modules/$HW_MODULES_KVER/." "$DIR/usr/lib/modules/$HW_MODULES_KVER/"
   sudo chown -R root:root "$DIR/usr/lib/modules/$HW_MODULES_KVER"
   sudo chmod -R u=rwX,go=rX "$DIR/usr/lib/modules/$HW_MODULES_KVER"
+fi
+if [ -n "$FIRMWARE_DIR" ]; then
+  sudo python3 "$HERE/stage_firmware.py" stage --firmware-dir "$FIRMWARE_DIR" --rootfs "$DIR"
 fi
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
 sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$S/wcos-efi-ready" "$DIR/usr/libexec/wcos/"
