@@ -18,6 +18,7 @@ use crate::compat::{self, Records};
 use crate::events::StatusReport;
 use crate::launch::Launcher;
 use crate::local_files;
+use crate::palette::{self, PaletteAction, PaletteResult};
 use crate::personalize;
 use crate::search_provider::{self, SearchProvider};
 use crate::security_panel;
@@ -34,6 +35,8 @@ const SETTINGS_SECTION_PREFIX: &str = "/settings-section/";
 const CENTER_ENTRY_PREFIX: &str = "/compat-entry/";
 /// Sentinel index for Start's optional P9 web search row (only present when a provider is chosen).
 const WEB_ROW_SENTINEL: usize = usize::MAX;
+/// Sentinel base for Phase 7 command palette & Windows-words rows (P7-03, P7-06).
+const PALETTE_ROW_BASE: usize = usize::MAX - 64;
 const MAX_NAME_CHARS: usize = 80;
 
 pub struct StartList {
@@ -51,6 +54,7 @@ pub struct StartList {
     stale: Cell<bool>,
     hide_recent_files: Cell<bool>,
     search_provider: Rc<RefCell<SearchProvider>>,
+    palette_hits: Rc<RefCell<Vec<PaletteResult>>>,
     launcher: Rc<Launcher>,
     open_security: Box<dyn Fn()>,
     open_personalization: Box<dyn Fn()>,
@@ -578,6 +582,7 @@ impl StartList {
         let statuses: Rc<RefCell<HashMap<String, StatusReport>>> = Rc::default();
         let search_provider: Rc<RefCell<SearchProvider>> =
             Rc::new(RefCell::new(initial_search_provider));
+        let palette_hits: Rc<RefCell<Vec<PaletteResult>>> = Rc::new(RefCell::new(Vec::new()));
         let model = gio::ListStore::new::<glib::BoxedAnyObject>();
         let chosen = gtk::SingleSelection::new(Some(model.clone()));
         let factory = gtk::SignalListItemFactory::new();
@@ -593,11 +598,12 @@ impl StartList {
             item.set_child(Some(&row));
         });
         {
-            let (apps, records, statuses, search_provider, search_for_bind) = (
+            let (apps, records, statuses, search_provider, palette_for_bind, search_for_bind) = (
                 apps.clone(),
                 records.clone(),
                 statuses.clone(),
                 search_provider.clone(),
+                palette_hits.clone(),
                 search.clone(),
             );
             factory.connect_bind(move |_, item| {
@@ -611,6 +617,32 @@ impl StartList {
                     return;
                 };
                 let idx = *obj.borrow::<usize>();
+                if idx >= PALETTE_ROW_BASE && idx < WEB_ROW_SENTINEL {
+                    let hits = palette_for_bind.borrow();
+                    let Some(hit) = hits.get(idx - PALETTE_ROW_BASE) else {
+                        return;
+                    };
+                    let lines = [
+                        Some(hit.title.clone()),
+                        Some(hit.subtitle.clone()),
+                        None,
+                        None,
+                        None,
+                        None,
+                    ];
+                    let mut child = row.first_child();
+                    for line in &lines {
+                        let Some(l) = child.and_downcast::<gtk::Label>() else {
+                            return;
+                        };
+                        l.set_visible(line.is_some());
+                        l.set_text(line.as_deref().unwrap_or(""));
+                        child = l.next_sibling();
+                    }
+                    let all: Vec<&str> = lines.iter().flatten().map(String::as_str).collect();
+                    item.set_accessible_label(&all.join(", "));
+                    return;
+                }
                 if idx == WEB_ROW_SENTINEL {
                     let q = search_for_bind.text();
                     let label = search_provider
@@ -712,6 +744,7 @@ impl StartList {
             stale: Cell::new(true),
             hide_recent_files: Cell::new(hide_recent_files),
             search_provider,
+            palette_hits,
             launcher,
             open_security: Box::new(open_security),
             open_personalization: Box::new(open_personalization),
@@ -835,11 +868,21 @@ impl StartList {
         let apps_ref = self.apps.borrow();
         let hits = apps::search(&apps_ref, &query);
         let empty_query = query.trim().is_empty();
-        let mut rows: Vec<glib::BoxedAnyObject> = hits
-            .into_iter()
-            .filter(|&i| !empty_query || !is_search_only_jump(&apps_ref[i].app.id))
-            .map(glib::BoxedAnyObject::new)
+        let pal = if empty_query {
+            Vec::new()
+        } else {
+            palette::evaluate_palette(&query)
+        };
+        let pal_count = pal.len();
+        *self.palette_hits.borrow_mut() = pal;
+        let mut rows: Vec<glib::BoxedAnyObject> = (0..pal_count)
+            .map(|i| glib::BoxedAnyObject::new(PALETTE_ROW_BASE + i))
             .collect();
+        rows.extend(
+            hits.into_iter()
+                .filter(|&i| !empty_query || !is_search_only_jump(&apps_ref[i].app.id))
+                .map(glib::BoxedAnyObject::new),
+        );
         // P8/P9: local results always come first; the web row exists only when the user chose a provider.
         if self
             .search_provider
@@ -874,6 +917,51 @@ impl StartList {
             return false;
         };
         let idx = *obj.borrow::<usize>();
+        if idx >= PALETTE_ROW_BASE && idx < WEB_ROW_SENTINEL {
+            let action = self
+                .palette_hits
+                .borrow()
+                .get(idx - PALETTE_ROW_BASE)
+                .map(|h| h.action.clone());
+            let Some(action) = action else {
+                return false;
+            };
+            match action {
+                PaletteAction::CopyText(val) => {
+                    self.root.clipboard().set_text(&val);
+                    self.say(&format!("Copied {val} to clipboard."));
+                    return false;
+                }
+                PaletteAction::OpenSettings(_) | PaletteAction::OpenPersonalization => {
+                    (self.open_personalization)();
+                    return true;
+                }
+                PaletteAction::OpenSecurity => {
+                    (self.open_security)();
+                    return true;
+                }
+                PaletteAction::OpenCenter => {
+                    self.launcher.show_center(None);
+                    return true;
+                }
+                PaletteAction::OpenShortcuts => {
+                    (self.open_shortcuts)();
+                    return true;
+                }
+                PaletteAction::OpenFiles => {
+                    let ok = std::process::Command::new("wcos-explorer")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .is_ok();
+                    if !ok {
+                        self.say("Files could not be started.");
+                    }
+                    return ok;
+                }
+            }
+        }
         if idx == WEB_ROW_SENTINEL {
             let query = self.search.text();
             let Some(url) = self.search_provider.borrow().build_url(&query) else {

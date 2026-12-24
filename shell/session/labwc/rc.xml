@@ -21,6 +21,13 @@
     <keybind key="W-Down"><action name="UnMaximize"/></keybind>
     <keybind key="W-Left"><action name="SnapToEdge" direction="left"/></keybind>
     <keybind key="W-Right"><action name="SnapToEdge" direction="right"/></keybind>
+    <keybind key="W-C-t"><action name="ToggleAlwaysOnTop"/></keybind>
+    <keybind key="W-z">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --snap-picker"/>
+    </keybind>
+    <keybind key="A-space">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --toggle-start"/>
+    </keybind>
   </keyboard>
   <mouse>
     <default/>

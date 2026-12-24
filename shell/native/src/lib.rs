@@ -18,6 +18,8 @@ pub mod hwcheck;
 #[allow(dead_code)]
 #[path = "json.rs"]
 pub mod json;
+#[path = "palette.rs"]
+pub mod palette;
 #[path = "pinned.rs"]
 pub mod pinned;
 #[path = "registry.rs"]

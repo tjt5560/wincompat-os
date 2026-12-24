@@ -387,6 +387,231 @@ pub fn popup_item_rect(
     }
 }
 
+
+/// Usable desktop area after reserving the taskbar exclusive zone (P7-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Compute the desktop work area for a logical screen size and taskbar edge.
+pub fn work_area(screen_w: i32, screen_h: i32, edge: Edge) -> WorkArea {
+    let t = edge.thickness();
+    match edge {
+        Edge::Bottom => WorkArea {
+            x: 0,
+            y: 0,
+            width: screen_w.max(1),
+            height: (screen_h - t).max(1),
+        },
+        Edge::Top => WorkArea {
+            x: 0,
+            y: t.min(screen_h.saturating_sub(1)),
+            width: screen_w.max(1),
+            height: (screen_h - t).max(1),
+        },
+        Edge::Left => WorkArea {
+            x: t.min(screen_w.saturating_sub(1)),
+            y: 0,
+            width: (screen_w - t).max(1),
+            height: screen_h.max(1),
+        },
+        Edge::Right => WorkArea {
+            x: 0,
+            y: 0,
+            width: (screen_w - t).max(1),
+            height: screen_h.max(1),
+        },
+    }
+}
+
+/// Built-in Phase 7 snap layouts offered by the hover picker (P7-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapLayout {
+    Halves,
+    TwoThirds,
+    ThreeColumns,
+    LeftHalfRightQuarters,
+    FourQuarters,
+    CenterFocus,
+}
+
+/// All 6 built-in snap layouts in picker display order.
+pub const SNAP_LAYOUTS: &[SnapLayout] = &[
+    SnapLayout::Halves,
+    SnapLayout::TwoThirds,
+    SnapLayout::ThreeColumns,
+    SnapLayout::LeftHalfRightQuarters,
+    SnapLayout::FourQuarters,
+    SnapLayout::CenterFocus,
+];
+
+/// One concrete snap zone rectangle inside a `WorkArea`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapZone {
+    pub layout: SnapLayout,
+    pub index: u8,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl SnapLayout {
+    pub fn index(self) -> u8 {
+        match self {
+            SnapLayout::Halves => 0,
+            SnapLayout::TwoThirds => 1,
+            SnapLayout::ThreeColumns => 2,
+            SnapLayout::LeftHalfRightQuarters => 3,
+            SnapLayout::FourQuarters => 4,
+            SnapLayout::CenterFocus => 5,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SnapLayout::Halves => "Split 50 / 50",
+            SnapLayout::TwoThirds => "Split 67 / 33",
+            SnapLayout::ThreeColumns => "Three columns",
+            SnapLayout::LeftHalfRightQuarters => "Half + two quarters",
+            SnapLayout::FourQuarters => "Four quarters",
+            SnapLayout::CenterFocus => "Center focus 25 / 50 / 25",
+        }
+    }
+
+    /// Compute exact non-overlapping zone rectangles tiling `area`.
+    pub fn zones(self, area: WorkArea) -> Vec<SnapZone> {
+        let (x, y, w, h) = (area.x, area.y, area.width.max(4), area.height.max(4));
+        let half_w = w / 2;
+        let rem_w = w - half_w;
+        let half_h = h / 2;
+        let rem_h = h - half_h;
+        let make = |index: u8, zx: i32, zy: i32, zw: i32, zh: i32| SnapZone {
+            layout: self,
+            index,
+            x: zx,
+            y: zy,
+            width: zw.max(1),
+            height: zh.max(1),
+        };
+        match self {
+            SnapLayout::Halves => vec![
+                make(0, x, y, half_w, h),
+                make(1, x + half_w, y, rem_w, h),
+            ],
+            SnapLayout::TwoThirds => {
+                let major = (w * 2) / 3;
+                let minor = w - major;
+                vec![
+                    make(0, x, y, major, h),
+                    make(1, x + major, y, minor, h),
+                ]
+            }
+            SnapLayout::ThreeColumns => {
+                let c1 = w / 3;
+                let c2 = w / 3;
+                let c3 = w - c1 - c2;
+                vec![
+                    make(0, x, y, c1, h),
+                    make(1, x + c1, y, c2, h),
+                    make(2, x + c1 + c2, y, c3, h),
+                ]
+            }
+            SnapLayout::LeftHalfRightQuarters => vec![
+                make(0, x, y, half_w, h),
+                make(1, x + half_w, y, rem_w, half_h),
+                make(2, x + half_w, y + half_h, rem_w, rem_h),
+            ],
+            SnapLayout::FourQuarters => vec![
+                make(0, x, y, half_w, half_h),
+                make(1, x + half_w, y, rem_w, half_h),
+                make(2, x, y + half_h, half_w, rem_h),
+                make(3, x + half_w, y + half_h, rem_w, rem_h),
+            ],
+            SnapLayout::CenterFocus => {
+                let side = w / 4;
+                let mid = w - side * 2;
+                vec![
+                    make(0, x, y, side, h),
+                    make(1, x + side, y, mid, h),
+                    make(2, x + side + mid, y, side, h),
+                ]
+            }
+        }
+    }
+}
+
+/// Clamped screen-space geometry of the Snap Layouts hover picker popup (P7-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapPickerPopup {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub const SNAP_PICKER_WIDTH: i32 = 348;
+pub const SNAP_PICKER_HEIGHT: i32 = 164;
+
+/// State machine for the Snap Layouts hover picker (P7-01).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapPickerState {
+    pub open: bool,
+    pub target_window_id: Option<u64>,
+    pub popup: Option<SnapPickerPopup>,
+    pub hovered: Option<(SnapLayout, u8)>,
+}
+
+impl SnapPickerState {
+    /// Open the hover picker anchored near `(anchor_x, anchor_y)`, clamped inside `area`.
+    pub fn open_for_window(&mut self, window_id: u64, anchor_x: i32, anchor_y: i32, area: WorkArea) {
+        let pw = SNAP_PICKER_WIDTH.min(area.width.max(1));
+        let ph = SNAP_PICKER_HEIGHT.min(area.height.max(1));
+        let max_x = area.x + (area.width - pw).max(0);
+        let max_y = area.y + (area.height - ph).max(0);
+        let px = (anchor_x - pw / 2).clamp(area.x, max_x);
+        let py = (anchor_y + 8).clamp(area.y, max_y);
+        self.open = true;
+        self.target_window_id = Some(window_id);
+        self.popup = Some(SnapPickerPopup {
+            x: px,
+            y: py,
+            width: pw,
+            height: ph,
+        });
+        self.hovered = None;
+    }
+
+    pub fn set_hover(&mut self, layout: SnapLayout, zone_index: u8) {
+        if self.open {
+            self.hovered = Some((layout, zone_index));
+        }
+    }
+
+    /// Resolve the currently hovered zone into a concrete `SnapZone` and close the picker.
+    pub fn confirm_hover(&mut self, area: WorkArea) -> Option<(u64, SnapZone)> {
+        if !self.open {
+            return None;
+        }
+        let win_id = self.target_window_id?;
+        let (layout, idx) = self.hovered?;
+        let zone = layout.zones(area).into_iter().find(|z| z.index == idx)?;
+        self.dismiss();
+        Some((win_id, zone))
+    }
+
+    pub fn dismiss(&mut self) {
+        self.open = false;
+        self.target_window_id = None;
+        self.popup = None;
+        self.hovered = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,5 +917,39 @@ mod tests {
         // Very small logical screens never panic or go non-positive.
         let (w, h) = window_size_for_screen(960, 600, 200, 150);
         assert_eq!((w, h), (200, 150));
+    }
+
+    #[test]
+    fn p7_snap_layouts_tile_work_area_without_overlap_or_gaps() {
+        let area = work_area(1920, 1080, Edge::Bottom);
+        assert_eq!(area, WorkArea { x: 0, y: 0, width: 1920, height: 1028 });
+        for &layout in SNAP_LAYOUTS {
+            let zones = layout.zones(area);
+            assert!(zones.len() >= 2);
+            let total_area: i64 = zones.iter().map(|z| i64::from(z.width) * i64::from(z.height)).sum();
+            assert_eq!(total_area, i64::from(area.width) * i64::from(area.height), "layout {layout:?}");
+            for z in &zones {
+                assert!(z.x >= area.x && z.y >= area.y);
+                assert!(z.x + z.width <= area.x + area.width);
+                assert!(z.y + z.height <= area.y + area.height);
+            }
+        }
+    }
+
+    #[test]
+    fn p7_snap_picker_clamps_inside_work_area_and_confirms_zone() {
+        let area = work_area(1280, 720, Edge::Bottom);
+        let mut picker = SnapPickerState::default();
+        picker.open_for_window(42, 1275, 715, area);
+        assert!(picker.open);
+        let pop = picker.popup.unwrap();
+        assert!(pop.x >= area.x && pop.x + pop.width <= area.x + area.width);
+        assert!(pop.y >= area.y && pop.y + pop.height <= area.y + area.height);
+        picker.set_hover(SnapLayout::FourQuarters, 3);
+        let (win_id, zone) = picker.confirm_hover(area).unwrap();
+        assert_eq!(win_id, 42);
+        assert_eq!(zone.layout, SnapLayout::FourQuarters);
+        assert_eq!(zone.index, 3);
+        assert!(!picker.open);
     }
 }

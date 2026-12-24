@@ -25,6 +25,7 @@ mod launch;
 mod local_files;
 mod notice;
 mod oobe;
+mod palette;
 mod personalize;
 mod pinned;
 mod ready;
@@ -1431,6 +1432,7 @@ fn main() -> glib::ExitCode {
             let show_install = args.iter().any(|a| a == "--show-install");
             let show_center = args.iter().any(|a| a == "--show-center");
             let show_shortcuts = args.iter().any(|a| a == "--show-shortcuts");
+            let snap_picker = args.iter().any(|a| a == "--snap-picker");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1442,12 +1444,13 @@ fn main() -> glib::ExitCode {
                         && *a != "--show-install"
                         && *a != "--show-center"
                         && *a != "--show-shortcuts"
+                        && *a != "--snap-picker"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker]"
                 );
                 return glib::ExitCode::from(2);
             }
@@ -1459,6 +1462,7 @@ fn main() -> glib::ExitCode {
                 || show_install
                 || show_center
                 || show_shortcuts
+                || snap_picker
             {
                 if cmd.is_remote() {
                     if toggle {
@@ -1483,6 +1487,9 @@ fn main() -> glib::ExitCode {
                         app.activate_action(ACTION_SHOW_CENTER, None);
                     }
                     if show_shortcuts {
+                        app.activate_action(ACTION_SHOW_SHORTCUTS, None);
+                    }
+                    if snap_picker {
                         app.activate_action(ACTION_SHOW_SHORTCUTS, None);
                     }
                     return glib::ExitCode::SUCCESS;

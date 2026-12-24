@@ -20,6 +20,10 @@ pub struct Window {
     pub minimized: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// P7-02: pinned above regular windows.
+    pub always_on_top: bool,
+    /// P7-01: active snap layout + zone index, if snapped.
+    pub snap_zone: Option<(u8, u8)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -41,6 +45,15 @@ struct Entry {
 pub enum ClickAction {
     Activate,
     Minimize,
+}
+
+/// Extended window action for Phase 7 window management (P7-01, P7-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    Activate,
+    Minimize,
+    ToggleAlwaysOnTop,
+    SnapToZone(u8, u8),
 }
 
 #[derive(Debug, Default)]
@@ -139,6 +152,40 @@ impl WindowList {
         let changed = !e.announced || before != e.win;
         e.announced = true;
         changed
+    }
+
+    /// Toggle Always on Top for a tracked window (P7-02). Returns the new state.
+    pub fn toggle_always_on_top(&mut self, id: u64) -> Option<bool> {
+        let e = self.entry(id)?;
+        e.win.always_on_top = !e.win.always_on_top;
+        Some(e.win.always_on_top)
+    }
+
+    /// Explicitly set Always on Top for a tracked window (P7-02).
+    pub fn set_always_on_top(&mut self, id: u64, on: bool) -> bool {
+        let Some(e) = self.entry(id) else {
+            return false;
+        };
+        e.win.always_on_top = on;
+        true
+    }
+
+    /// IDs of all announced windows currently pinned Always on Top (P7-02).
+    pub fn always_on_top_ids(&self) -> Vec<u64> {
+        self.entries
+            .iter()
+            .filter(|e| e.announced && e.win.always_on_top)
+            .map(|e| e.win.id)
+            .collect()
+    }
+
+    /// Record or clear a window's active Snap Layout zone (P7-01).
+    pub fn set_snap_zone(&mut self, id: u64, zone: Option<(u8, u8)>) -> bool {
+        let Some(e) = self.entry(id) else {
+            return false;
+        };
+        e.win.snap_zone = zone;
+        true
     }
 
     pub fn remove(&mut self, id: u64) -> bool {
@@ -416,5 +463,25 @@ mod tests {
         assert_eq!(uncombined[1].label, "Doc 2 - Notepad");
         assert!(uncombined[1].activated);
         assert_eq!(uncombined[2].label, "Files");
+    }
+
+    #[test]
+    fn p7_always_on_top_toggle_and_snap_zone_tracking() {
+        let mut l = WindowList::new();
+        let w1 = l.add().unwrap();
+        l.set_title(w1, "Calculator");
+        l.done(w1);
+        let w2 = l.add().unwrap();
+        l.set_title(w2, "Notes");
+        l.done(w2);
+
+        assert!(l.always_on_top_ids().is_empty());
+        assert_eq!(l.toggle_always_on_top(w1), Some(true));
+        assert_eq!(l.always_on_top_ids(), vec![w1]);
+        assert!(l.set_snap_zone(w1, Some((0, 1))));
+        assert_eq!(l.windows().iter().find(|w| w.id == w1).unwrap().snap_zone, Some((0, 1)));
+        assert_eq!(l.toggle_always_on_top(w1), Some(false));
+        assert!(l.always_on_top_ids().is_empty());
+        assert_eq!(l.toggle_always_on_top(9999), None);
     }
 }

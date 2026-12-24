@@ -277,6 +277,11 @@ pub fn open_web_url(url: &str) -> bool {
         .is_ok()
 }
 
+/// True when the query produces an instant local Phase 7 command-palette result (P7-03/P7-06).
+pub fn is_palette_query(query: &str) -> bool {
+    !crate::palette::evaluate_palette(query).is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
