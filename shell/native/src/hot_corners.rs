@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 2 (P7-16): Hot corners and libinput trackpad gestures.
+//!
+//! Each screen corner can be assigned an action (`WindowOverview`, `ShowDesktop`,
+//! `LockScreen`, `ToggleStart`), all `Off` by default. Three-finger swipes map to
+//! overview and virtual-desktop switching through libinput gesture events.
+//! Pure Rust, no GTK, no network, safe Rust only.
+
+use crate::geometry::WorkArea;
+
+/// Default corner dwell delay in milliseconds to prevent accidental edge triggers.
+pub const DEFAULT_CORNER_DWELL_MS: u16 = 120;
+pub const MAX_CORNER_DWELL_MS: u16 = 1000;
+/// Default corner hot-zone size in logical pixels.
+pub const DEFAULT_CORNER_MARGIN_PX: i32 = 4;
+pub const MAX_CORNER_MARGIN_PX: i32 = 24;
+/// Default libinput swipe distance threshold in logical pixels.
+pub const DEFAULT_SWIPE_THRESHOLD_PX: i32 = 48;
+
+/// The four corners of a monitor work area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Action triggered when the pointer dwells in a hot corner. Defaults to `Off`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CornerAction {
+    #[default]
+    Off,
+    WindowOverview,
+    ShowDesktop,
+    LockScreen,
+    ToggleStart,
+}
+
+impl CornerAction {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "" => Some(Self::Off),
+            "overview" | "window_overview" => Some(Self::WindowOverview),
+            "show_desktop" | "desktop" => Some(Self::ShowDesktop),
+            "lock" | "lock_screen" => Some(Self::LockScreen),
+            "start" | "toggle_start" => Some(Self::ToggleStart),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::WindowOverview => "overview",
+            Self::ShowDesktop => "show_desktop",
+            Self::LockScreen => "lock",
+            Self::ToggleStart => "start",
+        }
+    }
+}
+
+/// Per-corner configuration. All four corners are `Off` by default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotCornerConfig {
+    pub top_left: CornerAction,
+    pub top_right: CornerAction,
+    pub bottom_left: CornerAction,
+    pub bottom_right: CornerAction,
+    pub dwell_ms: u16,
+    pub trigger_margin_px: i32,
+}
+
+impl Default for HotCornerConfig {
+    fn default() -> Self {
+        Self {
+            top_left: CornerAction::Off,
+            top_right: CornerAction::Off,
+            bottom_left: CornerAction::Off,
+            bottom_right: CornerAction::Off,
+            dwell_ms: DEFAULT_CORNER_DWELL_MS,
+            trigger_margin_px: DEFAULT_CORNER_MARGIN_PX,
+        }
+    }
+}
+
+impl HotCornerConfig {
+    pub fn action_for(&self, corner: Corner) -> CornerAction {
+        match corner {
+            Corner::TopLeft => self.top_left,
+            Corner::TopRight => self.top_right,
+            Corner::BottomLeft => self.bottom_left,
+            Corner::BottomRight => self.bottom_right,
+        }
+    }
+
+    pub fn set_action(&mut self, corner: Corner, action: CornerAction) {
+        match corner {
+            Corner::TopLeft => self.top_left = action,
+            Corner::TopRight => self.top_right = action,
+            Corner::BottomLeft => self.bottom_left = action,
+            Corner::BottomRight => self.bottom_right = action,
+        }
+    }
+
+    pub fn clamped_margin(&self) -> i32 {
+        self.trigger_margin_px.clamp(1, MAX_CORNER_MARGIN_PX)
+    }
+
+    pub fn clamped_dwell_ms(&self) -> u16 {
+        self.dwell_ms.min(MAX_CORNER_DWELL_MS)
+    }
+}
+
+/// Hit-test `(px, py)` against the four corners of `area`.
+pub fn detect_corner(area: WorkArea, px: i32, py: i32, margin_px: i32) -> Option<Corner> {
+    if area.width <= 0 || area.height <= 0 {
+        return None;
+    }
+    let m = margin_px.clamp(1, MAX_CORNER_MARGIN_PX);
+    let left = px >= area.x && px < area.x + m;
+    let right = px >= area.x + area.width - m && px <= area.x + area.width;
+    let top = py >= area.y && py < area.y + m;
+    let bottom = py >= area.y + area.height - m && py <= area.y + area.height;
+
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(Corner::TopLeft),
+        (_, true, true, _) => Some(Corner::TopRight),
+        (true, _, _, true) => Some(Corner::BottomLeft),
+        (_, true, _, true) => Some(Corner::BottomRight),
+        _ => None,
+    }
+}
+
+/// Stateful hot-corner dwell and re-arm tracker (prevents repeated firing while parked).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HotCornerTracker {
+    active_corner: Option<Corner>,
+    entered_at_ms: u64,
+    fired: bool,
+}
+
+impl HotCornerTracker {
+    pub fn update(
+        &mut self,
+        cfg: &HotCornerConfig,
+        area: WorkArea,
+        px: i32,
+        py: i32,
+        now_ms: u64,
+    ) -> Option<CornerAction> {
+        let hit = detect_corner(area, px, py, cfg.clamped_margin());
+        match hit {
+            None => {
+                self.active_corner = None;
+                self.fired = false;
+                None
+            }
+            Some(corner) => {
+                if self.active_corner != Some(corner) {
+                    self.active_corner = Some(corner);
+                    self.entered_at_ms = now_ms;
+                    self.fired = false;
+                }
+                let action = cfg.action_for(corner);
+                if action == CornerAction::Off || self.fired {
+                    return None;
+                }
+                if now_ms.saturating_sub(self.entered_at_ms) >= u64::from(cfg.clamped_dwell_ms()) {
+                    self.fired = true;
+                    Some(action)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Cardinal swipe direction from a libinput touchpad gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwipeDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Shell action triggered by a multi-finger trackpad swipe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GestureAction {
+    #[default]
+    None,
+    OpenOverview,
+    CloseOverview,
+    NextDesktop,
+    PrevDesktop,
+}
+
+/// Libinput three-finger trackpad gesture mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibinputGestureConfig {
+    pub enabled: bool,
+    pub three_finger_up: GestureAction,
+    pub three_finger_down: GestureAction,
+    pub three_finger_left: GestureAction,
+    pub three_finger_right: GestureAction,
+    pub natural_swipe: bool,
+    pub threshold_px: i32,
+}
+
+impl Default for LibinputGestureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            three_finger_up: GestureAction::OpenOverview,
+            three_finger_down: GestureAction::CloseOverview,
+            three_finger_left: GestureAction::NextDesktop,
+            three_finger_right: GestureAction::PrevDesktop,
+            natural_swipe: true,
+            threshold_px: DEFAULT_SWIPE_THRESHOLD_PX,
+        }
+    }
+}
+
+/// Evaluate a completed libinput swipe gesture `(fingers, dx, dy)` against `cfg`.
+pub fn evaluate_swipe(
+    fingers: u8,
+    dx: i32,
+    dy: i32,
+    cfg: &LibinputGestureConfig,
+) -> GestureAction {
+    if !cfg.enabled || (fingers != 3 && fingers != 4) {
+        return GestureAction::None;
+    }
+    let thresh = cfg.threshold_px.clamp(16, 256);
+    if dx.abs() < thresh && dy.abs() < thresh {
+        return GestureAction::None;
+    }
+    let dir = if dx.abs() >= dy.abs() {
+        let eff_dx = if cfg.natural_swipe { dx } else { -dx };
+        if eff_dx < 0 {
+            SwipeDirection::Left
+        } else {
+            SwipeDirection::Right
+        }
+    } else if dy < 0 {
+        SwipeDirection::Up
+    } else {
+        SwipeDirection::Down
+    };
+    match dir {
+        SwipeDirection::Up => cfg.three_finger_up,
+        SwipeDirection::Down => cfg.three_finger_down,
+        SwipeDirection::Left => cfg.three_finger_left,
+        SwipeDirection::Right => cfg.three_finger_right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{work_area, Edge};
+
+    #[test]
+    fn hot_corners_default_all_off_and_require_dwell_and_rearm() {
+        let area = work_area(1920, 1080, Edge::Bottom);
+        let mut cfg = HotCornerConfig::default();
+        assert_eq!(cfg.top_left, CornerAction::Off);
+        assert_eq!(cfg.top_right, CornerAction::Off);
+        assert_eq!(cfg.bottom_left, CornerAction::Off);
+        assert_eq!(cfg.bottom_right, CornerAction::Off);
+
+        let mut tracker = HotCornerTracker::default();
+        // Off corner never fires.
+        assert_eq!(tracker.update(&cfg, area, 0, 0, 0), None);
+        assert_eq!(tracker.update(&cfg, area, 0, 0, 500), None);
+
+        // Enable top-left overview: requires dwell_ms and fires once until pointer leaves.
+        cfg.set_action(Corner::TopLeft, CornerAction::WindowOverview);
+        assert_eq!(tracker.update(&cfg, area, 100, 100, 600), None);
+        assert_eq!(tracker.update(&cfg, area, 1, 1, 700), None);
+        assert_eq!(tracker.update(&cfg, area, 1, 1, 780), None);
+        assert_eq!(
+            tracker.update(&cfg, area, 1, 1, 820),
+            Some(CornerAction::WindowOverview)
+        );
+        // Parked in corner does not re-fire.
+        assert_eq!(tracker.update(&cfg, area, 1, 1, 1200), None);
+        // Leaving re-arms.
+        assert_eq!(tracker.update(&cfg, area, 200, 200, 1300), None);
+        assert_eq!(tracker.update(&cfg, area, 1, 1, 1400), None);
+        assert_eq!(
+            tracker.update(&cfg, area, 1, 1, 1525),
+            Some(CornerAction::WindowOverview)
+        );
+    }
+
+    #[test]
+    fn three_finger_libinput_swipes_map_to_overview_and_desktops() {
+        let mut cfg = LibinputGestureConfig::default();
+        assert_eq!(evaluate_swipe(3, 0, -80, &cfg), GestureAction::OpenOverview);
+        assert_eq!(evaluate_swipe(3, 0, 80, &cfg), GestureAction::CloseOverview);
+        assert_eq!(evaluate_swipe(3, -80, 10, &cfg), GestureAction::NextDesktop);
+        assert_eq!(evaluate_swipe(3, 80, 10, &cfg), GestureAction::PrevDesktop);
+        // Below threshold or wrong finger count -> None.
+        assert_eq!(evaluate_swipe(3, 10, -10, &cfg), GestureAction::None);
+        assert_eq!(evaluate_swipe(2, 0, -100, &cfg), GestureAction::None);
+        // Disabled -> None.
+        cfg.enabled = false;
+        assert_eq!(evaluate_swipe(3, 0, -100, &cfg), GestureAction::None);
+    }
+}

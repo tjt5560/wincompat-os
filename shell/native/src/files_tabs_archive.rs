@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 2 (P7-18): Files tabs, side-by-side split view, and read-only archive
+//! browsing wired to Security's `archive_scan_hook.py` (`wcos-archive-hook-v1`)
+//! fail-closed pre-extract scan gate.
+//!
+//! Pure Rust, no GTK, no network, safe Rust only.
+
+use std::path::{Path, PathBuf};
+
+use crate::json::{self, Value};
+use crate::text::clean_title;
+
+/// Maximum open tabs per file-manager pane.
+pub const MAX_TABS_PER_PANE: usize = 16;
+/// Maximum archive entries accepted from `wcos-archive-hook-v1`.
+pub const MAX_ARCHIVE_ENTRIES: usize = 4096;
+/// Canonical schema ID produced by `security/scanner-proto/archive_scan_hook.py`.
+pub const ARCHIVE_HOOK_SCHEMA: &str = "wcos-archive-hook-v1";
+/// Default installed path of the Security archive inspection/scan hook.
+pub const ARCHIVE_HOOK_SCRIPT: &str = "/usr/libexec/wcos/archive_scan_hook.py";
+
+/// One open tab in Files (either a regular folder or an archive opened as a folder).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesTab {
+    pub id: u64,
+    pub title: String,
+    pub location: PathBuf,
+    pub archive_path: Option<PathBuf>,
+    pub archive_inner_dir: String,
+}
+
+impl FilesTab {
+    pub fn folder(id: u64, location: PathBuf) -> Self {
+        let title = location
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(clean_title)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/".into());
+        Self {
+            id,
+            title,
+            location,
+            archive_path: None,
+            archive_inner_dir: String::new(),
+        }
+    }
+
+    pub fn is_browsing_archive(&self) -> bool {
+        self.archive_path.is_some()
+    }
+
+    pub fn enter_archive(&mut self, archive: PathBuf) -> Result<(), String> {
+        if !is_supported_archive(&archive) {
+            return Err("unsupported archive extension".into());
+        }
+        let title = archive
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(clean_title)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Archive".into());
+        self.title = title;
+        self.archive_path = Some(archive);
+        self.archive_inner_dir.clear();
+        Ok(())
+    }
+
+    pub fn exit_archive(&mut self) {
+        self.archive_path = None;
+        self.archive_inner_dir.clear();
+        self.title = self
+            .location
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(clean_title)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/".into());
+    }
+}
+
+/// Which pane is focused in side-by-side split view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaneId {
+    #[default]
+    Left,
+    Right,
+}
+
+/// Tab strip state for one Files pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneState {
+    pub tabs: Vec<FilesTab>,
+    pub active_tab: usize,
+    next_tab_id: u64,
+}
+
+impl PaneState {
+    pub fn new(initial_dir: PathBuf) -> Self {
+        Self {
+            tabs: vec![FilesTab::folder(1, initial_dir)],
+            active_tab: 0,
+            next_tab_id: 2,
+        }
+    }
+
+    pub fn active(&self) -> &FilesTab {
+        &self.tabs[self.active_tab.min(self.tabs.len() - 1)]
+    }
+
+    pub fn active_mut(&mut self) -> &mut FilesTab {
+        let idx = self.active_tab.min(self.tabs.len() - 1);
+        &mut self.tabs[idx]
+    }
+
+    pub fn open_tab(&mut self, dir: PathBuf) -> Option<u64> {
+        if self.tabs.len() >= MAX_TABS_PER_PANE {
+            return None;
+        }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(FilesTab::folder(id, dir));
+        self.active_tab = self.tabs.len() - 1;
+        Some(id)
+    }
+
+    /// Close tab at `index`. Refuses to close the last remaining tab in the pane.
+    pub fn close_tab(&mut self, index: usize) -> bool {
+        if self.tabs.len() <= 1 || index >= self.tabs.len() {
+            return false;
+        }
+        self.tabs.remove(index);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        }
+        true
+    }
+
+    pub fn select_tab(&mut self, index: usize) -> bool {
+        if index < self.tabs.len() {
+            self.active_tab = index;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Side-by-side split view controller for Files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitViewState {
+    pub split_enabled: bool,
+    pub active_pane: PaneId,
+    pub left: PaneState,
+    pub right: Option<PaneState>,
+}
+
+impl SplitViewState {
+    pub fn new(initial_dir: PathBuf) -> Self {
+        Self {
+            split_enabled: false,
+            active_pane: PaneId::Left,
+            left: PaneState::new(initial_dir),
+            right: None,
+        }
+    }
+
+    /// Toggle side-by-side split view. Opening the right pane mirrors the left pane's location.
+    pub fn toggle_split(&mut self) -> bool {
+        if self.split_enabled {
+            self.split_enabled = false;
+            self.right = None;
+            self.active_pane = PaneId::Left;
+        } else {
+            let dir = self.left.active().location.clone();
+            self.right = Some(PaneState::new(dir));
+            self.split_enabled = true;
+            self.active_pane = PaneId::Right;
+        }
+        self.split_enabled
+    }
+
+    pub fn focus_pane(&mut self, pane: PaneId) -> bool {
+        match pane {
+            PaneId::Left => {
+                self.active_pane = PaneId::Left;
+                true
+            }
+            PaneId::Right if self.split_enabled && self.right.is_some() => {
+                self.active_pane = PaneId::Right;
+                true
+            }
+            PaneId::Right => false,
+        }
+    }
+
+    pub fn active_pane_mut(&mut self) -> &mut PaneState {
+        if self.split_enabled && self.active_pane == PaneId::Right {
+            if let Some(ref mut right) = self.right {
+                return right;
+            }
+        }
+        &mut self.left
+    }
+
+    /// Destination folder of the opposite pane for quick side-by-side copy/move/drag-out.
+    pub fn opposite_pane_dir(&self) -> Option<&Path> {
+        if !self.split_enabled {
+            return None;
+        }
+        match self.active_pane {
+            PaneId::Left => self.right.as_ref().map(|p| p.active().location.as_path()),
+            PaneId::Right => Some(self.left.active().location.as_path()),
+        }
+    }
+}
+
+/// Supported archive extensions that Files can browse like folders.
+pub fn is_supported_archive(path: &Path) -> bool {
+    let lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    for ext in [
+        ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".7z",
+    ] {
+        if lower.ends_with(ext) && lower.len() > ext.len() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validate an archive member path, rejecting traversal, leading slashes, NUL, and drive prefixes.
+pub fn validate_archive_member(name: &str) -> Result<String, String> {
+    if name.is_empty() || name.contains('\0') {
+        return Err("archive member name is empty or contains NUL".into());
+    }
+    let norm = name.replace('\\', "/");
+    if norm.starts_with('/') {
+        return Err("archive member must not be absolute".into());
+    }
+    if norm.len() >= 2 && norm.as_bytes()[1] == b':' {
+        return Err("archive member must not contain drive prefix".into());
+    }
+    let mut parts = Vec::new();
+    for seg in norm.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err("archive member path traversal rejected".into());
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return Err("archive member resolves to empty path".into());
+    }
+    Ok(parts.join("/"))
+}
+
+/// Build the shell-free argv invoking Security's `archive_scan_hook.py inspect <archive>`.
+pub fn archive_inspect_argv(
+    hook_script: &Path,
+    archive_path: &Path,
+) -> Result<Vec<String>, String> {
+    if !hook_script.is_absolute() || !archive_path.is_absolute() {
+        return Err("hook script and archive path must be absolute".into());
+    }
+    let hook_s = hook_script
+        .to_str()
+        .ok_or_else(|| "hook script path must be valid UTF-8".to_string())?;
+    let arc_s = archive_path
+        .to_str()
+        .ok_or_else(|| "archive path must be valid UTF-8".to_string())?;
+    if hook_s.contains("..") || arc_s.contains("..") || hook_s.contains('\0') || arc_s.contains('\0') {
+        return Err("path traversal or NUL rejected".into());
+    }
+    if !is_supported_archive(archive_path) {
+        return Err("unsupported archive format".into());
+    }
+    Ok(vec![
+        "python3".into(),
+        hook_s.into(),
+        "inspect".into(),
+        arc_s.into(),
+    ])
+}
+
+/// One validated member row from `wcos-archive-hook-v1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveEntry {
+    pub name: String,
+    pub size: u64,
+    pub compressed_size: u64,
+}
+
+/// Parsed read-only archive listing returned by `archive_scan_hook.py inspect`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveListing {
+    pub format: String,
+    pub entry_count: usize,
+    pub total_uncompressed_bytes: u64,
+    pub entries: Vec<ArchiveEntry>,
+}
+
+fn obj_get<'a>(pairs: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// Parse `wcos-archive-hook-v1` JSON strictly via `crate::json` (fail-closed).
+pub fn parse_archive_hook_json(raw: &str) -> Result<ArchiveListing, String> {
+    let val = json::parse(raw).map_err(|e| format!("invalid archive hook JSON: {e}"))?;
+    let Value::Obj(ref root) = val else {
+        return Err("archive hook output must be a JSON object".into());
+    };
+    match obj_get(root, "schema") {
+        Some(Value::Str(s)) if s == ARCHIVE_HOOK_SCHEMA => {}
+        _ => return Err("unexpected archive hook schema".into()),
+    }
+    match obj_get(root, "telemetry_enabled") {
+        Some(Value::Bool(false)) => {}
+        _ => return Err("archive hook telemetry_enabled must be false".into()),
+    }
+    let format = match obj_get(root, "format") {
+        Some(Value::Str(s)) if matches!(s.as_str(), "zip" | "tar" | "7z") => s.clone(),
+        _ => return Err("unsupported or missing archive format".into()),
+    };
+    let total_uncompressed_bytes = match obj_get(root, "total_uncompressed_bytes") {
+        Some(Value::Int(Some(n))) if *n >= 0 => *n as u64,
+        _ => return Err("invalid total_uncompressed_bytes".into()),
+    };
+    let Some(Value::Arr(raw_entries)) = obj_get(root, "entries") else {
+        return Err("missing entries array".into());
+    };
+    if raw_entries.len() > MAX_ARCHIVE_ENTRIES {
+        return Err("archive entry count exceeds cap".into());
+    }
+    let mut entries = Vec::with_capacity(raw_entries.len());
+    for item in raw_entries {
+        let Value::Obj(ref pairs) = item else {
+            return Err("archive entry must be an object".into());
+        };
+        let name = match obj_get(pairs, "name") {
+            Some(Value::Str(s)) => validate_archive_member(s)?,
+            _ => return Err("archive entry missing name".into()),
+        };
+        let size = match obj_get(pairs, "size") {
+            Some(Value::Int(Some(n))) if *n >= 0 => *n as u64,
+            _ => return Err("archive entry invalid size".into()),
+        };
+        let compressed_size = match obj_get(pairs, "compressed_size") {
+            Some(Value::Int(Some(n))) if *n >= 0 => *n as u64,
+            _ => return Err("archive entry invalid compressed_size".into()),
+        };
+        entries.push(ArchiveEntry {
+            name,
+            size,
+            compressed_size,
+        });
+    }
+    Ok(ArchiveListing {
+        format,
+        entry_count: entries.len(),
+        total_uncompressed_bytes,
+        entries,
+    })
+}
+
+/// Fail-closed pre-extract scan decision for opening or dragging out an archive member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArchiveExtractGate {
+    Allowed {
+        extracted_path: PathBuf,
+        sha256: String,
+    },
+    Blocked {
+        reason: String,
+    },
+}
+
+/// Enforce fail-closed scan-before-open: only `"clean"` verdict with valid SHA-256 is allowed.
+pub fn evaluate_pre_extract_verdict(
+    verdict: &str,
+    extracted_path: &Path,
+    sha256: &str,
+) -> ArchiveExtractGate {
+    if verdict != "clean" {
+        return ArchiveExtractGate::Blocked {
+            reason: format!("blocked by scanner verdict: {verdict}"),
+        };
+    }
+    if !extracted_path.is_absolute() {
+        return ArchiveExtractGate::Blocked {
+            reason: "extracted path must be absolute".into(),
+        };
+    }
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return ArchiveExtractGate::Blocked {
+            reason: "invalid extracted member SHA-256".into(),
+        };
+    }
+    ArchiveExtractGate::Allowed {
+        extracted_path: extracted_path.to_path_buf(),
+        sha256: sha256.to_ascii_lowercase(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_and_split_view_lifecycle_respects_last_tab_guard() {
+        let mut sv = SplitViewState::new(PathBuf::from("/home/user/Documents"));
+        assert!(!sv.split_enabled);
+        assert!(sv.opposite_pane_dir().is_none());
+        assert!(!sv.left.close_tab(0));
+
+        sv.left.open_tab(PathBuf::from("/home/user/Downloads")).unwrap();
+        assert_eq!(sv.left.tabs.len(), 2);
+        assert_eq!(sv.left.active().title, "Downloads");
+
+        assert!(sv.toggle_split());
+        assert_eq!(sv.active_pane, PaneId::Right);
+        assert_eq!(
+            sv.opposite_pane_dir(),
+            Some(Path::new("/home/user/Downloads"))
+        );
+
+        sv.active_pane_mut()
+            .active_mut()
+            .enter_archive(PathBuf::from("/home/user/Downloads/photos.zip"))
+            .unwrap();
+        assert!(sv.active_pane_mut().active().is_browsing_archive());
+        sv.active_pane_mut().active_mut().exit_archive();
+        assert!(!sv.active_pane_mut().active().is_browsing_archive());
+    }
+
+    #[test]
+    fn archive_hook_json_parsing_and_traversal_refusal() {
+        assert!(validate_archive_member("../evil.exe").is_err());
+        assert!(validate_archive_member("/etc/passwd").is_err());
+        assert!(validate_archive_member("C:\\Windows\\win.ini").is_err());
+        assert_eq!(
+            validate_archive_member("docs/readme.txt").unwrap(),
+            "docs/readme.txt"
+        );
+
+        let good_json = r#"{
+            "schema": "wcos-archive-hook-v1",
+            "schema_version": 1,
+            "telemetry_enabled": false,
+            "format": "zip",
+            "entry_count": 1,
+            "total_uncompressed_bytes": 128,
+            "entries": [{"name": "docs/readme.txt", "size": 128, "compressed_size": 64}]
+        }"#;
+        let listing = parse_archive_hook_json(good_json).unwrap();
+        assert_eq!(listing.format, "zip");
+        assert_eq!(listing.entry_count, 1);
+        assert_eq!(listing.entries[0].name, "docs/readme.txt");
+
+        let evil_json = good_json.replace("docs/readme.txt", "../escape.txt");
+        assert!(parse_archive_hook_json(&evil_json).is_err());
+    }
+
+    #[test]
+    fn pre_extract_scan_gate_fails_closed() {
+        let valid_hash = "a".repeat(64);
+        assert!(matches!(
+            evaluate_pre_extract_verdict("clean", Path::new("/tmp/wcos-arc/a.txt"), &valid_hash),
+            ArchiveExtractGate::Allowed { .. }
+        ));
+        assert!(matches!(
+            evaluate_pre_extract_verdict("malicious", Path::new("/tmp/wcos-arc/a.txt"), &valid_hash),
+            ArchiveExtractGate::Blocked { .. }
+        ));
+        assert!(matches!(
+            evaluate_pre_extract_verdict("error", Path::new("/tmp/wcos-arc/a.txt"), &valid_hash),
+            ArchiveExtractGate::Blocked { .. }
+        ));
+    }
+}

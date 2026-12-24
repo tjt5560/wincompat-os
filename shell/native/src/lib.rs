@@ -16,6 +16,14 @@ pub mod custom_zones;
 pub mod virtual_desktops;
 #[path = "window_overview.rs"]
 pub mod window_overview;
+#[path = "batch_rename.rs"]
+pub mod batch_rename;
+#[path = "color_picker.rs"]
+pub mod color_picker;
+#[path = "files_tabs_archive.rs"]
+pub mod files_tabs_archive;
+#[path = "hot_corners.rs"]
+pub mod hot_corners;
 #[path = "capture.rs"]
 pub mod capture;
 #[path = "clipboard.rs"]

@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 2 (P7-17): Screen color picker — magnifier loupe state, hex/RGB/HSL
+//! formatting, bounded local color history, and shell-free pixel capture argv.
+//!
+//! Pure Rust, no GTK, no network, safe Rust only.
+
+use std::path::Path;
+
+/// Maximum picked colors kept in local history.
+pub const MAX_COLOR_HISTORY: usize = 24;
+/// Default odd pixel grid dimension for the magnifier loupe (9x9 pixels).
+pub const LOUPE_GRID_SIZE: usize = 9;
+
+/// Output format copied to the clipboard when a color is picked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorFormat {
+    #[default]
+    Hex,
+    HexLower,
+    Rgb,
+    Hsl,
+}
+
+impl ColorFormat {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hex" | "hex_upper" => Some(Self::Hex),
+            "hex_lower" => Some(Self::HexLower),
+            "rgb" => Some(Self::Rgb),
+            "hsl" => Some(Self::Hsl),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hex => "hex",
+            Self::HexLower => "hex_lower",
+            Self::Rgb => "rgb",
+            Self::Hsl => "hsl",
+        }
+    }
+}
+
+/// An sRGB 8-bit color sampled from the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RgbColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl RgbColor {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// Parse `#RRGGBB` or `RRGGBB`.
+    pub fn parse_hex(s: &str) -> Option<Self> {
+        let trimmed = s.trim().strip_prefix('#').unwrap_or(s.trim());
+        if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&trimmed[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&trimmed[4..6], 16).ok()?;
+        Some(Self { r, g, b })
+    }
+
+    /// Convert sRGB to integer `(hue_deg 0..=359, sat_pct 0..=100, light_pct 0..=100)`.
+    pub fn to_hsl(self) -> (u16, u8, u8) {
+        let r = f64::from(self.r) / 255.0;
+        let g = f64::from(self.g) / 255.0;
+        let b = f64::from(self.b) / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        let l = (max + min) / 2.0;
+
+        let s = if delta < 1e-9 {
+            0.0
+        } else {
+            delta / (1.0 - (2.0 * l - 1.0).abs())
+        };
+
+        let mut h = if delta < 1e-9 {
+            0.0
+        } else if (max - r).abs() < 1e-9 {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max - g).abs() < 1e-9 {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        if h < 0.0 {
+            h += 360.0;
+        }
+        let h_int = (h.round() as u16) % 360;
+        let s_int = (s * 100.0).round().clamp(0.0, 100.0) as u8;
+        let l_int = (l * 100.0).round().clamp(0.0, 100.0) as u8;
+        (h_int, s_int, l_int)
+    }
+
+    /// Approximate luma in basis points (`0..=10_000`) for choosing loupe crosshair contrast.
+    pub fn luma_bp(self) -> u16 {
+        let num = 2126u32 * u32::from(self.r)
+            + 7152u32 * u32::from(self.g)
+            + 722u32 * u32::from(self.b);
+        (num / 255) as u16
+    }
+
+    pub fn format(self, fmt: ColorFormat) -> String {
+        match fmt {
+            ColorFormat::Hex => format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b),
+            ColorFormat::HexLower => format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b),
+            ColorFormat::Rgb => format!("rgb({}, {}, {})", self.r, self.g, self.b),
+            ColorFormat::Hsl => {
+                let (h, s, l) = self.to_hsl();
+                format!("hsl({h}, {s}%, {l}%)")
+            }
+        }
+    }
+}
+
+/// Live magnifier loupe sample under the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoupeSample {
+    pub center_x: i32,
+    pub center_y: i32,
+    pub grid_size: usize,
+    pub center_color: RgbColor,
+}
+
+/// Interactive state for the screen color picker overlay and local history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColorPickerState {
+    pub open: bool,
+    pub format: ColorFormat,
+    pub hovered: Option<LoupeSample>,
+    pub history: Vec<RgbColor>,
+}
+
+impl ColorPickerState {
+    pub fn open(&mut self) {
+        self.open = true;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.hovered = None;
+    }
+
+    pub fn set_format(&mut self, fmt: ColorFormat) {
+        self.format = fmt;
+    }
+
+    pub fn update_hover(&mut self, x: i32, y: i32, color: RgbColor) {
+        self.hovered = Some(LoupeSample {
+            center_x: x,
+            center_y: y,
+            grid_size: LOUPE_GRID_SIZE,
+            center_color: color,
+        });
+    }
+
+    /// Click to pick the currently hovered pixel: saves to bounded local history,
+    /// returns the formatted color string for clipboard copy, and closes the loupe.
+    pub fn pick_current(&mut self) -> Option<String> {
+        if !self.open {
+            return None;
+        }
+        let color = self.hovered?.center_color;
+        self.record_history(color);
+        let text = color.format(self.format);
+        self.close();
+        Some(text)
+    }
+
+    pub fn record_history(&mut self, color: RgbColor) {
+        self.history.retain(|&c| c != color);
+        self.history.insert(0, color);
+        if self.history.len() > MAX_COLOR_HISTORY {
+            self.history.truncate(MAX_COLOR_HISTORY);
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+}
+
+/// Build a shell-free `grim` argv to sample a single pixel at `(x, y)` into `output_path`.
+pub fn pixel_capture_argv(x: i32, y: i32, output_path: &Path) -> Result<Vec<String>, String> {
+    if x < 0 || y < 0 {
+        return Err("pixel coordinates must be non-negative".into());
+    }
+    if !output_path.is_absolute() {
+        return Err("capture output path must be absolute".into());
+    }
+    let s = output_path
+        .to_str()
+        .ok_or_else(|| "capture output path must be valid UTF-8".to_string())?;
+    if s.contains("..") || s.contains('\0') {
+        return Err("capture output path must not contain traversal or NUL".into());
+    }
+    Ok(vec![
+        "grim".into(),
+        "-g".into(),
+        format!("{x},{y} 1x1"),
+        "-t".into(),
+        "ppm".into(),
+        s.into(),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_formats_and_hex_round_trip() {
+        let teal = RgbColor::new(0x18, 0xA9, 0x99);
+        assert_eq!(teal.format(ColorFormat::Hex), "#18A999");
+        assert_eq!(teal.format(ColorFormat::HexLower), "#18a999");
+        assert_eq!(teal.format(ColorFormat::Rgb), "rgb(24, 169, 153)");
+        assert_eq!(RgbColor::parse_hex("#18a999"), Some(teal));
+        assert_eq!(RgbColor::parse_hex("nope"), None);
+
+        let pure_red = RgbColor::new(255, 0, 0);
+        assert_eq!(pure_red.format(ColorFormat::Hsl), "hsl(0, 100%, 50%)");
+        assert!(RgbColor::new(255, 255, 255).luma_bp() > RgbColor::new(0, 0, 0).luma_bp());
+    }
+
+    #[test]
+    fn picker_loupe_copies_formatted_color_and_bounds_history() {
+        let mut picker = ColorPickerState::default();
+        picker.open();
+        picker.set_format(ColorFormat::Rgb);
+        picker.update_hover(420, 310, RgbColor::new(10, 20, 30));
+        assert_eq!(picker.pick_current().as_deref(), Some("rgb(10, 20, 30)"));
+        assert!(!picker.open);
+        assert_eq!(picker.history, vec![RgbColor::new(10, 20, 30)]);
+
+        for i in 0..40u8 {
+            picker.record_history(RgbColor::new(i, i, i));
+        }
+        assert_eq!(picker.history.len(), MAX_COLOR_HISTORY);
+        assert_eq!(picker.history[0], RgbColor::new(39, 39, 39));
+    }
+
+    #[test]
+    fn pixel_capture_argv_validates_coords_and_path() {
+        assert!(pixel_capture_argv(-1, 0, Path::new("/tmp/p.ppm")).is_err());
+        assert!(pixel_capture_argv(10, 20, Path::new("rel.ppm")).is_err());
+        assert!(pixel_capture_argv(10, 20, Path::new("/tmp/../p.ppm")).is_err());
+        let argv = pixel_capture_argv(10, 20, Path::new("/run/user/1000/pick.ppm")).unwrap();
+        assert_eq!(argv, vec!["grim", "-g", "10,20 1x1", "-t", "ppm", "/run/user/1000/pick.ppm"]);
+    }
+}

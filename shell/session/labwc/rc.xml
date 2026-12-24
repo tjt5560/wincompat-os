@@ -48,6 +48,9 @@
     <keybind key="W-C-d">
       <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --new-desktop"/>
     </keybind>
+    <keybind key="W-S-c">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --color-picker"/>
+    </keybind>
   </keyboard>
   <mouse>
     <default/>

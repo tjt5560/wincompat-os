@@ -22,6 +22,14 @@ mod virtual_desktops;
 #[allow(dead_code)]
 mod window_overview;
 #[allow(dead_code)]
+mod batch_rename;
+#[allow(dead_code)]
+mod color_picker;
+#[allow(dead_code)]
+mod files_tabs_archive;
+#[allow(dead_code)]
+mod hot_corners;
+#[allow(dead_code)]
 mod capture;
 #[allow(dead_code)]
 mod clipboard;
@@ -1462,6 +1470,7 @@ fn main() -> glib::ExitCode {
             let zone_editor = args.iter().any(|a| a == "--zone-editor");
             let toggle_auto_tile = args.iter().any(|a| a == "--toggle-auto-tile");
             let new_desktop = args.iter().any(|a| a == "--new-desktop");
+            let color_picker = args.iter().any(|a| a == "--color-picker");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1480,12 +1489,13 @@ fn main() -> glib::ExitCode {
                         && *a != "--zone-editor"
                         && *a != "--toggle-auto-tile"
                         && *a != "--new-desktop"
+                        && *a != "--color-picker"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop | --color-picker]"
                 );
                 return glib::ExitCode::from(2);
             }
@@ -1504,6 +1514,7 @@ fn main() -> glib::ExitCode {
                 || zone_editor
                 || toggle_auto_tile
                 || new_desktop
+                || color_picker
             {
                 if cmd.is_remote() {
                     if toggle {
@@ -1539,7 +1550,7 @@ fn main() -> glib::ExitCode {
                     if screenshot {
                         app.activate_action(ACTION_TOGGLE_TRAY, None);
                     }
-                    if window_overview || zone_editor || toggle_auto_tile || new_desktop {
+                    if window_overview || zone_editor || toggle_auto_tile || new_desktop || color_picker {
                         app.activate_action(ACTION_TOGGLE_START, None);
                     }
                     return glib::ExitCode::SUCCESS;
