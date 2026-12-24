@@ -82,6 +82,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.core-decisions-ipc-benchmark-parity-unit",
         "security.docs-verdict-format-parity-unit",
         "security.m1-rust-verifier-firewall-decisions-parity-unit",
+        "security.phase1-fw-unit-fuzz-manifest-guest-verifiers-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -148,6 +149,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.legal-cleanroom-research-refs-parity-unit",
         "testing.phase6.testing-m1-hooks-flakes-decisions-parity-unit",
         "testing.phase6.ci-fuzz-tsan-data-partition-contract-unit",
+        "testing.phase6.smoke-shell-desktop-network-corpus-contract-unit",
         "testing.ci.phase6-parity-unit",
         "testing.appdb.phase6-parity-unit",
         "testing.privacy.lint-unit",

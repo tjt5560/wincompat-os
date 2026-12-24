@@ -2775,3 +2775,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 unit/contract guard for wcos-phase1-fw.service, fuzz_manifest.rs, guest_desktop_status.py, and guest_phase4_exits.py (security/scanner-proto/tests/test_phase1_fw_unit_fuzz_manifest_and_guest_verifiers_contract.py).
+[[test]]
+name = "security.phase1-fw-unit-fuzz-manifest-guest-verifiers-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase1_fw_unit_fuzz_manifest_and_guest_verifiers_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 unit/contract guard for testing/smoke/shell_session.py, testing/smoke/desktop/{guest_data_partition,guest_shell_live,wcos-shell-live.service,wcos-desktop-check.service}, testing/smoke/network/{wcos-network-check,wcos-network-up}.service, and testing/smoke/corpus/{guest_corpus,wcos-corpus.service} (testing/phase6/tests/test_smoke_shell_desktop_network_corpus_contract.py).
+[[test]]
+name = "testing.phase6.smoke-shell-desktop-network-corpus-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_smoke_shell_desktop_network_corpus_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
