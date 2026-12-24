@@ -1827,3 +1827,42 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+# Host-only unit tests for plain-language boot-rollback and rescue diagnostics (installer/tests/test_recovery_diagnostics.py).
+[[test]]
+name = "installer.recovery-diagnostics-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_recovery_diagnostics.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only unit tests for expanded PE runtime and installer blocker preflight GAP-003..GAP-007 (compat/launcher/tests/test_runtime_blocker_preflight.py).
+[[test]]
+name = "compat.launcher.runtime-blocker-preflight-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_runtime_blocker_preflight.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only unit tests for offline Phase 6 secret and credential-leak pre-check (security/scanner-proto/tests/test_secret_leak_audit.py).
+[[test]]
+name = "security.secret-leak-audit-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_secret_leak_audit.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only unit tests for third-party redistribution notice coverage and zero-leak privacy parity across Phase 6 docs and tester-bundle (security/scanner-proto/tests/test_redistribution_and_privacy_parity.py).
+[[test]]
+name = "security.redistribution-and-privacy-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_redistribution_and_privacy_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
