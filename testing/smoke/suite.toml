@@ -2315,3 +2315,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only verification of bounded archive-scan fail-closed limits (zip-bomb, deep nesting, symlink/traversal), quarantine isolation, explicit-confirmation restore/delete without user-data loss, and plain-language blocked-file guidance (security/scanner-proto/tests/test_quarantine_restore_and_archive_bounds.py).
+[[test]]
+name = "security.quarantine-restore-archive-bounds-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_quarantine_restore_and_archive_bounds.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only verification of A/B slot state transitions, systemd-bless-boot counter exhaustion, and interrupted-update/missing-slot rollback edge cases preserving /var/wcos-data and /home (kernel/systemd-image/tests/test_ab_update_rollback_and_boot_bless_edges.py).
+[[test]]
+name = "kernel.ab-update-rollback-boot-bless-edges-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_ab_update_rollback_and_boot_bless_edges.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only verification of pinned corpus.toml hashes/metadata, deterministic compat_center.json / COMPATIBILITY_LIST.md rendering, and graceful-alternative mappings across all 17 categories (compat/apps/tests/test_corpus_regression_and_alternative_parity.py).
+[[test]]
+name = "compat.corpus-regression-alternative-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_corpus_regression_and_alternative_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30

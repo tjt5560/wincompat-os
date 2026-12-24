@@ -40,6 +40,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.app-discovery-shortcuts-unit",
         "compat.search-help-topics-unit",
         "compat.launcher.app-dialog-paths-clean-uninstall-unit",
+        "compat.corpus-regression-alternative-parity-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -50,9 +51,11 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.boot-menu-rollback-safe-mode-unit",
         "kernel.corrupted-slot-auto-rollback-health-unit",
         "kernel.safe-mode-fault-injection-recovery-unit",
+        "kernel.ab-update-rollback-boot-bless-edges-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
+        "security.quarantine-restore-archive-bounds-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -80,6 +83,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.search-help-topics-unit",
         "compat.launcher.core-workflow-regression-guards-unit",
         "compat.outside-tester-feedback-roundtrip-unit",
+        "compat.corpus-regression-alternative-parity-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.dbus-contract-evolution-help-unit",
         "security.update-schedule-blocked-file-ux-unit",
