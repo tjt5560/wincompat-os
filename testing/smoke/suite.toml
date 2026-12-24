@@ -3945,3 +3945,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only 4-way docs/corpus drift guard (compat/apps/tests/test_docs_corpus_drift_guard.py).
+[[test]]
+name = "compat.docs-corpus-drift-guard-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_docs_corpus_drift_guard.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only offline P7-DRV linux-firmware staging contract (kernel/systemd-image/tests/test_build_image_firmware_staging.py).
+[[test]]
+name = "kernel.systemd-image.build-image-firmware-staging-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_build_image_firmware_staging.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 7 Tier 1/2 interactive panels UX/a11y/HiDPI/shell_quiet audit (shell/native/tests/test_phase7_tier1_tier2_ux_a11y_audit_contract.py).
+[[test]]
+name = "shell.phase7-tier1-tier2-ux-a11y-audit-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_tier1_tier2_ux_a11y_audit_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 release-security checklist preflight verifier (security/scanner-proto/tests/test_release_security_preflight.py).
+[[test]]
+name = "security.release-security-preflight-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_release_security_preflight.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
