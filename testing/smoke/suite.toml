@@ -3725,3 +3725,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 7 Tier 1 Shell Wave 3 contract tests for P7-05 screenshot/OCR, P7-07 Quick Look, P7-08 Files thumbnails/clipboard, and P7-09 privacy indicator tray wiring (shell/native/tests/test_phase7_wave3_capture_quicklook_files_and_privacy_contract.py).
+[[test]]
+name = "shell.phase7-wave3-capture-quicklook-files-and-privacy-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_wave3_capture_quicklook_files_and_privacy_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

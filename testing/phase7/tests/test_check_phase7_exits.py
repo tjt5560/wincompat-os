@@ -68,12 +68,17 @@ class Phase7PlanAndExitCheckerTest(unittest.TestCase):
         self.assertEqual(data["total_count"], 5)
 
     def test_live_mode_fails_closed_while_features_unverified(self) -> None:
-        r = subprocess.run(
-            [sys.executable, str(CHECKER), "--json"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        raw = PLAN.read_text(encoding="utf-8")
+        unverified = raw.replace("| VERIFIED |", "| IN_PROGRESS |")
+        with tempfile.TemporaryDirectory() as td:
+            plan_copy = Path(td) / "PHASE7_PLAN.md"
+            plan_copy.write_text(unverified, encoding="utf-8")
+            r = subprocess.run(
+                [sys.executable, str(CHECKER), "--plan", str(plan_copy), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         data = json.loads(r.stdout)
         self.assertFalse(data["passed"])
