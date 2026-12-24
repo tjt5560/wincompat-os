@@ -1995,3 +1995,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only end-to-end unit tests for Phase 6 offline tester-bundle handoff, fail-closed Exit 4, and CI/Makefile entry points (testing/phase6/tests/test_release_gates_and_tester_bundle.py).
+[[test]]
+name = "testing.phase6.release-gates-tester-bundle-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_release_gates_and_tester_bundle.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only unit tests for 1-step offline contextual help, top-3 search discoverability, and settings/theme manifest fallback fuzzing (shell/native/tests/test_contextual_help_and_settings_fuzz.py).
+[[test]]
+name = "shell.native.contextual-help-settings-fuzz-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_contextual_help_and_settings_fuzz.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only unit tests for org.wcos.Security1 backwards-compatibility, unknown-field handling, and offline firewall/blocked-file contextual help (security/scanner-proto/tests/test_dbus_contract_evolution_and_help.py).
+[[test]]
+name = "security.dbus-contract-evolution-help-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_dbus_contract_evolution_and_help.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only unit tests for guided boot/update recovery flow, user-data preservation, and corrupt A/B slot manifest rejection (kernel/systemd-image/tests/test_recovery_flow_and_ab_contract.py).
+[[test]]
+name = "kernel.recovery-flow-ab-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_recovery_flow_and_ab_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
