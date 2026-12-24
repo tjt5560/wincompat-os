@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "wcos-compat-report-v1";
 pub const MAX_COMMENT_CHARS: usize = 500;
+pub const MAX_REPORT_BYTES: usize = 16 * 1024;
 pub const WCOS_VERSION: &str = "wcos-live";
 pub const WINE_VERSION: &str = "wine-offline";
 
@@ -442,8 +443,167 @@ fn is_forbidden_system_path(path: &Path) -> bool {
         || s.starts_with("/sys/")
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportPathStatus {
+    Ready,
+    ForbiddenSystemPath,
+    SymlinkTarget,
+    CorruptExistingReport,
+    UnwritablePath(String),
+}
+
+fn nearest_existing_ancestor(mut dir: &Path) -> Option<&Path> {
+    loop {
+        if fs::symlink_metadata(dir).is_ok() {
+            return Some(dir);
+        }
+        dir = dir.parent()?;
+    }
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".wcos-report-probe.{}", std::process::id()));
+    let _ = fs::remove_file(&probe);
+    let opened = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(0x20000) // O_NOFOLLOW on Linux x86_64/aarch64
+        .open(&probe);
+    match opened {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn existing_report_is_valid(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() as usize > MAX_REPORT_BYTES {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(crate::json::Value::Obj(entries)) = crate::json::parse(&raw) else {
+        return false;
+    };
+    entries
+        .iter()
+        .any(|(k, v)| k == "schema" && matches!(v, crate::json::Value::Str(s) if s == SCHEMA))
+}
+
+/// Inspect a local report destination before writing so the UI can show a plain-language
+/// recovery banner for symlinks, system paths, unwritable folders, or corrupt saved files.
+pub fn inspect_report_path(path: &Path) -> ReportPathStatus {
+    if is_forbidden_system_path(path) {
+        return ReportPathStatus::ForbiddenSystemPath;
+    }
+    let Some(parent) = path.parent() else {
+        return ReportPathStatus::UnwritablePath("Invalid report destination path.".into());
+    };
+    if is_forbidden_system_path(parent) {
+        return ReportPathStatus::ForbiddenSystemPath;
+    }
+
+    let mut target_exists = false;
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return ReportPathStatus::SymlinkTarget;
+        }
+        if !meta.file_type().is_file() {
+            return ReportPathStatus::UnwritablePath(
+                "Destination path is not a regular file.".into(),
+            );
+        }
+        target_exists = true;
+    }
+
+    if let Ok(pmeta) = fs::symlink_metadata(parent) {
+        if pmeta.file_type().is_symlink() {
+            return ReportPathStatus::SymlinkTarget;
+        }
+        if !pmeta.file_type().is_dir() {
+            return ReportPathStatus::UnwritablePath(
+                "Report folder path is not a directory.".into(),
+            );
+        }
+        if !dir_is_writable(parent) {
+            return ReportPathStatus::UnwritablePath("Report folder is not writable.".into());
+        }
+    } else if let Some(anc) = nearest_existing_ancestor(parent) {
+        if let Ok(ameta) = fs::symlink_metadata(anc) {
+            if ameta.file_type().is_symlink() {
+                return ReportPathStatus::SymlinkTarget;
+            }
+            if !ameta.file_type().is_dir() {
+                return ReportPathStatus::UnwritablePath(
+                    "Report folder ancestor is not a directory.".into(),
+                );
+            }
+            if !dir_is_writable(anc) {
+                return ReportPathStatus::UnwritablePath(
+                    "Report folder cannot be created here.".into(),
+                );
+            }
+        }
+    } else {
+        return ReportPathStatus::UnwritablePath("Report folder path is not accessible.".into());
+    }
+
+    if target_exists && !existing_report_is_valid(path) {
+        return ReportPathStatus::CorruptExistingReport;
+    }
+    ReportPathStatus::Ready
+}
+
+/// Plain-language recovery banner copy for corrupt, symlinked, blocked, or unwritable report paths.
+pub fn report_path_recovery_banner(status: &ReportPathStatus) -> Option<(&'static str, String)> {
+    match status {
+        ReportPathStatus::Ready => None,
+        ReportPathStatus::ForbiddenSystemPath => Some((
+            "Report destination blocked",
+            "System paths such as /dev, /proc, and /sys cannot store compatibility reports. Choose a regular folder under your home directory or clear WCOS_COMPAT_REPORT_DIR.".to_string(),
+        )),
+        ReportPathStatus::SymlinkTarget => Some((
+            "Report destination refused",
+            "For safety, Compatibility Center will not overwrite or write through a symbolic link. Remove the link or choose a regular folder for local reports.".to_string(),
+        )),
+        ReportPathStatus::CorruptExistingReport => Some((
+            "Existing report file is unreadable",
+            "The saved report at this path is damaged or not a valid wcos-compat-report-v1 file. Saving a new opt-in report will safely replace it with a clean 0600 file.".to_string(),
+        )),
+        ReportPathStatus::UnwritablePath(_) => Some((
+            "Report folder is not writable",
+            "Compatibility Center cannot write to the report path. Check folder permissions or pick a writable folder in WCOS_COMPAT_REPORT_DIR, then try saving again.".to_string(),
+        )),
+    }
+}
+
+/// Map a save-time failure into plain-language recovery banner copy without raw OS errno jargon.
+pub fn recovery_banner_for_save_error(err: &str) -> (&'static str, String) {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("opt-in") {
+        (
+            "Opt-in required before saving",
+            "Turn on the local save switch above after reviewing the redacted preview, then choose Save local report.".to_string(),
+        )
+    } else if lower.contains("symbolic link") {
+        report_path_recovery_banner(&ReportPathStatus::SymlinkTarget).unwrap()
+    } else if lower.contains("system path") || lower.contains("system directory") {
+        report_path_recovery_banner(&ReportPathStatus::ForbiddenSystemPath).unwrap()
+    } else {
+        report_path_recovery_banner(&ReportPathStatus::UnwritablePath(err.to_string())).unwrap()
+    }
+}
+
 /// Atomically write the redacted report JSON with mode `0600` ONLY when `opt_in == true`.
-/// Refuses `/dev`, `/proc`, `/sys`, and symlinks fail-closed.
+/// Refuses `/dev`, `/proc`, `/sys`, non-regular targets, and symlinks fail-closed.
 pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<(), String> {
     if !opt_in {
         return Err("Opt-in confirmation is required before saving a report.".into());
@@ -455,12 +615,23 @@ pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<
         if meta.file_type().is_symlink() {
             return Err("Refusing to overwrite a symbolic link.".into());
         }
+        if !meta.file_type().is_file() {
+            return Err("Refusing to overwrite a non-regular report path.".into());
+        }
     }
     let parent = path
         .parent()
         .ok_or_else(|| "Invalid report destination path.".to_string())?;
     if is_forbidden_system_path(parent) {
         return Err("Refusing to write inside a system directory.".into());
+    }
+    if let Ok(meta) = fs::symlink_metadata(parent) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to write through a symbolic link folder.".into());
+        }
+        if !meta.file_type().is_dir() {
+            return Err("Report folder path is not a directory.".into());
+        }
     }
     fs::create_dir_all(parent).map_err(|e| format!("Could not create report folder: {e}"))?;
     if let Ok(meta) = fs::symlink_metadata(parent) {
@@ -491,7 +662,10 @@ pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<
         })?;
     drop(f);
 
-    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Could not enforce 0600 permissions on report file: {e}")
+    })?;
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         format!("Could not finalize report file: {e}")
@@ -551,6 +725,103 @@ mod tests {
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inspect_and_recovery_banner_handle_corrupt_symlink_and_unwritable_paths() {
+        let tmp = env::temp_dir().join(format!(
+            "wcos-compat-report-recovery-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Fresh writable path is Ready with no recovery banner.
+        let fresh = tmp.join("fresh.json");
+        assert_eq!(inspect_report_path(&fresh), ReportPathStatus::Ready);
+        assert!(report_path_recovery_banner(&ReportPathStatus::Ready).is_none());
+
+        // 2. Corrupt existing report triggers plain-language recovery banner, and opt-in save replaces it cleanly with 0600.
+        let corrupt = tmp.join("corrupt.json");
+        fs::write(&corrupt, "{truncated json").unwrap();
+        let st = inspect_report_path(&corrupt);
+        assert_eq!(st, ReportPathStatus::CorruptExistingReport);
+        let (title, body) = report_path_recovery_banner(&st).unwrap();
+        assert!(title.contains("unreadable"));
+        assert!(body.contains("wcos-compat-report-v1"));
+        assert!(body.contains("0600"));
+
+        let valid_json = build_report_preview(&ReportRequest {
+            app_id: "sample-app".into(),
+            app_version: "1.0".into(),
+            gpu_tier: "Desktop-only".into(),
+            observed_status: "works".into(),
+            failed_checks: vec![],
+            alternative_installed: false,
+            comment: "Clean run".into(),
+        });
+        save_report_opt_in(&corrupt, &valid_json, true).unwrap();
+        let mode = fs::metadata(&corrupt).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(inspect_report_path(&corrupt), ReportPathStatus::Ready);
+
+        // 3. Symlink target & symlink parent dir both refuse with SymlinkTarget banner.
+        let link_file = tmp.join("link.json");
+        symlink(&corrupt, &link_file).unwrap();
+        assert_eq!(
+            inspect_report_path(&link_file),
+            ReportPathStatus::SymlinkTarget
+        );
+        let real_dir = tmp.join("real-dir");
+        fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = tmp.join("link-dir");
+        symlink(&real_dir, &link_dir).unwrap();
+        let through_link = link_dir.join("out.json");
+        assert_eq!(
+            inspect_report_path(&through_link),
+            ReportPathStatus::SymlinkTarget
+        );
+        let err = save_report_opt_in(&through_link, &valid_json, true).unwrap_err();
+        let (sym_title, sym_body) = recovery_banner_for_save_error(&err);
+        assert!(sym_title.contains("refused"));
+        assert!(sym_body.contains("symbolic link"));
+
+        // 4. System path is blocked.
+        assert_eq!(
+            inspect_report_path(Path::new("/dev/null")),
+            ReportPathStatus::ForbiddenSystemPath
+        );
+        let (sys_title, _) =
+            report_path_recovery_banner(&ReportPathStatus::ForbiddenSystemPath).unwrap();
+        assert!(sys_title.contains("blocked"));
+
+        // 5. Directory at target path is unwritable.
+        let dir_target = tmp.join("as-dir.json");
+        fs::create_dir_all(&dir_target).unwrap();
+        assert!(matches!(
+            inspect_report_path(&dir_target),
+            ReportPathStatus::UnwritablePath(_)
+        ));
+        assert!(save_report_opt_in(&dir_target, &valid_json, true).is_err());
+
+        // 6. Read-only parent directory is unwritable and maps to plain-language banner.
+        let ro_dir = tmp.join("ro-dir");
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_target = ro_dir.join("report.json");
+        let ro_st = inspect_report_path(&ro_target);
+        assert!(matches!(ro_st, ReportPathStatus::UnwritablePath(_)));
+        let (ro_title, ro_body) = report_path_recovery_banner(&ro_st).unwrap();
+        assert!(ro_title.contains("not writable"));
+        assert!(!ro_body.contains("os error"));
+        let save_err = save_report_opt_in(&ro_target, &valid_json, true).unwrap_err();
+        let (se_title, se_body) = recovery_banner_for_save_error(&save_err);
+        assert!(se_title.contains("not writable"));
+        assert!(!se_body.contains("os error"));
+
+        // Restore permissions before cleanup.
+        let _ = fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

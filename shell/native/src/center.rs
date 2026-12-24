@@ -17,7 +17,9 @@ use crate::apps::{
 };
 use crate::compat::{GpuTierInfo, Status};
 use crate::compat_report::{
-    build_report_preview, default_report_path, save_report_opt_in, ReportRequest, ALLOWED_STATUSES,
+    build_report_preview, default_report_path, inspect_report_path,
+    recovery_banner_for_save_error, report_path_recovery_banner, save_report_opt_in,
+    ReportRequest, ALLOWED_STATUSES,
 };
 use crate::hwcheck::{read_current_report, HwcheckReport};
 use crate::launch::Launcher;
@@ -209,6 +211,28 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
         &format!("Destination file (0600): {}", dest_path.display()),
     ));
 
+    let report_recovery_banner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .accessible_role(gtk::AccessibleRole::Region)
+        .build();
+    report_recovery_banner.add_css_class("wcos-tray-card");
+    report_recovery_banner.update_property(&[gtk::accessible::Property::Label(
+        "Report export recovery notice",
+    )]);
+    let report_recovery_title = wrapped("wcos-app-name", "");
+    let report_recovery_note = wrapped("wcos-app-note", "");
+    report_recovery_banner.append(&report_recovery_title);
+    report_recovery_banner.append(&report_recovery_note);
+    if let Some((title, note)) = report_path_recovery_banner(&inspect_report_path(&dest_path)) {
+        report_recovery_title.set_text(title);
+        report_recovery_note.set_text(&note);
+        report_recovery_banner.set_visible(true);
+    } else {
+        report_recovery_banner.set_visible(false);
+    }
+    body.append(&report_recovery_banner);
+
     let opt_in_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let opt_in_lbl = wrapped(
         "wcos-app-note",
@@ -297,11 +321,15 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
         let rebuild = rebuild_preview.clone();
         let opt_in_check = opt_in_check.clone();
         let result_label = result_label.clone();
+        let report_recovery_banner = report_recovery_banner.clone();
+        let report_recovery_title = report_recovery_title.clone();
+        let report_recovery_note = report_recovery_note.clone();
         let dest_path = dest_path.clone();
         save_btn.connect_clicked(move |_| {
             let json = rebuild();
             match save_report_opt_in(&dest_path, &json, opt_in_check.is_active()) {
                 Ok(()) => {
+                    report_recovery_banner.set_visible(false);
                     result_label.set_text(&format!(
                         "Saved local report (0600): {}",
                         dest_path.display()
@@ -309,8 +337,11 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
                     result_label.set_visible(true);
                 }
                 Err(err) => {
-                    result_label.set_text(&err);
-                    result_label.set_visible(true);
+                    let (title, note) = recovery_banner_for_save_error(&err);
+                    report_recovery_title.set_text(title);
+                    report_recovery_note.set_text(&note);
+                    report_recovery_banner.set_visible(true);
+                    result_label.set_visible(false);
                 }
             }
         });
