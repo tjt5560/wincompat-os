@@ -3885,3 +3885,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 7 24-app corpus E2E offline contract and zero-residue uninstall tests (compat/apps/tests/test_phase7_corpus24_e2e_contract.py).
+[[test]]
+name = "compat.phase7-corpus24-e2e-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_corpus24_e2e_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 7 P7-22 crash-explainer real-world tester .exe scenario tests (compat/apps/tests/test_phase7_crash_explainer_scenarios.py).
+[[test]]
+name = "compat.phase7-crash-explainer-scenarios-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_crash_explainer_scenarios.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 7 wcos-hwcheck <-> P7-DRV GPU & hardware policy lockstep contract tests (kernel/systemd-image/tests/test_hwcheck_gpu_policy_lockstep_contract.py).
+[[test]]
+name = "kernel.systemd-image.hwcheck-gpu-policy-lockstep-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_hwcheck_gpu_policy_lockstep_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 7 Shell Wave 6 UX, keyboard-only navigation, HiDPI/theme fallback, and shell_quiet audit contract tests (shell/native/tests/test_phase7_wave6_ux_a11y_audit_contract.py).
+[[test]]
+name = "shell.phase7-wave6-ux-a11y-audit-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_wave6_ux_a11y_audit_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
