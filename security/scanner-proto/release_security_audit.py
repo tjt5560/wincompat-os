@@ -53,6 +53,19 @@ FORBIDDEN_NET_IMPORTS = frozenset({
 })
 
 _URL_RE = re.compile(r"https?://[^\s)\"'<>]+", re.IGNORECASE)
+_LOCAL_USER_PATH_RE = re.compile(
+    r"(/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+|[A-Za-z]:\\{1,2}Users\\{1,2}[A-Za-z0-9._-]+)"
+)
+PHASE6_RELEASE_DOCS: tuple[str, ...] = (
+    "docs/security/THIRD_PARTY_REDISTRIBUTION.md",
+    "docs/security/PHASE6_RELEASE_SECURITY_CHECKLIST.md",
+    "docs/security/LIVE_ISO_VERIFICATION.md",
+    "docs/compat/HOW_TO_REPORT_APP_COMPAT.md",
+    "docs/shell/THEME_AUTHORING.md",
+    "docs/shell/PHASE6_PERF_BUDGET.md",
+    "kernel/baseline/PHASE6_OLDER_HW_REPORT.md",
+    "installer/README.md",
+)
 
 
 class ReleaseAuditError(RuntimeError):
@@ -474,13 +487,26 @@ def check_third_party_license_inventory(repo_root: Path) -> dict[str, Any]:
         findings.append(f"missing redistribution compliance note: {redist_rel}")
     else:
         rtxt = _read_regular_bytes(redist_path, redist_rel).decode("utf-8", errors="replace")
-        missing_tokens = [
-            tok for tok in ("MPL-2.0", "GPL-2.0-only", "LGPL-2.1-or-later", "license_inventory.py")
-            if tok not in rtxt
-        ]
+        required_redist_tokens = (
+            "MPL-2.0",
+            "GPL-2.0-only",
+            "LGPL-2.1-or-later",
+            "MIT",
+            "Apache-2.0",
+            "Linux kernel",
+            "Wine",
+            "GTK 4",
+            "security/rust-verifier/vendor/",
+            "shell/native/vendor/",
+            "license_inventory.py",
+        )
+        missing_tokens = [tok for tok in required_redist_tokens if tok not in rtxt]
+        redist_urls = _URL_RE.findall(rtxt)
         if missing_tokens:
             findings.append(f"{redist_rel} missing required tokens: {missing_tokens}")
-        else:
+        if redist_urls:
+            findings.append(f"{redist_rel} contains forbidden URL tokens: {redist_urls[:5]}")
+        if not missing_tokens and not redist_urls:
             redist_ok = True
 
     vc = (inv_doc or {}).get("checks", {}).get("vendored_crates", {})
@@ -501,6 +527,105 @@ def check_third_party_license_inventory(repo_root: Path) -> dict[str, Any]:
         "findings": findings,
     }
 
+
+def _scan_text_privacy_parity(
+    rel_label: str,
+    text: str,
+    compiled_patterns: list[tuple[str, re.Pattern[str]]],
+) -> list[str]:
+    """Return secret-free findings for privacy_lint patterns or concrete local user paths."""
+    hits: list[str] = []
+    for label, rx in compiled_patterns:
+        if rx.search(text):
+            hits.append(f"{rel_label}: matched privacy_lint pattern [{label}]")
+    if _LOCAL_USER_PATH_RE.search(text):
+        hits.append(f"{rel_label}: matched concrete local user path")
+    return hits
+
+
+def check_release_privacy_parity(
+    repo_root: Path,
+    *,
+    staged_bundle_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Verify tester-bundle and Phase 6 release docs match privacy_lint with zero path/name leaks."""
+    findings: list[str] = []
+    pl_script = repo_root / "testing" / "privacy" / "privacy_lint.py"
+    patterns_file = repo_root / "testing" / "privacy" / "patterns.txt"
+    compiled_patterns: list[tuple[str, re.Pattern[str]]] = []
+
+    if not pl_script.is_file() or pl_script.is_symlink():
+        findings.append("testing/privacy/privacy_lint.py missing or symlink")
+    elif not patterns_file.is_file() or patterns_file.is_symlink():
+        findings.append("testing/privacy/patterns.txt missing or symlink")
+    else:
+        pl_mod = _load_py_module("wcos_audit_privacy_lint", pl_script)
+        for label, pat in pl_mod.load_patterns(patterns_file):
+            compiled_patterns.append((label, re.compile(pat, re.I)))
+
+    docs_scanned: list[str] = []
+    for rel in PHASE6_RELEASE_DOCS:
+        p = repo_root / rel
+        if not p.is_file() or p.is_symlink():
+            findings.append(f"missing Phase 6 release doc: {rel}")
+            continue
+        text = _read_regular_bytes(p, rel).decode("utf-8", errors="replace")
+        findings.extend(_scan_text_privacy_parity(rel, text, compiled_patterns))
+        docs_scanned.append(rel)
+
+    bundle_files_scanned: list[str] = []
+    if staged_bundle_dir is not None:
+        bdir = staged_bundle_dir
+        if not bdir.is_dir() or bdir.is_symlink():
+            findings.append(f"invalid staged_bundle_dir: {bdir}")
+        else:
+            for child in sorted(bdir.iterdir()):
+                if child.is_symlink() or not child.is_file():
+                    findings.append(f"tester-bundle entry is not a regular file: {child.name}")
+                    continue
+                btxt = _read_regular_bytes(child, f"tester-bundle/{child.name}").decode(
+                    "utf-8", errors="replace"
+                )
+                findings.extend(
+                    _scan_text_privacy_parity(
+                        f"tester-bundle/{child.name}", btxt, compiled_patterns
+                    )
+                )
+                bundle_files_scanned.append(child.name)
+    else:
+        tb_script = repo_root / "compat" / "apps" / "tester_bundle.py"
+        if not tb_script.is_file() or tb_script.is_symlink():
+            findings.append("compat/apps/tester_bundle.py missing or symlink")
+        else:
+            tb_mod = _load_py_module("wcos_audit_tester_bundle_privacy", tb_script)
+            with tempfile.TemporaryDirectory(prefix="wcos-audit-tb-priv-") as td:
+                bdir = Path(td)
+                tb_mod.stage_tester_bundle(bdir)
+                ver = tb_mod.verify_tester_bundle(bdir)
+                if not ver.get("ok"):
+                    findings.append(f"staged tester-bundle failed verify: {ver.get('errors')}")
+                for child in sorted(bdir.iterdir()):
+                    if child.is_symlink() or not child.is_file():
+                        findings.append(f"tester-bundle entry is not a regular file: {child.name}")
+                        continue
+                    btxt = _read_regular_bytes(child, f"tester-bundle/{child.name}").decode(
+                        "utf-8", errors="replace"
+                    )
+                    findings.extend(
+                        _scan_text_privacy_parity(
+                            f"tester-bundle/{child.name}", btxt, compiled_patterns
+                        )
+                    )
+                    bundle_files_scanned.append(child.name)
+
+    return {
+        "passed": len(findings) == 0,
+        "privacy_pattern_count": len(compiled_patterns),
+        "release_docs_scanned": docs_scanned,
+        "tester_bundle_files_scanned": bundle_files_scanned,
+        "findings": findings,
+    }
+
 def run_release_security_audit(
     repo_root: Path,
     *,
@@ -518,6 +643,7 @@ def run_release_security_audit(
     opt_in = check_opt_in_reports_and_offline_guarantees(repo_root)
     p6_guides = check_phase6_guides_and_scripts(repo_root)
     lic_inv = check_third_party_license_inventory(repo_root)
+    priv_par = check_release_privacy_parity(repo_root)
 
     checks: dict[str, Any] = {
         "license_and_spdx": lic_spdx,
@@ -525,6 +651,7 @@ def run_release_security_audit(
         "opt_in_reports_and_offline": opt_in,
         "phase6_guides_and_scripts": p6_guides,
         "third_party_license_inventory": lic_inv,
+        "release_privacy_parity": priv_par,
     }
 
     if iso_path is not None:
