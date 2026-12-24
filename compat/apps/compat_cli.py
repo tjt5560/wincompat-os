@@ -310,11 +310,17 @@ def check_file(
     if matched_app and isinstance(matched_app.get("alternative"), dict):
         alternative = matched_app["alternative"]
 
+    import_preflight: dict[str, Any] = {"ok": True, "parse_status": "skipped", "imports": [], "known_gaps": []}
+    if not is_msi and not is_unsupported_non_pe and hasattr(ip, "inspect_pe_known_gaps"):
+        import_preflight = ip.inspect_pe_known_gaps(str(file_path))
+
     return {
         "ok": True,
         "file": file_path.name,
         "sha256": digest,
         "preflight": preflight,
+        "import_preflight": import_preflight,
+        "known_gaps": import_preflight.get("known_gaps", []),
         "matched_app": {
             "id": matched_app["id"],
             "name": matched_app["name"],
@@ -451,6 +457,10 @@ def main(argv: list[str] | None = None) -> int:
                 if res["alternative"]:
                     alt = res["alternative"]
                     print(f"Tested alternative: {alt['name']} ({alt['id']}) -- {alt.get('reason', '')}")
+                for gap in res.get("known_gaps", []):
+                    dlls = ", ".join(gap.get("matched_dlls", []))
+                    print(f"Known Wine gap [{gap['gap_id']}] ({dlls}): {gap['warning']}")
+                    print(f"Workaround: {gap['workaround']}")
                 if res["wcos_run_command"]:
                     print(f"Run via scanner: {res['wcos_run_command']}")
                 elif kind == "msi" or pf.get("code") == "msi-unsupported":

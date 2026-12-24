@@ -285,6 +285,245 @@ def classify_installer(path: str) -> dict[str, Any]:
         os.close(fd)
 
 
+
+
+# --- Bounded PE32/PE32+ import-table known-gap preflight (docs/compat/WINE_KNOWN_GAPS.md) ---
+MAX_PE_SECTIONS = 96
+MAX_IMPORT_DESCRIPTORS = 512
+MAX_DLL_NAME_LEN = 256
+MAX_PE_HEADER_OFFSET = 16 * 1024 * 1024
+FORBIDDEN_GAP_PREFIXES = ("/dev", "/proc", "/sys")
+
+KNOWN_WINE_IMPORT_GAPS: tuple[dict[str, Any], ...] = (
+    {
+        "gap_id": "GAP-001",
+        "dlls": frozenset({"icuuc.dll", "icuin.dll", "icu.dll"}),
+        "summary": "Missing ICU runtime DLLs in Wine 10.0 (Qt6 Windows builds)",
+        "warning": (
+            "Wine 10.0 on WCOS does not ship icuuc.dll, icuin.dll, or icu.dll yet (GAP-001). "
+            "Qt6 Windows builds that import it exit immediately with Wine exit code 53 (ERROR_MOD_NOT_FOUND)."
+        ),
+        "workaround": (
+            "Use a Qt5 or portable build when available (for example, KeePassXC 2.7.12 portable is "
+            "verified Works in Compatibility Center) until the Wine upgrade track lands."
+        ),
+        "doc": "docs/compat/WINE_KNOWN_GAPS.md",
+    },
+)
+
+
+def _rva_to_offset(rva: int, sections: list[tuple[int, int, int, int]], file_size: int) -> int | None:
+    """Map a PE RVA to a raw file offset strictly inside file_size."""
+    for vaddr, vsize, raw_ptr, raw_size in sections:
+        span = max(vsize, raw_size)
+        if span <= 0:
+            continue
+        if vaddr <= rva < vaddr + span:
+            delta = rva - vaddr
+            if delta >= raw_size:
+                return None
+            off = raw_ptr + delta
+            if 0 <= off < file_size:
+                return off
+            return None
+    return None
+
+
+def _pread_exact(fd: int, offset: int, size: int) -> bytes | None:
+    if offset < 0 or size < 0:
+        return None
+    try:
+        data = os.pread(fd, size, offset)
+    except OSError:
+        return None
+    if len(data) != size:
+        return None
+    return data
+
+
+def _read_cstring_bounded(fd: int, offset: int, file_size: int) -> str | None:
+    if offset < 0 or offset >= file_size:
+        return None
+    to_read = min(MAX_DLL_NAME_LEN, file_size - offset)
+    if to_read <= 0:
+        return None
+    try:
+        chunk = os.pread(fd, to_read, offset)
+    except OSError:
+        return None
+    nul = chunk.find(b"\x00")
+    if nul <= 0:
+        return None
+    raw = chunk[:nul]
+    try:
+        name = raw.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        return None
+    return name
+
+
+def _match_known_wine_gaps(imports: list[str]) -> list[dict[str, Any]]:
+    lowered = {dll.lower(): dll for dll in imports}
+    hits: list[dict[str, Any]] = []
+    for gap in KNOWN_WINE_IMPORT_GAPS:
+        matched = sorted(lowered[d] for d in gap["dlls"] if d in lowered)
+        if matched:
+            hits.append({
+                "gap_id": gap["gap_id"],
+                "matched_dlls": matched,
+                "summary": gap["summary"],
+                "warning": gap["warning"],
+                "workaround": gap["workaround"],
+                "doc": gap["doc"],
+            })
+    return hits
+
+
+def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
+    """Bounded, read-only (O_NOFOLLOW) PE32/PE32+ import-table check for known Wine 10.0 gaps."""
+    def _fail(status: str, error: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "parse_status": status,
+            "error": error,
+            "arch": "unknown",
+            "imports": [],
+            "known_gaps": [],
+        }
+
+    if not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return _fail("unsafe-path", "Target path contains invalid control characters.")
+    for pref in FORBIDDEN_GAP_PREFIXES:
+        if path == pref or path.startswith(pref + "/"):
+            return _fail("unsafe-path", "Refusing system device path for PE import inspection.")
+
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return _fail("unreadable", "Target file could not be accessed for PE import inspection.")
+    if stat.S_ISLNK(st.st_mode):
+        return _fail("unsafe-path", "Refusing symbolic link for PE import inspection.")
+    if not stat.S_ISREG(st.st_mode):
+        return _fail("unsafe-path", "Target is not a regular file.")
+    file_size = st.st_size
+    if file_size < 0x40:
+        return _fail("truncated", "File is too small to contain a valid Windows PE header.")
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return _fail("unreadable", "Target file could not be opened for PE import inspection.")
+
+    try:
+        dos = _pread_exact(fd, 0, 0x40)
+        if dos is None or not dos.startswith(MZ_MAGIC):
+            return _fail("not-pe", "File does not begin with a valid MZ header.")
+
+        e_lfanew = struct.unpack_from("<I", dos, 0x3C)[0]
+        if e_lfanew < 0x40 or e_lfanew > MAX_PE_HEADER_OFFSET or e_lfanew + 24 > file_size:
+            return _fail("truncated", "PE header offset is out of range or truncated.")
+
+        pe_hdr = _pread_exact(fd, e_lfanew, 24)
+        if pe_hdr is None or pe_hdr[:4] != b"PE\x00\x00":
+            return _fail("malformed", "Missing or corrupt PE signature.")
+
+        machine, num_sections, _ts, _sym, _nsym, opt_size, _chars = struct.unpack_from("<HHIIIHH", pe_hdr, 4)
+        if num_sections == 0 or num_sections > MAX_PE_SECTIONS:
+            return _fail("malformed", "PE section count is invalid or exceeds safety bounds.")
+        if opt_size < 112:
+            return _fail("truncated", "PE optional header is truncated.")
+
+        opt_off = e_lfanew + 24
+        sec_off = opt_off + opt_size
+        if sec_off + (num_sections * 40) > file_size:
+            return _fail("truncated", "PE optional header or section table extends past end of file.")
+
+        opt_bytes = _pread_exact(fd, opt_off, min(opt_size, 256))
+        if opt_bytes is None or len(opt_bytes) < 112:
+            return _fail("truncated", "Could not read PE optional header.")
+
+        magic = struct.unpack_from("<H", opt_bytes, 0)[0]
+        if magic == 0x10B:  # PE32
+            arch = "x86" if machine == 0x014C else "pe32"
+            dd_off = 96
+        elif magic == 0x20B:  # PE32+
+            arch = "x64" if machine == 0x8664 else "pe32+"
+            dd_off = 112
+        else:
+            return _fail("malformed", "Unsupported PE optional header magic.")
+
+        if opt_size < dd_off + 16 or len(opt_bytes) < dd_off + 16:
+            return _fail("truncated", "PE optional header is too short for the import directory entry.")
+
+        num_rva = struct.unpack_from("<I", opt_bytes, dd_off - 4)[0]
+        if num_rva < 2:
+            return {
+                "ok": True,
+                "parse_status": "no-imports",
+                "arch": arch,
+                "imports": [],
+                "known_gaps": [],
+            }
+
+        import_rva, import_size = struct.unpack_from("<II", opt_bytes, dd_off + 8)
+        if import_rva == 0:
+            return {
+                "ok": True,
+                "parse_status": "no-imports",
+                "arch": arch,
+                "imports": [],
+                "known_gaps": [],
+            }
+
+        sec_raw = _pread_exact(fd, sec_off, num_sections * 40)
+        if sec_raw is None:
+            return _fail("truncated", "PE section table is truncated.")
+
+        sections: list[tuple[int, int, int, int]] = []
+        for i in range(num_sections):
+            vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<IIII", sec_raw, i * 40 + 8)
+            sections.append((vaddr, vsize, raw_ptr, raw_size))
+
+        imp_off = _rva_to_offset(import_rva, sections, file_size)
+        if imp_off is None:
+            return _fail("malformed", "PE import directory RVA cannot be mapped to a valid section.")
+
+        imports: list[str] = []
+        seen: set[str] = set()
+        for idx in range(MAX_IMPORT_DESCRIPTORS):
+            desc_off = imp_off + (idx * 20)
+            if desc_off + 20 > file_size:
+                return _fail("truncated", "PE import descriptor table is truncated before terminator.")
+            desc = _pread_exact(fd, desc_off, 20)
+            if desc is None:
+                return _fail("truncated", "Could not read PE import descriptor.")
+            ilt_rva, ts, fwd, name_rva, iat_rva = struct.unpack_from("<IIIII", desc, 0)
+            if ilt_rva == 0 and ts == 0 and fwd == 0 and name_rva == 0 and iat_rva == 0:
+                break
+            name_off = _rva_to_offset(name_rva, sections, file_size)
+            if name_off is None:
+                return _fail("malformed", "PE import descriptor references an invalid DLL name RVA.")
+            dll_name = _read_cstring_bounded(fd, name_off, file_size)
+            if dll_name is None:
+                return _fail("malformed", "PE imported DLL name is truncated or not valid ASCII.")
+            low = dll_name.lower()
+            if low not in seen:
+                seen.add(low)
+                imports.append(dll_name)
+
+        return {
+            "ok": True,
+            "parse_status": "ok",
+            "arch": arch,
+            "imports": imports,
+            "known_gaps": _match_known_wine_gaps(imports),
+        }
+    finally:
+        os.close(fd)
+
+
 def build_graceful_prompt(
     preflight: dict[str, Any],
     app: dict[str, Any] | None = None,
