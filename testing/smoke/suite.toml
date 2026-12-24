@@ -3385,3 +3385,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for ADRs 0001-0006, Phase 3-6 sign-off records, and FLAKES.md (testing/phase6/tests/test_adrs_phase_signoffs_and_flakes_contract.py).
+[[test]]
+name = "testing.phase6.adrs-phase-signoffs-and-flakes-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_adrs_phase_signoffs_and_flakes_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for live_usb_builder.py, kvm_dualboot_proof.py, and phase6_demo_proof.py (installer/tests/test_live_usb_dualboot_and_phase6_demo_proof_contract.py).
+[[test]]
+name = "installer.live-usb-dualboot-and-phase6-demo-proof-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_live_usb_dualboot_and_phase6_demo_proof_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for pinned app file manifests and compat architecture docs (compat/apps/tests/test_app_manifests_and_compat_architecture_docs_contract.py).
+[[test]]
+name = "compat.app-manifests-and-compat-architecture-docs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_manifests_and_compat_architecture_docs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for center, events, geometry, json, notice, ready, registry, shortcuts, and text Rust modules (shell/native/tests/test_center_events_geometry_and_notice_modules_contract.py).
+[[test]]
+name = "shell.native.center-events-geometry-and-notice-modules-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_center_events_geometry_and_notice_modules_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for rust-verifier Rust modules/DESIGN.md and ab_slot_policy/crash_rollback (security/scanner-proto/tests/test_rust_verifier_modules_and_ab_policy_contract.py).
+[[test]]
+name = "security.rust-verifier-modules-and-ab-policy-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_rust_verifier_modules_and_ab_policy_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
