@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fuzz target: broker IPC. Three layers, all fed mutated bytes:
 
   1. ipc.recv_msg on a raw byte stream           -> returns a dict, or raises IpcError; never anything else

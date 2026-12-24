@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS self-check timing (test-only, injected with --extra-units)
 After=dbus.service multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service

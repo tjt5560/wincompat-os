@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unprivileged scan-engine worker. Started only by wcos_broker.py, never by users.
 
 Receives requests on an inherited socket (--fd), one file descriptor per scan request, and replies

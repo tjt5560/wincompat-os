@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the "claim the bus name first, load the engine in the background" broker (wcos_dbus.py).
 
 The hard rule under test: a Scan or ScanPath that arrives while the engine is still loading either waits

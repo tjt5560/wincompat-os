@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for the WCOS firewall (S4): policy parser, validation, injection attempts, generator golden
 output, apply/rollback logic against a fake nft, nft -c syntax check and a real-kernel namespace test.
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # parse-result.sh <qemu log>: exit 0 iff FWCHECK-DONE was printed and the summary is "N passed, 0 failed".
 # Exit 1 if FWCHECK-DONE or the summary is missing, or the summary reports failures. Prints the verdict.
 set -u

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Test-time publisher for definition sets. Keys are generated per test run and never written anywhere
 except a temp directory that the test removes; nothing here is a real signing key.
 

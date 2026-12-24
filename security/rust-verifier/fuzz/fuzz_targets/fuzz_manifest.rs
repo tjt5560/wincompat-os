@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! fuzz_manifest: manifest, signature-file and key-file parsers (plain libfuzzer-sys, stable Rust).
 //!
 //! Layers, all fed the same bytes (mirrors security/scanner-proto/tests/fuzz_manifest.py):

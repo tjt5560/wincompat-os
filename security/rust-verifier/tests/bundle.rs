@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Library-level tests: every rule of DESIGN.md section 2 and the Python test suite's cases,
 //! including each TightenedFormat case. Keys are throwaway, generated per run.
 

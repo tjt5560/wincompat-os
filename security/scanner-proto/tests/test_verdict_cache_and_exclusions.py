@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """M2 verdict cache, bounded/logged exclusions, reload invalidation, and fail-closed fault tests."""
 import io
 import json

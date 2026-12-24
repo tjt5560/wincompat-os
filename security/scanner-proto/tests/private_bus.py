@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """A throwaway private D-Bus daemon for tests: no system bus, no session bus, nothing left behind.
 
   bus = PrivateBus(); bus.start(); ... bus.address ...; bus.stop()

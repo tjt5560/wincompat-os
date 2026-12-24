@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline tests for the Dec 15 slot-3 failure: the engine's setuid(65534) failed with EPERM because the
 broker process had lost CAP_SETUID before it started. Observed in the guest (worker, started by the
 bus-activated unit): CapEff=000001f3fdfeff7f against CapBnd=000001f3fdfeffff, i.e. only bit 7 missing.

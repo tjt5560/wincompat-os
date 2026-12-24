@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Build the firewall guest initramfs: $WORK/initramfs-fw.cpio.gz (git-ignored; never touches kernel/boot/work).
 # Contents: busybox, nft + its shared libs, a static /bin/fwprobe (fwprobe.c), /init, /fw/*.nft.
 # busybox and nft come from the host (with their ldd libraries), or from a prepared tree via WCOS_FW_STAGE=<dir>

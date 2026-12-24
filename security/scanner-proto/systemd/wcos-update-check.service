@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Anonymous update check (docs/security/UPDATE_CHECK.md). Started by wcos-update-check.timer.
 # The program reads the user's setting first and makes no connection when checks are off.
 [Unit]

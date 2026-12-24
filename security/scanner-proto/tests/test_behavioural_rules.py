@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for M2 Behavioural Rules v1 (security/scanner-proto/behavioural_rules.py).
 
 Covers:
@@ -134,19 +135,19 @@ class TestBehaviouralRulesFalsePositives(unittest.TestCase):
         for i in range(60):
             events.append(br.ProcessEvent(
                 ts=t + i * 0.02, kind="write", pid=9001, uid=1000,
-                exe="/usr/bin/gcc", path=f"/workspace/proj/build/obj_{i}.o",
+                exe="/usr/bin/gcc", path=f"<box>/proj/build/obj_{i}.o",
             ))
             events.append(br.ProcessEvent(
                 ts=t + i * 0.02 + 0.01, kind="write", pid=9001, uid=1000,
-                exe="/usr/bin/gcc", path=f"/workspace/proj/build/obj_{i}.d",
+                exe="/usr/bin/gcc", path=f"<box>/proj/build/obj_{i}.d",
             ))
             events.append(br.ProcessEvent(
                 ts=t + i * 0.02 + 0.015, kind="write", pid=9002, uid=1000,
-                exe="/usr/bin/rustc", path=f"/workspace/proj/target/debug/mod_{i}.txt",
+                exe="/usr/bin/rustc", path=f"<box>/proj/target/debug/mod_{i}.txt",
             ))
             events.append(br.ProcessEvent(
                 ts=t + i * 0.02 + 0.018, kind="write", pid=9003, uid=1000,
-                exe="/usr/bin/python3", path=f"/workspace/proj/src/mod_{i}.py",
+                exe="/usr/bin/python3", path=f"<box>/proj/src/mod_{i}.py",
             ))
         alerts = ev.process_stream(events)
         self.assertEqual(alerts, [])

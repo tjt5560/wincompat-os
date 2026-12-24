@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Real-kernel exercise of the firewall, run INSIDE a user+net namespace (unshare -rn) by test_firewall.py.
 
 Uses the real nft binary and the host's cgroup2 hierarchy: the "app" under test is this very process

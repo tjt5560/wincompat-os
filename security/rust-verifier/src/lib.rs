@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! `wcos-verify`: verifies WCOS signed definition bundles (S6 format) and returns a verdict.
 //!
 //! It never installs, writes or signs anything. Order of checks, as in the Python reference

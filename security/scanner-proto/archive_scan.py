@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Bounded archive scanning for the WCOS scanner prototype (zip, 7z, cab).
 
 Everything is decompressed in memory only. Nothing from an archive is ever written to disk and no

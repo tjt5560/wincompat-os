@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Download, install and undo, end to end: the real check and install programs, a throwaway key, a stand-in
 HTTPS server on 127.0.0.1, the real sandboxed engine and the real broker on a private bus."""
 import json

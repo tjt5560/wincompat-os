@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS Phase 5 end-to-end security chain verifier & sign-off receipt emitter.
 
 Standalone, host-only, fail-closed verifier with zero network imports.
@@ -1398,6 +1399,69 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_ed25519_pem_signer(privkey_pem_path: str) -> tuple[str, Any]:
+    """Load an Ed25519 private key PEM via openssl (offline, O_NOFOLLOW) and return (key_id, sign_fn)."""
+    fd, _st = _open_regular_nofollow(privkey_pem_path, "iso_sign_key")
+    os.close(fd)
+    abs_pem = os.path.abspath(privkey_pem_path)
+    pub_res = subprocess.run(
+        ["openssl", "pkey", "-in", abs_pem, "-pubout", "-outform", "DER"],
+        capture_output=True,
+        check=False,
+    )
+    if pub_res.returncode != 0:
+        raise Phase5SecurityVerifyError("iso_sign_key", "failed to derive Ed25519 public key from PEM")
+    spki = pub_res.stdout
+    if not spki.startswith(_ED25519_SPKI_PREFIX) or len(spki) != len(_ED25519_SPKI_PREFIX) + 32:
+        raise Phase5SecurityVerifyError("iso_sign_key", "PEM is not an Ed25519 private key")
+    pub_raw = spki[len(_ED25519_SPKI_PREFIX) :]
+    key_id = hashlib.sha256(pub_raw).hexdigest()[:16]
+
+    def sign_fn(msg: bytes) -> bytes:
+        with tempfile.TemporaryDirectory(prefix="wcos-iso-sign-") as td:
+            msg_p = os.path.join(td, "msg.bin")
+            sig_p = os.path.join(td, "msg.sig")
+            with open(msg_p, "wb") as mf:
+                mf.write(msg)
+            res = subprocess.run(
+                [
+                    "openssl", "pkeyutl", "-sign", "-inkey", abs_pem,
+                    "-rawin", "-in", msg_p, "-out", sig_p,
+                ],
+                capture_output=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                raise Phase5SecurityVerifyError("iso_sign", "openssl Ed25519 signing failed")
+            with open(sig_p, "rb") as sf:
+                return sf.read()
+
+    return key_id, sign_fn
+
+
+def _cmd_sign_iso(args: argparse.Namespace) -> int:
+    derived_key_id, sign_fn = _load_ed25519_pem_signer(args.privkey_pem)
+    key_id = args.key_id or derived_key_id
+    sig_doc = sign_live_iso_artifact(
+        args.iso,
+        key_id=key_id,
+        sign_fn=sign_fn,
+        sha256_path=args.sha256,
+        out_sig_path=args.out_sig,
+        require_authenticode=args.require_authenticode,
+    )
+    if args.json:
+        print(json.dumps(sig_doc, indent=2, sort_keys=True))
+    else:
+        pl = sig_doc["payload"]
+        print(
+            f"PHASE5-LIVE-ISO-SIGNED: OK "
+            f"(iso={pl['iso_name']}, sha256={pl['iso_sha256'][:16]}..., "
+            f"key_id={sig_doc['key_id']}, out={args.out_sig})"
+        )
+    return 0
+
+
 def _cmd_verify_iso(args: argparse.Namespace) -> int:
     keys = defs.load_keys(args.keys) if args.keys else None
     receipt = verify_live_iso_artifact(
@@ -1476,6 +1540,19 @@ def main(argv: list[str] | None = None) -> int:
     p_iso.add_argument("--out-receipt", default=None)
     p_iso.add_argument("--json", action="store_true")
     p_iso.set_defaults(func=_cmd_verify_iso)
+
+    p_sign = sub.add_parser(
+        "sign-iso",
+        help="Verify a built WCOS Live ISO and emit a detached Ed25519 signature JSON",
+    )
+    p_sign.add_argument("--iso", required=True, help="Path to built wcos-live-x86_64.iso")
+    p_sign.add_argument("--sha256", default=None, help="Path to .sha256 sidecar (default: <iso>.sha256)")
+    p_sign.add_argument("--privkey-pem", required=True, help="Ed25519 private key PEM file")
+    p_sign.add_argument("--key-id", default=None, help="Optional key_id override (defaults to SHA-256[:16] of pubkey)")
+    p_sign.add_argument("--out-sig", required=True, help="Output detached signature JSON path")
+    p_sign.add_argument("--require-authenticode", action="store_true")
+    p_sign.add_argument("--json", action="store_true")
+    p_sign.set_defaults(func=_cmd_sign_iso)
 
     args = parser.parse_args(argv)
     try:

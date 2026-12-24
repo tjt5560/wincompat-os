@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # No-QEMU fast self-test for the firewall guest probe (security/firewall/guest/). Never starts qemu-system and never
 # runs boot.sh: it runs gen.sh, build.sh (or reports the 77 path as a skip), preflight.sh with a fake pgrep, and
 # parse-result.sh on sample logs. Prints: "test_guest_build: N passed, 0 failed[, S skipped]"; exit 1 on any failure.

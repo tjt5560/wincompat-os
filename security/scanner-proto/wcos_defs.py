@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-defs: install and manage signed definition sets (prototype). Client side only: no signing.
 
   wcos_defs.py apply  --source DIR --store DIR --keys DIR [--health-check] [--rust-verifier BIN] [--json]

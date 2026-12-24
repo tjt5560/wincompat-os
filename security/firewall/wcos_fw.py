@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS per-app firewall: ruleset generator, atomic apply with rollback, status, CLI (NEXT_ACTIONS S4).
 
 Owns exactly one nftables table, "inet wcos_fw". It never lists, flushes or deletes any other table.

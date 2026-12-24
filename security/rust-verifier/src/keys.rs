@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Trust anchors: `<key_id>.pub` files in a read-only directory, `<key_id>.revoked` markers.
 
 use std::collections::BTreeMap;

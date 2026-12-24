@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the engine load benchmark (measure_engine_load.py) with a small synthetic set. They check that it measures
 what it says; they set no time limit, because that would make the suite depend on how busy the machine is."""
 import contextlib

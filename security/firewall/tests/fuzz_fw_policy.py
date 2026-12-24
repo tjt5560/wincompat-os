@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fuzz target: firewall policy parser + ruleset generator.
 
 Every input goes through parse_policy; it must return a Policy or raise PolicyError, nothing else. Every

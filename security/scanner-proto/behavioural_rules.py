@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """M2 Behavioural Rules v1 — clean-room, local-only, explainable event-stream evaluator.
 
 Consumes structured process/file events (as produced by a fanotify / BPF-LSM monitor or

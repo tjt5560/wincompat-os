@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Checks run before a guest boot. Exit 0 = ok to boot, 3 = a qemu-system process is running (refuse),
 # 77 = cannot run here (no kernel image, no qemu, no pgrep/python3). Kept separate from boot.sh so the exit codes
 # can be tested without ever starting QEMU (tests/test_guest_build.sh).

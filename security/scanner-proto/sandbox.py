@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Process sandbox for the unprivileged engine worker (Linux x86-64 skeleton).
 
 apply() is called by the worker after it has loaded rules and warmed up, and before it touches any

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the broker-side app_id lookup (wcos_dbus.lookup_app_id and the Scan record).
 
 The lookup tests use fake /proc trees in a temp dir. The Scan tests run the real broker on a private

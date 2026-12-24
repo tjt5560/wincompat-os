@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Shared helpers for the D-Bus tests: a loop in a thread, a test client that records signals."""
 from __future__ import annotations
 

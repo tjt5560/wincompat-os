@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-broker prototype: owns every privileged action; the scan engine is a sandboxed child.
 
   wcos_broker.py scan PATH... [--quarantine] [--store DIR] [--json]    one-shot, spawns a worker

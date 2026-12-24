@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Phase 1 exit 3 (boot firewall): boot the systemd image with a test-only guest payload and check that the
 # nftables policy firewall drops inbound traffic and lets outbound traffic through.
 # Proposed hook for testing/smoke/phase1/pending.sh "firewall" (suite entry phase1.boot-firewall).

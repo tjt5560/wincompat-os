@@ -867,5 +867,138 @@ class Phase5LiveIsoVerifyTests(unittest.TestCase):
             p5v.verify_live_iso_artifact("/dev/null")
         self.assertEqual(ctx.exception.stage, "iso_path")
 
+    def test_live_iso_cli_sign_verify_roundtrip(self) -> None:
+        """End-to-end CLI round-trip: openssl Ed25519 key -> sign-iso -> verify-iso -> tamper fail."""
+        iso_path, sha_path = self._build_synthetic_live_iso("cli-roundtrip", signed_efi=True)
+        priv_pem = os.path.join(self.root, "release-ed25519.pem")
+        pub_der = os.path.join(self.root, "release-ed25519.pub.der")
+        subprocess.run(
+            ["openssl", "genpkey", "-algorithm", "ED25519", "-out", priv_pem],
+            check=True, capture_output=True,
+        )
+        os.chmod(priv_pem, 0o600)
+        subprocess.run(
+            ["openssl", "pkey", "-in", priv_pem, "-pubout", "-outform", "DER", "-out", pub_der],
+            check=True, capture_output=True,
+        )
+        with open(pub_der, "rb") as f:
+            spki = f.read()
+        pub_raw = spki[len(p5v._ED25519_SPKI_PREFIX) :]
+        key_id = hashlib.sha256(pub_raw).hexdigest()[:16]
+
+        rt_keys_dir = os.path.join(self.root, "rt-keys")
+        os.makedirs(rt_keys_dir, exist_ok=True)
+        import base64
+        with open(os.path.join(rt_keys_dir, f"{key_id}.pub"), "w", encoding="utf-8") as kf:
+            kf.write("ed25519 " + base64.b64encode(pub_raw).decode("ascii") + "\n")
+
+        src_path = os.path.join(PROTO_DIR, "phase5_security_verify.py")
+        sig_out = iso_path + ".sig"
+        rec_out = os.path.join(self.root, "rt-receipt.json")
+
+        # 1. CLI sign-iso
+        res_sign = subprocess.run(
+            [
+                sys.executable, src_path, "sign-iso",
+                "--iso", iso_path,
+                "--sha256", sha_path,
+                "--privkey-pem", priv_pem,
+                "--out-sig", sig_out,
+                "--require-authenticode",
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res_sign.returncode, 0, res_sign.stderr)
+        self.assertIn("PHASE5-LIVE-ISO-SIGNED: OK", res_sign.stdout)
+        self.assertIn(f"key_id={key_id}", res_sign.stdout)
+
+        # 2. CLI verify-iso with --require-signature --require-authenticode
+        res_ver = subprocess.run(
+            [
+                sys.executable, src_path, "verify-iso",
+                "--iso", iso_path,
+                "--sha256", sha_path,
+                "--sig", sig_out,
+                "--keys", rt_keys_dir,
+                "--require-signature",
+                "--require-authenticode",
+                "--out-receipt", rec_out,
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res_ver.returncode, 0, res_ver.stderr)
+        self.assertIn("PHASE5-LIVE-ISO-SECURITY: PASS", res_ver.stdout)
+        self.assertIn("sig=True", res_ver.stdout)
+        with open(rec_out, "r", encoding="utf-8") as rf:
+            rec = json.load(rf)
+        self.assertTrue(rec["signature_verified"])
+        self.assertEqual(rec["signing_key_id"], key_id)
+
+        # 3. Mutate 1 character in signed payload -> verify-iso must fail closed with exit 2
+        with open(sig_out, "r", encoding="utf-8") as sf:
+            sig_doc = json.load(sf)
+        sig_doc["payload"]["iso_size_bytes"] += 1
+        with open(sig_out, "w", encoding="utf-8") as sf:
+            json.dump(sig_doc, sf)
+        res_bad = subprocess.run(
+            [
+                sys.executable, src_path, "verify-iso",
+                "--iso", iso_path,
+                "--sha256", sha_path,
+                "--sig", sig_out,
+                "--keys", rt_keys_dir,
+                "--require-signature",
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res_bad.returncode, 2)
+
+        # 4. sign-iso refuses symlink private key and /dev/null output
+        sym_pem = os.path.join(self.root, "sym.pem")
+        os.symlink(priv_pem, sym_pem)
+        res_sym = subprocess.run(
+            [
+                sys.executable, src_path, "sign-iso",
+                "--iso", iso_path,
+                "--privkey-pem", sym_pem,
+                "--out-sig", os.path.join(self.root, "sym.sig"),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res_sym.returncode, 2)
+
+        res_dev = subprocess.run(
+            [
+                sys.executable, src_path, "sign-iso",
+                "--iso", iso_path,
+                "--privkey-pem", priv_pem,
+                "--out-sig", "/dev/null",
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res_dev.returncode, 2)
+
+    def test_security_first_party_spdx_headers(self) -> None:
+        """Phase 6 Exit 3: every first-party code file under security/ (excl. vendor/) has an SPDX header."""
+        repo_root = os.path.dirname(os.path.dirname(PROTO_DIR))
+        sec_root = os.path.join(repo_root, "security")
+        code_exts = {".py", ".sh", ".c", ".h", ".rs", ".yar", ".yara", ".service"}
+        missing: list[str] = []
+        for dirpath, dirnames, filenames in os.walk(sec_root):
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in ("vendor", "__pycache__", "target", ".git")
+            ]
+            for fn in sorted(filenames):
+                _, ext = os.path.splitext(fn)
+                if ext not in code_exts:
+                    continue
+                full = os.path.join(dirpath, fn)
+                with open(full, "r", encoding="utf-8", errors="replace") as f:
+                    head = [f.readline() for _ in range(5)]
+                if not any("SPDX-License-Identifier:" in ln for ln in head):
+                    missing.append(os.path.relpath(full, repo_root))
+        self.assertEqual(missing, [], f"First-party security/ files missing SPDX headers: {missing}")
+
 if __name__ == "__main__":
     unittest.main()

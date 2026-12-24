@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Host-side checks used by the firewall tests before the nft 'socket cgroupv2' checks.
 
 Two questions:

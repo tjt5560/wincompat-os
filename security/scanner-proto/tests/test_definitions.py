@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for signed definition updates (S6). Keys are generated here, per run; nothing is committed."""
 import base64
 import contextlib

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-scan prototype (M0): on-demand scanner for the WCOS built-in security suite.
 
 Engines: YARA rules (if the `yara` Python module is installed) + a SHA-256 block list.

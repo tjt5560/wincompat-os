@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit, boundary, and fuzz tests for behavioural_cli.py (JSONL replay CLI + alert log reader)."""
 import io
 import json
@@ -28,7 +29,7 @@ class TestBehaviouralCliReplayAndAlerts(unittest.TestCase):
             for i in range(20):
                 lines.append(json.dumps({
                     "ts": 100.0 + i * 0.05, "kind": "write", "pid": 100, "uid": 1000,
-                    "exe": "/usr/bin/gcc", "path": f"/workspace/proj/build/a_{i}.o",
+                    "exe": "/usr/bin/gcc", "path": f"<box>/proj/build/a_{i}.o",
                 }))
             # 2) Rapid document rewrite burst (WCOS-BEH-001, high)
             for i in range(8):

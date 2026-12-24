@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Smoke test for the security-suite prototype: unit tests + a visible EICAR demo scan.
 # The EICAR file is generated from split pieces inside a temp dir and removed afterwards.
 set -euo pipefail

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """The engine's seccomp allow-list program, run through a small classic-BPF interpreter (no kernel needed).
 
 Checks every syscall number 0..512 (plus future/unallocated numbers), wrong architecture, x32 ABI,

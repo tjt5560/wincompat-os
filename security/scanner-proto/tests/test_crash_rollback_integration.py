@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Integration tests: CrashLoopGuard wired into wcos_dbus.SecurityService and security_center_status.
 
 Verifies:

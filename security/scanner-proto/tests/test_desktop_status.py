@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """DN-0001 desktop status: GetStatus, StatusChanged and the engine self-check (contract 1.1).
 
 Cases follow docs/security/DESKTOP_STATUS_TEST_CASES.md. Unit cases drive the service directly, bus cases use

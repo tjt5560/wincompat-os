@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS security broker: org.wcos.Security1 on the system bus.
 # Install as /usr/lib/systemd/system/wcos-security-broker.service (see docs/security/ENGINE_BROKER_IPC.md,
 # "Service unit and bus activation"). Normally started on demand by the bus activation file

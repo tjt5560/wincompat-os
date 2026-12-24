@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-broker D-Bus front: the org.wcos.Security1 service (agreed scan-hook interface, 2026-12-15).
 
   wcos_dbus.py serve [--system | --address ADDR] [--config FILE] [--allow-unsandboxed]

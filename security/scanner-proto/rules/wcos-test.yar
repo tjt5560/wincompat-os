@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 /*
  * WCOS security-suite prototype rules (M0).
  * Written for this project. No third-party or vendor rules are included.

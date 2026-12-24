@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Minimal broker <-> engine IPC (protocol version 1). Documented in docs/security/ENGINE_BROKER_IPC.md.
 
 Transport: an AF_UNIX SOCK_STREAM socket (a socketpair between broker and engine, or a named socket

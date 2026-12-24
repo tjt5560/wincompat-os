@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Host side: generate the rulesets the guest applies from policies/*.toml with the repo's own wcos_fw / fw_policy.
 # Pure generation: needs python3 only (no nft, no root). Output: $WORK/rules/*.nft (git-ignored).
 set -euo pipefail

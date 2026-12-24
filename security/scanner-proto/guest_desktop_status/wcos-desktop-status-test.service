@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS desktop security status guest test (A7, A8, L7, L11, L16; test-only, injected with --extra-units)
 After=dbus.service multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service

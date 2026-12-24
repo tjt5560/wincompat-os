@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Stable error codes, the same strings the Python reference verifier uses.
 
 use std::fmt;

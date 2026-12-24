@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """M2 AMSI-compatible broker-side stub (clean-room, local-only, fail-closed).
 
 Implements public AMSI scan semantics (standard AMSI_RESULT_* values) on the broker side

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Mock consumer & integration tests for M2 BPF-LSM / fanotify event-producer contract.
 
 Exercises event_consumer.py -> BehaviouralEvaluator -> behavioural_cli.py (replay & alerts).
@@ -46,7 +47,7 @@ class TestEventConsumerIntegration(unittest.TestCase):
             _ev(10.0, "bpf_lsm", "exec", 2001, ppid=1, uid=1000, app_id="app-gcc.scope",
                 exe="/usr/bin/gcc", path="/usr/bin/gcc"),
             _ev(10.1, "fanotify", "write", 2001, uid=1000, app_id="app-gcc.scope",
-                exe="/usr/bin/gcc", path="/workspace/proj/build/main.o", bytes_written=2048),
+                exe="/usr/bin/gcc", path="<box>/proj/build/main.o", bytes_written=2048),
             # Wine parent exec (fanotify open_exec_perm + Wine attribution)
             _ev(20.0, "fanotify", "open_exec_perm", 4201, ppid=4100, uid=1000,
                 exe="/usr/bin/wine64", path="/home/wcos-user/Downloads/locker.exe",

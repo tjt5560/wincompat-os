@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """D-Bus integration & fail-closed tests for AMSI ScanMemfd / ScanBuffer on org.wcos.Security1."""
 import asyncio
 import contextlib

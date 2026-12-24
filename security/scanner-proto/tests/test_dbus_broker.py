@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the org.wcos.Security1 D-Bus front (wcos_dbus.py) on a private dbus-daemon.
 
 Skips cleanly when dbus-daemon or python3-dbus-next is missing. EICAR is generated at test time.

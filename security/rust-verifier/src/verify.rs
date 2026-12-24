@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Signature check, apply-time policy and on-disk bundle verification.
 
 use std::fs::{File, OpenOptions};

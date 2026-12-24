@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Shared helpers for the fuzz targets: byte-level mutation and a runner that uses atheris when it is
 installed and asked for, and otherwise a deterministic, seeded mutation loop (default; used by smoke).
 

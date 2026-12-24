@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Cheap offline check of the slot-3 guest payload (guest/sec3-units): files, modes, script syntax,
 and no contiguous EICAR string (it must be assembled at boot). No QEMU, no root."""
 import os

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline end-to-end test: offline_bundle (pack -> verify -> import) -> security_center_status."""
 import io
 import json

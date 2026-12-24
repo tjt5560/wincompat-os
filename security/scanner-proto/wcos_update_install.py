@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-update-install: install a definition set that wcos_update_check.py downloaded. Makes no connection.
 
 Runs as root from wcos-update-install.service. The download folder belongs to an unprivileged account, so

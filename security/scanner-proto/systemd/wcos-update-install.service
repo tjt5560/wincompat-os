@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Installs a downloaded definition set (docs/security/UPDATE_CHECK.md). It has no network access and trusts
 # nothing the downloader wrote until the signature and every file hash match.
 [Unit]

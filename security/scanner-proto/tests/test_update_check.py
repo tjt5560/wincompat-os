@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Update check against a stand-in HTTPS server on this machine (127.0.0.1). No other host is contacted.
 
 The stand-in keeps the raw bytes of every request. The program runs as a real child process; an audit

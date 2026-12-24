@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! CLI contract (DESIGN.md section 5): exit codes and exact stdout/stderr lines.
 
 mod common;

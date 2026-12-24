@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the fake org.wcos.Security1 broker (tests/fake_broker.py) that Compat's launcher tests use.
 
 Every scripted mode is driven through the reference hook client and must give the block reason from

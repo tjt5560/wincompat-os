@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """M2 Behavioural Rules v1 — local JSONL event-replay CLI & Security Center UI v1 alert log reader.
 
 Clean-room, local-only, zero network I/O:

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 /* fwprobe: tiny static network probe for the WCOS firewall guest check (Security, S4).
    Replaces busybox nc, which has no UDP support in this initramfs.
      fwprobe udpsend <ip> <port>            send one datagram; prints errno/strerror; exit 1 on error (e.g. EPERM)

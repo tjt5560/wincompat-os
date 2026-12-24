@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # shellcheck shell=bash
 # shellcheck disable=SC2034
 # Shared settings for the firewall guest probe scripts (sourced, not run).

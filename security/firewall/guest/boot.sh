@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boot ONE guest for the firewall check. Needs the box QEMU slot (docs/WORKBOARD.md); refuses if any qemu-system runs.
 # QEMU user-mode networking gives the guest eth0 (10.0.2.15, gateway 10.0.2.2); host UDP 127.0.0.1:47123 is
 # forwarded to guest port 6000 so a real unsolicited inbound datagram reaches the input hook.

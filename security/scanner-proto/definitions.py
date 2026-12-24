@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Signed definition updates for the WCOS security suite (prototype, NEXT_ACTIONS S6).
 
 A *definition set* is a directory holding manifest.json, manifest.sig and the files the manifest

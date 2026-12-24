@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """WCOS firewall policy model and strict, fail-closed TOML parser (NEXT_ACTIONS S4).
 
 The policy file is untrusted input as far as the ruleset generator is concerned: every string that can

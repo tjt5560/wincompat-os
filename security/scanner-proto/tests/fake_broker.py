@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fake org.wcos.Security1 broker on a private bus, for the launcher's scan-hook tests (no QEMU).
 
 It speaks the agreed interface (Scan, State/Version/Capabilities, the error names, the signals) but

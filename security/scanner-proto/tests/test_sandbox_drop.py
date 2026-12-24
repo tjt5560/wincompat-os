@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline tests for the engine worker's privilege drop (sandbox.apply). No root, no QEMU, no real
 namespace or id changes: a small fake kernel stands in for os.unshare / setuid / getres*id, /proc and
 the rlimit, prctl and seccomp calls, and records the ORDER of the calls.

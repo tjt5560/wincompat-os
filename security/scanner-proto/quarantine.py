@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Quarantine store for the WCOS security-suite prototype.
 
 A quarantined file is *moved* (never deleted) into the store, XOR-scrambled so it cannot be

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the privilege-separated engine + broker skeleton (S2). EICAR and archives are generated here."""
 import ctypes
 import os

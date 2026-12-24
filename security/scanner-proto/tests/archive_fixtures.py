@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Archive writers for tests. Archives are generated at test time, in memory. Only the four small
 REAL_TOOLS samples at the end are committed; they hold a harmless marker.
 

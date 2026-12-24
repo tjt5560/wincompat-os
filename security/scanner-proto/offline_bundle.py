@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline signed definition bundle packager, verifier, and importer CLI (M2).
 
   offline_bundle.py pack   --source DIR --output FILE [--keys DIR] [--json]

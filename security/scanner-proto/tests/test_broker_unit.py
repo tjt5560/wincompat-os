@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Checks for the broker's systemd unit and system-bus activation file. No root, no QEMU.
 
   systemd/wcos-security-broker.service   the unit

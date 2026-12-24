@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """M2 fuzz target for fanotify / BPF-LSM event parsing and Wine process-map consumer."""
 import io
 import json

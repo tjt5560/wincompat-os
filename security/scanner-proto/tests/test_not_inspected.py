@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """DN-0004: naming packed contents we recognise but can't open. Every sample is made here, in memory, from the
 published layout of each format; none is a working installer. The status list is tested in test_desktop_status.py.
 """

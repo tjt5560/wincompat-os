@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit, live-sandbox, fail-closed, and fuzz tests for amsi_stub.py (M2 AMSI broker stub)."""
 import os
 import random

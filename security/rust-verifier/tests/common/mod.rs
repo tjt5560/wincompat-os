@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Test-time publisher for definition sets. Keys are generated per run from OS-seeded
 //! randomness and live only in memory; nothing here is a real or committed signing key.
 #![allow(dead_code)]

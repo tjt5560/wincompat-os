@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Integration tests: M2 behavioural rules v1 wired into wcos_dbus.SecurityService and Security Center status.
 
 Verifies (offline, zero network I/O):

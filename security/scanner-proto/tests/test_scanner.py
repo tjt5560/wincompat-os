@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for the WCOS security-suite prototype scanner and quarantine.
 
 The EICAR test string is assembled at run time from three pieces, written only into a

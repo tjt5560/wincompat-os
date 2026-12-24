@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-update-check: ask a server whether newer security definitions exist (PHASES.md Phase 4, D-0009).
 
   wcos_update_check.py run  [--status-file F] [--download-dir D]

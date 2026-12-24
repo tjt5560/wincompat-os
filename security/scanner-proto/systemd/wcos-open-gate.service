@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS scan-on-open gate (DN-0005, switched off by default)
 After=wcos-security-broker.service var-wcos\x2ddata.mount

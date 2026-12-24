@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Strict manifest schema, signature-file and key-file parsers (format 1), matching
 //! `security/scanner-proto/definitions.py` after the tightened-format change.
 

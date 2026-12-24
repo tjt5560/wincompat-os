@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """WCOS Phase 5 installer security & encryption policy gate.
 
 Standalone, host-only, fail-closed security gate with zero network imports.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Host-only precompiled YARA rule pack build, integrity verification, and fail-closed loader.
 
 Implements docs/security/PRECOMPILED_RULES_DESIGN.md:

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit & security tests for offline signed definition bundle packager/verifier/importer."""
 import io
 import json

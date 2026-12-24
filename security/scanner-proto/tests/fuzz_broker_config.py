@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fuzz target: broker.json config parsing and SIGHUP fail-closed reload.
 
 Three layers, all fed mutated bytes:

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Regression tests for the quarantine/scanner review findings (symlink restore, id collision, fsync
 ordering, scan-to-quarantine TOCTOU, untrusted metadata, fail-closed rule loading, store errors)."""
 import contextlib

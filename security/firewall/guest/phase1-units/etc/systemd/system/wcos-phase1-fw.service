@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS Phase 1 exit 3 firewall check (test-only, injected with --extra-units)
 After=multi-user.target wcos-firewall.service wcos-boot-check.service boot-complete.target systemd-bless-boot.service

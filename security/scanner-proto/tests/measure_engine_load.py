@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Benchmark: how long the scan engine takes to load a large SYNTHETIC rule set (YARA + SHA-256).
 
 Everything is generated here from a fixed seed: random strings and random hashes that describe no real malware.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Replace target-only vendored crates with stubs (method of cargo-vendor-filterer), offline.
 
 Keeps the original Cargo.toml (name, version, licence, dependency metadata, so the lockfile still

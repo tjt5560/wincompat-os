@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """SIGHUP re-reads broker.json (Dec 16, 2026): a valid file replaces the running config, an invalid or
 unreadable one is rejected and the previous config stays in force (fail closed). Unit tests on the
 reader and on SecurityService.reload_config, then the real broker process on a private bus."""

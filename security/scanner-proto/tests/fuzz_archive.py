@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fuzz target: archive_scan.scan_archive on mutated zip / 7z / cab inputs, alone and behind other data.
 
 Invariants checked on every input: no exception escapes; the scan finishes quickly; every problem

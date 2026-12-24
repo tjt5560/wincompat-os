@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fault-injection tests for the quarantine store and the scan loop (stdlib only).
 
 For every step of quarantine_file / restore_file a failure is injected (ENOSPC, EIO, EACCES via

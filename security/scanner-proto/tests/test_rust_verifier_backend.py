@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Optional Rust verifier backend on the definitions-update path (definitions.RustVerifier).
 
 Python stays the default and the reference (coordinator ruling Q4); with a Rust verifier configured an

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit and integration tests for Security Center UI v1 offline local status aggregator."""
 import io
 import json

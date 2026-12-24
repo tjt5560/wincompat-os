@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! `wcos-verify` CLI, for the broker to call as a subprocess.
 //!
 //!   wcos-verify defs --source DIR [--keys DIR] [--highest-sequence N] [--last-time T] [--now T]

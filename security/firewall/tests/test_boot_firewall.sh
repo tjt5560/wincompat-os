@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Cheap offline checks for the Phase 1 exit 3 boot-firewall test. No QEMU, no root.
 #   security/firewall/tests/test_boot_firewall.sh   -> prints "test_boot_firewall: N passed, 0 failed"
 set -u

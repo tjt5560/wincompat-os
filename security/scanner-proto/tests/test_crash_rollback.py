@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit and fault-injection tests for M2 post-activation crash-loop auto-rollback."""
 import io
 import json

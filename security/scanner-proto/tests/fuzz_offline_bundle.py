@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """M2 fuzz target for the offline signed definition bundle unpacker/verifier."""
 import io
 import os

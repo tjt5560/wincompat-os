@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for bounded archive scanning (zip, 7z, cab). All archives are generated here, in memory."""
 import io
 import os

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Reference client for the scan hook (docs/compat/SCAN_HOOK.md sections 6 and 10.2, steps 2-4).
 
 Used by the tests to drive the real service and the fake broker. It is a reference for the

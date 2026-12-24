@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline Security Center UI v1 local status aggregator (M2).
 
 Aggregates local protection/degraded state, signed definition version and expiry,

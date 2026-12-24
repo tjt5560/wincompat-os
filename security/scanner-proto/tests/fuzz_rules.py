@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Seeded fuzz test for the scanner's untrusted-input boundaries (stdlib only, reproducible).
 
 Targets (all of them parse data that an attacker or a corrupt update can control):

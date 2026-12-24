@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [D-BUS Service]
 Name=org.wcos.Security1
 Exec=/bin/false

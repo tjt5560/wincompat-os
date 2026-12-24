@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Measure how long the broker takes from process start to (1) owning the bus name and (2) its first real
 verdict, on a private bus with the real sandboxed engine (no QEMU, no root). The broker's own timing log lines
 (BUS-NAME owned ms=, ENGINE ready ms=) are printed too when the code under test has them.

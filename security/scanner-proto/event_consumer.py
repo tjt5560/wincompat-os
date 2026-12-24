@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """M2 BPF-LSM / fanotify event consumer & Wine process-map enricher (wcos.security.event.v1).
 
 Implements docs/security/EVENT_PRODUCER_CONTRACT.md:

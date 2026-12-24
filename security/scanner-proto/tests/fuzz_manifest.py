@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Fuzz target: signed-definition manifest, signature file and key file parsers.
 
 Layers, all fed mutated bytes:

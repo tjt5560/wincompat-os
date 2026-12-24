@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Canonical standard base64 (RFC 4648 alphabet, padded). Matches the Python verifier's
 //! `_b64_canonical`: a string is accepted only if it is exactly the canonical encoding of the
 //! bytes it decodes to, so stray characters, missing padding and non-zero trailing bits are refused.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """M2 post-activation crash-loop automatic rollback guard for WCOS definitions.
 
 Tracks sandboxed engine crashes within the post-activation probation window

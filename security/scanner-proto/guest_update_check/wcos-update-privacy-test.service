@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=WCOS Phase 4 Exit 6 update-check privacy and opt-out guest test (test-only, injected with --extra-units)
 After=dbus.service multi-user.target wcos-boot-check.service boot-complete.target systemd-bless-boot.service
