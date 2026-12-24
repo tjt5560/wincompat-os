@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-31) ACPI / S0ix / S3 sleep & resume readiness and cycle checker.
+
+Inspects sysfs power state, mem_sleep modes, ACPI PM profile, suspend_stats,
+S0ix residency counters, and optional battery levels; recommends the safest
+sleep mode (s2idle vs deep), evaluates recorded sleep/resume cycles (resume
+latency, battery drain %/hr, S0ix residency, failed devices), and emits plain
+user-facing reports + JSON for Shell/Testing.
+
+Host-testable, offline, zero network.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+
+SCHEMA_VERSION = "wcos-sleep-report-v1"
+MAX_ACCEPTABLE_RESUME_MS = 5000
+MAX_ACCEPTABLE_DRAIN_PCT_PER_HR = 2.0
+
+PM_PROFILES = {
+    "0": "unspecified",
+    "1": "desktop",
+    "2": "mobile",
+    "3": "workstation",
+    "4": "enterprise_server",
+    "5": "soho_server",
+    "6": "appliance_pc",
+    "7": "performance_server",
+    "8": "tablet",
+}
+
+
+def _read_text(path: pathlib.Path) -> str | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _read_int(path: pathlib.Path) -> int | None:
+    txt = _read_text(path)
+    if txt is None:
+        return None
+    try:
+        return int(txt)
+    except ValueError:
+        return None
+
+
+def _parse_mem_sleep(raw: str | None) -> tuple[list[str], str | None]:
+    if not raw:
+        return [], None
+    modes: list[str] = []
+    active: str | None = None
+    for tok in raw.split():
+        if tok.startswith("[") and tok.endswith("]"):
+            name = tok[1:-1]
+            modes.append(name)
+            active = name
+        else:
+            modes.append(tok)
+    return modes, active
+
+
+def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> dict:
+    power_states_raw = _read_text(sysfs_root / "power" / "state") or ""
+    power_states = power_states_raw.split()
+    mem_modes, active_mem_sleep = _parse_mem_sleep(_read_text(sysfs_root / "power" / "mem_sleep"))
+    pm_code = _read_text(sysfs_root / "firmware" / "acpi" / "pm_profile")
+    pm_profile = PM_PROFILES.get(pm_code or "", "unknown")
+
+    stats_dir = sysfs_root / "power" / "suspend_stats"
+    suspend_stats = {
+        "success": _read_int(stats_dir / "success") or 0,
+        "fail": _read_int(stats_dir / "fail") or 0,
+        "failed_suspend": _read_int(stats_dir / "failed_suspend") or 0,
+        "failed_resume": _read_int(stats_dir / "failed_resume") or 0,
+        "last_failed_dev": _read_text(stats_dir / "last_failed_dev") or "",
+    }
+
+    s0ix_residency_us = _read_int(
+        sysfs_root / "devices" / "system" / "cpu" / "cpuidle" / "low_power_idle_system_residency_us"
+    )
+    if s0ix_residency_us is None:
+        s0ix_residency_us = _read_int(sysfs_root / "kernel" / "debug" / "pmc_core" / "slp_s0_residency_usec")
+
+    # Recommend sleep mode
+    warnings: list[str] = []
+    if "mem" not in power_states and "freeze" not in power_states:
+        recommended_mode = "unavailable"
+        status = "unsupported"
+        warnings.append("Kernel/firmware does not expose suspend-to-RAM (mem) or freeze.")
+    elif "deep" in mem_modes and s0ix_residency_us is None:
+        recommended_mode = "deep"
+        status = "ready"
+        if active_mem_sleep != "deep":
+            warnings.append("Hardware exposes S3 (deep) without S0ix residency counters; prefer mem_sleep=deep.")
+    elif "s2idle" in mem_modes:
+        recommended_mode = "s2idle"
+        status = "ready"
+        if pm_profile in ("mobile", "tablet") and s0ix_residency_us is None:
+            warnings.append("Laptop uses s2idle without an exposed S0ix residency counter; verify battery drain.")
+    elif "deep" in mem_modes:
+        recommended_mode = "deep"
+        status = "ready"
+    else:
+        recommended_mode = "freeze"
+        status = "degraded"
+        warnings.append("Only basic freeze is available; deep sleep and s2idle are absent.")
+
+    if suspend_stats["fail"] > 0 or suspend_stats["failed_resume"] > 0:
+        status = "degraded"
+        dev_note = f" (last failed device: {suspend_stats['last_failed_dev']})" if suspend_stats["last_failed_dev"] else ""
+        warnings.append(f"Recorded {suspend_stats['fail']} suspend/resume failure(s){dev_note}.")
+
+    if status == "ready":
+        summary = f"Sleep is ready (recommended mode: {recommended_mode}, active: {active_mem_sleep or 'default'})."
+    elif status == "degraded":
+        summary = f"Sleep may be unreliable on this device: {' '.join(warnings)}"
+    else:
+        summary = "This device does not currently support sleep mode."
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "status": status,
+        "pm_profile": pm_profile,
+        "power_states": power_states,
+        "mem_sleep_modes": mem_modes,
+        "active_mem_sleep": active_mem_sleep,
+        "recommended_mode": recommended_mode,
+        "s0ix_residency_us": s0ix_residency_us,
+        "suspend_stats": suspend_stats,
+        "warnings": warnings,
+        "summary": summary,
+    }
+
+
+def evaluate_cycle(
+    mode: str,
+    before_pct: float,
+    after_pct: float,
+    duration_sec: float,
+    resume_ms: int,
+    s0ix_before_us: int | None = None,
+    s0ix_after_us: int | None = None,
+    failed_dev: str = "",
+) -> dict:
+    if duration_sec <= 0:
+        raise ValueError("duration_sec must be > 0")
+    if resume_ms < 0:
+        raise ValueError("resume_ms must be >= 0")
+
+    drain_pct = max(0.0, before_pct - after_pct)
+    drain_pct_per_hr = round(drain_pct / (duration_sec / 3600.0), 2)
+    issues: list[str] = []
+
+    if failed_dev.strip():
+        issues.append(f"Device failed during suspend/resume: {failed_dev.strip()}.")
+    if resume_ms > MAX_ACCEPTABLE_RESUME_MS:
+        issues.append(
+            f"Slow resume ({resume_ms} ms exceeds {MAX_ACCEPTABLE_RESUME_MS} ms target)."
+        )
+    if drain_pct_per_hr > MAX_ACCEPTABLE_DRAIN_PCT_PER_HR:
+        issues.append(
+            f"High battery drain while asleep ({drain_pct_per_hr:.2f}%/hr exceeds "
+            f"{MAX_ACCEPTABLE_DRAIN_PCT_PER_HR:.1f}%/hr target)."
+        )
+
+    s0ix_delta_us: int | None = None
+    if s0ix_before_us is not None and s0ix_after_us is not None:
+        s0ix_delta_us = s0ix_after_us - s0ix_before_us
+        if mode == "s2idle" and s0ix_delta_us <= 0:
+            issues.append("s2idle did not enter low-power S0ix residency during sleep.")
+
+    verdict = "pass" if not issues else ("fail" if failed_dev.strip() else "warn")
+    summary = (
+        f"Sleep/resume cycle passed ({mode}, resumed in {resume_ms} ms, drain {drain_pct_per_hr:.2f}%/hr)."
+        if not issues
+        else f"Sleep/resume needs attention ({mode}): {' '.join(issues)}"
+    )
+    return {
+        "schema": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "mode": mode,
+        "verdict": verdict,
+        "resume_ms": resume_ms,
+        "drain_pct": round(drain_pct, 2),
+        "drain_pct_per_hr": drain_pct_per_hr,
+        "s0ix_delta_us": s0ix_delta_us,
+        "failed_dev": failed_dev.strip(),
+        "issues": issues,
+        "summary": summary,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="WCOS P7-31 ACPI/S0ix/S3 sleep & resume readiness CLI.")
+    ap.add_argument("--sysfs-root", type=pathlib.Path, default=pathlib.Path("/sys"))
+    ap.add_argument("--json", action="store_true")
+
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("probe", help="Inspect ACPI/S0ix/S3 sleep readiness")
+
+    p_ev = sub.add_parser("evaluate-cycle", help="Evaluate a recorded sleep/resume cycle")
+    p_ev.add_argument("--mode", choices=("s2idle", "deep", "freeze"), default="s2idle")
+    p_ev.add_argument("--before-pct", type=float, required=True)
+    p_ev.add_argument("--after-pct", type=float, required=True)
+    p_ev.add_argument("--duration-sec", type=float, required=True)
+    p_ev.add_argument("--resume-ms", type=int, required=True)
+    p_ev.add_argument("--s0ix-before-us", type=int, default=None)
+    p_ev.add_argument("--s0ix-after-us", type=int, default=None)
+    p_ev.add_argument("--failed-dev", default="")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "probe":
+            out = probe_sleep_readiness(args.sysfs_root)
+        elif args.cmd == "evaluate-cycle":
+            out = evaluate_cycle(
+                mode=args.mode,
+                before_pct=args.before_pct,
+                after_pct=args.after_pct,
+                duration_sec=args.duration_sec,
+                resume_ms=args.resume_ms,
+                s0ix_before_us=args.s0ix_before_us,
+                s0ix_after_us=args.s0ix_after_us,
+                failed_dev=args.failed_dev,
+            )
+        else:
+            return 2
+    except ValueError as exc:
+        if args.json:
+            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"SLEEP-CHECK: ERROR - {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"SLEEP-CHECK ({args.cmd.upper()}): {out['summary']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
