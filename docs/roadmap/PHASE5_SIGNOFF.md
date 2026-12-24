@@ -1,6 +1,6 @@
-# Phase 5 sign-off record — READY FOR COORDINATOR SIGN-OFF (2026-12-23)
+# Phase 5 sign-off record — SIGNED OFF (2026-12-23)
 
-**Status:** **PENDING COORDINATOR SIGN-OFF (2026-12-23, America/Toronto) — all 6/6 Phase 5 exit criteria PASS on the rebuilt UEFI hybrid Live ISO (`1d667e69bab20895…`, pinning `wcos-shell-18c2d2d` + 5-file standalone `tester-bundle`) and real OVMF+KVM dual-boot & power-loss evidence (`580f8e2`). Ready for formal Coordinator sign-off.**
+**Status:** **SIGNED OFF — Coordinator, 2026-12-23 19:44 EST, Phase 5 closed.** All 6/6 Phase 5 exit criteria independently verified PASS on the rebuilt UEFI hybrid Live ISO (`1d667e69bab20895…`, pinning `wcos-shell-18c2d2d` + 5-file standalone `tester-bundle`) and real OVMF+KVM dual-boot & power-loss evidence (`580f8e2`).
 
 All six Phase 5 exit criteria were verified by `testing/phase5/check_phase5_exits.py --live-evidence` (`PHASE5-LIVE-EVIDENCE: PASS (6/6 exits)`) combining real QEMU UEFI (`OVMF_CODE_4M.fd` + `/dev/kvm`, `-nic none`) dual-boot, power-loss, and Live-ISO `-cdrom`/USB boot proofs on the test PC with headless Wayland (`labwc`) OOBE/installer-handoff tests and offline Live-ISO security verification on the box.
 
@@ -59,4 +59,4 @@ The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phas
 ## Known limits
 
 - The sign-off Live ISO (`1d667e69bab20895…`) is a testing build with unsigned dev `systemd-bootx64.efi` (`authenticode=False`); real hardware Secure Boot signing remains gated on release key provisioning.
-- Formal Phase 5 closure awaits Coordinator sign-off on this record.
+- Phase 5 closed by Coordinator on 2026-12-23 19:44 EST (`PHASE5-LIVE-EVIDENCE: PASS (6/6 exits)` and `PHASE5-LIVE-ISO-SECURITY: PASS` independently re-verified). Phase 6 (Polish & Ecosystem) is now active.
