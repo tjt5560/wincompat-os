@@ -3085,3 +3085,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for testing/ci/container/{Dockerfile,run-job.sh} and testing/ci/{requirements-ci.txt,requirements-fuzz.txt,ci_local.sh,pc_queue.py,README.md} (testing/phase6/tests/test_ci_container_requirements_and_queue_contract.py).
+[[test]]
+name = "testing.phase6.ci-container-requirements-and-queue-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_ci_container_requirements_and_queue_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for shell/session, labwc XML configs, and Explorer desktop entries (shell/native/tests/test_shell_session_labwc_and_desktop_entries_contract.py).
+[[test]]
+name = "shell.native.session-labwc-and-desktop-entries-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_session_labwc_and_desktop_entries_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for kernel/baseline reports, tuning scripts, and GPU_DRIVER_PACKAGING.md (kernel/baseline/tests/test_baseline_reports_and_constrained_tuning_contract.py).
+[[test]]
+name = "kernel.baseline-reports-and-constrained-tuning-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/baseline/tests/test_baseline_reports_and_constrained_tuning_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for guest_desktop_status scripts/unit and security docs parity (security/scanner-proto/tests/test_guest_desktop_status_and_security_docs_contract.py).
+[[test]]
+name = "security.guest-desktop-status-and-security-docs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_guest_desktop_status_and_security_docs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
