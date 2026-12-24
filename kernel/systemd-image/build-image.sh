@@ -360,6 +360,8 @@ sudo install -m 0644 "$S/wcos-app.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-a
 # The desktop group. The Wine image installs its own file over this one below; that one adds wcos-user too.
 sudo install -o root -g root -m 0644 "$S/wcos-users.sysusers.conf" "$DIR/usr/lib/sysusers.d/wcos-users.conf"
 sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
+# non-root gaming controller HID/joystick seat access via logind uaccess (P7-36)
+sudo install -D -o root -g root -m 0644 "$HERE/udev/70-wcos-gaming-hid.rules" "$DIR/usr/lib/udev/rules.d/70-wcos-gaming-hid.rules"
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
 sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$S/wcos-efi-ready" "$DIR/usr/libexec/wcos/"
 # a healthy but slow boot still gets marked good: mount /efi again first if the start gave up on it

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MPL-2.0
+# WCOS P7-36: Non-root gaming controller HID and joystick udev rules.
+#
+# Numbered 70-* so TAG+="uaccess" is evaluated before systemd's 73-seat-late.rules,
+# granting ACL access only to the active local desktop seat user via systemd-logind.
+# Never uses MODE="0666", never grants access to keyboards/mice or /dev/uinput, and
+# never requires adding wcos-user to the input device group.
+
+# --- Generic Linux joystick / gamepad input nodes (evdev + joydev) ---
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event[0-9]*|js[0-9]*", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0660", TAG+="uaccess"
+
+# --- Xbox / XInput controllers (xpad driver + USB/Bluetooth HID) ---
+ACTION=="add|change", SUBSYSTEM=="input", DRIVERS=="xpad", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="usb", DRIVERS=="xpad", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="02e0|02fd|0b05|0b13|0b20|0b22", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", KERNELS=="0005:045E:02E0.*|0005:045E:02FD.*|0005:045E:0B05.*|0005:045E:0B13.*|0005:045E:0B20.*|0005:045E:0B22.*", MODE="0660", TAG+="uaccess"
+
+# --- PlayStation controllers (hid-playstation / hid-sony: DualShock 4, DualSense, DualSense Edge) ---
+ACTION=="add|change", SUBSYSTEM=="input", DRIVERS=="playstation|sony", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", DRIVERS=="playstation|sony", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="05c4|09cc|0ce6|0df2", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", KERNELS=="0005:054C:05C4.*|0005:054C:09CC.*|0005:054C:0CE6.*|0005:054C:0DF2.*", MODE="0660", TAG+="uaccess"
+
+# --- Nintendo controllers (hid-nintendo: Switch Pro, Joy-Con L/R, Charging Grip, NSO pads) ---
+ACTION=="add|change", SUBSYSTEM=="input", DRIVERS=="nintendo", ENV{ID_INPUT_JOYSTICK}=="1", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", DRIVERS=="nintendo", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2006|2007|2009|200e|2017|2019|201e", MODE="0660", TAG+="uaccess"
+ACTION=="add|change", SUBSYSTEM=="hidraw", KERNELS=="0005:057E:2006.*|0005:057E:2007.*|0005:057E:2009.*|0005:057E:200E.*|0005:057E:2017.*|0005:057E:2019.*|0005:057E:201E.*", MODE="0660", TAG+="uaccess"
+
+# --- Steam controllers (hid-steam) ---
+ACTION=="add|change", SUBSYSTEM=="hidraw", DRIVERS=="steam", MODE="0660", TAG+="uaccess"
