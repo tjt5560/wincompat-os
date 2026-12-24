@@ -1876,3 +1876,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only unit tests for testing/privacy/privacy_lint.py covering clean pass, redacted fail-closed pattern hits, absent/unconfigured gitleaks behavior, and AST zero-network imports (testing/privacy/tests/test_privacy_lint.py).
+[[test]]
+name = "testing.privacy.lint-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/privacy/tests/test_privacy_lint.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
