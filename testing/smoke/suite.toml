@@ -1866,3 +1866,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only regression gate verifying every Phase 6 public extension point (THEME_AUTHORING.md, CONTRIBUTING.md, HOW_TO_REPORT_APP_COMPAT.md, LIVE_ISO_VERIFICATION.md, tester-bundle) has live docs, fast suite.toml coverage, valid SHA-256 manifest, and zero broken cross-references (testing/phase6/tests/test_phase6_extension_points.py).
+[[test]]
+name = "testing.phase6.extension-points-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_phase6_extension_points.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
