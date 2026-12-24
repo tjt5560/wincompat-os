@@ -3795,3 +3795,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 7 Tier 2 Shell Wave 5 contract tests for P7-16 hot corners/gestures, P7-17 color picker, P7-18 Files tabs/split/archive browsing, and P7-19 batch rename (shell/native/tests/test_phase7_wave5_gestures_color_files_and_rename_contract.py).
+[[test]]
+name = "shell.phase7-wave5-gestures-color-files-and-rename-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_wave5_gestures_color_files_and_rename_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 7 Compat Wave 6 E2E round-trip and fail-closed contract tests for P7-38 setup manifest and P7-36 controller handoff (compat/apps/tests/test_phase7_setup_and_controller_e2e_contract.py).
+[[test]]
+name = "compat.phase7-setup-and-controller-e2e-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_setup_and_controller_e2e_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 7 Security Wave 6 unit tests for P7-41 LAN-only Phone Link backend/CLI (security/scanner-proto/tests/test_phone_link.py).
+[[test]]
+name = "security.phone-link-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phone_link.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 7 cross-team security sign-off contract tests (security/scanner-proto/tests/test_phase7_security_signoff_contract.py).
+[[test]]
+name = "security.phase7-security-signoff-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase7_security_signoff_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30

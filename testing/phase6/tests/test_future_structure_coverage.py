@@ -70,6 +70,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.phase7-wave3-unit",
         "compat.phase7-wave4-unit",
         "compat.phase7-wave5-unit",
+        "compat.phase7-setup-and-controller-e2e-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -145,6 +146,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.guest-session-unit",
         "security.phase7-preview-lan-drop-and-clipboard-security-contract-unit",
         "security.phase7-wave5-nearby-archive-and-phone-link-unit",
+        "security.phone-link-unit",
+        "security.phase7-security-signoff-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -159,6 +162,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.phase7-wave2-clipboard-audio-and-night-light-contract-unit",
         "shell.phase7-wave3-capture-quicklook-files-and-privacy-contract-unit",
         "shell.phase7-wave4-window-management-contract-unit",
+        "shell.phase7-wave5-gestures-color-files-and-rename-contract-unit",
         "shell.native.ux-anti-patterns-firstboot-neutrality-unit",
         "shell.native.theme-authoring-perf-budget-parity-unit",
         "shell.native.desktop-security-status-themes-doc-parity-unit",
