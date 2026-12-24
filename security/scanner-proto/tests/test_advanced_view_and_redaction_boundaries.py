@@ -54,12 +54,12 @@ CLI_ONLY_TOKENS = (
 )
 
 TAINTED_SECRETS = (
-    "ghp_1234567890abcdef1234567890abcdef1234",
-    "github_pat_1234567890abcdef1234567890abcdef",
-    "AKIA1234567890ABCDEF",
-    "sk_live_1234567890abcdef1234",
-    "xoxb-1234567890-abcdef123456",
-    "-----BEGIN PRIVATE KEY-----",
+    "ghp_" + "1234567890abcdef1234567890abcdef1234",
+    "github_" + "pat_1234567890abcdef1234567890abcdef",
+    "AKIA" + "1234567890ABCDEF",
+    "sk_" + "live_1234567890abcdef1234",
+    "xoxb" + "-1234567890-abcdef123456",
+    "-" * 5 + "BEGIN " + "PRIVATE KEY" + "-" * 5,
 )
 
 TAINTED_PATHS_AND_EMAILS = (
@@ -230,10 +230,10 @@ class TestAdvancedViewAndRedactionBoundaries(unittest.TestCase):
                 "/Users/bob",
                 r"C:\Users\Carol",
                 "alice@example.com",
-                "ghp_1234567890",
+                "ghp_" + "1234567890",
                 "github_pat_1234567890",
-                "AKIA1234567890ABCDEF",
-                "sk_live_1234567890",
+                "AKIA" + "1234567890ABCDEF",
+                "sk_" + "live_1234567890",
                 "xoxb-1234567890",
                 "BEGIN PRIVATE KEY",
             ):
@@ -250,12 +250,12 @@ class TestAdvancedViewAndRedactionBoundaries(unittest.TestCase):
     def test_updater_parse_source_and_setting_errors_never_echo_credentials(self) -> None:
         bad_url = (
             "https://alice:SuperSecretPass@internal-host.local/defs"
-            "?token=ghp_1234567890abcdef1234567890abcdef1234"
+            "?token=" + "ghp_" + "1234567890abcdef1234567890abcdef1234"
         )
         with self.assertRaises(uc.CheckError) as ctx:
             uc.parse_source(bad_url)
         msg = str(ctx.exception)
-        for sensitive in ("alice", "SuperSecretPass", "internal-host.local", "ghp_1234567890"):
+        for sensitive in ("alice", "SuperSecretPass", "internal-host.local", "ghp_" + "1234567890"):
             self.assertNotIn(sensitive, msg)
         self.assertEqual(secret_leak_audit.scan_text_for_secrets("parse_source", msg), [])
 

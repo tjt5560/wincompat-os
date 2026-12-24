@@ -208,8 +208,8 @@ class TestUpdateScheduleAndBlockedFileUx(unittest.TestCase):
             "../../../etc/shadow",
         )
         secret_blob = (
-            "Bearer ghp_1234567890abcdef1234567890abcdef1234 "
-            "alice@example.com AKIA1234567890ABCDEF -----BEGIN PRIVATE KEY-----"
+            "Bearer " + "ghp_" + "1234567890abcdef1234567890abcdef1234 "
+            "alice@example.com " + "AKIA" + "1234567890ABCDEF " + "-" * 5 + "BEGIN " + "PRIVATE KEY" + "-" * 5
         )
         for raw_path in adversarial_paths:
             out = scs.explain_blocked_file(

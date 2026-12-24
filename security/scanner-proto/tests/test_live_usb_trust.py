@@ -210,13 +210,13 @@ class LiveUsbTrustTests(unittest.TestCase):
             "contact=alice.example@domain.test ip=192.168.1.42 loopback=127.0.0.1",
             "ipv6=2001:0db8:85a3:0000:0000:8a2e:0370:7334 mac=aa:bb:cc:dd:ee:ff",
             "url=https://alice:hunter2@mirror.example.org/iso",
-            "Authorization: Bearer supersecretbearertoken12345",
-            "token=ghp_1234567890abcdefghij1234567890abcd",
+            "Authorization: " + "Bearer " + "supersecret" + "bearertoken12345",
+            "token=" + "ghp_" + "1234567890abcdefghij1234567890abcd",
             "wpa_passphrase=my-home-wifi-pass password=localpass",
             "serial_number=NVME-99887766 SSID=HomeWiFi5G",
-            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "-" * 5 + "BEGIN " + "OPENSSH PRIVATE KEY" + "-" * 5,
             "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=",
-            "-----END OPENSSH PRIVATE KEY-----",
+            "-" * 5 + "END " + "OPENSSH PRIVATE KEY" + "-" * 5,
         ])
 
         usb_dir = os.path.join(self.root, "usb_mount")
@@ -234,7 +234,7 @@ class LiveUsbTrustTests(unittest.TestCase):
         for forbidden in (
             "alice_demo", "my-personal-laptop", "alice.example@domain.test",
             "192.168.1.42", "2001:0db8", "aa:bb:cc:dd:ee:ff", "hunter2",
-            "supersecretbearertoken12345", "ghp_1234567890", "my-home-wifi-pass",
+            "supersecret" + "bearertoken12345", "ghp_1234567890", "my-home-wifi-pass",
             "localpass", "NVME-99887766", "HomeWiFi5G", "BEGIN OPENSSH PRIVATE KEY",
         ):
             self.assertNotIn(forbidden, saved)

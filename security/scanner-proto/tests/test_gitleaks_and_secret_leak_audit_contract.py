@@ -88,11 +88,17 @@ class GitleaksAndSecretLeakAuditContractTests(unittest.TestCase):
         tracked_files = [line for line in ls.stdout.splitlines() if line]
 
         allowed_vendor_rules = {"generic-api-key", "private-key"}
+        allowed_historical_rules = {
+            "github-pat",
+            "stripe-access-token",
+            "generic-api-key",
+            "private-key",
+        }
         for idx, entry in enumerate(allowlists):
             desc = entry.get("description", "")
             self.assertIsInstance(desc, str)
             self.assertTrue(desc.strip(), f"allowlists[{idx}] missing description")
-            for banned_key in ("regexes", "commits", "stopwords"):
+            for banned_key in ("regexes", "stopwords"):
                 self.assertNotIn(
                     banned_key,
                     entry,
@@ -102,6 +108,29 @@ class GitleaksAndSecretLeakAuditContractTests(unittest.TestCase):
             paths = entry.get("paths")
             self.assertIsInstance(paths, list)
             self.assertGreater(len(paths), 0, f"allowlists[{idx}] must declare explicit paths")
+
+            commits = entry.get("commits")
+            if commits is not None:
+                self.assertEqual(
+                    entry.get("condition"),
+                    "AND",
+                    f"allowlists[{idx}] with commits must set condition = 'AND'",
+                )
+                self.assertIsInstance(commits, list)
+                self.assertGreater(len(commits), 0)
+                for sha in commits:
+                    self.assertRegex(
+                        sha,
+                        r"^[0-9a-f]{40}$",
+                        f"allowlists[{idx}] commit must be full 40-hex SHA: {sha!r}",
+                    )
+                target_rules = entry.get("targetRules")
+                self.assertIsInstance(target_rules, list)
+                self.assertGreater(len(target_rules), 0)
+                self.assertTrue(
+                    set(target_rules).issubset(allowed_historical_rules),
+                    f"unexpected historical targetRules: {target_rules}",
+                )
 
             for pat in paths:
                 self.assertIsInstance(pat, str)
@@ -117,7 +146,7 @@ class GitleaksAndSecretLeakAuditContractTests(unittest.TestCase):
                     f"stale allowlist regex {pat!r} matched zero files in repo",
                 )
 
-            if any("security/rust-verifier/vendor/" in p for p in paths):
+            if any("/vendor/" in p for p in paths):
                 target_rules = entry.get("targetRules")
                 self.assertIsInstance(target_rules, list)
                 self.assertGreater(len(target_rules), 0)

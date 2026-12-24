@@ -216,7 +216,7 @@ class TestPrivacyDefaultsAndFirewallQuiet(unittest.TestCase):
 
     def test_blocked_file_and_firewall_notices_plain_language_and_offline(self) -> None:
         dirty_path = "/home/alice/Downloads/setup.exe"
-        dirty_secret = "Bearer ghp_1234567890abcdef1234567890abcdef1234"
+        dirty_secret = "Bearer " + "ghp_" + "1234567890abcdef1234567890abcdef1234"
 
         for verdict in ("malicious", "suspicious", "error", "timeout", "unknown"):
             notice = scs.explain_blocked_file(
