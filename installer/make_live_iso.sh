@@ -234,6 +234,9 @@ cat <<WINE_TUNE_EOF > "$ISO_ROOT/live/tuning/90-wcos-wine-tuning.sh"
 # Verified Phase 6 Wine prefix template and persistent wineserver defaults.
 export WCOS_WINE_PREFIX_TEMPLATE="\${WCOS_WINE_PREFIX_TEMPLATE:-/usr/share/wcos/wine-prefix-template}"
 export WCOS_WINESERVER_PERSIST="\${WCOS_WINESERVER_PERSIST:-30}"
+# Aligned with wcos-desktop.service software-rendering defaults (avoids Mesa LLVMpipe RSS spike).
+export WLR_RENDERER="\${WLR_RENDERER:-pixman}"
+export GSK_RENDERER="\${GSK_RENDERER:-cairo}"
 WINE_TUNE_EOF
 
 MANIFEST_PATH="$ISO_ROOT/live/WCOS_LIVE_MANIFEST.json"

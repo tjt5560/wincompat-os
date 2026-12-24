@@ -465,6 +465,16 @@ if [ "$WCOS_DATA" = 1 ]; then
   fi
   sudo chroot "$DIR" systemctl enable wcos-data-mount.service
 fi
+# Phase 6 constrained-RAM / older-hardware VM tuning (aligned with installer/make_live_iso.sh).
+sudo install -d -o root -g root -m 0755 "$DIR/etc/sysctl.d"
+sudo tee "$DIR/etc/sysctl.d/90-wcos-constrained-ram.conf" >/dev/null <<'EOF'
+# SPDX-License-Identifier: MPL-2.0
+# Verified Phase 6 constrained-RAM / older-hardware VM tuning (1 GiB - 4 GiB+).
+vm.swappiness = 10
+vm.vfs_cache_pressure = 50
+vm.dirty_ratio = 10
+vm.dirty_background_ratio = 5
+EOF
 sudo chroot "$DIR" systemctl mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 # Debian's nftables.service would flush the ruleset (and inet wcos_fw) from /etc/nftables.conf
 sudo chroot "$DIR" systemctl mask nftables.service

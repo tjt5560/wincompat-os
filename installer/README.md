@@ -50,3 +50,23 @@ suitable for QEMU UEFI (`OVMF` + `-cdrom`) or USB flashing (`dd`, Rufus, Ventoy)
 boot entries (`Try WCOS without installing` and `Install WCOS`), zero network calls, and output
 defaulting to git-ignored `<box>/wcos-efi-build/live-iso/wcos-live-x86_64.iso` (+ `.sha256`).
 Use `--dry-run` / `--plan-only` for fast host-only validation without `xorriso`/`mtools`.
+
+### Offline USB-Flash & Read-Back Verification
+
+Before flashing a USB drive, verify the ISO offline (see also `docs/security/LIVE_ISO_VERIFICATION.md`):
+
+```bash
+sha256sum -c wcos-live-x86_64.iso.sha256
+python3 security/scanner-proto/phase5_security_verify.py verify-iso --iso wcos-live-x86_64.iso
+```
+
+Flash to a dedicated removable USB device (`/dev/sdX`, never an internal disk) and verify the exact written bytes by reading them back:
+
+```bash
+sudo dd if=wcos-live-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync
+ISO_BYTES="$(stat -c '%s' wcos-live-x86_64.iso)"
+head -c "$ISO_BYTES" /dev/sdX | sha256sum
+cat wcos-live-x86_64.iso.sha256
+```
+
+The read-back SHA-256 digest must match `wcos-live-x86_64.iso.sha256` character for character; if it differs, re-flash or replace the USB stick before booting.
