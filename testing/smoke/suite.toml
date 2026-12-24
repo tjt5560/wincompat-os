@@ -3435,3 +3435,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for the 7 core top-level docs (testing/phase6/tests/test_core_top_level_docs_contract.py).
+[[test]]
+name = "testing.phase6.core-top-level-docs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_core_top_level_docs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for peloader C sources/Makefile/README and remaining compat docs (compat/apps/tests/test_peloader_sources_and_remaining_compat_docs_contract.py).
+[[test]]
+name = "compat.peloader-sources-and-remaining-compat-docs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_peloader_sources_and_remaining_compat_docs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for systemd-image QEMU shell harnesses and host probe scripts (kernel/systemd-image/tests/test_qemu_harnesses_and_host_probes_contract.py).
+[[test]]
+name = "kernel.qemu-harnesses-and-host-probes-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_qemu_harnesses_and_host_probes_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for core scanner-proto modules and wcos_open_gate.py (security/scanner-proto/tests/test_core_scanner_modules_and_open_gate_contract.py).
+[[test]]
+name = "security.core-scanner-modules-and-open-gate-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_core_scanner_modules_and_open_gate_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for hwcheck.rs, security_status_bus.rs, and shell/spike docs/harness (shell/native/tests/test_hwcheck_bus_and_spike_harness_contract.py).
+[[test]]
+name = "shell.native.hwcheck-bus-and-spike-harness-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_hwcheck_bus_and_spike_harness_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
