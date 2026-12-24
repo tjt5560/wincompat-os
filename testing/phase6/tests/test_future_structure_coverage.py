@@ -282,6 +282,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase7.generate-signoff-unit",
         "testing.docs.phase-signoff-and-workflow-safeguards-unit",
         "testing.phase6.outside-tester-kit-contract-unit",
+        "testing.phase6.outside-tester-e2e-pipeline-contract-unit",
         "testing.ci.python-fuzz-script-unit",
         "testing.smoke.trend-report-regression-diff-contract-unit",
         "testing.ci.public-push-repo-hygiene-preflight-contract-unit",
