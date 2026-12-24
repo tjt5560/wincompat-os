@@ -4005,3 +4005,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "bash"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only offline wcos-hw-report diagnostic bundler tests (kernel/systemd-image/tests/test_wcos_hw_report.py).
+[[test]]
+name = "kernel.systemd-image.wcos-hw-report-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_wcos_hw_report.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "bash"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 Exit 4 outside-tester intake adversarial & PII tests (compat/apps/tests/test_phase6_exit4_intake_adversarial.py).
+[[test]]
+name = "compat.phase6-exit4-intake-adversarial-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase6_exit4_intake_adversarial.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only P7-20/P7-29 installer/uninstaller resilience & rollback tests (compat/apps/tests/test_phase7_installer_resilience_and_rollback.py).
+[[test]]
+name = "compat.phase7-installer-resilience-and-rollback-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_installer_resilience_and_rollback.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only AT-SPI timeout & retry resilience tests for shell.native.dpi-keyboard-live (shell/native/tests/test_dpi_keyboard_live_resilience.py).
+[[test]]
+name = "shell.native.dpi-keyboard-live-resilience-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_dpi_keyboard_live_resilience.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only regression-diff contract tests for testing/smoke/trend_report.py (testing/ci/test_trend_report_regression_diff_contract.py).
+[[test]]
+name = "testing.smoke.trend-report-regression-diff-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_trend_report_regression_diff_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
