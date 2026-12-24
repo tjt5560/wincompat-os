@@ -132,6 +132,146 @@ def search_apps(query: str, *, compat_center_path: pathlib.Path = DEFAULT_COMPAT
     return hits
 
 
+
+# Offline category -> verified `Works` corpus app IDs (strictly validated against compat_center.json at runtime).
+CATEGORY_ALTERNATIVES: tuple[dict[str, Any], ...] = (
+    {
+        "category": "SQLite GUI",
+        "keywords": ("sqlite", "sqlite gui", "db browser", "db4s", "database"),
+        "app_ids": ("sqlite-tools-3.55.0",),
+        "note": "DB Browser for SQLite (x86) is currently Unstable; use the verified SQLite CLI tools instead.",
+    },
+    {
+        "category": "PDF reader",
+        "keywords": ("pdf", "pdf reader", "acrobat", "foxit", "document viewer"),
+        "app_ids": ("sumatrapdf-3.6.1-x64",),
+        "note": "SumatraPDF is verified Works for fast offline PDF and e-book viewing.",
+    },
+    {
+        "category": "Archive manager",
+        "keywords": ("archive", "archive manager", "zip", "unzip", "rar", "7z", "winrar", "winzip", "tar"),
+        "app_ids": ("peazip-portable-11.5.0", "7zip-7zr-26.06", "7zip-7za-x64-26.06"),
+        "note": "PeaZip Portable (GUI) and 7-Zip (CLI) are verified Works for archives.",
+    },
+    {
+        "category": "Web browser",
+        "keywords": ("browser", "web browser", "chrome", "edge", "firefox", "brave", "web"),
+        "app_ids": ("sumatrapdf-3.6.1-x64", "notepadpp-x64-8.9.9.1"),
+        "note": "No Windows web browser is verified Works on WCOS yet (browser sandbox/GPU bring-up is out of scope for offline Phase 6). For reading local PDFs or HTML/text files offline, SumatraPDF and Notepad++ are verified Works.",
+    },
+    {
+        "category": "Text & code editor",
+        "keywords": ("editor", "text editor", "notepad", "code editor", "vscode", "sublime"),
+        "app_ids": ("notepadpp-x64-8.9.9.1", "notepadpp-x86-8.9.9.1"),
+        "note": "Notepad++ (x64 and x86) is verified Works for text and code editing.",
+    },
+    {
+        "category": "Password manager",
+        "keywords": ("password", "password manager", "vault", "keepass", "1password", "bitwarden"),
+        "app_ids": ("keepassxc-portable-2.7.12",),
+        "note": "KeePassXC Portable is verified Works for offline password vaults.",
+    },
+    {
+        "category": "SSH & SFTP client",
+        "keywords": ("ssh", "sftp", "scp", "ftp", "terminal", "filezilla", "winscp", "putty"),
+        "app_ids": ("putty-0.85", "winscp-portable-6.7.2"),
+        "note": "PuTTY and WinSCP Portable are verified Works for SSH and file transfers.",
+    },
+    {
+        "category": "Image viewer",
+        "keywords": ("image", "image viewer", "photo", "photos", "picture", "irfanview"),
+        "app_ids": ("qview-7.1-x64",),
+        "note": "qView is verified Works for lightweight offline image viewing.",
+    },
+    {
+        "category": "Disk usage analyzer",
+        "keywords": ("disk", "disk usage", "storage", "treesize", "wiztree", "space"),
+        "app_ids": ("windirstat-2.9.3-x64",),
+        "note": "WinDirStat is verified Works for inspecting folder and disk usage.",
+    },
+)
+
+
+def suggest_alternatives(
+    query: str,
+    *,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+) -> dict[str, Any]:
+    """Return plain-language tested `Works` alternatives for an unstable app or unsupported category."""
+    q = query.strip().lower()
+    apps = _load_compat_center(compat_center_path)
+    by_id = {str(a.get("id", "")): a for a in apps if isinstance(a, dict)}
+
+    matched_unstable: list[dict[str, Any]] = []
+    suggestions_by_id: dict[str, dict[str, Any]] = {}
+    notes: list[str] = []
+    categories: list[str] = []
+
+    def _add_verified(app_id: str, reason: str) -> None:
+        entry = by_id.get(app_id)
+        if not entry or str(entry.get("status", "")).lower() != "works":
+            return
+        if app_id not in suggestions_by_id:
+            suggestions_by_id[app_id] = {
+                "id": entry["id"],
+                "name": entry["name"],
+                "status": entry["status"],
+                "label": entry["label"],
+                "reason": reason,
+            }
+
+    # 1. Check direct matches against Unstable corpus entries
+    for app in apps:
+        if str(app.get("status", "")).lower() == "works":
+            continue
+        haystack = " ".join(
+            str(app.get(k, "") or "") for k in ("id", "name", "exe", "summary")
+        ).lower()
+        if q and q in haystack:
+            matched_unstable.append({
+                "id": app["id"],
+                "name": app["name"],
+                "status": app["status"],
+                "summary": app.get("summary", ""),
+            })
+            alt = app.get("alternative")
+            if isinstance(alt, dict) and isinstance(alt.get("id"), str):
+                _add_verified(alt["id"], str(alt.get("reason") or app.get("summary") or "Verified Works alternative."))
+
+    # 2. Check curated category mappings (strictly verified Works targets only)
+    for cat in CATEGORY_ALTERNATIVES:
+        if not q:
+            continue
+        kws = cat["keywords"]
+        if any(kw in q or q in kw for kw in kws):
+            categories.append(str(cat["category"]))
+            notes.append(str(cat["note"]))
+            for aid in cat["app_ids"]:
+                _add_verified(aid, str(cat["note"]))
+
+    suggestions = list(suggestions_by_id.values())
+    if notes:
+        summary_note = " ".join(dict.fromkeys(notes))
+    elif matched_unstable and suggestions:
+        summary_note = f"{matched_unstable[0]['name']} is currently Unstable; try the verified Works alternative listed below."
+    elif suggestions:
+        summary_note = "Try one of the verified Works alternatives below."
+    else:
+        summary_note = (
+            "No direct tested alternative matched that query yet. "
+            "Run 'compat_cli.py search' to browse all verified Works apps in Compatibility Center."
+        )
+
+    return {
+        "ok": True,
+        "query": query.strip(),
+        "matched_unstable": matched_unstable,
+        "matched_categories": categories,
+        "suggestions": suggestions,
+        "note": summary_note,
+    }
+
+
 def check_file(
     file_path: pathlib.Path,
     *,
@@ -251,6 +391,10 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("file", type=pathlib.Path)
     p_check.add_argument("--json", action="store_true")
 
+    p_alt = sub.add_parser("alternatives", help="Suggest verified Works alternatives for an unstable app or category")
+    p_alt.add_argument("query", help="App name or category (e.g. 'SQLite GUI', 'PDF reader', 'web browser')")
+    p_alt.add_argument("--json", action="store_true")
+
     p_rep = sub.add_parser("report", help="Preview (and optionally opt-in save) a redacted feedback JSON")
     p_rep.add_argument("--app", required=True, help="App ID or display name")
     p_rep.add_argument("--status", required=True, choices=("works", "unstable", "broken"))
@@ -267,6 +411,11 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 if not hits:
                     print(f"No Compatibility Center entries matched {args.query!r}.")
+                    alt_res = suggest_alternatives(args.query, compat_center_path=args.compat_center)
+                    if alt_res["suggestions"] or alt_res["matched_categories"]:
+                        print(f"Suggested alternatives: {alt_res['note']}")
+                        for s in alt_res["suggestions"]:
+                            print(f"  - {s['name']} ({s['id']}): {s['label']} -- {s['reason']}")
                 for a in hits:
                     print(
                         f"- {a['name']} ({a['id']}): {a['label']} | arch={a['arch']} | "
@@ -278,6 +427,16 @@ def main(argv: list[str] | None = None) -> int:
                     if isinstance(a.get("alternative"), dict):
                         alt = a["alternative"]
                         print(f"  Alternative: {alt['name']} ({alt['id']}) -- {alt.get('reason', '')}")
+            return 0
+
+        if args.cmd == "alternatives":
+            alt_res = suggest_alternatives(args.query, compat_center_path=args.compat_center)
+            if args.json:
+                print(json.dumps(alt_res, indent=2))
+            else:
+                print(f"Alternatives for {alt_res['query']!r}: {alt_res['note']}")
+                for s in alt_res["suggestions"]:
+                    print(f"- {s['name']} ({s['id']}): {s['label']} -- {s['reason']}")
             return 0
 
         if args.cmd == "check":
