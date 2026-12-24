@@ -80,7 +80,7 @@ The criteria are copied in short form from [PHASES.md](PHASES.md), section "Phas
   - `kernel.wine-boot-guest-init-and-tests-unit`, `compat.launchscan-standins-peloader-fixtures-unit`, `security.rust-verifier-json-contract-unit`, `shell.native.explorer-desktop-and-mockup-assets-contract-unit`: **PASS** (registered in `testing/smoke/suite.toml` and mapped in `test_future_structure_coverage.py`)
   - `testing.ci.suites-hygiene-and-suite-parity-unit` (`0.27 s`), `kernel.display-tmpfiles-and-shell-harnesses-contract-unit`, `compat.bundle-file-manifests-contract-unit`, `security.verifier-cargo-sysusers-fw-example-corpus-contract-unit`, `shell.native.spike-toplevels-gtk-manual-scores-contract-unit`: **PASS** (registered in `testing/smoke/suite.toml` and mapped in `test_future_structure_coverage.py`)
   - `testing.phase6.ci-workflow-pr-template-makefile-parity-unit` (`0.11 s`): **PASS** (covers `.github/workflows/ci.yml`, `.github/pull_request_template.md`, `testing/ci/container/run-job.sh`, `CONTRIBUTING.md`, and root `Makefile` parity)
-  - `shell.native.spike-qt-contract-unit`, `kernel.boot-image-live-iso-demo-proof-parity-unit`, `compat.phase6-signoff-demo-alternatives-parity-unit`: **PASS** (registered in `testing/smoke/suite.toml` and mapped in `test_future_structure_coverage.py`)
+  - `shell.native.spike-qt-contract-unit`, `kernel.boot-image-live-iso-demo-proof-parity-unit`, `compat.phase6-signoff-demo-alternatives-parity-unit`, `security.gitleaks-and-secret-leak-audit-contract-unit`: **PASS** (registered in `testing/smoke/suite.toml` and mapped in `test_future_structure_coverage.py`)
   - `compat.compat-cli-triage-unit`: **PASS** (`0.13 s`)
   - `installer.phase6-demo-proof-unit`: **PASS**
   - `shell.native.spdx-headers-unit`: **PASS**

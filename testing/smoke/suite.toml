@@ -2925,3 +2925,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for .gitleaks.toml and secret_leak_audit.py allowlist hygiene and synthetic secret/PII detection (security/scanner-proto/tests/test_gitleaks_and_secret_leak_audit_contract.py).
+[[test]]
+name = "security.gitleaks-and-secret-leak-audit-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_gitleaks_and_secret_leak_audit_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30

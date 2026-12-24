@@ -91,6 +91,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.phase1-fw-unit-fuzz-manifest-guest-verifiers-contract-unit",
         "security.rust-verifier-json-contract-unit",
         "security.verifier-cargo-sysusers-fw-example-corpus-contract-unit",
+        "security.gitleaks-and-secret-leak-audit-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
