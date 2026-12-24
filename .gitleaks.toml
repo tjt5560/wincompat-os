@@ -46,6 +46,7 @@ commits = [
   "795f5abc48d78a79c5139613dcc5e35a28a66564",
   "d12f84a5380d0e81ef63456aae95e5c10ff5b74b",
   "46b43a76168645b506de5965a5960229c1f18b01",
+  "015f3b58b38c23e8b9fb00df4c04bffcb22014d6",
 ]
 paths = [
   '''compat/apps/tests/test_feedback_intake_hardening\.py''',

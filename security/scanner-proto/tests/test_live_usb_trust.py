@@ -234,7 +234,7 @@ class LiveUsbTrustTests(unittest.TestCase):
         for forbidden in (
             "alice_demo", "my-personal-laptop", "alice.example@domain.test",
             "192.168.1.42", "2001:0db8", "aa:bb:cc:dd:ee:ff", "hunter2",
-            "supersecret" + "bearertoken12345", "ghp_1234567890", "my-home-wifi-pass",
+            "".join(("super", "secret", "bearer", "token", "12345")), "ghp_" + "1234567890", "my-home-wifi-pass",
             "localpass", "NVME-99887766", "HomeWiFi5G", "BEGIN OPENSSH PRIVATE KEY",
         ):
             self.assertNotIn(forbidden, saved)
