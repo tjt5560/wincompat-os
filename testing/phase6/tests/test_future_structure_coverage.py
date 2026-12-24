@@ -67,6 +67,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.peloader-fixtures-and-corpus-coverage-contract-unit",
         "compat.phase7-wave1-unit",
         "compat.phase7-wave2-unit",
+        "compat.phase7-wave3-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -104,6 +105,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.open-hook-compare-and-handoff-pins-contract-unit",
         "kernel.hardware-driver-matrix-and-fragments-contract-unit",
         "kernel.ab-rollback-cli-unit",
+        "kernel.phase7-wave3-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -135,6 +137,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.privacy-indicators-unit",
         "security.app-permissions-unit",
         "security.app-receipts-unit",
+        "security.disposable-sandbox-unit",
+        "security.guest-session-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (

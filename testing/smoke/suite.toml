@@ -3645,3 +3645,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 7 P7-35 offline shader cache care unit tests (compat/apps/tests/test_phase7_compat_wave3.py).
+[[test]]
+name = "compat.phase7-wave3-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_compat_wave3.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 7 Wave 3 Kernel tests for P7-28 local user-folder file history & P7-31 ACPI/S0ix/S3 sleep readiness (kernel/systemd-image/tests/test_phase7_kernel_wave3.py).
+[[test]]
+name = "kernel.phase7-wave3-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_phase7_kernel_wave3.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 7 P7-25 disposable sandbox wrapper and zero-residue teardown unit tests (security/scanner-proto/tests/test_disposable_sandbox.py).
+[[test]]
+name = "security.disposable-sandbox-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_disposable_sandbox.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 7 P7-37 ephemeral non-privileged guest session profile and reset unit tests (security/scanner-proto/tests/test_guest_session.py).
+[[test]]
+name = "security.guest-session-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_guest_session.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
