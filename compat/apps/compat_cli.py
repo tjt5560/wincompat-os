@@ -346,6 +346,30 @@ def check_file(
 
 
 
+def triage_bundle(
+    compat_report_path: pathlib.Path,
+    *,
+    hw_report_path: pathlib.Path | None = None,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+) -> dict[str, Any]:
+    """Offline Phase 6 Exit 4 triage-bundle combining wcos-compat-report-v1 + optional wcos-hw-report-v1."""
+    tb = _load_module(
+        "wcos_triage_bridge",
+        _resolve_companion("triage_bridge.py", "compat/apps/triage_bridge.py"),
+    )
+    summary = tb.merge_intake_reports(
+        compat_report_path,
+        hw_report_path=hw_report_path,
+        compat_center_path=compat_center_path,
+    )
+    markdown = tb.render_bridge_markdown(summary)
+    return {
+        "schema": summary["schema"],
+        "summary": summary,
+        "markdown": markdown,
+    }
+
+
 def _merge_known_gaps(
     pe_gaps: list[dict[str, Any]],
     hint_gaps: list[dict[str, Any]],
@@ -707,6 +731,17 @@ def main(argv: list[str] | None = None) -> int:
     p_ctrl.add_argument("--input-dir", type=pathlib.Path, default=pathlib.Path("/dev/input/by-id"))
     p_ctrl.add_argument("--only-visible", action="store_true")
 
+    p_tb = sub.add_parser(
+        "triage-bundle",
+        help="Merge a wcos-compat-report-v1 with an optional wcos-hw-report-v1 bundle offline (Phase 6 Exit 4)",
+    )
+    p_tb.add_argument("--compat-report", type=pathlib.Path, required=True, help="Path to wcos-compat-report-v1 JSON")
+    p_tb.add_argument("--hw-report", type=pathlib.Path, default=None, help="Optional path to wcos-hw-report-v1 JSON")
+    p_tb.add_argument("--format", choices=("json", "markdown", "both"), default="both")
+    p_tb.add_argument("--json", action="store_true", help="Shorthand for --format json")
+    p_tb.add_argument("--out-json", type=pathlib.Path, default=None, help="Optional atomic 0600 JSON output path")
+    p_tb.add_argument("--out-md", type=pathlib.Path, default=None, help="Optional atomic 0600 Markdown output path")
+
     args = ap.parse_args(argv)
     try:
         if args.cmd == "search":
@@ -1015,6 +1050,30 @@ def main(argv: list[str] | None = None) -> int:
                 removed = cl_mod.delete_controller_config(cdir, args.app_id)
                 print(json.dumps({"app_id": args.app_id, "reset": True, "removed_file": removed}, indent=2))
                 return 0
+        if args.cmd == "triage-bundle":
+            tb_mod = _load_module(
+                "wcos_triage_bridge",
+                _resolve_companion("triage_bridge.py", "compat/apps/triage_bridge.py"),
+            )
+            res = triage_bundle(
+                args.compat_report,
+                hw_report_path=args.hw_report,
+                compat_center_path=args.compat_center,
+            )
+            summary_json = json.dumps(res["summary"], indent=2, sort_keys=True) + "\n"
+            markdown_text = res["markdown"]
+            if args.out_json is not None:
+                tb_mod._write_atomic_0600(args.out_json, summary_json)
+            if args.out_md is not None:
+                tb_mod._write_atomic_0600(args.out_md, markdown_text)
+            fmt = "json" if args.json else args.format
+            if fmt == "json":
+                sys.stdout.write(summary_json)
+            elif fmt == "markdown":
+                sys.stdout.write(markdown_text)
+            else:
+                sys.stdout.write(json.dumps(res, indent=2, sort_keys=True) + "\n")
+            return 0
     except (OSError, ValueError) as exc:
         print(f"compat-cli: {format_plain_error(exc)}", file=sys.stderr)
         return 2
