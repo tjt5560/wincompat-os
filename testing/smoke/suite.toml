@@ -2275,3 +2275,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only contract test verifying org.wcos.Security1 D-Bus IPC versioning, SO_PEERCRED caller boundaries, and fail-closed malformed/oversized payload handling (security/scanner-proto/tests/test_dbus_ipc_versioning_and_caller_boundaries.py).
+[[test]]
+name = "security.dbus-ipc-versioning-caller-boundaries-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_dbus_ipc_versioning_and_caller_boundaries.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only verification of Windows app open/save/print user-folder isolation, shortcut alignment with native shell conventions, and clean uninstall with zero orphaned .desktop/MIME entries (compat/launcher/tests/test_app_dialog_paths_and_clean_uninstall.py).
+[[test]]
+name = "compat.launcher.app-dialog-paths-clean-uninstall-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_app_dialog_paths_and_clean_uninstall.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only preflight verification of the 7-file tester-bundle manifest, --strict-release launcher flags, offline verification instructions, and PHASE6_SIGNOFF.md SPDX sync (testing/phase6/tests/test_tester_bundle_offline_preflight.py).
+[[test]]
+name = "testing.phase6.tester-bundle-offline-preflight-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_tester_bundle_offline_preflight.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only verification that malformed, unsafe, or missing-token community themes fall back cleanly to the previous built-in theme, plus keyboard-only focus order and 150%/200% scaling layout invariants (shell/native/tests/test_theme_isolation_and_accessibility_shortcuts.py).
+[[test]]
+name = "shell.native.theme-isolation-accessibility-shortcuts-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_theme_isolation_and_accessibility_shortcuts.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

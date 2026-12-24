@@ -39,6 +39,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.settings-depth-help-search-ranking-unit",
         "compat.app-discovery-shortcuts-unit",
         "compat.search-help-topics-unit",
+        "compat.launcher.app-dialog-paths-clean-uninstall-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -51,20 +52,24 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.safe-mode-fault-injection-recovery-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
+        "security.dbus-ipc-versioning-caller-boundaries-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
         "compat.launcher.runtime-blocker-preflight-unit",
         "compat.launcher.recovery-guidance-unit",
         "compat.shortcut-dialog-consistency-unit",
+        "compat.launcher.app-dialog-paths-clean-uninstall-unit",
         "shell.native.single-home-theme-fallback-unit",
         "shell.native.settings-schema-dialog-components-unit",
+        "shell.native.theme-isolation-accessibility-shortcuts-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
         "security.privacy-defaults-firewall-quiet-unit",
         "security.update-schedule-blocked-file-ux-unit",
         "security.advanced-view-redaction-boundaries-unit",
+        "security.dbus-ipc-versioning-caller-boundaries-unit",
         "shell.native.start-search-progressive-disclosure-unit",
         "compat.app-discovery-shortcuts-unit",
         "testing.phase6.installer-progressive-disclosure-errors-unit",
@@ -95,6 +100,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.fast-suite-hygiene-budgets-unit",
         "testing.phase6.exit4-feedback-evidence-gate-unit",
         "testing.phase6.release-readiness-matrix-unit",
+        "testing.phase6.tester-bundle-offline-preflight-unit",
         "testing.ci.phase6-parity-unit",
         "testing.appdb.phase6-parity-unit",
         "testing.privacy.lint-unit",
@@ -106,6 +112,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.launcher.core-workflow-regression-guards-unit",
         "compat.outside-tester-feedback-roundtrip-unit",
         "shell.native.settings-schema-dialog-components-unit",
+        "shell.native.theme-isolation-accessibility-shortcuts-unit",
     ),
 }
 
