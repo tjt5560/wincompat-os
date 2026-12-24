@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import stat
 import subprocess
@@ -263,6 +264,39 @@ def check_exit3_contributing_spdx(
     }
 
 
+
+_UNREDACTED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("windows_user_path", re.compile(r"[A-Za-z]:[\\/]Users[\\/][^\\/\s\"]+", re.IGNORECASE)),
+    ("unix_home_path", re.compile(r"(?<![A-Za-z0-9._-])/(?:home|Users)/[A-Za-z0-9._-]+")),
+    ("email_address", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    ("ipv4_address", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b")),
+)
+_PII_KEY_NAMES = frozenset({"email", "ip", "ip_address", "username", "real_name", "home_dir", "hostname"})
+_REDACTED_SENTINELS = frozenset({"", "[redacted]", "<redacted>", "redacted", "anonymous", "anon"})
+
+
+def _find_unredacted_feedback_markers(obj: Any, path: str = "$") -> list[str]:
+    findings: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key_lower = str(k).strip().lower()
+            child_path = f"{path}.{k}"
+            if key_lower in {"redacted", "anonymized"} and v is False:
+                findings.append(f"{child_path}=false")
+            elif key_lower in _PII_KEY_NAMES and isinstance(v, str):
+                if v.strip().lower() not in _REDACTED_SENTINELS:
+                    findings.append(f"raw_{key_lower}@{child_path}")
+            findings.extend(_find_unredacted_feedback_markers(v, child_path))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            findings.extend(_find_unredacted_feedback_markers(item, f"{path}[{idx}]"))
+    elif isinstance(obj, str):
+        for label, rx in _UNREDACTED_PATTERNS:
+            if rx.search(obj):
+                findings.append(f"{label}@{path}")
+    return findings
+
+
 def check_exit4_tester_feedback(
     repo_root: Path,
     feedback_evidence: Path | None,
@@ -297,14 +331,42 @@ def check_exit4_tester_feedback(
             ),
         }
 
-    ev = _load_json_safe(feedback_evidence)
+    try:
+        ev = _load_json_safe(feedback_evidence)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return {
+            "exit": 4,
+            "name": "outside_tester_guide_and_feedback",
+            "passed": False,
+            "detail": f"invalid --feedback-evidence file (fail-closed): {exc}",
+        }
+
     schema = ev.get("schema")
     if schema == "wcos-compat-feedback-triage-v1":
+        unredacted = _find_unredacted_feedback_markers(ev)
+        if unredacted:
+            return {
+                "exit": 4,
+                "name": "outside_tester_guide_and_feedback",
+                "passed": False,
+                "detail": (
+                    "unredacted feedback evidence rejected (fail-closed): "
+                    + ", ".join(unredacted[:5])
+                ),
+            }
         counts = ev.get("counts") if isinstance(ev.get("counts"), dict) else {}
-        total = int(ev.get("total_reports", counts.get("total", 0)))
-        regressions = int(counts.get("new_regression", ev.get("new_regression", 0)))
-        confirmed = int(counts.get("confirmed_works", ev.get("confirmed_works", 0)))
-        desktop_ok = ev.get("outside_tester_desktop_reached", True) is True
+        try:
+            total = int(ev.get("total_reports", counts.get("total", 0)))
+            regressions = int(counts.get("new_regression", ev.get("new_regression", 0)))
+            confirmed = int(counts.get("confirmed_works", ev.get("confirmed_works", 0)))
+        except (TypeError, ValueError):
+            return {
+                "exit": 4,
+                "name": "outside_tester_guide_and_feedback",
+                "passed": False,
+                "detail": "incomplete --feedback-evidence counts (fail-closed)",
+            }
+        desktop_ok = ev.get("outside_tester_desktop_reached") is True
         ok = guides_ok and total >= 1 and confirmed >= 1 and regressions == 0 and desktop_ok
         return {
             "exit": 4,

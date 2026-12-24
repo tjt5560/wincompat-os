@@ -2195,3 +2195,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only verification that Phase 6 Exit 4 (--feedback-evidence) accepts valid anonymized outside-tester feedback while failing closed on missing, incomplete, or unredacted feedback (testing/phase6/tests/test_phase6_exit4_feedback_evidence_gate.py).
+[[test]]
+name = "testing.phase6.exit4-feedback-evidence-gate-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_phase6_exit4_feedback_evidence_gate.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only fault-injection test verifying safe-mode boot reaches basic-graphics recovery target, strips third-party startup items, preserves /var/wcos-data, and emits plain-language recovery guidance (kernel/systemd-image/tests/test_safe_mode_fault_injection_and_recovery.py).
+[[test]]
+name = "kernel.safe-mode-fault-injection-recovery-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_safe_mode_fault_injection_and_recovery.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only roundtrip verification of offline outside-tester feedback intake, wcos-compat-report-v1 validation, PII/path redaction, duplicate/malformed rejection, and COMPATIBILITY_LIST.md dry-run merge hygiene (compat/apps/tests/test_outside_tester_feedback_roundtrip.py).
+[[test]]
+name = "compat.outside-tester-feedback-roundtrip-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_outside_tester_feedback_roundtrip.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only verification that security/firewall/update advanced controls stay reachable in <=3 UI steps, per-app firewall stays behind advanced view (ADR-0006 #4), and diagnostic/error exports redact PII/paths (security/scanner-proto/tests/test_advanced_view_and_redaction_boundaries.py).
+[[test]]
+name = "security.advanced-view-redaction-boundaries-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_advanced_view_and_redaction_boundaries.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only verification that first-boot and Settings search choice is neutral (ADR-0006 #8), local search/history stays offline, settings pages are reachable in <=3 browse clicks / <=2 search steps, and help stays offline (shell/native/tests/test_neutral_search_and_local_history_privacy.py).
+[[test]]
+name = "shell.native.neutral-search-local-history-privacy-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_neutral_search_and_local_history_privacy.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
