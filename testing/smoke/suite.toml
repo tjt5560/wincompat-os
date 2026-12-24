@@ -4085,3 +4085,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only keyboard-focus & AT-SPI naming/role contract for Settings, Compat Center, and Security Status (shell/native/tests/test_panels_keyboard_focus_and_atspi_contract.py).
+[[test]]
+name = "shell.native.panels-keyboard-focus-and-atspi-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_panels_keyboard_focus_and_atspi_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

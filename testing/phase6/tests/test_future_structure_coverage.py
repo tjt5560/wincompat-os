@@ -185,6 +185,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.phase7-wave6-ux-a11y-audit-contract-unit",
         "shell.phase7-tier1-tier2-ux-a11y-audit-contract-unit",
         "shell.native.dpi-keyboard-live-resilience-unit",
+        "shell.native.panels-keyboard-focus-and-atspi-contract-unit",
         "shell.native.ux-anti-patterns-firstboot-neutrality-unit",
         "shell.native.theme-authoring-perf-budget-parity-unit",
         "shell.native.desktop-security-status-themes-doc-parity-unit",
