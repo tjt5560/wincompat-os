@@ -2395,3 +2395,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only Phase 6 guard keeping docs/CLEAN_ROOM_AND_IP_GUIDELINES.md, docs/LICENSE_ALLOWLIST.md, docs/OPEN_SOURCE.md, CONTRIBUTING.md, LICENSES/MPL-2.0.txt, LICENSE, and check_phase6_exits.py --strict-spdx aligned (testing/phase6/tests/test_clean_room_and_license_allowlist_parity.py).
+[[test]]
+name = "testing.phase6.clean-room-license-allowlist-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_clean_room_and_license_allowlist_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
