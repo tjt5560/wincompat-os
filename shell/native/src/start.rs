@@ -387,6 +387,32 @@ fn compat_entry_apps(records: &Records, installed: &[App]) -> Vec<App> {
     out
 }
 
+/// Assemble the single deduplicated Start search index combining installed apps,
+/// built-in shell homes, Settings section jumps, local user files, and Compatibility Center entries.
+fn assemble_unified_entries(
+    mut found: Vec<App>,
+    home: &std::path::Path,
+    hide_recent_files: bool,
+    records: Option<&Records>,
+) -> Vec<App> {
+    found.push(center_app());
+    found.push(security_app());
+    found.push(personalization_app());
+    found.push(shortcuts_app());
+    found.extend(settings_section_apps());
+    if !found.iter().any(|a| a.id == "wcos-explorer.desktop") {
+        found.push(files_app());
+    }
+    found.extend(local_files::index_user_files(home, hide_recent_files));
+    if let Some(recs) = records {
+        apps::enrich_from_records(&mut found, recs);
+        found.extend(compat_entry_apps(recs, &found));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(found.len());
+    found.retain(|a| seen.insert(a.id.clone()));
+    found
+}
+
 /// Secondary jump entries stay hidden on an empty Start query so default Start stays uncluttered.
 fn is_search_only_jump(id: &str) -> bool {
     id.starts_with(SETTINGS_SECTION_PREFIX) || id.starts_with(CENTER_ENTRY_PREFIX)
@@ -764,24 +790,13 @@ impl StartList {
         if self.stale.replace(false) {
             // Rows point into the app list, so empty the model before replacing it.
             self.model.remove_all();
-            let mut found = installed();
-            found.push(center_app());
-            found.push(security_app());
-            found.push(personalization_app());
-            found.push(shortcuts_app());
-            found.extend(settings_section_apps());
-            if !found.iter().any(|a| a.id == "wcos-explorer.desktop") {
-                found.push(files_app());
-            }
-            found.extend(local_files::index_user_files(
+            let records = read_records();
+            let found = assemble_unified_entries(
+                installed(),
                 &glib::home_dir(),
                 self.hide_recent_files.get(),
-            ));
-            let records = read_records();
-            if let Some(recs) = records.as_ref() {
-                apps::enrich_from_records(&mut found, recs);
-                found.extend(compat_entry_apps(recs, &found));
-            }
+                records.as_ref(),
+            );
             *self.records.borrow_mut() = records;
             *self.apps.borrow_mut() = apps::index(found);
         }
@@ -1247,5 +1262,108 @@ MimeType=text/plain;application/json;
         ] {
             assert!(!is_search_only_jump(primary));
         }
+    }
+
+    #[test]
+    fn unified_start_search_deduplicates_apps_settings_and_files_with_plain_names() {
+        let home = std::env::temp_dir().join(format!("wcos-start-unified-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let docs = home.join("Documents");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("Budget-2026.txt"), "hello").unwrap();
+
+        let records = compat::parse(include_str!("../../../compat/apps/compat_center.json"))
+            .expect("compat_center.json");
+        let (first_id, first_rec) = records.iter().next().expect("at least one compat record");
+        let first_id = first_id.clone();
+        let first_name = first_rec.name.clone();
+
+        let installed = vec![
+            App {
+                id: "wcos-explorer.desktop".into(),
+                name: "Files".into(),
+                words: vec!["files".into(), "folders".into(), "explorer".into()],
+                ..App::default()
+            },
+            App {
+                id: format!("wcos-{first_id}.desktop"),
+                name: first_name.clone(),
+                windows: true,
+                compat_id: Some(first_id.clone()),
+                ..App::default()
+            },
+        ];
+
+        let unified = assemble_unified_entries(installed.clone(), &home, false, Some(&records));
+
+        // 1. Strict deduplication: every ID appears once, wcos-explorer.desktop suppresses
+        //    FILES_FALLBACK_ID, and the installed compat app suppresses its /compat-entry/ duplicate.
+        let mut unique_ids = std::collections::HashSet::new();
+        for a in &unified {
+            assert!(
+                unique_ids.insert(a.id.as_str()),
+                "duplicate Start ID: {}",
+                a.id
+            );
+        }
+        assert!(!unique_ids.contains(FILES_FALLBACK_ID));
+        let suppressed_compat = format!("{CENTER_ENTRY_PREFIX}{first_id}");
+        assert!(!unique_ids.contains(suppressed_compat.as_str()));
+
+        // 2. No internal binary or plumbing names exposed in plain-language display names.
+        const FORBIDDEN_INTERNAL: &[&str] = &[
+            "wcos-shell",
+            "wcos-explorer",
+            "wcos-open",
+            "wcos-run",
+            "labwc",
+            "gtk4",
+            ".desktop",
+            "systemd",
+            "dbus",
+            "binfmt",
+        ];
+        for a in &unified {
+            let lower = a.name.to_lowercase();
+            for bad in FORBIDDEN_INTERNAL {
+                assert!(
+                    !lower.contains(bad),
+                    "Start entry {:?} exposes internal token {:?}",
+                    a.name,
+                    bad
+                );
+            }
+        }
+
+        // 3. Single unified search matches apps, settings, and local files by plain-language query.
+        let indexed = apps::index(unified);
+        let top_ids = |q: &str| -> Vec<&str> {
+            apps::search(&indexed, q)
+                .into_iter()
+                .take(3)
+                .map(|i| indexed[i].app.id.as_str())
+                .collect()
+        };
+        let installed_desktop_id = format!("wcos-{first_id}.desktop");
+        assert!(top_ids(&first_name).contains(&installed_desktop_id.as_str()));
+        assert!(top_ids("wallpaper").contains(&"/settings-section/theme-wallpaper"));
+        assert!(
+            top_ids("budget")
+                .iter()
+                .any(|id| local_files::file_path_from_id(id).is_some()),
+            "expected local file match for 'budget', got {:?}",
+            top_ids("budget")
+        );
+
+        // 4. Privacy toggle: hide_recent_files=true omits local files from the unified index.
+        let hidden = assemble_unified_entries(installed, &home, true, Some(&records));
+        assert!(
+            !hidden
+                .iter()
+                .any(|a| local_files::file_path_from_id(&a.id).is_some()),
+            "local files must be omitted when hide_recent_files is true"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
