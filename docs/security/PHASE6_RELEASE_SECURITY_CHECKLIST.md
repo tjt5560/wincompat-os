@@ -62,12 +62,15 @@ these limitations stated plainly. General public release requires completing:
    - Early preview ISOs honestly report `"all_efi_authenticode_present": false`
      and `"signature_verified": false` until production keys are provisioned.
 2. **Third-Party & GTK Licence Review**
-   - **Automated offline inventory (verified):** `security/scanner-proto/license_inventory.py`
-     (`wcos-phase6-license-inventory-v1`) audits all **125** vendored Rust crates
+   - **Automated offline inventory (verified & chained):** `security/scanner-proto/license_inventory.py`
+     (`wcos-phase6-license-inventory-v1`, chained automatically by
+     `release_security_audit.py`) audits all **125** vendored Rust crates
      (`31` in `security/rust-verifier/vendor/`, `94` in `shell/native/vendor/`)
      against an OSI permissive-licence allowlist and verifies documented notice
      coverage for WCOS (`MPL-2.0`), Linux (`GPL-2.0-only`), Wine
-     (`LGPL-2.1-or-later`), and GTK 4 (`LGPL-2.1-or-later`).
+     (`LGPL-2.1-or-later`), and GTK 4 (`LGPL-2.1-or-later`). See
+     `docs/security/THIRD_PARTY_REDISTRIBUTION.md` for the full crate breakdown
+     and GPL/LGPL redistribution obligations.
    - **Remaining human legal gate:** Package the GPL/LGPL corresponding-source
      or written-offer archive and confirm dynamic-linking compliance for GTK 4
      and Wine before publishing binary release archives broadly.

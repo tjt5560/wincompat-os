@@ -446,6 +446,61 @@ def check_phase6_guides_and_scripts(repo_root: Path) -> dict[str, Any]:
     }
 
 
+
+def check_third_party_license_inventory(repo_root: Path) -> dict[str, Any]:
+    """Chain offline license_inventory.py and verify THIRD_PARTY_REDISTRIBUTION.md."""
+    findings: list[str] = []
+    inv_script = repo_root / "security" / "scanner-proto" / "license_inventory.py"
+    inv_net: list[str] = []
+    inv_doc: dict[str, Any] | None = None
+    if not inv_script.is_file() or inv_script.is_symlink():
+        findings.append("security/scanner-proto/license_inventory.py missing or symlink")
+    else:
+        inv_net = _find_network_imports(inv_script)
+        if inv_net:
+            findings.append(f"license_inventory.py has forbidden network imports: {inv_net}")
+        li_mod = _load_py_module("wcos_audit_license_inventory", inv_script)
+        inv_doc = li_mod.run_license_inventory(repo_root)
+        if not inv_doc.get("passed"):
+            for sec_name in ("vendored_crates", "bundled_notices"):
+                sec = inv_doc.get("checks", {}).get(sec_name, {})
+                for item in sec.get("findings", []):
+                    findings.append(f"license_inventory.{sec_name}: {item}")
+
+    redist_rel = "docs/security/THIRD_PARTY_REDISTRIBUTION.md"
+    redist_path = repo_root / redist_rel
+    redist_ok = False
+    if not redist_path.is_file() or redist_path.is_symlink():
+        findings.append(f"missing redistribution compliance note: {redist_rel}")
+    else:
+        rtxt = _read_regular_bytes(redist_path, redist_rel).decode("utf-8", errors="replace")
+        missing_tokens = [
+            tok for tok in ("MPL-2.0", "GPL-2.0-only", "LGPL-2.1-or-later", "license_inventory.py")
+            if tok not in rtxt
+        ]
+        if missing_tokens:
+            findings.append(f"{redist_rel} missing required tokens: {missing_tokens}")
+        else:
+            redist_ok = True
+
+    vc = (inv_doc or {}).get("checks", {}).get("vendored_crates", {})
+    bn = (inv_doc or {}).get("checks", {}).get("bundled_notices", {})
+    trees = vc.get("trees", {})
+    return {
+        "passed": len(findings) == 0,
+        "total_vendored_crates": vc.get("total_vendored_crates", 0),
+        "security_verifier_crates": trees.get("security-rust-verifier", {}).get("crate_count", 0),
+        "shell_native_crates": trees.get("shell-native", {}).get("crate_count", 0),
+        "bundled_notices_passed": bool(bn.get("passed", False)),
+        "redistribution_doc_present": redist_ok,
+        "public_release_human_review_still_required": bool(
+            bn.get("public_release_human_review_still_required", True)
+        ),
+        "inventory_sha256": (inv_doc or {}).get("inventory_sha256", ""),
+        "license_inventory_net_imports": inv_net,
+        "findings": findings,
+    }
+
 def run_release_security_audit(
     repo_root: Path,
     *,
@@ -462,12 +517,14 @@ def run_release_security_audit(
     defaults = check_standing_defaults(repo_root)
     opt_in = check_opt_in_reports_and_offline_guarantees(repo_root)
     p6_guides = check_phase6_guides_and_scripts(repo_root)
+    lic_inv = check_third_party_license_inventory(repo_root)
 
     checks: dict[str, Any] = {
         "license_and_spdx": lic_spdx,
         "standing_defaults": defaults,
         "opt_in_reports_and_offline": opt_in,
         "phase6_guides_and_scripts": p6_guides,
+        "third_party_license_inventory": lic_inv,
     }
 
     if iso_path is not None:
@@ -560,9 +617,11 @@ def main(argv: list[str] | None = None) -> int:
                 f", sig={li['signature_verified']}"
             )
         spdx = doc["checks"]["license_and_spdx"]
+        inv = doc["checks"]["third_party_license_inventory"]
         print(
             f"PHASE6-RELEASE-SECURITY-AUDIT: {status} "
             f"(spdx={spdx['security_spdx_covered']}/{spdx['security_spdx_total']}, "
+            f"crates={inv['total_vendored_crates']}, "
             f"defaults={doc['checks']['standing_defaults']['passed']}, "
             f"opt_in_offline={doc['checks']['opt_in_reports_and_offline']['passed']}"
             f"{iso_note}, audit={doc['audit_sha256'][:16]}...)"

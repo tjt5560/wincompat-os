@@ -33,6 +33,11 @@ class ReleaseSecurityAuditTests(unittest.TestCase):
             self.assertEqual(doc["checks"]["license_and_spdx"]["security_spdx_missing"], [])
             self.assertTrue(doc["checks"]["standing_defaults"]["passed"])
             self.assertTrue(doc["checks"]["opt_in_reports_and_offline"]["passed"])
+            inv = doc["checks"]["third_party_license_inventory"]
+            self.assertTrue(inv["passed"], inv)
+            self.assertEqual(inv["total_vendored_crates"], 125)
+            self.assertTrue(inv["redistribution_doc_present"])
+            self.assertTrue(inv["public_release_human_review_still_required"])
             self.assertEqual(stat.S_IMODE(os.stat(out_path).st_mode), 0o600)
             loaded = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(loaded["audit_sha256"], doc["audit_sha256"])
@@ -290,6 +295,40 @@ class ReleaseSecurityAuditTests(unittest.TestCase):
                 )
         finally:
             helper.tearDown()
+
+    def test_third_party_license_inventory_wired_and_fail_closed(self) -> None:
+        self.assertEqual(
+            rsa._find_network_imports(
+                REPO_ROOT / "security" / "scanner-proto" / "license_inventory.py"
+            ),
+            [],
+        )
+        live = rsa.check_third_party_license_inventory(REPO_ROOT)
+        self.assertTrue(live["passed"], live)
+        self.assertEqual(live["security_verifier_crates"], 31)
+        self.assertEqual(live["shell_native_crates"], 94)
+
+        with tempfile.TemporaryDirectory(prefix="wcos-audit-licinv-neg-") as td:
+            fake = Path(td) / "repo"
+            (fake / "security" / "scanner-proto").mkdir(parents=True)
+            shutil.copy2(
+                REPO_ROOT / "security" / "scanner-proto" / "license_inventory.py",
+                fake / "security" / "scanner-proto" / "license_inventory.py",
+            )
+            bad_crate = fake / "security" / "rust-verifier" / "vendor" / "bad-0.1.0"
+            bad_crate.mkdir(parents=True)
+            (bad_crate / "Cargo.toml").write_text(
+                '[package]\nname = "bad"\nversion = "0.1.0"\nlicense = "GPL-3.0-only"\n',
+                encoding="utf-8",
+            )
+            (fake / "shell" / "native" / "vendor").mkdir(parents=True)
+            res = rsa.check_third_party_license_inventory(fake)
+            self.assertFalse(res["passed"])
+            self.assertFalse(res["redistribution_doc_present"])
+            self.assertTrue(
+                any("THIRD_PARTY_REDISTRIBUTION.md" in f for f in res["findings"])
+            )
+            self.assertTrue(any("GPL-3.0-only" in f for f in res["findings"]))
 
 if __name__ == "__main__":
     unittest.main()
