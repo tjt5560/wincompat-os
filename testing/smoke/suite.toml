@@ -3545,3 +3545,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 7 plan inventory & exit-criteria checker unit suite (testing/phase7/tests/test_check_phase7_exits.py).
+[[test]]
+name = "testing.phase7.check-exits-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_check_phase7_exits.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

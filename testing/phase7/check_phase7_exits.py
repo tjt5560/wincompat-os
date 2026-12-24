@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Consolidated Phase 7 exit-criteria checker (Exits 1-5, docs/roadmap/PHASE7_PLAN.md).
+
+Offline, zero-network-import, fail-closed verifier supporting:
+  --dry-run        Validate plan inventory parity (41 features + P7-DRV) and exit schemas
+  --strict-spdx    Fail closed on Exit 5 if any tracked first-party source file lacks SPDX header
+  --plan PATH      Override path to PHASE7_PLAN.md (regular non-symlink file <= 1 MiB)
+  --json           Emit structured JSON report
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PLAN = REPO_ROOT / "docs" / "roadmap" / "PHASE7_PLAN.md"
+MAX_FILE_BYTES = 1024 * 1024
+SOURCE_EXTS = {".py", ".sh", ".c", ".h", ".rs"}
+EXCLUDED_PREFIXES = (
+    "security/rust-verifier/vendor/",
+    "shell/native/vendor/",
+    "third_party/",
+    "vendor/",
+)
+FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+TIER_RANGES: dict[int, tuple[int, int]] = {
+    1: (1, 11),
+    2: (12, 32),
+    3: (33, 41),
+}
+EXPECTED_FEATURE_IDS = [f"P7-{i:02d}" for i in range(1, 42)]
+VALID_OWNERS = {"Shell", "Compat", "Security", "Kernel"}
+VALID_EFFORTS = {"S", "M", "L"}
+VALID_STATUSES = {"PLANNED", "IN_PROGRESS", "VERIFIED"}
+REQUIRED_DRV_SUBSYSTEMS = (
+    "GPUs",
+    "Wi-Fi",
+    "Bluetooth",
+    "Ethernet",
+    "Storage & Buses",
+    "Audio",
+    "Input & Gaming",
+    "Webcams",
+    "Printers",
+    "ACPI, Power & Suspend",
+)
+
+FEATURE_ROW_RE = re.compile(r"^\|\s*`(P7-\d{2})`\s*\|(.+)\|$")
+DRV_ROW_RE = re.compile(r"^\|\s*`(P7-DRV)`\s*\|(.+)\|$")
+
+
+def _reject_special_or_symlink(path: Path) -> None:
+    raw = str(path)
+    if any(raw == p.rstrip("/") or raw.startswith(p) for p in FORBIDDEN_PREFIXES):
+        raise ValueError(f"refusing special device/proc/sys path: {path}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink: {path}")
+
+
+def _read_regular_text(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
+    _reject_special_or_symlink(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"missing regular file: {path}")
+    data = path.read_bytes()
+    if len(data) > max_bytes:
+        raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
+    return data.decode("utf-8")
+
+
+def _split_md_cells(rest: str) -> list[str]:
+    # Split on unescaped pipe characters.
+    cells = re.split(r"(?<!\\)\|", rest)
+    return [c.strip() for c in cells]
+
+
+def parse_phase7_plan(plan_path: Path) -> dict[str, Any]:
+    text = _read_regular_text(plan_path)
+    features: dict[str, dict[str, Any]] = {}
+    duplicates: list[str] = []
+    drv_entry: dict[str, Any] | None = None
+    current_tier: int | None = None
+
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("## Tier 1"):
+            current_tier = 1
+            continue
+        if s.startswith("## Tier 2"):
+            current_tier = 2
+            continue
+        if s.startswith("## Tier 3"):
+            current_tier = 3
+            continue
+        if s.startswith("## ") and not s.startswith("## Tier "):
+            current_tier = None
+
+        m_drv = DRV_ROW_RE.match(s)
+        if m_drv:
+            cells = _split_md_cells(m_drv.group(2))
+            if len(cells) >= 6:
+                owner_primary = cells[1].split("(")[0].strip()
+                drv_entry = {
+                    "id": "P7-DRV",
+                    "track": cells[0],
+                    "owner": owner_primary,
+                    "effort": cells[2],
+                    "dependencies": cells[3],
+                    "deliverables": cells[4],
+                    "status": cells[5],
+                }
+            continue
+
+        m_feat = FEATURE_ROW_RE.match(s)
+        if m_feat:
+            fid = m_feat.group(1)
+            cells = _split_md_cells(m_feat.group(2))
+            if fid in features:
+                duplicates.append(fid)
+            if len(cells) >= 9:
+                features[fid] = {
+                    "id": fid,
+                    "tier": current_tier,
+                    "name": cells[0],
+                    "category": cells[1],
+                    "owner": cells[2],
+                    "supporting": cells[3],
+                    "impact": cells[4],
+                    "effort": cells[5],
+                    "dependencies": cells[6],
+                    "design": cells[7],
+                    "status": cells[8],
+                }
+
+    missing_subsystems = [
+        sub for sub in REQUIRED_DRV_SUBSYSTEMS if f"| {sub} |" not in text
+    ]
+
+    return {
+        "features": features,
+        "duplicates": duplicates,
+        "drv": drv_entry,
+        "missing_subsystems": missing_subsystems,
+    }
+
+
+def check_repo_spdx(repo_root: Path) -> tuple[int, int, list[str]]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git ls-files failed: {proc.stderr.strip()}")
+    covered = 0
+    missing: list[str] = []
+    for rel in proc.stdout.splitlines():
+        if not rel or any(rel.startswith(pref) for pref in EXCLUDED_PREFIXES):
+            continue
+        p = repo_root / rel
+        if p.suffix not in SOURCE_EXTS or not p.is_file() or p.is_symlink():
+            continue
+        head = "\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:5])
+        if "SPDX-License-Identifier:" in head:
+            covered += 1
+        else:
+            missing.append(rel)
+    total = covered + len(missing)
+    return covered, total, missing
+
+
+def evaluate_phase7_exits(
+    plan_path: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+    dry_run: bool = False,
+    strict_spdx: bool = False,
+) -> dict[str, Any]:
+    parsed = parse_phase7_plan(plan_path)
+    features: dict[str, dict[str, Any]] = parsed["features"]
+    duplicates: list[str] = parsed["duplicates"]
+    drv = parsed["drv"]
+    missing_subsystems: list[str] = parsed["missing_subsystems"]
+
+    missing_ids = [fid for fid in EXPECTED_FEATURE_IDS if fid not in features]
+    extra_ids = sorted(fid for fid in features if fid not in EXPECTED_FEATURE_IDS)
+
+    schema_errors: list[str] = []
+    if duplicates:
+        schema_errors.append(f"duplicate IDs: {duplicates}")
+    if missing_ids:
+        schema_errors.append(f"missing IDs: {missing_ids}")
+    if extra_ids:
+        schema_errors.append(f"unexpected IDs: {extra_ids}")
+    if drv is None:
+        schema_errors.append("missing P7-DRV row")
+    else:
+        if drv["owner"] not in VALID_OWNERS:
+            schema_errors.append(f"P7-DRV invalid owner: {drv['owner']!r}")
+        if drv["effort"] not in VALID_EFFORTS:
+            schema_errors.append(f"P7-DRV invalid effort: {drv['effort']!r}")
+        if drv["status"] not in VALID_STATUSES:
+            schema_errors.append(f"P7-DRV invalid status: {drv['status']!r}")
+    if missing_subsystems:
+        schema_errors.append(f"missing P7-DRV subsystems: {missing_subsystems}")
+
+    for tier, (lo, hi) in TIER_RANGES.items():
+        for num in range(lo, hi + 1):
+            fid = f"P7-{num:02d}"
+            item = features.get(fid)
+            if item is None:
+                continue
+            if item["tier"] != tier:
+                schema_errors.append(f"{fid} expected Tier {tier}, got {item['tier']}")
+            if item["owner"] not in VALID_OWNERS:
+                schema_errors.append(f"{fid} invalid owner: {item['owner']!r}")
+            if item["effort"] not in VALID_EFFORTS:
+                schema_errors.append(f"{fid} invalid effort: {item['effort']!r}")
+            if item["status"] not in VALID_STATUSES:
+                schema_errors.append(f"{fid} invalid status: {item['status']!r}")
+
+    exits: list[dict[str, Any]] = []
+
+    # Exit 1: plan & inventory parity
+    exits.append(
+        {
+            "number": 1,
+            "id": "plan_and_inventory_parity",
+            "passed": len(schema_errors) == 0,
+            "detail": (
+                f"41/41 features (11/21/9 across Tiers 1-3) + P7-DRV (10/10 subsystems) valid"
+                if not schema_errors
+                else "; ".join(schema_errors)
+            ),
+        }
+    )
+
+    # Exits 2, 3, 4: Tier 1, Tier 2, Tier 3 completion
+    tier_exit_meta = {
+        1: (2, "tier1_polish_and_privacy_indicators"),
+        2: (3, "tier2_compat_security_and_reliability"),
+        3: (4, "tier3_ecosystem_and_portability"),
+    }
+    for tier, (lo, hi) in TIER_RANGES.items():
+        num, exit_id = tier_exit_meta[tier]
+        tier_ids = [f"P7-{i:02d}" for i in range(lo, hi + 1)]
+        verified = [fid for fid in tier_ids if features.get(fid, {}).get("status") == "VERIFIED"]
+        in_prog = [fid for fid in tier_ids if features.get(fid, {}).get("status") == "IN_PROGRESS"]
+        planned = [fid for fid in tier_ids if features.get(fid, {}).get("status") == "PLANNED"]
+        if dry_run:
+            passed = len(schema_errors) == 0
+            detail = (
+                f"dry-run schema OK (Tier {tier}: {len(verified)}/{len(tier_ids)} VERIFIED, "
+                f"{len(in_prog)} IN_PROGRESS, {len(planned)} PLANNED)"
+            )
+        else:
+            passed = len(schema_errors) == 0 and len(verified) == len(tier_ids)
+            detail = (
+                f"Tier {tier}: {len(verified)}/{len(tier_ids)} VERIFIED"
+                if passed
+                else f"Tier {tier}: {len(verified)}/{len(tier_ids)} VERIFIED "
+                     f"({len(in_prog)} IN_PROGRESS, {len(planned)} PLANNED; fail-closed until all VERIFIED)"
+            )
+        exits.append({"number": num, "id": exit_id, "passed": passed, "detail": detail})
+
+    # Exit 5: P7-DRV hardware driver matrix + strict SPDX
+    spdx_covered = spdx_total = 0
+    spdx_missing: list[str] = []
+    if strict_spdx:
+        spdx_covered, spdx_total, spdx_missing = check_repo_spdx(repo_root)
+
+    matrix_doc = repo_root / "docs" / "kernel" / "HARDWARE_DRIVER_MATRIX.md"
+    hw_dir = repo_root / "kernel" / "config" / "hardware"
+    hw_frags = (
+        sorted(p.name for p in hw_dir.iterdir() if p.is_file() and not p.is_symlink())
+        if hw_dir.is_dir()
+        else []
+    )
+    drv_status = drv["status"] if drv else "MISSING"
+    spdx_ok = (not strict_spdx) or (len(spdx_missing) == 0)
+    spdx_note = f"spdx={spdx_covered}/{spdx_total} (missing={len(spdx_missing)})" if strict_spdx else "spdx=not-requested"
+
+    if dry_run:
+        exit5_pass = len(schema_errors) == 0 and spdx_ok
+        exit5_detail = (
+            f"dry-run schema OK (P7-DRV={drv_status}, matrix_doc={matrix_doc.is_file()}, "
+            f"hw_fragments={len(hw_frags)}, {spdx_note})"
+        )
+    else:
+        exit5_pass = (
+            len(schema_errors) == 0
+            and drv_status == "VERIFIED"
+            and matrix_doc.is_file()
+            and len(hw_frags) > 0
+            and spdx_ok
+        )
+        exit5_detail = (
+            f"P7-DRV={drv_status}, matrix_doc={matrix_doc.is_file()}, hw_fragments={len(hw_frags)}, {spdx_note}"
+            if exit5_pass
+            else f"P7-DRV={drv_status}, matrix_doc={matrix_doc.is_file()}, hw_fragments={len(hw_frags)}, {spdx_note} "
+                 "(fail-closed until P7-DRV=VERIFIED, driver matrix & fragments present, and SPDX clean)"
+        )
+    exits.append(
+        {
+            "number": 5,
+            "id": "hardware_driver_matrix_and_spdx",
+            "passed": exit5_pass,
+            "detail": exit5_detail,
+        }
+    )
+
+    passed_count = sum(1 for e in exits if e["passed"])
+    return {
+        "schema": "wcos-phase7-exits-v1",
+        "dry_run": dry_run,
+        "strict_spdx": strict_spdx,
+        "passed": passed_count == len(exits),
+        "passed_count": passed_count,
+        "total_count": len(exits),
+        "exits": exits,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Verify WCOS Phase 7 exit criteria (Exits 1-5).")
+    ap.add_argument("--dry-run", action="store_true", help="Validate plan parity and exit schemas without requiring all features VERIFIED.")
+    ap.add_argument("--strict-spdx", action="store_true", help="Verify 100%% SPDX header coverage on tracked first-party source files.")
+    ap.add_argument("--plan", type=Path, default=DEFAULT_PLAN, help="Path to PHASE7_PLAN.md.")
+    ap.add_argument("--json", action="store_true", help="Output structured JSON report.")
+    args = ap.parse_args(argv)
+
+    try:
+        report = evaluate_phase7_exits(
+            args.plan,
+            repo_root=REPO_ROOT,
+            dry_run=args.dry_run,
+            strict_spdx=args.strict_spdx,
+        )
+    except Exception as exc:
+        if args.json:
+            print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}))
+        else:
+            print(f"PHASE7-EXITS-ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        for e in report["exits"]:
+            tag = "PASS" if e["passed"] else "FAIL"
+            print(f"  Exit {e['number']} ({e['id']}): {tag} - {e['detail']}")
+        mode = "PHASE7-EXITS-1-5-DRYRUN" if args.dry_run else "PHASE7-EXITS-1-5"
+        overall = "PASS" if report["passed"] else "FAIL"
+        print(f"{mode}: {overall} ({report['passed_count']}/{report['total_count']} exits)")
+
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
