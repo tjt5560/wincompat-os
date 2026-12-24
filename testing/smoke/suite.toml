@@ -3185,3 +3185,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for smoke.py, trend_report.py, signoff checkers, desktop_reference.sh, and check_docs_consistency.py (testing/phase6/tests/test_smoke_runners_signoff_checks_and_docs_linter_contract.py).
+[[test]]
+name = "testing.phase6.smoke-runners-signoff-checks-and-docs-linter-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_smoke_runners_signoff_checks_and_docs_linter_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for desktop/Wine docs, install-desktop.sh, and guest install scripts (kernel/systemd-image/tests/test_desktop_wine_docs_and_guest_install_scripts_contract.py).
+[[test]]
+name = "kernel.desktop-wine-docs-and-guest-install-scripts-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_desktop_wine_docs_and_guest_install_scripts_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for security-suite.proposed.config and trust/update docs parity (security/scanner-proto/tests/test_proposed_config_and_trust_update_docs_contract.py).
+[[test]]
+name = "security.proposed-config-and-trust-update-docs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_proposed_config_and_trust_update_docs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for launcher shell harnesses, notready_broker.py, and compat/peloader/tools/ (compat/launcher/tests/test_launcher_shell_harnesses_and_notready_broker_contract.py).
+[[test]]
+name = "compat.launcher-shell-harnesses-and-notready-broker-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_shell_harnesses_and_notready_broker_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for Aurora/Glass Silk/Dusk Ridges wallpaper assets and theme/wallpaper.rs parity (shell/native/tests/test_wallpapers_assets_and_theme_parity_contract.py).
+[[test]]
+name = "shell.native.wallpapers-assets-and-theme-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_wallpapers_assets_and_theme_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
