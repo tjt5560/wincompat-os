@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-24 (Thursday)
+- 12:22 AM ET · Security — Added Phase 6 (`FUTURE_STRUCTURE.md` Areas 2, 4 & 5; `ADR-0005` / `ADR-0006`) host-only unit test `security/scanner-proto/tests/test_privacy_defaults_and_firewall_quiet.py` (`795f5ab`): verified fresh-install local account default and all telemetry/data-sharing/ads/bundled-app flags off, deny-inbound / allow-outbound firewall rules (`default-allow.toml` + `fallback_script()`) with `quiet_when_healthy=True`, plain-language offline redacted notices, non-nagging dismissal semantics, and AST zero-network imports (64/64 OK without `PYTHONDONTWRITEBYTECODE=1`, `testing/docs` 12/12 OK, `privacy_lint.py` 0 hits, `check_phase6_exits.py --dry-run` PASS `spdx=518/518`).
 - 12:20 AM ET · Compat — Added fast host-only `compat/apps/tests/test_compat_search_and_help_topics.py` (`MPL-2.0`, 5 tests, `FUTURE_STRUCTURE` Areas 1 & 5, commit `360a718`) verifying top-3 local search findability for representative Windows app queries, clean `.desktop` metadata without leaked paths or Wine prefixes, offline plain-language troubleshooting/help guidance with one clear next step, verified-only alternatives, and AST zero-network imports.
 
 ## 2026-12-23 (Wednesday)
