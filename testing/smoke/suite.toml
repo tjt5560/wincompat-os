@@ -2895,3 +2895,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for shell/spike/qt/{CMakeLists.txt,StartPopup.qml,Taskbar.qml,main.cpp,spike.qrc} (shell/native/tests/test_spike_qt_contract.py).
+[[test]]
+name = "shell.native.spike-qt-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_spike_qt_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 cross-script pin parity guard across build-image.sh, build-live-iso.sh, and phase6_demo_proof.py (kernel/systemd-image/tests/test_boot_image_live_iso_and_demo_proof_parity.py).
+[[test]]
+name = "kernel.boot-image-live-iso-demo-proof-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_image_live_iso_and_demo_proof_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 cross-artifact demo apps & alternatives parity guard (compat/apps/tests/test_phase6_signoff_demo_and_alternatives_parity.py).
+[[test]]
+name = "compat.phase6-signoff-demo-alternatives-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase6_signoff_demo_and_alternatives_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30

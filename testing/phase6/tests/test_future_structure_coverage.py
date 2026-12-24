@@ -52,6 +52,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.guest-desktop-installer-gate-child-start-unit",
         "compat.launchscan-standins-peloader-fixtures-unit",
         "compat.bundle-file-manifests-contract-unit",
+        "compat.phase6-signoff-demo-alternatives-parity-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -74,6 +75,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.boot-scripts-stall-watch-open-hook-unit",
         "kernel.wine-boot-guest-init-and-tests-unit",
         "kernel.display-tmpfiles-and-shell-harnesses-contract-unit",
+        "kernel.boot-image-live-iso-demo-proof-parity-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -110,6 +112,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.tooling-and-native-modules-contract-unit",
         "shell.native.explorer-desktop-and-mockup-assets-contract-unit",
         "shell.native.spike-toplevels-gtk-manual-scores-contract-unit",
+        "shell.native.spike-qt-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
