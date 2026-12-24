@@ -1720,3 +1720,42 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+# Unit tests for Phase 6 offline outside-tester feedback intake hardening (compat/apps/tests/test_feedback_intake_hardening.py).
+[[test]]
+name = "compat.feedback-intake-hardening-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_feedback_intake_hardening.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Unit tests enforcing exact sync across corpus.toml, compat_center.json, COMPATIBILITY_LIST.md, and verified graceful alternatives (compat/apps/tests/test_compat_list_sync.py).
+[[test]]
+name = "compat.compat-list-sync-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_list_sync.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Unit tests for Phase 6 offline third-party vendored-crate and bundled-component licence inventory verifier (security/scanner-proto/tests/test_license_inventory.py).
+[[test]]
+name = "security.license-inventory-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_license_inventory.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Headless labwc + AT-SPI live test for 150%/200% HiDPI scaling and 3-theme switching across 6 shell surfaces (shell/native/tests/test_hidpi_themes_live.py).
+[[test]]
+name = "shell.native.hidpi-themes-live"
+cmd = "python3 shell/native/tests/test_hidpi_themes_live.py 2>&1"
+expect_stdout = ["HIDPI-THEMES-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
