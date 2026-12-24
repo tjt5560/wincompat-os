@@ -35,6 +35,7 @@ PHASE7_CLI_MODULES = [
     "kernel/systemd-image/wcos_live_persistence.py",
     "kernel/systemd-image/wcos_sleep_check.py",
     "security/scanner-proto/nearby_drop.py",
+    "security/scanner-proto/phone_link.py",
     "security/scanner-proto/archive_scan_hook.py",
     "compat/apps/setup_manifest.py",
     "compat/apps/controller_launch.py",
@@ -351,6 +352,43 @@ class Phase7CrossComponentIntegrationTest(unittest.TestCase):
             self.assertNotIn('MODE="0666"', active_rules)
             for drv in ("xpad", "playstation", "nintendo"):
                 self.assertIn(drv, rules_txt)
+
+    def test_phone_link_and_p736_udev_controller_handoff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # Security P7-41: phone_link off by default, LAN-only, zero telemetry/cloud relay, symlink refusal
+            pl_state = tmp / "phone_link_state.json"
+            r_pl = _run_cli("security/scanner-proto/phone_link.py", "--state", str(pl_state), "status")
+            self.assertEqual(r_pl.returncode, 0, r_pl.stdout + r_pl.stderr)
+            pl_data = json.loads(r_pl.stdout)
+            self.assertEqual(pl_data.get("schema"), "wcos-phone-link-v1")
+            self.assertFalse(pl_data.get("enabled", True))
+            self.assertFalse(pl_data.get("telemetry_enabled", True))
+            self.assertFalse(pl_data.get("cloud_relay_enabled", True))
+
+            r_wan = _run_cli("security/scanner-proto/phone_link.py", "--state", str(pl_state), "enable", "--bind", "8.8.8.8")
+            self.assertNotEqual(r_wan.returncode, 0)
+
+            real_pl = tmp / "real_pl.json"
+            real_pl.write_text("{}", encoding="utf-8")
+            sym_pl = tmp / "sym_pl.json"
+            sym_pl.symlink_to(real_pl)
+            r_sym = _run_cli("security/scanner-proto/phone_link.py", "--state", str(sym_pl), "status")
+            self.assertNotEqual(r_sym.returncode, 0)
+
+            # P7-36 cross-team handoff: controller_launch.py <-> 70-wcos-gaming-hid.rules <-> build-image.sh
+            build_img = (REPO_ROOT / "kernel/systemd-image/build-image.sh").read_text(encoding="utf-8")
+            self.assertIn("70-wcos-gaming-hid.rules", build_img)
+            ctrl_src = (REPO_ROOT / "compat/apps/controller_launch.py").read_text(encoding="utf-8")
+            rules_txt = (REPO_ROOT / "kernel/systemd-image/udev/70-wcos-gaming-hid.rules").read_text(encoding="utf-8")
+            for drv_hint, udev_tok in (
+                ("xpad", 'DRIVERS=="xpad"'),
+                ("hid-playstation", "playstation"),
+                ("hid-nintendo", "nintendo"),
+            ):
+                self.assertIn(drv_hint, ctrl_src)
+                self.assertIn(udev_tok, rules_txt)
 
 if __name__ == "__main__":
     unittest.main()

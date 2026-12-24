@@ -592,6 +592,8 @@ class Phase2(TrendCase):
 
 
     def test_make_smoke_trend_and_phase2_check(self):
+        if shutil.which("make") is None:
+            self.skipTest("make binary not installed on this runner")
         self.green_world()
         dry_trend = subprocess.run(
             ["make", "-n", "smoke-trend", "TREND_ARGS=--format json"],
