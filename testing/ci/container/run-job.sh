@@ -54,6 +54,7 @@ case "$JOB" in
     # needs-image entries boot guest disk images that a fresh checkout does not have; they are
     # covered by the KVM runs on the test mini PC (see the suite.toml header).
     step "compat smoke tests" python3 testing/smoke/smoke.py --tags compat --exclude-tags needs-image
+    step "Phase 6 exit criteria dry-run (schema + SPDX)" python3 testing/phase6/check_phase6_exits.py --dry-run
     ;;
   boot)
     # The kernel build is cached by ci.yml (actions/cache on kernel/boot/work) and by ci_local.sh

@@ -1126,7 +1126,7 @@ name = "shell.native.explorer-live"
 cmd = "python3 shell/native/tests/test_explorer_live.py --idle 2 2>&1"
 expect_stdout = ["EXPLORER-LIVE: PASS"]
 forbid_stdout = ["EXPLORER-LIVE: FAIL", "Traceback"]
-requires = ["python3"]
+requires = ["python3", "labwc", "grim"]
 tags = ["fast", "shell"]
 timeout = 60
 
@@ -1236,7 +1236,7 @@ name = "shell.native.wallpaper-live"
 cmd = "python3 shell/native/tests/test_wallpaper_live.py 2>&1"
 expect_stdout = ["WALLPAPER-LIVE: PASS"]
 forbid_stdout = ["WALLPAPER-LIVE: FAIL", "Traceback"]
-requires = ["python3"]
+requires = ["python3", "labwc", "dbus-daemon"]
 tags = ["fast", "shell"]
 timeout = 90
 
@@ -1256,7 +1256,7 @@ name = "shell.native.tray-live"
 cmd = "python3 shell/native/tests/test_tray_live.py 2>&1"
 expect_stdout = ["TRAY-LIVE: PASS"]
 forbid_stdout = ["TRAY-LIVE: FAIL", "Traceback"]
-requires = ["python3"]
+requires = ["python3", "labwc", "dbus-daemon"]
 tags = ["fast", "shell"]
 timeout = 90
 
@@ -1276,7 +1276,7 @@ name = "shell.native.compat-center-live"
 cmd = "python3 shell/native/tests/test_compat_center_live.py 2>&1"
 expect_stdout = ["COMPAT-CENTER-LIVE: PASS"]
 forbid_stdout = ["COMPAT-CENTER-LIVE: FAIL", "Traceback"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "strace", "dbus-daemon"]
 tags = ["fast", "shell"]
 timeout = 90
 
@@ -1387,7 +1387,7 @@ name = "shell.native.dpi-keyboard-live"
 cmd = "python3 -W error::ResourceWarning shell/native/tests/test_dpi_keyboard_live.py 2>&1"
 expect_stdout = ["DPI-KBD-LIVE: PASS"]
 forbid_stdout = ["DPI-KBD-LIVE: FAIL", "Traceback"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "wlr-randr", "grim", "strace", "dbus-daemon"]
 tags = ["fast", "shell"]
 timeout = 90
 
@@ -1397,7 +1397,7 @@ name = "shell.native.oobe-live"
 cmd = "python3 -W error::ResourceWarning shell/native/tests/test_oobe_live.py 2>&1"
 expect_stdout = ["OOBE-LIVE: PASS"]
 forbid_stdout = ["OOBE-LIVE: FAIL", "Traceback"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "grim", "strace", "dbus-daemon"]
 tags = ["fast", "shell"]
 timeout = 90
 
@@ -1537,7 +1537,7 @@ name = "shell.native.settings-privacy-about-live"
 cmd = "python3 shell/native/tests/test_settings_privacy_about_live.py 2>&1"
 expect_stdout = ["SETTINGS-PRIVACY-ABOUT-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "grim", "strace", "dbus-daemon"]
 tags = ["fast", "shell"]
 timeout = 120
 
@@ -1567,7 +1567,7 @@ name = "shell.native.install-handoff-live"
 cmd = "python3 shell/native/tests/test_install_handoff_live.py 2>&1"
 expect_stdout = ["INSTALL-HANDOFF-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "grim", "strace", "dbus-daemon"]
 tags = ["fast", "shell"]
 timeout = 120
 
@@ -1597,7 +1597,7 @@ name = "shell.native.compat-center-ux-live"
 cmd = "python3 shell/native/tests/test_compat_center_ux_live.py 2>&1"
 expect_stdout = ["COMPAT-CENTER-UX-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "grim", "strace", "dbus-run-session"]
 tags = ["fast", "shell"]
 timeout = 120
 
@@ -1637,7 +1637,7 @@ name = "shell.native.start-findability-live"
 cmd = "python3 shell/native/tests/test_start_findability_live.py 2>&1"
 expect_stdout = ["START-FINDABILITY-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "grim", "strace", "dbus-run-session"]
 tags = ["fast", "shell"]
 timeout = 120
 
@@ -1677,7 +1677,7 @@ name = "shell.native.phase6-structural-polish-live"
 cmd = "python3 shell/native/tests/test_phase6_structural_polish_live.py 2>&1"
 expect_stdout = ["PHASE6-STRUCTURAL-POLISH-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "grim", "strace", "dbus-run-session"]
 tags = ["fast", "shell"]
 timeout = 120
 
@@ -1707,7 +1707,7 @@ name = "shell.native.keyboard-a11y-live"
 cmd = "python3 shell/native/tests/test_keyboard_a11y_live.py 2>&1"
 expect_stdout = ["KEYBOARD-A11Y-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "strace", "dbus-run-session"]
 tags = ["fast", "shell"]
 timeout = 120
 
@@ -1756,7 +1756,7 @@ name = "shell.native.hidpi-themes-live"
 cmd = "python3 shell/native/tests/test_hidpi_themes_live.py 2>&1"
 expect_stdout = ["HIDPI-THEMES-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "wlr-randr", "grim", "strace", "dbus-run-session"]
 tags = ["fast", "shell"]
 timeout = 120
 # Unit tests for bounded PE32/PE32+ import-table known-gap preflight (GAP-001 ICU/Qt6 warnings) (compat/launcher/tests/test_pe_known_gap_preflight.py).
@@ -1775,6 +1775,15 @@ name = "shell.native.perf-budget-live"
 cmd = "python3 shell/native/tests/test_perf_budget_live.py 2>&1"
 expect_stdout = ["PERF-BUDGET-LIVE: PASS"]
 forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
-requires = ["python3"]
+requires = ["python3", "labwc", "wtype", "strace", "dbus-run-session"]
 tags = ["fast", "shell"]
 timeout = 120
+# Unit tests verifying Phase 6 CI parity across suite.toml fast tests, testing/ci/container/Dockerfile, run-job.sh, and .github/workflows/ci.yml (testing/ci/tests/test_ci_phase6_parity.py).
+[[test]]
+name = "testing.ci.phase6-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/tests/test_ci_phase6_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
