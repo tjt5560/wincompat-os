@@ -755,6 +755,78 @@ def build_progressive_views(
         "network_io": False,
     }
 
+
+def explain_firewall_alert(
+    alert_type: str,
+    *,
+    app_id: str = "",
+    direction: str = "inbound",
+    fallback_active: bool = False,
+) -> dict[str, Any]:
+    """Return offline plain-language contextual help for a firewall alert or fallback state."""
+    kind = str(alert_type or "unknown").strip().lower()
+    clean_app = redact_explanation_text(str(app_id or "").strip())[:80]
+    if "<user-home>" in clean_app or "<redacted-secret>" in clean_app or "<redacted-email>" in clean_app:
+        clean_app = "this app"
+    app_label = clean_app or "an app"
+    norm_dir = "outbound" if str(direction or "").strip().lower() == "outbound" else "inbound"
+
+    if fallback_active or kind == "policy_fallback":
+        code = "firewall_policy_fallback"
+        headline = "Firewall switched to safe backup rules"
+        explanation = (
+            "Your saved firewall rules could not be loaded, so WCOS applied its built-in "
+            "backup rules. Incoming connections stay blocked."
+        )
+        next_action = "Open Security Status to restore the default firewall policy."
+    elif kind == "inbound_blocked":
+        code = "firewall_inbound_blocked"
+        headline = "Blocked an incoming connection"
+        explanation = (
+            "WCOS blocks unexpected incoming network connections by default so other devices "
+            "cannot reach your computer uninvited."
+        )
+        next_action = "No action needed unless you expected another device to connect."
+    elif kind == "app_outbound_blocked":
+        code = "firewall_app_outbound_blocked"
+        headline = f"Blocked {app_label} from connecting online"
+        explanation = (
+            f"Your firewall rules currently block {app_label} from making outgoing network connections."
+        )
+        next_action = "Open Security Status -> Firewall -> Advanced to review or allow this app."
+    elif kind == "wineserver_blocked":
+        code = "firewall_wineserver_blocked"
+        headline = "Blocked a background compatibility service from connecting online"
+        explanation = (
+            "The Windows app background coordinator is blocked from direct network access by default "
+            "to keep each app's network rules separate."
+        )
+        next_action = "No action needed; allow the specific app in Security Status -> Firewall if it needs internet."
+    else:
+        code = "firewall_alert_fail_closed"
+        headline = "Firewall blocked a network connection"
+        explanation = (
+            "WCOS blocked a network connection that did not match an allowed rule. "
+            "Incoming connections remain blocked by default."
+        )
+        next_action = "Open Security Status -> Firewall to review recent firewall activity."
+
+    return {
+        "schema": "wcos-firewall-alert-explanation-v1",
+        "alert_type": kind,
+        "reason_code": code,
+        "direction": norm_dir,
+        "app_id": clean_app,
+        "firewall_inbound_default": "deny",
+        "connection_blocked": True,
+        "headline": redact_explanation_text(headline),
+        "explanation": redact_explanation_text(explanation),
+        "next_action": redact_explanation_text(next_action),
+        "telemetry_enabled": False,
+        "offline_only": True,
+        "network_io": False,
+    }
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="WCOS Security Center UI v1 offline local status aggregator (zero network I/O).",
