@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Offline, PII-scrubbed WCOS hardware diagnostic bundler (wcos-hw-report).
+
+Unifies wcos-hwcheck.py, wcos_sleep_check.py (P7-31), wcos_display_caps.py
+(P7-40), wcos_ab_rollback.py (P7-27), and optional staged firmware manifest
+metadata into one offline JSON report with serials, MACs, UUIDs, hostnames,
+usernames, emails, and IPv4 addresses scrubbed.
+
+Zero network, zero telemetry, zero QEMU.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = "wcos-hw-report-v1"
+HERE = Path(__file__).resolve().parent
+UNSAFE_OUT_PREFIXES = ("/dev", "/proc", "/sys")
+
+SENSITIVE_KEY_TOKENS = (
+    "serial",
+    "asset_tag",
+    "machine_id",
+    "product_uuid",
+    "board_uuid",
+    "hostname",
+    "host_name",
+    "username",
+    "user_name",
+    "mac_address",
+    "hwaddr",
+    "email",
+    "ip_address",
+)
+
+UUID_RE = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+)
+MAC_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
+SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
+LINUX_HOME_RE = re.compile(r"/home/[^/\s\"']+")
+MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
+WIN_HOME_RE = re.compile(r"(?i)([A-Z]:\\+Users\\+)[^\\\s\"']+")
+SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux"})
+
+
+def _load_sibling_module(filename: str, mod_name: str) -> Any:
+    path = HERE / filename
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load sibling module {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _is_sensitive_key(key: str) -> bool:
+    low = key.lower()
+    if low in ("mac", "uuid", "partuuid", "hostname", "username", "serial"):
+        return True
+    return any(tok in low for tok in SENSITIVE_KEY_TOKENS)
+
+
+def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
+    out = UUID_RE.sub("<uuid>", text)
+    out = MAC_RE.sub("<mac>", out)
+    out = EMAIL_RE.sub("<email>", out)
+    out = IPV4_RE.sub("<ip>", out)
+    out = SERIAL_KV_RE.sub(r"\1\2<redacted>", out)
+    out = LINUX_HOME_RE.sub("/home/<user>", out)
+    out = MACOS_HOME_RE.sub("/Users/<user>", out)
+    out = WIN_HOME_RE.sub(r"\1<user>", out)
+    for tok in extra_tokens:
+        cleaned = tok.strip()
+        if len(cleaned) >= 3 and cleaned.lower() not in SAFE_GENERIC_TOKENS:
+            out = re.sub(re.escape(cleaned), "<redacted>", out)
+    return out
+
+
+def scrub_value(value: Any, *, extra_tokens: tuple[str, ...] = ()) -> Any:
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in value.items():
+            ks = str(k)
+            if _is_sensitive_key(ks):
+                cleaned[ks] = "<redacted>"
+            else:
+                cleaned[ks] = scrub_value(v, extra_tokens=extra_tokens)
+        return cleaned
+    if isinstance(value, list):
+        return [scrub_value(item, extra_tokens=extra_tokens) for item in value]
+    if isinstance(value, tuple):
+        return [scrub_value(item, extra_tokens=extra_tokens) for item in value]
+    if isinstance(value, str):
+        return scrub_text(value, extra_tokens=extra_tokens)
+    return value
+
+
+def _collect_local_identity_tokens(extra_redact: list[str] | None = None) -> tuple[str, ...]:
+    tokens: list[str] = []
+    try:
+        nodename = os.uname().nodename
+        if nodename:
+            tokens.append(nodename)
+    except AttributeError:
+        pass
+    for env_key in ("USER", "LOGNAME", "USERNAME", "HOSTNAME"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            tokens.append(val)
+    if extra_redact:
+        tokens.extend(extra_redact)
+    # Deduplicate preserving order, longest first so substrings do not split matches.
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for tok in sorted(tokens, key=len, reverse=True):
+        if tok and tok not in seen:
+            seen.add(tok)
+            uniq.append(tok)
+    return tuple(uniq)
+
+
+def _read_firmware_manifest_summary(manifest_path: Path | None) -> dict[str, Any]:
+    if manifest_path is None or manifest_path.is_symlink() or not manifest_path.is_file():
+        return {"present": False}
+    try:
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"present": False, "error": str(exc)}
+    if not isinstance(doc, dict):
+        return {"present": False, "error": "manifest is not a JSON object"}
+    cats = doc.get("categories") if isinstance(doc.get("categories"), dict) else {}
+    cat_counts = {str(k): len(v) for k, v in cats.items() if isinstance(v, list)}
+    return {
+        "present": True,
+        "schema": doc.get("schema", "unknown"),
+        "upstream_tag": doc.get("upstream_tag", "unknown"),
+        "offline_only": bool(doc.get("offline_only", False)),
+        "category_counts": cat_counts,
+        "blob_count": sum(cat_counts.values()),
+    }
+
+
+def _check_safe_out_path(path: Path) -> None:
+    raw = str(path)
+    if "\x00" in raw or not raw.strip():
+        raise ValueError("output path is empty or contains null byte")
+    for prefix in UNSAFE_OUT_PREFIXES:
+        if raw == prefix or raw.startswith(prefix + "/"):
+            raise ValueError(f"unsafe output path refused: {raw}")
+    if path.is_symlink():
+        raise ValueError(f"symlink output path refused: {raw}")
+    parent = path.parent
+    if parent.is_symlink():
+        raise ValueError(f"symlink parent directory refused: {parent}")
+    parent_raw = str(parent)
+    for prefix in UNSAFE_OUT_PREFIXES:
+        if parent_raw == prefix or parent_raw.startswith(prefix + "/"):
+            raise ValueError(f"unsafe output parent refused: {parent_raw}")
+
+
+def _write_atomic_0600(path: Path, payload: str) -> None:
+    _check_safe_out_path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-hw-report.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def collect_hw_report(
+    *,
+    sysfs_dir: Path = Path("/sys"),
+    proc_dir: Path = Path("/proc"),
+    dev_dir: Path = Path("/dev"),
+    disk_path: Path = Path("/"),
+    esp_dir: Path = Path("/efi"),
+    cmdline: str | None = None,
+    ab_state_file: Path | None = None,
+    firmware_manifest: Path | None = None,
+    min_ram_mib: int = 3800,
+    min_disk_gib: float = 20.0,
+    disk_total_gib: float | None = None,
+    disk_free_gib: float | None = None,
+    extra_redact: list[str] | None = None,
+) -> dict[str, Any]:
+    hwcheck_mod = _load_sibling_module("wcos-hwcheck.py", "wcos_hwcheck_mod")
+    sleep_mod = _load_sibling_module("wcos_sleep_check.py", "wcos_sleep_check_mod")
+    display_mod = _load_sibling_module("wcos_display_caps.py", "wcos_display_caps_mod")
+    ab_mod = _load_sibling_module("wcos_ab_rollback.py", "wcos_ab_rollback_mod")
+
+    hwcheck_data = hwcheck_mod.run_preflight(
+        sysfs_dir=sysfs_dir,
+        proc_dir=proc_dir,
+        dev_dir=dev_dir,
+        disk_path=disk_path,
+        min_ram_mib=min_ram_mib,
+        min_disk_gib=min_disk_gib,
+        disk_total_gib=disk_total_gib,
+        disk_free_gib=disk_free_gib,
+    )
+    sleep_data = sleep_mod.probe_sleep_readiness(sysfs_root=sysfs_dir)
+    display_data = display_mod.probe_displays(drm_root=sysfs_dir / "class" / "drm")
+
+    effective_cmdline = cmdline
+    if effective_cmdline is None:
+        cmdline_file = proc_dir / "cmdline"
+        if cmdline_file.is_file():
+            try:
+                effective_cmdline = cmdline_file.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                effective_cmdline = ""
+    ab_data = ab_mod.build_status(
+        esp_dir=esp_dir,
+        cmdline=effective_cmdline,
+        state_file=ab_state_file,
+    )
+
+    fw_path = firmware_manifest
+    if fw_path is None:
+        default_fw = Path("/usr/share/licenses/wcos-firmware/FIRMWARE_MANIFEST.json")
+        if default_fw.is_file() and not default_fw.is_symlink():
+            fw_path = default_fw
+    fw_data = _read_firmware_manifest_summary(fw_path)
+
+    raw_report = {
+        "schema": SCHEMA_VERSION,
+        "offline_only": True,
+        "telemetry_enabled": False,
+        "pii_scrubbed": True,
+        "sections": {
+            "hwcheck": hwcheck_data,
+            "sleep": sleep_data,
+            "display": display_data,
+            "ab_rollback": ab_data,
+            "firmware": fw_data,
+        },
+    }
+
+    tokens = _collect_local_identity_tokens(extra_redact=extra_redact)
+    return scrub_value(raw_report, extra_tokens=tokens)
+
+
+def format_summary(report: dict[str, Any]) -> str:
+    sec = report.get("sections", {})
+    hw = sec.get("hwcheck", {})
+    sl = sec.get("sleep", {})
+    dp = sec.get("display", {})
+    ab = sec.get("ab_rollback", {})
+    fw = sec.get("firmware", {})
+    return (
+        f"WCOS-HW-REPORT: schema={report.get('schema')} offline_only={report.get('offline_only')} "
+        f"pii_scrubbed={report.get('pii_scrubbed')} "
+        f"hwcheck_overall={hw.get('overall', 'unknown')} "
+        f"sleep_status={sl.get('status', 'unknown')} "
+        f"displays={dp.get('connected_count', len(dp.get('outputs', [])))} "
+        f"ab_active={ab.get('active_slot', 'none')} "
+        f"ab_rollback_available={ab.get('rollback_available', False)} "
+        f"firmware_blobs={fw.get('blob_count', 0)}"
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="wcos-hw-report",
+        description="Capture an offline, PII-scrubbed WCOS hardware diagnostic JSON report.",
+    )
+    ap.add_argument("--sysfs", type=Path, default=Path("/sys"))
+    ap.add_argument("--proc", type=Path, default=Path("/proc"))
+    ap.add_argument("--dev", type=Path, default=Path("/dev"))
+    ap.add_argument("--disk", type=Path, default=Path("/"))
+    ap.add_argument("--esp", type=Path, default=Path("/efi"))
+    ap.add_argument("--cmdline", type=str, default=None)
+    ap.add_argument("--ab-state-file", type=Path, default=None)
+    ap.add_argument("--firmware-manifest", type=Path, default=None)
+    ap.add_argument("--redact-token", action="append", default=[])
+    ap.add_argument("--out", type=Path, default=None, help="Optional atomic 0600 JSON output file.")
+    ap.add_argument("--summary", action="store_true", help="Print a one-line summary instead of JSON.")
+    args = ap.parse_args(argv)
+
+    try:
+        report = collect_hw_report(
+            sysfs_dir=args.sysfs,
+            proc_dir=args.proc,
+            dev_dir=args.dev,
+            disk_path=args.disk,
+            esp_dir=args.esp,
+            cmdline=args.cmdline,
+            ab_state_file=args.ab_state_file,
+            firmware_manifest=args.firmware_manifest,
+            extra_redact=args.redact_token,
+        )
+        encoded = json.dumps(report, indent=2, sort_keys=True) + "\n"
+        if args.out is not None:
+            _write_atomic_0600(args.out, encoded)
+        if args.summary:
+            print(format_summary(report))
+        else:
+            print(encoded, end="")
+        return 0
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
