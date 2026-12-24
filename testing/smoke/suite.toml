@@ -2585,3 +2585,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying D-0011, D-0012, docs/decisions/README.md (D-0001..D-0038 index), CONTRIBUTING.md DCO/MPL-2.0 policy, and PHASE2..5_SIGNOFF.md cross-links (testing/phase6/tests/test_decision_index_dco_and_phase_signoffs_parity.py).
+[[test]]
+name = "testing.phase6.decision-index-dco-phase-signoffs-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_decision_index_dco_and_phase_signoffs_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying D-0010, D-0029, KERNEL_CONFIG_PROPOSAL.md, and kernel-references.md against wcos.config and A/B rollback scripts (kernel/systemd-image/tests/test_kernel_config_proposal_and_ab_decisions_parity.py).
+[[test]]
+name = "kernel.config-proposal-ab-decisions-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_kernel_config_proposal_and_ab_decisions_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying COMPATIBILITY_CENTER.md, COMPATIBILITY_STATUS.md, HOW_TO_REPORT_APP_COMPAT.md, and WINE_NTDLL_DIAGNOSIS.md against corpus.toml and compat_center.json (compat/apps/tests/test_compat_center_status_and_reporting_parity.py).
+[[test]]
+name = "compat.compat-center-status-reporting-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_center_status_and_reporting_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying D-0005, D-0008, D-0009, DESKTOP_THEMES.md, and PRODUCT_DIRECTION.md against shell/native/src/*.rs and shell/themes/ (shell/native/tests/test_product_direction_branding_and_core_decisions_parity.py).
+[[test]]
+name = "shell.native.product-direction-branding-core-decisions-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_product_direction_branding_and_core_decisions_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying D-0001..D-0004, D-0007, ENGINE_BROKER_IPC.md, and ENGINE_LOAD_BENCHMARK.md against security/scanner-proto/ and security/rust-verifier/ (security/scanner-proto/tests/test_core_security_decisions_and_ipc_benchmark_parity.py).
+[[test]]
+name = "security.core-decisions-ipc-benchmark-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_core_security_decisions_and_ipc_benchmark_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
