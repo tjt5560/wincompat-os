@@ -52,6 +52,10 @@ MAX_PACK_META_BYTES = 16 * 1024
 MAX_PACK_SIG_BYTES = 1024
 MAX_PACK_RULES_BYTES = 128 << 20  # 128 MiB per PRECOMPILED_RULES_DESIGN.md
 MAX_SKIP_RECORD_BYTES = 4 * 1024
+REQUIRED_MEMFD_SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
+ENGINE_LOAD_BUDGET_MS = 10_000.0       # 10 s trigger/budget per PRECOMPILED_RULES_DESIGN.md
+BROKER_READY_WAIT_MS = 20_000.0        # 20 s broker ready_wait per ENGINE_LOAD_BENCHMARK.md
+BROKER_STARTUP_TIMEOUT_MS = 60_000.0   # 60 s broker startup_timeout per ENGINE_LOAD_BENCHMARK.md
 
 PACK_KEYS = frozenset(
     {
@@ -251,9 +255,13 @@ def build_pack(
     if os.path.islink(out_dir):
         raise PrecompiledRulesError("io", "output directory must not be a symlink")
     os.makedirs(out_dir, mode=0o755, exist_ok=True)
-    # Verify out_dir is a real directory, not a symlink race.
+    # Verify out_dir is a real directory, not a symlink race, and refuse pre-existing target symlinks early.
     dfd = _open_dir_nofollow(out_dir)
     os.close(dfd)
+    for fname in ("rules.bin", "pack.json", "pack.sig"):
+        target = os.path.join(out_dir, fname)
+        if os.path.islink(target):
+            raise PrecompiledRulesError("io", f"refusing to overwrite symlink: {target}")
 
     rules, manifest_bytes, rule_count = compile_source_rules(defs_dir, keys)
     defs_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
@@ -330,7 +338,7 @@ def _parse_pack_json(raw: bytes) -> dict[str, Any]:
         raise PrecompiledRulesError("size_limit", "invalid rules.bin size in pack.json")
     if not isinstance(doc["sha256"], str) or not defs.HEX64_RE.fullmatch(doc["sha256"]):
         raise PrecompiledRulesError("bad_pack", "invalid sha256 in pack.json")
-    if type(doc["rule_count"]) is not int or doc["rule_count"] < 0:
+    if type(doc["rule_count"]) is not int or doc["rule_count"] < 1:
         raise PrecompiledRulesError("bad_pack", "invalid rule_count in pack.json")
     if not isinstance(doc["key_id"], str) or not defs.KEY_ID_RE.fullmatch(doc["key_id"]):
         raise PrecompiledRulesError("bad_pack", "invalid key_id in pack.json")
@@ -344,7 +352,9 @@ def _parse_pack_sig(raw: bytes) -> tuple[str, bytes]:
         line = raw.decode("ascii").strip()
     except UnicodeDecodeError:
         raise PrecompiledRulesError("bad_sig", "pack.sig is not ASCII") from None
-    parts = line.split()
+    if "\n" in line or "\r" in line or "\t" in line:
+        raise PrecompiledRulesError("bad_sig", "malformed multiline or tabbed pack.sig")
+    parts = line.split(" ")
     if len(parts) != 3 or parts[0] != PACK_SIG_MAGIC or not defs.KEY_ID_RE.fullmatch(parts[1]):
         raise PrecompiledRulesError("bad_sig", "malformed pack.sig")
     try:
@@ -380,9 +390,13 @@ def verify_pack_metadata(
     if not defs.ed25519_verify(pub, sig_bytes, PACK_DOMAIN + pack_json_bytes):
         raise PrecompiledRulesError("bad_sig", "pack signature verification failed")
 
+    if not isinstance(expected_defs_sha256, str) or not defs.HEX64_RE.fullmatch(expected_defs_sha256):
+        raise PrecompiledRulesError("mismatch", "invalid expected definitions_sha256")
     if meta["definitions_sha256"] != expected_defs_sha256:
         raise PrecompiledRulesError("mismatch", "pack definitions_sha256 does not match active manifest")
-    yb = expected_yara_build or current_yara_build()
+    yb = expected_yara_build if expected_yara_build is not None else current_yara_build()
+    if not isinstance(yb, str) or not YARA_BUILD_RE.fullmatch(yb):
+        raise PrecompiledRulesError("build_mismatch", "invalid expected yara_build")
     if meta["yara_build"] != yb:
         raise PrecompiledRulesError("build_mismatch", "pack yara_build does not match local libyara")
     return meta
@@ -413,6 +427,10 @@ def copy_rules_to_sealed_memfd(pack_dir: str, meta: dict[str, Any]) -> int:
             raise PrecompiledRulesError("corrupt", "rules.bin is not a regular file")
         if st.st_size > MAX_PACK_RULES_BYTES:
             raise PrecompiledRulesError("size_limit", "rules.bin exceeds max pack size")
+        if st.st_size != expect_size:
+            raise PrecompiledRulesError(
+                "corrupt", f"rules.bin size mismatch before copy: got {st.st_size}, expected {expect_size}"
+            )
 
         mfd = os.memfd_create("wcos-compiled-rules", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         h = hashlib.sha256()
@@ -432,8 +450,8 @@ def copy_rules_to_sealed_memfd(pack_dir: str, meta: dict[str, Any]) -> int:
         if h.hexdigest() != expect_sha:
             raise PrecompiledRulesError("corrupt", "rules.bin SHA-256 mismatch")
 
-        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
-        fcntl.fcntl(mfd, fcntl.F_ADD_SEALS, seals)
+        fcntl.fcntl(mfd, fcntl.F_ADD_SEALS, REQUIRED_MEMFD_SEALS)
+        verify_memfd_seals(mfd)
         os.lseek(mfd, 0, os.SEEK_SET)
         out_fd = mfd
         mfd = -1
@@ -444,8 +462,20 @@ def copy_rules_to_sealed_memfd(pack_dir: str, meta: dict[str, Any]) -> int:
             os.close(mfd)
 
 
+def verify_memfd_seals(mfd: int) -> int:
+    """Verify that mfd carries all REQUIRED_MEMFD_SEALS; fail closed otherwise."""
+    try:
+        applied = fcntl.fcntl(mfd, fcntl.F_GET_SEALS)
+    except OSError as e:
+        raise PrecompiledRulesError("memfd_seal", f"fd is not a sealable memfd: {e.strerror or e}") from None
+    if (applied & REQUIRED_MEMFD_SEALS) != REQUIRED_MEMFD_SEALS:
+        raise PrecompiledRulesError("memfd_seal", f"memfd missing required seals (got 0x{applied:x})")
+    return applied
+
+
 def load_rules_from_memfd(mfd: int, expected_rule_count: int) -> Any:
     """Load YARA rules from a verified, sealed memfd and enforce expected rule_count."""
+    verify_memfd_seals(mfd)
     y = _require_yara()
     os.lseek(mfd, 0, os.SEEK_SET)
     dup_fd = os.dup(mfd)
@@ -618,7 +648,11 @@ class BadPackGuard:
                 return True
             try:
                 st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SKIP_RECORD_BYTES:
+                if (
+                    not stat.S_ISREG(st.st_mode)
+                    or (st.st_mode & 0o022) != 0
+                    or st.st_size > MAX_SKIP_RECORD_BYTES
+                ):
                     return True
                 raw = os.read(fd, MAX_SKIP_RECORD_BYTES + 1)
                 if len(raw) > MAX_SKIP_RECORD_BYTES:
@@ -634,11 +668,22 @@ class BadPackGuard:
             return True
         if not isinstance(doc, dict) or set(doc.keys()) != SKIP_RECORD_KEYS:
             return True
+        # Fail closed on corrupt/wrong-typed/unsupported skip record fields.
+        if (
+            type(doc["format"]) is not int
+            or doc["format"] != 1
+            or not isinstance(doc["pack_sha256"], str)
+            or not defs.HEX64_RE.fullmatch(doc["pack_sha256"])
+            or not isinstance(doc["definitions_sha256"], str)
+            or not defs.HEX64_RE.fullmatch(doc["definitions_sha256"])
+            or not isinstance(doc["yara_build"], str)
+            or not YARA_BUILD_RE.fullmatch(doc["yara_build"])
+        ):
+            return True
         return (
-            doc.get("format") == 1
-            and doc.get("pack_sha256") == pack_sha256
-            and doc.get("definitions_sha256") == defs_sha256
-            and doc.get("yara_build") == yara_build
+            doc["pack_sha256"] == pack_sha256
+            and doc["definitions_sha256"] == defs_sha256
+            and doc["yara_build"] == yara_build
         )
 
     def mark_trying(self, pack_sha256: str, defs_sha256: str, yara_build: str) -> None:
@@ -676,18 +721,25 @@ def load_rules_with_fallback(
     skip_record_path: str | None = None,
     yara_build: str | None = None,
     loader_fn: Callable[[int, int], Any] | None = None,
+    source_compiler_fn: Callable[[str, dict], tuple[Any, bytes, int]] | None = None,
+    budget_ms: float = ENGINE_LOAD_BUDGET_MS,
 ) -> tuple[Any, dict[str, Any]]:
     """Verify definitions, try the optional signed compiled pack, and fail closed to source rules.
 
     Never scans with fewer rules or allows a launch because a pack failed.
+    Records monotonic load-time telemetry (verify_ms, memfd_copy_ms, load_ms, total_ms, within_budget).
     """
+    t_start = time.perf_counter()
     try:
         defs.verify_set(defs_dir, keys)
         manifest_bytes = defs.read_exact(defs_dir, "manifest.json", limit=defs.MAX_MANIFEST)
     except defs.DefinitionsError as e:
         raise PrecompiledRulesError("io", f"definitions verification failed: {e}") from None
     defs_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
-    yb = yara_build or current_yara_build()
+    yb = yara_build if yara_build is not None else current_yara_build()
+    t_defs_done = time.perf_counter()
+    verify_ms = (t_defs_done - t_start) * 1000.0
+    memfd_copy_ms = 0.0
 
     fallback_reason: str | None = None
     if pack_dir is None or not os.path.lexists(pack_dir):
@@ -695,38 +747,61 @@ def load_rules_with_fallback(
     else:
         guard = BadPackGuard(skip_record_path) if skip_record_path else None
         try:
+            t_meta0 = time.perf_counter()
             meta = verify_pack_metadata(pack_dir, keys, defs_sha256, expected_yara_build=yb)
+            verify_ms += (time.perf_counter() - t_meta0) * 1000.0
             if guard is not None:
                 if guard.is_skipped(meta["sha256"], defs_sha256, yb):
                     raise PrecompiledRulesError("skip_record", "pack previously failed to load")
                 guard.mark_trying(meta["sha256"], defs_sha256, yb)
+            t_copy0 = time.perf_counter()
             mfd = copy_rules_to_sealed_memfd(pack_dir, meta)
+            memfd_copy_ms = (time.perf_counter() - t_copy0) * 1000.0
             try:
+                t_load0 = time.perf_counter()
                 load_fn = loader_fn or load_rules_from_memfd
                 rules = load_fn(mfd, meta["rule_count"])
+                load_ms = (time.perf_counter() - t_load0) * 1000.0
             finally:
                 os.close(mfd)
             if guard is not None:
                 guard.clear()
+            total_ms = (time.perf_counter() - t_start) * 1000.0
             return rules, {
                 "source": "precompiled",
                 "rule_count": meta["rule_count"],
                 "pack_sha256": meta["sha256"],
                 "definitions_sha256": defs_sha256,
                 "yara_build": yb,
+                "verify_ms": round(verify_ms, 3),
+                "memfd_copy_ms": round(memfd_copy_ms, 3),
+                "load_ms": round(load_ms, 3),
+                "total_ms": round(total_ms, 3),
+                "budget_ms": float(budget_ms),
+                "within_budget": total_ms <= float(budget_ms),
             }
         except PrecompiledRulesError as e:
             fallback_reason = e.code
         except Exception:
             fallback_reason = "loader_exception"
 
-    rules, _, rule_count = compile_source_rules(defs_dir, keys)
+    t_src0 = time.perf_counter()
+    compiler = source_compiler_fn or compile_source_rules
+    rules, _, rule_count = compiler(defs_dir, keys)
+    load_ms = (time.perf_counter() - t_src0) * 1000.0
+    total_ms = (time.perf_counter() - t_start) * 1000.0
     return rules, {
         "source": "source_fallback",
         "fallback_reason": fallback_reason,
         "rule_count": rule_count,
         "definitions_sha256": defs_sha256,
         "yara_build": yb,
+        "verify_ms": round(verify_ms, 3),
+        "memfd_copy_ms": round(memfd_copy_ms, 3),
+        "load_ms": round(load_ms, 3),
+        "total_ms": round(total_ms, 3),
+        "budget_ms": float(budget_ms),
+        "within_budget": total_ms <= float(budget_ms),
     }
 
 
@@ -767,7 +842,9 @@ def load_store_rules_with_fallback(
     pack_dir: str | None = None,
     skip_record_path: str | None = None,
     yara_build: str | None = None,
-    loader_fn: Callable[[int], Any] | None = None,
+    loader_fn: Callable[[int, int], Any] | None = None,
+    source_compiler_fn: Callable[[str, dict], tuple[Any, bytes, int]] | None = None,
+    budget_ms: float = ENGINE_LOAD_BUDGET_MS,
     now: Callable[[], float] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Resolve the verified active DefinitionStore slot and load rules via precompiled pack or source fallback."""
@@ -780,6 +857,8 @@ def load_store_rules_with_fallback(
         skip_record_path=skip_record_path,
         yara_build=yara_build,
         loader_fn=loader_fn,
+        source_compiler_fn=source_compiler_fn,
+        budget_ms=budget_ms,
     )
     info = dict(info)
     info["slot"] = active["slot"]

@@ -1,7 +1,9 @@
 # Precompiled YARA rules: design note
 
-Status, 2026-12-22: **approved as a design only. No product code exists.** Build it only once a full-size rule set exists
-and the engine takes more than 10 s to start with it, measured in the WCOS guest.
+Status, 2026-12-24: **implemented and hardened (`security/scanner-proto/precompiled_rules.py`, wired fail-closed into
+`wcos_scan.py`, `engine_worker.py`, and `wcos_dbus.py`).** Optional at runtime: when no signed pack is present or any
+check fails, the engine compiles signed source rules with `includes=False`. Full-size (>10 s guest start) rule packs
+remain gated on real publisher keys and update hosting ([DEFINITIONS_UPDATE.md](DEFINITIONS_UPDATE.md), section 6).
 
 ## Why
 
@@ -120,3 +122,11 @@ The real signing key and update hosting are still open
 The source loader used to accept YARA's `include`, so a signed rule file could load content from outside the signed set.
 Rules now compile with `includes=False`: an update containing an `include` is rejected and the old set stays. A compiled
 pack must be built the same way.
+
+## Hardening & load-time invariants enforced in code
+
+- `pack.json` rejects `rule_count < 1`, duplicate keys, lone surrogates, unknown/missing keys, and sizes above 128 MiB.
+- `pack.sig` rejects non-ASCII, embedded newlines/tabs, non-canonical spacing, key ID mismatches, and non-64-byte Ed25519 signatures.
+- `copy_rules_to_sealed_memfd()` pre-checks `st_size == size` before `memfd_create()`, re-verifies exact byte count and SHA-256 on the copied bytes, applies `F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`, and confirms the seals with `F_GET_SEALS` (`verify_memfd_seals()`).
+- `BadPackGuard.is_skipped()` fails closed (`True`) on unreadable, symlinked, group/world-writable (`mode & 0o022`), truncated/oversized, wrong-typed (`format` not exact `int == 1`), or malformed-hash skip records.
+- `load_rules_with_fallback()` reports monotonic millisecond timings (`verify_ms`, `memfd_copy_ms`, `load_ms`, `total_ms`) against `ENGINE_LOAD_BUDGET_MS` (10,000 ms) so load-time regressions surface immediately in tests and diagnostics.

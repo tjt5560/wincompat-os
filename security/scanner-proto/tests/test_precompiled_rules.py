@@ -64,6 +64,7 @@ def _match_names(rules, blob: bytes) -> list[str]:
     return sorted(m.rule for m in rules.match(data=blob))
 
 
+@unittest.skipUnless(pr.yara is not None, "yara-python not installed on this host")
 class PrecompiledRulesTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="wcos-precomp-")
@@ -1196,6 +1197,372 @@ class PrecompiledRulesTests(unittest.TestCase):
             self.assertTrue(os.path.exists(skip_path))
         finally:
             svc.engine.close()
+
+
+class PrecompiledRulesHardeningAndLoadTimeTests(unittest.TestCase):
+    """Host-only fail-closed corruption-rejection, sealed-memfd, BadPackGuard, and load-time tests.
+
+    Runs on every host without requiring yara-python, using real Ed25519 keys, real signed
+    definition sets, real kernel memfd sealing, and real disk-backed BadPackGuard records.
+    """
+
+    YARA_BUILD = "x86_64:" + ("a" * 64)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="wcos-precomp-hard-")
+        self.sk = fx.TestKey(use_openssl=True)
+        self.keys_dir = os.path.join(self.tmp, "keys")
+        self.sk.write_pub(self.keys_dir)
+        self.keys = defs.load_keys(self.keys_dir)
+        self.defs_dir = _write_signed_defs(self.tmp, self.sk, seq=1)
+        self.pack_dir = os.path.join(self.tmp, "pack")
+        os.mkdir(self.pack_dir)
+        self.manifest_bytes = defs.read_exact(self.defs_dir, "manifest.json", limit=defs.MAX_MANIFEST)
+        self.defs_sha256 = hashlib.sha256(self.manifest_bytes).hexdigest()
+
+    def tearDown(self):
+        self.sk.cleanup()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write_signed_pack(
+        self,
+        pack_dir: str,
+        rules_bytes: bytes,
+        *,
+        rule_count: int = 3,
+        key: fx.TestKey | None = None,
+        defs_sha256: str | None = None,
+        yara_build: str | None = None,
+        domain: bytes = pr.PACK_DOMAIN,
+    ) -> dict:
+        os.makedirs(pack_dir, exist_ok=True)
+        signer = key or self.sk
+        meta = {
+            "format": pr.PACK_FORMAT,
+            "type": pr.PACK_TYPE,
+            "definitions_sha256": defs_sha256 if defs_sha256 is not None else self.defs_sha256,
+            "yara_build": yara_build if yara_build is not None else self.YARA_BUILD,
+            "size": len(rules_bytes),
+            "sha256": hashlib.sha256(rules_bytes).hexdigest(),
+            "rule_count": rule_count,
+            "key_id": signer.key_id,
+        }
+        pack_json = (json.dumps(meta, indent=1, sort_keys=True) + "\n").encode("utf-8")
+        sig = signer.sign(domain + pack_json)
+        pack_sig = f"{pr.PACK_SIG_MAGIC} {signer.key_id} {base64.b64encode(sig).decode('ascii')}\n".encode("ascii")
+        pathlib.Path(pack_dir, "rules.bin").write_bytes(rules_bytes)
+        pathlib.Path(pack_dir, "pack.json").write_bytes(pack_json)
+        pathlib.Path(pack_dir, "pack.sig").write_bytes(pack_sig)
+        return meta
+
+    def _fake_source_compiler(self, defs_dir: str, keys: dict):
+        defs.verify_set(defs_dir, keys)
+        mb = defs.read_exact(defs_dir, "manifest.json", limit=defs.MAX_MANIFEST)
+        return ("source-rules-obj", mb, 3)
+
+    def test_pack_json_rejects_zero_rule_count_and_strict_sig_whitespace(self):
+        meta = self._write_signed_pack(self.pack_dir, b"YARA\x14synthetic-bytecode-payload", rule_count=3)
+        for bad_rc in (0, -1, True, False, "3"):
+            bad = dict(meta, rule_count=bad_rc)
+            with self.assertRaises(pr.PrecompiledRulesError) as cm:
+                pr._parse_pack_json(json.dumps(bad).encode("utf-8"))
+            self.assertEqual(cm.exception.code, "bad_pack")
+
+        good_b64 = base64.b64encode(b"x" * 64).decode("ascii")
+        for bad_sig in (
+            f"{pr.PACK_SIG_MAGIC}\t{self.sk.key_id} {good_b64}\n".encode("ascii"),
+            f"{pr.PACK_SIG_MAGIC}  {self.sk.key_id} {good_b64}\n".encode("ascii"),
+            f"{pr.PACK_SIG_MAGIC} {self.sk.key_id} {good_b64}\nextra\n".encode("ascii"),
+            f"{pr.PACK_SIG_MAGIC} {self.sk.key_id}\r{good_b64}\n".encode("ascii"),
+        ):
+            with self.assertRaises(pr.PrecompiledRulesError) as cm:
+                pr._parse_pack_sig(bad_sig)
+            self.assertEqual(cm.exception.code, "bad_sig")
+
+    def test_verify_pack_metadata_rejects_invalid_expected_inputs_domain_and_revoked_key(self):
+        self._write_signed_pack(self.pack_dir, b"YARA\x14valid-payload")
+
+        # Invalid expected_defs_sha256 and expected_yara_build fail closed.
+        with self.assertRaises(pr.PrecompiledRulesError) as cm1:
+            pr.verify_pack_metadata(self.pack_dir, self.keys, "not-a-hex-sha", expected_yara_build=self.YARA_BUILD)
+        self.assertEqual(cm1.exception.code, "mismatch")
+
+        with self.assertRaises(pr.PrecompiledRulesError) as cm2:
+            pr.verify_pack_metadata(self.pack_dir, self.keys, self.defs_sha256, expected_yara_build="bad-build")
+        self.assertEqual(cm2.exception.code, "build_mismatch")
+
+        # Revoked/empty key store fails closed.
+        with self.assertRaises(pr.PrecompiledRulesError) as cm3:
+            pr.verify_pack_metadata(self.pack_dir, {}, self.defs_sha256, expected_yara_build=self.YARA_BUILD)
+        self.assertEqual(cm3.exception.code, "unknown_key")
+
+        # Signature made with definitions domain prefix cannot verify as a compiled pack.
+        bad_dom = os.path.join(self.tmp, "pack-wrong-domain")
+        self._write_signed_pack(bad_dom, b"YARA\x14valid-payload", domain=defs.DOMAIN)
+        with self.assertRaises(pr.PrecompiledRulesError) as cm4:
+            pr.verify_pack_metadata(bad_dom, self.keys, self.defs_sha256, expected_yara_build=self.YARA_BUILD)
+        self.assertEqual(cm4.exception.code, "bad_sig")
+
+    def test_cut_short_bit_flipped_and_oversized_rules_bin_rejected_before_loader_no_fd_leak(self):
+        payload = b"YARA\x14" + bytes(range(256)) * 16
+        self._write_signed_pack(self.pack_dir, payload)
+        rb_path = pathlib.Path(self.pack_dir, "rules.bin")
+        before_fds = set(os.listdir("/proc/self/fd"))
+        spy_loader = mock.Mock(side_effect=AssertionError("corrupt pack must never reach loader"))
+
+        # 1. Cut short across boundary lengths (empty, 1 byte, half, -1 byte).
+        for cut in (0, 1, len(payload) // 2, len(payload) - 1):
+            rb_path.write_bytes(payload[:cut])
+            rules, info = pr.load_rules_with_fallback(
+                self.defs_dir,
+                self.keys,
+                pack_dir=self.pack_dir,
+                yara_build=self.YARA_BUILD,
+                loader_fn=spy_loader,
+                source_compiler_fn=self._fake_source_compiler,
+            )
+            self.assertEqual(rules, "source-rules-obj")
+            self.assertEqual(info["source"], "source_fallback")
+            self.assertEqual(info["fallback_reason"], "corrupt")
+            self.assertEqual(spy_loader.call_count, 0)
+
+        # 2. Single-bit flips at start, middle, and end.
+        for pos in (0, len(payload) // 2, len(payload) - 1):
+            flipped = bytearray(payload)
+            flipped[pos] ^= 0x01
+            rb_path.write_bytes(bytes(flipped))
+            _, info = pr.load_rules_with_fallback(
+                self.defs_dir,
+                self.keys,
+                pack_dir=self.pack_dir,
+                yara_build=self.YARA_BUILD,
+                loader_fn=spy_loader,
+                source_compiler_fn=self._fake_source_compiler,
+            )
+            self.assertEqual(info["source"], "source_fallback")
+            self.assertEqual(info["fallback_reason"], "corrupt")
+            self.assertEqual(spy_loader.call_count, 0)
+
+        # 3. Extra trailing byte (larger than declared size).
+        rb_path.write_bytes(payload + b"\x00")
+        _, info_over = pr.load_rules_with_fallback(
+            self.defs_dir,
+            self.keys,
+            pack_dir=self.pack_dir,
+            yara_build=self.YARA_BUILD,
+            loader_fn=spy_loader,
+            source_compiler_fn=self._fake_source_compiler,
+        )
+        self.assertEqual(info_over["source"], "source_fallback")
+        self.assertEqual(info_over["fallback_reason"], "corrupt")
+        self.assertEqual(spy_loader.call_count, 0)
+
+        # 4. Sparse file exceeding MAX_PACK_RULES_BYTES rejected before memfd allocation.
+        with open(rb_path, "wb") as fh:
+            fh.truncate(pr.MAX_PACK_RULES_BYTES + 4096)
+        meta = pr.verify_pack_metadata(self.pack_dir, self.keys, self.defs_sha256, expected_yara_build=self.YARA_BUILD)
+        with self.assertRaises(pr.PrecompiledRulesError) as cm_big:
+            pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        self.assertEqual(cm_big.exception.code, "size_limit")
+
+        self.assertEqual(set(os.listdir("/proc/self/fd")), before_fds)
+
+    def test_sealed_memfd_immutability_and_unsealed_fd_rejection(self):
+        payload = b"YARA\x14sealed-bytes-" + (b"Z" * 1024)
+        meta = self._write_signed_pack(self.pack_dir, payload)
+        mfd = pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        try:
+            seals = pr.verify_memfd_seals(mfd)
+            self.assertEqual(seals & pr.REQUIRED_MEMFD_SEALS, pr.REQUIRED_MEMFD_SEALS)
+            # Attempting to write to the sealed memfd must fail with PermissionError (EPERM).
+            with self.assertRaises(PermissionError):
+                os.write(mfd, b"X")
+            # Swapping rules.bin on disk after copy does not alter the sealed memfd contents.
+            pathlib.Path(self.pack_dir, "rules.bin").write_bytes(b"TAMPERED_ON_DISK")
+            os.lseek(mfd, 0, os.SEEK_SET)
+            self.assertEqual(os.read(mfd, len(payload) + 16), payload)
+        finally:
+            os.close(mfd)
+
+        # Unsealed memfd must be rejected by verify_memfd_seals and load_rules_from_memfd.
+        unsealed = os.memfd_create("wcos-unsealed-test", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        try:
+            os.write(unsealed, payload)
+            with self.assertRaises(pr.PrecompiledRulesError) as cm:
+                pr.verify_memfd_seals(unsealed)
+            self.assertEqual(cm.exception.code, "memfd_seal")
+            with self.assertRaises(pr.PrecompiledRulesError) as cm2:
+                pr.load_rules_from_memfd(unsealed, 3)
+            self.assertEqual(cm2.exception.code, "memfd_seal")
+        finally:
+            os.close(unsealed)
+
+        # Regular file fd is also rejected by verify_memfd_seals.
+        reg_path = os.path.join(self.tmp, "regular.bin")
+        pathlib.Path(reg_path).write_bytes(payload)
+        rfd = os.open(reg_path, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            with self.assertRaises(pr.PrecompiledRulesError) as cm3:
+                pr.verify_memfd_seals(rfd)
+            self.assertEqual(cm3.exception.code, "memfd_seal")
+        finally:
+            os.close(rfd)
+
+    def test_symlinks_and_fifo_rejected_and_build_pack_fails_fast_on_target_symlinks(self):
+        payload = b"YARA\x14fifo-symlink-test"
+        meta = self._write_signed_pack(self.pack_dir, payload)
+
+        # Symlinked rules.bin refused.
+        victim = os.path.join(self.tmp, "victim.bin")
+        pathlib.Path(victim).write_bytes(payload)
+        os.unlink(os.path.join(self.pack_dir, "rules.bin"))
+        os.symlink(victim, os.path.join(self.pack_dir, "rules.bin"))
+        with self.assertRaises(pr.PrecompiledRulesError) as cm_sym:
+            pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        self.assertEqual(cm_sym.exception.code, "io")
+
+        # FIFO rules.bin refused without blocking.
+        os.unlink(os.path.join(self.pack_dir, "rules.bin"))
+        os.mkfifo(os.path.join(self.pack_dir, "rules.bin"))
+        with self.assertRaises(pr.PrecompiledRulesError) as cm_fifo:
+            pr.copy_rules_to_sealed_memfd(self.pack_dir, meta)
+        self.assertIn(cm_fifo.exception.code, ("corrupt", "io"))
+
+        # build_pack refuses symlinked out_dir and symlinked target files before compile_source_rules.
+        link_out = os.path.join(self.tmp, "link_out")
+        os.symlink(self.pack_dir, link_out)
+        with self.assertRaises(pr.PrecompiledRulesError) as cm_out:
+            pr.build_pack(self.defs_dir, link_out, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        self.assertEqual(cm_out.exception.code, "io")
+
+        out2 = os.path.join(self.tmp, "out2")
+        os.mkdir(out2)
+        os.symlink(victim, os.path.join(out2, "rules.bin"))
+        with self.assertRaises(pr.PrecompiledRulesError) as cm_target:
+            pr.build_pack(self.defs_dir, out2, key_id=self.sk.key_id, sign_fn=self.sk.sign, keys=self.keys)
+        self.assertEqual(cm_target.exception.code, "io")
+
+    def test_bad_pack_guard_fails_closed_on_corrupt_schema_types_and_writable_permissions(self):
+        rec = os.path.join(self.tmp, "skip.json")
+        guard = pr.BadPackGuard(rec)
+        p_sha = "1" * 64
+        d_sha = "2" * 64
+        yb = self.YARA_BUILD
+
+        self.assertFalse(guard.is_skipped(p_sha, d_sha, yb))
+        guard.mark_trying(p_sha, d_sha, yb)
+        self.assertTrue(guard.is_skipped(p_sha, d_sha, yb))
+        self.assertFalse(guard.is_skipped("3" * 64, d_sha, yb))
+        guard.clear()
+        self.assertFalse(guard.is_skipped(p_sha, d_sha, yb))
+
+        # Corrupt / wrong-typed / unsupported-version skip records must fail closed (True).
+        bad_records = [
+            {"format": True, "pack_sha256": p_sha, "definitions_sha256": d_sha, "yara_build": yb},
+            {"format": 2, "pack_sha256": p_sha, "definitions_sha256": d_sha, "yara_build": yb},
+            {"format": 1, "pack_sha256": "not-hex", "definitions_sha256": d_sha, "yara_build": yb},
+            {"format": 1, "pack_sha256": p_sha, "definitions_sha256": "short", "yara_build": yb},
+            {"format": 1, "pack_sha256": p_sha, "definitions_sha256": d_sha, "yara_build": "bad"},
+        ]
+        for bad in bad_records:
+            pathlib.Path(rec).write_text(json.dumps(bad), encoding="utf-8")
+            os.chmod(rec, 0o600)
+            self.assertTrue(guard.is_skipped(p_sha, d_sha, yb), f"expected fail-closed True for {bad}")
+
+        # Group/world-writable skip record must fail closed (True).
+        guard.mark_trying("9" * 64, d_sha, yb)
+        os.chmod(rec, 0o666)
+        self.assertTrue(guard.is_skipped(p_sha, d_sha, yb))
+
+    def test_load_rules_with_fallback_crash_skip_and_load_time_budget_telemetry(self):
+        # 4 MiB synthetic pack verifies fast copy+SHA-256+memfd-seal load-time well under 10 s budget.
+        large_payload = b"YARA\x14" + (b"\xab\xcd\xef\x01" * (1 << 20))
+        self._write_signed_pack(self.pack_dir, large_payload, rule_count=5000)
+        skip_path = os.path.join(self.tmp, "compiled-pack-skip.json")
+
+        def ok_loader(mfd: int, expected_count: int):
+            pr.verify_memfd_seals(mfd)
+            self.assertEqual(expected_count, 5000)
+            return ("precompiled-rules-obj", expected_count)
+
+        rules, info = pr.load_rules_with_fallback(
+            self.defs_dir,
+            self.keys,
+            pack_dir=self.pack_dir,
+            skip_record_path=skip_path,
+            yara_build=self.YARA_BUILD,
+            loader_fn=ok_loader,
+            source_compiler_fn=self._fake_source_compiler,
+        )
+        self.assertEqual(rules, ("precompiled-rules-obj", 5000))
+        self.assertEqual(info["source"], "precompiled")
+        self.assertEqual(info["rule_count"], 5000)
+        self.assertEqual(info["budget_ms"], pr.ENGINE_LOAD_BUDGET_MS)
+        self.assertTrue(info["within_budget"])
+        for k in ("verify_ms", "memfd_copy_ms", "load_ms", "total_ms"):
+            self.assertIsInstance(info[k], float)
+            self.assertGreaterEqual(info[k], 0.0)
+        self.assertLess(info["total_ms"], 5000.0)
+        self.assertFalse(os.path.exists(skip_path))
+
+        # Tight budget (0.001 ms) flags within_budget=False while still succeeding cleanly.
+        _, info_tight = pr.load_rules_with_fallback(
+            self.defs_dir,
+            self.keys,
+            pack_dir=self.pack_dir,
+            skip_record_path=skip_path,
+            yara_build=self.YARA_BUILD,
+            loader_fn=ok_loader,
+            source_compiler_fn=self._fake_source_compiler,
+            budget_ms=0.0001,
+        )
+        self.assertFalse(info_tight["within_budget"])
+
+        # Loader crash leaves persistent skip record; second start skips pack without calling loader.
+        crash_loader = mock.Mock(side_effect=RuntimeError("simulated yara crash"))
+        _, info_crash = pr.load_rules_with_fallback(
+            self.defs_dir,
+            self.keys,
+            pack_dir=self.pack_dir,
+            skip_record_path=skip_path,
+            yara_build=self.YARA_BUILD,
+            loader_fn=crash_loader,
+            source_compiler_fn=self._fake_source_compiler,
+        )
+        self.assertEqual(info_crash["source"], "source_fallback")
+        self.assertEqual(info_crash["fallback_reason"], "loader_exception")
+        self.assertTrue(os.path.exists(skip_path))
+        self.assertEqual(crash_loader.call_count, 1)
+
+        spy_second = mock.Mock(side_effect=AssertionError("skipped pack must not invoke loader"))
+        _, info_skip = pr.load_rules_with_fallback(
+            self.defs_dir,
+            self.keys,
+            pack_dir=self.pack_dir,
+            skip_record_path=skip_path,
+            yara_build=self.YARA_BUILD,
+            loader_fn=spy_second,
+            source_compiler_fn=self._fake_source_compiler,
+        )
+        self.assertEqual(info_skip["source"], "source_fallback")
+        self.assertEqual(info_skip["fallback_reason"], "skip_record")
+        self.assertEqual(spy_second.call_count, 0)
+        self.assertTrue(info_skip["within_budget"])
+
+        # Unverified definitions fail closed and never invoke loader or source compiler.
+        pathlib.Path(self.defs_dir, "manifest.sig").write_bytes(b"corrupt\n")
+        spy_src = mock.Mock(side_effect=AssertionError("unverified defs must not reach compiler"))
+        with self.assertRaises(pr.PrecompiledRulesError) as cm_defs:
+            pr.load_rules_with_fallback(
+                self.defs_dir,
+                self.keys,
+                pack_dir=self.pack_dir,
+                yara_build=self.YARA_BUILD,
+                loader_fn=spy_second,
+                source_compiler_fn=spy_src,
+            )
+        self.assertEqual(cm_defs.exception.code, "io")
+        self.assertEqual(spy_src.call_count, 0)
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
