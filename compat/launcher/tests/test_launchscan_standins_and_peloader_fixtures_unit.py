@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Host-only unit/contract tests for launch-scan stand-in scripts, win32.h, and PE loader fixtures.
+
+Covers:
+  - compat/launcher/guest/launch-scan-units/usr/libexec/wcos-launchscan/standin-wine
+  - compat/launcher/guest/launch-scan-units/usr/libexec/wcos-launchscan/standin-wineserver
+  - compat/peloader/src/win32.h (and ABI parity with win32.c)
+  - compat/peloader/fixtures/src/{hello_crt.c,hello_min.c,msgbox.c,unimpl.c}
+
+Zero network, no QEMU, <1 s.
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+STANDIN_DIR = (
+    REPO
+    / "compat"
+    / "launcher"
+    / "guest"
+    / "launch-scan-units"
+    / "usr"
+    / "libexec"
+    / "wcos-launchscan"
+)
+STANDIN_WINE = STANDIN_DIR / "standin-wine"
+STANDIN_WINESERVER = STANDIN_DIR / "standin-wineserver"
+WIN32_H = REPO / "compat" / "peloader" / "src" / "win32.h"
+WIN32_C = REPO / "compat" / "peloader" / "src" / "win32.c"
+FIXTURES_DIR = REPO / "compat" / "peloader" / "fixtures"
+FIXTURES_SRC = FIXTURES_DIR / "src"
+FIXTURES_BIN = FIXTURES_DIR / "bin"
+FIXTURES_MAKE = FIXTURES_DIR / "Makefile"
+
+FORBIDDEN_NET_MODULES = frozenset(
+    {
+        "socket",
+        "urllib",
+        "http",
+        "requests",
+        "ftplib",
+        "smtplib",
+        "ssl",
+        "aiohttp",
+        "httpx",
+        "xmlrpc",
+    }
+)
+
+FORBIDDEN_SHELL_AND_C_NET_TOKENS = (
+    "curl",
+    "wget",
+    "netcat",
+    "socat",
+    "http://",
+    "https://",
+    "winsock",
+    "ws2_32",
+    "wininet",
+    "winhttp",
+    "sys/socket.h",
+    "netdb.h",
+    "arpa/inet.h",
+)
+
+
+def _is_executable(path: Path) -> bool:
+    return bool(path.stat().st_mode & stat.S_IXUSR)
+
+
+class TestLaunchScanStandinsAndPeloaderFixtures(unittest.TestCase):
+    def test_standin_wine_syntax_and_behavior(self) -> None:
+        self.assertTrue(STANDIN_WINE.is_file(), f"missing {STANDIN_WINE}")
+        self.assertTrue(_is_executable(STANDIN_WINE), "standin-wine must be executable")
+        src = STANDIN_WINE.read_text(encoding="utf-8")
+        self.assertTrue(src.startswith("#!/bin/sh\n"))
+        self.assertIn("SPDX-License-Identifier: MPL-2.0", src)
+        self.assertIn("TEST ONLY", src)
+
+        syntax = subprocess.run(
+            ["sh", "-n", str(STANDIN_WINE)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        # Invoke with a representative Windows path and extra args.
+        exe_arg = "/tmp/wcos-demo-app.exe"
+        res = subprocess.run(
+            [str(STANDIN_WINE), exe_arg, "--flag", "value"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, "")
+        line = res.stdout.strip()
+        self.assertTrue(line.startswith("WCOS-LAUNCHSCAN-APP: started "), line)
+        self.assertIn(f"uid={os.getuid()}", line)
+        self.assertIn("cgroup=", line)
+        self.assertTrue(line.endswith(f"exe={exe_arg}"), line)
+
+        # Invoke with no arguments: still exits 0 and emits empty exe=.
+        res_empty = subprocess.run(
+            [str(STANDIN_WINE)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_empty.returncode, 0, res_empty.stderr)
+        self.assertEqual(res_empty.stderr, "")
+        self.assertTrue(res_empty.stdout.strip().endswith("exe="), res_empty.stdout)
+
+    def test_standin_wineserver_syntax_and_behavior(self) -> None:
+        self.assertTrue(STANDIN_WINESERVER.is_file(), f"missing {STANDIN_WINESERVER}")
+        self.assertTrue(
+            _is_executable(STANDIN_WINESERVER), "standin-wineserver must be executable"
+        )
+        src = STANDIN_WINESERVER.read_text(encoding="utf-8")
+        self.assertTrue(src.startswith("#!/bin/sh\n"))
+        self.assertIn("SPDX-License-Identifier: MPL-2.0", src)
+        self.assertIn("TEST ONLY", src)
+        self.assertIn("sleep 900", src)
+
+        syntax = subprocess.run(
+            ["sh", "-n", str(STANDIN_WINESERVER)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        # Prepend a temporary mock `sleep` on PATH so no real `sleep 900` lingers.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            marker = tmp_path / "sleep_args.txt"
+            mock_sleep = tmp_path / "sleep"
+            mock_sleep.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{marker}\"\nexit 0\n",
+                encoding="utf-8",
+            )
+            mock_sleep.chmod(0o755)
+
+            env = dict(os.environ)
+            env["PATH"] = f"{tmp_path}:{env.get('PATH', '/usr/bin:/bin')}"
+
+            res = subprocess.run(
+                [str(STANDIN_WINESERVER), "-p"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "")
+            self.assertEqual(res.stderr, "")
+
+            # Backgrounded mock `sleep` writes the marker almost instantaneously.
+            deadline = time.monotonic() + 2.0
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(marker.exists(), "standin-wineserver did not invoke sleep")
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), "900")
+
+    def test_win32_h_header_and_abi_contract(self) -> None:
+        self.assertTrue(WIN32_H.is_file(), f"missing {WIN32_H}")
+        self.assertTrue(WIN32_C.is_file(), f"missing {WIN32_C}")
+
+        hdr = WIN32_H.read_text(encoding="utf-8")
+        impl = WIN32_C.read_text(encoding="utf-8")
+
+        self.assertIn("SPDX-License-Identifier: MPL-2.0", hdr)
+        self.assertIn("#ifndef WCOS_WIN32_H", hdr)
+        self.assertIn("#define WCOS_WIN32_H", hdr)
+        self.assertIn("#include <stdint.h>", hdr)
+        self.assertIn("#endif", hdr)
+
+        expected_decls = (
+            "void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal);",
+            "void *win32_unimplemented_stub(void);",
+            "int win32_run_exe(void *entry, const char *cmdline);",
+            "int win32_export_count(void);",
+            "const char *win32_export_name(int i, const char **dll);",
+        )
+        for decl in expected_decls:
+            self.assertIn(decl, hdr, f"missing declaration in win32.h: {decl}")
+            # Verify the matching definition signature exists in win32.c.
+            self.assertIn(decl[:-1], impl, f"missing definition in win32.c: {decl[:-1]}")
+
+        # ABI contract in win32.c: Microsoft x64 calling convention and trap exit code 3.
+        self.assertIn("__attribute__((ms_abi))", impl)
+        self.assertIn("g_exit_code = 3;", impl)
+        exports = re.findall(r'\{"([^"]+\.dll)",\s*"([^"]+)",', impl)
+        self.assertEqual(len(exports), 14, f"unexpected export count: {exports}")
+        export_pairs = set(exports)
+        for needed in (
+            ("kernel32.dll", "GetStdHandle"),
+            ("kernel32.dll", "WriteFile"),
+            ("kernel32.dll", "lstrlenA"),
+            ("kernel32.dll", "ExitProcess"),
+            ("user32.dll", "MessageBoxA"),
+        ):
+            self.assertIn(needed, export_pairs)
+        # `Beep` is deliberately absent so unimpl.c exercises the trap stub.
+        self.assertNotIn(("kernel32.dll", "Beep"), export_pairs)
+
+        # Standalone C11 header syntax check when gcc is present on the host.
+        gcc = shutil.which("gcc")
+        if gcc:
+            chk = subprocess.run(
+                [
+                    gcc,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-fsyntax-only",
+                    f"-I{WIN32_H.parent}",
+                    "-x",
+                    "c",
+                    "-",
+                ],
+                input='#include "win32.h"\n',
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+
+    def test_peloader_fixture_sources_and_binaries_contract(self) -> None:
+        fixture_specs = {
+            "hello_crt.c": (
+                "#include <stdio.h>",
+                "int main(int argc, char **argv)",
+                "printf(",
+                "return 0;",
+            ),
+            "hello_min.c": (
+                "#include <windows.h>",
+                "const char *lines[]",
+                "void __stdcall start(void)",
+                "GetStdHandle(STD_OUTPUT_HANDLE)",
+                "WriteFile(",
+                "lstrlenA(",
+                "ExitProcess(42);",
+            ),
+            "msgbox.c": (
+                "#include <windows.h>",
+                "void __stdcall start(void)",
+                "MessageBoxA(",
+                "MB_OK",
+                "IDOK",
+                "ExitProcess(",
+            ),
+            "unimpl.c": (
+                "#include <windows.h>",
+                "void __stdcall start(void)",
+                "Beep(440, 10);",
+                "ExitProcess(0);",
+            ),
+        }
+
+        makefile_text = FIXTURES_MAKE.read_text(encoding="utf-8")
+        for filename, tokens in fixture_specs.items():
+            path = FIXTURES_SRC / filename
+            self.assertTrue(path.is_file(), f"missing fixture source {path}")
+            src = path.read_text(encoding="utf-8")
+            self.assertIn("SPDX-License-Identifier: MPL-2.0", src, filename)
+            for tok in tokens:
+                self.assertIn(tok, src, f"{filename} missing {tok!r}")
+            self.assertIn(f"src/{filename}", makefile_text)
+
+        expected_bins = (
+            "hello_min.exe",
+            "msgbox.exe",
+            "unimpl.exe",
+            "hello_crt.exe",
+            "hello_crt32.exe",
+        )
+        for exe_name in expected_bins:
+            self.assertIn(f"bin/{exe_name}", makefile_text)
+            exe_path = FIXTURES_BIN / exe_name
+            self.assertTrue(exe_path.is_file(), f"missing fixture binary {exe_path}")
+            data = exe_path.read_bytes()
+            self.assertGreater(len(data), 64, exe_name)
+            self.assertEqual(data[:2], b"MZ", f"{exe_name} does not start with MZ header")
+
+    def test_zero_network_invariants(self) -> None:
+        # AST check on this test module itself.
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".")[0]
+                    self.assertNotIn(root, FORBIDDEN_NET_MODULES)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                root = node.module.split(".")[0]
+                self.assertNotIn(root, FORBIDDEN_NET_MODULES)
+
+        # Static zero-network scan across all 7 covered targets.
+        targets = (
+            STANDIN_WINE,
+            STANDIN_WINESERVER,
+            WIN32_H,
+            FIXTURES_SRC / "hello_crt.c",
+            FIXTURES_SRC / "hello_min.c",
+            FIXTURES_SRC / "msgbox.c",
+            FIXTURES_SRC / "unimpl.c",
+        )
+        for path in targets:
+            lower = path.read_text(encoding="utf-8").lower()
+            for tok in FORBIDDEN_SHELL_AND_C_NET_TOKENS:
+                self.assertNotIn(tok, lower, f"unexpected network token {tok!r} in {path}")
+
+
+if __name__ == "__main__":
+    unittest.main()
