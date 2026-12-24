@@ -2125,3 +2125,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only unit tests for fresh-install privacy defaults, deny-inbound/allow-outbound quiet firewall, and non-nagging dismissed security notices (security/scanner-proto/tests/test_privacy_defaults_and_firewall_quiet.py).
+[[test]]
+name = "security.privacy-defaults-firewall-quiet-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_privacy_defaults_and_firewall_quiet.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only tests for installer progressive disclosure (<=6 clicks default path + Custom partitioning) and plain-language actionable error/recovery screens (testing/phase6/tests/test_installer_progressive_disclosure_and_errors.py).
+[[test]]
+name = "testing.phase6.installer-progressive-disclosure-errors-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_installer_progressive_disclosure_and_errors.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
