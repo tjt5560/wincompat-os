@@ -298,6 +298,8 @@ KNOWN_WINE_IMPORT_GAPS: tuple[dict[str, Any], ...] = (
     {
         "gap_id": "GAP-001",
         "dlls": frozenset({"icuuc.dll", "icuin.dll", "icu.dll"}),
+        "exit_codes": frozenset({53}),
+        "keywords": ("qt6core.dll", "error_mod_not_found", "exit code 53", "exit 53"),
         "summary": "Missing ICU runtime DLLs in Wine 10.0 (Qt6 Windows builds)",
         "warning": (
             "Wine 10.0 on WCOS does not ship icuuc.dll, icuin.dll, or icu.dll yet (GAP-001). "
@@ -373,6 +375,44 @@ def _match_known_wine_gaps(imports: list[str]) -> list[dict[str, Any]]:
             hits.append({
                 "gap_id": gap["gap_id"],
                 "matched_dlls": matched,
+                "summary": gap["summary"],
+                "warning": gap["warning"],
+                "workaround": gap["workaround"],
+                "doc": gap["doc"],
+            })
+    return hits
+
+
+def match_known_gap_hints(
+    *,
+    dlls: list[str] | tuple[str, ...] = (),
+    exit_code: int | None = None,
+    note: str = "",
+) -> list[dict[str, Any]]:
+    """Match known Wine 10.0 gaps from DLL names, exit code, or tester symptom notes."""
+    lowered_dlls = {d.strip().lower(): d.strip() for d in dlls if isinstance(d, str) and d.strip()}
+    note_low = (note or "").lower()
+    hits: list[dict[str, Any]] = []
+    for gap in KNOWN_WINE_IMPORT_GAPS:
+        matched_dlls: list[str] = []
+        matched_signals: list[str] = []
+        for dll in sorted(gap["dlls"]):
+            if dll in lowered_dlls:
+                matched_dlls.append(lowered_dlls[dll])
+                matched_signals.append(f"dll:{dll}")
+            elif dll in note_low:
+                matched_dlls.append(dll)
+                matched_signals.append(f"note:{dll}")
+        if exit_code is not None and exit_code in gap.get("exit_codes", frozenset()):
+            matched_signals.append(f"exit_code:{exit_code}")
+        for kw in gap.get("keywords", ()):
+            if kw in note_low:
+                matched_signals.append(f"note:{kw}")
+        if matched_signals:
+            hits.append({
+                "gap_id": gap["gap_id"],
+                "matched_dlls": sorted(set(matched_dlls)),
+                "matched_signals": sorted(set(matched_signals)),
                 "summary": gap["summary"],
                 "warning": gap["warning"],
                 "workaround": gap["workaround"],

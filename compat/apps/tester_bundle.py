@@ -142,6 +142,7 @@ def render_tester_guide(cc_data: dict[str, Any]) -> str:
         "python3 compat_cli.py search sqlite",
         "python3 compat_cli.py alternatives \"SQLite GUI\" [--json]",
         "python3 compat_cli.py check /path/to/app.exe",
+        "python3 compat_cli.py triage --file /path/to/app.exe [--exit-code 53 --dll icuuc.dll]",
         "python3 compat_cli.py report --app putty-0.85 --status works \\",
         '  --comment "Launched cleanly on live USB"',
         "",

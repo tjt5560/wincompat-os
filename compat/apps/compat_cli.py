@@ -4,8 +4,10 @@
 
 Zero network imports. Subcommands:
   1. search <query>      -- Search compat_center.json (status, arch, GPU tier, D3D backend, notes).
-  2. check <file>        -- Safe O_NOFOLLOW preflight via installer_preflight.py + wcos-run guidance.
-  3. report --app ...    -- Redacted JSON preview via compat_report.py; 0600 save requires --opt-in.
+  2. alternatives <q>    -- Suggest verified Works alternatives for an unstable app or category.
+  3. check <file>        -- Safe O_NOFOLLOW preflight via installer_preflight.py + wcos-run guidance.
+  4. triage [...]        -- Pre-report known-gap triage (PE imports, exit code, missing DLL, alternatives).
+  5. report --app ...    -- Redacted JSON preview via compat_report.py; 0600 save requires --opt-in.
 """
 
 from __future__ import annotations
@@ -67,6 +69,8 @@ def format_plain_error(exc: Exception) -> str:
         return "That path is not a regular file. Choose a regular Windows .exe file instead."
     if "exceeds" in low and "bytes" in low:
         return "That file is larger than the offline preflight limit (256 MiB)."
+    if "triage requires at least one" in low:
+        return "Provide at least one triage input: --file, --exit-code, --dll, --comment, or --query."
     return "Could not complete that request. Check the arguments and file path, then try again."
 
 
@@ -336,6 +340,149 @@ def check_file(
     }
 
 
+
+def _merge_known_gaps(
+    pe_gaps: list[dict[str, Any]],
+    hint_gaps: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge and deduplicate known-gap hits from PE import scan and symptom hints."""
+    merged: dict[str, dict[str, Any]] = {}
+    for g in pe_gaps:
+        gid = str(g.get("gap_id", ""))
+        if not gid:
+            continue
+        dlls = [str(d) for d in g.get("matched_dlls", [])]
+        merged[gid] = {
+            "gap_id": gid,
+            "matched_dlls": sorted(set(dlls)),
+            "matched_signals": sorted(f"pe_import:{d.lower()}" for d in dlls),
+            "summary": str(g.get("summary", "")),
+            "warning": str(g.get("warning", "")),
+            "workaround": str(g.get("workaround", "")),
+            "doc": str(g.get("doc", "docs/compat/WINE_KNOWN_GAPS.md")),
+        }
+    for g in hint_gaps:
+        gid = str(g.get("gap_id", ""))
+        if not gid:
+            continue
+        if gid not in merged:
+            merged[gid] = {
+                "gap_id": gid,
+                "matched_dlls": sorted(set(str(d) for d in g.get("matched_dlls", []))),
+                "matched_signals": sorted(set(str(s) for s in g.get("matched_signals", []))),
+                "summary": str(g.get("summary", "")),
+                "warning": str(g.get("warning", "")),
+                "workaround": str(g.get("workaround", "")),
+                "doc": str(g.get("doc", "docs/compat/WINE_KNOWN_GAPS.md")),
+            }
+        else:
+            merged[gid]["matched_dlls"] = sorted(
+                set(merged[gid]["matched_dlls"]) | set(str(d) for d in g.get("matched_dlls", []))
+            )
+            merged[gid]["matched_signals"] = sorted(
+                set(merged[gid]["matched_signals"]) | set(str(s) for s in g.get("matched_signals", []))
+            )
+    return [merged[k] for k in sorted(merged.keys())]
+
+
+def triage_target(
+    *,
+    file_path: pathlib.Path | None = None,
+    dlls: list[str] | None = None,
+    exit_code: int | None = None,
+    comment: str = "",
+    query: str = "",
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+) -> dict[str, Any]:
+    """Pre-report offline triage combining PE known-gap inspection, symptom hints, and verified alternatives."""
+    dll_list = [d.strip() for d in (dlls or []) if isinstance(d, str) and d.strip()]
+    if file_path is None and not dll_list and exit_code is None and not comment.strip() and not query.strip():
+        raise ValueError("triage requires at least one of --file, --exit-code, --dll, --comment, or --query")
+
+    ip = _load_module(
+        "installer_preflight",
+        _resolve_companion("installer_preflight.py", "compat/launcher/installer_preflight.py"),
+    )
+
+    check_res: dict[str, Any] | None = None
+    pe_gaps: list[dict[str, Any]] = []
+    import_preflight: dict[str, Any] | None = None
+    matched_app: dict[str, Any] | None = None
+    if file_path is not None:
+        check_res = check_file(file_path, compat_center_path=compat_center_path)
+        pe_gaps = list(check_res.get("known_gaps", []))
+        import_preflight = check_res.get("import_preflight")
+        matched_app = check_res.get("matched_app")
+
+    hint_gaps: list[dict[str, Any]] = []
+    if hasattr(ip, "match_known_gap_hints"):
+        hint_gaps = ip.match_known_gap_hints(dlls=dll_list, exit_code=exit_code, note=comment)
+
+    known_gaps = _merge_known_gaps(pe_gaps, hint_gaps)
+
+    alternatives: list[dict[str, Any]] = []
+    seen_alt_ids: set[str] = set()
+    if check_res and isinstance(check_res.get("alternative"), dict):
+        alt = check_res["alternative"]
+        aid = str(alt.get("id", ""))
+        if aid:
+            seen_alt_ids.add(aid)
+            alternatives.append({
+                "id": aid,
+                "name": str(alt.get("name", aid)),
+                "status": "works",
+                "reason": str(alt.get("reason", "Verified Works alternative.")),
+            })
+    if query.strip():
+        alt_res = suggest_alternatives(query, compat_center_path=compat_center_path)
+        for s in alt_res.get("suggestions", []):
+            aid = str(s.get("id", ""))
+            if aid and aid not in seen_alt_ids:
+                seen_alt_ids.add(aid)
+                alternatives.append(s)
+
+    if known_gaps:
+        triage_status = "known_gap"
+        gap_ids = ", ".join(g["gap_id"] for g in known_gaps)
+        before_filing = (
+            f"Matches known Wine 10.0 compatibility gap ({gap_ids}). "
+            "Try the workaround or verified Works alternative above before filing a new report; "
+            "if you still export a report, mention the gap ID in your note."
+        )
+    elif check_res is not None and (
+        (isinstance(import_preflight, dict) and import_preflight.get("ok") is False)
+        or (check_res.get("preflight", {}).get("supported") is False)
+    ):
+        triage_status = "malformed_or_unsupported"
+        before_filing = (
+            "File failed offline PE/installer preflight (unsupported .msi or malformed/truncated PE header). "
+            "Verify the download and prefer a portable or standalone Windows .exe before filing a report."
+        )
+    elif matched_app and str(matched_app.get("status", "")).lower() != "works":
+        triage_status = "known_unstable"
+        before_filing = (
+            f"{matched_app['name']} is already tracked as Unstable in Compatibility Center. "
+            "Try the verified Works alternative above, or export a report with 'compat_cli.py report --opt-in' "
+            "if you observe new behaviour."
+        )
+    else:
+        triage_status = "no_known_gap"
+        before_filing = (
+            "No known Wine 10.0 DLL gap matched. Test the app via wcos-run, then preview and optionally "
+            "save a redacted report with 'compat_cli.py report --app <id> --status <status> --opt-in'."
+        )
+
+    return {
+        "ok": True,
+        "triage_status": triage_status,
+        "file": file_path.name if file_path is not None else None,
+        "matched_app": matched_app,
+        "import_preflight": import_preflight,
+        "known_gaps": known_gaps,
+        "alternatives": alternatives,
+        "before_filing_report": before_filing,
+    }
+
 def build_and_optionally_save_report(
     *,
     app_query: str,
@@ -401,6 +548,17 @@ def main(argv: list[str] | None = None) -> int:
     p_alt.add_argument("query", help="App name or category (e.g. 'SQLite GUI', 'PDF reader', 'web browser')")
     p_alt.add_argument("--json", action="store_true")
 
+    p_tri = sub.add_parser(
+        "triage",
+        help="Check known Wine gaps (PE imports, exit code, missing DLL) and alternatives before filing a report",
+    )
+    p_tri.add_argument("--file", type=pathlib.Path, default=None, help="Optional Windows .exe to inspect offline")
+    p_tri.add_argument("--exit-code", type=int, default=None, help="Observed Wine exit code (e.g. 53)")
+    p_tri.add_argument("--dll", action="append", default=[], help="Missing DLL name (repeatable, e.g. icuuc.dll)")
+    p_tri.add_argument("--comment", default="", help="Short failure note or symptom text")
+    p_tri.add_argument("--query", default="", help="Optional app name or category to look up Works alternatives")
+    p_tri.add_argument("--json", action="store_true")
+
     p_rep = sub.add_parser("report", help="Preview (and optionally opt-in save) a redacted feedback JSON")
     p_rep.add_argument("--app", required=True, help="App ID or display name")
     p_rep.add_argument("--status", required=True, choices=("works", "unstable", "broken"))
@@ -461,6 +619,13 @@ def main(argv: list[str] | None = None) -> int:
                     dlls = ", ".join(gap.get("matched_dlls", []))
                     print(f"Known Wine gap [{gap['gap_id']}] ({dlls}): {gap['warning']}")
                     print(f"Workaround: {gap['workaround']}")
+                if res.get("known_gaps"):
+                    print(
+                        "Before filing a report: this matches a tracked Wine 10.0 gap in "
+                        "docs/compat/WINE_KNOWN_GAPS.md; try the workaround above first."
+                    )
+                elif isinstance(res.get("import_preflight"), dict) and res["import_preflight"].get("ok") is False:
+                    print(f"Import preflight (fail-closed): {res['import_preflight'].get('error', 'unreadable PE imports')}")
                 if res["wcos_run_command"]:
                     print(f"Run via scanner: {res['wcos_run_command']}")
                 elif kind == "msi" or pf.get("code") == "msi-unsupported":
@@ -473,6 +638,36 @@ def main(argv: list[str] | None = None) -> int:
                         "Run via scanner: refused fail-closed (file is not a valid Windows .exe). "
                         "Next step: verify the download and choose a runnable Windows .exe file."
                     )
+            return 0
+
+        if args.cmd == "triage":
+            res = triage_target(
+                file_path=args.file,
+                dlls=args.dll,
+                exit_code=args.exit_code,
+                comment=args.comment,
+                query=args.query,
+                compat_center_path=args.compat_center,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"Triage status: {res['triage_status']}")
+                if res["file"]:
+                    print(f"File: {res['file']}")
+                if res["matched_app"]:
+                    ma = res["matched_app"]
+                    print(f"Matched corpus app: {ma['name']} ({ma['id']}) [{ma['status']}]")
+                for gap in res.get("known_gaps", []):
+                    dlls = ", ".join(gap.get("matched_dlls", [])) or "exit-code/symptom hint"
+                    print(f"Known Wine gap [{gap['gap_id']}] ({dlls}): {gap['warning']}")
+                    print(f"Workaround: {gap['workaround']}")
+                    print(f"Reference: {gap['doc']}")
+                if isinstance(res.get("import_preflight"), dict) and res["import_preflight"].get("ok") is False:
+                    print(f"Import preflight (fail-closed): {res['import_preflight'].get('error', 'unreadable PE imports')}")
+                for alt in res.get("alternatives", []):
+                    print(f"Tested alternative: {alt['name']} ({alt['id']}) -- {alt.get('reason', '')}")
+                print(f"Before filing a report: {res['before_filing_report']}")
             return 0
 
         if args.cmd == "report":

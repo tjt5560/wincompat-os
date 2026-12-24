@@ -46,6 +46,30 @@ WCOS never sends telemetry or compatibility reports automatically. Everything in
      prefer portable or standalone `.exe` builds during testing.
    - If an app is marked **Unstable**, choosing **Try anyway** still goes through `wcos-run` and
      its local security scan, and closing a normally running app never counts as a crash.
+   - `compat_cli.py check` also runs a bounded, read-only (`O_NOFOLLOW`) PE import-table preflight
+     and flags tracked Wine 10.0 DLL gaps before you hit a cryptic exit code.
+
+### Check Known Wine Gaps Before Filing a Report (`compat_cli.py triage`)
+
+Before exporting a new compatibility report for an app that exits immediately or reports a missing
+DLL, run the offline triage helper against the `.exe`, exit code, or missing DLL name:
+
+```bash
+# Inspect a Windows .exe import table for known Wine 10.0 gaps:
+python3 compat_cli.py triage --file /path/to/app.exe
+
+# Or triage by observed Wine exit code, missing DLL, or app category:
+python3 compat_cli.py triage --exit-code 53 --dll icuuc.dll --query "password manager"
+python3 compat_cli.py triage --file /path/to/app.exe --json
+```
+
+- **GAP-001 (`icuuc.dll` / `icuin.dll` / `icu.dll`, Wine exit code `53` / `ERROR_MOD_NOT_FOUND`):**
+  Qt6 Windows builds that import Windows ICU runtime DLLs exit immediately under Wine 10.0.
+  **Workaround:** try a Qt5 or portable build when available (for example, `keepassxc-portable-2.7.12`
+  is verified **Works** in Compatibility Center). See
+  [Wine 10.0 Known Compatibility Gaps](WINE_KNOWN_GAPS.md) for the full tracked list.
+- Malformed or truncated PE headers fail closed during import preflight so corrupt downloads are
+  flagged clearly before you file a report.
 
 ## 3. Export an Opt-In Redacted Report (`wcos-compat-report-v1`)
 
