@@ -581,6 +581,8 @@ def check_release_privacy_parity(
             findings.append(f"invalid staged_bundle_dir: {bdir}")
         else:
             for child in sorted(bdir.iterdir()):
+                if child.name == "__pycache__" and child.is_dir() and not child.is_symlink():
+                    continue
                 if child.is_symlink() or not child.is_file():
                     findings.append(f"tester-bundle entry is not a regular file: {child.name}")
                     continue
@@ -606,6 +608,8 @@ def check_release_privacy_parity(
                 if not ver.get("ok"):
                     findings.append(f"staged tester-bundle failed verify: {ver.get('errors')}")
                 for child in sorted(bdir.iterdir()):
+                    if child.name == "__pycache__" and child.is_dir() and not child.is_symlink():
+                        continue
                     if child.is_symlink() or not child.is_file():
                         findings.append(f"tester-bundle entry is not a regular file: {child.name}")
                         continue

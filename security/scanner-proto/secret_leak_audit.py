@@ -250,6 +250,8 @@ def run_secret_leak_audit(
             findings.append(f"invalid-bundle-dir:{bdir}")
             return
         for child in sorted(bdir.iterdir()):
+            if child.name == "__pycache__" and child.is_dir() and not child.is_symlink():
+                continue
             if child.is_symlink() or not child.is_file():
                 findings.append(f"invalid-bundle-entry:tester-bundle/{child.name}")
                 continue

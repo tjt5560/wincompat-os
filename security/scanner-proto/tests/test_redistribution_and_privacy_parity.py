@@ -127,5 +127,22 @@ class RedistributionAndPrivacyParityTests(unittest.TestCase):
         )
 
 
+    def test_privacy_parity_ignores_real_pycache_but_rejects_symlink_pycache(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wcos-priv-pyc-") as td:
+            bdir = Path(td) / "bundle"
+            bdir.mkdir()
+            (bdir / "QUICKSTART.md").write_text("Clean offline guide.\n", encoding="utf-8")
+            (bdir / "__pycache__").mkdir()
+            res_ok = rsa.check_release_privacy_parity(REPO_ROOT, staged_bundle_dir=bdir)
+            self.assertTrue(res_ok["passed"], res_ok)
+
+            # Symlinked __pycache__ must still fail closed
+            (bdir / "__pycache__").rmdir()
+            target = Path(td) / "real_dir"
+            target.mkdir()
+            (bdir / "__pycache__").symlink_to(target)
+            res_bad = rsa.check_release_privacy_parity(REPO_ROOT, staged_bundle_dir=bdir)
+            self.assertFalse(res_bad["passed"])
+
 if __name__ == "__main__":
     unittest.main()
