@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Host-only offline security-environment preflight verifier (zero network, fail-closed).
+
+Verifies required host runtime and test dependencies for the WCOS security suite
+(schema ``wcos-security-env-preflight-v1``) and fails closed (exit 2) with exact
+remediation hints when any dependency is missing or broken:
+
+  1. yara_runtime            - python3-yara / libyara import + includes=False compile
+  2. cpio_tool               - cpio binary on PATH (firewall guest initramfs build)
+  3. busybox_static          - busybox binary on PATH (statically linked for initramfs)
+  4. openssl_tool            - openssl binary on PATH (signing/key/cert helpers)
+  5. compiled_yara_rules     - security/scanner-proto/rules/*.yar compile + sealed memfd
+                               round-trip via precompiled_rules.py
+  6. vendored_crate_inventory - license_inventory.py (125 vendored crates + 4 notices)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Callable
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import license_inventory as lic_inv  # noqa: E402
+import precompiled_rules as pcr  # noqa: E402
+
+SCHEMA = "wcos-security-env-preflight-v1"
+RULES_REL = "security/scanner-proto/rules"
+
+REMEDIATION_HINTS: dict[str, str] = {
+    "yara_runtime": "Install python3-yara (libyara): sudo apt-get install -y python3-yara",
+    "cpio_tool": "Install cpio for firewall guest initramfs builds: sudo apt-get install -y cpio",
+    "busybox_static": "Install statically linked busybox: sudo apt-get install -y busybox-static",
+    "openssl_tool": "Install OpenSSL CLI: sudo apt-get install -y openssl",
+    "compiled_yara_rules": (
+        "Ensure security/scanner-proto/rules/*.yar are valid YARA rules without include directives "
+        "and python3-yara is installed: sudo apt-get install -y python3-yara"
+    ),
+    "vendored_crate_inventory": (
+        "Run `python3 security/scanner-proto/license_inventory.py --json` to inspect missing "
+        "or disallowed vendored crates and restore the offline vendor trees."
+    ),
+}
+
+
+class EnvPreflightError(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+def _check_safe_path(path: Path, label: str) -> None:
+    resolved_str = os.path.abspath(str(path))
+    for bad in ("/dev", "/proc", "/sys"):
+        if resolved_str == bad or resolved_str.startswith(bad + "/"):
+            raise EnvPreflightError(label, f"refusing system path: {resolved_str}")
+    if path.is_symlink():
+        raise EnvPreflightError(label, f"refusing symlink: {path}")
+
+
+def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
+    _check_safe_path(out_path, "output_path")
+    parent = out_path.parent
+    _check_safe_path(parent, "output_dir")
+    if not parent.is_dir():
+        raise EnvPreflightError("output_dir", f"output directory does not exist: {parent}")
+    payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sec-env-", suffix=".tmp", dir=str(parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(out_path))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _run_cmd(argv: list[str], timeout_s: float = 5.0) -> tuple[int, str]:
+    try:
+        cp = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        out = (cp.stdout or cp.stderr or "").strip()
+        first_line = out.splitlines()[0].strip() if out else ""
+        return cp.returncode, first_line
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, str(exc)
+
+
+def _elf_is_static(binary_path: str) -> bool:
+    """Return True if ELF binary has no PT_INTERP program header (statically linked)."""
+    try:
+        with open(binary_path, "rb") as fh:
+            hdr = fh.read(64)
+            if len(hdr) < 64 or hdr[:4] != b"\x7fELF":
+                return False
+            ei_class = hdr[4]
+            ei_data = hdr[5]
+            endian = "little" if ei_data == 1 else "big"
+            if ei_class == 2:  # 64-bit ELF
+                e_phoff = int.from_bytes(hdr[32:40], endian)
+                e_phentsize = int.from_bytes(hdr[54:56], endian)
+                e_phnum = int.from_bytes(hdr[56:58], endian)
+            elif ei_class == 1:  # 32-bit ELF
+                e_phoff = int.from_bytes(hdr[28:32], endian)
+                e_phentsize = int.from_bytes(hdr[42:44], endian)
+                e_phnum = int.from_bytes(hdr[44:46], endian)
+            else:
+                return False
+            if e_phentsize < 4 or e_phnum > 128:
+                return False
+            fh.seek(e_phoff)
+            for _ in range(e_phnum):
+                ph = fh.read(e_phentsize)
+                if len(ph) < 4:
+                    break
+                p_type = int.from_bytes(ph[0:4], endian)
+                if p_type == 3:  # PT_INTERP -> dynamically linked
+                    return False
+            return e_phnum > 0
+    except OSError:
+        return False
+
+
+def check_yara_runtime(yara_mod: Any = None) -> dict[str, Any]:
+    """Check python3-yara / libyara availability and includes=False rule compilation."""
+    mod = pcr.yara if yara_mod is None else yara_mod
+    if mod is None or mod is False:
+        return {
+            "passed": False,
+            "installed": False,
+            "version": None,
+            "error": "python3-yara (yara module) is not installed",
+            "remediation": REMEDIATION_HINTS["yara_runtime"],
+        }
+    try:
+        rules = mod.compile(source='rule wcos_env_probe { strings: $a = "WCOS_PROBE" condition: $a }', includes=False)
+        hits = rules.match(data=b"WCOS_PROBE")
+        if not hits:
+            return {
+                "passed": False,
+                "installed": True,
+                "version": getattr(mod, "__version__", "unknown"),
+                "error": "yara compile/match self-check returned 0 matches",
+                "remediation": REMEDIATION_HINTS["yara_runtime"],
+            }
+        return {
+            "passed": True,
+            "installed": True,
+            "version": str(getattr(mod, "__version__", "unknown")),
+            "error": None,
+            "remediation": None,
+        }
+    except Exception as exc:
+        return {
+            "passed": False,
+            "installed": True,
+            "version": getattr(mod, "__version__", None),
+            "error": f"yara runtime self-check failed: {exc}",
+            "remediation": REMEDIATION_HINTS["yara_runtime"],
+        }
+
+
+def check_binary_tool(
+    check_name: str,
+    binary: str,
+    version_args: list[str],
+    *,
+    which_fn: Callable[[str], str | None] = shutil.which,
+    run_fn: Callable[[list[str]], tuple[int, str]] = _run_cmd,
+    require_static: bool = False,
+    static_fn: Callable[[str], bool] = _elf_is_static,
+) -> dict[str, Any]:
+    """Check that a required host CLI binary exists, runs, and optionally is statically linked."""
+    found = which_fn(binary)
+    if not found:
+        return {
+            "passed": False,
+            "installed": False,
+            "path": None,
+            "version": None,
+            "static": False if require_static else None,
+            "error": f"required binary not found on PATH: {binary}",
+            "remediation": REMEDIATION_HINTS[check_name],
+        }
+    rc, ver = run_fn([found, *version_args])
+    if rc != 0:
+        return {
+            "passed": False,
+            "installed": True,
+            "path": found,
+            "version": ver or None,
+            "static": False if require_static else None,
+            "error": f"{binary} exited {rc}: {ver}",
+            "remediation": REMEDIATION_HINTS[check_name],
+        }
+    if require_static:
+        is_static = bool(static_fn(found))
+        if not is_static:
+            return {
+                "passed": False,
+                "installed": True,
+                "path": found,
+                "version": ver or None,
+                "static": False,
+                "error": f"{found} is dynamically linked; initramfs staging requires busybox-static",
+                "remediation": REMEDIATION_HINTS[check_name],
+            }
+        return {
+            "passed": True,
+            "installed": True,
+            "path": found,
+            "version": ver or None,
+            "static": True,
+            "error": None,
+            "remediation": None,
+        }
+    return {
+        "passed": True,
+        "installed": True,
+        "path": found,
+        "version": ver or None,
+        "static": None,
+        "error": None,
+        "remediation": None,
+    }
+
+
+def check_compiled_yara_rules(repo_root: Path, yara_mod: Any = None) -> dict[str, Any]:
+    """Verify security/scanner-proto/rules/*.yar compile cleanly and round-trip via sealed memfd."""
+    rules_dir = repo_root / RULES_REL
+    if not rules_dir.is_dir() or rules_dir.is_symlink():
+        return {
+            "passed": False,
+            "rule_files": 0,
+            "memfd_roundtrip_ok": False,
+            "error": f"rules directory missing or symlinked: {RULES_REL}",
+            "remediation": REMEDIATION_HINTS["compiled_yara_rules"],
+        }
+
+    yar_files = sorted(
+        p for p in rules_dir.iterdir()
+        if p.is_file() and not p.is_symlink() and p.suffix in (".yar", ".yara")
+    )
+    if not yar_files:
+        return {
+            "passed": False,
+            "rule_files": 0,
+            "memfd_roundtrip_ok": False,
+            "error": f"no .yar/.yara rule files found under {RULES_REL}",
+            "remediation": REMEDIATION_HINTS["compiled_yara_rules"],
+        }
+
+    mod = pcr.yara if yara_mod is None else yara_mod
+    if mod is None or mod is False:
+        return {
+            "passed": False,
+            "rule_files": len(yar_files),
+            "memfd_roundtrip_ok": False,
+            "error": "cannot compile YARA rules: python3-yara is not installed",
+            "remediation": REMEDIATION_HINTS["compiled_yara_rules"],
+        }
+
+    filepaths = {p.stem: str(p) for p in yar_files}
+    try:
+        compiled = mod.compile(filepaths=filepaths, includes=False)
+        with tempfile.TemporaryDirectory(prefix="wcos-env-yara-") as td:
+            bin_path = os.path.join(td, "rules.bin")
+            compiled.save(bin_path)
+            raw = Path(bin_path).read_bytes()
+            raw_sha = hashlib.sha256(raw).hexdigest()
+            fd = pcr.copy_rules_to_sealed_memfd(td, {"size": len(raw), "sha256": raw_sha})
+            try:
+                pcr.verify_memfd_seals(fd)
+                rule_count = sum(1 for _ in compiled)
+                reloaded = pcr.load_rules_from_memfd(fd, rule_count)
+                if reloaded is None:
+                    raise RuntimeError("load_rules_from_memfd returned None")
+            finally:
+                os.close(fd)
+        return {
+            "passed": True,
+            "rule_files": len(yar_files),
+            "compiled_bytes": len(raw),
+            "memfd_roundtrip_ok": True,
+            "error": None,
+            "remediation": None,
+        }
+    except Exception as exc:
+        return {
+            "passed": False,
+            "rule_files": len(yar_files),
+            "memfd_roundtrip_ok": False,
+            "error": f"YARA rules compile/memfd round-trip failed: {exc}",
+            "remediation": REMEDIATION_HINTS["compiled_yara_rules"],
+        }
+
+
+def check_vendored_crate_inventory(repo_root: Path) -> dict[str, Any]:
+    """Chain license_inventory.py to verify all vendored Rust crates and bundled notices."""
+    inv = lic_inv.run_license_inventory(repo_root)
+    checks = inv.get("checks", {})
+    vc = checks.get("vendored_crates", {})
+    bn = checks.get("bundled_notices", {})
+    findings = list(vc.get("findings", [])) + list(bn.get("findings", []))
+    ok = bool(inv.get("passed")) and len(findings) == 0
+    return {
+        "passed": ok,
+        "vendored_crate_count": int(vc.get("total_vendored_crates", 0)),
+        "bundled_notice_components": len(bn.get("components", [])),
+        "finding_count": len(findings),
+        "error": None if ok else f"license_inventory failed with {len(findings)} finding(s)",
+        "remediation": None if ok else REMEDIATION_HINTS["vendored_crate_inventory"],
+    }
+
+
+def check_optional_tools(
+    *,
+    which_fn: Callable[[str], str | None] = shutil.which,
+) -> dict[str, Any]:
+    """Report optional host security tools honestly without failing closed."""
+    specs = {
+        "gitleaks": "Install gitleaks for full git-history secret scanning (required before public release).",
+        "nft": "Install nftables (`sudo apt-get install -y nftables`) for local nft -c ruleset syntax checks.",
+    }
+    out: dict[str, Any] = {}
+    for name, hint in specs.items():
+        path = which_fn(name)
+        out[name] = {
+            "installed": path is not None,
+            "path": path,
+            "remediation": None if path is not None else hint,
+        }
+    return out
+
+
+def run_security_env_preflight(
+    repo_root: Path,
+    *,
+    yara_mod: Any = None,
+    which_fn: Callable[[str], str | None] = shutil.which,
+    run_fn: Callable[[list[str]], tuple[int, str]] = _run_cmd,
+    static_fn: Callable[[str], bool] = _elf_is_static,
+) -> dict[str, Any]:
+    """Run all required host-only security-environment preflight checks."""
+    root = repo_root.resolve()
+    checks = {
+        "yara_runtime": check_yara_runtime(yara_mod=yara_mod),
+        "cpio_tool": check_binary_tool("cpio_tool", "cpio", ["--version"], which_fn=which_fn, run_fn=run_fn),
+        "busybox_static": check_binary_tool(
+            "busybox_static",
+            "busybox",
+            ["--help"],
+            which_fn=which_fn,
+            run_fn=run_fn,
+            require_static=True,
+            static_fn=static_fn,
+        ),
+        "openssl_tool": check_binary_tool("openssl_tool", "openssl", ["version"], which_fn=which_fn, run_fn=run_fn),
+        "compiled_yara_rules": check_compiled_yara_rules(root, yara_mod=yara_mod),
+        "vendored_crate_inventory": check_vendored_crate_inventory(root),
+    }
+    failing = [name for name, res in checks.items() if not res.get("passed")]
+    remediation = [
+        {"check": name, "error": str(checks[name].get("error", "")), "hint": str(checks[name].get("remediation", ""))}
+        for name in failing
+    ]
+    return {
+        "schema": SCHEMA,
+        "offline_only": True,
+        "telemetry_enabled": False,
+        "passed": len(failing) == 0,
+        "failing_checks": failing,
+        "remediation": remediation,
+        "checks": checks,
+        "optional_tools": check_optional_tools(which_fn=which_fn),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="WCOS host-only offline security-environment preflight verifier"
+    )
+    ap.add_argument(
+        "--repo-root",
+        default=str(HERE.parent.parent),
+        help="Repository root directory (default: auto-detected)",
+    )
+    ap.add_argument("--out", default=None, help="Optional atomic 0600 JSON output path")
+    ap.add_argument("--json", action="store_true", help="Print full JSON report to stdout")
+    args = ap.parse_args(argv)
+
+    try:
+        report = run_security_env_preflight(Path(args.repo_root))
+        if args.out is not None:
+            _atomic_write_0600_json(Path(args.out), report)
+    except EnvPreflightError as exc:
+        print(f"security-env-preflight: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        status = "PASS" if report["passed"] else "FAIL"
+        print(
+            f"security-env-preflight: {status} "
+            f"(passed={report['passed']} failing={len(report['failing_checks'])})"
+        )
+        for item in report["remediation"]:
+            print(f"  - {item['check']}: {item['error']} | fix: {item['hint']}", file=sys.stderr)
+
+    return 0 if report["passed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
