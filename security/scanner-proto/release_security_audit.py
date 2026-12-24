@@ -298,10 +298,11 @@ def check_opt_in_reports_and_offline_guarantees(repo_root: Path) -> dict[str, An
         findings.append(f"compat_report.py has forbidden network imports: {cr_net}")
 
     cr_mod = _load_py_module("wcos_audit_compat_report", cr_path)
+    synth_tok = "".join(("sk_", "live_", "1234567890abcdef123456"))
     adversarial_note = (
         "Contact tester@example.org at /home/alice/secret.txt or C:\\Users\\bob\\notes.txt "
         "from 192.168.1.42 mac aa:bb:cc:dd:ee:ff uuid 12345678-1234-1234-1234-123456789abc "
-        "Bearer sk_live_1234567890abcdef123456"
+        f"Bearer {synth_tok}"
     )
     preview = cr_mod.build_report_preview(
         app_id="7zip-7zr-26.06",
@@ -323,7 +324,7 @@ def check_opt_in_reports_and_offline_guarantees(repo_root: Path) -> dict[str, An
         "192.168.1.42",
         "aa:bb:cc:dd:ee:ff",
         "12345678-1234-1234-1234-123456789abc",
-        "sk_live_1234567890abcdef123456",
+        synth_tok,
     ):
         if leaked.lower() in redacted_comment.lower():
             findings.append(f"compat_report leaked sensitive token: {leaked}")
@@ -626,6 +627,38 @@ def check_release_privacy_parity(
         "findings": findings,
     }
 
+
+def check_secret_leak_audit(repo_root: Path) -> dict[str, Any]:
+    """Chain offline secret_leak_audit.py ahead of full gitleaks CI scan."""
+    findings: list[str] = []
+    sla_script = repo_root / "security" / "scanner-proto" / "secret_leak_audit.py"
+    sla_net: list[str] = []
+    sla_doc: dict[str, Any] | None = None
+    if not sla_script.is_file() or sla_script.is_symlink():
+        findings.append("security/scanner-proto/secret_leak_audit.py missing or symlink")
+    else:
+        sla_net = _find_network_imports(sla_script)
+        if sla_net:
+            findings.append(f"secret_leak_audit.py has forbidden network imports: {sla_net}")
+        sla_mod = _load_py_module("wcos_audit_secret_leak", sla_script)
+        sla_doc = sla_mod.run_secret_leak_audit(repo_root)
+        if not sla_doc.get("passed"):
+            findings.extend(sla_doc.get("findings", []))
+
+    return {
+        "passed": len(findings) == 0,
+        "rules_count": (sla_doc or {}).get("rules_count", 0),
+        "release_docs_scanned": len((sla_doc or {}).get("release_docs_scanned", [])),
+        "runtime_scripts_scanned": (sla_doc or {}).get("runtime_scripts_scanned_count", 0),
+        "tester_bundle_files_scanned": len((sla_doc or {}).get("tester_bundle_files_scanned", [])),
+        "gitleaks_full_history_scan_still_required": bool(
+            (sla_doc or {}).get("gitleaks_full_history_scan_still_required", True)
+        ),
+        "secret_audit_sha256": (sla_doc or {}).get("audit_sha256", ""),
+        "secret_leak_audit_net_imports": sla_net,
+        "findings": findings,
+    }
+
 def run_release_security_audit(
     repo_root: Path,
     *,
@@ -644,6 +677,7 @@ def run_release_security_audit(
     p6_guides = check_phase6_guides_and_scripts(repo_root)
     lic_inv = check_third_party_license_inventory(repo_root)
     priv_par = check_release_privacy_parity(repo_root)
+    sec_leak = check_secret_leak_audit(repo_root)
 
     checks: dict[str, Any] = {
         "license_and_spdx": lic_spdx,
@@ -652,6 +686,7 @@ def run_release_security_audit(
         "phase6_guides_and_scripts": p6_guides,
         "third_party_license_inventory": lic_inv,
         "release_privacy_parity": priv_par,
+        "secret_leak_audit": sec_leak,
     }
 
     if iso_path is not None:

@@ -75,8 +75,15 @@ these limitations stated plainly. General public release requires completing:
      or written-offer archive and confirm dynamic-linking compliance for GTK 4
      and Wine before publishing binary release archives broadly.
 3. **Full `gitleaks` Repository & History Scan**
-   - Run `gitleaks` (full git history + working tree) on a runner where the
-     `gitleaks` binary is installed, in addition to `privacy_lint.py`.
+   - **Automated offline pre-check (verified & chained):**
+     `security/scanner-proto/secret_leak_audit.py`
+     (`wcos-phase6-secret-leak-audit-v1`, chained automatically by
+     `release_security_audit.py`) complements `privacy_lint.py` by scanning
+     Phase 6 release docs, staged `tester-bundle` payloads, and first-party
+     runtime scripts for private keys, API tokens, JWTs, credentialed URLs, and
+     hardcoded credentials.
+   - **Remaining CI gate:** Run `gitleaks` (full git history + working tree) on
+     a runner where the `gitleaks` binary is installed before public release.
 4. **Official Update Server Decision**
    - Keep `OFFICIAL_SOURCE = ""` until the project owner approves a signed
      update-mirror endpoint and key-rotation policy.
