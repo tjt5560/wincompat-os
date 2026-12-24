@@ -78,6 +78,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.docs-corpus-drift-guard-unit",
         "compat.phase6-exit4-intake-adversarial-unit",
         "compat.phase7-installer-resilience-and-rollback-unit",
+        "compat.triage-bridge-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -134,6 +135,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.firewall-updates-precompiled-rules-parity-unit",
         "security.precompiled-rules-unit",
         "security.release-security-preflight-unit",
+        "security.security-env-preflight-unit",
         "security.installer-trust-architecture-verify-hooks-parity-unit",
         "security.core-decisions-ipc-benchmark-parity-unit",
         "security.docs-verdict-format-parity-unit",

@@ -4065,3 +4065,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "bash"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only offline compat + hw-report triage bridge tests (compat/apps/tests/test_triage_bridge.py).
+[[test]]
+name = "compat.triage-bridge-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_triage_bridge.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only offline security-environment preflight verifier tests (security/scanner-proto/tests/test_security_env_preflight.py).
+[[test]]
+name = "security.security-env-preflight-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_env_preflight.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
