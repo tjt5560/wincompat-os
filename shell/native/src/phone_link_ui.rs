@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 3 (`P7-41`): Optional LAN-only Phone Link Settings UI wiring.
+//!
+//! Consumes Security's `security/scanner-proto/phone_link.py` (`wcos-phone-link-v1`):
+//! - Off by default (`enabled: false`), zero cloud relay (`cloud_relay_enabled: false`),
+//!   zero telemetry (`telemetry_enabled: false`), mandatory `TLSv1.3`.
+//! - Enforces LAN-only bind addresses (RFC1918 IPv4, IPv4 link-local, IPv6 ULA/link-local)
+//!   before constructing shell-free CLI invocations.
+//! - Exposes deny-by-default per-device capability toggles (`notifications`,
+//!   `file_transfer`, `clipboard_sync`, `media_controls`) and instant one-click unpair.
+
+use std::path::Path;
+
+use crate::json::{self, Value};
+use crate::text;
+
+fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
+    if let Value::Obj(entries) = val {
+        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    } else {
+        None
+    }
+}
+
+fn val_str(val: &Value) -> Option<&str> {
+    if let Value::Str(s) = val { Some(s.as_str()) } else { None }
+}
+
+fn val_bool(val: &Value) -> Option<bool> {
+    if let Value::Bool(b) = val { Some(*b) } else { None }
+}
+
+#[allow(dead_code)]
+fn val_arr(val: &Value) -> Option<&[Value]> {
+    if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
+}
+
+#[allow(dead_code)]
+fn val_i64(val: &Value) -> Option<i64> {
+    if let Value::Int(n) = val { *n } else { None }
+}
+
+pub const PHONE_LINK_SCHEMA: &str = "wcos-phone-link-v1";
+pub const REQUIRED_TLS_MIN_VERSION: &str = "TLSv1.3";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneLinkCapability {
+    Notifications,
+    FileTransfer,
+    ClipboardSync,
+    MediaControls,
+}
+
+impl PhoneLinkCapability {
+    pub fn as_cli_name(self) -> &'static str {
+        match self {
+            Self::Notifications => "notifications",
+            Self::FileTransfer => "file_transfer",
+            Self::ClipboardSync => "clipboard_sync",
+            Self::MediaControls => "media_controls",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPairingView {
+    pub session_id: String,
+    pub sas_pin: String,
+    pub qr_payload: String,
+    pub expires_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedPhoneView {
+    pub device_id: String,
+    pub device_name: String,
+    pub peer_pubkey_sha256: String,
+    pub notifications: bool,
+    pub file_transfer: bool,
+    pub clipboard_sync: bool,
+    pub media_controls: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneLinkUiState {
+    pub enabled: bool,
+    pub bind_address: Option<String>,
+    pub port: Option<u16>,
+    pub pending_pairing: Option<PendingPairingView>,
+    pub paired_devices: Vec<PairedPhoneView>,
+}
+
+impl Default for PhoneLinkUiState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_address: None,
+            port: None,
+            pending_pairing: None,
+            paired_devices: Vec::new(),
+        }
+    }
+}
+
+/// Accept only non-wildcard, non-loopback, non-multicast local LAN addresses:
+/// RFC1918 IPv4 (`10/8`, `172.16/12`, `192.168/16`), IPv4 link-local (`169.254/16`),
+/// IPv6 ULA (`fc00::/7`), or IPv6 link-local (`fe80::/10`).
+pub fn is_lan_only_bind_address(addr: &str) -> bool {
+    let s = addr.trim();
+    if s.is_empty() || s.contains('%') || s.contains('/') {
+        return false;
+    }
+    if s.contains('.') && !s.contains(':') {
+        let parts: Vec<&str> = s.split('.').collect();
+        if parts.len() != 4 {
+            return false;
+        }
+        let mut o = [0u8; 4];
+        for (i, p) in parts.iter().enumerate() {
+            if p.is_empty() || (p.len() > 1 && p.starts_with('0')) {
+                return false;
+            }
+            let Ok(v) = p.parse::<u8>() else {
+                return false;
+            };
+            o[i] = v;
+        }
+        if o == [0, 0, 0, 0] || o == [255, 255, 255, 255] || o[0] == 127 || (224..=239).contains(&o[0]) {
+            return false;
+        }
+        let rfc1918 = o[0] == 10
+            || (o[0] == 172 && (16..=31).contains(&o[1]))
+            || (o[0] == 192 && o[1] == 168);
+        let link_local = o[0] == 169 && o[1] == 254;
+        return rfc1918 || link_local;
+    }
+    if s.contains(':') {
+        if s == "::" || s == "::1" || s.starts_with(':') {
+            return false;
+        }
+        let Some(first) = s.split(':').next() else {
+            return false;
+        };
+        if first.is_empty() || first.len() > 4 {
+            return false;
+        }
+        let Ok(seg0) = u16::from_str_radix(first, 16) else {
+            return false;
+        };
+        if !s
+            .split(':')
+            .all(|grp| grp.len() <= 4 && grp.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return false;
+        }
+        let is_ula = (seg0 & 0xfe00) == 0xfc00;
+        let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+        return is_ula || is_link_local;
+    }
+    false
+}
+
+fn validate_script_and_state(script_path: &str, state_path: &Path) -> Result<String, String> {
+    if !script_path.starts_with('/') || script_path.contains('\0') {
+        return Err("phone_link.py path must be absolute".to_string());
+    }
+    let s = state_path.to_string_lossy();
+    if !state_path.is_absolute() || s.contains('\0') {
+        return Err("state path must be absolute".to_string());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(state_path) {
+        if meta.file_type().is_symlink() {
+            return Err("refusing symlinked phone link state file".to_string());
+        }
+    }
+    Ok(s.into_owned())
+}
+
+fn validate_device_id(device_id: &str) -> Result<String, String> {
+    let id = device_id.trim();
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("invalid device_id".to_string());
+    }
+    Ok(id.to_string())
+}
+
+pub fn phone_link_status_argv(script_path: &str, state_path: &Path) -> Result<Vec<String>, String> {
+    let st = validate_script_and_state(script_path, state_path)?;
+    Ok(vec![
+        "python3".to_string(),
+        script_path.to_string(),
+        "--state".to_string(),
+        st,
+        "status".to_string(),
+    ])
+}
+
+pub fn phone_link_enable_argv(
+    script_path: &str,
+    state_path: &Path,
+    bind_address: &str,
+) -> Result<Vec<String>, String> {
+    if !is_lan_only_bind_address(bind_address) {
+        return Err(format!("refusing non-LAN bind address: {bind_address}"));
+    }
+    let st = validate_script_and_state(script_path, state_path)?;
+    Ok(vec![
+        "python3".to_string(),
+        script_path.to_string(),
+        "--state".to_string(),
+        st,
+        "enable".to_string(),
+        "--bind".to_string(),
+        bind_address.trim().to_string(),
+    ])
+}
+
+pub fn phone_link_disable_argv(script_path: &str, state_path: &Path) -> Result<Vec<String>, String> {
+    let st = validate_script_and_state(script_path, state_path)?;
+    Ok(vec![
+        "python3".to_string(),
+        script_path.to_string(),
+        "--state".to_string(),
+        st,
+        "disable".to_string(),
+    ])
+}
+
+pub fn phone_link_pair_start_argv(
+    script_path: &str,
+    state_path: &Path,
+) -> Result<Vec<String>, String> {
+    let st = validate_script_and_state(script_path, state_path)?;
+    Ok(vec![
+        "python3".to_string(),
+        script_path.to_string(),
+        "--state".to_string(),
+        st,
+        "pair-start".to_string(),
+    ])
+}
+
+pub fn phone_link_set_cap_argv(
+    script_path: &str,
+    state_path: &Path,
+    device_id: &str,
+    cap: PhoneLinkCapability,
+    allow: bool,
+) -> Result<Vec<String>, String> {
+    let st = validate_script_and_state(script_path, state_path)?;
+    let dev = validate_device_id(device_id)?;
+    Ok(vec![
+        "python3".to_string(),
+        script_path.to_string(),
+        "--state".to_string(),
+        st,
+        "set-cap".to_string(),
+        "--device".to_string(),
+        dev,
+        "--cap".to_string(),
+        cap.as_cli_name().to_string(),
+        "--allow".to_string(),
+        if allow { "true" } else { "false" }.to_string(),
+    ])
+}
+
+pub fn phone_link_unpair_argv(
+    script_path: &str,
+    state_path: &Path,
+    device_id: &str,
+) -> Result<Vec<String>, String> {
+    let st = validate_script_and_state(script_path, state_path)?;
+    let dev = validate_device_id(device_id)?;
+    Ok(vec![
+        "python3".to_string(),
+        script_path.to_string(),
+        "--state".to_string(),
+        st,
+        "unpair".to_string(),
+        "--device".to_string(),
+        dev,
+    ])
+}
+
+/// Strictly parse Security's `wcos-phone-link-v1` state JSON (fail-closed).
+pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String> {
+    let val = json::parse(raw).map_err(|_| "invalid phone link JSON".to_string())?;
+    if obj_get(&val, "schema").and_then(val_str) != Some(PHONE_LINK_SCHEMA) {
+        return Err("unexpected phone link schema".to_string());
+    }
+    if obj_get(&val, "telemetry_enabled").and_then(val_bool) != Some(false) {
+        return Err("telemetry_enabled must be false".to_string());
+    }
+    if obj_get(&val, "cloud_relay_enabled").and_then(val_bool) != Some(false) {
+        return Err("cloud_relay_enabled must be false".to_string());
+    }
+    if obj_get(&val, "tls_min_version").and_then(val_str) != Some(REQUIRED_TLS_MIN_VERSION) {
+        return Err("tls_min_version must be TLSv1.3".to_string());
+    }
+
+    let enabled = obj_get(&val, "enabled")
+        .and_then(val_bool)
+        .ok_or_else(|| "missing enabled flag".to_string())?;
+    let bind_address = obj_get(&val, "bind_address")
+        .and_then(val_str)
+        .map(ToString::to_string);
+    if let Some(ref addr) = bind_address {
+        if !is_lan_only_bind_address(addr) {
+            return Err(format!("non-LAN bind_address in state: {addr}"));
+        }
+    }
+    let port = obj_get(&val, "port")
+        .and_then(val_i64)
+        .and_then(|p| u16::try_from(p).ok());
+
+    let pending_pairing = obj_get(&val, "pending_pairing").and_then(|pp| {
+        if matches!(pp, Value::Null) {
+            return None;
+        }
+        Some(PendingPairingView {
+            session_id: text::clean(obj_get(pp, "session_id").and_then(val_str).unwrap_or(""), 64),
+            sas_pin: text::clean(obj_get(pp, "sas_pin").and_then(val_str).unwrap_or(""), 16),
+            qr_payload: text::clean(obj_get(pp, "qr_payload").and_then(val_str).unwrap_or(""), 256),
+            expires_unix: obj_get(pp, "expires_unix").and_then(val_i64).unwrap_or(0),
+        })
+    });
+
+    let mut paired_devices = Vec::new();
+    if let Some(Value::Obj(entries)) = obj_get(&val, "paired_devices") {
+        for (k, dev) in entries {
+            let caps = obj_get(dev, "capabilities");
+            paired_devices.push(PairedPhoneView {
+                device_id: text::clean(
+                    obj_get(dev, "device_id").and_then(val_str).unwrap_or(k.as_str()),
+                    64,
+                ),
+                device_name: text::clean(
+                    obj_get(dev, "device_name").and_then(val_str).unwrap_or("Paired Phone"),
+                    64,
+                ),
+                peer_pubkey_sha256: text::clean(
+                    obj_get(dev, "peer_pubkey_sha256").and_then(val_str).unwrap_or(""),
+                    64,
+                ),
+                notifications: caps
+                    .and_then(|c| obj_get(c, "notifications"))
+                    .and_then(val_bool)
+                    .unwrap_or(false),
+                file_transfer: caps
+                    .and_then(|c| obj_get(c, "file_transfer"))
+                    .and_then(val_bool)
+                    .unwrap_or(false),
+                clipboard_sync: caps
+                    .and_then(|c| obj_get(c, "clipboard_sync"))
+                    .and_then(val_bool)
+                    .unwrap_or(false),
+                media_controls: caps
+                    .and_then(|c| obj_get(c, "media_controls"))
+                    .and_then(val_bool)
+                    .unwrap_or(false),
+            });
+        }
+    }
+
+    Ok(PhoneLinkUiState {
+        enabled,
+        bind_address,
+        port,
+        pending_pairing,
+        paired_devices,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEFAULT_STATE: &str = r#"{
+        "schema": "wcos-phone-link-v1",
+        "schema_version": 1,
+        "telemetry_enabled": false,
+        "cloud_relay_enabled": false,
+        "enabled": false,
+        "bind_address": null,
+        "port": null,
+        "tls_min_version": "TLSv1.3",
+        "pending_pairing": null,
+        "paired_devices": {}
+    }"#;
+
+    #[test]
+    fn default_state_is_off_and_lan_guard_works() {
+        let st = parse_phone_link_state_json(DEFAULT_STATE).expect("valid default");
+        assert!(!st.enabled);
+        assert!(st.paired_devices.is_empty());
+
+        assert!(is_lan_only_bind_address("192.168.1.50"));
+        assert!(is_lan_only_bind_address("10.0.0.12"));
+        assert!(is_lan_only_bind_address("fd12:3456:789a::1"));
+        assert!(!is_lan_only_bind_address("0.0.0.0"));
+        assert!(!is_lan_only_bind_address("127.0.0.1"));
+        assert!(!is_lan_only_bind_address("8.8.8.8"));
+        assert!(!is_lan_only_bind_address("::"));
+    }
+
+    #[test]
+    fn fails_closed_on_cloud_relay_or_non_tls13_and_builds_argvs() {
+        let cloud = DEFAULT_STATE.replace("\"cloud_relay_enabled\": false", "\"cloud_relay_enabled\": true");
+        assert!(parse_phone_link_state_json(&cloud).is_err());
+
+        let old_tls = DEFAULT_STATE.replace("TLSv1.3", "TLSv1.2");
+        assert!(parse_phone_link_state_json(&old_tls).is_err());
+
+        assert!(phone_link_enable_argv(
+            "/usr/libexec/wcos/phone_link.py",
+            Path::new("/tmp/pl.json"),
+            "0.0.0.0"
+        )
+        .is_err());
+        let ok = phone_link_enable_argv(
+            "/usr/libexec/wcos/phone_link.py",
+            Path::new("/tmp/pl.json"),
+            "192.168.1.25",
+        )
+        .expect("lan bind");
+        assert!(ok.contains(&"enable".to_string()));
+
+        let unpair = phone_link_unpair_argv(
+            "/usr/libexec/wcos/phone_link.py",
+            Path::new("/tmp/pl.json"),
+            "phone-abcdef123456",
+        )
+        .expect("unpair");
+        assert!(unpair.contains(&"unpair".to_string()));
+    }
+}

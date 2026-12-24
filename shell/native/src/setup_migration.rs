@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 3 (`P7-38`): Setup export & restore Settings UI wiring.
+//!
+//! Consumes Compat's locked `wcos-compat-setup-manifest-v1` schema
+//! (`compat/apps/compat_cli.py manifest export|validate|restore`).
+//! Strictly offline, zero telemetry, zero binary payloads (`contains_binaries: false`),
+//! and refuses symlinks or `/dev`/`/proc`/`/sys` paths.
+
+use std::path::Path;
+
+use crate::json::{self, Value};
+use crate::text;
+
+fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
+    if let Value::Obj(entries) = val {
+        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    } else {
+        None
+    }
+}
+
+fn val_str(val: &Value) -> Option<&str> {
+    if let Value::Str(s) = val { Some(s.as_str()) } else { None }
+}
+
+fn val_bool(val: &Value) -> Option<bool> {
+    if let Value::Bool(b) = val { Some(*b) } else { None }
+}
+
+fn val_arr(val: &Value) -> Option<&[Value]> {
+    if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
+}
+
+#[allow(dead_code)]
+fn val_i64(val: &Value) -> Option<i64> {
+    if let Value::Int(n) = val { *n } else { None }
+}
+
+pub const SETUP_MANIFEST_SCHEMA: &str = "wcos-compat-setup-manifest-v1";
+const FORBIDDEN_BINARY_KEYS: &[&str] = &[
+    "binary",
+    "exe_bytes",
+    "payload_b64",
+    "prefix_archive",
+    "raw_pe",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestAppSummary {
+    pub app_id: String,
+    pub display_name: String,
+    pub arch: String,
+    pub source_filename: String,
+    pub source_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupManifestSummary {
+    pub integrity_sha256: String,
+    pub app_count: usize,
+    pub standalone_profile_count: usize,
+    pub apps: Vec<ManifestAppSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupMigrationStep {
+    Idle,
+    ExportPreview,
+    RestoreDryRun,
+    RestoreConfirm,
+    Completed,
+}
+
+fn validate_safe_user_path(path: &Path) -> Result<String, String> {
+    let s = path.to_string_lossy();
+    if !path.is_absolute() || s.contains('\0') {
+        return Err("path must be absolute without NUL bytes".to_string());
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return Err(format!("refusing system path: {s}"));
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("refusing symlink path: {s}"));
+        }
+    }
+    Ok(s.into_owned())
+}
+
+fn is_hex_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn validate_source_filename(name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+    {
+        return Err(format!("invalid source_filename: {name}"));
+    }
+    Ok(text::clean(name, 96))
+}
+
+/// Shell-free argv to export a `wcos-compat-setup-manifest-v1` file.
+pub fn manifest_export_argv(cli_path: &str, output_path: &Path) -> Result<Vec<String>, String> {
+    if !cli_path.starts_with('/') || cli_path.contains('\0') {
+        return Err("compat_cli.py path must be absolute".to_string());
+    }
+    let out = validate_safe_user_path(output_path)?;
+    Ok(vec![
+        "python3".to_string(),
+        cli_path.to_string(),
+        "manifest".to_string(),
+        "export".to_string(),
+        "--output".to_string(),
+        out,
+    ])
+}
+
+/// Shell-free argv to validate a manifest file.
+pub fn manifest_validate_argv(cli_path: &str, manifest_path: &Path) -> Result<Vec<String>, String> {
+    if !cli_path.starts_with('/') || cli_path.contains('\0') {
+        return Err("compat_cli.py path must be absolute".to_string());
+    }
+    let src = validate_safe_user_path(manifest_path)?;
+    Ok(vec![
+        "python3".to_string(),
+        cli_path.to_string(),
+        "manifest".to_string(),
+        "validate".to_string(),
+        src,
+    ])
+}
+
+/// Shell-free argv to restore a manifest (defaults to `--dry-run` when requested).
+pub fn manifest_restore_argv(
+    cli_path: &str,
+    manifest_path: &Path,
+    dry_run: bool,
+    overwrite: bool,
+) -> Result<Vec<String>, String> {
+    if !cli_path.starts_with('/') || cli_path.contains('\0') {
+        return Err("compat_cli.py path must be absolute".to_string());
+    }
+    let src = validate_safe_user_path(manifest_path)?;
+    let mut argv = vec![
+        "python3".to_string(),
+        cli_path.to_string(),
+        "manifest".to_string(),
+        "restore".to_string(),
+        src,
+    ];
+    if dry_run {
+        argv.push("--dry-run".to_string());
+    }
+    if overwrite {
+        argv.push("--overwrite".to_string());
+    }
+    Ok(argv)
+}
+
+/// Strictly parse Compat's `wcos-compat-setup-manifest-v1` JSON (fail-closed).
+pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, String> {
+    let val = json::parse(raw).map_err(|_| "invalid setup manifest JSON".to_string())?;
+    if obj_get(&val, "schema").and_then(val_str) != Some(SETUP_MANIFEST_SCHEMA) {
+        return Err("unexpected setup manifest schema".to_string());
+    }
+    if obj_get(&val, "offline_only").and_then(val_bool) != Some(true) {
+        return Err("offline_only must be true".to_string());
+    }
+    if obj_get(&val, "telemetry_enabled").and_then(val_bool) != Some(false) {
+        return Err("telemetry_enabled must be false".to_string());
+    }
+    if obj_get(&val, "contains_binaries").and_then(val_bool) != Some(false) {
+        return Err("contains_binaries must be false".to_string());
+    }
+    for key in FORBIDDEN_BINARY_KEYS {
+        if obj_get(&val, key).is_some() {
+            return Err(format!("forbidden binary payload key: {key}"));
+        }
+    }
+    let integrity = obj_get(&val, "integrity_sha256")
+        .and_then(val_str)
+        .ok_or_else(|| "missing integrity_sha256".to_string())?;
+    if !is_hex_sha256(integrity) {
+        return Err("integrity_sha256 must be 64 lowercase hex chars".to_string());
+    }
+
+    let raw_apps = obj_get(&val, "apps")
+        .and_then(val_arr)
+        .ok_or_else(|| "missing apps array".to_string())?;
+    let mut apps = Vec::with_capacity(raw_apps.len());
+    for app in raw_apps {
+        for key in FORBIDDEN_BINARY_KEYS {
+            if obj_get(app, key).is_some() {
+                return Err(format!("forbidden binary payload key in app: {key}"));
+            }
+        }
+        let source_filename = validate_source_filename(
+            obj_get(app, "source_filename")
+                .and_then(val_str)
+                .ok_or_else(|| "app missing source_filename".to_string())?,
+        )?;
+        let sha = obj_get(app, "source_sha256")
+            .and_then(val_str)
+            .ok_or_else(|| "app missing source_sha256".to_string())?;
+        if !is_hex_sha256(sha) {
+            return Err("app source_sha256 must be 64 lowercase hex chars".to_string());
+        }
+        apps.push(ManifestAppSummary {
+            app_id: text::clean(obj_get(app, "app_id").and_then(val_str).unwrap_or(""), 64),
+            display_name: text::clean(
+                obj_get(app, "display_name").and_then(val_str).unwrap_or("App"),
+                96,
+            ),
+            arch: text::clean(
+                obj_get(app, "arch").and_then(val_str).unwrap_or("x86_64"),
+                16,
+            ),
+            source_filename,
+            source_sha256: sha.to_string(),
+        });
+    }
+
+    let standalone_profile_count = obj_get(&val, "standalone_profiles")
+        .and_then(val_arr)
+        .map(|a| a.len())
+        .unwrap_or(0);
+
+    Ok(SetupManifestSummary {
+        integrity_sha256: integrity.to_string(),
+        app_count: apps.len(),
+        standalone_profile_count,
+        apps,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = r#"{
+        "schema": "wcos-compat-setup-manifest-v1",
+        "offline_only": true,
+        "telemetry_enabled": false,
+        "contains_binaries": false,
+        "integrity_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "apps": [
+            {
+                "app_id": "7zip-7za-x64-26.06",
+                "display_name": "7-Zip",
+                "arch": "x86_64",
+                "source_filename": "7za.exe",
+                "source_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+        ],
+        "standalone_profiles": []
+    }"#;
+
+    #[test]
+    fn parses_valid_manifest_and_builds_argvs() {
+        let m = parse_setup_manifest_json(VALID).expect("valid manifest");
+        assert_eq!(m.app_count, 1);
+        assert_eq!(m.apps[0].source_filename, "7za.exe");
+
+        let argv = manifest_restore_argv(
+            "/usr/libexec/wcos/compat_cli.py",
+            Path::new("/tmp/wcos-setup.json"),
+            true,
+            false,
+        )
+        .expect("argv");
+        assert!(argv.contains(&"--dry-run".to_string()));
+        assert!(!argv.contains(&"--overwrite".to_string()));
+    }
+
+    #[test]
+    fn rejects_binaries_traversal_and_system_paths() {
+        let with_bin = VALID.replace("\"contains_binaries\": false", "\"contains_binaries\": true");
+        assert!(parse_setup_manifest_json(&with_bin).is_err());
+
+        let with_trav = VALID.replace("7za.exe", "../7za.exe");
+        assert!(parse_setup_manifest_json(&with_trav).is_err());
+
+        assert!(manifest_export_argv(
+            "/usr/libexec/wcos/compat_cli.py",
+            Path::new("/dev/null")
+        )
+        .is_err());
+    }
+}

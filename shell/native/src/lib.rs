@@ -24,6 +24,16 @@ pub mod color_picker;
 pub mod files_tabs_archive;
 #[path = "hot_corners.rs"]
 pub mod hot_corners;
+#[path = "controller_launcher.rs"]
+pub mod controller_launcher;
+#[path = "folder_search_tags.rs"]
+pub mod folder_search_tags;
+#[path = "phone_link_ui.rs"]
+pub mod phone_link_ui;
+#[path = "setup_migration.rs"]
+pub mod setup_migration;
+#[path = "snippets_cheatsheet.rs"]
+pub mod snippets_cheatsheet;
 #[path = "capture.rs"]
 pub mod capture;
 #[path = "clipboard.rs"]

@@ -51,6 +51,12 @@
     <keybind key="W-S-c">
       <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --color-picker"/>
     </keybind>
+    <keybind key="W-slash">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --shortcuts-cheatsheet"/>
+    </keybind>
+    <keybind key="W-S-g">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --big-screen"/>
+    </keybind>
   </keyboard>
   <mouse>
     <default/>

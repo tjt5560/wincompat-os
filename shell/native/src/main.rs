@@ -30,6 +30,16 @@ mod files_tabs_archive;
 #[allow(dead_code)]
 mod hot_corners;
 #[allow(dead_code)]
+mod controller_launcher;
+#[allow(dead_code)]
+mod folder_search_tags;
+#[allow(dead_code)]
+mod phone_link_ui;
+#[allow(dead_code)]
+mod setup_migration;
+#[allow(dead_code)]
+mod snippets_cheatsheet;
+#[allow(dead_code)]
 mod capture;
 #[allow(dead_code)]
 mod clipboard;
@@ -1471,6 +1481,8 @@ fn main() -> glib::ExitCode {
             let toggle_auto_tile = args.iter().any(|a| a == "--toggle-auto-tile");
             let new_desktop = args.iter().any(|a| a == "--new-desktop");
             let color_picker = args.iter().any(|a| a == "--color-picker");
+            let shortcuts_cheatsheet = args.iter().any(|a| a == "--shortcuts-cheatsheet");
+            let big_screen = args.iter().any(|a| a == "--big-screen");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1490,12 +1502,14 @@ fn main() -> glib::ExitCode {
                         && *a != "--toggle-auto-tile"
                         && *a != "--new-desktop"
                         && *a != "--color-picker"
+                        && *a != "--shortcuts-cheatsheet"
+                        && *a != "--big-screen"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop | --color-picker]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop | --color-picker | --shortcuts-cheatsheet | --big-screen]"
                 );
                 return glib::ExitCode::from(2);
             }
@@ -1515,6 +1529,8 @@ fn main() -> glib::ExitCode {
                 || toggle_auto_tile
                 || new_desktop
                 || color_picker
+                || shortcuts_cheatsheet
+                || big_screen
             {
                 if cmd.is_remote() {
                     if toggle {
@@ -1550,7 +1566,7 @@ fn main() -> glib::ExitCode {
                     if screenshot {
                         app.activate_action(ACTION_TOGGLE_TRAY, None);
                     }
-                    if window_overview || zone_editor || toggle_auto_tile || new_desktop || color_picker {
+                    if window_overview || zone_editor || toggle_auto_tile || new_desktop || color_picker || shortcuts_cheatsheet || big_screen {
                         app.activate_action(ACTION_TOGGLE_START, None);
                     }
                     return glib::ExitCode::SUCCESS;
