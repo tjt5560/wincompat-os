@@ -1975,3 +1975,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only coverage guard mapping all 6 FUTURE_STRUCTURE.md areas to registered fast smoke entries (testing/phase6/tests/test_future_structure_coverage.py).
+[[test]]
+name = "testing.phase6.future-structure-coverage-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_future_structure_coverage.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
