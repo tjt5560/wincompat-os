@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from compat.apps import compat_profile  # noqa: E402
+from compat.apps import compat_profile, shader_cache  # noqa: E402
 
 SCHEMA_VERSION = "wcos-launcher-profile-bridge-v1"
 DEFAULT_HWCHECK_PATH = Path("/run/wcos-hwcheck.json")
@@ -152,6 +152,8 @@ def build_launch_plan(
     gpu_tier: str | None = None,
     hwcheck_path: Path = DEFAULT_HWCHECK_PATH,
     scale_factor: float | None = None,
+    cache_root: Path = shader_cache.DEFAULT_CACHE_ROOT,
+    ensure_cache_dirs: bool = False,
 ) -> dict[str, Any]:
     """Build a complete, deterministic launcher env + Mixed-DPI plan for `wcos-run`."""
     try:
@@ -172,6 +174,16 @@ def build_launch_plan(
     if dpi_scaling["source"] != "default":
         env["WCOS_DPI_OVERRIDE"] = str(dpi_scaling["log_pixels"])
 
+    try:
+        sc_env = shader_cache.export_cache_env(
+            profile["app_id"],
+            cache_root=cache_root,
+            ensure_dirs=ensure_cache_dirs,
+        )
+    except shader_cache.ShaderCacheError as exc:
+        raise BridgeError(str(exc)) from exc
+    env.update(sc_env)
+
     # Defense-in-depth: never leak forbidden X11/loader env keys.
     for forbidden in compat_profile.FORBIDDEN_ENV_KEYS:
         env.pop(forbidden, None)
@@ -182,6 +194,7 @@ def build_launch_plan(
         "gpu_tier": effective_tier,
         "profile": profile,
         "dpi_scaling": dpi_scaling,
+        "shader_cache_env": sc_env,
         "env": env,
     }
 
@@ -195,6 +208,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("app_id")
     p_plan.add_argument("--gpu-tier")
     p_plan.add_argument("--scale-factor", type=float)
+    p_plan.add_argument("--cache-root", type=Path, default=shader_cache.DEFAULT_CACHE_ROOT)
+    p_plan.add_argument("--ensure-cache-dirs", action="store_true")
 
     p_dpi = sub.add_parser("apply-dpi", help="Write offline .wcos-dpi.reg into an isolated app prefix")
     p_dpi.add_argument("prefix_dir", type=Path)
@@ -212,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
                 profiles_dir=args.profiles_dir,
                 gpu_tier=args.gpu_tier,
                 scale_factor=args.scale_factor,
+                cache_root=args.cache_root,
+                ensure_cache_dirs=args.ensure_cache_dirs,
             )
             print(json.dumps(plan, indent=2, sort_keys=True))
             return 0

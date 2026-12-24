@@ -536,6 +536,89 @@ def build_and_optionally_save_report(
     }
 
 
+def _load_recent_crashes(crashes_dir: pathlib.Path | None, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Safely load bounded local redacted crash explanations (O_NOFOLLOW, <= 64 KiB each)."""
+    if crashes_dir is None or not crashes_dir.exists():
+        return []
+    raw_dir = str(crashes_dir)
+    for prefix in ("/dev/", "/proc/", "/sys/"):
+        if raw_dir == prefix.rstrip("/") or raw_dir.startswith(prefix):
+            raise ValueError(f"forbidden system path: {crashes_dir}")
+    if crashes_dir.is_symlink():
+        raise ValueError(f"refusing symlink crashes dir: {crashes_dir}")
+    entries: list[dict[str, Any]] = []
+    for fp in sorted(crashes_dir.glob("*.json"), reverse=True):
+        if len(entries) >= limit:
+            break
+        if fp.is_symlink():
+            raise ValueError(f"refusing symlink crash report: {fp}")
+        fd = os.open(str(fp), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+                continue
+            parsed = json.loads(os.read(fd, 65537).decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        finally:
+            os.close(fd)
+        if isinstance(parsed, dict) and parsed.get("schema") == "wcos-crash-explanation-v1":
+            entries.append(parsed)
+    return entries
+
+
+def build_compat_dashboard(
+    *,
+    state_root: pathlib.Path = pathlib.Path("/var/lib/wcos-app/installed"),
+    profiles_dir: pathlib.Path | None = None,
+    cache_root: pathlib.Path = pathlib.Path("/var/lib/wcos-app/shader-cache"),
+    crashes_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Aggregate Phase 7 compat state into one offline JSON payload (`wcos-compat-dashboard-v1`)."""
+    inst_mod = _load_module("app_installer", _resolve_companion("app_installer.py", "compat/apps/app_installer.py"))
+    cp_mod = _load_module("compat_profile", _resolve_companion("compat_profile.py", "compat/apps/compat_profile.py"))
+    undo_mod = _load_module("prefix_undo", _resolve_companion("prefix_undo.py", "compat/apps/prefix_undo.py"))
+    sc_mod = _load_module("shader_cache", _resolve_companion("shader_cache.py", "compat/apps/shader_cache.py"))
+
+    effective_profiles_dir = profiles_dir if profiles_dir is not None else (state_root / "profiles")
+    installed = inst_mod.list_apps(state_root=state_root)
+    profiles = cp_mod.list_profiles(effective_profiles_dir)
+    profile_by_app = {pr["app_id"]: pr for pr in profiles}
+
+    app_ids = sorted({a["app_id"] for a in installed} | set(profile_by_app.keys()))
+    undo_summary: dict[str, dict[str, int]] = {}
+    total_snapshots = 0
+    for aid in app_ids:
+        snaps = undo_mod.list_snapshots(aid, state_root=state_root)
+        undo_summary[aid] = {
+            "snapshot_count": len(snaps),
+            "total_bytes": sum(int(s.get("total_bytes", 0)) for s in snaps),
+        }
+        total_snapshots += len(snaps)
+
+    shader_summary = sc_mod.inspect_all(cache_root=cache_root)
+    recent_crashes = _load_recent_crashes(crashes_dir)
+
+    return {
+        "schema": "wcos-compat-dashboard-v1",
+        "offline_only": True,
+        "telemetry_enabled": False,
+        "counts": {
+            "installed_apps": len(installed),
+            "profiles": len(profiles),
+            "undo_snapshots": total_snapshots,
+            "shader_cache_apps": shader_summary["app_count"],
+            "shader_cache_bytes": shader_summary["total_bytes"],
+            "recent_crashes": len(recent_crashes),
+        },
+        "installed_apps": installed,
+        "profiles": profiles,
+        "undo_snapshots": undo_summary,
+        "shader_cache": shader_summary,
+        "recent_crashes": recent_crashes,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Offline WCOS Compatibility CLI (search, check, report).")
     ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
@@ -582,6 +665,21 @@ def main(argv: list[str] | None = None) -> int:
     p_prof.add_argument("--scale-factor", type=float)
     p_prof.add_argument("--windows-version", choices=("win10", "win11", "win81", "win7"))
     p_prof.add_argument("--gpu-tier", default=None)
+
+    p_sc = sub.add_parser("shader-cache", help="Inspect, prune, clear, or export offline shader caches (P7-35)")
+    p_sc.add_argument("--cache-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/shader-cache"))
+    p_sc.add_argument("action", choices=("inspect", "list", "env", "prune", "clear", "check-driver"))
+    p_sc.add_argument("app_id", nargs="?", default=None)
+    p_sc.add_argument("--cap-bytes", type=int, default=512 * 1024 * 1024)
+    p_sc.add_argument("--backend", choices=("all", "dxvk", "vkd3d", "mesa"), default="all")
+    p_sc.add_argument("--driver-stamp", default=None)
+
+    p_sum = sub.add_parser("summary", help="Emit unified offline Compatibility Center dashboard JSON")
+    p_sum.add_argument("--state-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/installed"))
+    p_sum.add_argument("--profiles-dir", type=pathlib.Path, default=None)
+    p_sum.add_argument("--cache-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/shader-cache"))
+    p_sum.add_argument("--crashes-dir", type=pathlib.Path, default=None)
+    p_sum.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)
     try:
@@ -740,6 +838,81 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 print(json.dumps(plan, indent=2, sort_keys=True))
                 return 0
+
+        if args.cmd == "shader-cache":
+            sc_mod = _load_module("shader_cache", _resolve_companion("shader_cache.py", "compat/apps/shader_cache.py"))
+            if args.action == "list":
+                print(json.dumps(sc_mod.inspect_all(cache_root=args.cache_root), indent=2, sort_keys=True))
+                return 0
+            if not args.app_id:
+                raise ValueError("app_id is required for this shader-cache action")
+            if args.action == "inspect":
+                print(
+                    json.dumps(
+                        sc_mod.inspect_app_cache(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes),
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+            if args.action == "env":
+                print(
+                    json.dumps(
+                        sc_mod.export_cache_env(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes),
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+            if args.action == "prune":
+                print(
+                    json.dumps(
+                        sc_mod.enforce_budget(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes),
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+            if args.action == "clear":
+                print(
+                    json.dumps(
+                        sc_mod.clear_app_cache(args.app_id, cache_root=args.cache_root, backend=args.backend),
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+            if args.action == "check-driver":
+                if not args.driver_stamp:
+                    raise ValueError("--driver-stamp is required for check-driver")
+                print(
+                    json.dumps(
+                        sc_mod.check_driver_invalidation(
+                            args.app_id, args.driver_stamp, cache_root=args.cache_root
+                        ),
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 0
+
+        if args.cmd == "summary":
+            dash = build_compat_dashboard(
+                state_root=args.state_root,
+                profiles_dir=args.profiles_dir,
+                cache_root=args.cache_root,
+                crashes_dir=args.crashes_dir,
+            )
+            if args.json:
+                print(json.dumps(dash, indent=2, sort_keys=True))
+            else:
+                c = dash["counts"]
+                print(
+                    f"WCOS Compatibility Summary: installed={c['installed_apps']}, "
+                    f"profiles={c['profiles']}, undo_snapshots={c['undo_snapshots']}, "
+                    f"shader_cache_bytes={c['shader_cache_bytes']}, recent_crashes={c['recent_crashes']}"
+                )
+            return 0
     except (OSError, ValueError) as exc:
         print(f"compat-cli: {format_plain_error(exc)}", file=sys.stderr)
         return 2
