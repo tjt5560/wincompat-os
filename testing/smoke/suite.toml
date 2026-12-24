@@ -1817,3 +1817,13 @@ forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
 requires = ["python3", "labwc", "wtype", "strace", "dbus-run-session"]
 tags = ["fast", "shell"]
 timeout = 120
+
+# Host-only parity, determinism, and offline AST unit tests for testing/appdb/gen_list.py and testing/smoke/trend_report.py against the 24-entry compat_center.json and Phase 6 suite.toml metadata (testing/appdb/tests/test_appdb_trend_phase6_parity.py).
+[[test]]
+name = "testing.appdb.phase6-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/appdb/tests/test_appdb_trend_phase6_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
