@@ -119,6 +119,12 @@ class TestShellSessionLabwcAndDesktopEntriesContract(unittest.TestCase):
             "A-space",
             "W-v",
             "W-S-s",
+            "W-Tab",
+            "W-S-z",
+            "W-y",
+            "W-C-Left",
+            "W-C-Right",
+            "W-C-d",
         }
         self.assertEqual(set(binds.keys()), expected_keys)
 

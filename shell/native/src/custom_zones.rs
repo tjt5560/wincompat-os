@@ -1,0 +1,520 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 2 (P7-13): Custom snap zones — simple grid zone editor, drag-with-modifier
+//! drop targeting, and optional per-app "reopen in last zone" memory.
+//!
+//! Pure Rust, no GTK, no network, safe Rust only. Builds on `geometry::WorkArea`.
+
+use crate::geometry::WorkArea;
+use crate::text::{clean_app_id, clean_title};
+
+/// Maximum saved custom templates.
+pub const MAX_CUSTOM_TEMPLATES: usize = 16;
+/// Maximum zones in a single custom template.
+pub const MAX_ZONES_PER_TEMPLATE: usize = 16;
+/// Maximum apps remembered for "reopen in last zone".
+pub const MAX_REMEMBERED_APP_ZONES: usize = 256;
+/// Basis-point denominator (10_000 = 100.00%).
+pub const BP_FULL: u16 = 10_000;
+/// Minimum zone width/height in basis points (5.00%).
+pub const MIN_ZONE_BP: u16 = 500;
+/// Maximum gap between zones in logical pixels.
+pub const MAX_ZONE_GAP_PX: u16 = 48;
+
+/// Modifier key held while dragging a window to activate custom snap zones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ZoneModifier {
+    #[default]
+    Shift,
+    Ctrl,
+    Alt,
+    Super,
+}
+
+impl ZoneModifier {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "shift" => Some(Self::Shift),
+            "ctrl" | "control" => Some(Self::Ctrl),
+            "alt" => Some(Self::Alt),
+            "super" | "meta" | "win" => Some(Self::Super),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shift => "shift",
+            Self::Ctrl => "ctrl",
+            Self::Alt => "alt",
+            Self::Super => "super",
+        }
+    }
+}
+
+/// One zone in a custom template, expressed in basis points (0..=10_000) of the work area.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneCell {
+    pub x_bp: u16,
+    pub y_bp: u16,
+    pub w_bp: u16,
+    pub h_bp: u16,
+    pub label: String,
+}
+
+impl ZoneCell {
+    pub fn is_valid(&self) -> bool {
+        self.w_bp >= MIN_ZONE_BP
+            && self.h_bp >= MIN_ZONE_BP
+            && u32::from(self.x_bp) + u32::from(self.w_bp) <= u32::from(BP_FULL)
+            && u32::from(self.y_bp) + u32::from(self.h_bp) <= u32::from(BP_FULL)
+    }
+
+    /// Resolve this zone cell to logical pixel coordinates inside `area`, respecting `gap_px`.
+    pub fn to_work_area(&self, area: WorkArea, gap_px: u16) -> WorkArea {
+        let gap = i32::from(gap_px.min(MAX_ZONE_GAP_PX));
+        let half_gap = gap / 2;
+        let x0 = area.x + ((i64::from(area.width) * i64::from(self.x_bp)) / i64::from(BP_FULL)) as i32;
+        let y0 = area.y + ((i64::from(area.height) * i64::from(self.y_bp)) / i64::from(BP_FULL)) as i32;
+        let x1 = area.x
+            + ((i64::from(area.width) * i64::from(self.x_bp.saturating_add(self.w_bp)))
+                / i64::from(BP_FULL)) as i32;
+        let y1 = area.y
+            + ((i64::from(area.height) * i64::from(self.y_bp.saturating_add(self.h_bp)))
+                / i64::from(BP_FULL)) as i32;
+
+        let left_inset = if self.x_bp == 0 { gap } else { half_gap };
+        let right_inset = if self.x_bp.saturating_add(self.w_bp) >= BP_FULL {
+            gap
+        } else {
+            half_gap
+        };
+        let top_inset = if self.y_bp == 0 { gap } else { half_gap };
+        let bottom_inset = if self.y_bp.saturating_add(self.h_bp) >= BP_FULL {
+            gap
+        } else {
+            half_gap
+        };
+
+        let rx = (x0 + left_inset).clamp(area.x, area.x + area.width - 1);
+        let ry = (y0 + top_inset).clamp(area.y, area.y + area.height - 1);
+        let max_w = (area.x + area.width - rx).max(1);
+        let max_h = (area.y + area.height - ry).max(1);
+        let rw = (x1 - right_inset - rx).clamp(1, max_w);
+        let rh = (y1 - bottom_inset - ry).clamp(1, max_h);
+
+        WorkArea {
+            x: rx,
+            y: ry,
+            width: rw,
+            height: rh,
+        }
+    }
+}
+
+/// A named custom snap-zone grid template.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomZoneTemplate {
+    pub id: String,
+    pub name: String,
+    pub gap_px: u16,
+    pub zones: Vec<ZoneCell>,
+}
+
+impl CustomZoneTemplate {
+    /// Build an exact `cols x rows` grid template (`1..=4` each, `cols * rows <= 16`).
+    pub fn grid(id: &str, name: &str, cols: u8, rows: u8, gap_px: u16) -> Result<Self, String> {
+        if cols == 0 || rows == 0 {
+            return Err("grid must have at least 1 column and 1 row".into());
+        }
+        let total = usize::from(cols) * usize::from(rows);
+        if total > MAX_ZONES_PER_TEMPLATE {
+            return Err(format!("grid exceeds max {MAX_ZONES_PER_TEMPLATE} zones"));
+        }
+        let mut zones = Vec::with_capacity(total);
+        for r in 0..rows {
+            let y0 = ((u32::from(BP_FULL) * u32::from(r)) / u32::from(rows)) as u16;
+            let y1 = ((u32::from(BP_FULL) * u32::from(r + 1)) / u32::from(rows)) as u16;
+            for c in 0..cols {
+                let x0 = ((u32::from(BP_FULL) * u32::from(c)) / u32::from(cols)) as u16;
+                let x1 = ((u32::from(BP_FULL) * u32::from(c + 1)) / u32::from(cols)) as u16;
+                let idx = zones.len() + 1;
+                zones.push(ZoneCell {
+                    x_bp: x0,
+                    y_bp: y0,
+                    w_bp: x1 - x0,
+                    h_bp: y1 - y0,
+                    label: format!("Zone {idx}"),
+                });
+            }
+        }
+        Ok(Self {
+            id: clean_app_id(id),
+            name: clean_title(name),
+            gap_px: gap_px.min(MAX_ZONE_GAP_PX),
+            zones,
+        })
+    }
+
+    /// Ultrawide 25% / 50% / 25% three-column preset.
+    pub fn ultrawide_three_column(id: &str, name: &str, gap_px: u16) -> Self {
+        Self {
+            id: clean_app_id(id),
+            name: clean_title(name),
+            gap_px: gap_px.min(MAX_ZONE_GAP_PX),
+            zones: vec![
+                ZoneCell {
+                    x_bp: 0,
+                    y_bp: 0,
+                    w_bp: 2500,
+                    h_bp: BP_FULL,
+                    label: "Left".into(),
+                },
+                ZoneCell {
+                    x_bp: 2500,
+                    y_bp: 0,
+                    w_bp: 5000,
+                    h_bp: BP_FULL,
+                    label: "Center".into(),
+                },
+                ZoneCell {
+                    x_bp: 7500,
+                    y_bp: 0,
+                    w_bp: 2500,
+                    h_bp: BP_FULL,
+                    label: "Right".into(),
+                },
+            ],
+        }
+    }
+
+    /// Zone editor action: split `zone_index` into two equal halves (vertical = left/right).
+    pub fn split_zone(&mut self, zone_index: usize, vertical: bool) -> Result<(), String> {
+        if self.zones.len() >= MAX_ZONES_PER_TEMPLATE {
+            return Err("template reached maximum zone count".into());
+        }
+        let cell = self
+            .zones
+            .get(zone_index)
+            .cloned()
+            .ok_or_else(|| "zone index out of range".to_string())?;
+        let (first, second) = if vertical {
+            let half = cell.w_bp / 2;
+            let rem = cell.w_bp - half;
+            if half < MIN_ZONE_BP || rem < MIN_ZONE_BP {
+                return Err("zone too narrow to split".into());
+            }
+            (
+                ZoneCell {
+                    x_bp: cell.x_bp,
+                    y_bp: cell.y_bp,
+                    w_bp: half,
+                    h_bp: cell.h_bp,
+                    label: format!("{} A", cell.label),
+                },
+                ZoneCell {
+                    x_bp: cell.x_bp + half,
+                    y_bp: cell.y_bp,
+                    w_bp: rem,
+                    h_bp: cell.h_bp,
+                    label: format!("{} B", cell.label),
+                },
+            )
+        } else {
+            let half = cell.h_bp / 2;
+            let rem = cell.h_bp - half;
+            if half < MIN_ZONE_BP || rem < MIN_ZONE_BP {
+                return Err("zone too short to split".into());
+            }
+            (
+                ZoneCell {
+                    x_bp: cell.x_bp,
+                    y_bp: cell.y_bp,
+                    w_bp: cell.w_bp,
+                    h_bp: half,
+                    label: format!("{} Top", cell.label),
+                },
+                ZoneCell {
+                    x_bp: cell.x_bp,
+                    y_bp: cell.y_bp + half,
+                    w_bp: cell.w_bp,
+                    h_bp: rem,
+                    label: format!("{} Bottom", cell.label),
+                },
+            )
+        };
+        self.zones[zone_index] = first;
+        self.zones.insert(zone_index + 1, second);
+        Ok(())
+    }
+
+    /// Zone editor action: merge two adjacent, aligned zones into one rectangle.
+    pub fn merge_zones(&mut self, a: usize, b: usize) -> Result<(), String> {
+        if a == b || a >= self.zones.len() || b >= self.zones.len() {
+            return Err("invalid zone indices for merge".into());
+        }
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        let za = &self.zones[lo];
+        let zb = &self.zones[hi];
+
+        let horiz_adjacent = za.y_bp == zb.y_bp
+            && za.h_bp == zb.h_bp
+            && (za.x_bp + za.w_bp == zb.x_bp || zb.x_bp + zb.w_bp == za.x_bp);
+        let vert_adjacent = za.x_bp == zb.x_bp
+            && za.w_bp == zb.w_bp
+            && (za.y_bp + za.h_bp == zb.y_bp || zb.y_bp + zb.h_bp == za.y_bp);
+
+        if !horiz_adjacent && !vert_adjacent {
+            return Err("zones must share a full edge to merge".into());
+        }
+
+        let x0 = za.x_bp.min(zb.x_bp);
+        let y0 = za.y_bp.min(zb.y_bp);
+        let x1 = (za.x_bp + za.w_bp).max(zb.x_bp + zb.w_bp);
+        let y1 = (za.y_bp + za.h_bp).max(zb.y_bp + zb.h_bp);
+        let merged = ZoneCell {
+            x_bp: x0,
+            y_bp: y0,
+            w_bp: x1 - x0,
+            h_bp: y1 - y0,
+            label: za.label.clone(),
+        };
+        self.zones.remove(hi);
+        self.zones[lo] = merged;
+        Ok(())
+    }
+
+    pub fn resolve_zones(&self, area: WorkArea) -> Vec<WorkArea> {
+        self.zones
+            .iter()
+            .filter(|z| z.is_valid())
+            .map(|z| z.to_work_area(area, self.gap_px))
+            .collect()
+    }
+
+    /// Return the index of the zone containing `(px, py)` inside `area`.
+    pub fn hit_test(&self, area: WorkArea, px: i32, py: i32) -> Option<usize> {
+        let resolved = self.resolve_zones(area);
+        resolved.iter().position(|r| {
+            px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height
+        })
+    }
+}
+
+/// Interactive state for the simple grid zone editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneEditorState {
+    pub template: CustomZoneTemplate,
+    pub selected_zone: Option<usize>,
+    pub dirty: bool,
+}
+
+impl ZoneEditorState {
+    pub fn new(template: CustomZoneTemplate) -> Self {
+        let selected_zone = if template.zones.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        Self {
+            template,
+            selected_zone,
+            dirty: false,
+        }
+    }
+
+    pub fn split_selected(&mut self, vertical: bool) -> Result<(), String> {
+        let idx = self
+            .selected_zone
+            .ok_or_else(|| "no zone selected".to_string())?;
+        self.template.split_zone(idx, vertical)?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn merge_selected_with(&mut self, other: usize) -> Result<(), String> {
+        let idx = self
+            .selected_zone
+            .ok_or_else(|| "no zone selected".to_string())?;
+        self.template.merge_zones(idx, other)?;
+        self.selected_zone = Some(idx.min(other));
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn set_gap(&mut self, gap_px: u16) {
+        self.template.gap_px = gap_px.min(MAX_ZONE_GAP_PX);
+        self.dirty = true;
+    }
+}
+
+/// Remembered last zone assignment for one application (`reopen_in_last_zone`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RememberedAppZone {
+    pub app_id: String,
+    pub template_id: String,
+    pub zone_index: usize,
+}
+
+/// Manages custom snap-zone templates, modifier-drag drops, and optional reopen-in-last-zone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomZoneManager {
+    pub templates: Vec<CustomZoneTemplate>,
+    pub active_template_id: String,
+    pub drag_modifier: ZoneModifier,
+    pub reopen_in_last_zone: bool,
+    pub remembered: Vec<RememberedAppZone>,
+}
+
+impl Default for CustomZoneManager {
+    fn default() -> Self {
+        let ultrawide = CustomZoneTemplate::ultrawide_three_column(
+            "ultrawide-3col",
+            "Ultrawide 3-Column",
+            8,
+        );
+        let active_id = ultrawide.id.clone();
+        Self {
+            templates: vec![ultrawide],
+            active_template_id: active_id,
+            drag_modifier: ZoneModifier::Shift,
+            reopen_in_last_zone: false,
+            remembered: Vec::new(),
+        }
+    }
+}
+
+impl CustomZoneManager {
+    pub fn add_template(&mut self, template: CustomZoneTemplate) -> Result<(), String> {
+        if template.id.is_empty() || template.zones.is_empty() {
+            return Err("template must have an id and at least one zone".into());
+        }
+        if let Some(existing) = self.templates.iter_mut().find(|t| t.id == template.id) {
+            *existing = template;
+            return Ok(());
+        }
+        if self.templates.len() >= MAX_CUSTOM_TEMPLATES {
+            return Err(format!("maximum {MAX_CUSTOM_TEMPLATES} custom templates reached"));
+        }
+        self.templates.push(template);
+        Ok(())
+    }
+
+    pub fn active_template(&self) -> Option<&CustomZoneTemplate> {
+        self.templates
+            .iter()
+            .find(|t| t.id == self.active_template_id)
+            .or_else(|| self.templates.first())
+    }
+
+    /// Handle a window drag drop at `(px, py)`. Only activates when `modifier_held` is true.
+    pub fn drop_window(
+        &mut self,
+        app_id: &str,
+        area: WorkArea,
+        px: i32,
+        py: i32,
+        modifier_held: bool,
+    ) -> Option<(usize, WorkArea)> {
+        if !modifier_held {
+            return None;
+        }
+        let tpl = self.active_template()?.clone();
+        let zone_idx = tpl.hit_test(area, px, py)?;
+        let rect = tpl.resolve_zones(area).into_iter().nth(zone_idx)?;
+        let clean_id = clean_app_id(app_id);
+        if !clean_id.is_empty() {
+            self.remember_app_zone(&clean_id, &tpl.id, zone_idx);
+        }
+        Some((zone_idx, rect))
+    }
+
+    fn remember_app_zone(&mut self, app_id: &str, template_id: &str, zone_index: usize) {
+        if let Some(entry) = self.remembered.iter_mut().find(|r| r.app_id == app_id) {
+            entry.template_id = template_id.to_string();
+            entry.zone_index = zone_index;
+            return;
+        }
+        if self.remembered.len() >= MAX_REMEMBERED_APP_ZONES {
+            self.remembered.remove(0);
+        }
+        self.remembered.push(RememberedAppZone {
+            app_id: app_id.to_string(),
+            template_id: template_id.to_string(),
+            zone_index,
+        });
+    }
+
+    /// If `reopen_in_last_zone` is enabled, return the resolved rect for `app_id`'s saved zone.
+    pub fn reopen_rect_for_app(&self, app_id: &str, area: WorkArea) -> Option<WorkArea> {
+        if !self.reopen_in_last_zone {
+            return None;
+        }
+        let clean_id = clean_app_id(app_id);
+        let entry = self.remembered.iter().find(|r| r.app_id == clean_id)?;
+        let tpl = self.templates.iter().find(|t| t.id == entry.template_id)?;
+        tpl.resolve_zones(area).into_iter().nth(entry.zone_index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{work_area, Edge};
+
+    #[test]
+    fn grid_and_editor_split_merge_stay_inside_work_area() {
+        let area = work_area(3440, 1440, Edge::Bottom);
+        let tpl = CustomZoneTemplate::grid("grid-2x2", "2x2 Grid", 2, 2, 10).unwrap();
+        assert_eq!(tpl.zones.len(), 4);
+
+        let mut editor = ZoneEditorState::new(tpl);
+        editor.split_selected(true).unwrap();
+        assert!(editor.dirty);
+        assert_eq!(editor.template.zones.len(), 5);
+
+        // Merge the two newly split halves back together.
+        editor.merge_selected_with(1).unwrap();
+        assert_eq!(editor.template.zones.len(), 4);
+
+        for rect in editor.template.resolve_zones(area) {
+            assert!(rect.width > 0 && rect.height > 0);
+            assert!(rect.x >= area.x && rect.y >= area.y);
+            assert!(rect.x + rect.width <= area.x + area.width);
+            assert!(rect.y + rect.height <= area.y + area.height);
+        }
+    }
+
+    #[test]
+    fn modifier_drag_drop_and_reopen_in_last_zone_work_cleanly() {
+        let area = work_area(3440, 1440, Edge::Bottom);
+        let mut mgr = CustomZoneManager::default();
+        assert_eq!(mgr.drag_modifier, ZoneModifier::Shift);
+        assert!(!mgr.reopen_in_last_zone);
+
+        // Without modifier held, drop is ignored.
+        assert!(mgr.drop_window("org.wcos.Explorer", area, 1720, 500, false).is_none());
+
+        // With modifier held over center 50% column, snaps into zone 1.
+        let (idx, rect) = mgr
+            .drop_window("org.wcos.Explorer", area, 1720, 500, true)
+            .unwrap();
+        assert_eq!(idx, 1);
+        assert!(rect.width > 1600);
+
+        // Reopen is off by default, then returns the saved rect once enabled.
+        assert!(mgr.reopen_rect_for_app("org.wcos.Explorer", area).is_none());
+        mgr.reopen_in_last_zone = true;
+        assert_eq!(mgr.reopen_rect_for_app("org.wcos.Explorer", area), Some(rect));
+    }
+
+    #[test]
+    fn zone_modifier_parses_and_non_adjacent_merge_fails_closed() {
+        assert_eq!(ZoneModifier::parse("shift"), Some(ZoneModifier::Shift));
+        assert_eq!(ZoneModifier::parse("Ctrl"), Some(ZoneModifier::Ctrl));
+        assert_eq!(ZoneModifier::parse("invalid"), None);
+
+        let mut tpl = CustomZoneTemplate::grid("g", "G", 2, 2, 0).unwrap();
+        // Zone 0 (top-left) and Zone 3 (bottom-right) are diagonal, not adjacent.
+        assert!(tpl.merge_zones(0, 3).is_err());
+    }
+}

@@ -14,6 +14,14 @@ mod apps;
 #[allow(dead_code)]
 mod audio_mixer;
 #[allow(dead_code)]
+mod auto_tiling;
+#[allow(dead_code)]
+mod custom_zones;
+#[allow(dead_code)]
+mod virtual_desktops;
+#[allow(dead_code)]
+mod window_overview;
+#[allow(dead_code)]
 mod capture;
 #[allow(dead_code)]
 mod clipboard;
@@ -1450,6 +1458,10 @@ fn main() -> glib::ExitCode {
             let snap_picker = args.iter().any(|a| a == "--snap-picker");
             let clipboard_history = args.iter().any(|a| a == "--clipboard-history");
             let screenshot = args.iter().any(|a| a == "--screenshot");
+            let window_overview = args.iter().any(|a| a == "--window-overview");
+            let zone_editor = args.iter().any(|a| a == "--zone-editor");
+            let toggle_auto_tile = args.iter().any(|a| a == "--toggle-auto-tile");
+            let new_desktop = args.iter().any(|a| a == "--new-desktop");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1464,12 +1476,16 @@ fn main() -> glib::ExitCode {
                         && *a != "--snap-picker"
                         && *a != "--clipboard-history"
                         && *a != "--screenshot"
+                        && *a != "--window-overview"
+                        && *a != "--zone-editor"
+                        && *a != "--toggle-auto-tile"
+                        && *a != "--new-desktop"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop]"
                 );
                 return glib::ExitCode::from(2);
             }
@@ -1484,6 +1500,10 @@ fn main() -> glib::ExitCode {
                 || snap_picker
                 || clipboard_history
                 || screenshot
+                || window_overview
+                || zone_editor
+                || toggle_auto_tile
+                || new_desktop
             {
                 if cmd.is_remote() {
                     if toggle {
@@ -1518,6 +1538,9 @@ fn main() -> glib::ExitCode {
                     }
                     if screenshot {
                         app.activate_action(ACTION_TOGGLE_TRAY, None);
+                    }
+                    if window_overview || zone_editor || toggle_auto_tile || new_desktop {
+                        app.activate_action(ACTION_TOGGLE_START, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }

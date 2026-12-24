@@ -8,6 +8,14 @@
 
 #[path = "audio_mixer.rs"]
 pub mod audio_mixer;
+#[path = "auto_tiling.rs"]
+pub mod auto_tiling;
+#[path = "custom_zones.rs"]
+pub mod custom_zones;
+#[path = "virtual_desktops.rs"]
+pub mod virtual_desktops;
+#[path = "window_overview.rs"]
+pub mod window_overview;
 #[path = "capture.rs"]
 pub mod capture;
 #[path = "clipboard.rs"]

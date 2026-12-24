@@ -34,6 +34,20 @@
     <keybind key="W-S-s">
       <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --screenshot"/>
     </keybind>
+    <keybind key="W-Tab">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --window-overview"/>
+    </keybind>
+    <keybind key="W-S-z">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --zone-editor"/>
+    </keybind>
+    <keybind key="W-y">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --toggle-auto-tile"/>
+    </keybind>
+    <keybind key="W-C-Left"><action name="GoToDesktop" to="left"/></keybind>
+    <keybind key="W-C-Right"><action name="GoToDesktop" to="right"/></keybind>
+    <keybind key="W-C-d">
+      <action name="Execute" command="env -u DISPLAY /usr/libexec/wcos/wcos-shell --new-desktop"/>
+    </keybind>
   </keyboard>
   <mouse>
     <default/>
