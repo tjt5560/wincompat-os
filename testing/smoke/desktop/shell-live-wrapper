@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Test only: says each time a shell is started, and keeps its Wayland log, which holds the frame times.
 echo WCOS-TEST-SHELL-STARTED
 WAYLAND_DEBUG=client exec /usr/libexec/wcos/wcos-shell "$@" 2>"$XDG_RUNTIME_DIR/wcos-test-shell.err"

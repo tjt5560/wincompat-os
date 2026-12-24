@@ -54,6 +54,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.bundle-file-manifests-contract-unit",
         "compat.phase6-signoff-demo-alternatives-parity-unit",
         "compat.launcher-scripts-and-hung-helper-contract-unit",
+        "compat.peloader-fuzz-and-build-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -78,6 +79,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.display-tmpfiles-and-shell-harnesses-contract-unit",
         "kernel.boot-image-live-iso-demo-proof-parity-unit",
         "kernel.preview-minipc-launchers-release-notes-contract-unit",
+        "kernel.boot-initramfs-and-nonroot-alignment-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -95,6 +97,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.verifier-cargo-sysusers-fw-example-corpus-contract-unit",
         "security.gitleaks-and-secret-leak-audit-contract-unit",
         "security.firewall-guest-and-dbus-config-contract-unit",
+        "security.test-helpers-fuzzers-and-golden-fw-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -118,6 +121,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.spike-toplevels-gtk-manual-scores-contract-unit",
         "shell.native.spike-qt-contract-unit",
         "shell.native.mockup-baseline-and-renderer-contract-unit",
+        "shell.native.test-helpers-and-toplevel-codegen-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -168,6 +172,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.smoke-shell-desktop-network-corpus-contract-unit",
         "testing.phase6.ci-workflow-pr-template-makefile-parity-unit",
         "testing.phase6.installer-repart-and-allowlist-contract-unit",
+        "testing.phase6.smoke-desktop-live-configs-contract-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",

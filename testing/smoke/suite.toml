@@ -2985,3 +2985,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for testing/smoke/desktop/{session-test.conf,shell-live.conf,shell-live-wrapper} (testing/phase6/tests/test_smoke_desktop_live_configs_contract.py).
+[[test]]
+name = "testing.phase6.smoke-desktop-live-configs-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_smoke_desktop_live_configs_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for shell/native/tests/{atspi_nodes.py,probe_window.py} and shell/spike/toplevels codegen parity (shell/native/tests/test_native_test_helpers_and_toplevel_codegen_contract.py).
+[[test]]
+name = "shell.native.test-helpers-and-toplevel-codegen-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_native_test_helpers_and_toplevel_codegen_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for security test helpers, fuzzers, rust-verifier tests, and golden default-deny.nft (security/scanner-proto/tests/test_test_helpers_fuzzers_and_golden_fw_contract.py).
+[[test]]
+name = "security.test-helpers-fuzzers-and-golden-fw-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_test_helpers_fuzzers_and_golden_fw_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for compat/peloader fuzzing and build/fixture hygiene (compat/apps/tests/test_peloader_fuzz_and_build_contract.py).
+[[test]]
+name = "compat.peloader-fuzz-and-build-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_peloader_fuzz_and_build_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for kernel/boot initramfs distro-module and non-root alignment (kernel/boot/tests/test_boot_initramfs_and_nonroot_alignment_contract.py).
+[[test]]
+name = "kernel.boot-initramfs-and-nonroot-alignment-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_initramfs_and_nonroot_alignment_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
