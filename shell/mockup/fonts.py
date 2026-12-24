@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Which font files the committed mockup baselines were made with, and whether this machine has them.
 
 Without them text gets a different width, so every screenshot differs and it looks like a layout bug. The name isn't

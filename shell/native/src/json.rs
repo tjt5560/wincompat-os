@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Strict JSON reader that accepts exactly what the Python verifier accepts:
 //! `json.loads(data.decode("utf-8"), object_pairs_hook=_no_dups, parse_float=_reject,
 //! parse_constant=_reject)` followed by the lone-surrogate check.

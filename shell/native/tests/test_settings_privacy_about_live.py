@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Headless labwc live verification for Settings > Privacy & Updates + About / Live Session.
 
 Verifies:

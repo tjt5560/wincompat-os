@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Render the WCOS shell mockup to PNG with Playwright (headless Chromium) and run the
 shell behaviour tests (one or more cases per personalisation toggle).
 Serves the folder over a throwaway localhost HTTP server (the box's Chrome does

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // WCOS shell mockup behaviour (UX iteration only, not product code).
 // Start menu, live clock, draggable windows, and the personalisation settings required by
 // shell/M1_SPEC.md section 6: taskbar position (4 edges), removable Recommended section,

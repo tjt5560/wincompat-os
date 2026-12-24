@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 :root{--accent:#3b82f6;--glass:rgba(250,251,255,.78);--ink:#1b2333;--muted:#5b6475;--tb-h:52px;--tb-w:64px;font-family:"Inter","Noto Sans","DejaVu Sans",system-ui,sans-serif}
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;color:var(--ink)}
 #desktop{position:fixed;inset:0 0 var(--tb-h) 0;background:
