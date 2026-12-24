@@ -693,3 +693,20 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
   - `./testing/privacy/privacy_lint.py --no-gitleaks --rev HEAD`: 0 hits
 - **Staged handoff binary:** `<box>/wcos-shell-build/handoff/wcos-shell-8344df1` (2189176 bytes, SHA-256 `72975f759d45f847f6416c4cdf39c2709edba7b71d9b61c0163d372b9662acd8`).
 - 06:57 PM ET · Testing — Registered 5 Phase 5 fast host tests in `testing/smoke/suite.toml` (`installer.make-live-iso-unit`, `security.phase5-security-verify`, `compat.compat-cli-unit`, `compat.launcher.phase5-compat-preflight`, `shell.native.settings-privacy-about-live`), added `--live-evidence` KVM dual-boot + Live-ISO ingestion and SHA-256 cross-checks to `testing/phase5/check_phase5_exits.py` (8/8 unit tests), and verified 23/23 Phase 5 host-only smoke tests plus `--dry-run --iso` against the built 64.4 MiB UEFI hybrid Live ISO (6/6 exits PASS, `privacy_lint.py --no-gitleaks` 0 hits).
+
+### 2026-12-23 19:01 ET — Shell — Offline Live-Session "Install WCOS" Handoff Wizard (`18c2d2d`)
+- **What changed:**
+  - Added `shell/native/src/install_handoff.rs` (`#![forbid(unsafe_code)]`, zero network): a 4-screen / 4-click default offline Live-Session **Install WCOS** handoff wizard (within Installer M1 `<= 5` screens / `<= 6` clicks budget) covering Install mode (`alongside` default keeping Windows bootable; `replace_disk` gated by explicit confirmation) + LUKS2 encryption on by default, Local account & anonymous update checks (on by default with opt-out), Privacy defaults (all data-sharing off, zero ads/bloat) & neutral alphabetical search choice (nothing preselected), and an offline Summary screen.
+  - Atomically writes `install_answer.json` with mode `0600` (symlink-safe, refusing `/dev`/`/proc`/`/sys`) matching `installer/answer_file.py`'s exact 5-section JSON schema (`meta`, `install`, `account`, `privacy`, `search`).
+  - Wired `--show-install` / D-Bus `show-install` action in `shell/native/src/main.rs` and added a Live-session-only **Install WCOS…** button inside Settings > **About / Live session** (`shell/native/src/personalize.rs`).
+  - Added 4 Rust unit tests in `install_handoff.rs` and headless `labwc` live test `shell/native/tests/test_install_handoff_live.py` (walks 4-screen / 4-click default flow, captures & verifies Step 4 summary screenshot, validates emitted `0600` JSON directly with `installer.answer_file.validate_answer_data(..., require_privacy_defaults=True)` -> 0 findings).
+- **Verification (host-only, no QEMU):**
+  - `cargo fmt --check`: PASS
+  - `cargo clippy --all-targets --locked --offline -j2 -- -D warnings`: PASS (0 warnings)
+  - `cargo test --locked --offline -j2`: PASS (267/267: 115 lib + 14 + 137 bin + 1 integration)
+  - `test_install_handoff_live.py`: `INSTALL-HANDOFF-LIVE: PASS` (4-screen/4-click default, `answer_file.py` 0 findings, `0600`, screenshot verified, 0 warnings, 0 `AF_INET`/`AF_INET6`, 0 orphans)
+  - `test_settings_privacy_about_live.py`: `SETTINGS-PRIVACY-ABOUT-LIVE: PASS`; `test_oobe_live.py`: `OOBE-LIVE: PASS`
+  - `shell_quiet.py --scan-only`: `SHELL-QUIET-TEXT: PASS` (3516 strings)
+  - `check_phase5_exits.py --dry-run`: `PHASE5-EXITS-1-6-DRYRUN: PASS (6/6 exits)`
+  - `testing/privacy/privacy_lint.py --no-gitleaks --rev HEAD`: 0 hits
+- **Staged handoff binary:** `<box>/wcos-shell-build/handoff/wcos-shell-18c2d2d` (2233016 bytes, SHA-256 `e68eb68cc3494198c1eb81c03bde8d48e8f14c24207bc6428a8da24ec587aeff`).
