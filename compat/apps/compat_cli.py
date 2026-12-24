@@ -571,6 +571,18 @@ def main(argv: list[str] | None = None) -> int:
     p_rep.add_argument("--save", type=pathlib.Path, default=None, help="Output JSON path (requires --opt-in)")
     p_rep.add_argument("--opt-in", action="store_true", help="Explicit consent to write the redacted report JSON")
 
+    p_prof = sub.add_parser("profile", help="Manage per-app compatibility, graphics, and Mixed-DPI profiles (P7-21/23/30)")
+    p_prof.add_argument("--profiles-dir", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/profiles"))
+    p_prof.add_argument("action", choices=("show", "set", "plan", "reset", "list"))
+    p_prof.add_argument("app_id", nargs="?", default=None)
+    p_prof.add_argument("--d3d-backend", choices=("auto", "dxvk", "vkd3d", "wined3d"))
+    p_prof.add_argument("--gpu-preference", choices=("auto", "integrated", "discrete"))
+    p_prof.add_argument("--hud-overlay", choices=("none", "fps", "full"))
+    p_prof.add_argument("--dpi-override", type=int)
+    p_prof.add_argument("--scale-factor", type=float)
+    p_prof.add_argument("--windows-version", choices=("win10", "win11", "win81", "win7"))
+    p_prof.add_argument("--gpu-tier", default=None)
+
     args = ap.parse_args(argv)
     try:
         if args.cmd == "search":
@@ -688,6 +700,46 @@ def main(argv: list[str] | None = None) -> int:
             if res["saved"]:
                 print(f"Saved redacted report (0600) to {args.save}", file=sys.stderr)
             return 0
+
+        if args.cmd == "profile":
+            cp_mod = _load_module("compat_profile", _resolve_companion("compat_profile.py", "compat/apps/compat_profile.py"))
+            pb_mod = _load_module("profile_bridge", _resolve_companion("profile_bridge.py", "compat/launcher/profile_bridge.py"))
+            if args.action == "list":
+                print(json.dumps(cp_mod.list_profiles(args.profiles_dir), indent=2, sort_keys=True))
+                return 0
+            if not args.app_id:
+                raise ValueError("app_id is required for this profile action")
+            if args.action == "show":
+                print(json.dumps(cp_mod.load_profile(args.profiles_dir, args.app_id), indent=2, sort_keys=True))
+                return 0
+            if args.action == "set":
+                prof = cp_mod.load_profile(args.profiles_dir, args.app_id)
+                if args.d3d_backend is not None:
+                    prof["d3d_backend"] = args.d3d_backend
+                if args.gpu_preference is not None:
+                    prof["gpu_preference"] = args.gpu_preference
+                if args.hud_overlay is not None:
+                    prof["hud_overlay"] = args.hud_overlay
+                if args.dpi_override is not None:
+                    prof["dpi_override"] = args.dpi_override
+                if args.windows_version is not None:
+                    prof["windows_version"] = args.windows_version
+                cp_mod.save_profile(args.profiles_dir, prof)
+                print(json.dumps(prof, indent=2, sort_keys=True))
+                return 0
+            if args.action == "reset":
+                removed = cp_mod.delete_profile(args.profiles_dir, args.app_id)
+                print(json.dumps({"app_id": args.app_id, "removed": removed}))
+                return 0
+            if args.action == "plan":
+                plan = pb_mod.build_launch_plan(
+                    args.app_id,
+                    profiles_dir=args.profiles_dir,
+                    gpu_tier=args.gpu_tier,
+                    scale_factor=args.scale_factor,
+                )
+                print(json.dumps(plan, indent=2, sort_keys=True))
+                return 0
     except (OSError, ValueError) as exc:
         print(f"compat-cli: {format_plain_error(exc)}", file=sys.stderr)
         return 2

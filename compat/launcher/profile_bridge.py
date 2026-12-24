@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Phase 7 (P7-21 / P7-23 / P7-30): Launcher profile & Mixed-DPI scaling bridge.
+
+Connects per-app compatibility profiles (`compat/apps/compat_profile.py`) to
+`wcos-run` and `compat_cli.py`, adding:
+- Bounded `/run/wcos-hwcheck.json` GPU tier lookup (O_NOFOLLOW, <= 1 MiB).
+- Mixed-DPI / fractional scaling calculation (`LogPixels` DWORD in 96..384,
+  scale percent, fractional scale factor, and offline Wine `.reg` patch).
+- Safe atomic `.wcos-dpi.reg` emission inside an isolated app prefix.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from compat.apps import compat_profile  # noqa: E402
+
+SCHEMA_VERSION = "wcos-launcher-profile-bridge-v1"
+DEFAULT_HWCHECK_PATH = Path("/run/wcos-hwcheck.json")
+MAX_HWCHECK_BYTES = 1024 * 1024
+BASE_DPI = 96
+MIN_SCALE = 1.0
+MAX_SCALE = 4.0
+
+FORBIDDEN_PATH_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+
+class BridgeError(ValueError):
+    """Raised when launcher profile bridging or DPI patching fails validation."""
+
+
+def _assert_safe_path(path: Path) -> Path:
+    raw = str(path)
+    for prefix in FORBIDDEN_PATH_PREFIXES:
+        if raw == prefix.rstrip("/") or raw.startswith(prefix):
+            raise BridgeError(f"forbidden system path: {path}")
+    if path.is_symlink():
+        raise BridgeError(f"refusing symlink path: {path}")
+    return path
+
+
+def read_hwcheck_tier(hwcheck_path: Path = DEFAULT_HWCHECK_PATH, fallback: str = "Full") -> str:
+    """Safely read the detected GPU tier from /run/wcos-hwcheck.json if present."""
+    if not hwcheck_path.exists():
+        return fallback
+    _assert_safe_path(hwcheck_path)
+    fd = os.open(str(hwcheck_path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_HWCHECK_BYTES:
+            return fallback
+        data = json.loads(os.read(fd, MAX_HWCHECK_BYTES + 1).decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return fallback
+    finally:
+        os.close(fd)
+    tier = data.get("tier")
+    if isinstance(tier, str) and tier in ("Full", "virtual-kms", "virtual-basic", "Unsupported"):
+        return tier
+    return fallback
+
+
+def compute_dpi_scaling(
+    *,
+    dpi_override: int | None = None,
+    scale_factor: float | None = None,
+) -> dict[str, Any]:
+    """Compute Wine LogPixels + fractional scaling metadata (P7-30)."""
+    if dpi_override is not None and scale_factor is not None:
+        raise BridgeError("specify either dpi_override or scale_factor, not both")
+
+    if scale_factor is not None:
+        if isinstance(scale_factor, bool) or not isinstance(scale_factor, (int, float)):
+            raise BridgeError(f"invalid scale_factor: {scale_factor!r}")
+        if not (MIN_SCALE <= float(scale_factor) <= MAX_SCALE):
+            raise BridgeError(f"scale_factor {scale_factor} outside {MIN_SCALE}..{MAX_SCALE}")
+        log_pixels = int(round(BASE_DPI * float(scale_factor)))
+        log_pixels = max(compat_profile.MIN_DPI, min(compat_profile.MAX_DPI, log_pixels))
+        source = "scale_factor"
+    elif dpi_override is not None:
+        if isinstance(dpi_override, bool) or not isinstance(dpi_override, int):
+            raise BridgeError(f"invalid dpi_override: {dpi_override!r}")
+        if not (compat_profile.MIN_DPI <= dpi_override <= compat_profile.MAX_DPI):
+            raise BridgeError(
+                f"dpi_override {dpi_override} outside {compat_profile.MIN_DPI}..{compat_profile.MAX_DPI}"
+            )
+        log_pixels = dpi_override
+        source = "profile_dpi_override"
+    else:
+        log_pixels = BASE_DPI
+        source = "default"
+
+    scale_percent = int(round((log_pixels * 100) / BASE_DPI))
+    fractional_scale = round(log_pixels / float(BASE_DPI), 2)
+    wine_reg_patch = (
+        "REGEDIT4\n\n"
+        "[HKEY_CURRENT_USER\\Control Panel\\Desktop]\n"
+        f"\"LogPixels\"=dword:{log_pixels:08x}\n"
+    )
+    return {
+        "source": source,
+        "log_pixels": log_pixels,
+        "scale_percent": scale_percent,
+        "fractional_scale": fractional_scale,
+        "wine_reg_patch": wine_reg_patch,
+    }
+
+
+def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
+    """Atomically write `<prefix_dir>/.wcos-dpi.reg` (0600) for offline Wine DPI override."""
+    _assert_safe_path(prefix_dir)
+    if not prefix_dir.is_dir():
+        raise BridgeError(f"prefix directory does not exist: {prefix_dir}")
+    scaling = compute_dpi_scaling(dpi_override=log_pixels)
+    target = prefix_dir / ".wcos-dpi.reg"
+    _assert_safe_path(target)
+
+    payload = scaling["wine_reg_patch"].encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-dpi.", suffix=".tmp", dir=str(prefix_dir))
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, payload)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(tmp_name, str(target))
+    return target
+
+
+def build_launch_plan(
+    app_id: str,
+    *,
+    profiles_dir: Path = compat_profile.DEFAULT_PROFILES_DIR,
+    gpu_tier: str | None = None,
+    hwcheck_path: Path = DEFAULT_HWCHECK_PATH,
+    scale_factor: float | None = None,
+) -> dict[str, Any]:
+    """Build a complete, deterministic launcher env + Mixed-DPI plan for `wcos-run`."""
+    try:
+        profile = compat_profile.load_profile(profiles_dir, app_id)
+    except compat_profile.ProfileError as exc:
+        raise BridgeError(str(exc)) from exc
+
+    effective_tier = gpu_tier if gpu_tier is not None else read_hwcheck_tier(hwcheck_path)
+    env = compat_profile.resolve_runtime_env(profile, hwcheck_tier=effective_tier)
+
+    if scale_factor is not None:
+        dpi_scaling = compute_dpi_scaling(scale_factor=scale_factor)
+    else:
+        dpi_scaling = compute_dpi_scaling(dpi_override=profile["dpi_override"])
+
+    env["WCOS_LOGPIXELS"] = str(dpi_scaling["log_pixels"])
+    env["WCOS_FRACTIONAL_SCALE"] = f"{dpi_scaling['fractional_scale']:.2f}"
+    if dpi_scaling["source"] != "default":
+        env["WCOS_DPI_OVERRIDE"] = str(dpi_scaling["log_pixels"])
+
+    # Defense-in-depth: never leak forbidden X11/loader env keys.
+    for forbidden in compat_profile.FORBIDDEN_ENV_KEYS:
+        env.pop(forbidden, None)
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "app_id": profile["app_id"],
+        "gpu_tier": effective_tier,
+        "profile": profile,
+        "dpi_scaling": dpi_scaling,
+        "env": env,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="WCOS launcher profile & Mixed-DPI scaling bridge")
+    ap.add_argument("--profiles-dir", type=Path, default=compat_profile.DEFAULT_PROFILES_DIR)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_plan = sub.add_parser("plan", help="Emit launcher env + Mixed-DPI scaling plan as JSON")
+    p_plan.add_argument("app_id")
+    p_plan.add_argument("--gpu-tier")
+    p_plan.add_argument("--scale-factor", type=float)
+
+    p_dpi = sub.add_parser("apply-dpi", help="Write offline .wcos-dpi.reg into an isolated app prefix")
+    p_dpi.add_argument("prefix_dir", type=Path)
+    p_dpi.add_argument("--dpi", type=int, required=True)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = _build_parser()
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "plan":
+            plan = build_launch_plan(
+                args.app_id,
+                profiles_dir=args.profiles_dir,
+                gpu_tier=args.gpu_tier,
+                scale_factor=args.scale_factor,
+            )
+            print(json.dumps(plan, indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "apply-dpi":
+            out = apply_logpixels_reg(args.prefix_dir, args.dpi)
+            print(json.dumps({"written": str(out), "log_pixels": args.dpi}))
+            return 0
+    except BridgeError as exc:
+        print(f"profile-bridge: error: {exc}", file=sys.stderr)
+        return 2
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

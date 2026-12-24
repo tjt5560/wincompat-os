@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Phase 7 (P7-29): Per-app undo (isolated Wine prefix snapshot & rollback engine).
+
+Captures bounded local snapshots of an installed app's isolated Wine prefix
+under `<state-root>/snapshots/<app_id>/<snapshot_id>/`, verifies every file's
+SHA-256 before restoring, and performs an atomic sibling-swap rollback so a
+bad setting, plugin, or update inside one app can be undone cleanly without
+touching any other app or user data.
+
+Schema: wcos-prefix-undo-v1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+try:
+    from compat.apps import compat_profile
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import compat_profile  # type: ignore[no-redef]
+
+SCHEMA_VERSION = "wcos-prefix-undo-v1"
+DEFAULT_STATE_ROOT = Path("/var/lib/wcos-app/installed")
+DEFAULT_MAX_SNAPSHOTS = 5
+MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024  # 256 MiB cap per snapshot
+SNAPSHOT_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+FORBIDDEN_PATH_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+
+class UndoError(ValueError):
+    """Raised when a prefix snapshot or restore fails validation."""
+
+
+def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
+    raw = str(path)
+    for prefix in FORBIDDEN_PATH_PREFIXES:
+        if raw == prefix.rstrip("/") or raw.startswith(prefix):
+            raise UndoError(f"forbidden system path: {path}")
+    if path.is_symlink():
+        raise UndoError(f"refusing symlink path: {path}")
+    if not allow_missing and not path.exists():
+        raise UndoError(f"path does not exist: {path}")
+    return path
+
+
+def _is_within(child: Path, root: Path) -> bool:
+    try:
+        child.resolve(strict=False).relative_to(root.resolve(strict=False))
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_snapshot_id(snapshot_id: str) -> str:
+    if not isinstance(snapshot_id, str) or not SNAPSHOT_ID_RE.match(snapshot_id) or ".." in snapshot_id:
+        raise UndoError(f"invalid snapshot_id: {snapshot_id!r}")
+    return snapshot_id
+
+
+def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
+    _assert_safe_path(target, allow_missing=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, payload)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(tmp_name, str(target))
+
+
+def _sha256_file(path: Path) -> str:
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UndoError(f"non-regular file in prefix: {path}")
+        h = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            h.update(chunk)
+        return h.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _walk_regular_files(root: Path) -> list[tuple[str, Path, int]]:
+    """Return sorted (rel_posix, abs_path, size) while refusing any symlink."""
+    _assert_safe_path(root)
+    files: list[tuple[str, Path, int]] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        for d in dirnames:
+            sub = dp / d
+            if sub.is_symlink():
+                raise UndoError(f"refusing symlink directory inside prefix: {sub}")
+        for fn in filenames:
+            fp = dp / fn
+            if fp.is_symlink():
+                raise UndoError(f"refusing symlink file inside prefix: {fp}")
+            st = fp.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                raise UndoError(f"refusing non-regular file inside prefix: {fp}")
+            rel = fp.relative_to(root).as_posix()
+            files.append((rel, fp, st.st_size))
+    files.sort(key=lambda item: item[0])
+    return files
+
+
+def _app_dirs(state_root: Path, app_id: str) -> tuple[Path, Path]:
+    _assert_safe_path(state_root, allow_missing=True)
+    try:
+        app_id = compat_profile.validate_app_id(app_id)
+    except compat_profile.ProfileError as exc:
+        raise UndoError(str(exc)) from exc
+    prefix_dir = state_root / "prefixes" / app_id
+    snaps_dir = state_root / "snapshots" / app_id
+    if not _is_within(prefix_dir, state_root / "prefixes"):
+        raise UndoError("prefix path escapes state root")
+    if not _is_within(snaps_dir, state_root / "snapshots"):
+        raise UndoError("snapshots path escapes state root")
+    return prefix_dir, snaps_dir
+
+
+def list_snapshots(app_id: str, *, state_root: Path = DEFAULT_STATE_ROOT) -> list[dict[str, Any]]:
+    _prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
+    if not snaps_dir.exists():
+        return []
+    _assert_safe_path(snaps_dir)
+    out: list[dict[str, Any]] = []
+    for entry in sorted(snaps_dir.iterdir()):
+        if entry.is_symlink():
+            raise UndoError(f"refusing symlink snapshot entry: {entry}")
+        if not entry.is_dir():
+            continue
+        manifest = entry / "manifest.json"
+        if not manifest.is_file() or manifest.is_symlink():
+            continue
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        if data.get("schema") == SCHEMA_VERSION and data.get("app_id") == app_id:
+            out.append(data)
+    out.sort(key=lambda item: (item.get("created_utc", ""), item.get("snapshot_id", "")))
+    return out
+
+
+def prune_snapshots(
+    app_id: str,
+    *,
+    state_root: Path = DEFAULT_STATE_ROOT,
+    max_snapshots: int = DEFAULT_MAX_SNAPSHOTS,
+) -> list[str]:
+    if max_snapshots < 1:
+        raise UndoError("max_snapshots must be >= 1")
+    _prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
+    snaps = list_snapshots(app_id, state_root=state_root)
+    removed: list[str] = []
+    while len(snaps) > max_snapshots:
+        oldest = snaps.pop(0)
+        sid = _validate_snapshot_id(str(oldest["snapshot_id"]))
+        target = snaps_dir / sid
+        if _is_within(target, snaps_dir) and target.exists():
+            shutil.rmtree(target)
+            removed.append(sid)
+    return removed
+
+
+def create_snapshot(
+    app_id: str,
+    *,
+    label: str = "manual",
+    snapshot_id: str | None = None,
+    state_root: Path = DEFAULT_STATE_ROOT,
+    max_snapshots: int = DEFAULT_MAX_SNAPSHOTS,
+    max_bytes: int = MAX_SNAPSHOT_BYTES,
+) -> dict[str, Any]:
+    prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
+    _assert_safe_path(prefix_dir)
+    if not prefix_dir.is_dir():
+        raise UndoError(f"prefix does not exist for app {app_id!r}: {prefix_dir}")
+
+    clean_label = "".join(ch for ch in label if ord(ch) >= 0x20).strip()[:80] or "manual"
+    now = dt.datetime.now(dt.timezone.utc)
+    sid = _validate_snapshot_id(snapshot_id or now.strftime("snap-%Y%m%dT%H%M%S-%fZ"))
+
+    files = _walk_regular_files(prefix_dir)
+    total_bytes = sum(sz for _, _, sz in files)
+    if total_bytes > max_bytes:
+        raise UndoError(f"prefix size {total_bytes} exceeds snapshot cap {max_bytes} bytes")
+
+    snaps_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(snaps_dir, 0o700)
+    snap_dir = snaps_dir / sid
+    if snap_dir.exists():
+        raise UndoError(f"snapshot already exists: {sid}")
+
+    payload_dir = snap_dir / "payload"
+    try:
+        payload_dir.mkdir(parents=True, mode=0o700)
+        os.chmod(snap_dir, 0o700)
+        file_hashes: dict[str, str] = {}
+        for rel, src, _sz in files:
+            dst = payload_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            file_hashes[rel] = _sha256_file(dst)
+
+        manifest: dict[str, Any] = {
+            "schema": SCHEMA_VERSION,
+            "app_id": app_id,
+            "snapshot_id": sid,
+            "label": clean_label,
+            "created_utc": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "file_count": len(file_hashes),
+            "total_bytes": total_bytes,
+            "files": file_hashes,
+        }
+        _atomic_write_json(snap_dir / "manifest.json", manifest)
+    except Exception:
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        raise
+
+    pruned = prune_snapshots(app_id, state_root=state_root, max_snapshots=max_snapshots)
+    return {"manifest": manifest, "pruned": pruned}
+
+
+def verify_snapshot(
+    app_id: str,
+    snapshot_id: str,
+    *,
+    state_root: Path = DEFAULT_STATE_ROOT,
+) -> dict[str, Any]:
+    _prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
+    sid = _validate_snapshot_id(snapshot_id)
+    snap_dir = snaps_dir / sid
+    if not _is_within(snap_dir, snaps_dir) or not snap_dir.is_dir():
+        raise UndoError(f"snapshot not found: {sid}")
+    manifest_path = snap_dir / "manifest.json"
+    _assert_safe_path(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("schema") != SCHEMA_VERSION or manifest.get("app_id") != app_id:
+        raise UndoError(f"corrupt snapshot manifest: {sid}")
+
+    payload_dir = snap_dir / "payload"
+    expected_files: dict[str, str] = manifest.get("files", {})
+    actual_entries = _walk_regular_files(payload_dir)
+    actual_map = {rel: _sha256_file(fp) for rel, fp, _ in actual_entries}
+
+    mismatches = [rel for rel, digest in expected_files.items() if actual_map.get(rel) != digest]
+    extras = [rel for rel in actual_map if rel not in expected_files]
+    ok = len(mismatches) == 0 and len(extras) == 0
+    return {
+        "app_id": app_id,
+        "snapshot_id": sid,
+        "ok": ok,
+        "mismatches": mismatches,
+        "extras": extras,
+    }
+
+
+def restore_snapshot(
+    app_id: str,
+    snapshot_id: str,
+    *,
+    state_root: Path = DEFAULT_STATE_ROOT,
+) -> dict[str, Any]:
+    """Verify snapshot integrity and atomically roll back the live prefix."""
+    ver = verify_snapshot(app_id, snapshot_id, state_root=state_root)
+    if not ver["ok"]:
+        raise UndoError(f"refusing to restore tampered/corrupt snapshot {snapshot_id}: {ver}")
+
+    prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
+    sid = _validate_snapshot_id(snapshot_id)
+    payload_dir = snaps_dir / sid / "payload"
+
+    prefixes_root = prefix_dir.parent
+    prefixes_root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".restore-{app_id}-", dir=str(prefixes_root)))
+    backup = Path(tempfile.mkdtemp(prefix=f".backup-{app_id}-", dir=str(prefixes_root)))
+    # Remove empty placeholder backup dir so rename into it works cleanly.
+    backup.rmdir()
+    try:
+        shutil.rmtree(staging)
+        shutil.copytree(payload_dir, staging, symlinks=False)
+        os.chmod(staging, 0o700)
+
+        had_existing = prefix_dir.exists()
+        if had_existing:
+            _assert_safe_path(prefix_dir)
+            os.rename(prefix_dir, backup)
+        try:
+            os.rename(staging, prefix_dir)
+        except Exception:
+            if had_existing and backup.exists() and not prefix_dir.exists():
+                os.rename(backup, prefix_dir)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    return {
+        "app_id": app_id,
+        "restored_snapshot_id": sid,
+        "prefix_dir": str(prefix_dir),
+        "verified": True,
+    }
+
+
+def delete_snapshot(
+    app_id: str,
+    snapshot_id: str,
+    *,
+    state_root: Path = DEFAULT_STATE_ROOT,
+) -> bool:
+    _prefix_dir, snaps_dir = _app_dirs(state_root, app_id)
+    sid = _validate_snapshot_id(snapshot_id)
+    snap_dir = snaps_dir / sid
+    if not _is_within(snap_dir, snaps_dir) or not snap_dir.exists():
+        return False
+    _assert_safe_path(snap_dir)
+    shutil.rmtree(snap_dir)
+    return True
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="WCOS per-app undo (prefix snapshot & restore) CLI (P7-29)")
+    ap.add_argument("--state-root", type=Path, default=DEFAULT_STATE_ROOT)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_create = sub.add_parser("create", help="Create a bounded snapshot of an app's isolated prefix")
+    p_create.add_argument("app_id")
+    p_create.add_argument("--label", default="manual")
+    p_create.add_argument("--snapshot-id", default=None)
+    p_create.add_argument("--max-snapshots", type=int, default=DEFAULT_MAX_SNAPSHOTS)
+
+    p_list = sub.add_parser("list", help="List snapshots for an app")
+    p_list.add_argument("app_id")
+
+    p_ver = sub.add_parser("verify", help="Verify SHA-256 integrity of a snapshot")
+    p_ver.add_argument("app_id")
+    p_ver.add_argument("snapshot_id")
+
+    p_rest = sub.add_parser("restore", help="Atomically restore an app prefix from a verified snapshot")
+    p_rest.add_argument("app_id")
+    p_rest.add_argument("snapshot_id")
+
+    p_del = sub.add_parser("delete", help="Delete a snapshot")
+    p_del.add_argument("app_id")
+    p_del.add_argument("snapshot_id")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = _build_parser()
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "create":
+            res = create_snapshot(
+                args.app_id,
+                label=args.label,
+                snapshot_id=args.snapshot_id,
+                state_root=args.state_root,
+                max_snapshots=args.max_snapshots,
+            )
+            print(json.dumps(res, indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "list":
+            print(json.dumps(list_snapshots(args.app_id, state_root=args.state_root), indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "verify":
+            res = verify_snapshot(args.app_id, args.snapshot_id, state_root=args.state_root)
+            print(json.dumps(res, indent=2, sort_keys=True))
+            return 0 if res["ok"] else 1
+        if args.cmd == "restore":
+            res = restore_snapshot(args.app_id, args.snapshot_id, state_root=args.state_root)
+            print(json.dumps(res, indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "delete":
+            removed = delete_snapshot(args.app_id, args.snapshot_id, state_root=args.state_root)
+            print(json.dumps({"app_id": args.app_id, "snapshot_id": args.snapshot_id, "removed": removed}))
+            return 0
+    except UndoError as exc:
+        print(f"prefix-undo: error: {exc}", file=sys.stderr)
+        return 2
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
