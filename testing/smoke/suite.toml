@@ -1915,3 +1915,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only unit tests for plain-language one-action launcher recovery guidance across all error codes and runtime blockers (compat/launcher/tests/test_launcher_recovery_guidance.py).
+[[test]]
+name = "compat.launcher.recovery-guidance-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_recovery_guidance.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
