@@ -294,12 +294,18 @@ MAX_DLL_NAME_LEN = 256
 MAX_PE_HEADER_OFFSET = 16 * 1024 * 1024
 FORBIDDEN_GAP_PREFIXES = ("/dev", "/proc", "/sys")
 
+IMAGE_SUBSYSTEM_NATIVE = 1
+MAX_GAP_METADATA_SCAN_BYTES = 256 * 1024  # 256 KiB head cap for bounded metadata markers
+MAX_GAP_METADATA_TAIL_BYTES = 64 * 1024   # 64 KiB tail cap for installer overlays
+
 KNOWN_WINE_IMPORT_GAPS: tuple[dict[str, Any], ...] = (
     {
         "gap_id": "GAP-001",
+        "severity": "blocker",
         "dlls": frozenset({"icuuc.dll", "icuin.dll", "icu.dll"}),
         "exit_codes": frozenset({53}),
         "keywords": ("qt6core.dll", "error_mod_not_found", "exit code 53", "exit 53"),
+        "metadata_markers": (),
         "summary": "Missing ICU runtime DLLs in Wine 10.0 (Qt6 Windows builds)",
         "warning": (
             "Wine 10.0 on WCOS does not ship icuuc.dll, icuin.dll, or icu.dll yet (GAP-001). "
@@ -308,6 +314,115 @@ KNOWN_WINE_IMPORT_GAPS: tuple[dict[str, Any], ...] = (
         "workaround": (
             "Use a Qt5 or portable build when available (for example, KeePassXC 2.7.12 portable is "
             "verified Works in Compatibility Center) until the Wine upgrade track lands."
+        ),
+        "doc": "docs/compat/WINE_KNOWN_GAPS.md",
+    },
+    {
+        "gap_id": "GAP-003",
+        "severity": "advisory",
+        "dlls": frozenset({
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+            "msvcp140.dll",
+            "msvcp140_1.dll",
+            "msvcp140_2.dll",
+            "concrt140.dll",
+        }),
+        "exit_codes": frozenset(),
+        "keywords": ("vcruntime140", "msvcp140", "visual c++ redistributable", "vcredist"),
+        "metadata_markers": (),
+        "summary": "Visual C++ 2015-2022 runtime dependency (vcruntime140/msvcp140)",
+        "warning": (
+            "Imports Visual C++ 2015-2022 runtime DLLs (GAP-003). In a clean offline WCOS Wine prefix "
+            "the app will fail to launch unless those DLLs are bundled beside the .exe."
+        ),
+        "workaround": (
+            "Prefer a self-contained portable ZIP that includes its runtime DLLs in the same folder "
+            "(WCOS stays offline and does not auto-download Microsoft redistributables)."
+        ),
+        "doc": "docs/compat/WINE_KNOWN_GAPS.md",
+    },
+    {
+        "gap_id": "GAP-004",
+        "severity": "blocker",
+        "dlls": frozenset({"mscoree.dll", "hostfxr.dll", "hostpolicy.dll"}),
+        "exit_codes": frozenset(),
+        "keywords": ("mscoree.dll", "hostfxr.dll", ".net framework", ".net desktop runtime", "wine-mono"),
+        "metadata_markers": (),
+        "check_clr_header": True,
+        "summary": ".NET Framework / .NET runtime dependency (mscoree.dll / CLR header)",
+        "warning": (
+            "Requires the .NET Framework or .NET runtime (GAP-004). WCOS Live USB keeps Wine offline "
+            "and disables automatic Mono/.NET downloads."
+        ),
+        "workaround": (
+            "Use a self-contained portable build that bundles its runtime, or choose a verified Works "
+            "Win32 alternative in Compatibility Center."
+        ),
+        "doc": "docs/compat/WINE_KNOWN_GAPS.md",
+    },
+    {
+        "gap_id": "GAP-005",
+        "severity": "blocker",
+        "dlls": frozenset({"webview2loader.dll"}),
+        "exit_codes": frozenset(),
+        "keywords": ("webview2", "webview2loader", "microsoftedgewebview2"),
+        "metadata_markers": (
+            b"webview2loader.dll",
+            b"microsoftedgewebview2setup",
+            b"ebwebview",
+        ),
+        "summary": "Microsoft Edge WebView2 runtime dependency",
+        "warning": (
+            "Depends on the Microsoft Edge WebView2 runtime (GAP-005), which is not shipped on WCOS "
+            "and cannot be downloaded automatically in offline mode."
+        ),
+        "workaround": (
+            "Use a standalone Win32/portable version that does not require WebView2, or pick a "
+            "verified Works alternative in Compatibility Center."
+        ),
+        "doc": "docs/compat/WINE_KNOWN_GAPS.md",
+    },
+    {
+        "gap_id": "GAP-006",
+        "severity": "advisory",
+        "dlls": frozenset({"d3d12.dll", "d3d12core.dll"}),
+        "exit_codes": frozenset(),
+        "keywords": ("d3d12.dll", "direct3d 12", "directx 12", "vkd3d"),
+        "metadata_markers": (),
+        "summary": "Direct3D 12 GPU requirement (d3d12.dll)",
+        "warning": (
+            "Imports Direct3D 12 (GAP-006). D3D12 requires Vulkan-capable GPU hardware and will not "
+            "run on software or virtual-KMS displays (Desktop-only tier)."
+        ),
+        "workaround": (
+            "Check whether the app offers a Direct3D 11, OpenGL, or software-rendering flag, or test "
+            "on a Full GPU-tier machine."
+        ),
+        "doc": "docs/compat/WINE_KNOWN_GAPS.md",
+    },
+    {
+        "gap_id": "GAP-007",
+        "severity": "blocker",
+        "dlls": frozenset({"ntoskrnl.exe", "hal.dll", "fltmgr.sys", "wdmsec.sys"}),
+        "exit_codes": frozenset(),
+        "keywords": ("easyanticheat", "battleye", "vanguard", "vgk.sys", "kernel anti-cheat", "kernel driver"),
+        "metadata_markers": (
+            b"easyanticheat",
+            b"bedaisy.sys",
+            b"battleye",
+            b"vgk.sys",
+            b"winring0",
+        ),
+        "check_native_subsystem": True,
+        "summary": "Windows kernel-mode driver or kernel anti-cheat blocker",
+        "warning": (
+            "Targets a Windows kernel-mode driver or kernel-level anti-cheat (GAP-007). Windows "
+            "kernel drivers (.sys) cannot load on the Linux-based WCOS kernel."
+        ),
+        "workaround": (
+            "Kernel-mode drivers and kernel anti-cheat titles are unsupported on WCOS; use a "
+            "user-mode application or verified Works alternative instead."
         ),
         "doc": "docs/compat/WINE_KNOWN_GAPS.md",
     },
@@ -366,21 +481,51 @@ def _read_cstring_bounded(fd: int, offset: int, file_size: int) -> str | None:
     return name
 
 
-def _match_known_wine_gaps(imports: list[str]) -> list[dict[str, Any]]:
+def _scan_bounded_gap_metadata(fd: int, file_size: int) -> bytes:
+    """Read bounded head + tail slices for lowercase ASCII metadata marker checks."""
+    head_len = min(file_size, MAX_GAP_METADATA_SCAN_BYTES)
+    head = _pread_exact(fd, 0, head_len) or b""
+    tail = b""
+    if file_size > MAX_GAP_METADATA_SCAN_BYTES:
+        tail_len = min(MAX_GAP_METADATA_TAIL_BYTES, file_size - MAX_GAP_METADATA_SCAN_BYTES)
+        tail = _pread_exact(fd, file_size - tail_len, tail_len) or b""
+    return (head + b"\x00" + tail).lower()
+
+
+def _match_known_wine_gaps(
+    imports: list[str],
+    *,
+    has_clr_header: bool = False,
+    is_native_subsystem: bool = False,
+    metadata_blob_lower: bytes = b"",
+) -> tuple[list[dict[str, Any]], list[str]]:
     lowered = {dll.lower(): dll for dll in imports}
     hits: list[dict[str, Any]] = []
+    all_meta_signals: list[str] = []
     for gap in KNOWN_WINE_IMPORT_GAPS:
-        matched = sorted(lowered[d] for d in gap["dlls"] if d in lowered)
-        if matched:
+        matched_dlls = sorted(lowered[d] for d in gap["dlls"] if d in lowered)
+        meta_signals: list[str] = []
+        if gap.get("check_clr_header") and has_clr_header:
+            meta_signals.append("pe:clr-header")
+        if gap.get("check_native_subsystem") and is_native_subsystem:
+            meta_signals.append("pe:native-subsystem")
+        if metadata_blob_lower:
+            for marker in gap.get("metadata_markers", ()):
+                if marker in metadata_blob_lower:
+                    meta_signals.append(f"metadata:{marker.decode('ascii')}")
+        if matched_dlls or meta_signals:
+            all_meta_signals.extend(meta_signals)
             hits.append({
                 "gap_id": gap["gap_id"],
-                "matched_dlls": matched,
+                "severity": gap.get("severity", "blocker"),
+                "matched_dlls": matched_dlls,
+                "matched_metadata": sorted(set(meta_signals)),
                 "summary": gap["summary"],
                 "warning": gap["warning"],
                 "workaround": gap["workaround"],
                 "doc": gap["doc"],
             })
-    return hits
+    return hits, sorted(set(all_meta_signals))
 
 
 def match_known_gap_hints(
@@ -497,24 +642,46 @@ def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
         if opt_size < dd_off + 16 or len(opt_bytes) < dd_off + 16:
             return _fail("truncated", "PE optional header is too short for the import directory entry.")
 
+        subsystem = struct.unpack_from("<H", opt_bytes, 68)[0] if len(opt_bytes) >= 70 else 0
+        is_native_subsystem = subsystem == IMAGE_SUBSYSTEM_NATIVE
         num_rva = struct.unpack_from("<I", opt_bytes, dd_off - 4)[0]
+        clr_rva = 0
+        if num_rva > 14 and len(opt_bytes) >= dd_off + 120:
+            clr_rva = struct.unpack_from("<I", opt_bytes, dd_off + 112)[0]
+        has_clr_header = clr_rva != 0
+        metadata_blob_lower = _scan_bounded_gap_metadata(fd, file_size)
+
         if num_rva < 2:
+            gaps, meta_sigs = _match_known_wine_gaps(
+                [],
+                has_clr_header=has_clr_header,
+                is_native_subsystem=is_native_subsystem,
+                metadata_blob_lower=metadata_blob_lower,
+            )
             return {
                 "ok": True,
                 "parse_status": "no-imports",
                 "arch": arch,
                 "imports": [],
-                "known_gaps": [],
+                "metadata_signals": meta_sigs,
+                "known_gaps": gaps,
             }
 
         import_rva, import_size = struct.unpack_from("<II", opt_bytes, dd_off + 8)
         if import_rva == 0:
+            gaps, meta_sigs = _match_known_wine_gaps(
+                [],
+                has_clr_header=has_clr_header,
+                is_native_subsystem=is_native_subsystem,
+                metadata_blob_lower=metadata_blob_lower,
+            )
             return {
                 "ok": True,
                 "parse_status": "no-imports",
                 "arch": arch,
                 "imports": [],
-                "known_gaps": [],
+                "metadata_signals": meta_sigs,
+                "known_gaps": gaps,
             }
 
         sec_raw = _pread_exact(fd, sec_off, num_sections * 40)
@@ -553,12 +720,19 @@ def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
                 seen.add(low)
                 imports.append(dll_name)
 
+        gaps, meta_sigs = _match_known_wine_gaps(
+            imports,
+            has_clr_header=has_clr_header,
+            is_native_subsystem=is_native_subsystem,
+            metadata_blob_lower=metadata_blob_lower,
+        )
         return {
             "ok": True,
             "parse_status": "ok",
             "arch": arch,
             "imports": imports,
-            "known_gaps": _match_known_wine_gaps(imports),
+            "metadata_signals": meta_sigs,
+            "known_gaps": gaps,
         }
     finally:
         os.close(fd)

@@ -16,3 +16,33 @@ Tracked runtime gaps observed while bringing up real Windows applications under 
 - **Symptom:** KeePassXC renders and closes cleanly, but displays a dismissible orange banner: `"Warning: Failed to block screenshot capture on a top-level window."`
 - **Root cause:** Wine 10.0's `user32.dll` `SetWindowDisplayAffinity` is a stub returning failure (expected under Xvfb/X11 without compositor-level capture exclusion).
 - **Impact:** Informational / non-blocking; does not prevent database operations or window close. Re-check once WCOS moves to a Wayland compositor with capture-exclusion support.
+
+## GAP-003 (advisory): Visual C++ 2015–2022 runtime dependency (`vcruntime140.dll` / `msvcp140.dll`)
+
+- **Preflight trigger:** PE import on `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, or `concrt140.dll`.
+- **Root cause:** WCOS stays 100% offline and does not auto-download Microsoft Visual C++ redistributables. In a clean offline Wine prefix, standalone `.exe` binaries that do not ship their MSVC runtime DLLs beside the executable will fail to start.
+- **Tester guidance:** Prefer a self-contained portable ZIP that bundles its runtime DLLs in the same folder, or verify the required DLLs are present beside the `.exe`.
+
+## GAP-004: .NET Framework / .NET runtime dependency (`mscoree.dll` / CLR header / `hostfxr.dll`)
+
+- **Preflight trigger:** PE import on `mscoree.dll`, `hostfxr.dll`, or `hostpolicy.dll`, or a non-zero PE Optional Header CLR Runtime Header entry (Data Directory 14).
+- **Root cause:** WCOS Live USB disables automatic Wine Mono / .NET downloads to keep launches strictly offline and deterministic.
+- **Tester guidance:** Use a self-contained portable build that bundles its runtime, or pick a verified **Works** native Win32 alternative in Compatibility Center (`compat_cli.py alternatives`).
+
+## GAP-005: Microsoft Edge WebView2 dependency (`WebView2Loader.dll`)
+
+- **Preflight trigger:** PE import on `WebView2Loader.dll` or bounded metadata markers (`WebView2Loader.dll`, `MicrosoftEdgeWebview2Setup`, `EBWebView`).
+- **Root cause:** The Microsoft Edge WebView2 runtime is not shipped on WCOS and cannot be downloaded automatically in offline mode.
+- **Tester guidance:** Use a standalone Win32/portable version that does not require WebView2, or pick a verified **Works** alternative in Compatibility Center.
+
+## GAP-006 (advisory): Direct3D 12 GPU requirement (`d3d12.dll`)
+
+- **Preflight trigger:** PE import on `d3d12.dll` or `d3d12core.dll`.
+- **Root cause:** Direct3D 12 requires Vulkan-capable GPU hardware and will not run on software or virtual-KMS displays (`Desktop-only` GPU tier).
+- **Tester guidance:** Check whether the app supports a Direct3D 11, OpenGL, or software-rendering launch flag, or test on a `Full` GPU-tier machine.
+
+## GAP-007: Windows kernel-mode driver or kernel anti-cheat blocker
+
+- **Preflight trigger:** PE Native subsystem (`IMAGE_SUBSYSTEM_NATIVE == 1`), kernel imports (`ntoskrnl.exe`, `hal.dll`, `fltmgr.sys`, `wdmsec.sys`), or bounded installer/binary markers (`EasyAntiCheat`, `BEDaisy.sys`, `BattlEye`, `vgk.sys`, `WinRing0`).
+- **Root cause:** Windows kernel drivers (`.sys`) and kernel-level anti-cheat services cannot load on the Linux-based WCOS kernel.
+- **Tester guidance:** Kernel-mode drivers and kernel anti-cheat titles are unsupported on WCOS; use a user-mode application or verified **Works** alternative instead.
