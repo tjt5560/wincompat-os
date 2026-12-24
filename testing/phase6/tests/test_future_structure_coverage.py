@@ -158,6 +158,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.testing-m1-hooks-flakes-decisions-parity-unit",
         "testing.phase6.ci-fuzz-tsan-data-partition-contract-unit",
         "testing.phase6.smoke-shell-desktop-network-corpus-contract-unit",
+        "testing.phase6.ci-workflow-pr-template-makefile-parity-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",

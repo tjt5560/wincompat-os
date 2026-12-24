@@ -2885,3 +2885,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for .github/workflows/ci.yml, .github/pull_request_template.md, run-job.sh, CONTRIBUTING.md, and root Makefile parity (testing/phase6/tests/test_ci_workflow_pr_template_and_makefile_parity.py).
+[[test]]
+name = "testing.phase6.ci-workflow-pr-template-makefile-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_ci_workflow_pr_template_and_makefile_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
