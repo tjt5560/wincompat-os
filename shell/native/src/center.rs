@@ -336,6 +336,9 @@ impl Center {
 
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search Windows apps, notes, or alternatives"));
+        search.update_property(&[gtk::accessible::Property::Label(
+            "Search Compatibility Center",
+        )]);
         let filter = Rc::new(Cell::new(CenterFilter::All));
         let filter_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let mut filter_buttons = Vec::new();
@@ -365,6 +368,9 @@ impl Center {
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
         list.set_activate_on_single_click(false);
+        list.update_property(&[gtk::accessible::Property::Label(
+            "Compatibility Center apps",
+        )]);
         let placeholder_label = wrapped("wcos-app-note", "No apps to show.");
         placeholder_label.set_margin_top(12);
         placeholder_label.set_margin_bottom(12);

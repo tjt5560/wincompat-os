@@ -296,12 +296,14 @@ impl Explorer {
         let places = gtk::ListBox::new();
         places.add_css_class("wcos-places");
         places.set_selection_mode(gtk::SelectionMode::None);
+        places.update_property(&[gtk::accessible::Property::Label("Places")]);
 
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let sort_model = gtk::SortListModel::new(Some(store.clone()), None::<gtk::Sorter>);
         let selection = gtk::MultiSelection::new(Some(sort_model.clone()));
         let view = gtk::ColumnView::new(Some(selection.clone()));
         view.set_show_row_separators(false);
+        view.update_property(&[gtk::accessible::Property::Label("Folder contents")]);
         let folders_first = gtk::CustomSorter::new(|a, b| {
             let (Some(a), Some(b)) = (
                 a.downcast_ref::<glib::BoxedAnyObject>(),

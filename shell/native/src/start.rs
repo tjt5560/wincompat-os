@@ -415,7 +415,9 @@ impl StartList {
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search apps, settings, shortcuts"));
         search.set_search_delay(0);
-        search.update_property(&[gtk::accessible::Property::Label("Search apps")]);
+        search.update_property(&[gtk::accessible::Property::Label(
+            "Search apps, settings, shortcuts",
+        )]);
 
         let apps: Rc<RefCell<Vec<Indexed>>> = Rc::default();
         let records: Rc<RefCell<Option<Records>>> = Rc::default();

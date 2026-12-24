@@ -37,6 +37,7 @@ fn plain_label(class: &str, text: &str) -> gtk::Label {
 
 pub struct SecurityPanel {
     win: gtk::ApplicationWindow,
+    scroll: gtk::ScrolledWindow,
     body: gtk::Box,
     client: Rc<SecurityClient>,
 }
@@ -50,7 +51,12 @@ impl SecurityPanel {
         win.set_hide_on_close(true);
         win.set_titlebar(Some(&gtk::HeaderBar::new()));
 
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .accessible_role(gtk::AccessibleRole::Region)
+            .build();
+        body.update_property(&[gtk::accessible::Property::Label("Security status details")]);
         body.set_margin_start(14);
         body.set_margin_end(14);
         body.set_margin_top(14);
@@ -59,14 +65,20 @@ impl SecurityPanel {
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_vexpand(true);
+        scroll.set_focusable(true);
+        scroll.update_property(&[gtk::accessible::Property::Label("Security status details")]);
         scroll.set_child(Some(&body));
         win.set_child(Some(&scroll));
 
         let keys = gtk::EventControllerKey::new();
         let win_esc = win.clone();
+        let app_f1 = app.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
             if should_close_on_key(key) {
                 win_esc.set_visible(false);
+                glib::Propagation::Stop
+            } else if key == gdk::Key::F1 {
+                app_f1.activate_action("show-shortcuts", None);
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -76,6 +88,7 @@ impl SecurityPanel {
 
         let panel = Rc::new(Self {
             win,
+            scroll,
             body,
             client: client.clone(),
         });
@@ -116,6 +129,7 @@ impl SecurityPanel {
             self.win.set_default_size(w, h);
         }
         self.win.present();
+        self.scroll.grab_focus();
     }
 
     fn clear_body(&self) {

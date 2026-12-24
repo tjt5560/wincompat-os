@@ -1061,6 +1061,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         security_btn.set_valign(gtk::Align::Center);
     }
     security_btn.set_child(Some(&security_label));
+    label_accessible(&security_btn, "Security Status");
     row.append(&security_btn);
 
     let clock = gtk::Label::new(None);
@@ -1076,6 +1077,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         clock_btn.set_valign(gtk::Align::Center);
     }
     clock_btn.set_child(Some(&clock));
+    label_accessible(&clock_btn, "Clock and notifications");
     row.append(&clock_btn);
 
     bar.set_child(Some(&row));
