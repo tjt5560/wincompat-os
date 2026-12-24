@@ -291,6 +291,8 @@ pub struct PersonalizationPanel {
     about_theme_label: gtk::Label,
     about_recovery_label: gtk::Label,
     install_live_btn: gtk::Button,
+    recovery_banner: gtk::Box,
+    recovery_banner_note: gtk::Label,
     status_label: gtk::Label,
     settings_path: PathBuf,
     data_dir: PathBuf,
@@ -301,6 +303,7 @@ impl PersonalizationPanel {
     pub fn new(
         app: &gtk::Application,
         initial: Settings,
+        initial_recovery_notice: Option<&str>,
         settings_path: PathBuf,
         data_dir: PathBuf,
         on_apply: impl Fn(Settings) + 'static,
@@ -317,6 +320,18 @@ impl PersonalizationPanel {
         body.set_margin_end(16);
         body.set_margin_top(14);
         body.set_margin_bottom(16);
+
+        let recovery_banner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        recovery_banner.add_css_class("wcos-tray-card");
+        recovery_banner.append(&plain_label(
+            "wcos-app-name",
+            "Settings recovered to defaults",
+        ));
+        let recovery_banner_note =
+            plain_label("wcos-app-note", initial_recovery_notice.unwrap_or(""));
+        recovery_banner.append(&recovery_banner_note);
+        recovery_banner.set_visible(initial_recovery_notice.is_some());
+        body.append(&recovery_banner);
 
         body.append(&plain_label(
             "wcos-center-note",
@@ -615,6 +630,8 @@ impl PersonalizationPanel {
             about_theme_label,
             about_recovery_label,
             install_live_btn,
+            recovery_banner,
+            recovery_banner_note,
             status_label,
             settings_path,
             data_dir,
@@ -1049,7 +1066,11 @@ impl PersonalizationPanel {
     fn commit(&self, next: Settings, ok_msg: &str) {
         *self.state.borrow_mut() = next.clone();
         match settings::save_atomic(&self.settings_path, &next) {
-            Ok(()) => self.status_label.set_text(ok_msg),
+            Ok(()) => {
+                self.recovery_banner.set_visible(false);
+                self.recovery_banner_note.set_text("");
+                self.status_label.set_text(ok_msg);
+            }
             Err(e) => self
                 .status_label
                 .set_text(&format!("Applied live, but could not save settings: {e}")),

@@ -76,62 +76,158 @@ impl Settings {
     }
 }
 
-/// Parse settings text. Unknown keys and invalid values keep the default for that key.
-pub fn parse(text: &str) -> Settings {
+/// Recovery status returned when loading `shell.conf` from disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsLoadStatus {
+    /// File was present and every non-comment entry parsed cleanly.
+    Clean,
+    /// First run: file does not exist yet.
+    Missing,
+    /// File exists but is empty or whitespace-only.
+    Empty,
+    /// File is a symlink, non-regular, oversized, or unreadable.
+    Unreadable,
+    /// File contained one or more malformed lines or invalid values; bad keys fell back to defaults.
+    Malformed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsLoadReport {
+    pub settings: Settings,
+    pub status: SettingsLoadStatus,
+}
+
+impl SettingsLoadReport {
+    /// Plain-language recovery banner text when fallback occurred, or `None` on normal load.
+    pub fn recovery_notice(&self) -> Option<&'static str> {
+        match self.status {
+            SettingsLoadStatus::Clean | SettingsLoadStatus::Missing => None,
+            SettingsLoadStatus::Empty => Some(
+                "Your settings file was empty, so defaults (Aurora theme, bottom taskbar) are active. Saving any change writes a clean file.",
+            ),
+            SettingsLoadStatus::Unreadable => Some(
+                "Your settings file could not be read safely, so defaults (Aurora theme, bottom taskbar) are active. Your personal files were not changed.",
+            ),
+            SettingsLoadStatus::Malformed => Some(
+                "Some entries in your settings file were invalid and fell back to defaults (Aurora theme). Valid settings were kept and your files were not changed.",
+            ),
+        }
+    }
+}
+
+/// Parse settings text and report whether any line or known-key value was malformed.
+pub fn parse_checked(text: &str) -> (Settings, bool) {
     let mut s = Settings::default();
     if text.len() > MAX_SETTINGS_BYTES {
-        return s;
+        return (s, true);
     }
+    let mut had_invalid = false;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
+            had_invalid = true;
             continue;
         };
         match key.trim() {
-            "taskbar" => s.taskbar = Edge::parse(value).unwrap_or(s.taskbar),
-            "theme" => s.theme = Theme::parse(value).unwrap_or(s.theme),
-            "pinned" => {
-                if let Some(ids) = pinned::parse_pinned_ids(value) {
-                    s.pinned = ids;
-                }
-            }
-            "reduce_motion" => {
-                if let Some(b) = parse_bool(value) {
-                    s.reduce_motion = b;
-                }
-            }
-            "combine_buttons" => {
-                if let Some(b) = parse_bool(value) {
-                    s.combine_buttons = b;
-                }
-            }
-            "show_recommended" => {
-                if let Some(b) = parse_bool(value) {
-                    s.show_recommended = b;
-                }
-            }
-            "hide_recent_files" => {
-                if let Some(b) = parse_bool(value) {
-                    s.hide_recent_files = b;
-                }
-            }
-            "search_provider" => {
-                if let Some(p) = SearchProvider::parse_setting(value) {
-                    s.search_provider = p;
-                }
-            }
-            "wallpaper" => {
-                if let Some(w) = WallpaperChoice::parse_setting(value) {
-                    s.wallpaper = w;
-                }
-            }
+            "taskbar" => match Edge::parse(value) {
+                Some(edge) => s.taskbar = edge,
+                None => had_invalid = true,
+            },
+            "theme" => match Theme::parse(value) {
+                Some(theme) => s.theme = theme,
+                None => had_invalid = true,
+            },
+            "pinned" => match pinned::parse_pinned_ids(value) {
+                Some(ids) => s.pinned = ids,
+                None => had_invalid = true,
+            },
+            "reduce_motion" => match parse_bool(value) {
+                Some(b) => s.reduce_motion = b,
+                None => had_invalid = true,
+            },
+            "combine_buttons" => match parse_bool(value) {
+                Some(b) => s.combine_buttons = b,
+                None => had_invalid = true,
+            },
+            "show_recommended" => match parse_bool(value) {
+                Some(b) => s.show_recommended = b,
+                None => had_invalid = true,
+            },
+            "hide_recent_files" => match parse_bool(value) {
+                Some(b) => s.hide_recent_files = b,
+                None => had_invalid = true,
+            },
+            "search_provider" => match SearchProvider::parse_setting(value) {
+                Some(p) => s.search_provider = p,
+                None => had_invalid = true,
+            },
+            "wallpaper" => match WallpaperChoice::parse_setting(value) {
+                Some(w) => s.wallpaper = w,
+                None => had_invalid = true,
+            },
             _ => {}
         }
     }
-    s
+    (s, had_invalid)
+}
+
+/// Parse settings text. Unknown keys and invalid values keep the default for that key.
+#[allow(dead_code)]
+pub fn parse(text: &str) -> Settings {
+    parse_checked(text).0
+}
+
+/// Read `shell.conf` safely without following symlinks, returning defaults and a plain-language
+/// recovery status on missing, empty, oversized, symlinked, or malformed files.
+pub fn load_from_path(path: &Path) -> SettingsLoadReport {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return SettingsLoadReport {
+                settings: Settings::default(),
+                status: SettingsLoadStatus::Missing,
+            };
+        }
+        Err(_) => {
+            return SettingsLoadReport {
+                settings: Settings::default(),
+                status: SettingsLoadStatus::Unreadable,
+            };
+        }
+    };
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() as usize > MAX_SETTINGS_BYTES
+    {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    };
+    if text.trim().is_empty() {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Empty,
+        };
+    }
+    let (settings, had_invalid) = parse_checked(&text);
+    SettingsLoadReport {
+        settings,
+        status: if had_invalid {
+            SettingsLoadStatus::Malformed
+        } else {
+            SettingsLoadStatus::Clean
+        },
+    }
 }
 
 /// Atomically persist settings to `path`, refusing symlinked targets or parent directories.
@@ -416,5 +512,67 @@ unknown_key = anything
         ] {
             assert_eq!(parse(bad).wallpaper, WallpaperChoice::ThemeDefault);
         }
+    }
+
+    #[test]
+    fn load_from_path_recovers_gracefully_from_missing_empty_malformed_and_oversized() {
+        let dir = std::env::temp_dir().join(format!("wcos-settings-rec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let missing = load_from_path(&dir.join("absent.conf"));
+        assert_eq!(missing.status, SettingsLoadStatus::Missing);
+        assert_eq!(missing.recovery_notice(), None);
+        assert_eq!(missing.settings.theme, Theme::Aurora);
+
+        let empty_p = dir.join("empty.conf");
+        fs::write(
+            &empty_p, "   
+	
+",
+        )
+        .unwrap();
+        let empty = load_from_path(&empty_p);
+        assert_eq!(empty.status, SettingsLoadStatus::Empty);
+        assert!(empty.recovery_notice().unwrap().contains("empty"));
+
+        let bad_p = dir.join("bad.conf");
+        fs::write(
+            &bad_p,
+            "theme = not-a-theme
+not_a_key_value_line
+taskbar = left
+",
+        )
+        .unwrap();
+        let bad = load_from_path(&bad_p);
+        assert_eq!(bad.status, SettingsLoadStatus::Malformed);
+        assert!(bad.recovery_notice().unwrap().contains("invalid"));
+        assert_eq!(bad.settings.theme, Theme::Aurora);
+        assert_eq!(bad.settings.taskbar, Edge::Left);
+
+        let big_p = dir.join("big.conf");
+        fs::write(&big_p, "a".repeat(MAX_SETTINGS_BYTES + 16)).unwrap();
+        let big = load_from_path(&big_p);
+        assert_eq!(big.status, SettingsLoadStatus::Unreadable);
+        assert!(big
+            .recovery_notice()
+            .unwrap()
+            .contains("could not be read safely"));
+
+        let clean_p = dir.join("clean.conf");
+        fs::write(
+            &clean_p,
+            "theme = dusk-ridges
+taskbar = bottom
+",
+        )
+        .unwrap();
+        let clean = load_from_path(&clean_p);
+        assert_eq!(clean.status, SettingsLoadStatus::Clean);
+        assert_eq!(clean.recovery_notice(), None);
+        assert_eq!(clean.settings.theme, Theme::DuskRidges);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

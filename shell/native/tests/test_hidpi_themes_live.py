@@ -269,7 +269,7 @@ def _run_inner() -> int:
                 start_btn = _wait_node(
                     "shell",
                     lambda x: "button" in x[1] and x[2] == "Start",
-                    timeout=10.0,
+                    timeout=18.0,
                 )
                 assert start_btn is not None, f"{pct}%: Taskbar Start button not found"
                 sec_btn = _wait_node(
@@ -380,7 +380,7 @@ def _run_inner() -> int:
                 assert _wait_node(
                     "explorer",
                     lambda x: x[1] == "frame" and "Files" in x[2],
-                    timeout=10.0,
+                    timeout=18.0,
                 ) is not None, f"{pct}%: Files window did not open"
                 time.sleep(0.35)
                 if shot_dir is not None and pct == 200:

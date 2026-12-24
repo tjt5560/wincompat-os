@@ -368,22 +368,64 @@ fn read_app(info: &gio::AppInfo) -> Option<App> {
     Some(app)
 }
 
-pub fn read_catalog() -> Option<compat::Catalog> {
+/// Result of loading `compat_center.json` with a plain-language fallback reason.
+pub enum CatalogLoadState {
+    Loaded(compat::Catalog),
+    Fallback { reason: &'static str },
+}
+
+pub fn read_catalog_checked() -> CatalogLoadState {
     let path = std::env::var("WCOS_COMPAT_DATA").unwrap_or_else(|_| compat::DATA_FILE.to_string());
-    let read = || -> Result<compat::Catalog, String> {
-        let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-        if size > compat::MAX_DATA_BYTES {
-            return Err("too large".to_string());
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return CatalogLoadState::Fallback {
+                reason: "The local compatibility catalog file is missing. Installed apps still launch normally.",
+            };
         }
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        compat::parse_catalog(&text).map_err(String::from)
+        Err(_) => {
+            return CatalogLoadState::Fallback {
+                reason: "The local compatibility catalog could not be opened. Installed apps still launch normally.",
+            };
+        }
     };
-    match read() {
-        Ok(c) => Some(c),
-        Err(e) => {
-            eprintln!("wcos-shell: no compatibility labels, can't use {path}: {e}");
-            None
-        }
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog is not a regular file and was skipped for safety. Installed apps still launch normally.",
+        };
+    }
+    if meta.len() == 0 {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog file is empty. Installed apps still launch normally.",
+        };
+    }
+    if meta.len() > compat::MAX_DATA_BYTES {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog exceeds the safe size limit and was skipped. Installed apps still launch normally.",
+        };
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
+        };
+    };
+    if text.trim().is_empty() {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog file is empty. Installed apps still launch normally.",
+        };
+    }
+    match compat::parse_catalog(&text) {
+        Ok(c) => CatalogLoadState::Loaded(c),
+        Err(_) => CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog is malformed and was ignored so no wrong labels are shown. Installed apps still launch normally.",
+        },
+    }
+}
+
+pub fn read_catalog() -> Option<compat::Catalog> {
+    match read_catalog_checked() {
+        CatalogLoadState::Loaded(c) => Some(c),
+        CatalogLoadState::Fallback { .. } => None,
     }
 }
 

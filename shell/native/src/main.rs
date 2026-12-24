@@ -950,21 +950,21 @@ fn settings_path() -> std::path::PathBuf {
     glib::user_config_dir().join("wcos").join("shell.conf")
 }
 
-fn load_settings() -> settings::Settings {
-    let path = settings_path();
-    let text = match std::fs::metadata(&path) {
-        Ok(m) if m.is_file() && m.len() as usize <= settings::MAX_SETTINGS_BYTES => {
-            std::fs::read_to_string(&path).unwrap_or_default()
-        }
-        _ => String::new(),
-    };
-    let s = settings::parse(&text);
+fn load_settings_report() -> settings::SettingsLoadReport {
+    let mut report = settings::load_from_path(&settings_path());
     let over = std::env::var("WCOS_SHELL_EDGE").ok();
-    settings::with_edge_override(s, over.as_deref())
+    report.settings = settings::with_edge_override(report.settings, over.as_deref());
+    report
+}
+
+fn load_settings() -> settings::Settings {
+    load_settings_report().settings
 }
 
 fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>) {
-    let cfg = load_settings();
+    let load_report = load_settings_report();
+    let cfg = load_report.settings.clone();
+    let initial_recovery_notice = load_report.recovery_notice();
     let edge = cfg.taskbar;
     let rtl = gtk::Widget::default_direction() == gtk::TextDirection::Rtl;
 
@@ -1164,6 +1164,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         let p = personalize::PersonalizationPanel::new(
             app,
             cfg.clone(),
+            initial_recovery_notice,
             settings_path(),
             glib::user_data_dir(),
             move |next| {

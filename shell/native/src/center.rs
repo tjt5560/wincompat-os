@@ -22,7 +22,7 @@ use crate::compat_report::{
 use crate::hwcheck::{read_current_report, HwcheckReport};
 use crate::launch::Launcher;
 use crate::shortcuts::{ShortcutContext, ShortcutsOverlay};
-use crate::start::{installed, read_catalog, small_label};
+use crate::start::{installed, read_catalog_checked, small_label, CatalogLoadState};
 
 pub const TITLE: &str = "Compatibility Center";
 
@@ -31,6 +31,8 @@ pub struct Center {
     win: gtk::ApplicationWindow,
     search: gtk::SearchEntry,
     summary: gtk::Label,
+    catalog_banner: gtk::Box,
+    catalog_banner_note: gtk::Label,
     hwcheck_banner: gtk::Box,
     hwcheck_title: gtk::Label,
     hwcheck_note: gtk::Label,
@@ -367,6 +369,14 @@ impl Center {
         let summary = wrapped("wcos-app-note", "");
         let hwcheck_title = wrapped("wcos-app-name", "");
         let hwcheck_note = wrapped("wcos-app-note", "");
+        let catalog_banner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        catalog_banner.add_css_class("wcos-tray-card");
+        catalog_banner.set_visible(false);
+        let catalog_banner_title = wrapped("wcos-app-name", "Compatibility catalog unavailable");
+        let catalog_banner_note = wrapped("wcos-app-note", "");
+        catalog_banner.append(&catalog_banner_title);
+        catalog_banner.append(&catalog_banner_note);
+
         let hwcheck_banner = gtk::Box::new(gtk::Orientation::Vertical, 2);
         hwcheck_banner.add_css_class("wcos-tray-card");
         hwcheck_banner.set_visible(false);
@@ -408,6 +418,7 @@ impl Center {
         body.append(&search);
         body.append(&filter_bar);
         body.append(&summary);
+        body.append(&catalog_banner);
         body.append(&hwcheck_banner);
         body.append(&gpu_expander);
         body.append(&placeholder_label);
@@ -441,6 +452,8 @@ impl Center {
             win: win.clone(),
             search: search.clone(),
             summary,
+            catalog_banner,
+            catalog_banner_note,
             hwcheck_banner,
             hwcheck_title,
             hwcheck_note,
@@ -744,7 +757,18 @@ impl Center {
         self.set_filter(CenterFilter::All);
         let hwcheck = read_current_report();
         self.render_hwcheck(hwcheck.as_ref());
-        let catalog = read_catalog();
+        let catalog = match read_catalog_checked() {
+            CatalogLoadState::Loaded(c) => {
+                self.catalog_banner_note.set_text("");
+                self.catalog_banner.set_visible(false);
+                Some(c)
+            }
+            CatalogLoadState::Fallback { reason } => {
+                self.catalog_banner_note.set_text(reason);
+                self.catalog_banner.set_visible(true);
+                None
+            }
+        };
         self.render_gpu_tiers(
             catalog
                 .as_ref()

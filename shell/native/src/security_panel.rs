@@ -5,6 +5,9 @@
 //! A local 60-second timer re-evaluates definition expiry against the system clock so
 //! "Out of date" appears without a new D-Bus call (F11).
 
+use std::fs;
+use std::io;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -143,6 +146,13 @@ impl SecurityPanel {
         let dm = DisplayModel::from_state(state, now_unix());
         self.body
             .append(&plain_label("wcos-title", &dm.engine_line));
+        if let Some(notice) = local_snapshot_recovery_notice(state) {
+            let banner = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            banner.add_css_class("wcos-tray-card");
+            banner.append(&plain_label("wcos-app-name", "Safe fallback active"));
+            banner.append(&plain_label("wcos-app-note", notice));
+            self.body.append(&banner);
+        }
         if let Some(defs) = &dm.defs_line {
             self.body.append(&plain_label("wcos-app-note", defs));
         }
@@ -181,6 +191,72 @@ impl SecurityPanel {
     }
 }
 
+const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024;
+
+/// Inspect an optional local security status snapshot file (`WCOS_SECURITY_STATUS_FILE`)
+/// without following symlinks, returning a plain-language fallback notice if missing, empty,
+/// oversized, symlinked, or malformed.
+pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Some(
+                "Local security status snapshot is missing. Fail-closed protection defaults remain in place and your desktop stays usable.",
+            );
+        }
+        Err(_) => {
+            return Some(
+                "Local security status snapshot could not be opened. Fail-closed protection defaults remain in place and your desktop stays usable.",
+            );
+        }
+    };
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() > MAX_SNAPSHOT_BYTES
+    {
+        return Some(
+            "Local security status snapshot is not a safe regular file and was ignored. Fail-closed protection defaults remain in place.",
+        );
+    }
+    if meta.len() == 0 {
+        return Some(
+            "Local security status snapshot is empty. Fail-closed protection defaults remain in place and your desktop stays usable.",
+        );
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return Some(
+            "Local security status snapshot could not be read as text. Fail-closed protection defaults remain in place.",
+        );
+    };
+    if text.trim().is_empty() {
+        return Some(
+            "Local security status snapshot is empty. Fail-closed protection defaults remain in place and your desktop stays usable.",
+        );
+    }
+    match crate::json::parse(&text) {
+        Ok(crate::json::Value::Obj(_)) => None,
+        _ => Some(
+            "Local security status snapshot is malformed and was ignored. Fail-closed protection defaults remain in place.",
+        ),
+    }
+}
+
+fn local_snapshot_recovery_notice(state: &ClientState) -> Option<&'static str> {
+    if let Ok(path) = std::env::var("WCOS_SECURITY_STATUS_FILE") {
+        if !path.trim().is_empty() {
+            if let Some(msg) = inspect_snapshot_file(Path::new(&path)) {
+                return Some(msg);
+            }
+        }
+    }
+    if matches!(state, ClientState::Unavailable) {
+        return Some(
+            "The security status service is not reachable right now. Fail-closed protection defaults remain in place and your desktop stays usable.",
+        );
+    }
+    None
+}
+
 fn should_close_on_key(key: gdk::Key) -> bool {
     key == gdk::Key::Escape
 }
@@ -195,5 +271,30 @@ mod tests {
         assert!(!should_close_on_key(gdk::Key::Return));
         assert!(!should_close_on_key(gdk::Key::Tab));
         assert!(!should_close_on_key(gdk::Key::q));
+    }
+
+    #[test]
+    fn snapshot_file_inspection_fails_closed_with_plain_language_notice() {
+        let dir = std::env::temp_dir().join(format!("wcos-sec-snap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        assert!(inspect_snapshot_file(&dir.join("absent.json"))
+            .unwrap()
+            .contains("missing"));
+
+        let empty_p = dir.join("empty.json");
+        fs::write(&empty_p, "").unwrap();
+        assert!(inspect_snapshot_file(&empty_p).unwrap().contains("empty"));
+
+        let bad_p = dir.join("bad.json");
+        fs::write(&bad_p, "{not valid json").unwrap();
+        assert!(inspect_snapshot_file(&bad_p).unwrap().contains("malformed"));
+
+        let ok_p = dir.join("ok.json");
+        fs::write(&ok_p, r#"{"engine": "ready"}"#).unwrap();
+        assert_eq!(inspect_snapshot_file(&ok_p), None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
