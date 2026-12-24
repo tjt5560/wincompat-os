@@ -62,9 +62,15 @@ these limitations stated plainly. General public release requires completing:
    - Early preview ISOs honestly report `"all_efi_authenticode_present": false`
      and `"signature_verified": false` until production keys are provisioned.
 2. **Third-Party & GTK Licence Review**
-   - Complete the legal/clean-room review of bundled GTK 4 / LGPL / Wine /
-     Linux redistributable notices and third-party crate licences before
-     publishing binary release archives broadly.
+   - **Automated offline inventory (verified):** `security/scanner-proto/license_inventory.py`
+     (`wcos-phase6-license-inventory-v1`) audits all **125** vendored Rust crates
+     (`31` in `security/rust-verifier/vendor/`, `94` in `shell/native/vendor/`)
+     against an OSI permissive-licence allowlist and verifies documented notice
+     coverage for WCOS (`MPL-2.0`), Linux (`GPL-2.0-only`), Wine
+     (`LGPL-2.1-or-later`), and GTK 4 (`LGPL-2.1-or-later`).
+   - **Remaining human legal gate:** Package the GPL/LGPL corresponding-source
+     or written-offer archive and confirm dynamic-linking compliance for GTK 4
+     and Wine before publishing binary release archives broadly.
 3. **Full `gitleaks` Repository & History Scan**
    - Run `gitleaks` (full git history + working tree) on a runner where the
      `gitleaks` binary is installed, in addition to `privacy_lint.py`.
@@ -80,6 +86,9 @@ these limitations stated plainly. General public release requires completing:
 python3 security/scanner-proto/release_security_audit.py \
   --iso /path/to/wcos-live-x86_64.iso \
   --out /tmp/wcos-phase6-release-audit.json
+
+python3 security/scanner-proto/license_inventory.py \
+  --out /tmp/wcos-phase6-license-inventory.json
 ```
 
 Exit code `0` means all Section 1 checks (and optional ISO verification)

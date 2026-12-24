@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Offline third-party & bundled-component licence inventory verifier for WCOS Phase 6.
+
+Zero network imports, fail-closed file handling (O_NOFOLLOW + S_ISREG, refusing
+symlinks and /dev, /proc, /sys), atomic 0600 JSON output
+(`wcos-phase6-license-inventory-v1`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "wcos-phase6-license-inventory-v1"
+MAX_FILE_BYTES = 2 * 1024 * 1024
+UNSAFE_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+VENDOR_TREES = (
+    ("security-rust-verifier", "security/rust-verifier/vendor"),
+    ("shell-native", "shell/native/vendor"),
+)
+
+# Permissive / OSI-approved SPDX identifiers allowed in vendored Rust crates.
+ALLOWED_PERMISSIVE_LICENSES = frozenset(
+    {
+        "MIT",
+        "Apache-2.0",
+        "BSD-3-Clause",
+        "BSD-2-Clause",
+        "BSD-1-Clause",
+        "ISC",
+        "Unlicense",
+        "Zlib",
+        "0BSD",
+        "BSL-1.0",
+        "NCSA",
+        "Unicode-3.0",
+        "Unicode-DFS-2016",
+        "MPL-2.0",
+    }
+)
+
+# Weak-copyleft identifiers permitted ONLY as an OR-alternative alongside a permissive license.
+ALLOWED_OR_ALTERNATIVES = frozenset(
+    {
+        "LGPL-2.1-or-later",
+        "LGPL-2.1-only",
+        "LGPL-3.0-or-later",
+    }
+)
+
+ALLOWED_EXCEPTIONS = frozenset({"LLVM-exception"})
+
+FORBIDDEN_LICENSE_PREFIXES = (
+    "GPL-",
+    "AGPL-",
+    "SSPL",
+    "BUSL",
+    "PROPRIETARY",
+    "CC-BY-NC",
+)
+
+# Bundled / redistributable OS components that must be documented in repo notices.
+BUNDLED_COMPONENT_SPECS = (
+    {
+        "component": "wcos-first-party",
+        "spdx": "MPL-2.0",
+        "docs": ("LICENSE", "LICENSES/MPL-2.0.txt"),
+        "required_tokens": ("Mozilla Public License", "2.0"),
+        "redistribution_note": "First-party WCOS code under MPL-2.0; LICENSE matches LICENSES/MPL-2.0.txt.",
+    },
+    {
+        "component": "linux-kernel",
+        "spdx": "GPL-2.0-only",
+        "docs": ("docs/LEGAL_CLEANROOM.md", "docs/CLEAN_ROOM_AND_IP_GUIDELINES.md"),
+        "required_tokens": ("GPL", "Linux"),
+        "redistribution_note": "Linux kernel distributed under GPL-2.0-only; corresponding source offer required for public binary ISO releases.",
+    },
+    {
+        "component": "wine",
+        "spdx": "LGPL-2.1-or-later",
+        "docs": ("docs/LEGAL_CLEANROOM.md", "docs/CLEAN_ROOM_AND_IP_GUIDELINES.md"),
+        "required_tokens": ("LGPL", "Wine"),
+        "redistribution_note": "Wine compatibility layer under LGPL-2.1-or-later; keep dynamically linked with source/notice offer on public release.",
+    },
+    {
+        "component": "gtk4",
+        "spdx": "LGPL-2.1-or-later",
+        "docs": ("docs/adr/0003-shell-on-wayland.md", "docs/security/PHASE6_RELEASE_SECURITY_CHECKLIST.md"),
+        "required_tokens": ("GTK", "LGPL"),
+        "redistribution_note": "GTK 4 runtime linked dynamically by native Wayland shell; verify LGPL-2.1-or-later notice and dynamic-link compliance before public release.",
+    },
+)
+
+
+def _check_safe_path(path: Path, label: str) -> None:
+    s = str(path)
+    if any(s == p.rstrip("/") or s.startswith(p) for p in UNSAFE_PREFIXES):
+        raise ValueError(f"{label}: unsafe device/pseudo-fs path refused: {s}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {s}")
+
+
+def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
+    _check_safe_path(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: file exceeds {max_bytes} bytes: {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"{label}: read exceeded {max_bytes} bytes: {path}")
+            chunks.append(buf)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _atomic_write_json_0600(out_path: Path, payload: dict[str, Any]) -> None:
+    _check_safe_path(out_path, "out_path")
+    parent = out_path.parent
+    _check_safe_path(parent, "out_path.parent")
+    if parent.exists() and not parent.is_dir():
+        raise ValueError(f"out_path parent is not a directory: {parent}")
+    parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-licinv-", dir=str(parent))
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, raw)
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(tmp_name, str(out_path))
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def validate_spdx_expression(expr: str) -> tuple[bool, str]:
+    """Validate a Cargo SPDX license expression for vendored Rust crates fail-closed."""
+    cleaned = expr.strip()
+    if not cleaned:
+        return False, "empty license expression"
+
+    # Normalize legacy Cargo slash syntax ("MIT/Apache-2.0") to SPDX OR.
+    norm = re.sub(r"\s*/\s*", " OR ", cleaned)
+    # Check every atomic identifier against forbidden prefixes and allowlists.
+    raw_tokens = re.findall(r"[A-Za-z0-9.\-+]+", norm)
+    if not raw_tokens:
+        return False, f"no license identifiers in {expr!r}"
+
+    i = 0
+    seen_permissive = False
+    while i < len(raw_tokens):
+        tok = raw_tokens[i]
+        if tok in ("OR", "AND"):
+            i += 1
+            continue
+        if tok == "WITH":
+            if i + 1 >= len(raw_tokens) or raw_tokens[i + 1] not in ALLOWED_EXCEPTIONS:
+                nxt = raw_tokens[i + 1] if i + 1 < len(raw_tokens) else "<missing>"
+                return False, f"disallowed SPDX exception: {nxt!r}"
+            i += 2
+            continue
+        upper = tok.upper()
+        if any(upper.startswith(pfx) for pfx in FORBIDDEN_LICENSE_PREFIXES):
+            return False, f"forbidden vendored crate license: {tok!r}"
+        if tok in ALLOWED_PERMISSIVE_LICENSES:
+            seen_permissive = True
+        elif tok in ALLOWED_OR_ALTERNATIVES:
+            # Allowed only when paired with a permissive OR alternative (checked below).
+            pass
+        else:
+            return False, f"unapproved or unknown SPDX license identifier: {tok!r}"
+        i += 1
+
+    if not seen_permissive:
+        return False, f"no permissive OSI license option in expression: {expr!r}"
+
+    # If any weak-copyleft alternative appears, ensure it is not required via AND.
+    for alt in ALLOWED_OR_ALTERNATIVES:
+        if alt in raw_tokens:
+            if re.search(rf"\bAND\s*\(?\s*{re.escape(alt)}\b|\b{re.escape(alt)}\s*\)?\s*AND\b", norm):
+                return False, f"weak-copyleft license {alt!r} required via AND in {expr!r}"
+
+    return True, "ok"
+
+
+def audit_vendored_crates(repo_root: Path) -> dict[str, Any]:
+    findings: list[str] = []
+    trees: dict[str, Any] = {}
+    total_crates = 0
+    license_histogram: dict[str, int] = {}
+
+    for label, rel_dir in VENDOR_TREES:
+        vdir = repo_root / rel_dir
+        if not vdir.is_dir():
+            findings.append(f"missing vendor directory: {rel_dir}")
+            trees[label] = {"path": rel_dir, "crate_count": 0, "crates": []}
+            continue
+
+        crates: list[dict[str, Any]] = []
+        for entry in sorted(vdir.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir():
+                continue
+            if entry.is_symlink():
+                findings.append(f"symlink refused in vendor dir: {rel_dir}/{entry.name}")
+                continue
+            cargo_toml = entry / "Cargo.toml"
+            if not cargo_toml.is_file():
+                findings.append(f"missing Cargo.toml in {rel_dir}/{entry.name}")
+                continue
+            raw = _read_regular_bytes(cargo_toml, f"{rel_dir}/{entry.name}/Cargo.toml")
+            try:
+                parsed = tomllib.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+                findings.append(f"invalid Cargo.toml in {rel_dir}/{entry.name}: {exc}")
+                continue
+
+            pkg = parsed.get("package") or {}
+            name = pkg.get("name")
+            version = pkg.get("version")
+            lic = pkg.get("license")
+            lic_file = pkg.get("license-file")
+
+            if not isinstance(name, str) or not name.strip():
+                findings.append(f"missing package.name in {rel_dir}/{entry.name}")
+                continue
+            if not isinstance(version, str) or not version.strip():
+                findings.append(f"missing package.version in {rel_dir}/{entry.name}")
+                continue
+
+            notice_files = sorted(
+                p.name
+                for p in entry.iterdir()
+                if p.is_file()
+                and not p.is_symlink()
+                and p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))
+            )
+
+            ok = False
+            reason = ""
+            if isinstance(lic, str) and lic.strip():
+                ok, reason = validate_spdx_expression(lic)
+                license_histogram[lic] = license_histogram.get(lic, 0) + 1
+            elif isinstance(lic_file, str) and lic_file.strip():
+                lf_path = (entry / lic_file).resolve()
+                try:
+                    lf_path.relative_to(entry.resolve())
+                except ValueError:
+                    findings.append(f"license-file escapes crate dir: {rel_dir}/{entry.name}")
+                    continue
+                if lf_path.is_file() and not lf_path.is_symlink():
+                    ok, reason = True, f"license-file:{lic_file}"
+                    key = f"file:{lic_file}"
+                    license_histogram[key] = license_histogram.get(key, 0) + 1
+                else:
+                    ok, reason = False, f"missing license-file {lic_file!r}"
+            else:
+                ok, reason = False, "missing both package.license and package.license-file"
+
+            if not ok:
+                findings.append(f"{rel_dir}/{entry.name} ({name} {version}): {reason}")
+
+            crates.append(
+                {
+                    "dir": entry.name,
+                    "name": name,
+                    "version": version,
+                    "license": lic,
+                    "license_file": lic_file,
+                    "notice_files": notice_files,
+                    "approved": ok,
+                }
+            )
+            total_crates += 1
+
+        trees[label] = {
+            "path": rel_dir,
+            "crate_count": len(crates),
+            "crates": crates,
+        }
+
+    return {
+        "passed": len(findings) == 0 and total_crates > 0,
+        "total_vendored_crates": total_crates,
+        "license_histogram": dict(sorted(license_histogram.items())),
+        "trees": trees,
+        "findings": findings,
+    }
+
+
+def audit_bundled_notices(repo_root: Path) -> dict[str, Any]:
+    findings: list[str] = []
+    components: list[dict[str, Any]] = []
+
+    # Verify root LICENSE == LICENSES/MPL-2.0.txt byte-for-byte
+    root_lic = repo_root / "LICENSE"
+    mpl_lic = repo_root / "LICENSES" / "MPL-2.0.txt"
+    mpl_parity = False
+    if root_lic.is_file() and mpl_lic.is_file():
+        mpl_parity = _read_regular_bytes(root_lic, "LICENSE") == _read_regular_bytes(
+            mpl_lic, "LICENSES/MPL-2.0.txt"
+        )
+    if not mpl_parity:
+        findings.append("LICENSE and LICENSES/MPL-2.0.txt do not match byte-for-byte")
+
+    for spec in BUNDLED_COMPONENT_SPECS:
+        comp_name = spec["component"]
+        doc_texts: list[str] = []
+        missing_docs: list[str] = []
+        for rel in spec["docs"]:
+            p = repo_root / rel
+            if not p.is_file():
+                missing_docs.append(rel)
+            else:
+                doc_texts.append(_read_regular_bytes(p, rel).decode("utf-8", errors="replace"))
+        combined = "\n".join(doc_texts)
+        missing_tokens = [
+            tok for tok in spec["required_tokens"] if tok.lower() not in combined.lower()
+        ]
+        comp_ok = len(missing_docs) == 0 and len(missing_tokens) == 0
+        if missing_docs:
+            findings.append(f"{comp_name}: missing notice doc(s): {missing_docs}")
+        if missing_tokens:
+            findings.append(f"{comp_name}: missing expected notice token(s): {missing_tokens}")
+        components.append(
+            {
+                "component": comp_name,
+                "spdx": spec["spdx"],
+                "docs_checked": list(spec["docs"]),
+                "passed": comp_ok,
+                "redistribution_note": spec["redistribution_note"],
+            }
+        )
+
+    return {
+        "passed": len(findings) == 0,
+        "mpl_license_parity": mpl_parity,
+        "components": components,
+        "public_release_human_review_still_required": True,
+        "remaining_human_legal_checks": [
+            "Package GPL-2.0-only (Linux kernel) and LGPL-2.1-or-later (Wine, GTK 4) corresponding-source / written-offer bundle before public binary ISO redistribution.",
+            "Confirm dynamic-linking / relinking compliance for GTK 4 and Wine in final public release images.",
+        ],
+        "findings": findings,
+    }
+
+
+def run_license_inventory(
+    repo_root: Path, *, out_path: Path | None = None
+) -> dict[str, Any]:
+    repo_root = repo_root.resolve()
+    vendored = audit_vendored_crates(repo_root)
+    bundled = audit_bundled_notices(repo_root)
+    passed = vendored["passed"] and bundled["passed"]
+
+    doc: dict[str, Any] = {
+        "schema": SCHEMA,
+        "passed": passed,
+        "checks": {
+            "vendored_crates": vendored,
+            "bundled_notices": bundled,
+        },
+    }
+    digest = hashlib.sha256(
+        json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    doc["inventory_sha256"] = digest
+
+    if out_path is not None:
+        _atomic_write_json_0600(out_path, doc)
+
+    return doc
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="WCOS Phase 6 offline third-party & vendored-crate licence inventory verifier"
+    )
+    ap.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[2]))
+    ap.add_argument("--out", default=None, help="Optional atomic 0600 JSON output path")
+    ap.add_argument("--json", action="store_true", help="Print full JSON to stdout")
+    args = ap.parse_args(argv)
+
+    try:
+        doc = run_license_inventory(
+            Path(args.repo_root),
+            out_path=Path(args.out) if args.out else None,
+        )
+    except Exception as exc:
+        print(f"PHASE6-LICENSE-INVENTORY: FAIL ({exc})", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        v = doc["checks"]["vendored_crates"]
+        b = doc["checks"]["bundled_notices"]
+        status = "PASS" if doc["passed"] else "FAIL"
+        print(
+            f"PHASE6-LICENSE-INVENTORY: {status} "
+            f"(crates={v['total_vendored_crates']}, "
+            f"bundled_ok={b['passed']}, "
+            f"human_legal_review_pending={b['public_release_human_review_still_required']}, "
+            f"sha256={doc['inventory_sha256'][:16]}...)"
+        )
+    return 0 if doc["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
