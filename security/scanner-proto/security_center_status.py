@@ -19,6 +19,7 @@ import argparse
 import errno
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -476,6 +477,195 @@ def build_status(
         "exclusions": excl_sum,
     }
 
+
+
+# ---------------------------------------------------------------------------
+# Phase 6 (FUTURE_STRUCTURE.md Areas 2 & 5): Fail-closed recovery &
+# blocked-file plain-language explanations (zero PII, zero secrets, offline)
+# ---------------------------------------------------------------------------
+
+_HOME_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"/home/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
+    re.compile(r"/Users/[A-Za-z0-9._-]+(?:/[^\s'\"]*)?"),
+    re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+(?:\\[^\s'\"]*)?"),
+)
+_EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"),
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"sk_(?:live|test)_[A-Za-z0-9]{16,}"),
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]{16,}"),
+)
+
+
+def redact_explanation_text(text: str) -> str:
+    """Strip local user paths, emails, and secret-shaped tokens from user-facing text."""
+    out = str(text or "")
+    for pat in _SECRET_PATTERNS:
+        out = pat.sub("<redacted-secret>", out)
+    for pat in _HOME_PATH_PATTERNS:
+        out = pat.sub("<user-home>", out)
+    out = _EMAIL_PATTERN.sub("<redacted-email>", out)
+    return out
+
+
+def _safe_display_filename(file_path: str) -> str:
+    """Return only a redacted basename so local user directories never leak."""
+    raw = str(file_path or "").strip()
+    if not raw:
+        return "this file"
+    base = raw.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    cleaned = redact_explanation_text(base).strip()
+    if not cleaned or cleaned in (".", "..") or "<redacted-secret>" in cleaned:
+        return "this file"
+    return cleaned[:120]
+
+
+def explain_recovery_state(
+    status: dict[str, Any],
+    *,
+    firewall_fallback_active: bool = False,
+    safe_mode: bool = False,
+) -> dict[str, Any]:
+    """Return a plain-language, fail-closed explanation for Security Center recovery/safe-mode states."""
+    overall = str(status.get("overall", "degraded"))
+    raw_reasons = status.get("reasons", [])
+    reasons = [str(r) for r in raw_reasons if isinstance(r, str)] if isinstance(raw_reasons, list) else []
+
+    if safe_mode:
+        state = "safe_mode"
+        headline = "Safe mode protection is active"
+        explanation = (
+            "WCOS started in safe mode with basic graphics and no third-party startup apps. "
+            "Your files are untouched, incoming network connections stay blocked, and the scanner "
+            "still blocks unverified files."
+        )
+        next_action = "Open Security Status to review recent changes or restart normally when ready."
+    elif firewall_fallback_active:
+        state = "firewall_fallback"
+        headline = "Firewall is using its safe backup rules"
+        explanation = (
+            "Your custom firewall policy could not be loaded, so WCOS switched to its built-in "
+            "backup rules. Incoming connections remain blocked while your files stay untouched."
+        )
+        next_action = "Open Security Status to restore the default firewall policy."
+    elif overall == "degraded":
+        if any(r.startswith("definitions_") for r in reasons):
+            state = "definitions_degraded"
+            headline = "Threat definitions need attention"
+            explanation = (
+                "Local threat definitions are missing or damaged. To keep you safe, the scanner "
+                "stays fail-closed and blocks files it cannot verify."
+            )
+            next_action = "Open Security Status to roll back to the previous definitions or import an offline update."
+        else:
+            state = "broker_unavailable"
+            headline = "Security scanner is recovering"
+            explanation = (
+                "The local scanner service is not ready yet. To keep you safe, WCOS blocks "
+                "unverified files until protection finishes restarting, and your firewall still blocks incoming connections."
+            )
+            next_action = "Wait a moment and refresh Security Status, or restart the computer if this continues."
+    elif overall == "attention":
+        state = "attention_needed"
+        headline = "Security Status has an item to review"
+        explanation = (
+            "Core protection is still active and incoming connections remain blocked, "
+            "but an item such as expired definitions or a recent alert needs your review."
+        )
+        next_action = "Open Security Status to review the highlighted item."
+    else:
+        state = "healthy_protected"
+        headline = "Your computer is protected"
+        explanation = (
+            "Real-time protection is running, incoming connections are blocked by default, "
+            "and telemetry is off."
+        )
+        next_action = "No action needed."
+
+    quiet_when_healthy = (state == "healthy_protected")
+    return {
+        "schema": "wcos-security-recovery-explanation-v1",
+        "state": state,
+        "overall": overall,
+        "quiet_when_healthy": quiet_when_healthy,
+        "headline": redact_explanation_text(headline),
+        "explanation": redact_explanation_text(explanation),
+        "next_action": redact_explanation_text(next_action),
+        "scanner_fail_closed": True,
+        "firewall_inbound_default": "deny",
+        "user_data_preserved": True,
+        "telemetry_enabled": False,
+        "offline_only": True,
+        "network_io": False,
+    }
+
+
+def explain_blocked_file(
+    file_path: str,
+    verdict: str,
+    *,
+    rule_name: str = "",
+    quarantined: bool = False,
+    sha256: str = "",
+) -> dict[str, Any]:
+    """Return a plain-language, fail-closed explanation for a blocked or quarantined file."""
+    display_name = _safe_display_filename(file_path)
+    norm_verdict = str(verdict or "unknown").strip().lower()
+    clean_rule = redact_explanation_text(str(rule_name or "").strip())[:80]
+    clean_sha = str(sha256 or "").strip().lower()
+    if len(clean_sha) != 64 or any(c not in "0123456789abcdef" for c in clean_sha):
+        clean_sha = ""
+
+    if norm_verdict in ("malicious", "infected", "threat", "blocked"):
+        reason_code = "threat_detected"
+        headline = f"Blocked {display_name}"
+        if quarantined:
+            explanation = (
+                f"WCOS blocked {display_name} and moved it to Quarantine because it matched a known threat. "
+                "The file cannot run while quarantined."
+            )
+            next_action = "Open Security Status -> Quarantine to delete the file permanently."
+        else:
+            explanation = (
+                f"WCOS blocked {display_name} because it matched a known threat. "
+                "The file stays blocked so it cannot run."
+            )
+            next_action = "Delete this file or review it in Security Status."
+    elif norm_verdict in ("timeout", "error", "unverified", "degraded"):
+        reason_code = "scanner_fail_closed"
+        headline = f"Blocked {display_name} for your safety"
+        explanation = (
+            f"WCOS could not finish checking {display_name}, so it stayed blocked. "
+            "WCOS never runs a file when the security check cannot complete."
+        )
+        next_action = "Check Security Status to make sure protection is ready, then try again."
+    else:
+        reason_code = "unknown_verdict_fail_closed"
+        headline = f"Blocked {display_name} for your safety"
+        explanation = (
+            f"WCOS received an unrecognized scan result for {display_name}, so the file stayed blocked."
+        )
+        next_action = "Open Security Status to inspect the scanner state before trying again."
+
+    return {
+        "schema": "wcos-blocked-file-explanation-v1",
+        "file_name": display_name,
+        "verdict": norm_verdict,
+        "reason_code": reason_code,
+        "rule_name": clean_rule,
+        "sha256_prefix": clean_sha[:16] if clean_sha else "",
+        "quarantined": bool(quarantined),
+        "file_stays_blocked": True,
+        "headline": redact_explanation_text(headline),
+        "explanation": redact_explanation_text(explanation),
+        "next_action": redact_explanation_text(next_action),
+        "telemetry_enabled": False,
+        "offline_only": True,
+        "network_io": False,
+    }
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
