@@ -2935,3 +2935,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for installer/repart.d/*.conf, package_allowlist.toml, repart_validate.py, answer_file.py, and install_plan.py (testing/phase6/tests/test_installer_repart_and_allowlist_contract.py).
+[[test]]
+name = "testing.phase6.installer-repart-and-allowlist-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_installer_repart_and_allowlist_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for shell/mockup baselines and renderer scripts (shell/native/tests/test_mockup_baseline_and_renderer_contract.py).
+[[test]]
+name = "shell.native.mockup-baseline-and-renderer-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_mockup_baseline_and_renderer_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for security/firewall/guest scripts and security/scanner-proto/dbus configs (security/scanner-proto/tests/test_firewall_guest_and_dbus_config_contract.py).
+[[test]]
+name = "security.firewall-guest-and-dbus-config-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_firewall_guest_and_dbus_config_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for compat/launcher scripts and hung helper (compat/apps/tests/test_launcher_scripts_and_hung_helper_contract.py).
+[[test]]
+name = "compat.launcher-scripts-and-hung-helper-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_launcher_scripts_and_hung_helper_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30

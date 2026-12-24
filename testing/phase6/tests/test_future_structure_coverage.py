@@ -53,6 +53,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.launchscan-standins-peloader-fixtures-unit",
         "compat.bundle-file-manifests-contract-unit",
         "compat.phase6-signoff-demo-alternatives-parity-unit",
+        "compat.launcher-scripts-and-hung-helper-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -92,6 +93,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.rust-verifier-json-contract-unit",
         "security.verifier-cargo-sysusers-fw-example-corpus-contract-unit",
         "security.gitleaks-and-secret-leak-audit-contract-unit",
+        "security.firewall-guest-and-dbus-config-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -114,6 +116,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.explorer-desktop-and-mockup-assets-contract-unit",
         "shell.native.spike-toplevels-gtk-manual-scores-contract-unit",
         "shell.native.spike-qt-contract-unit",
+        "shell.native.mockup-baseline-and-renderer-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -163,6 +166,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.ci-fuzz-tsan-data-partition-contract-unit",
         "testing.phase6.smoke-shell-desktop-network-corpus-contract-unit",
         "testing.phase6.ci-workflow-pr-template-makefile-parity-unit",
+        "testing.phase6.installer-repart-and-allowlist-contract-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",
