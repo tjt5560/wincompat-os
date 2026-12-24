@@ -10,6 +10,7 @@ use std::path::Path;
 
 use crate::json::{self, Value};
 use crate::text;
+use crate::theme::Theme;
 
 fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
     if let Value::Obj(entries) = val {
@@ -239,6 +240,152 @@ pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, Stri
     })
 }
 
+
+/// Keyboard-only navigation keys for the Setup Export & Restore wizard (`P7-38`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupMigrationKey {
+    Next,
+    Back,
+    Up,
+    Down,
+    Escape,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupMigrationUiState {
+    pub step: SetupMigrationStep,
+    pub selected_app_index: usize,
+    pub manifest: Option<SetupManifestSummary>,
+    pub last_error: Option<String>,
+}
+
+impl Default for SetupMigrationUiState {
+    fn default() -> Self {
+        Self {
+            step: SetupMigrationStep::Idle,
+            selected_app_index: 0,
+            manifest: None,
+            last_error: None,
+        }
+    }
+}
+
+impl SetupMigrationUiState {
+    pub fn load_manifest(&mut self, parsed: Result<SetupManifestSummary, String>) {
+        match parsed {
+            Ok(summary) => {
+                self.manifest = Some(summary);
+                self.selected_app_index = 0;
+                self.last_error = None;
+                self.step = SetupMigrationStep::RestoreDryRun;
+            }
+            Err(err) => {
+                self.manifest = None;
+                self.selected_app_index = 0;
+                self.last_error = Some(text::clean(&err, 120));
+                self.step = SetupMigrationStep::Idle;
+            }
+        }
+    }
+
+    pub fn handle_key(&mut self, key: SetupMigrationKey) {
+        let count = self.manifest.as_ref().map(|m| m.apps.len()).unwrap_or(0);
+        match key {
+            SetupMigrationKey::Escape => {
+                self.step = SetupMigrationStep::Idle;
+                self.selected_app_index = 0;
+            }
+            SetupMigrationKey::Up => {
+                if count > 0 && self.selected_app_index > 0 {
+                    self.selected_app_index -= 1;
+                }
+            }
+            SetupMigrationKey::Down => {
+                if self.selected_app_index + 1 < count {
+                    self.selected_app_index += 1;
+                }
+            }
+            SetupMigrationKey::Back => {
+                self.step = match self.step {
+                    SetupMigrationStep::Idle | SetupMigrationStep::Completed => SetupMigrationStep::Idle,
+                    SetupMigrationStep::ExportPreview | SetupMigrationStep::RestoreDryRun => {
+                        SetupMigrationStep::Idle
+                    }
+                    SetupMigrationStep::RestoreConfirm => SetupMigrationStep::RestoreDryRun,
+                };
+            }
+            SetupMigrationKey::Next => {
+                if self.last_error.is_some() {
+                    return;
+                }
+                self.step = match self.step {
+                    SetupMigrationStep::Idle => SetupMigrationStep::ExportPreview,
+                    SetupMigrationStep::ExportPreview => SetupMigrationStep::Completed,
+                    SetupMigrationStep::RestoreDryRun => {
+                        if self.manifest.is_some() {
+                            SetupMigrationStep::RestoreConfirm
+                        } else {
+                            SetupMigrationStep::Idle
+                        }
+                    }
+                    SetupMigrationStep::RestoreConfirm => SetupMigrationStep::Completed,
+                    SetupMigrationStep::Completed => SetupMigrationStep::Idle,
+                };
+            }
+        }
+    }
+
+    pub fn status_message(&self) -> String {
+        if let Some(ref err) = self.last_error {
+            return format!("Setup manifest rejected: {err}");
+        }
+        match (&self.step, &self.manifest) {
+            (SetupMigrationStep::Idle, _) => {
+                "Choose Export Setup or Load Manifest to begin (offline, no binaries).".to_string()
+            }
+            (SetupMigrationStep::RestoreDryRun, Some(m)) if m.apps.is_empty() => {
+                "Manifest contains 0 apps — only standalone profiles will be checked.".to_string()
+            }
+            (SetupMigrationStep::RestoreDryRun, Some(m)) => {
+                format!("Dry-run ready for {} app(s). Press Enter to confirm restore.", m.app_count)
+            }
+            (SetupMigrationStep::RestoreConfirm, Some(m)) => {
+                format!("Ready to restore {} app(s) without overwriting existing files.", m.app_count)
+            }
+            (SetupMigrationStep::ExportPreview, _) => {
+                "Ready to export offline setup manifest (metadata and hashes only).".to_string()
+            }
+            (SetupMigrationStep::Completed, _) => "Setup migration step finished.".to_string(),
+            _ => "No setup manifest loaded.".to_string(),
+        }
+    }
+}
+
+/// HiDPI and theme-fallback metrics for the Setup Migration Settings panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetupMigrationLayout {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub row_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl SetupMigrationLayout {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            row_height_px: (44u32 * u32::from(clamped) + 50) / 100,
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +438,31 @@ mod tests {
             Path::new("/dev/null")
         )
         .is_err());
+    }
+
+    #[test]
+    fn keyboard_wizard_error_blocking_empty_manifest_and_hidpi_fallback_work() {
+        let mut ui = SetupMigrationUiState::default();
+        assert!(ui.status_message().contains("offline"));
+
+        ui.load_manifest(Err("contains_binaries must be false".to_string()));
+        assert_eq!(ui.step, SetupMigrationStep::Idle);
+        assert!(ui.status_message().contains("contains_binaries"));
+        ui.handle_key(SetupMigrationKey::Next);
+        assert_eq!(ui.step, SetupMigrationStep::Idle);
+
+        let parsed = parse_setup_manifest_json(VALID);
+        ui.load_manifest(parsed);
+        assert_eq!(ui.step, SetupMigrationStep::RestoreDryRun);
+        ui.handle_key(SetupMigrationKey::Next);
+        assert_eq!(ui.step, SetupMigrationStep::RestoreConfirm);
+        ui.handle_key(SetupMigrationKey::Back);
+        assert_eq!(ui.step, SetupMigrationStep::RestoreDryRun);
+        ui.handle_key(SetupMigrationKey::Escape);
+        assert_eq!(ui.step, SetupMigrationStep::Idle);
+
+        let layout = SetupMigrationLayout::for_scale(150, None);
+        assert_eq!(layout.theme, Theme::Aurora);
+        assert_eq!(layout.row_height_px, 66);
     }
 }

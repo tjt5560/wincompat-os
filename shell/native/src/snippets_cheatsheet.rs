@@ -7,6 +7,7 @@
 //! - Built-in searchable WCOS keyboard shortcuts cheatsheet grouped by scope.
 
 use crate::text;
+use crate::theme::Theme;
 
 pub const MAX_SNIPPETS: usize = 256;
 
@@ -241,6 +242,129 @@ pub fn search_shortcuts<'a>(
         .collect()
 }
 
+
+/// Keyboard-only navigation keys for the Snippets & Shortcuts Cheatsheet overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheatsheetNavKey {
+    Up,
+    Down,
+    Home,
+    End,
+    Activate,
+    Escape,
+}
+
+/// Keyboard focus and empty-state controller for `P7-33`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheatsheetNavState {
+    pub open: bool,
+    pub selected_index: usize,
+    pub item_count: usize,
+}
+
+impl CheatsheetNavState {
+    pub fn new(item_count: usize) -> Self {
+        Self {
+            open: true,
+            selected_index: 0,
+            item_count,
+        }
+    }
+
+    pub fn set_item_count(&mut self, count: usize) {
+        self.item_count = count;
+        if count == 0 {
+            self.selected_index = 0;
+        } else if self.selected_index >= count {
+            self.selected_index = count - 1;
+        }
+    }
+
+    /// Returns `Some(index)` when `Activate` is pressed on a valid item.
+    pub fn handle_key(&mut self, key: CheatsheetNavKey) -> Option<usize> {
+        if !self.open {
+            return None;
+        }
+        match key {
+            CheatsheetNavKey::Escape => {
+                self.open = false;
+                None
+            }
+            CheatsheetNavKey::Up => {
+                if self.item_count > 0 && self.selected_index > 0 {
+                    self.selected_index -= 1;
+                }
+                None
+            }
+            CheatsheetNavKey::Down => {
+                if self.selected_index + 1 < self.item_count {
+                    self.selected_index += 1;
+                }
+                None
+            }
+            CheatsheetNavKey::Home => {
+                self.selected_index = 0;
+                None
+            }
+            CheatsheetNavKey::End => {
+                if self.item_count > 0 {
+                    self.selected_index = self.item_count - 1;
+                }
+                None
+            }
+            CheatsheetNavKey::Activate => {
+                if self.selected_index < self.item_count {
+                    Some(self.selected_index)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// User-facing empty/error banner for snippet and shortcut searches.
+pub fn empty_state_message(query: &str, store_is_empty: bool, last_error: Option<&str>) -> String {
+    if let Some(err) = last_error.map(|e| text::clean(e, 120)).filter(|e| !e.is_empty()) {
+        return format!("Snippet error: {err}");
+    }
+    let clean_q = text::clean(query, 64);
+    if !clean_q.is_empty() {
+        return format!("No snippets or shortcuts match '{clean_q}'.");
+    }
+    if store_is_empty {
+        return "No saved snippets yet. Press Enter on Add Snippet to create one.".to_string();
+    }
+    "Type to filter snippets or shortcuts, or press Esc to close.".to_string()
+}
+
+/// HiDPI and theme-fallback layout metrics for the Snippets & Cheatsheet overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheatsheetLayoutMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub row_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl CheatsheetLayoutMetrics {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        let row_height_px = (40u32 * u32::from(clamped) + 50) / 100;
+        let focus_outline_px = ((2u32 * u32::from(clamped) + 50) / 100).max(2);
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            row_height_px,
+            focus_outline_px,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +398,34 @@ mod tests {
         let palette = search_shortcuts(&sheet, "palette", None);
         assert_eq!(palette.len(), 1);
         assert_eq!(palette[0].keys, "Super+K");
+    }
+
+    #[test]
+    fn keyboard_nav_empty_states_and_hidpi_theme_fallback_work() {
+        let mut nav = CheatsheetNavState::new(3);
+        assert_eq!(nav.handle_key(CheatsheetNavKey::Down), None);
+        assert_eq!(nav.selected_index, 1);
+        assert_eq!(nav.handle_key(CheatsheetNavKey::End), None);
+        assert_eq!(nav.selected_index, 2);
+        assert_eq!(nav.handle_key(CheatsheetNavKey::Activate), Some(2));
+        assert_eq!(nav.handle_key(CheatsheetNavKey::Home), None);
+        assert_eq!(nav.selected_index, 0);
+        nav.set_item_count(0);
+        assert_eq!(nav.handle_key(CheatsheetNavKey::Activate), None);
+        assert_eq!(nav.handle_key(CheatsheetNavKey::Escape), None);
+        assert!(!nav.open);
+
+        assert!(empty_state_message("", true, None).contains("No saved snippets"));
+        assert!(empty_state_message("xyz", false, None).contains("xyz"));
+        assert!(empty_state_message("", false, Some("bad trigger")).contains("bad trigger"));
+
+        let fallback = CheatsheetLayoutMetrics::for_scale(0, None);
+        assert_eq!(fallback.theme, Theme::Aurora);
+        assert_eq!(fallback.scale_percent, 100);
+        assert_eq!(fallback.row_height_px, 40);
+        let hidpi = CheatsheetLayoutMetrics::for_scale(250, Some(Theme::GlassSilk));
+        assert_eq!(hidpi.theme, Theme::GlassSilk);
+        assert_eq!(hidpi.row_height_px, 100);
+        assert!(hidpi.focus_outline_px >= 4);
     }
 }

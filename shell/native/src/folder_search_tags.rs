@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::text;
+use crate::theme::Theme;
 
 pub const MAX_TAGS_PER_FILE: usize = 8;
 pub const MAX_SEARCH_RESULTS: usize = 500;
@@ -211,6 +212,162 @@ pub fn search_folder(
     Ok(hits)
 }
 
+
+impl FileTagColor {
+    /// Theme-aware WCAG-friendly accent hex for tag chips, falling back to `Theme::Aurora`.
+    pub fn hex_for_theme(self, theme: Option<Theme>) -> &'static str {
+        let dark = theme.unwrap_or_default().is_dark();
+        if dark {
+            match self {
+                Self::Teal => "#2dd4bf",
+                Self::Amber => "#fbbf24",
+                Self::Coral => "#fb7185",
+                Self::Lilac => "#c084fc",
+                Self::Cyan => "#38bdf8",
+                Self::Slate => "#94a3b8",
+            }
+        } else {
+            match self {
+                Self::Teal => "#0f766e",
+                Self::Amber => "#b45309",
+                Self::Coral => "#be123c",
+                Self::Lilac => "#7e22ce",
+                Self::Cyan => "#0369a1",
+                Self::Slate => "#475569",
+            }
+        }
+    }
+}
+
+/// HiDPI and theme-fallback metrics for file tag chips and search rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagChipMetrics {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub chip_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl TagChipMetrics {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            chip_height_px: (24u32 * u32::from(clamped) + 50) / 100,
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+        }
+    }
+}
+
+/// Keyboard-only navigation keys for in-folder search results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderSearchNavKey {
+    Up,
+    Down,
+    Home,
+    End,
+    OpenSelected,
+    ClearSearch,
+    Escape,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSearchNavState {
+    pub active: bool,
+    pub selected_index: usize,
+    pub result_count: usize,
+}
+
+impl FolderSearchNavState {
+    pub fn new(result_count: usize) -> Self {
+        Self {
+            active: true,
+            selected_index: 0,
+            result_count,
+        }
+    }
+
+    pub fn set_result_count(&mut self, count: usize) {
+        self.result_count = count;
+        if count == 0 {
+            self.selected_index = 0;
+        } else if self.selected_index >= count {
+            self.selected_index = count - 1;
+        }
+    }
+
+    pub fn handle_key(&mut self, key: FolderSearchNavKey) -> Option<usize> {
+        if !self.active {
+            return None;
+        }
+        match key {
+            FolderSearchNavKey::Escape | FolderSearchNavKey::ClearSearch => {
+                self.active = false;
+                self.selected_index = 0;
+                None
+            }
+            FolderSearchNavKey::Up => {
+                if self.result_count > 0 && self.selected_index > 0 {
+                    self.selected_index -= 1;
+                }
+                None
+            }
+            FolderSearchNavKey::Down => {
+                if self.selected_index + 1 < self.result_count {
+                    self.selected_index += 1;
+                }
+                None
+            }
+            FolderSearchNavKey::Home => {
+                self.selected_index = 0;
+                None
+            }
+            FolderSearchNavKey::End => {
+                if self.result_count > 0 {
+                    self.selected_index = self.result_count - 1;
+                }
+                None
+            }
+            FolderSearchNavKey::OpenSelected => {
+                if self.selected_index < self.result_count {
+                    Some(self.selected_index)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Empty, truncated, and error status banner for in-folder search.
+pub fn folder_search_status_banner(
+    query: &FolderSearchQuery,
+    result: &Result<Vec<FolderSearchHit>, String>,
+) -> String {
+    match result {
+        Err(err) => format!("Search unavailable: {}", text::clean(err, 120)),
+        Ok(hits) if hits.is_empty() => {
+            if !query.text.trim().is_empty()
+                || query.extension.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || query.tag.as_deref().is_some_and(|s| !s.trim().is_empty())
+            {
+                "No files match the current search and tag filters.".to_string()
+            } else {
+                "This folder is empty.".to_string()
+            }
+        }
+        Ok(hits) if hits.len() >= MAX_SEARCH_RESULTS => {
+            format!("Showing first {MAX_SEARCH_RESULTS} results. Refine your search to narrow down.")
+        }
+        Ok(hits) => format!("{} item(s) found.", hits.len()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +425,39 @@ mod tests {
         assert_eq!(all_hits.len(), 2);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tag_theme_fallback_hidpi_keyboard_nav_and_empty_error_banners_work() {
+        assert_eq!(FileTagColor::Teal.hex_for_theme(None), "#2dd4bf");
+        assert_eq!(
+            FileTagColor::Teal.hex_for_theme(Some(Theme::GlassSilk)),
+            "#0f766e"
+        );
+        let metrics = TagChipMetrics::for_scale(200, None);
+        assert_eq!(metrics.theme, Theme::Aurora);
+        assert_eq!(metrics.chip_height_px, 48);
+
+        let mut nav = FolderSearchNavState::new(2);
+        nav.handle_key(FolderSearchNavKey::Down);
+        assert_eq!(nav.handle_key(FolderSearchNavKey::OpenSelected), Some(1));
+        nav.set_result_count(0);
+        assert_eq!(nav.handle_key(FolderSearchNavKey::OpenSelected), None);
+        nav.handle_key(FolderSearchNavKey::Escape);
+        assert!(!nav.active);
+
+        let q = FolderSearchQuery {
+            text: "missing".to_string(),
+            ..Default::default()
+        };
+        assert!(folder_search_status_banner(&q, &Ok(vec![])).contains("No files match"));
+        assert!(
+            folder_search_status_banner(&FolderSearchQuery::default(), &Ok(vec![]))
+                .contains("empty")
+        );
+        assert!(
+            folder_search_status_banner(&q, &Err("symlink root".to_string()))
+                .contains("symlink root")
+        );
     }
 }

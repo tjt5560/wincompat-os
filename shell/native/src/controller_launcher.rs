@@ -8,6 +8,7 @@
 
 use crate::json::{self, Value};
 use crate::text;
+use crate::theme::Theme;
 
 fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
     if let Value::Obj(entries) = val {
@@ -67,6 +68,8 @@ pub enum ControllerNavInput {
     Right,
     Confirm,
     Back,
+    Home,
+    End,
     ExitFullscreen,
 }
 
@@ -128,6 +131,16 @@ impl FullScreenLauncherState {
             ControllerNavInput::Down => {
                 if n > 0 {
                     self.selected_index = (self.selected_index + self.columns).min(n - 1);
+                }
+                None
+            }
+            ControllerNavInput::Home => {
+                self.selected_index = 0;
+                None
+            }
+            ControllerNavInput::End => {
+                if n > 0 {
+                    self.selected_index = n - 1;
                 }
                 None
             }
@@ -270,6 +283,69 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
     })
 }
 
+
+/// HiDPI and theme-fallback 10-foot grid layout for Controller Mode (`P7-36`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControllerGridLayout {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub columns: usize,
+    pub tile_width_px: u32,
+    pub tile_height_px: u32,
+    pub focus_ring_px: u32,
+}
+
+impl ControllerGridLayout {
+    pub fn for_viewport(width_px: u32, scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped_scale = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        let logical_width = ((width_px.max(640) as u64) * 100 / u64::from(clamped_scale)) as u32;
+        let columns = if logical_width >= 1600 {
+            4
+        } else if logical_width >= 1000 {
+            3
+        } else {
+            2
+        };
+        let tile_width_px = (280u32 * u32::from(clamped_scale) + 50) / 100;
+        let tile_height_px = (180u32 * u32::from(clamped_scale) + 50) / 100;
+        let focus_ring_px = ((3u32 * u32::from(clamped_scale) + 50) / 100).max(3);
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped_scale,
+            columns,
+            tile_width_px,
+            tile_height_px,
+            focus_ring_px,
+        }
+    }
+}
+
+impl FullScreenLauncherState {
+    /// User-facing status banner for empty catalog, keyboard-only fallback, or catalog errors.
+    pub fn status_banner(&self, last_error: Option<&str>) -> String {
+        if let Some(err) = last_error.map(|e| text::clean(e, 120)).filter(|e| !e.is_empty()) {
+            return format!("Controller catalog error: {err}");
+        }
+        if self.catalog.items.is_empty() {
+            return "No apps pinned for Controller Mode yet. Press Esc to return to Desktop."
+                .to_string();
+        }
+        if self.catalog.detected_controllers.is_empty() {
+            return "Keyboard navigation active (Arrow keys, Enter, Esc) — no controller detected."
+                .to_string();
+        }
+        format!(
+            "{} controller(s) ready, {} app(s) available.",
+            self.catalog.detected_controllers.len(),
+            self.catalog.items.len()
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,5 +394,28 @@ mod tests {
 
         let direct_wine = SAMPLE.replace("/usr/bin/wcos-open", "/usr/bin/wine");
         assert!(parse_controller_catalog_json(&direct_wine).is_err());
+    }
+
+    #[test]
+    fn empty_catalog_keyboard_home_end_and_hidpi_layout_work() {
+        let empty = ControllerCatalog {
+            gpu_tier: "Unsupported".to_string(),
+            detected_controllers: vec![],
+            items: vec![],
+        };
+        let mut st = FullScreenLauncherState::new(empty, 0);
+        assert_eq!(st.columns, 1);
+        st.enter_fullscreen();
+        assert!(st.handle_input(ControllerNavInput::Down).is_none());
+        assert!(st.handle_input(ControllerNavInput::End).is_none());
+        assert!(st.handle_input(ControllerNavInput::Confirm).is_none());
+        assert!(st.status_banner(None).contains("No apps pinned"));
+        assert!(st.status_banner(Some("invalid catalog")).contains("invalid catalog"));
+
+        let layout = ControllerGridLayout::for_viewport(3840, 200, None);
+        assert_eq!(layout.theme, Theme::Aurora);
+        assert_eq!(layout.columns, 4);
+        assert_eq!(layout.tile_width_px, 560);
+        assert!(layout.focus_ring_px >= 6);
     }
 }

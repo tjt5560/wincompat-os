@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::json::{self, Value};
 use crate::text;
+use crate::theme::Theme;
 
 fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
     if let Value::Obj(entries) = val {
@@ -376,6 +377,124 @@ pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String
     })
 }
 
+
+pub const ALL_CAPABILITIES: [PhoneLinkCapability; 4] = [
+    PhoneLinkCapability::Notifications,
+    PhoneLinkCapability::FileTransfer,
+    PhoneLinkCapability::ClipboardSync,
+    PhoneLinkCapability::MediaControls,
+];
+
+/// Keyboard-only focus controller for paired phones and capability toggles (`P7-41`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneLinkNavKey {
+    Up,
+    Down,
+    NextCapability,
+    PrevCapability,
+    Escape,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PhoneLinkFocusState {
+    pub selected_device: usize,
+    pub selected_capability: usize,
+    pub pairing_modal_open: bool,
+}
+
+impl PhoneLinkFocusState {
+    pub fn clamp_to(&mut self, state: &PhoneLinkUiState) {
+        let count = state.paired_devices.len();
+        if count == 0 {
+            self.selected_device = 0;
+        } else if self.selected_device >= count {
+            self.selected_device = count - 1;
+        }
+        self.selected_capability %= ALL_CAPABILITIES.len();
+    }
+
+    pub fn focused_capability(&self) -> PhoneLinkCapability {
+        ALL_CAPABILITIES[self.selected_capability % ALL_CAPABILITIES.len()]
+    }
+
+    pub fn handle_key(&mut self, key: PhoneLinkNavKey, state: &PhoneLinkUiState) {
+        self.clamp_to(state);
+        let count = state.paired_devices.len();
+        match key {
+            PhoneLinkNavKey::Escape => {
+                self.pairing_modal_open = false;
+            }
+            PhoneLinkNavKey::Up => {
+                if count > 0 && self.selected_device > 0 {
+                    self.selected_device -= 1;
+                }
+            }
+            PhoneLinkNavKey::Down => {
+                if self.selected_device + 1 < count {
+                    self.selected_device += 1;
+                }
+            }
+            PhoneLinkNavKey::NextCapability => {
+                self.selected_capability = (self.selected_capability + 1) % ALL_CAPABILITIES.len();
+            }
+            PhoneLinkNavKey::PrevCapability => {
+                self.selected_capability =
+                    (self.selected_capability + ALL_CAPABILITIES.len() - 1) % ALL_CAPABILITIES.len();
+            }
+        }
+    }
+}
+
+impl PhoneLinkUiState {
+    /// User-facing status banner for disabled, empty, pending-pairing, or error states.
+    pub fn status_banner(&self, last_error: Option<&str>) -> String {
+        if let Some(err) = last_error.map(|e| text::clean(e, 120)).filter(|e| !e.is_empty()) {
+            return format!("Phone Link error: {err}");
+        }
+        if !self.enabled {
+            return "Phone Link is off. Enable on a local LAN address to pair a device."
+                .to_string();
+        }
+        if let Some(ref pending) = self.pending_pairing {
+            return format!(
+                "Pairing pending — verify 6-digit PIN {} on your phone.",
+                text::clean(&pending.sas_pin, 16)
+            );
+        }
+        if self.paired_devices.is_empty() {
+            return "Phone Link is enabled on LAN. No phones paired yet.".to_string();
+        }
+        format!("{} paired phone(s) on local LAN.", self.paired_devices.len())
+    }
+}
+
+/// HiDPI and theme-fallback layout metrics for the Phone Link Settings view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhoneLinkLayout {
+    pub theme: Theme,
+    pub scale_percent: u16,
+    pub qr_box_px: u32,
+    pub row_height_px: u32,
+    pub focus_outline_px: u32,
+}
+
+impl PhoneLinkLayout {
+    pub fn for_scale(scale_percent: u16, theme: Option<Theme>) -> Self {
+        let clamped = if scale_percent == 0 {
+            100
+        } else {
+            scale_percent.clamp(100, 300)
+        };
+        Self {
+            theme: theme.unwrap_or_default(),
+            scale_percent: clamped,
+            qr_box_px: (192u32 * u32::from(clamped) + 50) / 100,
+            row_height_px: (44u32 * u32::from(clamped) + 50) / 100,
+            focus_outline_px: ((2u32 * u32::from(clamped) + 50) / 100).max(2),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +556,34 @@ mod tests {
         )
         .expect("unpair");
         assert!(unpair.contains(&"unpair".to_string()));
+    }
+
+    #[test]
+    fn keyboard_focus_empty_error_banners_and_hidpi_qr_fallback_work() {
+        let st = parse_phone_link_state_json(DEFAULT_STATE).expect("valid default");
+        assert!(st.status_banner(None).contains("Phone Link is off"));
+        assert!(st
+            .status_banner(Some("non-LAN bind address"))
+            .contains("non-LAN bind address"));
+
+        let mut enabled_empty = st.clone();
+        enabled_empty.enabled = true;
+        assert!(enabled_empty.status_banner(None).contains("No phones paired"));
+
+        let mut focus = PhoneLinkFocusState {
+            pairing_modal_open: true,
+            ..Default::default()
+        };
+        focus.handle_key(PhoneLinkNavKey::NextCapability, &enabled_empty);
+        assert_eq!(focus.focused_capability(), PhoneLinkCapability::FileTransfer);
+        focus.handle_key(PhoneLinkNavKey::PrevCapability, &enabled_empty);
+        assert_eq!(focus.focused_capability(), PhoneLinkCapability::Notifications);
+        focus.handle_key(PhoneLinkNavKey::Escape, &enabled_empty);
+        assert!(!focus.pairing_modal_open);
+
+        let layout = PhoneLinkLayout::for_scale(200, None);
+        assert_eq!(layout.theme, Theme::Aurora);
+        assert_eq!(layout.qr_box_px, 384);
+        assert!(layout.focus_outline_px >= 4);
     }
 }
