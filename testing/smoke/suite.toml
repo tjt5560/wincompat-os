@@ -2045,3 +2045,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only unit tests for read-only troubleshooting diagnostics and user-data safety across recovery/rollback paths (kernel/systemd-image/tests/test_troubleshooting_and_user_data_safety.py).
+[[test]]
+name = "kernel.troubleshooting-user-data-safety-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_troubleshooting_and_user_data_safety.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only unit tests for safe-mode/recovery and offline-bundle fail-closed scanner, firewall, quarantine, and secret-redaction invariants (security/scanner-proto/tests/test_recovery_mode_fail_closed_invariants.py).
+[[test]]
+name = "security.recovery-mode-fail-closed-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_recovery_mode_fail_closed_invariants.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only unit tests for local-only bounded breadcrumbs/recents/pinned state and consistent dialog/context-menu ordering (shell/native/tests/test_breadcrumbs_recents_and_menu_order.py).
+[[test]]
+name = "shell.native.breadcrumbs-recents-menu-order-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_breadcrumbs_recents_and_menu_order.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only unit tests for corpus.toml and compat-center schema version parity, fail-closed validation, and zero network/user-path leaks (compat/apps/tests/test_profile_schema_and_migration_parity.py).
+[[test]]
+name = "compat.profile-schema-migration-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_profile_schema_and_migration_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
