@@ -3335,3 +3335,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for AppDB checks/generator, CI fuzz wrappers, and PR template (testing/phase6/tests/test_appdb_fuzz_and_pr_template_contract.py).
+[[test]]
+name = "testing.phase6.appdb-fuzz-and-pr-template-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_appdb_fuzz_and_pr_template_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for extra-units, sysusers/tmpfiles, build_manifest.py, and set_status_gids.py (kernel/systemd-image/tests/test_extra_units_sysusers_and_manifest_contract.py).
+[[test]]
+name = "kernel.extra-units-sysusers-and-manifest-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_extra_units_sysusers_and_manifest_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for apps, launch, pinned, start, tray, tray_flyout, and windows Rust modules (shell/native/tests/test_start_tray_launch_and_windows_contract.py).
+[[test]]
+name = "shell.native.start-tray-launch-and-windows-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_start_tray_launch_and_windows_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for desktop_metadata.py, gpu_tiers.py, wcos_firstboot.py, and wcos-child-start.service (compat/apps/tests/test_desktop_metadata_gpu_tiers_and_firstboot_contract.py).
+[[test]]
+name = "compat.desktop-metadata-gpu-tiers-and-firstboot-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_desktop_metadata_gpu_tiers_and_firstboot_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for firewall example/guest policies, sec3/selfcheck guest units, and stub_vendored_crate.py (security/scanner-proto/tests/test_firewall_policies_sec3_and_stub_verifier_contract.py).
+[[test]]
+name = "security.firewall-policies-sec3-and-stub-verifier-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_firewall_policies_sec3_and_stub_verifier_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
