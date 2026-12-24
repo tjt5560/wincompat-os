@@ -2145,3 +2145,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only unit tests for simple default security update schedule, offline install service, and plain-language blocked-file UX (security/scanner-proto/tests/test_update_schedule_and_blocked_file_ux.py).
+[[test]]
+name = "security.update-schedule-blocked-file-ux-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_update_schedule_and_blocked_file_ux.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only unit tests for corrupted/incomplete update slot boot-health fail-closed check, automatic previous-slot rollback, and user-data preservation (kernel/systemd-image/tests/test_corrupted_slot_auto_rollback_and_health.py).
+[[test]]
+name = "kernel.corrupted-slot-auto-rollback-health-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_corrupted_slot_auto_rollback_and_health.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only unit tests for core Windows-app launch/preflight regression guards, plain-language offline error contracts, and non-destructive prefix handling (compat/launcher/tests/test_core_workflow_regression_guards.py).
+[[test]]
+name = "compat.launcher.core-workflow-regression-guards-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_core_workflow_regression_guards.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only unit tests for shell component process/supervision isolation, 1-step contextual help reachability, and non-nagging dismissed hints (shell/native/tests/test_process_isolation_and_dismissable_hints.py).
+[[test]]
+name = "shell.native.process-isolation-dismissable-hints-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_process_isolation_and_dismissable_hints.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
