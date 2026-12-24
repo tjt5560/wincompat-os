@@ -67,6 +67,8 @@ class TestPhase7Wave6Tier3ShellContract(unittest.TestCase):
             "pub struct FullScreenLauncherState",
             "pub fn parse_controller_catalog_json",
             "pub fn controller_catalog_argv",
+            "device_name",
+            "driver_hint",
         ):
             self.assertIn(token, ctrl_src, f"controller_launcher.rs missing {token}")
 

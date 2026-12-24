@@ -180,8 +180,25 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
         .and_then(val_arr)
         .map(|arr| {
             arr.iter()
-                .filter_map(val_str)
-                .map(|x| text::clean(x, 96))
+                .filter_map(|entry| {
+                    if let Some(name) = obj_get(entry, "device_name").and_then(val_str) {
+                        let clean_name = text::clean(name, 96);
+                        if clean_name.is_empty() {
+                            None
+                        } else if let Some(hint) = obj_get(entry, "driver_hint").and_then(val_str) {
+                            let clean_hint = text::clean(hint, 32);
+                            if clean_hint.is_empty() {
+                                Some(clean_name)
+                            } else {
+                                Some(format!("{clean_name} ({clean_hint})"))
+                            }
+                        } else {
+                            Some(clean_name)
+                        }
+                    } else {
+                        val_str(entry).map(|x| text::clean(x, 96)).filter(|x| !x.is_empty())
+                    }
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -262,7 +279,7 @@ mod tests {
         "offline_only": true,
         "telemetry_enabled": false,
         "gpu_tier": "Full",
-        "detected_controllers": ["usb-Gamepad-event-joystick"],
+        "detected_controllers": [{"device_name": "usb-Sony_DualSense_Wireless-event-joystick", "driver_hint": "hid-playstation"}],
         "items": [
             {
                 "app_id": "demo-game",
@@ -284,6 +301,7 @@ mod tests {
     fn parses_valid_catalog_and_navigates_launcher() {
         let cat = parse_controller_catalog_json(SAMPLE).expect("valid catalog");
         assert_eq!(cat.gpu_tier, "Full");
+        assert_eq!(cat.detected_controllers, vec!["usb-Sony_DualSense_Wireless-event-joystick (hid-playstation)".to_string()]);
         assert_eq!(cat.items.len(), 1);
         let mut st = FullScreenLauncherState::new(cat, 3);
         st.enter_fullscreen();
