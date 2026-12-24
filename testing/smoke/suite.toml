@@ -1580,3 +1580,13 @@ forbid_stdout = ["FAILED", "Traceback"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 60
+
+# Phase 6 10-minute USB Tester Quickstart & graceful-alternatives generator unit tests (compat/apps/tests/test_demo_smoke_plan.py).
+[[test]]
+name = "compat.demo-smoke-plan-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_demo_smoke_plan.py 2>&1"
+expect_stdout = ["Ran ", "OK"]
+forbid_stdout = ["FAILED", "Traceback"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 60
