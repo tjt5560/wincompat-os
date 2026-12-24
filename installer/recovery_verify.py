@@ -26,6 +26,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import tempfile
 import uuid
@@ -454,6 +455,310 @@ def materialize_live_usb_image(
     return descriptor
 
 
+RECOVERY_DIAG_SCHEMA = "wcos-recovery-diagnostic-v1"
+MAX_BOOT_META_BYTES = 64 * 1024  # 64 KiB cap on boot_entries.json
+
+_LOCAL_PATH_RE = re.compile(
+    r'''(?:/home/[^/\s"']+|/Users/[^/\s"']+|[A-Za-z]:\\Users\\[^\\\s"']+)'''
+)
+
+
+def _redact_diagnostic_text(text: str) -> str:
+    """Strip host usernames / local user paths from offline diagnostic text."""
+    return _LOCAL_PATH_RE.sub("<redacted-path>", text)
+
+
+@dataclasses.dataclass(frozen=True)
+class RecoveryDiagnostic:
+    schema: str
+    state: str  # healthy_active_slot | ab_rollback_active | partial_install | malformed_boot_metadata
+    severity: str  # ok | info | rescue_needed
+    safe_to_boot_target: str
+    ab_rollback_active: bool
+    user_data_preserved: bool
+    dangling_tmp_count: int
+    plain_language_prompt: str
+    next_steps: Tuple[str, ...]
+    findings: Tuple[str, ...]
+    offline_only: bool = True
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = dataclasses.asdict(self)
+        d["next_steps"] = list(self.next_steps)
+        d["findings"] = list(self.findings)
+        return d
+
+
+def _read_bounded_regular_file(path: Path, max_bytes: int) -> Tuple[Optional[bytes], Optional[str]]:
+    """Read a regular, non-symlink file with O_NOFOLLOW and a strict size cap."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except FileNotFoundError:
+        return None, "boot_entries.json is missing"
+    except OSError as exc:
+        return None, f"boot_entries.json could not be opened safely ({exc.strerror or 'os error'})"
+    try:
+        st = os.fstat(fd)
+        if not os.path.stat.S_ISREG(st.st_mode):
+            return None, "boot_entries.json is not a regular file"
+        if st.st_size == 0:
+            return None, "boot_entries.json is empty"
+        if st.st_size > max_bytes:
+            return None, f"boot_entries.json exceeds {max_bytes}-byte safety cap"
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                return None, f"boot_entries.json exceeds {max_bytes}-byte safety cap"
+            chunks.append(chunk)
+        return b"".join(chunks), None
+    finally:
+        os.close(fd)
+
+
+def _assert_safe_metadata_dir(metadata_dir: Path) -> None:
+    """Refuse /dev, /proc, /sys, and symlinks for a metadata directory."""
+    raw = str(metadata_dir)
+    for forbidden in ("/dev", "/proc", "/sys"):
+        if raw == forbidden or raw.startswith(forbidden + "/"):
+            raise rv.UnsafeTargetError(f"refusing system path: {raw!r}")
+    if metadata_dir.is_symlink():
+        raise rv.UnsafeTargetError("metadata_dir must not be a symlink")
+    if metadata_dir.exists():
+        resolved = str(metadata_dir.resolve())
+        for forbidden in ("/dev", "/proc", "/sys"):
+            if resolved == forbidden or resolved.startswith(forbidden + "/"):
+                raise rv.UnsafeTargetError(f"refusing resolved system path: {resolved!r}")
+
+
+def diagnose_recovery_state(metadata_dir: Path) -> RecoveryDiagnostic:
+    """Inspect boot/install metadata offline and return a plain-language recovery diagnostic.
+
+    Follows FUTURE_STRUCTURE.md Area 2: never crashes on missing/malformed files,
+    never deletes user data, prefers rollback over repair, and returns one clear
+    plain-language "get me back" path.
+    """
+    _assert_safe_metadata_dir(metadata_dir)
+
+    findings: List[str] = []
+    if not metadata_dir.exists() or not metadata_dir.is_dir():
+        findings.append("boot metadata directory is missing")
+        return RecoveryDiagnostic(
+            schema=RECOVERY_DIAG_SCHEMA,
+            state="malformed_boot_metadata",
+            severity="rescue_needed",
+            safe_to_boot_target="live_usb_rescue",
+            ab_rollback_active=False,
+            user_data_preserved=True,
+            dangling_tmp_count=0,
+            plain_language_prompt=(
+                "WCOS could not read its boot settings, so no automatic changes were made and your "
+                "personal files were left untouched. Start from the WCOS USB drive and choose "
+                "'Try WCOS without installing' to check or restore boot entries."
+            ),
+            next_steps=(
+                "Restart from the WCOS USB drive and select 'Try WCOS without installing'.",
+                "Save this offline diagnostic report to the USB logs partition before making changes.",
+            ),
+            findings=tuple(findings),
+        )
+
+    dangling_tmps = sorted(p.name for p in metadata_dir.iterdir() if p.name.endswith(".tmp"))
+    if dangling_tmps:
+        findings.append(f"found {len(dangling_tmps)} unfinished temporary metadata file(s)")
+
+    raw_bytes, read_err = _read_bounded_regular_file(metadata_dir / "boot_entries.json", MAX_BOOT_META_BYTES)
+    if read_err is not None or raw_bytes is None:
+        findings.append(read_err or "boot_entries.json is unreadable")
+        return RecoveryDiagnostic(
+            schema=RECOVERY_DIAG_SCHEMA,
+            state="malformed_boot_metadata",
+            severity="rescue_needed",
+            safe_to_boot_target="live_usb_rescue",
+            ab_rollback_active=False,
+            user_data_preserved=True,
+            dangling_tmp_count=len(dangling_tmps),
+            plain_language_prompt=(
+                "WCOS found damaged or missing boot settings and stopped safely without changing your "
+                "disk or deleting your files. Restart from the WCOS USB drive to repair the boot menu."
+            ),
+            next_steps=(
+                "Restart from the WCOS USB drive and select 'Try WCOS without installing'.",
+                "Keep your personal files partition (wcos-data) untouched while restoring boot entries.",
+            ),
+            findings=tuple(findings),
+        )
+
+    try:
+        meta = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        findings.append("boot_entries.json contains invalid JSON")
+        return RecoveryDiagnostic(
+            schema=RECOVERY_DIAG_SCHEMA,
+            state="malformed_boot_metadata",
+            severity="rescue_needed",
+            safe_to_boot_target="live_usb_rescue",
+            ab_rollback_active=False,
+            user_data_preserved=True,
+            dangling_tmp_count=len(dangling_tmps),
+            plain_language_prompt=(
+                "WCOS could not read the boot menu file because it is incomplete or corrupted. "
+                "Your personal files were not touched; restart from the WCOS USB drive to restore it."
+            ),
+            next_steps=(
+                "Restart from the WCOS USB drive and select 'Try WCOS without installing'.",
+                "Save the offline diagnostic report to the USB logs partition if you need help.",
+            ),
+            findings=tuple(findings),
+        )
+
+    if not isinstance(meta, dict):
+        findings.append("boot_entries.json root must be a JSON object")
+        return RecoveryDiagnostic(
+            schema=RECOVERY_DIAG_SCHEMA,
+            state="malformed_boot_metadata",
+            severity="rescue_needed",
+            safe_to_boot_target="live_usb_rescue",
+            ab_rollback_active=False,
+            user_data_preserved=True,
+            dangling_tmp_count=len(dangling_tmps),
+            plain_language_prompt=(
+                "WCOS found an unexpected boot menu format and stopped safely without modifying your "
+                "disk. Restart from the WCOS USB drive to restore the boot menu."
+            ),
+            next_steps=(
+                "Restart from the WCOS USB drive and select 'Try WCOS without installing'.",
+            ),
+            findings=tuple(findings),
+        )
+
+    active_slot = str(meta.get("active_slot", "")).strip()
+    tries_left = meta.get("tries_left", 0)
+    rollback_from = str(meta.get("rollback_from", "")).strip()
+    failed_slot = str(meta.get("failed_slot", "")).strip()
+    windows_preserved = bool(meta.get("windows_boot_preserved", False))
+
+    if active_slot not in ("slot_a", "slot_b", "windows"):
+        findings.append(f"unknown active_slot value: {active_slot or '<empty>'}")
+        return RecoveryDiagnostic(
+            schema=RECOVERY_DIAG_SCHEMA,
+            state="malformed_boot_metadata",
+            severity="rescue_needed",
+            safe_to_boot_target="live_usb_rescue",
+            ab_rollback_active=False,
+            user_data_preserved=True,
+            dangling_tmp_count=len(dangling_tmps),
+            plain_language_prompt=(
+                "WCOS could not tell which system slot should start next, so it left your disk and "
+                "files untouched. Restart from the WCOS USB drive to choose a working boot entry."
+            ),
+            next_steps=(
+                "Restart from the WCOS USB drive and select 'Try WCOS without installing'.",
+            ),
+            findings=tuple(findings),
+        )
+
+    # Detect A/B rollback state (candidate slot exhausted tries or explicit rollback marker)
+    if rollback_from or failed_slot or (
+        active_slot in ("slot_a", "slot_b")
+        and isinstance(tries_left, int)
+        and tries_left == 0
+        and bool(meta.get("candidate_slot"))
+    ):
+        failed = rollback_from or failed_slot or str(meta.get("candidate_slot", "other slot"))
+        findings.append(f"automatic A/B rollback active: fell back to {active_slot} after {failed} failed")
+        return RecoveryDiagnostic(
+            schema=RECOVERY_DIAG_SCHEMA,
+            state="ab_rollback_active",
+            severity="info",
+            safe_to_boot_target=active_slot,
+            ab_rollback_active=True,
+            user_data_preserved=True,
+            dangling_tmp_count=len(dangling_tmps),
+            plain_language_prompt=(
+                f"The last system update did not finish starting, so WCOS automatically switched back "
+                f"to your previous working system ({active_slot}). Your apps and personal files were "
+                f"not changed."
+            ),
+            next_steps=(
+                f"Keep using WCOS normally on {active_slot}; no repair is needed.",
+                "Save this offline diagnostic report to a USB stick if you want to report the failed update.",
+            ),
+            findings=tuple(findings),
+        )
+
+    # Detect interrupted / partial install while previous Windows boot entry remains intact
+    if dangling_tmps or (active_slot == "windows" and windows_preserved and meta.get("install_in_progress")):
+        findings.append("unfinished install detected; existing boot entry remains active")
+        target = "windows" if active_slot == "windows" else active_slot
+        return RecoveryDiagnostic(
+            schema=RECOVERY_DIAG_SCHEMA,
+            state="partial_install",
+            severity="rescue_needed",
+            safe_to_boot_target=target,
+            ab_rollback_active=False,
+            user_data_preserved=True,
+            dangling_tmp_count=len(dangling_tmps),
+            plain_language_prompt=(
+                f"A previous WCOS install did not finish, but your existing system ({target}) is "
+                f"still bootable and your files were not erased. Restart from the WCOS USB drive to "
+                f"retry the install cleanly."
+            ),
+            next_steps=(
+                f"You can still start {target} normally right now.",
+                "To retry installing WCOS, restart from the WCOS USB drive and run the installer again.",
+            ),
+            findings=tuple(findings),
+        )
+
+    # Healthy active slot
+    findings.append(f"active boot target {active_slot} is healthy")
+    return RecoveryDiagnostic(
+        schema=RECOVERY_DIAG_SCHEMA,
+        state="healthy_active_slot",
+        severity="ok",
+        safe_to_boot_target=active_slot,
+        ab_rollback_active=False,
+        user_data_preserved=True,
+        dangling_tmp_count=0,
+        plain_language_prompt=(
+            f"Your system boot settings look healthy ({active_slot} is active) and no recovery "
+            f"action is needed."
+        ),
+        next_steps=("No action needed.",),
+        findings=tuple(findings),
+    )
+
+
+def capture_recovery_diagnostic(
+    metadata_dir: Path,
+    out_report: Path,
+) -> Dict[str, Any]:
+    """Run offline recovery diagnosis and write a PII-redacted 0600 JSON report."""
+    _assert_safe_metadata_dir(metadata_dir)
+    rv.assert_safe_temp_image_path(out_report)
+    if out_report.is_symlink():
+        raise rv.UnsafeTargetError("out_report must not be a symlink")
+
+    diag = diagnose_recovery_state(metadata_dir)
+    payload = diag.to_dict()
+    # Scrub any accidental local user path from every text field before writing
+    payload["plain_language_prompt"] = _redact_diagnostic_text(payload["plain_language_prompt"])
+    payload["next_steps"] = [_redact_diagnostic_text(s) for s in payload["next_steps"]]
+    payload["findings"] = [_redact_diagnostic_text(s) for s in payload["findings"]]
+    payload["redacted"] = True
+
+    out_report.parent.mkdir(parents=True, exist_ok=True)
+    ip._atomic_write_json(out_report.parent, out_report.name, payload)
+    os.chmod(out_report, 0o600)
+    return payload
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="WCOS Phase 5 power-loss recovery & live-USB layout CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -473,8 +778,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     lu.add_argument("--manifest-out", type=Path, default=None)
     lu.add_argument("--json", action="store_true", dest="as_json")
 
+    dg = sub.add_parser("diagnose", help="Inspect boot/install metadata offline and emit plain-language recovery guidance")
+    dg.add_argument("--metadata-dir", type=Path, required=True)
+    dg.add_argument("--out-report", type=Path, default=None)
+    dg.add_argument("--json", action="store_true", dest="as_json")
+
     args = ap.parse_args(argv)
     try:
+        if args.cmd == "diagnose":
+            if args.out_report is not None:
+                res = capture_recovery_diagnostic(args.metadata_dir, args.out_report)
+            else:
+                res = diagnose_recovery_state(args.metadata_dir).to_dict()
+            if args.as_json:
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                print(f"RECOVERY-DIAGNOSE: {res['state']} ({res['severity']}) — {res['plain_language_prompt']}")
+            return 0 if res["severity"] in ("ok", "info") else 1
+
         if args.cmd == "plan-live-usb":
             size_bytes = args.size_mib * 1024 * 1024
             if args.output_image is not None:
