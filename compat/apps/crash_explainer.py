@@ -28,7 +28,7 @@ MAX_EXCERPT_CHARS = 512
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 UNIX_HOME_RE = re.compile(r"/(?:home|Users)/[^/\s:\"']+")
-WIN_USER_RE = re.compile(r"[A-Za-z]:\\Users\\[^\\\s:\"']+", re.IGNORECASE)
+WIN_USER_RE = re.compile(r"[A-Za-z]:\\+Users\\+[^\\\s:\"']+", re.IGNORECASE)
 TOKEN_RE = re.compile(r"\b(?:ghp_|gho_|ghu_|ghs_|sk-|pk_live_|sk_live_|Bearer\s+)[A-Za-z0-9._-]{6,}\b")
 MISSING_DLL_RE = re.compile(
     r"(?:import_dll\s+Library|cannot\s+open\s+shared\s+object\s+file:?|missing\s+dll:?)\s+([A-Za-z0-9._-]+\.dll)",
@@ -174,6 +174,66 @@ def explain_crash(
                         "label": "Switch graphics backend to WineD3D",
                         "action": "compat_profile_set",
                         "args": {"app_id": app_id, "d3d_backend": "wined3d"},
+                    }
+                ],
+            }
+        )
+        return base
+
+    # 5b) 32-bit vs. 64-bit Wine prefix architecture mismatch.
+    if (
+        "winearch set to" in lower
+        or "is a 64-bit installation" in lower
+        or "is a 32-bit installation" in lower
+        or "bad exe format for" in lower
+        or "0xc000007b" in lower
+        or "status_invalid_image_format" in lower
+    ):
+        base.update(
+            {
+                "category": "prefix-arch-mismatch",
+                "headline": "32-bit and 64-bit app prefix mismatch.",
+                "plain_explanation": (
+                    "This app's 32-bit or 64-bit binary does not match the Wine prefix it was "
+                    "launched in. Reinstall the app through the WCOS App Installer so it gets "
+                    "a fresh prefix matching its architecture."
+                ),
+                "suggested_fixes": [
+                    {
+                        "id": "reinstall-clean-prefix",
+                        "label": "Reinstall with a fresh matching prefix",
+                        "action": "app_installer_reinstall",
+                        "args": {"app_id": app_id},
+                    }
+                ],
+            }
+        )
+        return base
+
+    # 5c) Missing .NET / Wine Mono runtime without an explicit DLL line.
+    if (
+        "you must install .net" in lower
+        or "wine mono is not installed" in lower
+        or "cannot find .net" in lower
+        or "clr error:" in lower
+    ):
+        dlls_dotnet = sorted({m.group(1).lower() for m in MISSING_DLL_RE.finditer(stderr_text)})
+        base.update(
+            {
+                "category": "missing-dll",
+                "headline": "A required Windows .NET runtime component is missing.",
+                "plain_explanation": (
+                    "This app requires the Windows .NET runtime (such as Wine Mono or .NET Desktop Runtime), "
+                    "which is not installed in this app's offline prefix. Check the Compatibility Center for "
+                    "verified portable builds or set the Windows 10 profile."
+                ),
+                "detected_dlls": dlls_dotnet or ["mscoree.dll"],
+                "suggested_fixes": [
+                    {
+                        "id": "try-win10-profile",
+                        "label": "Set Windows version profile to Windows 10",
+                        "action": "compat_profile_set",
+                        "args": {"app_id": app_id, "windows_version": "win10"},
                     }
                 ],
             }
