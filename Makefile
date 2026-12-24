@@ -54,6 +54,10 @@ smoke-trend:
 # PHASE2_ARGS="--format md" or "--format json" etc.
 phase2-check:
 	python3 testing/smoke/trend_report.py --phase2-check --results-dir testing/results $(PHASE2_ARGS)
+# Offline Phase 7 exit-criteria & strict SPDX dry-run verifier (testing/phase7/check_phase7_exits.py).
+# PHASE7_ARGS="--json" etc.
+phase7-check:
+	python3 testing/phase7/check_phase7_exits.py --dry-run --strict-spdx $(PHASE7_ARGS)
 smoke-all: all
 	python3 testing/smoke/smoke.py --tags fast,slow
 boot:
@@ -102,4 +106,4 @@ deps:
 clean:
 	$(MAKE) -C compat/peloader clean
 	rm -rf testing/results
-.PHONY: all rust-check rust-fuzz test smoke smoke-trend phase2-check smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python test-contracts install-hooks ci-local
+.PHONY: all rust-check rust-fuzz test smoke smoke-trend phase2-check phase7-check smoke-all boot kernel mockup fixtures check deps clean fuzz fuzz-libfuzzer tsan test-ci change-gate fuzz-tools fuzz-python test-contracts install-hooks ci-local

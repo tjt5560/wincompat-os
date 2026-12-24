@@ -32,6 +32,8 @@ jobs:
           cache-to: type=gha,scope=wcos-ci,mode=max
       - name: build-test job in the image (steps in testing/ci/container/run-job.sh)
         run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work -e WCOS_REQUIRE_DBUS wcos-ci:local testing/ci/container/run-job.sh build-test
+      - name: Phase 7 exit criteria dry-run (schema + strict SPDX)
+        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work wcos-ci:local python3 testing/phase7/check_phase7_exits.py --dry-run --strict-spdx
       - name: return the workspace to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" .

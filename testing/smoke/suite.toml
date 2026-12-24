@@ -3635,3 +3635,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 7 Makefile target (make phase7-check) and CI wiring contract tests (testing/phase7/tests/test_phase7_makefile_and_ci_contract.py).
+[[test]]
+name = "testing.phase7.makefile-and-ci-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase7/tests/test_phase7_makefile_and_ci_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

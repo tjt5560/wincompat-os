@@ -55,6 +55,7 @@ case "$JOB" in
     # covered by the KVM runs on the test mini PC (see the suite.toml header).
     step "compat smoke tests" python3 testing/smoke/smoke.py --tags compat --exclude-tags needs-image
     step "Phase 6 exit criteria dry-run (schema + SPDX)" python3 testing/phase6/check_phase6_exits.py --dry-run
+    step "Phase 7 exit criteria dry-run (schema + strict SPDX)" python3 testing/phase7/check_phase7_exits.py --dry-run --strict-spdx
     ;;
   boot)
     # The kernel build is cached by ci.yml (actions/cache on kernel/boot/work) and by ci_local.sh
