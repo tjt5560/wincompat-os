@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Install the Debian/Ubuntu packages the WCOS bootstrap uses (needs sudo).
 set -euo pipefail
 sudo apt-get update

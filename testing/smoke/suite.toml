@@ -1600,3 +1600,43 @@ forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120
+
+# Unit tests for Phase 6 KVM public demo evidence proof and kernel/installer SPDX audit (installer/tests/test_phase6_demo_proof.py).
+[[test]]
+name = "installer.phase6-demo-proof-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_phase6_demo_proof.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 60
+
+# Host unit test verifying 100% first-party SPDX header coverage across shell/ (shell/native/tests/test_shell_spdx_headers.py).
+[[test]]
+name = "shell.native.spdx-headers-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_spdx_headers.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAIL", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host unit test verifying built-in shell theme token completeness, WCAG AA contrast, and authoring guide rules (shell/native/tests/test_theme_pack_validation.py).
+[[test]]
+name = "shell.native.theme-pack-validation-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_theme_pack_validation.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAIL", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Headless labwc live test for unified Start search/jump into Settings, Compatibility Center, and Shortcuts (shell/native/tests/test_start_findability_live.py).
+[[test]]
+name = "shell.native.start-findability-live"
+cmd = "python3 shell/native/tests/test_start_findability_live.py 2>&1"
+expect_stdout = ["START-FINDABILITY-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
