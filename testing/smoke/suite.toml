@@ -2745,3 +2745,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 6 unit/contract guard for kernel/boot/{build-initramfs.sh,ensure-pkgs.sh,guest/wcos-diag.sh,run-qemu.sh}, kernel/systemd-image/stall-watch.py, and wcos-open-hook.service (kernel/systemd-image/tests/test_boot_scripts_stall_watch_and_open_hook_unit.py).
+[[test]]
+name = "kernel.boot-scripts-stall-watch-open-hook-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_scripts_stall_watch_and_open_hook_unit.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 unit/contract guard for compat/apps/desktop/npp_desktop_test.py, compat/apps/gate_installer/guest_installer_gate.py, and wcos-child-start.service (compat/launcher/tests/test_guest_desktop_installer_gate_and_child_start_unit.py).
+[[test]]
+name = "compat.guest-desktop-installer-gate-child-start-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_guest_desktop_installer_gate_and_child_start_unit.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 unit/contract guard for shell/mockup/fonts.py, shell/spike/harness/scoring.py, shell/native/build.rs, and shell/native/src/{compat,compat_report,scroll,timing}.rs (shell/native/tests/test_shell_tooling_and_native_modules_contract.py).
+[[test]]
+name = "shell.native.tooling-and-native-modules-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_tooling_and_native_modules_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

@@ -49,6 +49,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.compat-center-status-reporting-parity-unit",
         "compat.child-start-regression-signoff-parity-unit",
         "compat.m1-peloader-adr0002-parity-unit",
+        "compat.guest-desktop-installer-gate-child-start-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -68,6 +69,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.config-proposal-ab-decisions-parity-unit",
         "kernel.systemd-image-older-hw-docs-parity-unit",
         "kernel.m1-and-subarea-docs-parity-unit",
+        "kernel.boot-scripts-stall-watch-open-hook-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -98,6 +100,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.product-direction-branding-core-decisions-parity-unit",
         "shell.native.readmes-notices-spike-parity-unit",
         "shell.native.m1-adr0003-ux-decisions-parity-unit",
+        "shell.native.tooling-and-native-modules-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
