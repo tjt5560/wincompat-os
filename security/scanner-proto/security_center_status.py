@@ -667,6 +667,94 @@ def explain_blocked_file(
         "network_io": False,
     }
 
+
+def _redact_nested(value: Any) -> Any:
+    """Recursively redact strings inside diagnostic structures."""
+    if isinstance(value, str):
+        return redact_explanation_text(value)
+    if isinstance(value, list):
+        return [_redact_nested(v) for v in value]
+    if isinstance(value, tuple):
+        return [_redact_nested(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _redact_nested(v) for k, v in value.items()}
+    return value
+
+
+def build_progressive_views(
+    status: dict[str, Any],
+    *,
+    firewall_policy: Any | None = None,
+    firewall_fallback_active: bool = False,
+    safe_mode: bool = False,
+) -> dict[str, Any]:
+    """Build Area 4 progressive-disclosure payloads: calm simple_view + redacted advanced_view."""
+    rec = explain_recovery_state(
+        status,
+        firewall_fallback_active=firewall_fallback_active,
+        safe_mode=safe_mode,
+    )
+
+    outbound_default = "allow"
+    deny_mode = "reject"
+    wineserver_network = "deny"
+    per_app_rules: list[dict[str, str]] = []
+    if firewall_policy is not None:
+        outbound_default = str(getattr(firewall_policy, "outbound_default", "allow"))
+        deny_mode = str(getattr(firewall_policy, "deny_mode", "reject"))
+        wineserver_network = str(getattr(firewall_policy, "wineserver_network", "deny"))
+        for app in getattr(firewall_policy, "apps", ()) or ():
+            per_app_rules.append({
+                "app_id": redact_explanation_text(str(getattr(app, "id", "unknown"))),
+                "action": str(getattr(app, "action", "deny")),
+            })
+
+    fw_simple = {
+        "enabled": True,
+        "status": "backup_rules" if firewall_fallback_active else "on",
+        "label": "Firewall is using backup rules" if firewall_fallback_active else "Firewall is on",
+        "inbound_default": "deny",
+        "outbound_default": outbound_default,
+    }
+
+    simple_view = {
+        "overall": rec["overall"],
+        "state": rec["state"],
+        "quiet_when_healthy": rec["quiet_when_healthy"],
+        "headline": rec["headline"],
+        "summary": rec["explanation"],
+        "next_action": rec["next_action"],
+        "firewall_simple": fw_simple,
+        "advanced_available": True,
+    }
+
+    advanced_view = {
+        "reasons": _redact_nested(status.get("reasons", [])),
+        "protection": _redact_nested(status.get("protection", {})),
+        "definitions": _redact_nested(status.get("definitions", {})),
+        "quarantine": _redact_nested(status.get("quarantine", {})),
+        "behavioural_alerts": _redact_nested(status.get("behavioural_alerts", {})),
+        "exclusions": _redact_nested(status.get("exclusions", {})),
+        "firewall_advanced": {
+            "inbound_default": "deny",
+            "outbound_default": outbound_default,
+            "deny_mode": deny_mode,
+            "wineserver_network": wineserver_network,
+            "fallback_active": bool(firewall_fallback_active),
+            "per_app_rule_count": len(per_app_rules),
+            "per_app_rules": per_app_rules,
+        },
+    }
+
+    return {
+        "schema": "wcos-security-progressive-views-v1",
+        "simple_view": simple_view,
+        "advanced_view": advanced_view,
+        "telemetry_enabled": False,
+        "offline_only": True,
+        "network_io": False,
+    }
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="WCOS Security Center UI v1 offline local status aggregator (zero network I/O).",
