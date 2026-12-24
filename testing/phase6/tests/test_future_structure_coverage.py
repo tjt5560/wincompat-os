@@ -45,6 +45,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.browser-pdf-offline-firstboot-parity-unit",
         "compat.launcher.wine-integration-scan-hook-parity-unit",
         "compat.gpu-tier-wayland-pe-coverage-parity-unit",
+        "compat.wine-bringup-gaps-d0006-parity-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -60,6 +61,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.ab-slot-trust-live-iso-verification-parity-unit",
         "kernel.gpu-driver-packaging-config-parity-unit",
         "kernel.desktop-image-data-partition-pc-runner-parity-unit",
+        "kernel.pc-runner-queue-decisions-phase1-closeout-parity-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -68,6 +70,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.phase6-release-security-checklist-parity-unit",
         "security.contracts-event-producer-parity-unit",
         "security.firewall-updates-precompiled-rules-parity-unit",
+        "security.installer-trust-architecture-verify-hooks-parity-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -82,6 +85,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.theme-authoring-perf-budget-parity-unit",
         "shell.native.desktop-security-status-themes-doc-parity-unit",
         "shell.native.dn0003-dn0004-dn0005-shell-ui-parity-unit",
+        "shell.native.optional-ai-boundary-defaults-parity-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -124,6 +128,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.public-roadmap-ux-lessons-parity-unit",
         "testing.phase6.clean-room-license-allowlist-parity-unit",
         "testing.phase6.adr-architecture-invariants-parity-unit",
+        "testing.phase6.project-plan-deps-decisions-parity-unit",
         "testing.ci.phase6-parity-unit",
         "testing.appdb.phase6-parity-unit",
         "testing.privacy.lint-unit",

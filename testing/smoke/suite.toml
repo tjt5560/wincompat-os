@@ -2535,3 +2535,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying docs/PROJECT_PLAN.md, docs/DEPENDENCIES.md, docs/TRIED_AND_DROPPED.md, docs/OPEN_SOURCE.md, and D-0030..D-0036 parity with suite.toml and repo tooling (testing/phase6/tests/test_project_plan_deps_and_decisions_parity.py).
+[[test]]
+name = "testing.phase6.project-plan-deps-decisions-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_project_plan_deps_and_decisions_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying MINI_PC_TESTING.md, pc-runner INSTALL_LOG/QUEUE, D-0037/D-0038, and kernel/PHASE1_CLOSEOUT.md parity with PC-runner scripts (kernel/systemd-image/tests/test_pc_runner_queue_decisions_and_phase1_closeout_parity.py).
+[[test]]
+name = "kernel.pc-runner-queue-decisions-phase1-closeout-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_pc_runner_queue_decisions_and_phase1_closeout_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying WINE_BRINGUP.md, WINE_KNOWN_GAPS.md, WINE_NTDLL_DIAGNOSIS.md, AGE_GUEST_RUN_20261216.md, and D-0006 parity with compat corpus and launcher scripts (compat/apps/tests/test_wine_bringup_gaps_and_d0006_parity.py).
+[[test]]
+name = "compat.wine-bringup-gaps-d0006-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_wine_bringup_gaps_and_d0006_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying optional-AI boundary decisions D-0013..D-0028 and LOCAL_MODELS.md against shell/ code and defaults (shell/native/tests/test_optional_ai_boundary_and_defaults_parity.py).
+[[test]]
+name = "shell.native.optional-ai-boundary-defaults-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_optional_ai_boundary_and_defaults_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying INSTALLER_IMAGE_TRUST.md, INSTALLER_SECURITY_GATE.md, LIVE_USB_TRUST.md, SECURITY_SUITE_ARCHITECTURE.md, and DEFINITIONS_UPDATE.md against live verification hooks (security/scanner-proto/tests/test_installer_trust_architecture_and_verify_hooks_parity.py).
+[[test]]
+name = "security.installer-trust-architecture-verify-hooks-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_installer_trust_architecture_and_verify_hooks_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
