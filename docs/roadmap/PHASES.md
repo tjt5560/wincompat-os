@@ -190,15 +190,15 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-22 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-23 20:15 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
 | 2 | Core Compatibility Expansion | **Closed 2026-12-22**: ten listed apps passed 3 of 3 runs on the same image on both machines; all 24 on the test PC, 23 of 24 on the box (DB Browser crashes under emulation). See [PHASE2_SIGNOFF.md](PHASE2_SIGNOFF.md) | mid-Dec 2026 to 2026-12-22 |
-| 3 | Desktop Shell v1 | **Current** since 2026-12-22: GTK 4 from Rust chosen (ADR-0003); first taskbar (`wcos-shell`), Files (`wcos-explorer`), Compatibility Center, and Security Status panel built; test-only desktop image (`7b5e6e22`) passed 4/4 QEMU checks (`desktop_screenshot`, `desktop_window` with Notepad++, `shell_live`, 0-packet `network_quiet`) | est. late Dec 2026 to Feb 2027 |
-| 4 | Security & Updates Hardening | Not started as a phase (prototypes and first guest harnesses run on `7b5e6e22`: Exit 3 passed 3/3, Exits 1/2/4 passed 5/7, Exit 5 rollback audit & host tests green; Exit 6 needs guest `openssl`) | est. Jan to Mar 2027 |
-| 5 | Installer & Dual-Boot Excellence | Not started (spec only) | est. Apr to Jun 2027 |
-| 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
+| 3 | Desktop Shell v1 | **Closed 2026-12-23**: all five exits met and signed off ([PHASE3_SIGNOFF.md](PHASE3_SIGNOFF.md)); native Wayland GTK 4 shell (`wcos-shell`), Files, Compatibility Center, Security Status panel, and three themes verified under KVM (`0` network packets) | closed 2026-12-23 |
+| 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline defaults verified | closed 2026-12-23 |
+| 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](PHASE5_SIGNOFF.md)); rebuilt UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification PASS | closed 2026-12-23 |
+| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published), Exit 2 PASS (recorded KVM public demo boot + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 462/462 first-party SPDX = 100%); Exit 4 pending real outside-tester feedback | active (Dec 2026) |
 
 Time ranges are rough estimates, not commitments; they are revised with each roadmap update.
 Status for 2026-12-14 (late evening ET) was: Phase 0 done, Phase 1 in progress, Phase 2 started

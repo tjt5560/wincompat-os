@@ -1640,3 +1640,13 @@ forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120
+
+# Unit tests verifying HOW_TO_REPORT_APP_COMPAT.md, COMPATIBILITY_LIST.md, and QUICKSTART.md parity and links (compat/apps/tests/test_tester_guide_links.py).
+[[test]]
+name = "compat.tester-guide-links-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_tester_guide_links.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAIL", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30

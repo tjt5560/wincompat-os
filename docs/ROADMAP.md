@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-22 22:45 ET.**
+> **Last updated: 2026-12-23 20:15 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,15 +14,15 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-22 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-23 20:15 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
 | 2 | Core Compatibility Expansion | **Closed 2026-12-22**: all five exits met and signed off ([PHASE2_SIGNOFF.md](roadmap/PHASE2_SIGNOFF.md)); 10/10 listed apps passed 3/3 consecutive runs on the same rebuilt preview image on both machines; 24/24 corpus apps pass on the test PC, 23/24 on the box (DB Browser crashes under emulation). | closed 2026-12-22 |
-| 3 | Desktop Shell v1 | **Current** since 2026-12-22: GTK 4 from Rust selected (ADR-0003); first real taskbar (`wcos-shell`), Files (`wcos-explorer`), graphical Compatibility Center, Security Status panel, and test-only desktop image built; desktop image passed 4/4 QEMU checks (`desktop_screenshot`, `desktop_window` with Notepad++, `shell_live`, and 0-packet `network_quiet`). | est. late Dec 2026 to Feb 2027 |
-| 4 | Security & Updates Hardening | Prototypes and first guest harnesses running on the desktop image (Exit 3 passed 3/3; Exits 1/2/4 passed 5/7; Exit 5 rollback audit & host tests green; Exit 6 needs guest `openssl` for test cert). | est. Jan to Mar 2027 (overlaps 3) |
-| 5 | Installer & Dual-Boot Excellence | Spec only | est. Apr to Jun 2027 |
-| 6 | Polish & Ecosystem | Not started | est. Jun to Sep 2027 |
+| 3 | Desktop Shell v1 | **Closed 2026-12-23**: all five exits met and signed off ([PHASE3_SIGNOFF.md](roadmap/PHASE3_SIGNOFF.md)); native Wayland GTK 4 shell (`wcos-shell`), Files, Compatibility Center, Security Status panel, and three original themes verified under KVM (`0` network packets). | closed 2026-12-23 |
+| 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline security defaults verified. | closed 2026-12-23 |
+| 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md)); rebuilt 65.2 MiB UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification all PASS. | closed 2026-12-23 |
+| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published in `COMPATIBILITY_LIST.md`), Exit 2 PASS (recorded KVM public demo boot + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 462/462 first-party SPDX = 100%); Exit 4 pending real outside-tester feedback. | active (Dec 2026) |
 | 7+ | Research horizon | Not scheduled | late 2027 and beyond |
 
 **Tester preview path** *(estimates)*:
@@ -484,18 +484,18 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   theme switching, Security Status panel, graphical Compatibility Center, pinned taskbar app buttons
   (host tests green; release rebuild pending), restart-race fix, and `gtk4-layer-shell` link-order
   fix.
-  (done ~2026-12-22 10:40 to 22:30 ET, 83a532e, a9a1ce2, a36bb8e, 92f533e, ecc01d3, af1ffc5)
+  (done ~2026-12-22 10:40 to 22:30 ET, ee20c78, ab14600, c4b853c, 350b1c5, fab94e0, d585a36)
 - **First slices of `wcos-explorer` (Files)**: browsing, copy/move/delete/rename, sorting,
   Properties, in-folder search, clipboard, and drag-and-drop; release handoff binary staged,
   headless `labwc` zero-network smoke test passing, and `Win+E` + `wcos-explorer.desktop` wired
   into `install-desktop.sh` (live guest test pending image rebuild).
-  (done ~2026-12-22 15:30 to 22:30 ET, 4db53cc, df0dc41, ec56f02, 7e28354, 0da2c78)
+  (done ~2026-12-22 15:30 to 22:30 ET, 366a162, b52c7a4, 80e2030, 5f62acb, da9fa9c)
 - **Test-only desktop image verified 4/4 in QEMU (`7b5e6e22`)**: `desktop_screenshot` PASS,
   `desktop_window` PASS (Notepad++ launched and driven from the taskbar 4/4), `shell_live` PASS
   (themes and scrolling at 39.6 fps under box software graphics), and `network_quiet` PASS (0
   packets across all quiet phases); hung-app detection (`wcos-hung.exe`) also verified live in a
   desktop guest boot.
-  (done ~2026-12-22 19:20 to 22:30 ET, 5cdd6ac)
+  (done ~2026-12-22 19:20 to 22:30 ET, 48ce62f)
 
 **Security, storage, updates, and testing**
 - **Scanner and archive hardening**: hash list limit raised to 24 MiB, YARA `include` disabled,
@@ -508,17 +508,17 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   floor), real-installer scan-on-open test fixture, opt-in `WCOS_DATA=1` desktop image booting
   cleanly in QEMU with separate ext4 app-data partition (`8db6773f`), and Phase 4 Exit 5 PARTUUID
   rollback audit + host unit tests.
-  (done ~2026-12-22 16:30 to 22:30 ET, 4afc888, 38c53bb, d050157)
+  (done ~2026-12-22 16:30 to 22:30 ET, 7a6ed0e, 107bdde, 2e04b57)
 - **Signed definition updates and first Phase 4 guest harness runs on `7b5e6e22`**: definition
   download/verify/install/rollback flow and update `.path` units wired; Exit 3 passed 3/3 (7/7
   EICAR plain + archives, 4/4 synthetic, 369 shipped files with 0 false positives); Exits 1/2/4
   passed 5/7 (all Exit 1 fail-closed checks, Exit 2 scan hook, and Exit 4 unprivileged/seccomp
   worker proof passed; 2 harness checks failed on D-Bus status fields and CLI exit code); Exit 6
   needs guest `openssl` for test TLS cert generation.
-  (done ~2026-12-22 15:20 to 22:30 ET, 3c242ed, e21fb14)
+  (done ~2026-12-22 15:20 to 22:30 ET, 4fea0be, 11a9d6b)
 - **Fast clean-tree smoke suite expanded to 76/76 PASS**, registering the Phase 4 Exit 3 guest
   harness unit tests and `wcos-explorer` headless smoke test.
-  (done ~2026-12-22 21:30 ET, edbef6a)
+  (done ~2026-12-22 21:30 ET, 0d17ebf)
 
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
