@@ -45,6 +45,14 @@ Options (all opt-in; default behavior uses env vars as documented in header):
   --stage-sysext-only <dir>      Verify --with-gpu-sysext and stage it into <dir>/var/lib/extensions/
                                  plus enable symlink under <dir>/etc/systemd/system/sysinit.target.wants/
                                  (zero-sudo helper for offline tests).
+  --with-hardware-modules-dir <dir>
+                                 Verify and install a zstd-compressed P7-DRV modules-stage tree
+                                 (<dir>/lib/modules/<kver>) into /usr/lib/modules/<kver> alongside
+                                 /usr/lib/udev/rules.d/70-wcos-gaming-hid.rules.
+  --stage-hardware-modules-only <dir>
+                                 Verify --with-hardware-modules-dir and stage both /usr/lib/modules/<kver>
+                                 and /usr/lib/udev/rules.d/70-wcos-gaming-hid.rules into <dir>
+                                 (zero-sudo helper for offline & Live ISO rootfs tests).
   -h, --help                     Show this help message and exit.
 EOF
 }
@@ -55,6 +63,8 @@ GPU_SYSEXT_ABI_FILE="${WCOS_GPU_SYSEXT_ABI_FILE:-}"
 GPU_SYSEXT_ABI_SHA256="${WCOS_GPU_SYSEXT_ABI_SHA256:-}"
 DRY_RUN=0
 STAGE_SYSEXT_ONLY=""
+HARDWARE_MODULES_DIR="${WCOS_HARDWARE_MODULES_DIR:-}"
+STAGE_HARDWARE_MODULES_ONLY=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -85,6 +95,16 @@ while [ $# -gt 0 ]; do
       STAGE_SYSEXT_ONLY="$2"; shift 2 ;;
     --stage-sysext-only=*)
       STAGE_SYSEXT_ONLY="${1#*=}"; shift ;;
+    --with-hardware-modules-dir)
+      [ $# -ge 2 ] || { echo "error: --with-hardware-modules-dir requires a directory" >&2; exit 2; }
+      HARDWARE_MODULES_DIR="$2"; shift 2 ;;
+    --with-hardware-modules-dir=*)
+      HARDWARE_MODULES_DIR="${1#*=}"; shift ;;
+    --stage-hardware-modules-only)
+      [ $# -ge 2 ] || { echo "error: --stage-hardware-modules-only requires a rootfs directory" >&2; exit 2; }
+      STAGE_HARDWARE_MODULES_ONLY="$2"; shift 2 ;;
+    --stage-hardware-modules-only=*)
+      STAGE_HARDWARE_MODULES_ONLY="${1#*=}"; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -232,6 +252,60 @@ if [ -n "$STAGE_SYSEXT_ONLY" ]; then
   exit 0
 fi
 
+HW_MODULES_KVER=""
+HW_MODULES_ZST_COUNT=0
+verify_hardware_modules_dir() {
+  local mod_root="$1"
+  case "$mod_root" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: unsafe hardware modules path: $mod_root" >&2; exit 2 ;;
+  esac
+  [ ! -L "$mod_root" ] || { echo "error: symlink hardware modules dir refused: $mod_root" >&2; exit 2; }
+  [ -d "$mod_root/lib/modules" ] || { echo "error: hardware modules dir missing lib/modules/: $mod_root" >&2; exit 2; }
+  [ ! -L "$mod_root/lib/modules" ] || { echo "error: symlink lib/modules refused: $mod_root/lib/modules" >&2; exit 2; }
+  local -a kdirs=()
+  local d
+  for d in "$mod_root/lib/modules"/*; do
+    [ -d "$d" ] || continue
+    [ ! -L "$d" ] || { echo "error: symlink kernel release dir refused: $d" >&2; exit 2; }
+    kdirs+=("$(basename "$d")")
+  done
+  [ "${#kdirs[@]}" -eq 1 ] || { echo "error: expected exactly 1 kernel release under $mod_root/lib/modules, found ${#kdirs[@]}" >&2; exit 2; }
+  HW_MODULES_KVER="${kdirs[0]}"
+  local kdir="$mod_root/lib/modules/$HW_MODULES_KVER"
+  [ -f "$kdir/modules.dep" ] || { echo "error: missing modules.dep under $kdir" >&2; exit 2; }
+  local raw_ko
+  raw_ko=$(find "$kdir" -type f -name '*.ko' | wc -l)
+  [ "$raw_ko" -eq 0 ] || { echo "error: uncompressed .ko files found under $kdir ($raw_ko); P7-DRV requires .ko.zst" >&2; exit 2; }
+  HW_MODULES_ZST_COUNT=$(find "$kdir" -type f -name '*.ko.zst' | wc -l)
+  [ "$HW_MODULES_ZST_COUNT" -gt 0 ] || { echo "error: no .ko.zst modules found under $kdir" >&2; exit 2; }
+  [ -f "$HERE/udev/70-wcos-gaming-hid.rules" ] || { echo "error: missing $HERE/udev/70-wcos-gaming-hid.rules" >&2; exit 1; }
+}
+
+if [ -n "$STAGE_HARDWARE_MODULES_ONLY" ] && [ -z "$HARDWARE_MODULES_DIR" ]; then
+  echo "error: --stage-hardware-modules-only requires --with-hardware-modules-dir <dir>" >&2
+  exit 2
+fi
+
+if [ -n "$HARDWARE_MODULES_DIR" ]; then
+  verify_hardware_modules_dir "$HARDWARE_MODULES_DIR"
+fi
+
+if [ -n "$STAGE_HARDWARE_MODULES_ONLY" ]; then
+  case "$STAGE_HARDWARE_MODULES_ONLY" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: unsafe stage rootfs path: $STAGE_HARDWARE_MODULES_ONLY" >&2; exit 2 ;;
+  esac
+  [ ! -L "$STAGE_HARDWARE_MODULES_ONLY" ] || { echo "error: symlink stage rootfs refused: $STAGE_HARDWARE_MODULES_ONLY" >&2; exit 2; }
+  [ -d "$STAGE_HARDWARE_MODULES_ONLY" ] || { echo "error: stage rootfs directory not found: $STAGE_HARDWARE_MODULES_ONLY" >&2; exit 2; }
+  install -d -m 0755 "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER"     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/udev/rules.d"
+  cp -a "$HARDWARE_MODULES_DIR/lib/modules/$HW_MODULES_KVER/."     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER/"
+  chmod -R u=rwX,go=rX "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER"
+  install -m 0644 "$HERE/udev/70-wcos-gaming-hid.rules"     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/udev/rules.d/70-wcos-gaming-hid.rules"
+  echo "STAGE-HARDWARE-MODULES: kver=$HW_MODULES_KVER ko_zst=$HW_MODULES_ZST_COUNT udev=/usr/lib/udev/rules.d/70-wcos-gaming-hid.rules"
+  exit 0
+fi
+
 # Host tools the build needs. All missing ones are named at once, before anything is changed.
 PATH="$PATH:/usr/sbin:/sbin"   # mkfs.ext4 and chroot live here and are not on a normal user's PATH
 NEED=(sudo mmdebstrap chroot mkfs.ext4 truncate dd python3)
@@ -293,6 +367,15 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "  gpu_sysext_unit=systemd-sysext.service"
   else
     echo "  gpu_sysext=none"
+  fi
+  echo "  gaming_hid_udev_rule=/usr/lib/udev/rules.d/70-wcos-gaming-hid.rules"
+  if [ -n "$HARDWARE_MODULES_DIR" ]; then
+    echo "  hardware_modules_dir=$HARDWARE_MODULES_DIR"
+    echo "  hardware_modules_kver=$HW_MODULES_KVER"
+    echo "  hardware_modules_ko_zst=$HW_MODULES_ZST_COUNT"
+    echo "  hardware_modules_dest=/usr/lib/modules/$HW_MODULES_KVER"
+  else
+    echo "  hardware_modules_dir=none"
   fi
   exit 0
 fi
@@ -362,6 +445,12 @@ sudo install -o root -g root -m 0644 "$S/wcos-users.sysusers.conf" "$DIR/usr/lib
 sudo install -m 0644 "$S/wcos.tmpfiles.conf" "$DIR/usr/lib/tmpfiles.d/wcos.conf"
 # non-root gaming controller HID/joystick seat access via logind uaccess (P7-36)
 sudo install -D -o root -g root -m 0644 "$HERE/udev/70-wcos-gaming-hid.rules" "$DIR/usr/lib/udev/rules.d/70-wcos-gaming-hid.rules"
+if [ -n "$HARDWARE_MODULES_DIR" ]; then
+  sudo install -d -o root -g root -m 0755 "$DIR/usr/lib/modules/$HW_MODULES_KVER"
+  sudo cp -a "$HARDWARE_MODULES_DIR/lib/modules/$HW_MODULES_KVER/." "$DIR/usr/lib/modules/$HW_MODULES_KVER/"
+  sudo chown -R root:root "$DIR/usr/lib/modules/$HW_MODULES_KVER"
+  sudo chmod -R u=rwX,go=rX "$DIR/usr/lib/modules/$HW_MODULES_KVER"
+fi
 sudo install -m 0644 "$S/firewall-last-resort.nft" "$DIR/usr/lib/wcos/"
 sudo install -m 0755 "$S/wcos-firewall-boot" "$S/wcos-boot-check" "$S/wcos-efi-ready" "$DIR/usr/libexec/wcos/"
 # a healthy but slow boot still gets marked good: mount /efi again first if the start gave up on it
