@@ -126,6 +126,7 @@ class HardwareDriverMatrixAndFragmentsContractTests(unittest.TestCase):
             "CONFIG_DRM_XE=m",
             "CONFIG_DRM_NOUVEAU=m",
             "CONFIG_IWLWIFI=m",
+            "CONFIG_SERIAL_DEV_BUS=y",
             "CONFIG_RTW88=m",
             "CONFIG_RTW89=m",
             "CONFIG_RTW89_8852AE=m",
