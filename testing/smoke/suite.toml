@@ -3925,3 +3925,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only contradicting-docs (ROADMAP <-> PHASE*_SIGNOFF) and CI workflow safeguard contract tests (testing/docs/test_phase_signoff_and_workflow_safeguards.py).
+[[test]]
+name = "testing.docs.phase-signoff-and-workflow-safeguards-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/docs/test_phase_signoff_and_workflow_safeguards.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
