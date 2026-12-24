@@ -3235,3 +3235,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for Phase 5/6 exit checkers and preview image content checks (testing/phase6/tests/test_phase5_phase6_exit_checkers_and_preview_contents_contract.py).
+[[test]]
+name = "testing.phase6.phase5-phase6-exit-checkers-and-preview-contents-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_phase5_phase6_exit_checkers_and_preview_contents_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for GPU sysext scripts/README and guest hwcheck/slice/watchdog units (kernel/systemd-image/tests/test_gpu_sysext_and_guest_hwcheck_units_contract.py).
+[[test]]
+name = "kernel.gpu-sysext-and-guest-hwcheck-units-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_gpu_sysext_and_guest_hwcheck_units_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for feedback triage fixture, compat CLI/gate/bundle modules, and compat docs parity (compat/apps/tests/test_feedback_triage_fixture_and_compat_cli_contract.py).
+[[test]]
+name = "compat.feedback-triage-fixture-and-compat-cli-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_feedback_triage_fixture_and_compat_cli_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for systemd update units and Phase 5 installer/security verifiers (security/scanner-proto/tests/test_systemd_update_units_and_phase5_verifiers_contract.py).
+[[test]]
+name = "security.systemd-update-units-and-phase5-verifiers-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_systemd_update_units_and_phase5_verifiers_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for OOBE, install handoff, security panel/status, settings, and personalize Rust modules (shell/native/tests/test_oobe_security_settings_modules_contract.py).
+[[test]]
+name = "shell.native.oobe-security-settings-modules-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_oobe_security_settings_modules_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
