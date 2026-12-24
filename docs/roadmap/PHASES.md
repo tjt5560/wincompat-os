@@ -91,10 +91,13 @@ Tracked as a next action in [NEXT_ACTIONS.md](../NEXT_ACTIONS.md) (after the tea
 
 ---
 
-## Current Status (as of 2026-12-22 08:24 ET)
+## Current Status (as of 2026-12-23 22:45 ET)
 
-**WCOS is in Phase 3 (Desktop Shell v1). Phase 2 (Core Compatibility Expansion) was closed on 2026-12-22** with the
-Coordinator's sign-off. Evidence and known limits: [PHASE2_SIGNOFF.md](PHASE2_SIGNOFF.md).
+**WCOS is in Phase 6 (Polish & Ecosystem) with 3/4 exits verified** ([PHASE6_SIGNOFF.md](PHASE6_SIGNOFF.md);
+Exit 4 pending recorded feedback from real outside testers). **Phases 3, 4, and 5 were closed on
+2026-12-23** with the Coordinator's sign-off ([PHASE3_SIGNOFF.md](PHASE3_SIGNOFF.md),
+[PHASE4_SIGNOFF.md](PHASE4_SIGNOFF.md), [PHASE5_SIGNOFF.md](PHASE5_SIGNOFF.md)). **Phase 2 was
+closed on 2026-12-22** ([PHASE2_SIGNOFF.md](PHASE2_SIGNOFF.md)).
 
 ### Status as of 2026-12-16 20:45 EST (kept for history)
 
@@ -190,7 +193,7 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-23 20:15 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-23 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
@@ -198,7 +201,7 @@ Started early (Phase 2 work):
 | 3 | Desktop Shell v1 | **Closed 2026-12-23**: all five exits met and signed off ([PHASE3_SIGNOFF.md](PHASE3_SIGNOFF.md)); native Wayland GTK 4 shell (`wcos-shell`), Files, Compatibility Center, Security Status panel, and three themes verified under KVM (`0` network packets) | closed 2026-12-23 |
 | 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline defaults verified | closed 2026-12-23 |
 | 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](PHASE5_SIGNOFF.md)); rebuilt UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification PASS | closed 2026-12-23 |
-| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published), Exit 2 PASS (recorded KVM public demo boot + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 462/462 first-party SPDX = 100%); Exit 4 pending real outside-tester feedback | active (Dec 2026) |
+| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 493/493 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback | active (Dec 2026) |
 
 Time ranges are rough estimates, not commitments; they are revised with each roadmap update.
 Status for 2026-12-14 (late evening ET) was: Phase 0 done, Phase 1 in progress, Phase 2 started

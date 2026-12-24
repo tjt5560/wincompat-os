@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-23 20:15 ET.**
+> **Last updated: 2026-12-23 22:45 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,7 +14,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-23 20:15 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-23 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
@@ -22,7 +22,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 | 3 | Desktop Shell v1 | **Closed 2026-12-23**: all five exits met and signed off ([PHASE3_SIGNOFF.md](roadmap/PHASE3_SIGNOFF.md)); native Wayland GTK 4 shell (`wcos-shell`), Files, Compatibility Center, Security Status panel, and three original themes verified under KVM (`0` network packets). | closed 2026-12-23 |
 | 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline security defaults verified. | closed 2026-12-23 |
 | 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md)); rebuilt 65.2 MiB UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification all PASS. | closed 2026-12-23 |
-| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published in `COMPATIBILITY_LIST.md`), Exit 2 PASS (recorded KVM public demo boot + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 462/462 first-party SPDX = 100%); Exit 4 pending real outside-tester feedback. | active (Dec 2026) |
+| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published in `COMPATIBILITY_LIST.md`), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 493/493 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback. | active (Dec 2026) |
 | 7+ | Research horizon | Not scheduled | late 2027 and beyond |
 
 **Tester preview path** *(estimates)*:
@@ -30,9 +30,11 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
    `wine` preview images are rebuilt cleanly from one commit (`46f9ecf`), verified on both machines,
    and packaged with Linux and Windows PowerShell launchers, `--strict-release` preflight checks,
    and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Dec 23 to 24, 2026.
-2. **Desktop preview** (a VM image that boots to the WCOS desktop) after Phase 3. Est. ~Mar 2027.
-3. **USB installer for outside testers** (try live, then install next to Windows) after Phase 5.
-   Est. ~mid 2027.
+2. **Desktop preview** (a VM image that boots to the WCOS desktop): Phase 3 closed 2026-12-23;
+   native GTK 4 Wayland desktop image verified under KVM. Ready alongside the USB preview.
+3. **USB installer for outside testers** (try live, then install next to Windows): Phase 5 closed
+   2026-12-23; refreshed 65.9 MiB UEFI hybrid Live ISO (`867c2c0b…`) with 7-file `tester-bundle`
+   verified under KVM and awaiting recorded outside-tester trials. Est. ~Dec 2026 to Jan 2027.
 
 How to read this page: an item is listed as **Completed** only when a commit and a recorded run (a
 smoke result, a guest summary or a timed run) back it. "Emulated" means QEMU software emulation
@@ -473,7 +475,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   [PHASE2_SIGNOFF.md](roadmap/PHASE2_SIGNOFF.md).
   (done ~2026-12-22 07:00 to 08:20 ET, f457565)
 
-### Phase 3: Desktop Shell v1 & early Phase 4 hardening (in progress, 2026-12-22)
+### Phase 3: Desktop Shell v1 (closed 2026-12-23)
 
 **Desktop shell, Files, and test-only desktop image**
 - **ADR-0003 toolkit spike completed and accepted**: iced prototype built and measured alongside
@@ -520,6 +522,55 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   harness unit tests and `wcos-explorer` headless smoke test.
   (done ~2026-12-22 21:30 ET, 0d17ebf)
 
+- **Phase 3 formally signed off (5/5 exits PASS on test PC KVM, [PHASE3_SIGNOFF.md](roadmap/PHASE3_SIGNOFF.md))**:
+  native GTK 4 Wayland shell (`wcos-shell`), Files (`wcos-explorer`), Compatibility Center, Security
+  Status panel, and three original themes (Aurora, Glass Silk, Dusk Ridges) verified under KVM with
+  `0` network packets.
+  (done ~2026-12-23 17:20 ET, 937250a, 5fae935)
+
+### Phase 4: Security & Updates Hardening (closed 2026-12-23)
+
+- **Phase 4 formally signed off (7/7 exits PASS, [PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md))**:
+  fail-closed scanner and quarantine, `wcos-secd` D-Bus broker, per-app nftables firewall,
+  unprivileged/seccomp scan worker, verified boot and A/B PARTUUID rollback, DN-0006 app-data
+  partition survival (3/3 guest PASS), anonymous signed definition updates, and offline security
+  defaults (Exit 7 81/81 PASS) all verified.
+  (done ~2026-12-23 09:00 ET, dcd30ec, e8c6fb4)
+
+### Phase 5: Installer & Dual-Boot Excellence (closed 2026-12-23)
+
+- **Phase 5 formally signed off (6/6 exits PASS, [PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md))**:
+  rebuilt UEFI hybrid Live ISO (`1d667e69bab20895…`, 65.2 MiB), 3/3 KVM dual-boot + power-loss
+  recovery proofs, offline OOBE/install handoff, and Live-ISO security verification all passed.
+  (done ~2026-12-23 19:40 ET, 5a1a924, 051e75a)
+
+### Phase 6: Polish & Ecosystem (Exits 1–3 verified, 2026-12-23)
+
+- **Phase 6 Exits 1–3 verified PASS ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md))**: Exit 1
+  (23/24 pinned corpus apps published in `COMPATIBILITY_LIST.md` with 17 graceful-alternative
+  categories and verified PDF reader SumatraPDF), Exit 2 (recorded offline KVM demo boot on the
+  refreshed 65.9 MiB UEFI hybrid Live ISO `867c2c0b…` with 7-file `tester-bundle`, booting in
+  7.2 s and passing 7/7 demo apps in 11.9 s), and Exit 3 (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`,
+  493/493 first-party SPDX = 100%, 125/125 vendored Rust crates passing OSI-permissive licence
+  inventory).
+  (done ~2026-12-23 20:10 to 22:40 ET, dc92c06, b32812e)
+- **Constrained-RAM/older-hardware tuning, safe-mode boot, and recovery diagnostics**: tuned
+  `vm.*` sysctls and pre-warmed Wine prefix cut 1 GiB / 4 GiB KVM boot by ~78–80% and Wine init
+  by ~98–99%; added safe-mode/basic-graphics boot entry, non-destructive A/B rollback invariant
+  tests, and plain-language recovery diagnostics with `0600` redacted USB capture.
+  (done ~2026-12-23 21:50 to 22:40 ET, 962a6a5, b86a7cd, ccfbb75)
+- **Desktop UX, accessibility, HiDPI, performance, and launcher preflight polish**: verified
+  keyboard-only navigation + AT-SPI names, 150%/200% HiDPI across all 3 themes, cold-start/RSS/CPU
+  budgets, graceful local state-file recovery banners, expanded Start search synonyms, single-home
+  settings inventory, faulty community theme fallback, runtime/installer blocker preflight
+  (`GAP-003`..`GAP-007`), and known-gap triage hints in `compat_cli.py`.
+  (done ~2026-12-23 21:50 to 22:40 ET, d3a5540, 3e06abc, d2a0682, 9e896e6, 2be9afa)
+- **Release security, secret-leak, and CI/AppDB/extension-points parity gates**: added offline
+  secret/credential-leak pre-check (`secret_leak_audit.py`), fail-closed recovery & blocked-file
+  explanation helpers, third-party redistribution & `privacy_lint.py` parity/unit tests, Phase 6
+  CI parity, AppDB/trend parity, and public extension-points gates.
+  (done ~2026-12-23 21:50 to 22:40 ET, 5d698ed, be6d9fd, 67d0d58, d7d414f, fba609b, 81a1089, 1d35bbf)
+
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
   emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
@@ -529,17 +580,18 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ## 🔨 Now / in progress *(estimates are rough)*
 - **Phase 6 Polish & Ecosystem (3/4 exits verified; Exit 4 pending outside-tester feedback)**:
   Exits 1–3 are verified PASS ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)) — 23/24 corpus apps
-  published in `COMPATIBILITY_LIST.md`, recorded KVM public demo boot + 7/7 demo apps, and
-  `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt` + 100% first-party SPDX coverage. Active work covers
-  refreshing the hybrid UEFI Live ISO with the latest shell accessibility binaries and constrained-RAM
-  tuning, HiDPI/theme polish, offline feedback-intake hardening, and collecting recorded outside-tester
-  install-to-desktop feedback for Exit 4.
-  Owners: All teams. (active, Dec 2026)
-- **Public release gates (tracked separately from preview USB testing)**: Secure Boot release key
-  provisioning, third-party / GTK 4 licence inventory review
-  ([PHASE6_RELEASE_SECURITY_CHECKLIST.md](security/PHASE6_RELEASE_SECURITY_CHECKLIST.md)), and a full
-  `gitleaks` pass alongside `privacy_lint.py`.
-  Owners: Security, Coordinator. (active, Dec 2026)
+  published in `COMPATIBILITY_LIST.md`, recorded KVM public demo boot on the refreshed 65.9 MiB
+  UEFI hybrid Live ISO (`867c2c0b…`) + 7/7 demo apps, and `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt`
+  + 493/493 first-party SPDX coverage (100%) + 125/125 vendored Rust crates checked. Active work is
+  collecting recorded install-to-desktop feedback from real outside testers to close Exit 4 and
+  completing final pre-release polish.
+  Owners: All teams. (est. ~Dec 26 to 30)
+- **Public release gates (tracked separately from preview USB testing)**: offline secret-leak
+  pre-check (`secret_leak_audit.py`), 125-crate OSI-permissive licence inventory, and
+  `privacy_lint.py` unit/parity gates are in place; Secure Boot release key provisioning, human
+  GPL/LGPL corresponding-source review ([PHASE6_RELEASE_SECURITY_CHECKLIST.md](security/PHASE6_RELEASE_SECURITY_CHECKLIST.md)),
+  and a full `gitleaks` git-history pass remain.
+  Owners: Security, Coordinator. (est. ~late Dec 2026 to early Jan 2027)
 - **Weekly research brief**, every Monday (first issue published 2026-12-21), with the two or three
   best opportunities or risks for WCOS. Owner: Coordinator.
 
@@ -548,7 +600,7 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   versioned interface contracts (first draft `security-broker.md` 1.0 landed), automatic checks
   (lint before commit, right-commit guard, contradicting-docs check), small always-green changes,
   tried-and-dropped log, weekly review.
-  (est. ~Dec 23 to 26)
+  (est. ~Dec 24 to 27)
 - **Validate the minimum hardware target and GPU policy**: initial KVM and TCG boot, idle RAM, and
   disk baselines (`kernel/baseline/BASELINE_REPORT.md`) pass the `PHASES.md` gates; hardware
   preflight/GPU-tier classifier (`wcos-hwcheck.py`), real-hardware GPU Kconfig fragment
@@ -732,6 +784,25 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-23 22:45 ET:**
+  - Closed and signed off Phases 3, 4, and 5 ([PHASE3_SIGNOFF.md](roadmap/PHASE3_SIGNOFF.md),
+    [PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md), [PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md)):
+    native GTK 4 Wayland desktop shell, full security/scanner/firewall/verified-boot/A/B-rollback
+    hardening, and the UEFI hybrid Live ISO with 3/3 KVM dual-boot and power-loss proofs.
+  - Verified Phase 6 Exits 1–3 PASS ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)): 23/24 corpus
+    apps published, recorded offline KVM demo boot on the refreshed 65.9 MiB Live ISO (`867c2c0b…`,
+    7/7 demo apps in 11.9 s, 7-file `tester-bundle`), and 493/493 first-party SPDX coverage (100%)
+    plus 125/125 vendored Rust crates checked; Exit 4 stays fail-closed pending real outside-tester
+    feedback.
+  - Landed Phase 6 polish and resilience across all teams: constrained-RAM/older-hardware tuning
+    (1 GiB and 4 GiB KVM boot and Wine init cut ~78–99%), safe-mode/basic-graphics boot &
+    non-destructive A/B rollback invariant tests, plain-language recovery diagnostics, shell
+    HiDPI/keyboard-a11y/perf-budget/state-recovery/search-synonym/theme-fallback tests, and
+    runtime-blocker preflight (`GAP-003`..`GAP-007`).
+  - Added release and CI verification gates: offline secret/credential-leak pre-check
+    (`secret_leak_audit.py`), fail-closed recovery & blocked-file explanation helpers, third-party
+    redistribution & `privacy_lint.py` parity/unit tests, Phase 6 CI parity, AppDB/trend parity,
+    and public extension-points gates.
 - **2026-12-22 22:45 ET:**
   - Closed and signed off Phase 2: added FLAC 1.5.0 as the 24th corpus app, rebuilt both
     `0.1.0-preview` images cleanly from one commit, and passed 3/3 consecutive sign-off runs for all
