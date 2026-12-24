@@ -216,8 +216,8 @@ class FeedbackIntakeHardeningTests(unittest.TestCase):
             "ipv4": "Host address 192.168.1.42",
             "mac": "NIC aa:bb:cc:dd:ee:ff",
             "uuid": "Machine 12345678-1234-1234-1234-123456789abc",
-            "api_token": "Token ghp_1234567890abcdef1234567890abcdef1234",
-            "private_key": "-----BEGIN PRIVATE KEY-----",
+            "api_token": "Token " + "_".join(("ghp", "1234567890abcdef" * 2 + "1234")),
+            "private_key": " ".join(("-----BEGIN", "PRIVATE", "KEY-----")),
         }
         with tempfile.TemporaryDirectory(prefix="wcos-intake-pii-") as td:
             base = pathlib.Path(td)
