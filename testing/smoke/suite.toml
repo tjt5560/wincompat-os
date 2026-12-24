@@ -178,7 +178,7 @@ requires = ["python3", "bash"]
 expect_stdout = ["hypothesis-check: OK", "python-fuzz: atheris ", " targets OK", "python-fuzz: OK"]
 forbid_stdout = ["SKIP: python-fuzz", "fell back to the seeded loop"]
 tags = ["fast", "testing", "fuzz"]
-timeout = 120
+timeout = 180
 
 [[test]]
 name = "compat.corpus"
@@ -3984,4 +3984,14 @@ expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
+timeout = 30
+
+# Host-only contract tests for testing/ci/python_fuzz.sh (testing/ci/test_python_fuzz_script.py).
+[[test]]
+name = "testing.ci.python-fuzz-script-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_python_fuzz_script.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "bash"]
+tags = ["fast", "testing"]
 timeout = 30

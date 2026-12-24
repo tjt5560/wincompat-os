@@ -20,6 +20,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 SECS="${1:-${PYFUZZ_SECONDS:-3}}"
 case "$SECS" in ''|*[!0-9]*) echo "python_fuzz.sh: seconds must be a non-negative integer, got '$SECS'" >&2; exit 2 ;; esac
+UNIT_TIMEOUT="${PYFUZZ_UNIT_TIMEOUT:-20}"
+case "$UNIT_TIMEOUT" in ''|0|*[!0-9]*) echo "python_fuzz.sh: PYFUZZ_UNIT_TIMEOUT must be a positive integer, got '$UNIT_TIMEOUT'" >&2; exit 2 ;; esac
 VENV="${WCOS_FUZZ_VENV:-$ROOT/.venv-fuzz}"
 PY="$VENV/bin/python"
 if [ ! -x "$PY" ]; then echo "SKIP: python-fuzz: $VENV not found (run 'make fuzz-tools')"; exit 77; fi
@@ -30,6 +32,8 @@ export PYTHONDONTWRITEBYTECODE=1
 SYSDIST="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' 2>/dev/null)"
 export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$SYSDIST"
 OUT="$ROOT/testing/results/python-fuzz"; mkdir -p "$OUT"
+ARTIFACTS="$(mktemp -d "${TMPDIR:-/tmp}/wcos-pyfuzz.XXXXXX")"
+trap 'rm -rf "$ARTIFACTS"' EXIT
 fail=0
 
 if "$PY" "$HERE/hypothesis_check.py" > "$OUT/hypothesis.log" 2>&1; then
@@ -53,7 +57,7 @@ for t in "${TARGETS[@]}"; do
   name="$(basename "$t" .py)"
   if [ ! -f "$ROOT/$t" ]; then echo "python-fuzz: $name missing ($t)"; fail=1; continue; fi
   log="$OUT/$name.log"
-  ( cd "$(dirname "$ROOT/$t")" && "$PY" "$(basename "$t")" --atheris -- -max_total_time="$SECS" ) > "$log" 2>&1
+  ( cd "$(dirname "$ROOT/$t")" && "$PY" "$(basename "$t")" --atheris -- -max_total_time="$SECS" -timeout="$UNIT_TIMEOUT" -artifact_prefix="$ARTIFACTS/${name}-" ) > "$log" 2>&1
   rc=$?
   runs="$(grep -oE '^Done [0-9]+ runs' "$log" | tail -1)"
   if [ "$rc" -ne 0 ]; then
