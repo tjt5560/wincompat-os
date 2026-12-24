@@ -196,6 +196,17 @@ class Settings(unittest.TestCase):
             [
                 f"env -u DISPLAY {INSTALLED_SHELL} --toggle-start",
                 "env -u DISPLAY /usr/bin/wcos-explorer",
+                f"env -u DISPLAY {INSTALLED_SHELL} --snap-picker",
+                f"env -u DISPLAY {INSTALLED_SHELL} --toggle-start",
+                f"env -u DISPLAY {INSTALLED_SHELL} --clipboard-history",
+                f"env -u DISPLAY {INSTALLED_SHELL} --screenshot",
+                f"env -u DISPLAY {INSTALLED_SHELL} --window-overview",
+                f"env -u DISPLAY {INSTALLED_SHELL} --zone-editor",
+                f"env -u DISPLAY {INSTALLED_SHELL} --toggle-auto-tile",
+                f"env -u DISPLAY {INSTALLED_SHELL} --new-desktop",
+                f"env -u DISPLAY {INSTALLED_SHELL} --color-picker",
+                f"env -u DISPLAY {INSTALLED_SHELL} --shortcuts-cheatsheet",
+                f"env -u DISPLAY {INSTALLED_SHELL} --big-screen",
             ],
         )
 
