@@ -867,3 +867,4 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
   - Help discoverability in Start's top-3 search results (`help`, `f1`, `hotkeys`, `guide`, `accessibility`) and dismissed hints/banners staying dismissed (`recovery_banner`, `quiet_note`/`unmute`).
   - Zero `.unwrap()`/`.expect()`/`panic!()` in production parsing paths of `settings.rs` and `theme.rs`, deterministic malformed/unknown settings & faulty community theme manifest fuzz cases, and AST zero-network imports.
 - Verified: `test_contextual_help_and_settings_fuzz.py` (5/5 OK), `shell_quiet.py --scan-only` (PASS), `test_shell_spdx_headers.py` (OK), `testing/docs` (12/12 OK), and `privacy_lint.py --no-gitleaks --rev HEAD` (0 hits).
+- 11:25 PM ET · Testing — Registered `compat.shortcut-dialog-consistency-unit` in `testing/smoke/suite.toml` and verified it plus `suite-lint`, `future-structure-coverage-unit`, and CI parity green (505/505 SPDX).
