@@ -60,6 +60,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.fetch-apps-compat-center-gen-and-preflight-contract-unit",
         "compat.launcher-shell-harnesses-and-notready-broker-contract-unit",
         "compat.feedback-triage-fixture-and-compat-cli-contract-unit",
+        "compat.guest-units-and-firstboot-migrate-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -90,6 +91,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.boot-build-scripts-and-config-invariants-contract-unit",
         "kernel.desktop-wine-docs-and-guest-install-scripts-contract-unit",
         "kernel.gpu-sysext-and-guest-hwcheck-units-contract-unit",
+        "kernel.guest-data-firewall-boot-units-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -113,6 +115,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.verdict-format-packaging-and-roadmap-docs-contract-unit",
         "security.proposed-config-and-trust-update-docs-contract-unit",
         "security.systemd-update-units-and-phase5-verifiers-contract-unit",
+        "security.guest-phase4-update-privacy-and-rules-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -142,6 +145,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.cargo-lock-and-build-rs-contract-unit",
         "shell.native.wallpapers-assets-and-theme-parity-contract-unit",
         "shell.native.oobe-security-settings-modules-contract-unit",
+        "shell.native.explorer-fsops-and-local-files-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -198,6 +202,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.ci-rust-hypothesis-and-privacy-lint-contract-unit",
         "testing.phase6.smoke-runners-signoff-checks-and-docs-linter-contract-unit",
         "testing.phase6.phase5-phase6-exit-checkers-and-preview-contents-contract-unit",
+        "testing.phase6.hooks-install-deps-and-ci-readme-contract-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",

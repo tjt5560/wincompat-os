@@ -3285,3 +3285,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for git hooks, tools/install-deps.sh, and ci/README.md (testing/phase6/tests/test_hooks_install_deps_and_ci_readme_contract.py).
+[[test]]
+name = "testing.phase6.hooks-install-deps-and-ci-readme-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_hooks_install_deps_and_ci_readme_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for guest data/firewall/boot/heartbeat/selftest units and scripts (kernel/systemd-image/tests/test_guest_data_firewall_boot_units_contract.py).
+[[test]]
+name = "kernel.guest-data-firewall-boot-units-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_guest_data_firewall_boot_units_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for guest_phase4_exits, guest_update_check, and scanner rules (security/scanner-proto/tests/test_guest_phase4_update_privacy_and_rules_contract.py).
+[[test]]
+name = "security.guest-phase4-update-privacy-and-rules-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_guest_phase4_update_privacy_and_rules_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for explorer, fsops, local_files, address, search_provider, and wcos-explorer binary (shell/native/tests/test_explorer_fsops_and_local_files_contract.py).
+[[test]]
+name = "shell.native.explorer-fsops-and-local-files-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_explorer_fsops_and_local_files_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for firstboot_migrate.py and guest child-start/launch-scan/phase1-scopes units (compat/launcher/tests/test_guest_units_and_firstboot_migrate_contract.py).
+[[test]]
+name = "compat.guest-units-and-firstboot-migrate-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_guest_units_and_firstboot_migrate_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
