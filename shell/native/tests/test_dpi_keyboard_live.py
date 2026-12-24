@@ -54,35 +54,48 @@ import json, sys, gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
 
+# Bound per-call D-Bus RPC waits so a transient GTK4 AT-SPI stall cannot hang
+# for libatspi's 25s default timeout and kill the outer retry loop.
+try:
+    Atspi.set_timeout(1500, 3000)
+except Exception:
+    pass
+
 app_needle = sys.argv[1]
 action = sys.argv[2]
 target = sys.argv[3] if len(sys.argv) > 3 else ""
+MAX_DEPTH = 32
+FRAME_ROLES = ("frame", "window", "dialog")
 
-def walk(node, out):
-    if node is None:
+def walk(node, out, depth=0):
+    if node is None or depth > MAX_DEPTH:
         return
     try:
         role = node.get_role_name()
         name = node.get_name() or ""
         state_set = node.get_state_set()
         visible = state_set.contains(Atspi.StateType.SHOWING)
+        if not visible:
+            return
         focused = state_set.contains(Atspi.StateType.FOCUSED)
         text = ""
-        try:
-            ti = node.get_text_iface()
-            if ti is not None:
-                text = ti.get_text(0, ti.get_character_count())
-        except Exception:
-            pass
+        if action == "activate":
+            try:
+                ti = node.get_text_iface()
+                if ti is not None:
+                    text = ti.get_text(0, ti.get_character_count())
+            except Exception:
+                pass
         out.append({"role": role, "name": name, "text": text, "visible": visible, "focused": focused})
-        if action == "activate" and visible and target and (target in name or target in text):
+        if action == "activate" and target and (target in name or target in text):
             ai = node.get_action_iface()
             if ai is not None and ai.get_n_actions() > 0:
                 ai.do_action(0)
                 print("ACTIVATED")
                 sys.exit(0)
-        for i in range(node.get_child_count()):
-            walk(node.get_child_at_index(i), out)
+        n_children = node.get_child_count()
+        for i in range(n_children):
+            walk(node.get_child_at_index(i), out, depth + 1)
     except Exception:
         pass
 
@@ -92,9 +105,32 @@ for i in range(desk.get_child_count()):
     a = desk.get_child_at_index(i)
     if a is None:
         continue
-    aname = a.get_name() or ""
-    if app_needle in aname:
-        walk(a, out)
+    try:
+        aname = a.get_name() or ""
+    except Exception:
+        continue
+    if app_needle not in aname:
+        continue
+    if action == "dump" and target:
+        try:
+            n_top = a.get_child_count()
+        except Exception:
+            continue
+        for j in range(n_top):
+            win = a.get_child_at_index(j)
+            if win is None:
+                continue
+            try:
+                wrole = win.get_role_name()
+                wname = win.get_name() or ""
+                wss = win.get_state_set()
+                wvis = wss.contains(Atspi.StateType.SHOWING)
+            except Exception:
+                continue
+            if wvis and wrole in FRAME_ROLES and target in wname:
+                walk(win, out, 0)
+    else:
+        walk(a, out, 0)
 
 if action == "activate":
     sys.exit(2)
@@ -194,37 +230,60 @@ def wait_frame_matches(
     )
 
 
-def dump_nodes(env: dict[str, str], app_name: str) -> list[dict]:
-    r = subprocess.run(
-        [sys.executable, "-c", AT_SPI_HELPER, app_name, "dump"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+def dump_nodes(
+    env: dict[str, str],
+    app_name: str,
+    frame_title: str = "",
+    timeout: float = 8.0,
+) -> list[dict]:
+    cmd = [sys.executable, "-c", AT_SPI_HELPER, app_name, "dump"]
+    if frame_title:
+        cmd.append(frame_title)
+    try:
+        r = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return []
     if r.returncode != 0 or not r.stdout.strip():
         return []
-    return json.loads(r.stdout)
+    try:
+        return json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return []
 
 
-def activate_node(env: dict[str, str], app_name: str, target: str) -> bool:
-    r = subprocess.run(
-        [sys.executable, "-c", AT_SPI_HELPER, app_name, "activate", target],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+def activate_node(env: dict[str, str], app_name: str, target: str, timeout: float = 8.0) -> bool:
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", AT_SPI_HELPER, app_name, "activate", target],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return r.returncode == 0
 
 
-def wait_for_atspi_frame(env: dict[str, str], app_name: str, title: str, timeout: float = 8.0) -> list[dict]:
+def wait_for_atspi_frame(env: dict[str, str], app_name: str, title: str, timeout: float = 20.0) -> list[dict]:
     deadline = time.monotonic() + timeout
     last: list[dict] = []
-    while time.monotonic() < deadline:
-        last = dump_nodes(env, app_name)
+    attempts = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        attempts += 1
+        probe_timeout = min(8.0, max(1.0, remaining))
+        last = dump_nodes(env, app_name, frame_title=title, timeout=probe_timeout)
         frames = [
             n.get("name", "")
             for n in last
@@ -232,8 +291,11 @@ def wait_for_atspi_frame(env: dict[str, str], app_name: str, title: str, timeout
         ]
         if any(title in f for f in frames):
             return last
-        time.sleep(0.15)
-    raise AssertionError(f"timed out waiting for AT-SPI frame {title!r} in {app_name}")
+        if time.monotonic() < deadline:
+            time.sleep(0.15)
+    raise AssertionError(
+        f"timed out waiting for AT-SPI frame {title!r} in {app_name} after {attempts} attempts"
+    )
 
 
 def send_keys(env: dict[str, str], *args: str) -> None:
@@ -276,8 +338,12 @@ def check_scale(shell_bin: pathlib.Path, explorer_bin: pathlib.Path, scale: floa
     shell_fh = exp_fh = labwc_fh = None
 
     try:
+        dbus_env = os.environ.copy()
+        for var in ("LD_PRELOAD", "DISPLAY", "WAYLAND_DISPLAY", "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE"):
+            dbus_env.pop(var, None)
         dbus_proc = subprocess.Popen(
             ["dbus-daemon", "--session", f"--address=unix:path={bus_sock}", "--nofork"],
+            env=dbus_env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -288,10 +354,8 @@ def check_scale(shell_bin: pathlib.Path, explorer_bin: pathlib.Path, scale: floa
             time.sleep(0.05)
 
         env = os.environ.copy()
-        env.pop("LD_PRELOAD", None)
-        env.pop("DISPLAY", None)
-        env.pop("WAYLAND_DISPLAY", None)
-        env.pop("GTK_A11Y", None)
+        for var in ("LD_PRELOAD", "DISPLAY", "WAYLAND_DISPLAY", "GTK_A11Y", "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE"):
+            env.pop(var, None)
         env.update(
             {
                 "HOME": str(home),
