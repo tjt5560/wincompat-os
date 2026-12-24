@@ -527,17 +527,19 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 ---
 
 ## 🔨 Now / in progress *(estimates are rough)*
-- **Phase 3 desktop shell v1**: rebuild the test-only desktop image with the latest pinned-button
-  `wcos-shell` and `wcos-explorer` (`Win+E` / Files) binaries, verify live guest `Files` and
-  interactive drag-and-drop/clipboard, and close out remaining Phase 3 exit criteria.
-  Owners: Shell, Kernel, Compat, Testing. (est. ~Dec 23 to late Dec 2026)
-- **Phase 4 guest harness close-out**: fix the two Exits 1/2/4 guest harness failures (D-Bus status
-  fields and CLI exit code) and the Exit 6 guest `openssl` cert-generation gap, then rerun the
-  Phase 4 guest suite on the rebuilt desktop image.
-  Owners: Security, Kernel, Testing. (est. ~Dec 23 to 26)
-- **VM image preview release (`0.1.0-preview`)**: publish the cleanly rebuilt and verified
-  `0.1.0-preview` VM images with tester instructions.
-  Owners: Kernel, Testing, Coordinator. (est. ~Dec 23 to 24)
+- **Phase 6 Polish & Ecosystem (3/4 exits verified; Exit 4 pending outside-tester feedback)**:
+  Exits 1–3 are verified PASS ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)) — 23/24 corpus apps
+  published in `COMPATIBILITY_LIST.md`, recorded KVM public demo boot + 7/7 demo apps, and
+  `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt` + 100% first-party SPDX coverage. Active work covers
+  refreshing the hybrid UEFI Live ISO with the latest shell accessibility binaries and constrained-RAM
+  tuning, HiDPI/theme polish, offline feedback-intake hardening, and collecting recorded outside-tester
+  install-to-desktop feedback for Exit 4.
+  Owners: All teams. (active, Dec 2026)
+- **Public release gates (tracked separately from preview USB testing)**: Secure Boot release key
+  provisioning, third-party / GTK 4 licence inventory review
+  ([PHASE6_RELEASE_SECURITY_CHECKLIST.md](security/PHASE6_RELEASE_SECURITY_CHECKLIST.md)), and a full
+  `gitleaks` pass alongside `privacy_lint.py`.
+  Owners: Security, Coordinator. (active, Dec 2026)
 - **Weekly research brief**, every Monday (first issue published 2026-12-21), with the two or three
   best opportunities or risks for WCOS. Owner: Coordinator.
 

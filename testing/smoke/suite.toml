@@ -1680,3 +1680,43 @@ forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120
+
+# End-to-end offline dry-run test for outside-tester compatibility reporting pipeline (compat/apps/tests/test_reporting_pipeline_e2e.py).
+[[test]]
+name = "compat.reporting-pipeline-e2e-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_reporting_pipeline_e2e.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Unit tests verifying plain-language error guidance across compat_cli.py and compat/launcher (compat/apps/tests/test_compat_error_messages.py).
+[[test]]
+name = "compat.error-messages-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_error_messages.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Headless labwc + AT-SPI live test for keyboard-only navigation, focus order, and accessible names across 6 shell surfaces (shell/native/tests/test_keyboard_a11y_live.py).
+[[test]]
+name = "shell.native.keyboard-a11y-live"
+cmd = "python3 shell/native/tests/test_keyboard_a11y_live.py 2>&1"
+expect_stdout = ["KEYBOARD-A11Y-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
+
+# Drift guard keeping PHASE6_SIGNOFF.md, suite.toml, ROADMAP.md, and PHASES.md in sync and fail-closed on Exit 4 (testing/phase6/tests/test_phase6_signoff_sync.py).
+[[test]]
+name = "testing.phase6.signoff-sync-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_phase6_signoff_sync.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
