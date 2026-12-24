@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Offline checks for compat/apps/corpus.toml and the guest test scripts (no network, no QEMU).
 
 - every app pins an https URL on an allow-listed official host, a 64-hex SHA-256, a unique id and

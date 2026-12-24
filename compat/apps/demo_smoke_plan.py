@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Offline 10-minute Live-ISO USB Tester Quickstart & verified graceful-alternative catalog.
+
+Zero network imports. Derives every app recommendation live from compat_center.json so
+only tested, verified `Works` corpus entries are ever suggested as graceful alternatives.
+Emits deterministic clean-room JSON (schema: wcos-demo-smoke-plan-v1) and Markdown
+(zero PII, zero hostnames, zero bot names, zero local paths).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import stat
+import sys
+from typing import Any
+
+SCHEMA_VERSION = "wcos-demo-smoke-plan-v1"
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
+FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
+
+# Curated Windows app category -> verified Works corpus IDs (validated live against compat_center.json).
+GRACEFUL_ALTERNATIVE_MAPPINGS: tuple[dict[str, Any], ...] = (
+    {
+        "category": "Archive manager",
+        "common_windows_apps": ("WinRAR", "WinZip", "Bandizip"),
+        "alternative_ids": ("peazip-portable-11.5.0", "7zip-7za-x64-26.06"),
+        "note": "Graphical archive manager (PeaZip) and fast command-line archiver (7-Zip).",
+    },
+    {
+        "category": "PDF & eBook reader",
+        "common_windows_apps": ("Adobe Acrobat Reader", "Foxit PDF Reader"),
+        "alternative_ids": ("sumatrapdf-3.6.1-x64",),
+        "note": "Lightweight offline PDF, EPUB, and document viewer.",
+    },
+    {
+        "category": "Text & code editor",
+        "common_windows_apps": ("Windows Notepad", "Sublime Text", "UltraEdit"),
+        "alternative_ids": ("notepadpp-x64-8.9.9.1",),
+        "note": "Fast tabbed text and code editor verified on WCOS.",
+    },
+    {
+        "category": "SSH & serial terminal",
+        "common_windows_apps": ("Tera Term", "KiTTY", "MobaXterm"),
+        "alternative_ids": ("putty-0.85", "plink-0.85"),
+        "note": "Graphical SSH/serial client (PuTTY) and CLI companion (Plink).",
+    },
+    {
+        "category": "SFTP & file transfer",
+        "common_windows_apps": ("FileZilla", "Cyberduck", "CoreFTP"),
+        "alternative_ids": ("winscp-portable-6.7.2", "psftp-0.85"),
+        "note": "Graphical SFTP/SCP browser (WinSCP) and CLI client (PSFTP).",
+    },
+    {
+        "category": "Password manager",
+        "common_windows_apps": ("KeePass", "1Password", "Bitwarden"),
+        "alternative_ids": ("keepassxc-portable-2.7.12",),
+        "note": "Offline KeePass-compatible password vault.",
+    },
+    {
+        "category": "Image viewer",
+        "common_windows_apps": ("IrfanView", "FastStone Image Viewer", "XnView"),
+        "alternative_ids": ("qview-7.1-x64",),
+        "note": "Minimal, fast offline image viewer.",
+    },
+    {
+        "category": "Disk usage analyzer",
+        "common_windows_apps": ("TreeSize", "WizTree", "SpaceSniffer"),
+        "alternative_ids": ("windirstat-2.9.3-x64",),
+        "note": "Visual folder-size treemap analyzer.",
+    },
+    {
+        "category": "SQLite database tool",
+        "common_windows_apps": ("DB Browser for SQLite", "HeidiSQL", "Navicat"),
+        "alternative_ids": ("sqlite-tools-3.55.0",),
+        "note": "Works with the same SQLite database files via command line while DB Browser stays Unstable.",
+    },
+    {
+        "category": "Folder sync",
+        "common_windows_apps": ("OneDrive", "Dropbox", "Resilio Sync"),
+        "alternative_ids": ("syncthing-2.2.0-x64",),
+        "note": "Peer-to-peer local-network folder sync with no cloud account required.",
+    },
+)
+
+
+def _check_not_system_path(path: pathlib.Path, label: str) -> None:
+    s = str(path)
+    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+        if s == prefix or s.startswith(prefix + "/"):
+            raise ValueError(f"{label}: refusing system path {path}")
+
+
+def _load_compat_center(cc_path: pathlib.Path = DEFAULT_COMPAT_CENTER) -> dict[str, dict[str, Any]]:
+    _check_not_system_path(cc_path, "compat_center")
+    st = os.lstat(str(cc_path))
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"compat_center: refusing unsafe path {cc_path}")
+    fd = os.open(str(cc_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        raw = os.read(fd, 4 * 1024 * 1024)
+    finally:
+        os.close(fd)
+    data = json.loads(raw.decode("utf-8"))
+    apps = data.get("apps", [])
+    if not isinstance(apps, list):
+        raise ValueError("compat_center.json missing apps list")
+    return {a["id"]: a for a in apps if isinstance(a, dict) and isinstance(a.get("id"), str)}
+
+
+def resolve_verified_alternatives(cc_index: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate and materialize graceful alternatives; fail closed if any target is not `works`."""
+    resolved: list[dict[str, Any]] = []
+    for mapping in GRACEFUL_ALTERNATIVE_MAPPINGS:
+        alts: list[dict[str, str]] = []
+        for aid in mapping["alternative_ids"]:
+            entry = cc_index.get(aid)
+            if entry is None:
+                raise ValueError(f"graceful alternative {aid!r} not found in compat_center.json")
+            if entry.get("status") != "works":
+                raise ValueError(f"graceful alternative {aid!r} is not verified Works (status={entry.get('status')!r})")
+            alts.append({
+                "id": entry["id"],
+                "name": entry["name"],
+                "version": entry["version"],
+                "arch": entry["arch"],
+                "kind": entry["kind"],
+            })
+        resolved.append({
+            "category": mapping["category"],
+            "common_windows_apps": list(mapping["common_windows_apps"]),
+            "verified_alternatives": alts,
+            "note": mapping["note"],
+        })
+    return resolved
+
+
+def lookup_graceful_alternatives(
+    query: str,
+    *,
+    compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
+) -> list[dict[str, Any]]:
+    """Return verified Works alternatives matching a Windows app name or category."""
+    q = query.strip().lower()
+    if not q:
+        return []
+    cc_index = _load_compat_center(compat_center_path)
+    all_alts = resolve_verified_alternatives(cc_index)
+    hits: list[dict[str, Any]] = []
+    for item in all_alts:
+        hay = " ".join([item["category"], *item["common_windows_apps"]]).lower()
+        if q in hay:
+            hits.append(item)
+    return hits
+
+
+def build_demo_smoke_plan(*, compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER) -> dict[str, Any]:
+    """Build the deterministic 10-minute Live-ISO USB Tester Quickstart plan."""
+    cc_index = _load_compat_center(compat_center_path)
+    works = sorted((a for a in cc_index.values() if a.get("status") == "works"), key=lambda a: a["id"])
+    unstable = sorted((a for a in cc_index.values() if a.get("status") == "unstable"), key=lambda a: a["id"])
+    alternatives = resolve_verified_alternatives(cc_index)
+
+    featured_ids = ("putty-0.85", "notepadpp-x64-8.9.9.1", "7zip-7zr-26.06", "sumatrapdf-3.6.1-x64")
+    featured = [
+        {"id": cc_index[i]["id"], "name": cc_index[i]["name"], "version": cc_index[i]["version"], "arch": cc_index[i]["arch"]}
+        for i in featured_ids
+        if i in cc_index and cc_index[i].get("status") == "works"
+    ]
+    unstable_demo = unstable[0] if unstable else None
+
+    steps = [
+        {
+            "step": 1,
+            "minutes": 2,
+            "title": "Boot the Live ISO offline",
+            "goal": "Select 'Try WCOS without installing' from the UEFI menu and reach the desktop with no network or account prompt.",
+            "commands": [],
+            "expected": "Desktop loads offline; Settings > About shows 'Live session' and all telemetry toggles are OFF by default.",
+        },
+        {
+            "step": 2,
+            "minutes": 2,
+            "title": "Search and inspect apps with compat_cli.py",
+            "goal": "Check offline compatibility metadata directly from the Live-ISO tester bundle.",
+            "commands": [
+                "python3 compat_cli.py search sqlite",
+                "python3 compat_cli.py search putty",
+            ],
+            "expected": "Lists verified Works apps and flags sqlitebrowser-3.13.1-x86 as Unstable with tested alternative sqlite-tools-3.55.0.",
+        },
+        {
+            "step": 3,
+            "minutes": 2,
+            "title": "Run a verified Windows .exe and confirm .msi fails closed",
+            "goal": "Launch a verified Works app through wcos-open/wcos-run (local security scan runs automatically) and inspect a .msi file.",
+            "commands": [
+                "python3 compat_cli.py check /path/to/app.exe",
+                "wcos-open start /path/to/app.exe",
+            ],
+            "expected": "Verified .exe starts in an offline Wine prefix (no Gecko/Mono downloads); .msi files are refused fail-closed (msi-unsupported).",
+        },
+        {
+            "step": 4,
+            "minutes": 2,
+            "title": "Inspect graceful Unstable guidance and tested alternatives",
+            "goal": "Verify that Unstable or unfamiliar Windows apps offer tested Works alternatives and route 'Try anyway' through wcos-run.",
+            "commands": [
+                "python3 compat_cli.py search winrar",
+            ],
+            "expected": "Unstable prompt clearly warns before launch and lists only tested Works alternatives from the local Compatibility Center.",
+        },
+        {
+            "step": 5,
+            "minutes": 2,
+            "title": "Preview and optionally save a redacted feedback JSON",
+            "goal": "Generate a privacy-checked wcos-compat-report-v1 file (strictly opt-in; nothing is sent automatically).",
+            "commands": [
+                'python3 compat_cli.py report --app putty-0.85 --status works --comment "Clean launch on Live USB"',
+                'python3 compat_cli.py report --app putty-0.85 --status works --comment "Clean launch on Live USB" --save /tmp/wcos-feedback.json --opt-in',
+            ],
+            "expected": "Exact JSON is shown first; personal paths, emails, IPs, and tokens are redacted; file is written mode 0600 only with --opt-in.",
+        },
+    ]
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "ok": True,
+        "duration_minutes": sum(s["minutes"] for s in steps),
+        "offline_only": True,
+        "corpus_summary": {
+            "total": len(cc_index),
+            "works": len(works),
+            "unstable": len(unstable),
+        },
+        "featured_works_apps": featured,
+        "unstable_example": {
+            "id": unstable_demo["id"],
+            "name": unstable_demo["name"],
+            "alternative_id": (unstable_demo.get("alternative") or {}).get("id"),
+        }
+        if unstable_demo
+        else None,
+        "steps": steps,
+        "graceful_alternatives": alternatives,
+    }
+
+
+def render_quickstart_markdown(plan: dict[str, Any]) -> str:
+    """Render deterministic, clean-room 10-minute USB Tester Quickstart Markdown."""
+    cs = plan["corpus_summary"]
+    lines: list[str] = [
+        f"# WCOS Live-USB Tester Quickstart ({plan['duration_minutes']} Minutes, Offline)",
+        "",
+        "Welcome! This short guide walks you through testing Windows apps on the WCOS Live USB",
+        f"with zero internet connection and zero accounts. Local Compatibility Center snapshot: "
+        f"**{cs['works']} verified Works**, **{cs['unstable']} known Unstable** ({cs['total']} total).",
+        "",
+    ]
+
+    for s in plan["steps"]:
+        lines.append(f"## Step {s['step']} ({s['minutes']} min) — {s['title']}")
+        lines.append("")
+        lines.append(s["goal"])
+        lines.append("")
+        if s["commands"]:
+            lines.append("```bash")
+            lines.extend(s["commands"])
+            lines.append("```")
+            lines.append("")
+        lines.append(f"**What to expect:** {s['expected']}")
+        lines.append("")
+
+    lines.extend([
+        "## Verified Graceful Alternatives (Tested on WCOS)",
+        "",
+        "If a familiar Windows app is unavailable or unstable, every alternative below is",
+        "verified **Works** in our local Compatibility Center:",
+        "",
+        "| Category | Common Windows Apps | Verified WCOS Alternative(s) | Note |",
+        "|---|---|---|---|",
+    ])
+    for alt in plan["graceful_alternatives"]:
+        common = ", ".join(alt["common_windows_apps"])
+        recs = ", ".join(f"{a['name']} (`{a['id']}`)" for a in alt["verified_alternatives"])
+        lines.append(f"| {alt['category']} | {common} | {recs} | {alt['note']} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> None:
+    _check_not_system_path(dest, "output")
+    if dest.is_symlink():
+        raise ValueError(f"output: refusing symlink {dest}")
+    if dest.exists() and dest.is_dir():
+        raise ValueError(f"output: path is a directory {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        os.write(fd, content.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(str(tmp), str(dest))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Generate the 10-minute offline WCOS USB Tester Quickstart.")
+    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--json", action="store_true", help="Print plan JSON to stdout")
+    ap.add_argument("--markdown", action="store_true", help="Print Quickstart Markdown to stdout")
+    ap.add_argument("--out-json", type=pathlib.Path, default=None, help="Write deterministic JSON (0600)")
+    ap.add_argument("--out-md", type=pathlib.Path, default=None, help="Write deterministic Markdown (0600)")
+    args = ap.parse_args(argv)
+
+    try:
+        plan = build_demo_smoke_plan(compat_center_path=args.compat_center)
+        json_text = json.dumps(plan, indent=2, sort_keys=True) + "\n"
+        md_text = render_quickstart_markdown(plan)
+        if args.out_json is not None:
+            _atomic_write_text(args.out_json, json_text, mode=0o600)
+        if args.out_md is not None:
+            _atomic_write_text(args.out_md, md_text, mode=0o600)
+    except (OSError, ValueError) as exc:
+        print(f"demo-smoke-plan: error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json_text, end="")
+    elif args.markdown:
+        print(md_text, end="")
+    else:
+        cs = plan["corpus_summary"]
+        print(
+            f"DEMO-SMOKE-PLAN: OK (minutes={plan['duration_minutes']}, steps={len(plan['steps'])}, "
+            f"works={cs['works']}, unstable={cs['unstable']}, alternatives={len(plan['graceful_alternatives'])})"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

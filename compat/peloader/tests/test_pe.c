@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Unit + robustness tests for the WCOS PE parser/loader.
  * Usage: test_pe <fixtures/bin dir> */
 #define _GNU_SOURCE

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* wcos-wintext: scriptable window check for the WCOS Wine guest tests.
  * Written by WCOS from the public Win32 API documentation (EnumWindows, GetWindowTextW,
  * EnumChildWindows, WM_GETTEXT, WM_CLOSE). Build:

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /*
  * Fuzz harness for the WCOS PE parser and loader (boundary: untrusted .exe/.dll bytes).
  *

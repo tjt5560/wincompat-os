@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-run-helper: the privileged half of the WCOS app launcher.
 
 Runs as root (via sudo, see docs/compat/LAUNCHER.md). The caller supplies only

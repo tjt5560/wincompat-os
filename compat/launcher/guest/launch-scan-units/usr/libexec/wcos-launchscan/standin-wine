@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS launch-scan guest check, TEST ONLY: stand-in for /usr/bin/wine (the systemd image has no Wine).
 # The launcher runs "<wine> <exe> <args>" only after the in-scope scan said clean. Prints where it runs.
 echo "WCOS-LAUNCHSCAN-APP: started uid=$(id -u) cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup) exe=$1"

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* WCOS minimal Win32 surface for the M0 PE loader prototype. */
 #ifndef WCOS_WIN32_H
 #define WCOS_WIN32_H

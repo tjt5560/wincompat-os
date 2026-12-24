@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Per-app PE coverage report for the pinned app corpus (compat/apps/corpus.toml).
 
 Runs 'wcos-peload --coverage --json' on every corpus executable that is present in the (git-ignored)

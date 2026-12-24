@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-scan-step: the launch scan, run from INSIDE the app's own scope.
 
   wcos-scan-step APP_ID EXE -- CMD [ARGS...]

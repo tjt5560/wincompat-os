@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Download every corpus app (compat/apps/corpus.toml), verify SHA-256, extract archive members,
 # verify those, and write the runnable files to the apps dir; extract + verify whole-folder apps
 # ([[bundle]]) into <cache>/appdirs/<install_dir>/; build the in-repo helpers.

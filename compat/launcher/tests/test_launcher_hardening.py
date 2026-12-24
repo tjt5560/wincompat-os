@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
 """Host-only hardening tests for wcos-run-helper, wcos-run, and wcos-scan-step.
 
 Covers symlink/O_NOFOLLOW/TOCTOU handling, atomic prefix state writes,

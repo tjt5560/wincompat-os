@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Tests for compat/launcher (wcos-run, wcos-run-helper, wcos-gate).
 
 Everything runs through --dry-run/--plan or the gate script: no systemd, no

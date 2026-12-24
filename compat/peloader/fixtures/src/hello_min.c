@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Fixture: import-light console EXE, no CRT. Uses a static pointer table so
  * the image carries DIR64 base relocations, which the loader must apply when
  * it cannot map at the preferred ImageBase. Built with mingw-w64. */

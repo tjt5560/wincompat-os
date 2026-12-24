@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # wcos-gate FIFO -- CMD [ARGS...]
 # Runs inside the app's brand-new scope as the app user. Blocks until the root
 # helper has applied the firewall for this scope and writes to FIFO. If the

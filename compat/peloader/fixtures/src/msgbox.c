@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Fixture: GUI-subsystem EXE importing user32!MessageBoxA (no CRT). */
 #include <windows.h>
 

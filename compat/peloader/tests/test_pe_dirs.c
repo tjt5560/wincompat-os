@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /*
  * Tests for the export, delay-import and TLS directory parsers (pe_foreach_export,
  * pe_foreach_delay_import, pe_tls_read).

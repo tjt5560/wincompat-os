@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Read-only Phase 3 Wine Wayland / compositor readiness auditor.
 
 Inspects a staged rootfs directory (e.g. kernel/boot/work/rootfs-wine or

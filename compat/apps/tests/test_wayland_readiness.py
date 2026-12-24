@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit tests for compat/apps/wayland_readiness.py and WINE_WAYLAND_READINESS.md."""
 
 from __future__ import annotations

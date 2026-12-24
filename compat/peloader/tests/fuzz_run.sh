@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Run the standalone PE fuzz driver; hide the loader's expected "unresolved import" chatter and
 # show it (plus the sanitizer report) only on failure.
 # usage: fuzz_run.sh <fuzz binary> <seed dir> [iterations] [seed]

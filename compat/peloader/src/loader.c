@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* WCOS PE image mapper: map sections, apply base relocations, bind imports,
  * set page protections. x86-64 (PE32+, AMD64) images only for execution. */
 #define _GNU_SOURCE

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """wcos_scan: the launcher's client for the Wine pre-exec scan hook.
 
 Contract: docs/compat/SCAN_HOOK.md (sections 2, 5, 6, 10.2, 10.6.1), agreed with Security.

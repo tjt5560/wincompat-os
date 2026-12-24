@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* WCOS PE/COFF parser. Clean-room, from the published PE Format spec only. */
 #include "pe.h"
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # End-to-end checks of the wcos-peload CLI against the committed fixtures.
 set -u
 BIN="$1"; FIX="$2"; pass=0; fail=0

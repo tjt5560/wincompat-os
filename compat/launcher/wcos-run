@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
 """wcos-run: start a Windows exe as a contained WCOS app.
 
   wcos-run [--dry-run] [--json] EXE [ARGS...]

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Unit and freshness tests for compat/peloader/tools/corpus_coverage.py."""
 import json, os, shutil, subprocess, sys, tempfile, tomllib
 

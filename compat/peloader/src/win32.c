@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* WCOS M0 Win32 shim: a handful of kernel32/user32 functions implemented on
  * POSIX, using the Microsoft x64 calling convention (ms_abi) so PE code can
  * call them directly. Behaviour is written from the public Win32 API docs. */
