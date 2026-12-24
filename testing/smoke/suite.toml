@@ -2495,3 +2495,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying DN-0002 desktop image, DN-0006 app-data partition, and MINI_PC_TESTING.md parity with build scripts and check_test_only.py (kernel/systemd-image/tests/test_desktop_image_data_partition_and_pc_runner_parity.py).
+[[test]]
+name = "kernel.desktop-image-data-partition-pc-runner-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_desktop_image_data_partition_and_pc_runner_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying FIREWALL.md, DEFINITIONS_UPDATE.md, UPDATE_CHECK.md, and PRECOMPILED_RULES_DESIGN.md parity with live security code (security/scanner-proto/tests/test_firewall_updates_and_precompiled_rules_parity.py).
+[[test]]
+name = "security.firewall-updates-precompiled-rules-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_firewall_updates_and_precompiled_rules_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying GPU_TIER_COMPATIBILITY.md, WINE_WAYLAND_READINESS.md, and PE_COVERAGE_REPORT.md parity with compat metadata (compat/apps/tests/test_gpu_tier_wayland_and_pe_coverage_parity.py).
+[[test]]
+name = "compat.gpu-tier-wayland-pe-coverage-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_gpu_tier_wayland_and_pe_coverage_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying DN-0003 app isolation, DN-0004 contents-not-inspected, and DN-0005 scan-on-open parity with shell/native UI contracts (shell/native/tests/test_dn0003_dn0004_dn0005_shell_ui_parity.py).
+[[test]]
+name = "shell.native.dn0003-dn0004-dn0005-shell-ui-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_dn0003_dn0004_dn0005_shell_ui_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
