@@ -4095,3 +4095,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only public-push & repo-hygiene preflight contract tests (testing/ci/test_public_push_repo_hygiene_preflight_contract.py).
+[[test]]
+name = "testing.ci.public-push-repo-hygiene-preflight-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_public_push_repo_hygiene_preflight_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "git"]
+tags = ["fast", "testing"]
+timeout = 45
