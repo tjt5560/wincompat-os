@@ -1759,3 +1759,22 @@ forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 120
+# Unit tests for bounded PE32/PE32+ import-table known-gap preflight (GAP-001 ICU/Qt6 warnings) (compat/launcher/tests/test_pe_known_gap_preflight.py).
+[[test]]
+name = "compat.launcher.pe-known-gap-preflight-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_pe_known_gap_preflight.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Headless labwc live test locking cold-start latency, steady-state idle RSS, and idle CPU budgets across 6 shell surfaces (shell/native/tests/test_perf_budget_live.py).
+[[test]]
+name = "shell.native.perf-budget-live"
+cmd = "python3 shell/native/tests/test_perf_budget_live.py 2>&1"
+expect_stdout = ["PERF-BUDGET-LIVE: PASS"]
+forbid_stdout = ["FAIL", "Traceback", "Gtk-CRITICAL"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 120
