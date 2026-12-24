@@ -150,6 +150,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.settings-schema-dialog-components-unit",
         "shell.native.theme-isolation-accessibility-shortcuts-unit",
         "shell.phase7-wave1-palette-snap-and-ontop-contract-unit",
+        "shell.phase7-wave2-clipboard-audio-and-night-light-contract-unit",
         "shell.native.ux-anti-patterns-firstboot-neutrality-unit",
         "shell.native.theme-authoring-perf-budget-parity-unit",
         "shell.native.desktop-security-status-themes-doc-parity-unit",

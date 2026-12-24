@@ -3685,3 +3685,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 7 Tier 1 Shell Wave 2 contract tests for P7-04 clipboard history, P7-10 per-app audio mixer & quick settings, and P7-11 night light & dark mode schedule (shell/native/tests/test_phase7_wave2_clipboard_audio_and_night_light_contract.py).
+[[test]]
+name = "shell.phase7-wave2-clipboard-audio-and-night-light-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_wave2_clipboard_audio_and_night_light_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
