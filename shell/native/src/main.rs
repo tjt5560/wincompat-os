@@ -14,7 +14,14 @@ mod apps;
 #[allow(dead_code)]
 mod audio_mixer;
 #[allow(dead_code)]
+mod capture;
+#[allow(dead_code)]
 mod clipboard;
+#[allow(dead_code)]
+mod files_polish;
+mod privacy_tray;
+#[allow(dead_code)]
+mod quick_look;
 mod center;
 mod compat;
 mod compat_report;
@@ -332,6 +339,8 @@ impl Shell {
             security_line: dm.engine_line,
             security_detail: dm.defs_line,
             theme_line: format!("Theme: {theme_name}  |  Wallpaper: {wp_note}"),
+            privacy_line: privacy_tray::load_default().tray_lines().0,
+            privacy_detail: privacy_tray::load_default().tray_lines().1,
         }
     }
 
@@ -1440,6 +1449,7 @@ fn main() -> glib::ExitCode {
             let show_shortcuts = args.iter().any(|a| a == "--show-shortcuts");
             let snap_picker = args.iter().any(|a| a == "--snap-picker");
             let clipboard_history = args.iter().any(|a| a == "--clipboard-history");
+            let screenshot = args.iter().any(|a| a == "--screenshot");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1453,12 +1463,13 @@ fn main() -> glib::ExitCode {
                         && *a != "--show-shortcuts"
                         && *a != "--snap-picker"
                         && *a != "--clipboard-history"
+                        && *a != "--screenshot"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot]"
                 );
                 return glib::ExitCode::from(2);
             }
@@ -1472,6 +1483,7 @@ fn main() -> glib::ExitCode {
                 || show_shortcuts
                 || snap_picker
                 || clipboard_history
+                || screenshot
             {
                 if cmd.is_remote() {
                     if toggle {
@@ -1503,6 +1515,9 @@ fn main() -> glib::ExitCode {
                     }
                     if clipboard_history {
                         app.activate_action(ACTION_TOGGLE_START, None);
+                    }
+                    if screenshot {
+                        app.activate_action(ACTION_TOGGLE_TRAY, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }

@@ -8,8 +8,16 @@
 
 #[path = "audio_mixer.rs"]
 pub mod audio_mixer;
+#[path = "capture.rs"]
+pub mod capture;
 #[path = "clipboard.rs"]
 pub mod clipboard;
+#[path = "files_polish.rs"]
+pub mod files_polish;
+#[path = "privacy_tray.rs"]
+pub mod privacy_tray;
+#[path = "quick_look.rs"]
+pub mod quick_look;
 #[path = "compat.rs"]
 pub mod compat;
 #[path = "night_light.rs"]

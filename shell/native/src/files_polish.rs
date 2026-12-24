@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 1 (`P7-08`): Files thumbnails, column sorting, and system clipboard
+//! cut/copy (`x-special/gnome-copied-files` + `text/uri-list`).
+//!
+//! Pure Rust, zero GTK, zero `unsafe`, zero network access.
+
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+/// Standard thumbnail dimensions (freedesktop spec).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbnailSize {
+    Normal = 128,
+    Large = 256,
+}
+
+/// Returns `true` for safe local media/document types eligible for sandboxed thumbnailing.
+pub fn is_thumbnailable(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "pdf" | "mp4" | "mkv" | "webm"
+    )
+}
+
+/// Build a network-isolated `bwrap` argv for generating a thumbnail from `src` into `dst`.
+pub fn sandboxed_thumbnailer_argv(
+    src: &Path,
+    dst: &Path,
+    size: ThumbnailSize,
+) -> Option<Vec<String>> {
+    if !is_thumbnailable(src) || !src.is_absolute() || !dst.is_absolute() {
+        return None;
+    }
+    let src_s = src.to_str()?;
+    let dst_s = dst.to_str()?;
+    if src_s.contains('\0') || dst_s.contains('\0') || src_s.starts_with('-') || dst_s.starts_with('-') {
+        return None;
+    }
+    Some(vec![
+        "bwrap".to_string(),
+        "--die-with-parent".to_string(),
+        "--new-session".to_string(),
+        "--unshare-all".to_string(),
+        "--unshare-net".to_string(),
+        "--ro-bind".to_string(),
+        "/usr".to_string(),
+        "/usr".to_string(),
+        "--ro-bind".to_string(),
+        src_s.to_string(),
+        "/thumb/in".to_string(),
+        "--bind".to_string(),
+        dst_s.to_string(),
+        "/thumb/out".to_string(),
+        "--tmpfs".to_string(),
+        "/tmp".to_string(),
+        "--".to_string(),
+        "/usr/libexec/wcos/wcos-thumbnailer".to_string(),
+        "--size".to_string(),
+        (size as u16).to_string(),
+        "/thumb/in".to_string(),
+        "/thumb/out".to_string(),
+    ])
+}
+
+/// Column used for sorting in Files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortColumn {
+    Name,
+    Size,
+    Modified,
+    Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRowMeta {
+    pub name: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified_secs: u64,
+    pub kind_label: String,
+}
+
+/// Sort file rows by column & direction with optional folders-first grouping.
+pub fn sort_file_rows(
+    rows: &mut [FileRowMeta],
+    column: SortColumn,
+    direction: SortDirection,
+    folders_first: bool,
+) {
+    rows.sort_by(|a, b| {
+        if folders_first && a.is_dir != b.is_dir {
+            return if a.is_dir {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        let primary = match column {
+            SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            SortColumn::Size => a.size_bytes.cmp(&b.size_bytes),
+            SortColumn::Modified => a.modified_secs.cmp(&b.modified_secs),
+            SortColumn::Kind => a
+                .kind_label
+                .to_ascii_lowercase()
+                .cmp(&b.kind_label.to_ascii_lowercase()),
+        };
+        let ordered = match direction {
+            SortDirection::Ascending => primary,
+            SortDirection::Descending => primary.reverse(),
+        };
+        ordered.then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+}
+
+/// System clipboard file transfer operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileClipboardOp {
+    Copy,
+    Cut,
+}
+
+fn percent_encode_path(path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let s = path.to_str()?;
+    if s.contains('\0') {
+        return None;
+    }
+    let mut out = String::from("file://");
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(*b as char);
+            }
+            other => {
+                out.push_str(&format!("%{other:02X}"));
+            }
+        }
+    }
+    Some(out)
+}
+
+fn percent_decode_file_uri(uri: &str) -> Option<PathBuf> {
+    let rest = uri.trim().strip_prefix("file://")?;
+    // Reject non-local hosts in file://host/path (only empty host or localhost allowed).
+    let path_part = if rest.starts_with('/') {
+        rest
+    } else if let Some(after) = rest.strip_prefix("localhost/") {
+        return percent_decode_file_uri(&format!("file:///{after}"));
+    } else {
+        return None;
+    };
+    let bytes = path_part.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            let val = ((hi << 4) | lo) as u8;
+            if val == 0 {
+                return None;
+            }
+            decoded.push(val);
+            i += 3;
+        } else {
+            if bytes[i] == 0 {
+                return None;
+            }
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let s = String::from_utf8(decoded).ok()?;
+    let pb = PathBuf::from(s);
+    if !pb.is_absolute() {
+        return None;
+    }
+    Some(pb)
+}
+
+/// Encode paths for `x-special/gnome-copied-files` (`copy\nfile://...` or `cut\nfile://...`).
+pub fn encode_gnome_copied_files(op: FileClipboardOp, paths: &[PathBuf]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(paths.len() + 1);
+    lines.push(match op {
+        FileClipboardOp::Copy => "copy".to_string(),
+        FileClipboardOp::Cut => "cut".to_string(),
+    });
+    for p in paths {
+        lines.push(percent_encode_path(p)?);
+    }
+    Some(lines.join("\n"))
+}
+
+/// Decode `x-special/gnome-copied-files` payload back into `(FileClipboardOp, Vec<PathBuf>)`.
+pub fn decode_gnome_copied_files(payload: &str) -> Option<(FileClipboardOp, Vec<PathBuf>)> {
+    let mut lines = payload.lines().filter(|l| !l.trim().is_empty());
+    let op = match lines.next()?.trim() {
+        "copy" => FileClipboardOp::Copy,
+        "cut" => FileClipboardOp::Cut,
+        _ => return None,
+    };
+    let mut paths = Vec::new();
+    for line in lines {
+        paths.push(percent_decode_file_uri(line)?);
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    Some((op, paths))
+}
+
+/// Encode paths for standard `text/uri-list` (`\r\n` separated).
+pub fn encode_uri_list(paths: &[PathBuf]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for p in paths {
+        out.push_str(&percent_encode_path(p)?);
+        out.push_str("\r\n");
+    }
+    Some(out)
+}
+
+/// Decode `text/uri-list`, ignoring `#` comments and rejecting non-`file://` schemes.
+pub fn decode_uri_list(payload: &str) -> Vec<PathBuf> {
+    payload
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(percent_decode_file_uri)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sandboxed_thumbnailer_allows_media_and_blocks_executables() {
+        assert!(is_thumbnailable(Path::new("/home/u/pic.png")));
+        assert!(is_thumbnailable(Path::new("/home/u/doc.pdf")));
+        assert!(!is_thumbnailable(Path::new("/home/u/app.exe")));
+
+        let argv = sandboxed_thumbnailer_argv(
+            Path::new("/home/u/pic.png"),
+            Path::new("/tmp/thumb.png"),
+            ThumbnailSize::Large,
+        )
+        .unwrap();
+        assert_eq!(argv[0], "bwrap");
+        assert!(argv.contains(&"--unshare-net".to_string()));
+        assert!(argv.contains(&"256".to_string()));
+        assert!(sandboxed_thumbnailer_argv(
+            Path::new("/home/u/app.exe"),
+            Path::new("/tmp/t.png"),
+            ThumbnailSize::Normal
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn column_sorting_respects_folders_first_and_direction() {
+        let mut rows = vec![
+            FileRowMeta {
+                name: "zeta.txt".into(),
+                is_dir: false,
+                size_bytes: 50,
+                modified_secs: 10,
+                kind_label: "Text".into(),
+            },
+            FileRowMeta {
+                name: "Docs".into(),
+                is_dir: true,
+                size_bytes: 0,
+                modified_secs: 5,
+                kind_label: "Folder".into(),
+            },
+            FileRowMeta {
+                name: "alpha.txt".into(),
+                is_dir: false,
+                size_bytes: 500,
+                modified_secs: 20,
+                kind_label: "Text".into(),
+            },
+        ];
+        sort_file_rows(&mut rows, SortColumn::Size, SortDirection::Descending, true);
+        assert_eq!(rows[0].name, "Docs");
+        assert_eq!(rows[1].name, "alpha.txt");
+        assert_eq!(rows[2].name, "zeta.txt");
+    }
+
+    #[test]
+    fn gnome_copied_files_and_uri_list_round_trip_with_spaces() {
+        let paths = vec![
+            PathBuf::from("/home/u/My Report.pdf"),
+            PathBuf::from("/home/u/photo 1.png"),
+        ];
+        let encoded = encode_gnome_copied_files(FileClipboardOp::Cut, &paths).unwrap();
+        assert!(encoded.starts_with("cut\nfile:///home/u/My%20Report.pdf\n"));
+        let (op, decoded) = decode_gnome_copied_files(&encoded).unwrap();
+        assert_eq!(op, FileClipboardOp::Cut);
+        assert_eq!(decoded, paths);
+
+        let uri_list = encode_uri_list(&paths).unwrap();
+        assert_eq!(decode_uri_list(&uri_list), paths);
+        // Non-local URIs and relative paths are rejected fail-closed.
+        assert!(decode_gnome_copied_files("copy\nftp://example/file\n").is_none());
+    }
+}

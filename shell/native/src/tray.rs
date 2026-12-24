@@ -229,6 +229,8 @@ pub struct TrayStatus {
     pub security_line: String,
     pub security_detail: Option<String>,
     pub theme_line: String,
+    pub privacy_line: Option<String>,
+    pub privacy_detail: Option<String>,
 }
 
 #[cfg(test)]

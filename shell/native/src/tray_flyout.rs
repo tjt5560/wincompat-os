@@ -423,6 +423,12 @@ impl TrayFlyout {
             card.append(&plain_label("wcos-app-note", detail));
         }
         card.append(&plain_label("wcos-app-note", &st.theme_line));
+        if let Some(priv_line) = &st.privacy_line {
+            card.append(&plain_label("wcos-app-note", priv_line));
+        }
+        if let Some(priv_detail) = &st.privacy_detail {
+            card.append(&plain_label("wcos-app-note", priv_detail));
+        }
         self.status_box.append(&card);
     }
 
