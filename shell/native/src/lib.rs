@@ -6,8 +6,14 @@
 //! No network access. No unsafe code.
 #![forbid(unsafe_code)]
 
+#[path = "audio_mixer.rs"]
+pub mod audio_mixer;
+#[path = "clipboard.rs"]
+pub mod clipboard;
 #[path = "compat.rs"]
 pub mod compat;
+#[path = "night_light.rs"]
+pub mod night_light;
 #[path = "events.rs"]
 pub mod events;
 #[path = "geometry.rs"]

@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Phase 7 Tier 1 (`P7-10`): Per-app volume mixer and quick-settings toggle model.
+//!
+//! Pure Rust, zero GTK, zero `unsafe`, zero network access. Parses local PipeWire
+//! stream snapshots via the crate's strict JSON parser (`crate::json`), tags Windows
+//! apps running under Wine (`wine`/`wine64`/`wcos-open`/`.exe`), and builds safe
+//! `wpctl` argument vectors without shell interpolation.
+
+use crate::json::{self, Value};
+use crate::text;
+
+/// Maximum streams tracked in the per-app volume mixer.
+pub const MAX_AUDIO_STREAMS: usize = 32;
+/// Maximum PipeWire JSON snapshot size parsed in bytes.
+pub const MAX_AUDIO_JSON_BYTES: usize = 256 * 1024;
+/// Standard maximum volume percentage (0..=100).
+pub const MAX_VOLUME_PCT: u8 = 100;
+
+/// Clamp a volume percentage into `0..=MAX_VOLUME_PCT`.
+pub fn clamp_volume(pct: u8) -> u8 {
+    pct.min(MAX_VOLUME_PCT)
+}
+
+/// Returns `true` when an audio stream belongs to a Windows app running via Wine.
+pub fn is_windows_audio_client(app_name: &str, binary: &str) -> bool {
+    let b = binary.trim().to_ascii_lowercase();
+    let n = app_name.trim().to_ascii_lowercase();
+    b.contains("wine")
+        || b.ends_with(".exe")
+        || b.contains("wcos-open")
+        || n.ends_with(".exe")
+        || n.starts_with("wine ")
+}
+
+/// A single playback stream shown in the sound flyout mixer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppAudioStream {
+    pub id: u32,
+    pub app_name: String,
+    pub binary: String,
+    pub is_windows_app: bool,
+    pub volume_pct: u8,
+    pub muted: bool,
+    pub corked: bool,
+}
+
+/// Per-app volume mixer state with master output control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioMixer {
+    pub master_volume_pct: u8,
+    pub master_muted: bool,
+    pub output_device: String,
+    pub streams: Vec<AppAudioStream>,
+}
+
+impl Default for AudioMixer {
+    fn default() -> Self {
+        Self {
+            master_volume_pct: 75,
+            master_muted: false,
+            output_device: "Speakers".to_string(),
+            streams: Vec::new(),
+        }
+    }
+}
+
+fn obj_get<'a>(entries: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn value_str(v: &Value) -> Option<&str> {
+    match v {
+        Value::Str(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn value_u32(v: &Value) -> Option<u32> {
+    match v {
+        Value::Int(Some(n)) if *n >= 0 && *n <= u32::MAX as i64 => Some(*n as u32),
+        _ => None,
+    }
+}
+
+fn value_bool(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+impl AudioMixer {
+    /// Parse a bounded local PipeWire / WCOS audio snapshot JSON array into stream entries.
+    /// Malformed or oversized input fails closed with an empty stream list.
+    pub fn parse_streams_json(raw: &str) -> Vec<AppAudioStream> {
+        if raw.is_empty() || raw.len() > MAX_AUDIO_JSON_BYTES {
+            return Vec::new();
+        }
+        let Ok(Value::Arr(nodes)) = json::parse(raw) else {
+            return Vec::new();
+        };
+
+        let mut streams = Vec::new();
+        for node in nodes {
+            if streams.len() >= MAX_AUDIO_STREAMS {
+                break;
+            }
+            let Value::Obj(fields) = node else {
+                continue;
+            };
+            let Some(id) = obj_get(&fields, "id").and_then(value_u32) else {
+                continue;
+            };
+            let Some(Value::Obj(info)) = obj_get(&fields, "info") else {
+                continue;
+            };
+            let Some(Value::Obj(props)) = obj_get(info, "props") else {
+                continue;
+            };
+            let media_class = obj_get(props, "media.class").and_then(value_str).unwrap_or("");
+            if media_class != "Stream/Output/Audio" {
+                continue;
+            }
+
+            let raw_name = obj_get(props, "application.name")
+                .and_then(value_str)
+                .or_else(|| obj_get(props, "node.name").and_then(value_str))
+                .unwrap_or("App");
+            let raw_bin = obj_get(props, "application.process.binary")
+                .and_then(value_str)
+                .unwrap_or("");
+            let app_name = text::clean(raw_name, text::MAX_APP_ID_CHARS);
+            let binary = text::clean(raw_bin, text::MAX_APP_ID_CHARS);
+            let volume_pct = obj_get(info, "volume_pct")
+                .and_then(value_u32)
+                .map(|v| clamp_volume(v.min(255) as u8))
+                .unwrap_or(100);
+            let muted = obj_get(info, "muted").and_then(value_bool).unwrap_or(false);
+            let state = obj_get(info, "state").and_then(value_str).unwrap_or("running");
+            let corked = !state.eq_ignore_ascii_case("running");
+
+            streams.push(AppAudioStream {
+                id,
+                is_windows_app: is_windows_audio_client(&app_name, &binary),
+                app_name: if app_name.is_empty() {
+                    "App".to_string()
+                } else {
+                    app_name
+                },
+                binary,
+                volume_pct,
+                muted,
+                corked,
+            });
+        }
+        streams
+    }
+
+    pub fn set_master_volume(&mut self, pct: u8) {
+        self.master_volume_pct = clamp_volume(pct);
+        if self.master_volume_pct > 0 && self.master_muted {
+            self.master_muted = false;
+        }
+    }
+
+    pub fn toggle_master_mute(&mut self) -> bool {
+        self.master_muted = !self.master_muted;
+        self.master_muted
+    }
+
+    pub fn set_app_volume(&mut self, id: u32, pct: u8) -> bool {
+        let Some(s) = self.streams.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        s.volume_pct = clamp_volume(pct);
+        if s.volume_pct > 0 && s.muted {
+            s.muted = false;
+        }
+        true
+    }
+
+    pub fn toggle_app_mute(&mut self, id: u32) -> Option<bool> {
+        let s = self.streams.iter_mut().find(|s| s.id == id)?;
+        s.muted = !s.muted;
+        Some(s.muted)
+    }
+
+    /// Effective output percentage for a stream after applying master & app mute/volume.
+    pub fn effective_app_volume(&self, id: u32) -> Option<u8> {
+        let s = self.streams.iter().find(|s| s.id == id)?;
+        if self.master_muted || s.muted {
+            return Some(0);
+        }
+        let scaled = (u16::from(self.master_volume_pct) * u16::from(s.volume_pct)) / 100;
+        Some(scaled.min(100) as u8)
+    }
+}
+
+/// Safe `wpctl` target selector (never accepts arbitrary shell strings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WpctlTarget {
+    DefaultAudioSink,
+    StreamId(u32),
+}
+
+impl WpctlTarget {
+    fn as_arg(self) -> String {
+        match self {
+            Self::DefaultAudioSink => "@DEFAULT_AUDIO_SINK@".to_string(),
+            Self::StreamId(id) => id.to_string(),
+        }
+    }
+}
+
+/// Build an argv list for `wpctl set-volume` with clamped percentage.
+pub fn wpctl_set_volume_argv(target: WpctlTarget, pct: u8) -> Vec<String> {
+    let clamped = clamp_volume(pct);
+    vec![
+        "wpctl".to_string(),
+        "set-volume".to_string(),
+        target.as_arg(),
+        format!("{clamped}%"),
+    ]
+}
+
+/// Build an argv list for `wpctl set-mute`.
+pub fn wpctl_set_mute_argv(target: WpctlTarget, muted: bool) -> Vec<String> {
+    vec![
+        "wpctl".to_string(),
+        "set-mute".to_string(),
+        target.as_arg(),
+        if muted { "1" } else { "0" }.to_string(),
+    ]
+}
+
+/// Quick-settings toggle state shown in the tray/sound flyout (`P7-10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickSettingsState {
+    pub wifi_enabled: bool,
+    pub bluetooth_enabled: bool,
+    pub night_light_enabled: bool,
+    pub do_not_disturb: bool,
+}
+
+impl Default for QuickSettingsState {
+    fn default() -> Self {
+        Self {
+            wifi_enabled: true,
+            bluetooth_enabled: false,
+            night_light_enabled: false,
+            do_not_disturb: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickTile {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub active: bool,
+    pub status_text: &'static str,
+}
+
+impl QuickSettingsState {
+    pub fn toggle_wifi(&mut self) -> bool {
+        self.wifi_enabled = !self.wifi_enabled;
+        self.wifi_enabled
+    }
+
+    pub fn toggle_bluetooth(&mut self) -> bool {
+        self.bluetooth_enabled = !self.bluetooth_enabled;
+        self.bluetooth_enabled
+    }
+
+    pub fn toggle_night_light(&mut self) -> bool {
+        self.night_light_enabled = !self.night_light_enabled;
+        self.night_light_enabled
+    }
+
+    pub fn toggle_do_not_disturb(&mut self) -> bool {
+        self.do_not_disturb = !self.do_not_disturb;
+        self.do_not_disturb
+    }
+
+    pub fn tiles(&self) -> [QuickTile; 4] {
+        [
+            QuickTile {
+                id: "wifi",
+                label: "Wi-Fi",
+                active: self.wifi_enabled,
+                status_text: if self.wifi_enabled { "On" } else { "Off" },
+            },
+            QuickTile {
+                id: "bluetooth",
+                label: "Bluetooth",
+                active: self.bluetooth_enabled,
+                status_text: if self.bluetooth_enabled { "On" } else { "Off" },
+            },
+            QuickTile {
+                id: "night-light",
+                label: "Night light",
+                active: self.night_light_enabled,
+                status_text: if self.night_light_enabled { "On" } else { "Off" },
+            },
+            QuickTile {
+                id: "do-not-disturb",
+                label: "Do not disturb",
+                active: self.do_not_disturb,
+                status_text: if self.do_not_disturb { "On" } else { "Off" },
+            },
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pipewire_streams_and_flags_windows_apps() {
+        let sample = r#"[
+          {
+            "id": 42,
+            "info": {
+              "state": "running",
+              "volume_pct": 80,
+              "muted": false,
+              "props": {
+                "media.class": "Stream/Output/Audio",
+                "application.name": "foobar2000.exe",
+                "application.process.binary": "wine64-preloader"
+              }
+            }
+          },
+          {
+            "id": 43,
+            "info": {
+              "state": "running",
+              "volume_pct": 120,
+              "muted": false,
+              "props": {
+                "media.class": "Stream/Output/Audio",
+                "application.name": "WCOS Media",
+                "application.process.binary": "wcos-media"
+              }
+            }
+          },
+          {
+            "id": 99,
+            "info": {
+              "state": "running",
+              "props": {
+                "media.class": "Stream/Input/Audio",
+                "application.name": "Mic"
+              }
+            }
+          }
+        ]"#;
+        let streams = AudioMixer::parse_streams_json(sample);
+        assert_eq!(streams.len(), 2);
+        assert!(streams[0].is_windows_app);
+        assert_eq!(streams[0].volume_pct, 80);
+        assert!(!streams[1].is_windows_app);
+        assert_eq!(streams[1].volume_pct, 100); // clamped
+    }
+
+    #[test]
+    fn malformed_json_fails_closed_empty() {
+        assert!(AudioMixer::parse_streams_json("{not valid").is_empty());
+        assert!(AudioMixer::parse_streams_json("").is_empty());
+    }
+
+    #[test]
+    fn master_and_per_app_volume_and_mute_compute_effective_output() {
+        let mut mixer = AudioMixer::default();
+        mixer.set_master_volume(50);
+        mixer.streams.push(AppAudioStream {
+            id: 7,
+            app_name: "Game.exe".into(),
+            binary: "wine64".into(),
+            is_windows_app: true,
+            volume_pct: 80,
+            muted: false,
+            corked: false,
+        });
+        assert_eq!(mixer.effective_app_volume(7), Some(40));
+        assert_eq!(mixer.toggle_app_mute(7), Some(true));
+        assert_eq!(mixer.effective_app_volume(7), Some(0));
+        assert!(mixer.set_app_volume(7, 60)); // unmutes
+        assert_eq!(mixer.effective_app_volume(7), Some(30));
+        mixer.toggle_master_mute();
+        assert_eq!(mixer.effective_app_volume(7), Some(0));
+    }
+
+    #[test]
+    fn wpctl_argv_builders_clamp_and_never_use_shell() {
+        assert_eq!(
+            wpctl_set_volume_argv(WpctlTarget::DefaultAudioSink, 150),
+            vec!["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "100%"]
+        );
+        assert_eq!(
+            wpctl_set_mute_argv(WpctlTarget::StreamId(42), true),
+            vec!["wpctl", "set-mute", "42", "1"]
+        );
+    }
+
+    #[test]
+    fn quick_settings_tiles_reflect_toggles() {
+        let mut qs = QuickSettingsState::default();
+        assert!(qs.toggle_night_light());
+        assert!(qs.toggle_do_not_disturb());
+        let tiles = qs.tiles();
+        assert_eq!(tiles.len(), 4);
+        assert_eq!(tiles[2].id, "night-light");
+        assert!(tiles[2].active);
+        assert_eq!(tiles[3].id, "do-not-disturb");
+        assert!(tiles[3].active);
+    }
+}

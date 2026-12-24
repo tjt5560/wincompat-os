@@ -10,7 +10,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::clipboard::RetentionPolicy;
 use crate::geometry::Edge;
+use crate::night_light::{self, ScheduleMode};
 use crate::pinned;
 use crate::search_provider::SearchProvider;
 use crate::theme::Theme;
@@ -35,6 +37,18 @@ pub struct Settings {
     pub search_provider: SearchProvider,
     /// Per-theme default or validated custom local wallpaper path.
     pub wallpaper: WallpaperChoice,
+    /// P7-04: clipboard history retention window (session, 1h, 1d).
+    pub clipboard_retention: RetentionPolicy,
+    /// P7-11: manual night light toggle.
+    pub night_light: bool,
+    /// P7-11: night light warmth in Kelvin (2700..=6500).
+    pub night_light_kelvin: u16,
+    /// P7-11: night light schedule (off, sunset, or HH:MM-HH:MM).
+    pub night_light_schedule: ScheduleMode,
+    /// P7-11: optional automatic light/dark theme switch.
+    pub auto_dark_theme: bool,
+    /// P7-10: quick-settings Do Not Disturb toggle.
+    pub do_not_disturb: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +63,12 @@ impl Default for Settings {
             hide_recent_files: false,
             search_provider: SearchProvider::None,
             wallpaper: WallpaperChoice::ThemeDefault,
+            clipboard_retention: RetentionPolicy::Session,
+            night_light: false,
+            night_light_kelvin: night_light::DEFAULT_NIGHT_KELVIN,
+            night_light_schedule: ScheduleMode::Off,
+            auto_dark_theme: false,
+            do_not_disturb: false,
         }
     }
 }
@@ -72,6 +92,21 @@ impl Settings {
             "wallpaper = {}\n",
             self.wallpaper.to_setting_value()
         ));
+        out.push_str(&format!(
+            "clipboard_retention = {}\n",
+            self.clipboard_retention.to_setting_value()
+        ));
+        out.push_str(&format!("night_light = {}\n", self.night_light));
+        out.push_str(&format!(
+            "night_light_kelvin = {}\n",
+            night_light::clamp_kelvin(self.night_light_kelvin)
+        ));
+        out.push_str(&format!(
+            "night_light_schedule = {}\n",
+            self.night_light_schedule.to_setting_value()
+        ));
+        out.push_str(&format!("auto_dark_theme = {}\n", self.auto_dark_theme));
+        out.push_str(&format!("do_not_disturb = {}\n", self.do_not_disturb));
         out
     }
 }
@@ -166,6 +201,32 @@ pub fn parse_checked(text: &str) -> (Settings, bool) {
             },
             "wallpaper" => match WallpaperChoice::parse_setting(value) {
                 Some(w) => s.wallpaper = w,
+                None => had_invalid = true,
+            },
+            "clipboard_retention" => match RetentionPolicy::from_setting_value(value) {
+                Some(p) => s.clipboard_retention = p,
+                None => had_invalid = true,
+            },
+            "night_light" => match parse_bool(value) {
+                Some(b) => s.night_light = b,
+                None => had_invalid = true,
+            },
+            "night_light_kelvin" => match value.trim().parse::<u16>() {
+                Ok(k) if (night_light::MIN_KELVIN..=night_light::MAX_KELVIN).contains(&k) => {
+                    s.night_light_kelvin = k;
+                }
+                _ => had_invalid = true,
+            },
+            "night_light_schedule" => match ScheduleMode::from_setting_value(value) {
+                Some(m) => s.night_light_schedule = m,
+                None => had_invalid = true,
+            },
+            "auto_dark_theme" => match parse_bool(value) {
+                Some(b) => s.auto_dark_theme = b,
+                None => had_invalid = true,
+            },
+            "do_not_disturb" => match parse_bool(value) {
+                Some(b) => s.do_not_disturb = b,
                 None => had_invalid = true,
             },
             _ => {}
@@ -438,6 +499,15 @@ unknown_key = anything
             hide_recent_files: true,
             search_provider: SearchProvider::Builtin("ddg"),
             wallpaper: WallpaperChoice::Custom(std::path::PathBuf::from("/tmp/example.png")),
+            clipboard_retention: RetentionPolicy::OneHour,
+            night_light: true,
+            night_light_kelvin: 3600,
+            night_light_schedule: ScheduleMode::Custom {
+                start_minute: 21 * 60,
+                end_minute: 7 * 60,
+            },
+            auto_dark_theme: true,
+            do_not_disturb: true,
         };
         assert_eq!(parse(&custom.serialize()), custom);
 

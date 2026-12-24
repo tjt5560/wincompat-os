@@ -11,6 +11,10 @@
 #![forbid(unsafe_code)]
 
 mod apps;
+#[allow(dead_code)]
+mod audio_mixer;
+#[allow(dead_code)]
+mod clipboard;
 mod center;
 mod compat;
 mod compat_report;
@@ -23,6 +27,8 @@ mod install_handoff;
 mod json;
 mod launch;
 mod local_files;
+#[allow(dead_code)]
+mod night_light;
 mod notice;
 mod oobe;
 mod palette;
@@ -1433,6 +1439,7 @@ fn main() -> glib::ExitCode {
             let show_center = args.iter().any(|a| a == "--show-center");
             let show_shortcuts = args.iter().any(|a| a == "--show-shortcuts");
             let snap_picker = args.iter().any(|a| a == "--snap-picker");
+            let clipboard_history = args.iter().any(|a| a == "--clipboard-history");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1445,12 +1452,13 @@ fn main() -> glib::ExitCode {
                         && *a != "--show-center"
                         && *a != "--show-shortcuts"
                         && *a != "--snap-picker"
+                        && *a != "--clipboard-history"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history]"
                 );
                 return glib::ExitCode::from(2);
             }
@@ -1463,6 +1471,7 @@ fn main() -> glib::ExitCode {
                 || show_center
                 || show_shortcuts
                 || snap_picker
+                || clipboard_history
             {
                 if cmd.is_remote() {
                     if toggle {
@@ -1491,6 +1500,9 @@ fn main() -> glib::ExitCode {
                     }
                     if snap_picker {
                         app.activate_action(ACTION_SHOW_SHORTCUTS, None);
+                    }
+                    if clipboard_history {
+                        app.activate_action(ACTION_TOGGLE_START, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }

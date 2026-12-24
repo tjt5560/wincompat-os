@@ -154,6 +154,12 @@ class TestOptionalAiBoundaryAndDefaultsParity(unittest.TestCase):
                 "hide_recent_files",
                 "search_provider",
                 "wallpaper",
+                "clipboard_retention",
+                "night_light",
+                "night_light_kelvin",
+                "night_light_schedule",
+                "auto_dark_theme",
+                "do_not_disturb",
             ],
             "Settings struct must stay free of bundled AI toggles",
         )
