@@ -681,6 +681,32 @@ def main(argv: list[str] | None = None) -> int:
     p_sum.add_argument("--crashes-dir", type=pathlib.Path, default=None)
     p_sum.add_argument("--json", action="store_true")
 
+    p_man = sub.add_parser("manifest", help="Export, validate, or restore metadata-only Windows app setup manifest (P7-38)")
+    p_man.add_argument("--state-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/installed"))
+    p_man.add_argument("--profiles-dir", type=pathlib.Path, default=None)
+    p_man.add_argument("action", choices=("export", "validate", "restore"))
+    p_man.add_argument("manifest_path", nargs="?", type=pathlib.Path, default=None)
+    p_man.add_argument("--output", type=pathlib.Path, default=None)
+    p_man.add_argument("--overwrite", action="store_true")
+    p_man.add_argument("--dry-run", action="store_true")
+
+    p_ctrl = sub.add_parser("controller", help="Manage controller-friendly full-screen game/app launch metadata (P7-36)")
+    p_ctrl.add_argument("--state-root", type=pathlib.Path, default=pathlib.Path("/var/lib/wcos-app/installed"))
+    p_ctrl.add_argument("--profiles-dir", type=pathlib.Path, default=None)
+    p_ctrl.add_argument("--controller-dir", type=pathlib.Path, default=None)
+    p_ctrl.add_argument("action", choices=("show", "set", "reset", "catalog"))
+    p_ctrl.add_argument("app_id", nargs="?", default=None)
+    p_ctrl.add_argument("--fullscreen-mode", choices=("borderless", "exclusive", "windowed"))
+    p_ctrl.add_argument("--controller-profile", choices=("auto", "gamepad", "kb-mouse-emulated", "disabled"))
+    p_ctrl.add_argument("--hud-preset", choices=("inherit", "none", "fps", "full"))
+    p_ctrl.add_argument("--sort-category", choices=("game", "app", "utility"))
+    p_ctrl.add_argument("--visible", choices=("true", "false"))
+    p_ctrl.add_argument("--launch-arg", action="append", default=None)
+    p_ctrl.add_argument("--gpu-tier", default=None)
+    p_ctrl.add_argument("--cache-root", type=pathlib.Path, default=None)
+    p_ctrl.add_argument("--input-dir", type=pathlib.Path, default=pathlib.Path("/dev/input/by-id"))
+    p_ctrl.add_argument("--only-visible", action="store_true")
+
     args = ap.parse_args(argv)
     try:
         if args.cmd == "search":
@@ -913,6 +939,82 @@ def main(argv: list[str] | None = None) -> int:
                     f"shader_cache_bytes={c['shader_cache_bytes']}, recent_crashes={c['recent_crashes']}"
                 )
             return 0
+
+        if args.cmd == "manifest":
+            sm_mod = _load_module(
+                "wcos_setup_manifest",
+                _resolve_companion("setup_manifest.py", "compat/apps/setup_manifest.py"),
+            )
+            if args.action == "export":
+                manifest = sm_mod.export_manifest(
+                    state_root=args.state_root,
+                    profiles_dir=args.profiles_dir,
+                )
+                if args.output is not None:
+                    sm_mod.write_manifest(manifest, args.output)
+                print(json.dumps(manifest, indent=2, sort_keys=True))
+                return 0
+            if args.manifest_path is None:
+                raise ValueError("manifest_path is required for validate/restore")
+            if args.action == "validate":
+                manifest = sm_mod.load_manifest(args.manifest_path)
+                print(json.dumps({"ok": True, "schema": manifest["schema"], "counts": manifest["counts"]}, indent=2))
+                return 0
+            if args.action == "restore":
+                res = sm_mod.restore_manifest(
+                    args.manifest_path,
+                    state_root=args.state_root,
+                    profiles_dir=args.profiles_dir,
+                    overwrite=args.overwrite,
+                    dry_run=args.dry_run,
+                )
+                print(json.dumps(res, indent=2, sort_keys=True))
+                return 0
+
+        if args.cmd == "controller":
+            cl_mod = _load_module(
+                "wcos_controller_launch",
+                _resolve_companion("controller_launch.py", "compat/apps/controller_launch.py"),
+            )
+            cdir = args.controller_dir if args.controller_dir is not None else (args.state_root / "controller")
+            if args.action == "catalog":
+                cat = cl_mod.build_controller_catalog(
+                    state_root=args.state_root,
+                    profiles_dir=args.profiles_dir,
+                    controller_dir=cdir,
+                    cache_root=args.cache_root,
+                    gpu_tier=args.gpu_tier,
+                    input_dir=args.input_dir,
+                    only_visible=args.only_visible,
+                )
+                print(json.dumps(cat, indent=2, sort_keys=True))
+                return 0
+            if not args.app_id:
+                raise ValueError("app_id is required for controller show/set/reset")
+            if args.action == "show":
+                print(json.dumps(cl_mod.load_controller_config(cdir, args.app_id), indent=2, sort_keys=True))
+                return 0
+            if args.action == "set":
+                cfg = cl_mod.load_controller_config(cdir, args.app_id)
+                if args.fullscreen_mode is not None:
+                    cfg["fullscreen_mode"] = args.fullscreen_mode
+                if args.controller_profile is not None:
+                    cfg["controller_profile"] = args.controller_profile
+                if args.hud_preset is not None:
+                    cfg["hud_preset"] = args.hud_preset
+                if args.sort_category is not None:
+                    cfg["sort_category"] = args.sort_category
+                if args.visible is not None:
+                    cfg["show_in_big_screen"] = args.visible == "true"
+                if args.launch_arg is not None:
+                    cfg["launch_args"] = list(args.launch_arg)
+                cl_mod.save_controller_config(cdir, cfg)
+                print(json.dumps(cfg, indent=2, sort_keys=True))
+                return 0
+            if args.action == "reset":
+                removed = cl_mod.delete_controller_config(cdir, args.app_id)
+                print(json.dumps({"app_id": args.app_id, "reset": True, "removed_file": removed}, indent=2))
+                return 0
     except (OSError, ValueError) as exc:
         print(f"compat-cli: {format_plain_error(exc)}", file=sys.stderr)
         return 2

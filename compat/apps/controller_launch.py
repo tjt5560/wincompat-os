@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Phase 7 (P7-36): Controller-friendly full-screen game & app launch metadata helper.
+
+Provides clean-room, offline-first metadata and launch descriptors so Shell's
+controller-friendly full-screen launcher can browse installed Windows apps and
+games, edit per-app gamepad/full-screen settings, and launch them safely through
+`/usr/bin/wcos-open` (never bypassing `wcos-run` or the security scanner).
+
+Schemas:
+- Per-app config: `wcos-controller-app-v1` (atomic `0600`, `O_NOFOLLOW`)
+- Catalog payload: `wcos-controller-launch-v1` (zero network, zero telemetry)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from compat.apps import app_installer, compat_profile  # noqa: E402
+from compat.launcher import profile_bridge  # noqa: E402
+
+APP_SCHEMA_VERSION = "wcos-controller-app-v1"
+CATALOG_SCHEMA_VERSION = "wcos-controller-launch-v1"
+DEFAULT_CONTROLLER_DIR = Path("/var/lib/wcos-app/controller")
+DEFAULT_INPUT_BY_ID_DIR = Path("/dev/input/by-id")
+
+VALID_FULLSCREEN_MODES = ("borderless", "exclusive", "windowed")
+VALID_CONTROLLER_PROFILES = ("auto", "gamepad", "kb-mouse-emulated", "disabled")
+VALID_HUD_PRESETS = ("inherit", "none", "fps", "full")
+VALID_SORT_CATEGORIES = ("game", "app", "utility")
+SUPPORTED_HID_DRIVERS = ("xpad", "hid-playstation", "hid-nintendo", "generic-hid")
+
+MAX_CONFIG_BYTES = 32 * 1024
+MAX_LAUNCH_ARGS = 16
+MAX_ARG_LEN = 128
+FORBIDDEN_PATH_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+NAVIGATION_HINTS = {
+    "confirm": "A / Cross — Launch selected app",
+    "back": "B / Circle — Back",
+    "profile": "X / Square — Per-app graphics & controller settings",
+    "search": "Y / Triangle — Filter library",
+    "exit_fullscreen": "Menu / Options — Return to desktop",
+}
+
+
+class ControllerLaunchError(ValueError):
+    """Raised when controller launch metadata or paths fail validation."""
+
+    def __init__(self, message: str, code: str = "controller-launch-error") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _assert_safe_storage_path(path: Path) -> Path:
+    raw = str(path)
+    for prefix in FORBIDDEN_PATH_PREFIXES:
+        if raw == prefix.rstrip("/") or raw.startswith(prefix):
+            raise ControllerLaunchError(f"forbidden system path: {path}", code="forbidden-path")
+    if path.is_symlink():
+        raise ControllerLaunchError(f"refusing symlink path: {path}", code="symlink-refused")
+    return path
+
+
+def default_controller_config(app_id: str) -> dict[str, Any]:
+    try:
+        app_id = compat_profile.validate_app_id(app_id)
+    except compat_profile.ProfileError as exc:
+        raise ControllerLaunchError(str(exc), code="invalid-app-id") from exc
+    return {
+        "schema": APP_SCHEMA_VERSION,
+        "app_id": app_id,
+        "show_in_big_screen": True,
+        "fullscreen_mode": "borderless",
+        "controller_profile": "auto",
+        "supported_hid_drivers": list(SUPPORTED_HID_DRIVERS),
+        "hud_preset": "inherit",
+        "sort_category": "app",
+        "launch_args": [],
+    }
+
+
+def validate_controller_config(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ControllerLaunchError("controller config must be a JSON object", code="invalid-config")
+    if data.get("schema") != APP_SCHEMA_VERSION:
+        raise ControllerLaunchError(
+            f"unsupported controller config schema {data.get('schema')!r}; expected {APP_SCHEMA_VERSION!r}",
+            code="unsupported-schema",
+        )
+    try:
+        app_id = compat_profile.validate_app_id(data.get("app_id", ""))
+    except compat_profile.ProfileError as exc:
+        raise ControllerLaunchError(str(exc), code="invalid-app-id") from exc
+
+    show_in_big_screen = data.get("show_in_big_screen", True)
+    if not isinstance(show_in_big_screen, bool):
+        raise ControllerLaunchError("show_in_big_screen must be boolean", code="invalid-field")
+
+    fullscreen_mode = data.get("fullscreen_mode", "borderless")
+    if fullscreen_mode not in VALID_FULLSCREEN_MODES:
+        raise ControllerLaunchError(
+            f"invalid fullscreen_mode {fullscreen_mode!r}; expected one of {VALID_FULLSCREEN_MODES}",
+            code="invalid-field",
+        )
+
+    controller_profile = data.get("controller_profile", "auto")
+    if controller_profile not in VALID_CONTROLLER_PROFILES:
+        raise ControllerLaunchError(
+            f"invalid controller_profile {controller_profile!r}; expected one of {VALID_CONTROLLER_PROFILES}",
+            code="invalid-field",
+        )
+
+    raw_drivers = data.get("supported_hid_drivers", list(SUPPORTED_HID_DRIVERS))
+    if not isinstance(raw_drivers, list) or not raw_drivers:
+        raise ControllerLaunchError("supported_hid_drivers must be a non-empty list", code="invalid-field")
+    drivers: list[str] = []
+    for drv in raw_drivers:
+        if not isinstance(drv, str) or drv not in SUPPORTED_HID_DRIVERS:
+            raise ControllerLaunchError(
+                f"unsupported HID driver {drv!r}; expected subset of {SUPPORTED_HID_DRIVERS}",
+                code="invalid-field",
+            )
+        if drv not in drivers:
+            drivers.append(drv)
+
+    hud_preset = data.get("hud_preset", "inherit")
+    if hud_preset not in VALID_HUD_PRESETS:
+        raise ControllerLaunchError(
+            f"invalid hud_preset {hud_preset!r}; expected one of {VALID_HUD_PRESETS}",
+            code="invalid-field",
+        )
+
+    sort_category = data.get("sort_category", "app")
+    if sort_category not in VALID_SORT_CATEGORIES:
+        raise ControllerLaunchError(
+            f"invalid sort_category {sort_category!r}; expected one of {VALID_SORT_CATEGORIES}",
+            code="invalid-field",
+        )
+
+    raw_args = data.get("launch_args", [])
+    if not isinstance(raw_args, list) or len(raw_args) > MAX_LAUNCH_ARGS:
+        raise ControllerLaunchError(
+            f"launch_args must be a list of <= {MAX_LAUNCH_ARGS} strings",
+            code="invalid-field",
+        )
+    launch_args: list[str] = []
+    for arg in raw_args:
+        if not isinstance(arg, str) or not arg or len(arg) > MAX_ARG_LEN:
+            raise ControllerLaunchError(
+                f"each launch arg must be a non-empty string <= {MAX_ARG_LEN} chars",
+                code="invalid-field",
+            )
+        if any(ord(c) < 32 or ord(c) == 127 for c in arg):
+            raise ControllerLaunchError("control characters are forbidden in launch_args", code="invalid-field")
+        launch_args.append(arg)
+
+    return {
+        "schema": APP_SCHEMA_VERSION,
+        "app_id": app_id,
+        "show_in_big_screen": show_in_big_screen,
+        "fullscreen_mode": fullscreen_mode,
+        "controller_profile": controller_profile,
+        "supported_hid_drivers": drivers,
+        "hud_preset": hud_preset,
+        "sort_category": sort_category,
+        "launch_args": launch_args,
+    }
+
+
+def config_path(controller_dir: Path, app_id: str) -> Path:
+    _assert_safe_storage_path(controller_dir)
+    try:
+        app_id = compat_profile.validate_app_id(app_id)
+    except compat_profile.ProfileError as exc:
+        raise ControllerLaunchError(str(exc), code="invalid-app-id") from exc
+    return controller_dir / f"{app_id}.json"
+
+
+def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
+    path = config_path(controller_dir, app_id)
+    if not path.exists():
+        return default_controller_config(app_id)
+    _assert_safe_storage_path(path)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ControllerLaunchError(f"config is not a regular file: {path}", code="not-regular-file")
+        if st.st_size > MAX_CONFIG_BYTES:
+            raise ControllerLaunchError(f"config exceeds {MAX_CONFIG_BYTES} bytes: {path}", code="too-large")
+        raw = os.read(fd, MAX_CONFIG_BYTES + 1).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ControllerLaunchError(f"config is not valid UTF-8: {exc}", code="invalid-utf8") from exc
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ControllerLaunchError(f"config is not valid JSON: {exc}", code="invalid-json") from exc
+    validated = validate_controller_config(data)
+    if validated["app_id"] != app_id:
+        raise ControllerLaunchError(
+            f"config app_id {validated['app_id']!r} != requested {app_id!r}",
+            code="app-id-mismatch",
+        )
+    return validated
+
+
+def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path:
+    validated = validate_controller_config(config)
+    _assert_safe_storage_path(controller_dir)
+    controller_dir.mkdir(parents=True, exist_ok=True)
+    if controller_dir.is_symlink():
+        raise ControllerLaunchError(f"refusing symlink directory: {controller_dir}", code="symlink-refused")
+
+    target = config_path(controller_dir, validated["app_id"])
+    if target.is_symlink():
+        raise ControllerLaunchError(f"refusing symlink config: {target}", code="symlink-refused")
+
+    text = json.dumps(validated, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-ctrl-", suffix=".tmp", dir=str(controller_dir))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(target))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def delete_controller_config(controller_dir: Path, app_id: str) -> bool:
+    path = config_path(controller_dir, app_id)
+    if not path.exists():
+        return False
+    _assert_safe_storage_path(path)
+    path.unlink()
+    return True
+
+
+def _classify_controller_driver(name: str) -> str:
+    low = name.lower()
+    if any(tok in low for tok in ("xbox", "x-box", "xpad", "microsoft_controller", "360_controller")):
+        return "xpad"
+    if any(tok in low for tok in ("dualsense", "dualshock", "sony", "playstation", "ps4", "ps5")):
+        return "hid-playstation"
+    if any(tok in low for tok in ("nintendo", "switch", "joy-con", "joycon", "pro_controller")):
+        return "hid-nintendo"
+    return "generic-hid"
+
+
+def probe_connected_controllers(input_dir: Path = DEFAULT_INPUT_BY_ID_DIR) -> list[dict[str, str]]:
+    """Read-only directory scan for connected gamepad/joystick nodes (never opens devices)."""
+    if not input_dir.exists() or not input_dir.is_dir():
+        return []
+    found: list[dict[str, str]] = []
+    try:
+        entries = sorted(os.scandir(str(input_dir)), key=lambda e: e.name)
+    except OSError:
+        return []
+    for entry in entries:
+        low = entry.name.lower()
+        if not (low.endswith("-event-joystick") or low.endswith("-joystick") or "gamepad" in low):
+            continue
+        found.append(
+            {
+                "device_name": entry.name,
+                "driver_hint": _classify_controller_driver(entry.name),
+            }
+        )
+    return found
+
+
+def build_controller_catalog(
+    *,
+    state_root: Path = app_installer.DEFAULT_STATE_ROOT,
+    profiles_dir: Path | None = None,
+    controller_dir: Path | None = None,
+    cache_root: Path | None = None,
+    gpu_tier: str | None = None,
+    hwcheck_path: Path = profile_bridge.DEFAULT_HWCHECK_PATH,
+    input_dir: Path = DEFAULT_INPUT_BY_ID_DIR,
+    only_visible: bool = False,
+) -> dict[str, Any]:
+    """Build the controller-friendly full-screen launch catalog (`wcos-controller-launch-v1`)."""
+    _assert_safe_storage_path(state_root)
+    pdir = profiles_dir if profiles_dir is not None else (state_root / "profiles")
+    cdir = controller_dir if controller_dir is not None else (state_root / "controller")
+    _assert_safe_storage_path(pdir)
+    _assert_safe_storage_path(cdir)
+
+    installed = app_installer.list_apps(state_root=state_root)
+    detected = probe_connected_controllers(input_dir=input_dir)
+    resolved_tier = gpu_tier if gpu_tier is not None else profile_bridge.read_hwcheck_tier(hwcheck_path)
+
+    category_order = {"game": 0, "app": 1, "utility": 2}
+    items: list[dict[str, Any]] = []
+    for rec in installed:
+        app_id = rec["app_id"]
+        ctrl = load_controller_config(cdir, app_id)
+        if only_visible and not ctrl["show_in_big_screen"]:
+            continue
+
+        bridge = profile_bridge.build_launch_plan(
+            app_id=app_id,
+            profiles_dir=pdir,
+            gpu_tier=resolved_tier,
+            hwcheck_path=hwcheck_path,
+            cache_root=cache_root if cache_root is not None else Path("/var/lib/wcos-app/shader-cache"),
+            ensure_cache_dirs=False,
+        )
+        effective_hud = (
+            bridge["profile"]["hud_overlay"]
+            if ctrl["hud_preset"] == "inherit"
+            else ctrl["hud_preset"]
+        )
+        launch_env = dict(bridge["env"])
+        launch_env["WCOS_FULLSCREEN_MODE"] = ctrl["fullscreen_mode"]
+        launch_env["WCOS_CONTROLLER_PROFILE"] = ctrl["controller_profile"]
+        if effective_hud == "none":
+            launch_env.pop("MANGOHUD", None)
+            launch_env.pop("MANGOHUD_CONFIG", None)
+        elif effective_hud == "fps":
+            launch_env["MANGOHUD"] = "1"
+            launch_env["MANGOHUD_CONFIG"] = "fps_only,no_display=0"
+        elif effective_hud == "full":
+            launch_env["MANGOHUD"] = "1"
+            launch_env["MANGOHUD_CONFIG"] = "fps,frametime,cpu_stats,gpu_stats"
+
+        launch_argv = ["/usr/bin/wcos-open", "start", app_id, *ctrl["launch_args"]]
+
+        items.append(
+            {
+                "app_id": app_id,
+                "display_name": rec["display_name"],
+                "arch": rec["arch"],
+                "sort_category": ctrl["sort_category"],
+                "show_in_big_screen": ctrl["show_in_big_screen"],
+                "fullscreen_mode": ctrl["fullscreen_mode"],
+                "controller_profile": ctrl["controller_profile"],
+                "supported_hid_drivers": ctrl["supported_hid_drivers"],
+                "effective_hud": effective_hud,
+                "d3d_backend": bridge["profile"]["d3d_backend"],
+                "launch_via": "/usr/bin/wcos-open",
+                "scanner_enforced": True,
+                "launch_argv": launch_argv,
+                "env": launch_env,
+            }
+        )
+
+    items.sort(key=lambda it: (category_order.get(it["sort_category"], 9), it["display_name"].lower(), it["app_id"]))
+    return {
+        "schema": CATALOG_SCHEMA_VERSION,
+        "offline_only": True,
+        "telemetry_enabled": False,
+        "gpu_tier": resolved_tier,
+        "hid_drivers_supported": list(SUPPORTED_HID_DRIVERS),
+        "detected_controllers": detected,
+        "navigation_hints": dict(NAVIGATION_HINTS),
+        "counts": {
+            "items": len(items),
+            "detected_controllers": len(detected),
+        },
+        "items": items,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="WCOS controller-friendly full-screen game/app launch metadata helper (P7-36, offline-only)."
+    )
+    ap.add_argument("--state-root", type=Path, default=app_installer.DEFAULT_STATE_ROOT)
+    ap.add_argument("--profiles-dir", type=Path, default=None)
+    ap.add_argument("--controller-dir", type=Path, default=None)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_show = sub.add_parser("show", help="Show controller launch metadata for an app")
+    p_show.add_argument("app_id")
+
+    p_set = sub.add_parser("set", help="Update per-app controller & full-screen launch metadata")
+    p_set.add_argument("app_id")
+    p_set.add_argument("--fullscreen-mode", choices=VALID_FULLSCREEN_MODES)
+    p_set.add_argument("--controller-profile", choices=VALID_CONTROLLER_PROFILES)
+    p_set.add_argument("--hud-preset", choices=VALID_HUD_PRESETS)
+    p_set.add_argument("--sort-category", choices=VALID_SORT_CATEGORIES)
+    p_set.add_argument("--visible", choices=("true", "false"))
+    p_set.add_argument("--launch-arg", action="append", default=None, help="Repeatable safe launch arg (replaces list)")
+
+    p_reset = sub.add_parser("reset", help="Reset per-app controller metadata to defaults")
+    p_reset.add_argument("app_id")
+
+    p_cat = sub.add_parser("catalog", help="Build full-screen controller launch catalog JSON")
+    p_cat.add_argument("--gpu-tier", default=None)
+    p_cat.add_argument("--hwcheck", type=Path, default=profile_bridge.DEFAULT_HWCHECK_PATH)
+    p_cat.add_argument("--cache-root", type=Path, default=None)
+    p_cat.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_BY_ID_DIR)
+    p_cat.add_argument("--only-visible", action="store_true")
+
+    args = ap.parse_args(argv)
+    cdir = args.controller_dir if args.controller_dir is not None else (args.state_root / "controller")
+    try:
+        if args.cmd == "show":
+            print(json.dumps(load_controller_config(cdir, args.app_id), indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "set":
+            cfg = load_controller_config(cdir, args.app_id)
+            if args.fullscreen_mode is not None:
+                cfg["fullscreen_mode"] = args.fullscreen_mode
+            if args.controller_profile is not None:
+                cfg["controller_profile"] = args.controller_profile
+            if args.hud_preset is not None:
+                cfg["hud_preset"] = args.hud_preset
+            if args.sort_category is not None:
+                cfg["sort_category"] = args.sort_category
+            if args.visible is not None:
+                cfg["show_in_big_screen"] = args.visible == "true"
+            if args.launch_arg is not None:
+                cfg["launch_args"] = list(args.launch_arg)
+            save_controller_config(cdir, cfg)
+            print(json.dumps(cfg, indent=2, sort_keys=True))
+            return 0
+        if args.cmd == "reset":
+            deleted = delete_controller_config(cdir, args.app_id)
+            print(json.dumps({"app_id": args.app_id, "reset": True, "removed_file": deleted}, indent=2))
+            return 0
+        if args.cmd == "catalog":
+            cat = build_controller_catalog(
+                state_root=args.state_root,
+                profiles_dir=args.profiles_dir,
+                controller_dir=cdir,
+                cache_root=args.cache_root,
+                gpu_tier=args.gpu_tier,
+                hwcheck_path=args.hwcheck,
+                input_dir=args.input_dir,
+                only_visible=args.only_visible,
+            )
+            print(json.dumps(cat, indent=2, sort_keys=True))
+            return 0
+    except (
+        ControllerLaunchError,
+        app_installer.InstallError,
+        compat_profile.ProfileError,
+        profile_bridge.BridgeError,
+        OSError,
+    ) as exc:
+        print(f"controller-launch: error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
