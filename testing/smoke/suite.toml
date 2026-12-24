@@ -2795,3 +2795,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 6 unit/contract guard for wine-boot-test.sh, wcos-wine-tests.sh, and wcos-guest-init (kernel/systemd-image/tests/test_wine_boot_guest_init_and_tests_unit.py).
+[[test]]
+name = "kernel.wine-boot-guest-init-and-tests-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_wine_boot_guest_init_and_tests_unit.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 unit/contract guard for launch-scan standins, win32.h, and PE fixtures (compat/launcher/tests/test_launchscan_standins_and_peloader_fixtures_unit.py).
+[[test]]
+name = "compat.launchscan-standins-peloader-fixtures-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launchscan_standins_and_peloader_fixtures_unit.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 unit/contract guard for security/rust-verifier/src/json.rs (security/scanner-proto/tests/test_rust_verifier_json_contract.py).
+[[test]]
+name = "security.rust-verifier-json-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_rust_verifier_json_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 unit/contract guard for org.wcos.Explorer.desktop and shell/mockup/{shell.css,shell.js} (shell/native/tests/test_explorer_desktop_and_mockup_assets_contract.py).
+[[test]]
+name = "shell.native.explorer-desktop-and-mockup-assets-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_explorer_desktop_and_mockup_assets_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

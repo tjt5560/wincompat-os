@@ -50,6 +50,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.child-start-regression-signoff-parity-unit",
         "compat.m1-peloader-adr0002-parity-unit",
         "compat.guest-desktop-installer-gate-child-start-unit",
+        "compat.launchscan-standins-peloader-fixtures-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -70,6 +71,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.systemd-image-older-hw-docs-parity-unit",
         "kernel.m1-and-subarea-docs-parity-unit",
         "kernel.boot-scripts-stall-watch-open-hook-unit",
+        "kernel.wine-boot-guest-init-and-tests-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -83,6 +85,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.docs-verdict-format-parity-unit",
         "security.m1-rust-verifier-firewall-decisions-parity-unit",
         "security.phase1-fw-unit-fuzz-manifest-guest-verifiers-contract-unit",
+        "security.rust-verifier-json-contract-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -102,6 +105,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.readmes-notices-spike-parity-unit",
         "shell.native.m1-adr0003-ux-decisions-parity-unit",
         "shell.native.tooling-and-native-modules-contract-unit",
+        "shell.native.explorer-desktop-and-mockup-assets-contract-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
