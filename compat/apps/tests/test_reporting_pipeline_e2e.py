@@ -160,7 +160,9 @@ class ReportingPipelineE2ETests(unittest.TestCase):
             self.assertEqual(triage_data["counts"]["new_regression"], 0)
             self.assertEqual(triage_data["counts"]["unknown_app"], 0)
 
-            # 4. Feed triage JSON directly into Phase 6 Exit 4 checker
+            # 4. Feed triage JSON (with tester desktop-reached attestation) into Phase 6 Exit 4 checker
+            triage_data["outside_tester_desktop_reached"] = True
+            triage_json.write_text(json.dumps(triage_data, indent=2) + "\n", encoding="utf-8")
             exit4 = p6.check_exit4_tester_feedback(REPO_ROOT, triage_json, dry_run=False)
             self.assertTrue(exit4["passed"], exit4)
 

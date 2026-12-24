@@ -77,7 +77,7 @@ Returned by `controller catalog`:
 - `offline_only`: `true`, `telemetry_enabled`: `false`
 - `gpu_tier`: resolved from `--gpu-tier` or `/run/wcos-hwcheck.json` (`Full`, `virtual-kms`, `virtual-basic`, `Unsupported`)
 - `hid_drivers_supported`: `["xpad", "hid-playstation", "hid-nintendo", "generic-hid"]`
-- `detected_controllers`: read-only `os.scandir` listing of joystick/gamepad entries under `input_dir` (default `/dev/input/by-id`); **never** opens device nodes directly
+- `detected_controllers`: read-only `os.scandir` listing of `{"device_name": "<entry>", "driver_hint": "<driver>"}` objects for joystick/gamepad entries under `input_dir` (default `/dev/input/by-id`); **never** opens device nodes directly
 - `navigation_hints`: clean-room gamepad action map (`confirm`, `back`, `profile`, `search`, `exit_fullscreen`)
 - `items`: sorted by `sort_category` (`game` -> `app` -> `utility`), then `display_name`, then `app_id`; each item contains:
   - `app_id`, `display_name`, `arch`, `sort_category`, `show_in_big_screen`, `fullscreen_mode`, `controller_profile`, `supported_hid_drivers`, `effective_hud`, `d3d_backend`
