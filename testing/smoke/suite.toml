@@ -3035,3 +3035,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for testing/smoke/corpus/{criterion2.txt,signoff-image.txt} and testing/regression/RUN_*.md evidence integrity (testing/phase6/tests/test_smoke_corpus_and_regression_evidence_contract.py).
+[[test]]
+name = "testing.phase6.smoke-corpus-and-regression-evidence-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_smoke_corpus_and_regression_evidence_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for WINE_INTEGRATION.md, WINE_BRINGUP.md, WINE_WAYLAND_READINESS.md, and compat/ script parity (compat/apps/tests/test_wine_docs_and_integration_parity_contract.py).
+[[test]]
+name = "compat.wine-docs-and-integration-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_wine_docs_and_integration_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for all 9 security/rust-verifier/fuzz/corpus/fuzz_manifest/ seed fixtures (security/scanner-proto/tests/test_rust_verifier_fuzz_corpus_contract.py).
+[[test]]
+name = "security.rust-verifier-fuzz-corpus-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_rust_verifier_fuzz_corpus_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for PHASE6_PERF_BUDGET.md, THEME_AUTHORING.md, shell/M1_SPEC.md, and live Rust/Cargo.lock parity (shell/native/tests/test_shell_docs_perf_budget_and_theme_authoring_contract.py).
+[[test]]
+name = "shell.native.docs-perf-budget-and-theme-authoring-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_docs_perf_budget_and_theme_authoring_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 contract guard for remaining boot console, initrd-line, no-stale-ko, and wine-prefix-template tests (kernel/boot/tests/test_boot_console_initrd_and_prefix_template_contract.py).
+[[test]]
+name = "kernel.boot-console-initrd-and-prefix-template-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_console_initrd_and_prefix_template_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
