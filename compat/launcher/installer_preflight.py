@@ -738,10 +738,237 @@ def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
         os.close(fd)
 
 
+
+RECOVERY_SCHEMA = "wcos-launcher-recovery-v1"
+
+# Plain-language one-action recovery catalog (FUTURE_STRUCTURE.md Areas 3 & 5).
+# Zero jargon, zero network calls, strictly offline, fail-closed on blocked/unsafe files.
+LAUNCHER_RECOVERY_ACTIONS: dict[str, dict[str, Any]] = {
+    "unsafe-path": {
+        "headline": "This file location cannot be opened",
+        "explanation": "The selected path is not a safe personal or program file.",
+        "action_label": "Choose a file in your folders",
+        "action_step": "Open Files and choose a Windows .exe inside your Documents or Downloads folder.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "missing": {
+        "headline": "File not found",
+        "explanation": "WCOS could not find that file at the location you chose.",
+        "action_label": "Choose another file",
+        "action_step": "Check that the file was not moved or renamed, then select it again.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "unreadable": {
+        "headline": "Could not read this file",
+        "explanation": "WCOS does not have permission to open this file right now.",
+        "action_label": "Check file permissions",
+        "action_step": "Make sure the file is readable by your account and try opening it again.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "symlink": {
+        "headline": "Shortcuts and links are not launched directly",
+        "explanation": "For safety, WCOS only scans and runs the real program file instead of a link.",
+        "action_label": "Choose the original file",
+        "action_step": "Open the folder containing the real .exe file and launch it directly.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "not-regular": {
+        "headline": "This item is not a Windows program",
+        "explanation": "You selected a folder or system item instead of a regular program file.",
+        "action_label": "Choose a .exe file",
+        "action_step": "Open the folder and pick a regular Windows .exe file to launch.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "empty": {
+        "headline": "This file is empty or incomplete",
+        "explanation": "The file has no program data, which usually means a download was cut short.",
+        "action_label": "Re-download the program",
+        "action_step": "Download a fresh copy of the Windows .exe and verify its checksum before opening it.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "msi-unsupported": {
+        "headline": "MSI installer packages are not supported yet",
+        "explanation": "WCOS blocks .msi packages until full package scanning is available.",
+        "action_label": "Choose a portable .exe",
+        "action_step": "Download the portable ZIP or standalone .exe version of this app instead of the .msi installer.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "not-mz": {
+        "headline": "This file is not a Windows program",
+        "explanation": "The file format does not match a Windows executable.",
+        "action_label": "Verify the file",
+        "action_step": "Check that you selected the right .exe file and that the download finished cleanly.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "truncated": {
+        "headline": "This Windows program file is incomplete",
+        "explanation": "Part of the program file is missing, so WCOS cannot inspect or launch it safely.",
+        "action_label": "Re-download the program",
+        "action_step": "Download a fresh copy of the .exe and check its SHA-256 hash before trying again.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "not-pe": {
+        "headline": "This file is not a Windows program",
+        "explanation": "The file does not contain a valid Windows program header.",
+        "action_label": "Choose a Windows .exe",
+        "action_step": "Select a standalone Windows .exe file rather than a document or archive.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "malformed": {
+        "headline": "This Windows program file appears damaged",
+        "explanation": "WCOS stopped before launching because the program structure could not be verified safely.",
+        "action_label": "Re-download the program",
+        "action_step": "Replace the file with a clean copy from the official source before opening it again.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "scanner-blocked": {
+        "headline": "Blocked by WCOS security scanner",
+        "explanation": "The local security scanner blocked this file and keeps it blocked to protect your system.",
+        "action_label": "Open Security Status",
+        "action_step": "Open Security Status to review why the file was blocked; blocked files cannot be bypassed.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "desktop-unavailable": {
+        "headline": "Desktop display is not ready",
+        "explanation": "WCOS could not connect the app window to the desktop display safely.",
+        "action_label": "Return to desktop and retry",
+        "action_step": "Launch the program from the WCOS desktop session instead of an external terminal.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "GAP-001": {
+        "headline": "Missing language runtime needed by this Qt6 app",
+        "explanation": "This newer Qt6 app needs Windows language libraries that are not yet included in WCOS.",
+        "action_label": "Use a portable Qt5 version",
+        "action_step": "Try a Qt5 or portable build (such as KeePassXC 2.7.12 Portable in Compatibility Center).",
+        "allow_try_anyway": False,
+        "recommended_alt_id": "keepassxc-portable-2.7.12",
+    },
+    "GAP-003": {
+        "headline": "Needs Visual C++ helper libraries beside the app",
+        "explanation": "This app expects Visual C++ runtime files that WCOS does not download automatically offline.",
+        "action_label": "Use a self-contained portable ZIP",
+        "action_step": "Choose a portable ZIP that keeps its helper DLLs in the same folder as the .exe.",
+        "allow_try_anyway": True,
+        "recommended_alt_id": None,
+    },
+    "GAP-004": {
+        "headline": "Requires a .NET runtime not included offline",
+        "explanation": "This app depends on .NET, and WCOS keeps offline launches free of automatic runtime downloads.",
+        "action_label": "Open Compatibility Center",
+        "action_step": "Use a self-contained portable build or pick a verified working alternative in Compatibility Center.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "GAP-005": {
+        "headline": "Requires Microsoft Edge WebView2",
+        "explanation": "This app relies on WebView2, which is not included on WCOS and cannot be downloaded offline.",
+        "action_label": "Open Compatibility Center",
+        "action_step": "Use a standalone desktop build without WebView2 or choose a verified working alternative.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+    "GAP-006": {
+        "headline": "Requires a Direct3D 12 graphics card",
+        "explanation": "This app needs hardware graphics support and will not run on basic software displays.",
+        "action_label": "Switch to a lower graphics mode",
+        "action_step": "Use the app's Direct3D 11, OpenGL, or software-rendering option, or run on a machine with full graphics.",
+        "allow_try_anyway": True,
+        "recommended_alt_id": None,
+    },
+    "GAP-007": {
+        "headline": "Windows kernel drivers and anti-cheat are not supported",
+        "explanation": "Programs that install Windows system drivers or kernel anti-cheat cannot run on WCOS.",
+        "action_label": "Open Compatibility Center",
+        "action_step": "Choose a regular desktop app or a verified working alternative in Compatibility Center.",
+        "allow_try_anyway": False,
+        "recommended_alt_id": None,
+    },
+}
+
+
+def _resolve_verified_alternative(
+    tested_apps: list[dict[str, Any]] | None,
+    candidate_id: str | None,
+    fallback_name: str | None = None,
+) -> dict[str, Any] | None:
+    """Return an alternative ONLY when it is verified Works in tested_apps (compat_center.json)."""
+    if not tested_apps or not isinstance(candidate_id, str) or not candidate_id:
+        return None
+    for candidate in tested_apps:
+        if (
+            isinstance(candidate, dict)
+            and candidate.get("id") == candidate_id
+            and candidate.get("status") in ("works", "passes-in-guest", "verified")
+        ):
+            return {
+                "id": candidate["id"],
+                "name": candidate.get("name", fallback_name or candidate_id),
+                "status": candidate.get("status"),
+            }
+    return None
+
+
+def build_recovery_guidance(
+    code_or_gap_id: str,
+    *,
+    tested_apps: list[dict[str, Any]] | None = None,
+    app: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Map any launcher error code or known-gap ID to one plain-language action and verified alternative."""
+    key = str(code_or_gap_id or "").strip()
+    entry = LAUNCHER_RECOVERY_ACTIONS.get(key)
+    if entry is None:
+        entry = {
+            "headline": "Could not open this Windows program",
+            "explanation": "WCOS could not verify this file for launching.",
+            "action_label": "Open Compatibility Center",
+            "action_step": "Check the file and browse verified working apps in Compatibility Center.",
+            "allow_try_anyway": False,
+            "recommended_alt_id": None,
+        }
+
+    verified_alt = None
+    if app and isinstance(app.get("alternative"), dict):
+        alt_ref = app["alternative"]
+        verified_alt = _resolve_verified_alternative(
+            tested_apps,
+            alt_ref.get("id") if isinstance(alt_ref.get("id"), str) else None,
+            alt_ref.get("name") if isinstance(alt_ref.get("name"), str) else None,
+        )
+    if verified_alt is None and entry.get("recommended_alt_id"):
+        verified_alt = _resolve_verified_alternative(tested_apps, entry["recommended_alt_id"])
+
+    return {
+        "schema": RECOVERY_SCHEMA,
+        "code": key or "unknown",
+        "headline": entry["headline"],
+        "explanation": entry["explanation"],
+        "action_label": entry["action_label"],
+        "action_step": entry["action_step"],
+        "allow_try_anyway": bool(entry["allow_try_anyway"]),
+        "verified_alternative": verified_alt,
+        "offline_only": True,
+    }
+
+
 def build_graceful_prompt(
     preflight: dict[str, Any],
     app: dict[str, Any] | None = None,
     tested_apps: list[dict[str, Any]] | None = None,
+    known_gaps: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build Compatibility Center graceful-alternative prompt metadata from preflight + tested apps.
 
@@ -751,16 +978,23 @@ def build_graceful_prompt(
     alt_entry = None
     if app and isinstance(app.get("alternative"), dict):
         alt_ref = app["alternative"]
-        alt_id = alt_ref.get("id")
-        if tested_apps and isinstance(alt_id, str):
-            for candidate in tested_apps:
-                if candidate.get("id") == alt_id and candidate.get("status") in ("works", "passes-in-guest", "verified"):
-                    alt_entry = {
-                        "id": candidate["id"],
-                        "name": candidate.get("name", alt_ref.get("name", alt_id)),
-                        "status": candidate.get("status"),
-                    }
-                    break
+        alt_entry = _resolve_verified_alternative(
+            tested_apps,
+            alt_ref.get("id") if isinstance(alt_ref.get("id"), str) else None,
+            alt_ref.get("name") if isinstance(alt_ref.get("name"), str) else None,
+        )
+
+    recovery: dict[str, Any] | None = None
+    if known_gaps:
+        first_gap_id = str(known_gaps[0].get("gap_id", ""))
+        if first_gap_id:
+            recovery = build_recovery_guidance(first_gap_id, tested_apps=tested_apps, app=app)
+    elif preflight.get("code") in LAUNCHER_RECOVERY_ACTIONS:
+        recovery = build_recovery_guidance(str(preflight["code"]), tested_apps=tested_apps, app=app)
+
+    if alt_entry is None and recovery is not None and recovery.get("verified_alternative"):
+        alt_entry = recovery["verified_alternative"]
+
     return {
         "schema": SCHEMA,
         "installer_kind": preflight["installer_kind"],
@@ -771,8 +1005,8 @@ def build_graceful_prompt(
         "code": preflight["code"],
         "guidance": preflight["message"],
         "tested_alternative": alt_entry,
+        "recovery": recovery,
     }
-
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Offline bounded Windows installer preflight classifier.")

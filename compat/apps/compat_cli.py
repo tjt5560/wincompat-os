@@ -300,7 +300,6 @@ def check_file(
 
     ip = _load_module("installer_preflight", _resolve_companion("installer_preflight.py", "compat/launcher/installer_preflight.py"))
     preflight = ip.classify_installer(str(file_path))
-    prompt = ip.build_graceful_prompt(preflight, matched_app, apps)
 
     is_msi = (
         preflight.get("installer_kind") == "msi"
@@ -317,6 +316,12 @@ def check_file(
     import_preflight: dict[str, Any] = {"ok": True, "parse_status": "skipped", "imports": [], "known_gaps": []}
     if not is_msi and not is_unsupported_non_pe and hasattr(ip, "inspect_pe_known_gaps"):
         import_preflight = ip.inspect_pe_known_gaps(str(file_path))
+    prompt = ip.build_graceful_prompt(
+        preflight,
+        matched_app,
+        apps,
+        known_gaps=import_preflight.get("known_gaps", []),
+    )
 
     return {
         "ok": True,

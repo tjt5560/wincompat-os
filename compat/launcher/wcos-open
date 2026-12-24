@@ -214,7 +214,12 @@ def start(exe, args, anyway, now=time.time):
             if app["status"] in ASK and not anyway and not mine.get("muted") and mine.get("asked") != app["status"]:
                 pf_mod = _load_preflight()
                 pf = pf_mod.classify_installer(exe)
-                emit("ask", app=app, preflight=pf_mod.build_graceful_prompt(pf, app, apps))
+                pe_gaps = None
+                if pf.get("ok") and pf.get("code") not in ("msi-unsupported", "not-mz"):
+                    pe_res = pf_mod.inspect_pe_known_gaps(exe)
+                    if pe_res.get("ok"):
+                        pe_gaps = pe_res.get("known_gaps")
+                emit("ask", app=app, preflight=pf_mod.build_graceful_prompt(pf, app, apps, known_gaps=pe_gaps))
                 return 0
             if anyway:
                 mine["asked"] = app["status"]
@@ -287,7 +292,12 @@ def status(exe, now=time.time):
     d3d_info = {k: v for k, v in d3d_sel.items() if k != "env"}
     pf_mod = _load_preflight()
     pf = pf_mod.classify_installer(exe)
-    preflight_info = pf_mod.build_graceful_prompt(pf, app, apps)
+    pe_gaps = None
+    if pf.get("ok") and pf.get("code") not in ("msi-unsupported", "not-mz"):
+        pe_res = pf_mod.inspect_pe_known_gaps(exe)
+        if pe_res.get("ok"):
+            pe_gaps = pe_res.get("known_gaps")
+    preflight_info = pf_mod.build_graceful_prompt(pf, app, apps, known_gaps=pe_gaps)
     emit("status", app=app, d3d=d3d_info, preflight=preflight_info, prompt={
         "will_ask": will_ask,
         "muted": muted,
