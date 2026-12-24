@@ -1282,3 +1282,7 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 ## 2026-12-24 16:06 — Shell — Fix `shell.session.unit` Phase 7 `rc.xml` parity
 - Fixed `shell/session/tests/test_session.py` (`4798f6d`): `test_files_parse_and_commands_drop_display` still asserted the pre-Phase-7 2-item `Execute` list for `shell/session/labwc/rc.xml`; updated it to verify all 13 Phase 7 `env -u DISPLAY` keybind commands.
 - Verified `smoke.py --require-non-root --only shell.session.unit`: PASS (`14.99s`, 17/17 tests OK).
+
+## 2026-12-24 16:07 — Shell — Fix `P7-36` `detected_controllers` object parsing parity
+- Updated `shell/native/src/controller_launcher.rs` and `shell/native/tests/test_phase7_wave6_tier3_shell_contract.py` (`2a7b646`) to parse `compat_cli.py controller catalog` `detected_controllers` objects (`device_name` + `driver_hint`, keeping string fallback).
+- Verified: offline `cargo test -j2 --lib --bins` 422/422 OK; `test_phase7_wave6_tier3_shell_contract.py` 5/5 OK; `compat/apps/tests/test_phase7_shell_schema_parity_contract.py` 2/2 OK; `shell_quiet.py --scan-only` PASS (5619 strings).
