@@ -99,6 +99,9 @@ python3 security/scanner-proto/release_security_audit.py \
 
 python3 security/scanner-proto/license_inventory.py \
   --out /tmp/wcos-phase6-license-inventory.json
+
+python3 security/scanner-proto/release_security_preflight.py \
+  --out /tmp/wcos-phase6-release-preflight.json
 ```
 
 Exit code `0` means all Section 1 checks (and optional ISO verification)

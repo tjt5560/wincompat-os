@@ -234,7 +234,13 @@ class Phase6ReleaseSecurityChecklistParityTests(unittest.TestCase):
         # every allowlist path regex matches real in-tree files (no stale drift).
         sec_files = sorted(
             str(p.relative_to(REPO_ROOT)).replace(os.sep, "/")
-            for p in (REPO_ROOT / "security").rglob("*")
+            for root in (
+                REPO_ROOT / "security",
+                REPO_ROOT / "shell" / "native" / "vendor",
+                REPO_ROOT / "compat",
+            )
+            if root.is_dir()
+            for p in root.rglob("*")
             if p.is_file()
         )
 
