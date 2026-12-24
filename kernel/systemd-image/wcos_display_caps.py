@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-40) HDR & VRR capability detector and safe Wayland profile CLI.
+
+Inspects DRM sysfs connectors (/sys/class/drm/card*-*), detects per-monitor
+VRR and HDR readiness while automatically keeping virtual/basic QEMU displays
+on safe SDR fixed-refresh defaults, and persists validated per-monitor Wayland
+profiles fail-closed.
+
+Host-testable, offline, zero network.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+
+CAPS_SCHEMA = "wcos-display-caps-v1"
+PROFILE_SCHEMA = "wcos-display-profile-v1"
+
+CONNECTOR_RE = re.compile(r"^card\d+-([A-Za-z0-9_-]+)$")
+VIRTUAL_PREFIXES = ("Virtual", "Unknown", "Writeback")
+
+
+def _read_text(path: pathlib.Path) -> str | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _read_int(path: pathlib.Path) -> int | None:
+    txt = _read_text(path)
+    if txt is None:
+        return None
+    try:
+        return int(txt)
+    except ValueError:
+        return None
+
+
+def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o640) -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-disp-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def probe_displays(drm_root: pathlib.Path = pathlib.Path("/sys/class/drm")) -> dict:
+    outputs: list[dict] = []
+    if drm_root.is_dir():
+        for entry in sorted(drm_root.iterdir()):
+            if not entry.is_dir():
+                continue
+            m = CONNECTOR_RE.match(entry.name)
+            if not m:
+                continue
+            output_name = m.group(1)
+            conn_status = _read_text(entry / "status") or "unknown"
+            if conn_status != "connected":
+                continue
+
+            is_virtual = output_name.startswith(VIRTUAL_PREFIXES)
+            modes_raw = _read_text(entry / "modes") or ""
+            modes = [ln.strip() for ln in modes_raw.splitlines() if ln.strip()]
+            vrr_raw = _read_int(entry / "vrr_capable")
+            max_bpc = _read_int(entry / "max_bpc") or 8
+            hdr_meta = _read_text(entry / "hdr_output_metadata")
+            hdr_flag = _read_int(entry / "hdr_capable")
+
+            vrr_capable = (not is_virtual) and (vrr_raw == 1)
+            hdr_capable = (not is_virtual) and (
+                hdr_flag == 1 or (max_bpc >= 10 and hdr_meta is not None)
+            )
+            outputs.append({
+                "connector": entry.name,
+                "output": output_name,
+                "status": conn_status,
+                "virtual_display": is_virtual,
+                "preferred_mode": modes[0] if modes else "unknown",
+                "mode_count": len(modes),
+                "max_bpc": max_bpc,
+                "vrr_capable": vrr_capable,
+                "hdr_capable": hdr_capable,
+                "recommended_vrr": "auto" if vrr_capable else "off",
+                "recommended_hdr": "off",  # SDR default until user opts in
+                "fallback_reason": "virtual-or-basic-display" if is_virtual else None,
+            })
+
+    return {
+        "schema": CAPS_SCHEMA,
+        "telemetry_enabled": False,
+        "safe_default": "sdr-fixed",
+        "connected_count": len(outputs),
+        "outputs": outputs,
+    }
+
+
+def load_profile(profile_file: pathlib.Path) -> dict:
+    if profile_file.is_symlink():
+        raise ValueError(f"refusing symlinked profile file: {profile_file}")
+    if not profile_file.is_file():
+        return {"schema": PROFILE_SCHEMA, "telemetry_enabled": False, "outputs": {}}
+    data = json.loads(profile_file.read_text(encoding="utf-8"))
+    if data.get("schema") != PROFILE_SCHEMA:
+        raise ValueError("unexpected display profile schema")
+    return data
+
+
+def set_monitor_profile(
+    profile_file: pathlib.Path,
+    output_name: str,
+    vrr: str,
+    hdr: str,
+    drm_root: pathlib.Path = pathlib.Path("/sys/class/drm"),
+) -> dict:
+    if vrr not in ("off", "auto", "on"):
+        raise ValueError(f"invalid vrr mode: {vrr!r}")
+    if hdr not in ("off", "on"):
+        raise ValueError(f"invalid hdr mode: {hdr!r}")
+
+    caps = probe_displays(drm_root)
+    by_name = {o["output"]: o for o in caps["outputs"]}
+    if output_name not in by_name:
+        raise ValueError(f"connected output not found: {output_name}")
+    info = by_name[output_name]
+
+    if vrr in ("auto", "on") and not info["vrr_capable"]:
+        raise ValueError(f"output {output_name} does not support VRR")
+    if hdr == "on" and not info["hdr_capable"]:
+        raise ValueError(f"output {output_name} does not support HDR")
+
+    prof = load_profile(profile_file)
+    prof["outputs"][output_name] = {
+        "vrr": vrr,
+        "hdr": hdr,
+        "max_bpc": info["max_bpc"],
+        "wayland_env": {
+            "WCOS_VRR_MODE": vrr,
+            "WCOS_HDR_MODE": hdr,
+            "WLR_DRM_NO_ATOMIC": "0",
+        },
+    }
+    _write_atomic(profile_file, json.dumps(prof, indent=2) + "\n", mode=0o640)
+    return {"schema": PROFILE_SCHEMA, "ok": True, "output": output_name, "config": prof["outputs"][output_name]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="WCOS P7-40 HDR & VRR capability and Wayland profile CLI.")
+    ap.add_argument("--drm-root", type=pathlib.Path, default=pathlib.Path("/sys/class/drm"))
+    ap.add_argument("--json", action="store_true")
+
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("probe", help="Probe connected DRM outputs for VRR and HDR capabilities")
+
+    p_set = sub.add_parser("set-profile", help="Validate and save per-monitor VRR/HDR profile")
+    p_set.add_argument("--profile-file", type=pathlib.Path, required=True)
+    p_set.add_argument("--output", required=True)
+    p_set.add_argument("--vrr", choices=("off", "auto", "on"), required=True)
+    p_set.add_argument("--hdr", choices=("off", "on"), required=True)
+
+    p_get = sub.add_parser("get-profile", help="Read saved per-monitor display profile")
+    p_get.add_argument("--profile-file", type=pathlib.Path, required=True)
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "probe":
+            out = probe_displays(args.drm_root)
+        elif args.cmd == "set-profile":
+            out = set_monitor_profile(args.profile_file, args.output, args.vrr, args.hdr, args.drm_root)
+        elif args.cmd == "get-profile":
+            out = load_profile(args.profile_file)
+        else:
+            return 2
+    except ValueError as exc:
+        err = {"schema": CAPS_SCHEMA, "ok": False, "error": str(exc)}
+        if args.json:
+            print(json.dumps(err, indent=2))
+        else:
+            print(f"DISPLAY-CAPS: ERROR - {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"DISPLAY-CAPS ({args.cmd.upper()}): OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
