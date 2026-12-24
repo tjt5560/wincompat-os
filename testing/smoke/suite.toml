@@ -3695,3 +3695,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Phase 7 Wave 4 Security contract tests for P7-04 clipboard audit, P7-07 previewer sandbox spec, and P7-32 LAN drop spec (security/scanner-proto/tests/test_phase7_preview_lan_drop_and_clipboard_security_contract.py).
+[[test]]
+name = "security.phase7-preview-lan-drop-and-clipboard-security-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_phase7_preview_lan_drop_and_clipboard_security_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 7 Wave 4 Kernel tests for P7-39 Live USB persistence and P7-40 HDR/VRR display capability profile CLI (kernel/systemd-image/tests/test_phase7_kernel_wave4.py).
+[[test]]
+name = "kernel.phase7-wave4-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_phase7_kernel_wave4.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 7 Wave 4 Compat integration tests for shader-cache launcher bridge and compat_cli summary dashboard (compat/apps/tests/test_phase7_compat_wave4.py).
+[[test]]
+name = "compat.phase7-wave4-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_compat_wave4.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
