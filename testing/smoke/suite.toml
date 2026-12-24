@@ -2445,3 +2445,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 guard checking key invariants across docs/ARCHITECTURE.md and docs/adr/0001..0006 against live repo layout and registered fast smoke gates (testing/phase6/tests/test_adr_and_architecture_invariants_parity.py).
+[[test]]
+name = "testing.phase6.adr-architecture-invariants-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_adr_and_architecture_invariants_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

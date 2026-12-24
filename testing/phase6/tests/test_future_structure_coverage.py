@@ -115,6 +115,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.tester-bundle-offline-preflight-unit",
         "testing.phase6.public-roadmap-ux-lessons-parity-unit",
         "testing.phase6.clean-room-license-allowlist-parity-unit",
+        "testing.phase6.adr-architecture-invariants-parity-unit",
         "testing.ci.phase6-parity-unit",
         "testing.appdb.phase6-parity-unit",
         "testing.privacy.lint-unit",
