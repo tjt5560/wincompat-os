@@ -3535,3 +3535,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only Phase 6 contract guard for docs/NEXT_ACTIONS.md, docs/decisions/D-0011-funding.md, and docs/decisions/D-0012-licence-mpl-dco.md (testing/phase6/tests/test_next_actions_and_funding_licence_decisions_contract.py).
+[[test]]
+name = "testing.phase6.next-actions-and-funding-licence-decisions-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_next_actions_and_funding_licence_decisions_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
