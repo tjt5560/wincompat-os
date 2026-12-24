@@ -3,6 +3,7 @@
 """Host-only policy & lint tests for kernel/config/ and kernel/boot/."""
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
@@ -99,7 +100,10 @@ class KernelConfigPolicyTests(unittest.TestCase):
 class KernelBootShellcheckTests(unittest.TestCase):
     def test_all_tracked_boot_shell_scripts_pass_shellcheck_warning(self) -> None:
         sc = shutil.which("shellcheck")
-        self.assertIsNotNone(sc, "shellcheck is required for kernel/boot lint policy")
+        if sc is None:
+            if os.environ.get("CI"):
+                self.fail("shellcheck is required in CI for kernel/boot lint policy")
+            self.skipTest("shellcheck not installed")
         tracked = subprocess.run(
             ["git", "-C", str(ROOT), "ls-files", "kernel/boot"],
             capture_output=True,

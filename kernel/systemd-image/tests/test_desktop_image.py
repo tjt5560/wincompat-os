@@ -213,6 +213,8 @@ class Placeholder(unittest.TestCase):
         self.assertIn("missing WCOS_EXPLORER_BIN", r.stderr)
 
     def test_install_desktop_check_accepts_staged_explorer_bin(self):
+        if not shutil.which("make"):
+            self.skipTest("make not installed")
         staged = pathlib.Path("<box>/wcos-shell-build/handoff/wcos-explorer-e0ee032")
         if not staged.is_file():
             return

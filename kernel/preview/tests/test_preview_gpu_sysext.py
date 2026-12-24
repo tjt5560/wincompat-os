@@ -45,6 +45,8 @@ def _has_e2fs_tools() -> bool:
 
 
 HAS_E2FS = _has_e2fs_tools()
+HAS_QEMU_IMG = shutil.which("qemu-img") is not None
+FORMAT_ARGS = [] if HAS_QEMU_IMG else ["--raw"]
 
 
 def _make_fake_modules_dir(base: Path) -> Path:
@@ -126,6 +128,7 @@ class TestPreviewGpuSysext(unittest.TestCase):
                 str(self.dummy_img),
                 "--out-dir",
                 str(self.tmp / "out"),
+                *FORMAT_ARGS,
                 "--no-tar",
                 "--dry-run",
             ],
@@ -146,6 +149,7 @@ class TestPreviewGpuSysext(unittest.TestCase):
                 str(self.dummy_img),
                 "--gpu-sysext",
                 str(self.tmp / "missing.raw"),
+                *FORMAT_ARGS,
                 "--dry-run",
             ],
             capture_output=True,
@@ -163,6 +167,7 @@ class TestPreviewGpuSysext(unittest.TestCase):
                 str(self.dummy_img),
                 "--gpu-sysext",
                 str(not_raw),
+                *FORMAT_ARGS,
                 "--dry-run",
             ],
             capture_output=True,
@@ -349,6 +354,7 @@ class TestPreviewGpuSysext(unittest.TestCase):
         )
         self.assertNotEqual(ver_drift.returncode, 0)
 
+    @unittest.skipUnless(HAS_QEMU_IMG, "qemu-img not installed")
     def test_require_gpu_sysext_fails_on_bundle_without_sysext(self) -> None:
         out_dir = self.tmp / "pkg-no-sysext"
         pkg = subprocess.run(
@@ -394,7 +400,7 @@ def main() -> int:
     failed = len(result.failures) + len(result.errors)
     passed = total - failed - skipped
     if failed == 0 and skipped > 0:
-        print(f"test_preview_gpu_sysext: SKIP ({passed} passed, {skipped} skipped: missing mke2fs/debugfs)")
+        print(f"test_preview_gpu_sysext: SKIP ({passed} passed, {skipped} skipped: missing host packaging tools)")
         return 77
     print(f"test_preview_gpu_sysext: {passed} passed, {failed} failed")
     return 0 if result.wasSuccessful() else 1

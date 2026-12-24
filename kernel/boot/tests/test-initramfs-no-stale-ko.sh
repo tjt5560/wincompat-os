@@ -37,6 +37,11 @@ stale_kos() {
   done
   rm -rf "$d"
 }
+if ! command -v cpio >/dev/null 2>&1; then
+  echo "SKIP: cpio not installed (init checks passed)"
+  echo "test-initramfs-no-stale-ko: $pass passed, $failn failed (cpio not installed)"
+  [ "$failn" -eq 0 ] && exit 77 || exit 1
+fi
 # negative control: the old layout (flat lib/modules/binfmt_misc.ko) must be flagged
 N="$(mktemp -d)"; trap 'rm -rf "$N"' EXIT
 mkdir -p "$N/root/lib/modules"; printf 'vermagic=6.12.121+deb13-amd64 SMP\0' > "$N/root/lib/modules/binfmt_misc.ko"

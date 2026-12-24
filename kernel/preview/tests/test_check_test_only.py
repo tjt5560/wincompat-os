@@ -81,10 +81,13 @@ class TestOnlyCheck(unittest.TestCase):
         self.assertEqual(list((self.d / "out").glob("*")), [])
 
     def test_packager_accepts_normal_image(self):
-        r = self.package(image(self.d / "a.img", "wcosroot"))
+        extra = () if shutil.which("qemu-img") else ("--raw",)
+        r = self.package(image(self.d / "a.img", "wcosroot"), "wine", *extra)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_verifiers_refuse_a_bundle_that_holds_a_marked_image(self):
+        if not shutil.which("qemu-img"):
+            self.skipTest("qemu-img not installed")
         self.assertEqual(self.package(image(self.d / "a.img", "wcosroot")).returncode, 0)
         b = next((self.d / "out").glob("wcos-vm-preview-*"))
         q = b / "wcos-wine.qcow2"
