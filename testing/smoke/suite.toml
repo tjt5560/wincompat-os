@@ -2455,3 +2455,43 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying security-broker, verifier-cli, event-producer, and engine/broker IPC contract parity with live code (security/scanner-proto/tests/test_contracts_and_event_producer_parity.py).
+[[test]]
+name = "security.contracts-event-producer-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_contracts_and_event_producer_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying LAUNCHER.md, SCAN_HOOK.md, WINE_INTEGRATION.md, and WINE_KNOWN_GAPS.md parity with compat/launcher code (compat/launcher/tests/test_wine_integration_and_scan_hook_parity.py).
+[[test]]
+name = "compat.launcher.wine-integration-scan-hook-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_wine_integration_and_scan_hook_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying GPU_DRIVER_PACKAGING.md, KERNEL_CONFIG_PROPOSAL.md, and kernel/config/wcos.config parity plus verify-config.sh fail-closed checks (kernel/systemd-image/tests/test_gpu_driver_packaging_and_config_parity.py).
+[[test]]
+name = "kernel.gpu-driver-packaging-config-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_gpu_driver_packaging_and_config_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying DN-0001 desktop security status, F1-F17 test cases, and DESKTOP_THEMES.md parity with shell/native/src/ (shell/native/tests/test_desktop_security_status_and_themes_doc_parity.py).
+[[test]]
+name = "shell.native.desktop-security-status-themes-doc-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_desktop_security_status_and_themes_doc_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

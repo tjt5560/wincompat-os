@@ -43,6 +43,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.corpus-regression-alternative-parity-unit",
         "compat.compat-center-reporting-copy-unit",
         "compat.browser-pdf-offline-firstboot-parity-unit",
+        "compat.launcher.wine-integration-scan-hook-parity-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -56,12 +57,14 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.ab-update-rollback-boot-bless-edges-unit",
         "kernel.older-hardware-perf-min-spec-guards-unit",
         "kernel.ab-slot-trust-live-iso-verification-parity-unit",
+        "kernel.gpu-driver-packaging-config-parity-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
         "security.quarantine-restore-archive-bounds-unit",
         "security.update-channel-downgrade-signature-pinning-unit",
         "security.phase6-release-security-checklist-parity-unit",
+        "security.contracts-event-producer-parity-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -74,6 +77,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.theme-isolation-accessibility-shortcuts-unit",
         "shell.native.ux-anti-patterns-firstboot-neutrality-unit",
         "shell.native.theme-authoring-perf-budget-parity-unit",
+        "shell.native.desktop-security-status-themes-doc-parity-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
