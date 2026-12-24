@@ -163,6 +163,7 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
     let status_keys: Vec<&str> = ALLOWED_STATUSES.iter().map(|(k, _)| *k).collect();
     let status_labels: Vec<&str> = ALLOWED_STATUSES.iter().map(|(_, l)| *l).collect();
     let status_dropdown = gtk::DropDown::from_strings(&status_labels);
+    status_dropdown.update_property(&[gtk::accessible::Property::Label("Observed status")]);
     let initial_idx = status_keys
         .iter()
         .position(|k| *k == default_status_key(r.status))
@@ -327,6 +328,7 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
     });
     dlg.add_controller(keys);
     dlg.present();
+    status_dropdown.grab_focus();
 }
 
 impl Center {
