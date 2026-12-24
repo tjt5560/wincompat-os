@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Compatibility Center: an ordinary window listing the Windows apps we tested and the ones
-//! installed here, with Compat's label, explanation, status filter, and suggested alternative.
-//! It reads local files only.
+//! installed here, with Compat's label, explanation, status filter, graceful-alternative cards,
+//! opt-in redacted report-export preview, and contextual shortcuts help.
+//! It reads local files only and makes zero network calls.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -14,14 +15,19 @@ use gtk4::prelude::*;
 use crate::apps::{
     center_rows_with_hwcheck, center_summary_line, matches_center_row, CenterFilter, CenterRow,
 };
-use crate::compat::GpuTierInfo;
+use crate::compat::{GpuTierInfo, Status};
+use crate::compat_report::{
+    build_report_preview, default_report_path, save_report_opt_in, ReportRequest, ALLOWED_STATUSES,
+};
 use crate::hwcheck::{read_current_report, HwcheckReport};
 use crate::launch::Launcher;
+use crate::shortcuts::{ShortcutContext, ShortcutsOverlay};
 use crate::start::{installed, read_catalog, small_label};
 
 pub const TITLE: &str = "Compatibility Center";
 
 pub struct Center {
+    app: gtk::Application,
     win: gtk::ApplicationWindow,
     search: gtk::SearchEntry,
     summary: gtk::Label,
@@ -35,6 +41,7 @@ pub struct Center {
     filter_buttons: Vec<(CenterFilter, gtk::Button)>,
     rows: Rc<RefCell<Vec<CenterRow>>>,
     launcher: Weak<Launcher>,
+    shortcuts: Rc<RefCell<Option<Rc<ShortcutsOverlay>>>>,
 }
 
 fn wrapped(class: &str, text: &str) -> gtk::Label {
@@ -47,14 +54,263 @@ fn wrapped(class: &str, text: &str) -> gtk::Label {
     l
 }
 
+fn extract_version(tested: Option<&str>) -> String {
+    if let Some(t) = tested {
+        if let Some(rest) = t.strip_prefix("Version ") {
+            let v = rest.split(',').next().unwrap_or("").trim();
+            if !v.is_empty() {
+                return v.to_string();
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
+fn extract_gpu_tier(gpu_note: Option<&str>) -> String {
+    if let Some(n) = gpu_note {
+        if n.contains("Full GPU tier") {
+            return "Full".to_string();
+        }
+        if n.contains("Desktop-only tier") {
+            return "Desktop-only".to_string();
+        }
+        if n.contains("Virtual display tier") {
+            return "virtual-kms".to_string();
+        }
+        if n.contains("Basic virtual display") {
+            return "virtual-basic".to_string();
+        }
+        if n.contains("Unsupported GPU") {
+            return "Unsupported".to_string();
+        }
+    }
+    "Desktop-only".to_string()
+}
+
+fn default_status_key(status: Status) -> &'static str {
+    match status {
+        Status::Works => "works",
+        Status::WorksWithIssues => "works_with_issues",
+        Status::Unstable => "unstable",
+        Status::NotWorking => "not_working",
+        Status::Unknown => "works_with_issues",
+    }
+}
+
+fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
+    let app_id = r
+        .compat_id
+        .clone()
+        .unwrap_or_else(|| r.name.to_ascii_lowercase().replace(' ', "-"));
+    let app_version = extract_version(r.tested.as_deref());
+    let gpu_tier = extract_gpu_tier(r.gpu_note.as_deref());
+    let alt_installed = r.alternative_installed.is_some();
+
+    let dlg = gtk::ApplicationWindow::new(app);
+    dlg.add_css_class("wcos-center");
+    dlg.set_title(Some(&format!("Export Report — {}", r.name)));
+    dlg.set_default_size(560, 520);
+    dlg.set_titlebar(Some(&gtk::HeaderBar::new()));
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    body.set_margin_start(14);
+    body.set_margin_end(14);
+    body.set_margin_top(12);
+    body.set_margin_bottom(12);
+
+    body.append(&wrapped(
+        "wcos-app-name",
+        &format!("Opt-in local report preview for {}", r.name),
+    ));
+    body.append(&wrapped(
+        "wcos-app-note",
+        "Nothing is sent over the network. Review the exact redacted JSON below before choosing whether to save it locally.",
+    ));
+
+    let status_keys: Vec<&str> = ALLOWED_STATUSES.iter().map(|(k, _)| *k).collect();
+    let status_labels: Vec<&str> = ALLOWED_STATUSES.iter().map(|(_, l)| *l).collect();
+    let status_dropdown = gtk::DropDown::from_strings(&status_labels);
+    let initial_idx = status_keys
+        .iter()
+        .position(|k| *k == default_status_key(r.status))
+        .unwrap_or(1) as u32;
+    status_dropdown.set_selected(initial_idx);
+
+    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    status_row.append(&wrapped("wcos-app-note", "Observed status:"));
+    status_row.append(&status_dropdown);
+    body.append(&status_row);
+
+    let comment_entry = gtk::Entry::new();
+    comment_entry.set_placeholder_text(Some(
+        "Optional note (emails, paths, IPs, and tokens are automatically redacted)",
+    ));
+    comment_entry.update_property(&[gtk::accessible::Property::Label("Optional report note")]);
+    body.append(&comment_entry);
+
+    body.append(&wrapped(
+        "wcos-app-note",
+        "Exact JSON preview (wcos-compat-report-v1):",
+    ));
+
+    let preview_buf = gtk::TextBuffer::new(None);
+    let preview_view = gtk::TextView::with_buffer(&preview_buf);
+    preview_view.set_editable(false);
+    preview_view.set_cursor_visible(false);
+    preview_view.set_monospace(true);
+    preview_view.set_wrap_mode(gtk::WrapMode::WordChar);
+    preview_view.update_property(&[gtk::accessible::Property::Label(
+        "Redacted report JSON preview",
+    )]);
+
+    let preview_scroll = gtk::ScrolledWindow::new();
+    preview_scroll.set_vexpand(true);
+    preview_scroll.set_min_content_height(200);
+    preview_scroll.set_child(Some(&preview_view));
+    body.append(&preview_scroll);
+
+    let dest_path = default_report_path(&app_id);
+    body.append(&wrapped(
+        "wcos-app-note",
+        &format!("Destination file (0600): {}", dest_path.display()),
+    ));
+
+    let opt_in_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let opt_in_lbl = wrapped(
+        "wcos-app-note",
+        "Save this redacted report locally (offline only, nothing is sent)",
+    );
+    opt_in_lbl.set_hexpand(true);
+    let opt_in_check = gtk::Switch::new();
+    opt_in_check.set_active(false);
+    opt_in_check.set_valign(gtk::Align::Center);
+    opt_in_check.update_property(&[gtk::accessible::Property::Label(
+        "Opt in to save redacted report locally",
+    )]);
+    opt_in_row.append(&opt_in_lbl);
+    opt_in_row.append(&opt_in_check);
+    body.append(&opt_in_row);
+
+    let result_label = wrapped("wcos-app-note", "");
+    result_label.set_visible(false);
+    body.append(&result_label);
+
+    let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    btn_row.set_halign(gtk::Align::End);
+    let close_btn = gtk::Button::with_label("Close");
+    let save_btn = gtk::Button::with_label("Save local report");
+    save_btn.add_css_class("wcos-primary");
+    save_btn.set_sensitive(false);
+    btn_row.append(&close_btn);
+    btn_row.append(&save_btn);
+    body.append(&btn_row);
+
+    dlg.set_child(Some(&body));
+
+    let rebuild_preview = {
+        let app_id = app_id.clone();
+        let app_version = app_version.clone();
+        let gpu_tier = gpu_tier.clone();
+        let status_dropdown = status_dropdown.clone();
+        let comment_entry = comment_entry.clone();
+        let preview_buf = preview_buf.clone();
+        Rc::new(move || {
+            let idx = status_dropdown.selected() as usize;
+            let status_key = ALLOWED_STATUSES
+                .get(idx)
+                .map(|(k, _)| *k)
+                .unwrap_or("works_with_issues");
+            let req = ReportRequest {
+                app_id: app_id.clone(),
+                app_version: app_version.clone(),
+                gpu_tier: gpu_tier.clone(),
+                observed_status: status_key.to_string(),
+                failed_checks: Vec::new(),
+                alternative_installed: alt_installed,
+                comment: comment_entry.text().to_string(),
+            };
+            let json = build_report_preview(&req);
+            preview_buf.set_text(&json);
+            json
+        })
+    };
+    let _ = rebuild_preview();
+
+    {
+        let rebuild = rebuild_preview.clone();
+        status_dropdown.connect_selected_notify(move |_| {
+            let _ = rebuild();
+        });
+    }
+    {
+        let rebuild = rebuild_preview.clone();
+        comment_entry.connect_changed(move |_| {
+            let _ = rebuild();
+        });
+    }
+    {
+        let save_btn = save_btn.clone();
+        opt_in_check.connect_state_set(move |_, active| {
+            save_btn.set_sensitive(active);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let dlg_close = dlg.clone();
+        close_btn.connect_clicked(move |_| dlg_close.close());
+    }
+    {
+        let rebuild = rebuild_preview.clone();
+        let opt_in_check = opt_in_check.clone();
+        let result_label = result_label.clone();
+        let dest_path = dest_path.clone();
+        save_btn.connect_clicked(move |_| {
+            let json = rebuild();
+            match save_report_opt_in(&dest_path, &json, opt_in_check.is_active()) {
+                Ok(()) => {
+                    result_label.set_text(&format!(
+                        "Saved local report (0600): {}",
+                        dest_path.display()
+                    ));
+                    result_label.set_visible(true);
+                }
+                Err(err) => {
+                    result_label.set_text(&err);
+                    result_label.set_visible(true);
+                }
+            }
+        });
+    }
+
+    let keys = gtk::EventControllerKey::new();
+    let dlg_esc = dlg.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            dlg_esc.close();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    dlg.add_controller(keys);
+    dlg.present();
+}
+
 impl Center {
     pub fn new(app: &gtk::Application, launcher: &Rc<Launcher>) -> Rc<Center> {
         let win = gtk::ApplicationWindow::new(app);
         win.add_css_class("wcos-center");
         win.set_title(Some(TITLE));
-        win.set_default_size(600, 620);
+        win.set_default_size(640, 640);
         win.set_hide_on_close(true);
-        win.set_titlebar(Some(&gtk::HeaderBar::new()));
+
+        let header = gtk::HeaderBar::new();
+        let shortcuts_btn = gtk::Button::with_label("Shortcuts");
+        shortcuts_btn.update_property(&[gtk::accessible::Property::Label(
+            "Open keyboard shortcuts and help",
+        )]);
+        header.pack_end(&shortcuts_btn);
+        win.set_titlebar(Some(&header));
 
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search Windows apps, notes, or alternatives"));
@@ -111,8 +367,6 @@ impl Center {
         body.append(&scroll);
         win.set_child(Some(&body));
 
-        // SearchEntry intercepts Escape as "stop-search": clear non-empty text first,
-        // or close the window when empty so keyboard-only users can always dismiss with Escape.
         {
             let win_stop = win.clone();
             search.connect_stop_search(move |s| {
@@ -123,17 +377,6 @@ impl Center {
                 }
             });
         }
-        let keys = gtk::EventControllerKey::new();
-        let win_esc = win.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                win_esc.set_visible(false);
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        win.add_controller(keys);
 
         let rows: Rc<RefCell<Vec<CenterRow>>> = Rc::default();
         {
@@ -147,7 +390,8 @@ impl Center {
         }
 
         let center = Rc::new(Center {
-            win,
+            app: app.clone(),
+            win: win.clone(),
             search: search.clone(),
             summary,
             hwcheck_banner,
@@ -160,7 +404,37 @@ impl Center {
             filter_buttons,
             rows,
             launcher: Rc::downgrade(launcher),
+            shortcuts: Rc::default(),
         });
+
+        {
+            let c = Rc::downgrade(&center);
+            shortcuts_btn.connect_clicked(move |_| {
+                if let Some(c) = c.upgrade() {
+                    c.open_shortcuts();
+                }
+            });
+        }
+
+        let keys = gtk::EventControllerKey::new();
+        {
+            let win_esc = win.clone();
+            let c = Rc::downgrade(&center);
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    win_esc.set_visible(false);
+                    glib::Propagation::Stop
+                } else if key == gdk::Key::F1 {
+                    if let Some(c) = c.upgrade() {
+                        c.open_shortcuts();
+                    }
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+        }
+        win.add_controller(keys);
 
         let c = Rc::downgrade(&center);
         search.connect_search_changed(move |_| {
@@ -177,6 +451,15 @@ impl Center {
             });
         }
         center
+    }
+
+    fn open_shortcuts(&self) {
+        let mut slot = self.shortcuts.borrow_mut();
+        let overlay = slot
+            .get_or_insert_with(|| ShortcutsOverlay::new(&self.app))
+            .clone();
+        drop(slot);
+        overlay.show(ShortcutContext::CompatAndSettings);
     }
 
     fn set_filter(&self, tab: CenterFilter) {
@@ -203,7 +486,7 @@ impl Center {
         self.summary.set_text(&center_summary_line(&rows, shown));
     }
 
-    fn row(&self, r: &CenterRow) -> gtk::ListBoxRow {
+    fn row(self: &Rc<Self>, r: &CenterRow) -> gtk::ListBoxRow {
         let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
         text.set_hexpand(true);
 
@@ -223,7 +506,6 @@ impl Center {
         }
         text.append(&top);
 
-        let alternative = r.alternative.as_ref().map(|a| a.line());
         let notes = [
             r.tested.as_deref(),
             r.desktop_note.as_deref(),
@@ -231,11 +513,58 @@ impl Center {
             r.gpu_fit_hint.as_deref(),
             r.gpu_fallback_note.as_deref(),
             Some(r.summary.as_str()),
-            alternative.as_deref(),
         ];
         for note in notes.into_iter().flatten() {
             text.append(&wrapped("wcos-app-note", note));
         }
+
+        // Graceful-alternative card (offline catalog, P11/P12 quiet).
+        if let Some(alt) = &r.alternative {
+            let alt_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            alt_card.add_css_class("wcos-tray-card");
+            alt_card.set_margin_top(4);
+            alt_card.append(&wrapped(
+                "wcos-app-name",
+                &format!("Alternative available: {}", alt.name),
+            ));
+            alt_card.append(&wrapped("wcos-app-note", &alt.reason));
+
+            let alt_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            if let Some(alt_app) = r.alternative_installed.clone() {
+                let open_alt = gtk::Button::with_label(&format!("Open {}", alt.name));
+                open_alt.add_css_class("wcos-action");
+                open_alt.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Open alternative {}",
+                    alt.name
+                ))]);
+                let launcher = self.launcher.clone();
+                open_alt.connect_clicked(move |_| {
+                    if let Some(l) = launcher.upgrade() {
+                        l.open(&alt_app);
+                    }
+                });
+                alt_actions.append(&open_alt);
+            } else {
+                let view_alt = gtk::Button::with_label("View in catalog");
+                view_alt.add_css_class("wcos-action");
+                view_alt.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "View alternative {} in catalog",
+                    alt.name
+                ))]);
+                let weak_c = Rc::downgrade(self);
+                let alt_name = alt.name.clone();
+                view_alt.connect_clicked(move |_| {
+                    if let Some(c) = weak_c.upgrade() {
+                        c.set_filter(CenterFilter::All);
+                        c.search.set_text(&alt_name);
+                    }
+                });
+                alt_actions.append(&view_alt);
+            }
+            alt_card.append(&alt_actions);
+            text.append(&alt_card);
+        }
+
         let quiet_note = wrapped("wcos-app-note", "");
         quiet_note.set_visible(false);
         text.append(&quiet_note);
@@ -294,20 +623,20 @@ impl Center {
                 }
             }
         }
-        if let (Some(alt), Some(alt_app)) = (&r.alternative, r.alternative_installed.clone()) {
-            let open_alt = gtk::Button::with_label(&format!("Open {}", alt.name));
-            open_alt.add_css_class("wcos-action");
-            open_alt.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Open alternative {}",
-                alt.name
+
+        if r.compat_id.is_some() {
+            let report_btn = gtk::Button::with_label("Report issue…");
+            report_btn.add_css_class("wcos-action");
+            report_btn.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Export opt-in compatibility report for {}",
+                r.name
             ))]);
-            let launcher = self.launcher.clone();
-            open_alt.connect_clicked(move |_| {
-                if let Some(l) = launcher.upgrade() {
-                    l.open(&alt_app);
-                }
+            let app_clone = self.app.clone();
+            let row_clone = r.clone();
+            report_btn.connect_clicked(move |_| {
+                show_report_preview_window(&app_clone, &row_clone);
             });
-            actions.append(&open_alt);
+            actions.append(&report_btn);
         }
 
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -359,7 +688,7 @@ impl Center {
     }
 
     /// Read everything again and show the window, at one app if its Compat ID is given.
-    pub fn show(&self, id: Option<&str>) {
+    pub fn show(self: &Rc<Self>, id: Option<&str>) {
         self.search.set_text("");
         self.set_filter(CenterFilter::All);
         let hwcheck = read_current_report();
@@ -379,7 +708,8 @@ impl Center {
         // The filter reads `rows`, so set it before the list changes.
         self.list.remove_all();
         *self.rows.borrow_mut() = rows;
-        for r in self.rows.borrow().iter() {
+        let snapshot: Vec<CenterRow> = self.rows.borrow().clone();
+        for r in &snapshot {
             self.list.append(&self.row(r));
         }
         self.apply_filter();
@@ -389,7 +719,7 @@ impl Center {
             .and_downcast::<gdk::Monitor>()
         {
             let g = mon.geometry();
-            let (w, h) = crate::geometry::window_size_for_screen(600, 620, g.width(), g.height());
+            let (w, h) = crate::geometry::window_size_for_screen(640, 640, g.width(), g.height());
             self.win.set_default_size(w, h);
         }
         self.win.present();

@@ -13,6 +13,7 @@
 mod apps;
 mod center;
 mod compat;
+mod compat_report;
 mod events;
 mod geometry;
 mod hwcheck;
@@ -32,6 +33,7 @@ mod search_provider;
 mod security_panel;
 mod security_status;
 mod settings;
+mod shortcuts;
 mod start;
 mod text;
 mod theme;
@@ -65,6 +67,8 @@ const ACTION_SHOW_SECURITY: &str = "show-security";
 const ACTION_SHOW_PERSONALIZATION: &str = "show-personalization";
 const ACTION_SHOW_OOBE: &str = "show-oobe";
 const ACTION_SHOW_INSTALL: &str = "show-install";
+const ACTION_SHOW_CENTER: &str = "show-center";
+const ACTION_SHOW_SHORTCUTS: &str = "show-shortcuts";
 const ACTION_TOGGLE_TRAY: &str = "toggle-tray";
 
 pub fn ls_edge(e: Edge) -> LsEdge {
@@ -196,6 +200,7 @@ struct Shell {
     personalize_panel: RefCell<Option<Rc<personalize::PersonalizationPanel>>>,
     oobe_panel: RefCell<Option<Rc<oobe::OobePanel>>>,
     install_handoff: RefCell<Option<Rc<install_handoff::InstallHandoffWindow>>>,
+    shortcuts_overlay: RefCell<Option<Rc<shortcuts::ShortcutsOverlay>>>,
     current_settings: RefCell<settings::Settings>,
     combine_buttons: Cell<bool>,
     last_windows: RefCell<Vec<Window>>,
@@ -751,6 +756,18 @@ impl Shell {
         }
     }
 
+    fn show_center(&self) {
+        self.close_start();
+        self.launcher.show_center(None);
+    }
+
+    fn show_shortcuts(&self) {
+        self.close_start();
+        if let Some(s) = self.shortcuts_overlay.borrow().as_ref() {
+            s.show(shortcuts::ShortcutContext::All);
+        }
+    }
+
     fn maybe_auto_launch_oobe(&self) {
         if let Some((_, flag)) = oobe::should_auto_launch(&settings_path()) {
             self.close_start();
@@ -1114,6 +1131,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         personalize_panel: RefCell::new(None),
         oobe_panel: RefCell::new(None),
         install_handoff: RefCell::new(None),
+        shortcuts_overlay: RefCell::new(None),
         current_settings: RefCell::new(cfg.clone()),
         combine_buttons: Cell::new(cfg.combine_buttons),
         last_windows: RefCell::new(Vec::new()),
@@ -1163,6 +1181,8 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         *shell.oobe_panel.borrow_mut() = Some(o);
         let ih = install_handoff::InstallHandoffWindow::new(app, settings_path());
         *shell.install_handoff.borrow_mut() = Some(ih);
+        let so = shortcuts::ShortcutsOverlay::new(app);
+        *shell.shortcuts_overlay.borrow_mut() = Some(so);
     }
     {
         let weak_sec = Rc::downgrade(&shell);
@@ -1366,6 +1386,22 @@ fn main() -> glib::ExitCode {
                 }
             });
             app.add_action(&show_inst);
+            let show_ctr = gio::SimpleAction::new(ACTION_SHOW_CENTER, None);
+            let slot_ctr = slot.clone();
+            show_ctr.connect_activate(move |_, _| {
+                if let Some(s) = slot_ctr.borrow().as_ref() {
+                    s.show_center();
+                }
+            });
+            app.add_action(&show_ctr);
+            let show_sc = gio::SimpleAction::new(ACTION_SHOW_SHORTCUTS, None);
+            let slot_sc = slot.clone();
+            show_sc.connect_activate(move |_, _| {
+                if let Some(s) = slot_sc.borrow().as_ref() {
+                    s.show_shortcuts();
+                }
+            });
+            app.add_action(&show_sc);
         });
     }
     {
@@ -1384,6 +1420,8 @@ fn main() -> glib::ExitCode {
             let toggle_tray = args.iter().any(|a| a == "--toggle-tray");
             let show_oobe = args.iter().any(|a| a == "--show-oobe");
             let show_install = args.iter().any(|a| a == "--show-install");
+            let show_center = args.iter().any(|a| a == "--show-center");
+            let show_shortcuts = args.iter().any(|a| a == "--show-shortcuts");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1393,16 +1431,26 @@ fn main() -> glib::ExitCode {
                         && *a != "--toggle-tray"
                         && *a != "--show-oobe"
                         && *a != "--show-install"
+                        && *a != "--show-center"
+                        && *a != "--show-shortcuts"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts]"
                 );
                 return glib::ExitCode::from(2);
             }
-            if toggle || show_sec || show_pers || toggle_tray || show_oobe || show_install {
+            if toggle
+                || show_sec
+                || show_pers
+                || toggle_tray
+                || show_oobe
+                || show_install
+                || show_center
+                || show_shortcuts
+            {
                 if cmd.is_remote() {
                     if toggle {
                         app.activate_action(ACTION_TOGGLE_START, None);
@@ -1421,6 +1469,12 @@ fn main() -> glib::ExitCode {
                     }
                     if show_install {
                         app.activate_action(ACTION_SHOW_INSTALL, None);
+                    }
+                    if show_center {
+                        app.activate_action(ACTION_SHOW_CENTER, None);
+                    }
+                    if show_shortcuts {
+                        app.activate_action(ACTION_SHOW_SHORTCUTS, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }
@@ -1451,6 +1505,8 @@ fn main() -> glib::ExitCode {
                 | "--toggle-tray"
                 | "--show-oobe"
                 | "--show-install"
+                | "--show-center"
+                | "--show-shortcuts"
         )
     });
     if !remote_action && slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {
