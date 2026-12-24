@@ -735,15 +735,153 @@ def diagnose_recovery_state(metadata_dir: Path) -> RecoveryDiagnostic:
     )
 
 
+HW_REPORT_SCHEMA = "wcos-hw-report-v1"
+MAX_HW_REPORT_BYTES = 256 * 1024
+REQUIRED_HW_REPORT_SECTIONS = ("hwcheck", "sleep", "display", "ab_rollback", "firmware")
+
+_HW_PII_KEY_TOKENS = (
+    "serial",
+    "hostname",
+    "host_name",
+    "username",
+    "user_name",
+    "owner",
+    "mac",
+    "email",
+    "ip_address",
+    "ipv4",
+    "ipv6",
+    "uuid",
+    "partuuid",
+    "machine_id",
+    "product_uuid",
+    "board_serial",
+    "chassis_serial",
+)
+_HW_MAC_RE = re.compile(r"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b")
+_HW_UUID_RE = re.compile(
+    r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+)
+_HW_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_HW_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def _scrub_hw_string(text: str) -> str:
+    s = _redact_diagnostic_text(text)
+    s = _HW_MAC_RE.sub("<redacted-mac>", s)
+    s = _HW_UUID_RE.sub("<redacted-uuid>", s)
+    s = _HW_EMAIL_RE.sub("<redacted-email>", s)
+    s = _HW_IPV4_RE.sub("<redacted-ip>", s)
+    return s
+
+
+def _scrub_hw_report_value(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            ks = str(k)
+            kl = ks.lower()
+            if any(tok in kl for tok in _HW_PII_KEY_TOKENS):
+                out[ks] = "<redacted>"
+            else:
+                out[ks] = _scrub_hw_report_value(v)
+        return out
+    if isinstance(obj, list):
+        return [_scrub_hw_report_value(item) for item in obj]
+    if isinstance(obj, str):
+        return _scrub_hw_string(obj)
+    return obj
+
+
+def load_and_validate_hw_report(hw_report_path: Path) -> Dict[str, Any]:
+    """Safely load, validate, and recursively PII-scrub a wcos-hw-report-v1 JSON file."""
+    rv.assert_safe_temp_image_path(hw_report_path)
+    if hw_report_path.is_symlink():
+        raise rv.UnsafeTargetError("hw_report_path must not be a symlink")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(hw_report_path), flags)
+    except FileNotFoundError as exc:
+        raise ValueError(f"hw_report file does not exist: {hw_report_path.name}") from exc
+    except OSError as exc:
+        raise rv.UnsafeTargetError(
+            f"hw_report could not be opened safely ({exc.strerror or 'os error'})"
+        ) from exc
+
+    try:
+        st = os.fstat(fd)
+        if not os.path.stat.S_ISREG(st.st_mode):
+            raise rv.UnsafeTargetError("hw_report must be a regular file")
+        if st.st_size == 0:
+            raise ValueError("hw_report is empty")
+        if st.st_size > MAX_HW_REPORT_BYTES:
+            raise ValueError(f"hw_report exceeds {MAX_HW_REPORT_BYTES}-byte safety cap")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_HW_REPORT_BYTES:
+                raise ValueError(f"hw_report exceeds {MAX_HW_REPORT_BYTES}-byte safety cap")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    finally:
+        os.close(fd)
+
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"hw_report is malformed JSON: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise ValueError("hw_report root must be a JSON object")
+    if data.get("schema") != HW_REPORT_SCHEMA:
+        raise ValueError(f"hw_report schema must be {HW_REPORT_SCHEMA!r}")
+    if data.get("offline_only") is not True:
+        raise ValueError("hw_report must declare offline_only=true")
+    if data.get("telemetry_enabled") is not False:
+        raise ValueError("hw_report must declare telemetry_enabled=false")
+    if data.get("pii_scrubbed") is not True:
+        raise ValueError("hw_report must declare pii_scrubbed=true")
+
+    sections = data.get("sections")
+    if not isinstance(sections, dict):
+        raise ValueError("hw_report missing sections object")
+    missing_sections = [s for s in REQUIRED_HW_REPORT_SECTIONS if s not in sections]
+    if missing_sections:
+        raise ValueError(f"hw_report missing required sections: {', '.join(missing_sections)}")
+
+    scrubbed = _scrub_hw_report_value(data)
+    scrubbed["schema"] = HW_REPORT_SCHEMA
+    scrubbed["offline_only"] = True
+    scrubbed["telemetry_enabled"] = False
+    scrubbed["pii_scrubbed"] = True
+    return scrubbed
+
+
 def capture_recovery_diagnostic(
     metadata_dir: Path,
-    out_report: Path,
+    out_report: Optional[Path] = None,
+    *,
+    hw_report_path: Optional[Path] = None,
+    hw_report_out: Optional[Path] = None,
+    dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Run offline recovery diagnosis and write a PII-redacted 0600 JSON report."""
+    """Run offline recovery diagnosis and optionally attach/write redacted 0600 JSON reports."""
     _assert_safe_metadata_dir(metadata_dir)
-    rv.assert_safe_temp_image_path(out_report)
-    if out_report.is_symlink():
-        raise rv.UnsafeTargetError("out_report must not be a symlink")
+    if out_report is not None:
+        rv.assert_safe_temp_image_path(out_report)
+        if out_report.is_symlink():
+            raise rv.UnsafeTargetError("out_report must not be a symlink")
+    if hw_report_out is not None:
+        rv.assert_safe_temp_image_path(hw_report_out)
+        if hw_report_out.is_symlink():
+            raise rv.UnsafeTargetError("hw_report_out must not be a symlink")
+        if hw_report_path is None:
+            raise ValueError("hw_report_out requires hw_report_path")
 
     diag = diagnose_recovery_state(metadata_dir)
     payload = diag.to_dict()
@@ -753,9 +891,26 @@ def capture_recovery_diagnostic(
     payload["findings"] = [_redact_diagnostic_text(s) for s in payload["findings"]]
     payload["redacted"] = True
 
-    out_report.parent.mkdir(parents=True, exist_ok=True)
-    ip._atomic_write_json(out_report.parent, out_report.name, payload)
-    os.chmod(out_report, 0o600)
+    scrubbed_hw: Optional[Dict[str, Any]] = None
+    if hw_report_path is not None:
+        scrubbed_hw = load_and_validate_hw_report(hw_report_path)
+        payload["hw_report_attached"] = True
+        payload["hw_report"] = scrubbed_hw
+
+    if dry_run:
+        payload["dry_run"] = True
+        return payload
+
+    if out_report is not None:
+        out_report.parent.mkdir(parents=True, exist_ok=True)
+        ip._atomic_write_json(out_report.parent, out_report.name, payload)
+        os.chmod(out_report, 0o600)
+
+    if hw_report_out is not None and scrubbed_hw is not None:
+        hw_report_out.parent.mkdir(parents=True, exist_ok=True)
+        ip._atomic_write_json(hw_report_out.parent, hw_report_out.name, scrubbed_hw)
+        os.chmod(hw_report_out, 0o600)
+
     return payload
 
 
@@ -781,13 +936,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     dg = sub.add_parser("diagnose", help="Inspect boot/install metadata offline and emit plain-language recovery guidance")
     dg.add_argument("--metadata-dir", type=Path, required=True)
     dg.add_argument("--out-report", type=Path, default=None)
+    dg.add_argument("--hw-report", type=Path, default=None)
+    dg.add_argument("--hw-report-out", type=Path, default=None)
+    dg.add_argument("--dry-run", action="store_true")
     dg.add_argument("--json", action="store_true", dest="as_json")
 
     args = ap.parse_args(argv)
     try:
         if args.cmd == "diagnose":
-            if args.out_report is not None:
-                res = capture_recovery_diagnostic(args.metadata_dir, args.out_report)
+            if (
+                args.out_report is not None
+                or args.hw_report is not None
+                or args.hw_report_out is not None
+                or args.dry_run
+            ):
+                res = capture_recovery_diagnostic(
+                    args.metadata_dir,
+                    args.out_report,
+                    hw_report_path=args.hw_report,
+                    hw_report_out=args.hw_report_out,
+                    dry_run=args.dry_run,
+                )
             else:
                 res = diagnose_recovery_state(args.metadata_dir).to_dict()
             if args.as_json:
