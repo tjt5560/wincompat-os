@@ -1886,3 +1886,32 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+# Host-only unit tests verifying single-home Settings inventory and fail-closed community theme pack fallback (shell/native/tests/test_single_home_and_theme_fallback.py).
+[[test]]
+name = "shell.native.single-home-theme-fallback-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_single_home_and_theme_fallback.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only parity tests verifying fail-closed security recovery states, plain-language blocked-file explanations, and zero PII/secret leakage (security/scanner-proto/tests/test_fail_closed_recovery_and_explanations.py).
+[[test]]
+name = "security.fail-closed-recovery-explanations-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_fail_closed_recovery_and_explanations.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only unit tests verifying safe-mode/basic-graphics boot entries and non-destructive A/B rollback preserving user data (installer/tests/test_safe_mode_and_ab_rollback.py).
+[[test]]
+name = "installer.safe-mode-ab-rollback-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_safe_mode_and_ab_rollback.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
