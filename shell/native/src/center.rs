@@ -131,7 +131,16 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
     let dlg = gtk::ApplicationWindow::new(app);
     dlg.add_css_class("wcos-center");
     dlg.set_title(Some(&format!("Export Report — {}", r.name)));
-    dlg.set_default_size(560, 520);
+    let (dw, dh) = WidgetExt::display(&dlg)
+        .monitors()
+        .item(0)
+        .and_downcast::<gdk::Monitor>()
+        .map(|mon| {
+            let g = mon.geometry();
+            crate::geometry::window_size_for_screen(560, 520, g.width(), g.height())
+        })
+        .unwrap_or((560, 520));
+    dlg.set_default_size(dw, dh);
     dlg.set_titlebar(Some(&gtk::HeaderBar::new()));
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -340,14 +349,18 @@ impl Center {
             "Search Compatibility Center",
         )]);
         let filter = Rc::new(Cell::new(CenterFilter::All));
-        let filter_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let filter_bar = gtk::FlowBox::new();
+        filter_bar.set_selection_mode(gtk::SelectionMode::None);
+        filter_bar.set_column_spacing(6);
+        filter_bar.set_row_spacing(6);
+        filter_bar.set_homogeneous(false);
         let mut filter_buttons = Vec::new();
         for tab in CenterFilter::ALL {
             let b = gtk::Button::with_label(tab.label());
             if tab == CenterFilter::All {
                 b.add_css_class("wcos-filter-active");
             }
-            filter_bar.append(&b);
+            filter_bar.insert(&b, -1);
             filter_buttons.push((tab, b));
         }
 

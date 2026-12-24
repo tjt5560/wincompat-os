@@ -513,7 +513,11 @@ impl PersonalizationPanel {
         let about_recovery_label = plain_label("wcos-center-note", recovery_guidance_text("live"));
         body.append(&about_recovery_label);
 
-        let help_links_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let help_links_row = gtk::FlowBox::new();
+        help_links_row.set_selection_mode(gtk::SelectionMode::None);
+        help_links_row.set_column_spacing(8);
+        help_links_row.set_row_spacing(6);
+        help_links_row.set_homogeneous(false);
         let shortcuts_link_btn = gtk::Button::with_label("Keyboard shortcuts (F1)");
         shortcuts_link_btn.update_property(&[gtk::accessible::Property::Label(
             "Open Keyboard Shortcuts and Help",
@@ -544,9 +548,9 @@ impl PersonalizationPanel {
                 app_clone.activate_action("show-security", None);
             });
         }
-        help_links_row.append(&shortcuts_link_btn);
-        help_links_row.append(&compat_link_btn);
-        help_links_row.append(&security_link_btn);
+        help_links_row.insert(&shortcuts_link_btn, -1);
+        help_links_row.insert(&compat_link_btn, -1);
+        help_links_row.insert(&security_link_btn, -1);
         body.append(&help_links_row);
 
         // 9. Reset to defaults (P10)
