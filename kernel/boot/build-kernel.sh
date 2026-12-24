@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # Build a WCOS kernel: kernel.org stable + x86_64_defconfig + kernel/config/wcos.config
-# (+ optional extra --config-fragment files and optional --with-modules).
+# (+ optional extra --config-fragment files, --with-modules, or --with-hardware-modules).
 # Output: kernel/boot/work/bzImage-wcos  (work/ is gitignored)
 # Usage:
 #   kernel/boot/build-kernel.sh [options] [version]
 # Options:
 #   --config-fragment <path>  Merge an additional Kconfig fragment after wcos.config (repeatable)
 #   --with-modules            Also build and stage loadable kernel modules (.ko) + Module.symvers hash
+#   --with-hardware-modules   Opt-in bare-metal build: validate & merge kernel/config/hardware/*.config,
+#                             build modules, and stage zstd-compressed .ko.zst tree (implies --with-modules)
 #   --modules-out <dir>       Staging directory for INSTALL_MOD_PATH (default: kernel/boot/work/modules-stage)
 #   --dry-run                 Validate arguments and print the resolved build plan without building
 #   -h, --help                Show this help and exit
@@ -19,12 +21,13 @@ WORK="$HERE/work"
 
 VER=""
 WITH_MODULES=0
+WITH_HARDWARE_MODULES=0
 MODULES_OUT="$WORK/modules-stage"
 DRY_RUN=0
 EXTRA_FRAGMENTS=()
 
 usage() {
-  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 resolve_fragment() {
@@ -53,6 +56,11 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --with-modules)
+      WITH_MODULES=1
+      shift
+      ;;
+    --with-hardware-modules)
+      WITH_HARDWARE_MODULES=1
       WITH_MODULES=1
       shift
       ;;
@@ -93,6 +101,7 @@ PATH="$PATH:/usr/sbin:/sbin"   # depmod lives here on Debian and is not on a nor
 NEED=(make gcc ld flex bison bc perl python3 tar xz)
 if [ -z "$VER" ] || [ ! -f "$WORK/linux-$VER.tar.xz" ]; then NEED+=(curl); fi
 if [ "$WITH_MODULES" = 1 ]; then NEED+=(depmod); fi
+if [ "$WITH_HARDWARE_MODULES" = 1 ]; then NEED+=(zstd); fi
 MISSING=()
 for t in "${NEED[@]}"; do command -v "$t" >/dev/null 2>&1 || MISSING+=("$t"); done
 if command -v gcc >/dev/null 2>&1; then
@@ -102,12 +111,25 @@ if command -v gcc >/dev/null 2>&1; then
 fi
 if [ "$DRY_RUN" = 0 ] && [ "${#MISSING[@]}" -gt 0 ]; then
   echo "error: missing build tools or headers: ${MISSING[*]}" >&2
-  echo "hint (Debian): apt-get install make gcc binutils flex bison bc perl python3 tar xz-utils curl kmod libelf-dev libssl-dev" >&2
+  echo "hint (Debian): apt-get install make gcc binutils flex bison bc perl python3 tar xz-utils curl kmod zstd libelf-dev libssl-dev" >&2
   exit 1
 fi
 
 BASE_CFG="$ROOT/kernel/config/wcos.config"
 [ -f "$BASE_CFG" ] || { echo "error: missing base config: $BASE_CFG" >&2; exit 1; }
+
+HW_MERGE="$ROOT/kernel/config/merge_hardware_config.py"
+HW_DIR="$ROOT/kernel/config/hardware"
+HW_MERGED_CFG="$WORK/wcos-hardware.config"
+if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
+  [ -f "$HW_MERGE" ] || { echo "error: missing hardware merge tool: $HW_MERGE" >&2; exit 1; }
+  [ -d "$HW_DIR" ] || { echo "error: missing hardware fragments dir: $HW_DIR" >&2; exit 1; }
+  python3 "$HW_MERGE" --check --base "$BASE_CFG" --hardware-dir "$HW_DIR" >/dev/null
+  while IFS= read -r hw_frag; do
+    [ -n "$hw_frag" ] && EXTRA_FRAGMENTS+=("$HW_DIR/$hw_frag")
+  done < <(python3 "$HW_MERGE" --list --hardware-dir "$HW_DIR")
+fi
+
 # Stop early if a fragment asks for forced dm-verity signatures without what they depend on
 VERITY_CHECK="$ROOT/kernel/config/check_verity_sig.py"
 python3 "$VERITY_CHECK" "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}"
@@ -128,19 +150,30 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "DRY-RUN: fragment=$f"
   done
   echo "DRY-RUN: with_modules=$WITH_MODULES"
+  echo "DRY-RUN: with_hardware_modules=$WITH_HARDWARE_MODULES"
   echo "DRY-RUN: modules_out=$MODULES_OUT"
+  if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
+    echo "DRY-RUN: hardware_merge_tool=$HW_MERGE"
+    echo "DRY-RUN: cmd_hardware_merge=python3 $HW_MERGE --merge --base $BASE_CFG --hardware-dir $HW_DIR --out $HW_MERGED_CFG"
+  fi
   echo "DRY-RUN: cmd_merge=./scripts/kconfig/merge_config.sh -m .config $BASE_CFG${EXTRA_FRAGMENTS:+ ${EXTRA_FRAGMENTS[*]}}"
   echo "DRY-RUN: cmd_verity_check=$VERITY_CHECK --kconfig drivers/md/Kconfig --resolved .config $BASE_CFG${EXTRA_FRAGMENTS:+ ${EXTRA_FRAGMENTS[*]}}"
   echo "DRY-RUN: cmd_build=make -s -j\$(nproc) bzImage"
   if [ "$WITH_MODULES" = 1 ]; then
     echo "DRY-RUN: cmd_modules=make -s -j\$(nproc) modules"
     echo "DRY-RUN: cmd_modules_install=make -s modules_install INSTALL_MOD_PATH=$MODULES_OUT"
+    if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
+      echo "DRY-RUN: cmd_modules_zstd=find $MODULES_OUT/lib/modules -type f -name '*.ko' -exec zstd -q -T0 --rm {} +"
+    fi
     echo "DRY-RUN: cmd_abi_hash=sha256sum Module.symvers > $WORK/MODULES_ABI.sha256"
   fi
   exit 0
 fi
 
 mkdir -p "$WORK"; cd "$WORK"
+if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
+  python3 "$HW_MERGE" --merge --base "$BASE_CFG" --hardware-dir "$HW_DIR" --out "$HW_MERGED_CFG" >/dev/null
+fi
 if [ -z "$VER" ]; then
   VER="$(curl -fsSL https://www.kernel.org/releases.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["latest_stable"]["version"])')"
 fi
@@ -160,6 +193,11 @@ if [ "$WITH_MODULES" = 1 ]; then
   make -s -j"$(nproc)" modules
   mkdir -p "$MODULES_OUT"
   make -s modules_install INSTALL_MOD_PATH="$MODULES_OUT"
+  if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
+    find "$MODULES_OUT/lib/modules" -type f -name '*.ko' -exec zstd -q -T0 --rm {} +
+    KREL="$(make -s kernelrelease)"
+    depmod -b "$MODULES_OUT" "$KREL"
+  fi
   if [ -f Module.symvers ]; then
     sha256sum Module.symvers > "$WORK/MODULES_ABI.sha256"
   fi

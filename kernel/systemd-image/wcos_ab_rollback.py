@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""WCOS Phase 7 (P7-27) visible A/B slot status and safe rollback backend/CLI.
+
+Reads systemd-boot BLS entries on the ESP (/efi/loader/entries/), reports
+active and previous A/B slot versions, health, and boot-counting state in
+human-readable or JSON form for Shell's Settings > Recovery UI, and safely
+arms or cancels a verified rollback to the previous working slot without ever
+modifying or wiping the persistent wcos-data partition.
+
+Host-testable, offline, zero network.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+from dataclasses import asdict, dataclass
+
+SCHEMA_VERSION = "wcos-ab-rollback-status-v1"
+RECEIPT_SCHEMA = "wcos-ab-rollback-receipt-v1"
+
+SLOT_PARTUUIDS: dict[str, str] = {
+    "a": "4f68bce3-0000-4000-8000-0000000000a1",
+    "b": "4f68bce3-0000-4000-8000-0000000000b2",
+}
+WCOS_DATA_PARTUUID = "0fc63daf-0000-4000-8000-00000000da7a"
+
+ENTRY_NAME_RE = re.compile(r"^wcos-([ab])(?:\+(\d+)(?:-(\d+))?)?\.conf$")
+FORBIDDEN_CMDLINE_RE = re.compile(
+    r"\b(?:wcos\.wipe|wcos\.factory_reset|systemd\.factory_reset|wipefs|mkfs\.)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class SlotInfo:
+    slot: str
+    entry_file: str
+    title: str
+    version: int
+    linux_path: str
+    linux_present: bool
+    options: str
+    expected_partuuid: str
+    partuuid_ok: bool
+    destructive_flags: bool
+    tries_left: int | None
+    tries_done: int
+    health: str  # "blessed" | "pending" | "bad" | "invalid"
+    bootable: bool
+
+
+def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
+    if path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-ab-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def _parse_bls(path: pathlib.Path) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            fields[parts[0]] = parts[1].strip()
+    return fields
+
+
+def _read_loader_default(esp_dir: pathlib.Path) -> str | None:
+    loader_conf = esp_dir / "loader" / "loader.conf"
+    if not loader_conf.is_file() or loader_conf.is_symlink():
+        return None
+    for raw in loader_conf.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("default "):
+            return line.split(None, 1)[1].strip()
+    return None
+
+
+def _set_loader_default(esp_dir: pathlib.Path, default_value: str) -> None:
+    loader_conf = esp_dir / "loader" / "loader.conf"
+    if loader_conf.is_symlink():
+        raise ValueError(f"refusing to edit symlinked loader.conf: {loader_conf}")
+    lines: list[str] = []
+    replaced = False
+    if loader_conf.is_file():
+        for raw in loader_conf.read_text(encoding="utf-8").splitlines():
+            if raw.strip().startswith("default "):
+                lines.append(f"default {default_value}")
+                replaced = True
+            else:
+                lines.append(raw)
+    if not replaced:
+        lines.insert(0, f"default {default_value}")
+    if not any(ln.strip().startswith("editor ") for ln in lines):
+        lines.append("editor no")
+    _write_atomic(loader_conf, "\n".join(lines) + "\n", mode=0o644)
+
+
+def scan_slots(esp_dir: pathlib.Path) -> tuple[dict[str, SlotInfo], str | None]:
+    entries_dir = esp_dir / "loader" / "entries"
+    slots: dict[str, SlotInfo] = {}
+    safe_entry: str | None = None
+    if not entries_dir.is_dir():
+        return slots, safe_entry
+
+    for p in sorted(entries_dir.iterdir()):
+        if p.is_symlink() or not p.is_file() or p.suffix != ".conf":
+            continue
+        if p.name in ("safe-wcos.conf", "wcos-safe.conf"):
+            safe_entry = p.name
+            continue
+        m = ENTRY_NAME_RE.match(p.name)
+        if not m:
+            continue
+        slot = m.group(1)
+        tries_left = int(m.group(2)) if m.group(2) is not None else None
+        tries_done = int(m.group(3)) if m.group(3) is not None else 0
+        fields = _parse_bls(p)
+        title = fields.get("title", f"WCOS Slot {slot.upper()}")
+        try:
+            version = int(fields.get("version", "0"))
+        except ValueError:
+            version = 0
+        linux_path = fields.get("linux", "")
+        rel_linux = linux_path.lstrip("/")
+        linux_file = (esp_dir / rel_linux) if rel_linux else None
+        linux_present = bool(
+            linux_file is not None
+            and linux_file.is_file()
+            and not linux_file.is_symlink()
+            and str(linux_file.resolve()).startswith(str(esp_dir.resolve()))
+        )
+        options = fields.get("options", "")
+        expected_uuid = SLOT_PARTUUIDS[slot]
+        partuuid_ok = f"root=PARTUUID={expected_uuid}" in options
+        destructive = bool(FORBIDDEN_CMDLINE_RE.search(options))
+
+        if not linux_present or not partuuid_ok or destructive:
+            health = "invalid"
+            bootable = False
+        elif tries_left is None:
+            health = "blessed"
+            bootable = True
+        elif tries_left > 0:
+            health = "pending"
+            bootable = True
+        else:
+            health = "bad"
+            bootable = False
+
+        slots[slot] = SlotInfo(
+            slot=slot,
+            entry_file=p.name,
+            title=title,
+            version=version,
+            linux_path=linux_path,
+            linux_present=linux_present,
+            options=options,
+            expected_partuuid=expected_uuid,
+            partuuid_ok=partuuid_ok,
+            destructive_flags=destructive,
+            tries_left=tries_left,
+            tries_done=tries_done,
+            health=health,
+            bootable=bootable,
+        )
+    return slots, safe_entry
+
+
+def detect_active_slot(
+    slots: dict[str, SlotInfo],
+    cmdline: str | None = None,
+    explicit_slot: str | None = None,
+) -> str | None:
+    if explicit_slot in ("a", "b"):
+        return explicit_slot
+    if cmdline:
+        for slot, uuid in SLOT_PARTUUIDS.items():
+            if f"root=PARTUUID={uuid}" in cmdline:
+                return slot
+    bootable = [s for s in slots.values() if s.bootable]
+    if bootable:
+        bootable.sort(key=lambda s: (-s.version, s.slot))
+        return bootable[0].slot
+    return next(iter(sorted(slots)), None)
+
+
+def _read_state(state_file: pathlib.Path | None) -> dict | None:
+    if not state_file or not state_file.is_file() or state_file.is_symlink():
+        return None
+    try:
+        return json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def build_status(
+    esp_dir: pathlib.Path,
+    cmdline: str | None = None,
+    explicit_slot: str | None = None,
+    state_file: pathlib.Path | None = None,
+) -> dict:
+    slots, safe_entry = scan_slots(esp_dir)
+    active = detect_active_slot(slots, cmdline=cmdline, explicit_slot=explicit_slot)
+    previous = ("b" if active == "a" else "a") if active in ("a", "b") else None
+    prev_info = slots.get(previous) if previous else None
+    loader_default = _read_loader_default(esp_dir)
+    armed_state = _read_state(state_file)
+
+    rollback_available = False
+    rollback_reason = ""
+    if previous is None or prev_info is None:
+        rollback_reason = "No previous system slot entry found on the EFI partition."
+    elif prev_info.destructive_flags:
+        rollback_reason = "Previous slot contains forbidden wipe/reset kernel flags."
+    elif not prev_info.linux_present:
+        rollback_reason = f"Previous slot kernel image is missing ({prev_info.linux_path or 'unset'})."
+    elif not prev_info.partuuid_ok:
+        rollback_reason = "Previous slot root PARTUUID does not match the expected WCOS A/B slot."
+    elif prev_info.health == "bad":
+        rollback_reason = f"Previous slot ({previous.upper()}) failed boot verification and is marked bad."
+    elif prev_info.bootable:
+        rollback_available = True
+        rollback_reason = "Verified previous slot is ready for one-click rollback."
+    else:
+        rollback_reason = f"Previous slot ({previous.upper()}) is not bootable ({prev_info.health})."
+
+    rollback_armed = bool(
+        prev_info is not None
+        and loader_default == prev_info.entry_file
+    )
+
+    if rollback_available and prev_info is not None:
+        boot_menu_hint = (
+            f"To return to the previous version (Slot {prev_info.slot.upper()}, v{prev_info.version}), "
+            "pick 'Start previous version' in the boot menu or use Settings > Recovery > Roll back."
+        )
+    else:
+        boot_menu_hint = (
+            "Rollback is currently unavailable because no verified previous slot is present. "
+            "Safe Mode remains available from the boot menu."
+        )
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "esp_dir": str(esp_dir),
+        "loader_default": loader_default,
+        "active_slot": active,
+        "previous_slot": previous,
+        "slots": {k: asdict(v) for k, v in sorted(slots.items())},
+        "rollback_available": rollback_available,
+        "rollback_armed": rollback_armed,
+        "rollback_reason": rollback_reason,
+        "armed_receipt": armed_state,
+        "safe_mode_entry": safe_entry,
+        "user_data_protected": True,
+        "wcos_data_partuuid": WCOS_DATA_PARTUUID,
+        "boot_menu_hint": boot_menu_hint,
+    }
+
+
+def _update_entry_title(entry_path: pathlib.Path, new_title: str) -> None:
+    if entry_path.is_symlink():
+        raise ValueError(f"refusing to edit symlinked entry: {entry_path}")
+    lines = entry_path.read_text(encoding="utf-8").splitlines()
+    out: list[str] = []
+    replaced = False
+    for raw in lines:
+        if raw.strip().startswith("title "):
+            out.append(f"title {new_title}")
+            replaced = True
+        else:
+            out.append(raw)
+    if not replaced:
+        out.insert(0, f"title {new_title}")
+    _write_atomic(entry_path, "\n".join(out) + "\n", mode=0o644)
+
+
+def ensure_boot_menu_labels(
+    esp_dir: pathlib.Path,
+    cmdline: str | None = None,
+    explicit_slot: str | None = None,
+) -> dict:
+    status = build_status(esp_dir, cmdline=cmdline, explicit_slot=explicit_slot)
+    entries_dir = esp_dir / "loader" / "entries"
+    updated: list[str] = []
+    active = status["active_slot"]
+    previous = status["previous_slot"]
+
+    if active and active in status["slots"]:
+        s = status["slots"][active]
+        p = entries_dir / s["entry_file"]
+        title = f"WCOS (Slot {active.upper()}, v{s['version']})"
+        _update_entry_title(p, title)
+        updated.append(s["entry_file"])
+
+    if previous and previous in status["slots"] and status["slots"][previous]["bootable"]:
+        s = status["slots"][previous]
+        p = entries_dir / s["entry_file"]
+        title = f"WCOS - Start previous version (Slot {previous.upper()}, v{s['version']})"
+        _update_entry_title(p, title)
+        updated.append(s["entry_file"])
+
+    return {"ok": True, "updated_entries": updated}
+
+
+def arm_rollback(
+    esp_dir: pathlib.Path,
+    state_file: pathlib.Path,
+    cmdline: str | None = None,
+    explicit_slot: str | None = None,
+    dry_run: bool = False,
+) -> tuple[bool, dict]:
+    status = build_status(esp_dir, cmdline=cmdline, explicit_slot=explicit_slot, state_file=state_file)
+    if not status["rollback_available"]:
+        return False, {
+            "ok": False,
+            "error": status["rollback_reason"],
+            "status": status,
+        }
+
+    prev = status["previous_slot"]
+    prev_slot = status["slots"][prev]
+    receipt = {
+        "schema": RECEIPT_SCHEMA,
+        "armed_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "from_slot": status["active_slot"],
+        "to_slot": prev,
+        "to_version": prev_slot["version"],
+        "to_entry": prev_slot["entry_file"],
+        "previous_default": status["loader_default"] or "wcos-*",
+        "wcos_data_partuuid": WCOS_DATA_PARTUUID,
+        "wcos_data_untouched": True,
+        "dry_run": dry_run,
+    }
+    if not dry_run:
+        ensure_boot_menu_labels(esp_dir, cmdline=cmdline, explicit_slot=explicit_slot)
+        _set_loader_default(esp_dir, prev_slot["entry_file"])
+        _write_atomic(state_file, json.dumps(receipt, indent=2) + "\n", mode=0o600)
+
+    return True, {"ok": True, "receipt": receipt}
+
+
+def cancel_rollback(
+    esp_dir: pathlib.Path,
+    state_file: pathlib.Path,
+) -> dict:
+    prev_state = _read_state(state_file)
+    restore_default = (prev_state or {}).get("previous_default") or "wcos-*"
+    _set_loader_default(esp_dir, restore_default)
+    if state_file.is_file() and not state_file.is_symlink():
+        state_file.unlink()
+    return {"ok": True, "restored_default": restore_default}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="WCOS P7-27 visible A/B slot status and safe rollback CLI."
+    )
+    ap.add_argument("--esp-dir", type=pathlib.Path, default=pathlib.Path("/efi"))
+    ap.add_argument(
+        "--state-file",
+        type=pathlib.Path,
+        default=pathlib.Path("/var/lib/wcos/ab-rollback-state.json"),
+    )
+    ap.add_argument("--cmdline", default=None, help="Override /proc/cmdline for host testing")
+    ap.add_argument("--active-slot", choices=("a", "b"), default=None)
+    ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status", help="Show active/previous A/B slots and rollback readiness")
+    p_arm = sub.add_parser("arm-rollback", help="Safely arm rollback to the previous verified slot")
+    p_arm.add_argument("--dry-run", action="store_true", help="Validate without modifying ESP")
+    sub.add_parser("cancel-rollback", help="Cancel an armed rollback and restore default wcos-*")
+    sub.add_parser("ensure-boot-menu-labels", help="Ensure 'Start previous version' label on inactive slot")
+
+    args = ap.parse_args(argv)
+    cmdline = args.cmdline
+    if cmdline is None:
+        proc_cmdline = pathlib.Path("/proc/cmdline")
+        if proc_cmdline.is_file():
+            cmdline = proc_cmdline.read_text(encoding="utf-8").strip()
+
+    if args.cmd == "status":
+        st = build_status(args.esp_dir, cmdline=cmdline, explicit_slot=args.active_slot, state_file=args.state_file)
+        if args.json:
+            print(json.dumps(st, indent=2))
+        else:
+            print(
+                f"AB-ROLLBACK STATUS: active={st['active_slot']} previous={st['previous_slot']} "
+                f"available={st['rollback_available']} armed={st['rollback_armed']}"
+            )
+            print(f"  {st['boot_menu_hint']}")
+        return 0
+
+    if args.cmd == "arm-rollback":
+        ok, payload = arm_rollback(
+            args.esp_dir,
+            args.state_file,
+            cmdline=cmdline,
+            explicit_slot=args.active_slot,
+            dry_run=args.dry_run,
+        )
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        elif ok:
+            r = payload["receipt"]
+            mode = "DRY-RUN" if r["dry_run"] else "ARMED"
+            print(f"AB-ROLLBACK ({mode}): slot {r['from_slot']} -> slot {r['to_slot']} (v{r['to_version']})")
+        else:
+            print(f"AB-ROLLBACK: REFUSED - {payload['error']}", file=sys.stderr)
+        return 0 if ok else 1
+
+    if args.cmd == "cancel-rollback":
+        res = cancel_rollback(args.esp_dir, args.state_file)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"AB-ROLLBACK: CANCELED (default restored to {res['restored_default']})")
+        return 0
+
+    if args.cmd == "ensure-boot-menu-labels":
+        res = ensure_boot_menu_labels(args.esp_dir, cmdline=cmdline, explicit_slot=args.active_slot)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"AB-ROLLBACK: updated labels on {', '.join(res['updated_entries']) or 'none'}")
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
