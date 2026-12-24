@@ -1397,6 +1397,31 @@ class Cgroup2DetectionTests(unittest.TestCase):
         self.assertEqual(len(res.failures), 1, res.failures)
         self.assertIn("path or cgroup namespace problem", res.failures[0][1])
 
+
+    def test_literal_path_failure_under_no_nft_socket_kernel(self):
+        """Regression guard for 60910f7: on a kernel lacking CONFIG_NFT_SOCKET, bad-cgroup-path
+        checks under WCOS_TEST_NFT_PROBE_PASS=1 must return 'fail', never masked by 'skip'."""
+        orig = cgroup2_fs._nft_check
+        def no_socket_nft_check(nft, rule):
+            if "socket cgroupv2" in rule:
+                return 1, "/dev/stdin:3:3-25: Error: Could not process rule: No such file or directory"
+            return 0, ""
+        saved_fail = os.environ.pop("WCOS_TEST_NFT_PROBE_FAIL", None)
+        if saved_fail is not None:
+            self.addCleanup(os.environ.__setitem__, "WCOS_TEST_NFT_PROBE_FAIL", saved_fail)
+        cgroup2_fs._nft_check = no_socket_nft_check
+        self.addCleanup(setattr, cgroup2_fs, "_nft_check", orig)
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "wcos.slice"))
+            # Without PROBE_PASS, a kernel lacking nft socket support skips cleanly
+            dec_skip, txt_skip = cgroup2_fs.probe("/usr/sbin/nft", [(1, "nonexistent.slice")], tmp)
+            self.assertEqual(dec_skip, "skip", txt_skip)
+            # With PROBE_PASS=1, a nonexistent cgroup path fails closed (not masked by skip)
+            with mock_env("WCOS_TEST_NFT_PROBE_PASS", "1"):
+                dec_fail, txt_fail = cgroup2_fs.probe("/usr/sbin/nft", [(1, "nonexistent.slice")], tmp)
+                self.assertEqual(dec_fail, "fail", txt_fail)
+                self.assertIn("path does not exist", txt_fail)
+
     def test_probe_passes_on_this_host_or_reports_skip(self):
         self._need_nft()
         decision, text = cgroup2_fs.probe(NFT_BIN, [], "/sys/fs/cgroup")
