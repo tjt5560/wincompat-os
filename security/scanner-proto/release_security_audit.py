@@ -388,6 +388,64 @@ def check_opt_in_reports_and_offline_guarantees(repo_root: Path) -> dict[str, An
     }
 
 
+def check_phase6_guides_and_scripts(repo_root: Path) -> dict[str, Any]:
+    """Verify newly added Phase 6 guides and scripts stay offline, zero-URL, and SPDX-clean."""
+    findings: list[str] = []
+
+    guide_specs = [
+        (
+            "docs/compat/HOW_TO_REPORT_APP_COMPAT.md",
+            ("offline", "wcos-compat-report-v1", "0600"),
+        ),
+        (
+            "kernel/baseline/PHASE6_OLDER_HW_REPORT.md",
+            ("-nic none", "phase6_constrained_tuning.py"),
+        ),
+        (
+            "docs/shell/THEME_AUTHORING.md",
+            ("offline", "SPDX-License-Identifier: MPL-2.0"),
+        ),
+    ]
+    checked_guides: list[str] = []
+    for rel, required_tokens in guide_specs:
+        gpath = repo_root / rel
+        if not gpath.is_file():
+            findings.append(f"missing Phase 6 guide: {rel}")
+            continue
+        text = _read_regular_bytes(gpath, rel).decode("utf-8")
+        urls = _URL_RE.findall(text)
+        if urls:
+            findings.append(f"{rel} contains forbidden URL tokens: {urls[:5]}")
+        lower_text = text.lower()
+        for tok in required_tokens:
+            if tok.lower() not in lower_text:
+                findings.append(f"{rel} missing required guarantee token: {tok!r}")
+        checked_guides.append(rel)
+
+    script_rel = "kernel/baseline/phase6_constrained_tuning.py"
+    script_path = repo_root / script_rel
+    script_net: list[str] = []
+    script_spdx = False
+    if not script_path.is_file():
+        findings.append(f"missing Phase 6 script: {script_rel}")
+    else:
+        script_net = _find_network_imports(script_path)
+        if script_net:
+            findings.append(f"{script_rel} has forbidden network imports: {script_net}")
+        head = _read_regular_bytes(script_path, script_rel)[:512].decode("utf-8", errors="replace")
+        script_spdx = "SPDX-License-Identifier:" in head
+        if not script_spdx:
+            findings.append(f"{script_rel} missing SPDX-License-Identifier header")
+
+    return {
+        "passed": len(findings) == 0,
+        "guides_checked": checked_guides,
+        "phase6_tuning_script_spdx": script_spdx,
+        "phase6_tuning_script_net_imports": script_net,
+        "findings": findings,
+    }
+
+
 def run_release_security_audit(
     repo_root: Path,
     *,
@@ -403,18 +461,20 @@ def run_release_security_audit(
     lic_spdx = check_license_and_spdx(repo_root)
     defaults = check_standing_defaults(repo_root)
     opt_in = check_opt_in_reports_and_offline_guarantees(repo_root)
+    p6_guides = check_phase6_guides_and_scripts(repo_root)
 
     checks: dict[str, Any] = {
         "license_and_spdx": lic_spdx,
         "standing_defaults": defaults,
         "opt_in_reports_and_offline": opt_in,
+        "phase6_guides_and_scripts": p6_guides,
     }
 
     if iso_path is not None:
         p5_path = repo_root / "security" / "scanner-proto" / "phase5_security_verify.py"
         p5_mod = _load_py_module("wcos_audit_phase5_verify", p5_path)
         loaded_keys = (
-            p5_mod._load_trusted_ed25519_keys(str(keys_dir))
+            p5_mod.defs.load_keys(str(keys_dir))
             if keys_dir is not None
             else None
         )

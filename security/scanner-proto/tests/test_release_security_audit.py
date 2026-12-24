@@ -160,5 +160,136 @@ class ReleaseSecurityAuditTests(unittest.TestCase):
         self.assertIn("PHASE6-RELEASE-SECURITY-AUDIT: PASS", res.stdout)
 
 
+    def test_phase6_guides_and_scripts_offline_and_fail_closed(self) -> None:
+        live = rsa.check_phase6_guides_and_scripts(REPO_ROOT)
+        self.assertTrue(live["passed"], live)
+        self.assertEqual(
+            live["guides_checked"],
+            [
+                "docs/compat/HOW_TO_REPORT_APP_COMPAT.md",
+                "kernel/baseline/PHASE6_OLDER_HW_REPORT.md",
+                "docs/shell/THEME_AUTHORING.md",
+            ],
+        )
+        self.assertTrue(live["phase6_tuning_script_spdx"])
+        self.assertEqual(live["phase6_tuning_script_net_imports"], [])
+
+        # Inject a forbidden https:// URL into a temp copy -> must fail closed
+        with tempfile.TemporaryDirectory(prefix="wcos-p6-guide-neg-") as td:
+            root = Path(td)
+            for rel in (
+                "docs/compat/HOW_TO_REPORT_APP_COMPAT.md",
+                "kernel/baseline/PHASE6_OLDER_HW_REPORT.md",
+                "docs/shell/THEME_AUTHORING.md",
+                "kernel/baseline/phase6_constrained_tuning.py",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((REPO_ROOT / rel).read_bytes())
+            g = root / "docs/compat/HOW_TO_REPORT_APP_COMPAT.md"
+            g.write_text(
+                g.read_text(encoding="utf-8") + "\nhttps://example.invalid/upload\n",
+                encoding="utf-8",
+            )
+            bad_url = rsa.check_phase6_guides_and_scripts(root)
+            self.assertFalse(bad_url["passed"])
+            self.assertTrue(any("forbidden URL" in f for f in bad_url["findings"]))
+
+            # Restore guide, inject network import into phase6_constrained_tuning.py -> fail closed
+            g.write_bytes((REPO_ROOT / "docs/compat/HOW_TO_REPORT_APP_COMPAT.md").read_bytes())
+            s = root / "kernel/baseline/phase6_constrained_tuning.py"
+            s.write_text("import urllib.request\n" + s.read_text(encoding="utf-8"), encoding="utf-8")
+            bad_net = rsa.check_phase6_guides_and_scripts(root)
+            self.assertFalse(bad_net["passed"])
+            self.assertIn("urllib.request", bad_net["phase6_tuning_script_net_imports"])
+
+    def test_release_security_audit_chains_signed_iso_and_rejects_tamper(self) -> None:
+        import base64
+        import hashlib
+
+        sys.path.insert(0, str(REPO_ROOT / "security" / "scanner-proto" / "tests"))
+        import test_phase5_security_verify as tp5
+
+        helper = tp5.Phase5LiveIsoVerifyTests()
+        helper.setUp()
+        try:
+            iso_s, sha_s = helper._build_synthetic_live_iso("audit-chain", signed_efi=True)
+            iso_path = Path(iso_s)
+            sha_path = Path(sha_s)
+            tdir = Path(helper.root)
+
+            priv = tdir / "reltest.key.pem"
+            pub_der = tdir / "reltest.pub.der"
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv)],
+                check=True,
+                capture_output=True,
+            )
+            os.chmod(priv, 0o600)
+            subprocess.run(
+                ["openssl", "pkey", "-in", str(priv), "-pubout", "-outform", "DER", "-out", str(pub_der)],
+                check=True,
+                capture_output=True,
+            )
+            pub_raw = pub_der.read_bytes()[-32:]
+            key_id = hashlib.sha256(pub_raw).hexdigest()[:16]
+            keys_dir = tdir / "audit-keys"
+            keys_dir.mkdir()
+            (keys_dir / f"{key_id}.pub").write_text(
+                "ed25519 " + base64.b64encode(pub_raw).decode("ascii") + "\n",
+                encoding="utf-8",
+            )
+
+            sig_path = tdir / "wcos-live-x86_64.iso.sig.json"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "security" / "scanner-proto" / "phase5_security_verify.py"),
+                    "sign-iso",
+                    "--iso",
+                    str(iso_path),
+                    "--sha256",
+                    str(sha_path),
+                    "--privkey-pem",
+                    str(priv),
+                    "--out-sig",
+                    str(sig_path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+
+            doc = rsa.run_release_security_audit(
+                REPO_ROOT,
+                iso_path=iso_path,
+                sha256_path=sha_path,
+                sig_path=sig_path,
+                keys_dir=keys_dir,
+                require_signature=True,
+                require_authenticode=True,
+            )
+            self.assertTrue(doc["passed"], doc)
+            self.assertTrue(doc["checks"]["live_iso"]["signature_verified"])
+            self.assertTrue(doc["checks"]["live_iso"]["all_efi_authenticode_present"])
+            self.assertEqual(doc["checks"]["live_iso"]["signing_key_id"], key_id)
+
+            # Tamper 1 byte in ISO -> audit with --require-signature must fail closed
+            with open(iso_path, "r+b") as fh:
+                fh.seek(64)
+                b = fh.read(1)
+                fh.seek(64)
+                fh.write(bytes([b[0] ^ 0xFF]))
+            with self.assertRaises(Exception):
+                rsa.run_release_security_audit(
+                    REPO_ROOT,
+                    iso_path=iso_path,
+                    sha256_path=sha_path,
+                    sig_path=sig_path,
+                    keys_dir=keys_dir,
+                    require_signature=True,
+                )
+        finally:
+            helper.tearDown()
+
 if __name__ == "__main__":
     unittest.main()
