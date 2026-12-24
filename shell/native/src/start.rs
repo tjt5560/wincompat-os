@@ -115,7 +115,25 @@ fn center_app() -> App {
     App {
         id: CENTER_ID.into(),
         name: center::TITLE.into(),
-        words: ["windows", "problems", "labels"].map(String::from).into(),
+        words: [
+            "windows",
+            "apps",
+            "programs",
+            "wine",
+            "exe",
+            "msi",
+            "compatibility",
+            "problems",
+            "labels",
+            "gpu",
+            "graphics",
+            "alternatives",
+            "report",
+            "broken",
+            "crash",
+        ]
+        .map(String::from)
+        .into(),
         ..App::default()
     }
 }
@@ -125,9 +143,26 @@ fn files_app() -> App {
     App {
         id: FILES_FALLBACK_ID.into(),
         name: "Files".into(),
-        words: ["files", "folders", "file manager", "explorer", "documents"]
-            .map(String::from)
-            .into(),
+        words: [
+            "files",
+            "folders",
+            "file",
+            "manager",
+            "explorer",
+            "documents",
+            "downloads",
+            "pictures",
+            "home",
+            "directory",
+            "drives",
+            "usb",
+            "storage",
+            "browse",
+            "trash",
+            "recycle",
+        ]
+        .map(String::from)
+        .into(),
         ..App::default()
     }
 }
@@ -140,16 +175,25 @@ fn personalization_app() -> App {
         words: [
             "settings",
             "personalization",
+            "preferences",
+            "options",
+            "control",
             "theme",
+            "wallpaper",
+            "background",
             "taskbar",
             "aurora",
             "glass",
             "dusk",
             "appearance",
             "privacy",
+            "wifi",
+            "network",
+            "updates",
             "motion",
             "search",
             "web",
+            "account",
         ]
         .map(String::from)
         .into(),
@@ -166,7 +210,17 @@ fn security_app() -> App {
             "security",
             "center",
             "scanner",
+            "scan",
             "status",
+            "firewall",
+            "virus",
+            "antivirus",
+            "quarantine",
+            "protection",
+            "threat",
+            "blocked",
+            "shield",
+            "safety",
             "detections",
             "definitions",
             "malware",
@@ -191,6 +245,10 @@ fn shortcuts_app() -> App {
             "f1",
             "reference",
             "guide",
+            "accessibility",
+            "navigation",
+            "a11y",
+            "support",
         ]
         .map(String::from)
         .into(),
@@ -199,6 +257,7 @@ fn shortcuts_app() -> App {
 }
 
 /// Direct Settings section jumps surfaced during unified Start search.
+/// Every section opens the single unified Settings home (FUTURE_STRUCTURE Area 1 & Area 3).
 fn settings_section_apps() -> Vec<App> {
     let defs: &[(&str, &str, &[&str])] = &[
         (
@@ -214,19 +273,30 @@ fn settings_section_apps() -> Vec<App> {
                 "dusk",
                 "ridges",
                 "wallpaper",
+                "background",
+                "picture",
+                "photo",
                 "appearance",
                 "colors",
+                "accent",
                 "dark",
                 "light",
+                "mode",
+                "display",
+                "scale",
+                "dpi",
                 "motion",
+                "animation",
                 "reduce",
+                "accessibility",
             ],
         ),
         (
             "taskbar",
             "Settings: Taskbar",
             &[
-                "settings", "taskbar", "edge", "bottom", "top", "left", "right", "combine",
+                "settings", "taskbar", "panel", "dock", "tray", "clock", "start", "edge",
+                "position", "bottom", "top", "left", "right", "combine", "group", "ungroup",
                 "pinned", "bar",
             ],
         ),
@@ -237,8 +307,20 @@ fn settings_section_apps() -> Vec<App> {
                 "settings",
                 "privacy",
                 "updates",
+                "wifi",
+                "wi-fi",
+                "network",
+                "internet",
                 "telemetry",
+                "diagnostics",
+                "cloud",
+                "location",
+                "account",
+                "local",
                 "recent",
+                "history",
+                "clear",
+                "permissions",
                 "files",
                 "data",
                 "offline",
@@ -248,13 +330,17 @@ fn settings_section_apps() -> Vec<App> {
         (
             "search-provider",
             "Settings: Search Provider",
-            &["settings", "search", "web", "provider", "browser"],
+            &[
+                "settings", "search", "engine", "default", "web", "provider", "browser", "offline",
+                "local",
+            ],
         ),
         (
             "about-live",
             "Settings: About & Live Session",
             &[
-                "settings", "about", "version", "system", "live", "session", "install",
+                "settings", "about", "version", "system", "live", "session", "install", "recovery",
+                "rollback", "restore", "slot", "backup", "usb", "disk", "hardware", "info",
             ],
         ),
     ];
@@ -1066,5 +1152,100 @@ MimeType=text/plain;application/json;
             .collect();
         assert!(visible_empty.contains(&SHORTCUTS_ID));
         assert!(!visible_empty.iter().any(|id| is_search_only_jump(id)));
+    }
+
+    #[test]
+    fn universal_search_synonyms_rank_single_home_targets_in_top_3() {
+        let mut all = vec![
+            files_app(),
+            center_app(),
+            personalization_app(),
+            security_app(),
+            shortcuts_app(),
+        ];
+        all.extend(settings_section_apps());
+        let indexed = apps::index(all);
+
+        let cases: &[(&str, &[&str])] = &[
+            // Area 1 explicit example: wallpaper <-> background/theme
+            (
+                "wallpaper",
+                &[PERSONALIZATION_ID, "/settings-section/theme-wallpaper"],
+            ),
+            (
+                "background",
+                &[PERSONALIZATION_ID, "/settings-section/theme-wallpaper"],
+            ),
+            ("dark mode", &["/settings-section/theme-wallpaper"]),
+            ("reduce motion", &["/settings-section/theme-wallpaper"]),
+            // Security Status synonyms
+            ("firewall", &[SECURITY_ID]),
+            ("virus", &[SECURITY_ID]),
+            ("scan", &[SECURITY_ID]),
+            ("quarantine", &[SECURITY_ID]),
+            // Compatibility Center synonyms
+            ("windows apps", &[CENTER_ID]),
+            ("wine", &[CENTER_ID]),
+            ("exe", &[CENTER_ID]),
+            ("gpu", &[CENTER_ID]),
+            // Files synonyms
+            ("files", &[FILES_FALLBACK_ID]),
+            ("folders", &[FILES_FALLBACK_ID]),
+            ("file manager", &[FILES_FALLBACK_ID]),
+            ("downloads", &[FILES_FALLBACK_ID]),
+            ("trash", &[FILES_FALLBACK_ID]),
+            // Settings synonyms (wifi/network/privacy/rollback/search/taskbar)
+            (
+                "wifi",
+                &[PERSONALIZATION_ID, "/settings-section/privacy-updates"],
+            ),
+            (
+                "network",
+                &[PERSONALIZATION_ID, "/settings-section/privacy-updates"],
+            ),
+            (
+                "privacy",
+                &[PERSONALIZATION_ID, "/settings-section/privacy-updates"],
+            ),
+            ("rollback", &["/settings-section/about-live"]),
+            ("restore", &["/settings-section/about-live"]),
+            ("taskbar position", &["/settings-section/taskbar"]),
+            ("search engine", &["/settings-section/search-provider"]),
+            // Shortcuts & Help synonyms
+            ("hotkeys", &[SHORTCUTS_ID]),
+            (
+                "accessibility",
+                &[SHORTCUTS_ID, "/settings-section/theme-wallpaper"],
+            ),
+        ];
+
+        for &(query, acceptable_ids) in cases {
+            let hits = apps::search(&indexed, query);
+            let top3: Vec<&str> = hits
+                .iter()
+                .take(3)
+                .map(|&i| indexed[i].app.id.as_str())
+                .collect();
+            assert!(
+                top3.iter().any(|id| acceptable_ids.contains(id)),
+                "query {query:?} missed top 3: got {top3:?}, expected one of {acceptable_ids:?}"
+            );
+        }
+
+        // Single-home check: every search-only settings jump uses the single Settings prefix
+        // and stays hidden when the Start search query is empty.
+        for sec in settings_section_apps() {
+            assert!(sec.id.starts_with(SETTINGS_SECTION_PREFIX));
+            assert!(is_search_only_jump(&sec.id));
+        }
+        for primary in [
+            FILES_FALLBACK_ID,
+            CENTER_ID,
+            PERSONALIZATION_ID,
+            SECURITY_ID,
+            SHORTCUTS_ID,
+        ] {
+            assert!(!is_search_only_jump(primary));
+        }
     }
 }
