@@ -37,11 +37,33 @@ pub struct Center {
     gpu_expander: gtk::Expander,
     gpu_tiers_box: gtk::Box,
     list: gtk::ListBox,
+    placeholder_label: gtk::Label,
     filter: Rc<Cell<CenterFilter>>,
     filter_buttons: Vec<(CenterFilter, gtk::Button)>,
     rows: Rc<RefCell<Vec<CenterRow>>>,
     launcher: Weak<Launcher>,
     shortcuts: Rc<RefCell<Option<Rc<ShortcutsOverlay>>>>,
+}
+
+/// Plain-language offline empty-state copy for Compatibility Center.
+pub fn empty_state_message(total_rows: usize, tab: CenterFilter, query: &str) -> String {
+    if total_rows == 0 {
+        return "The local compatibility catalog isn't available yet. Apps you install still appear in Start, and you can check back after updating the system.".to_string();
+    }
+    let trimmed = query.trim();
+    if !trimmed.is_empty() {
+        let shown_q = crate::text::clean(trimmed, 60);
+        return format!(
+            "No apps match \"{shown_q}\". Try a shorter name, clear the search box, or switch back to All."
+        );
+    }
+    match tab {
+        CenterFilter::Installed => "No tracked Windows apps are installed yet. Install a Windows app or open All to browse the offline catalog.".to_string(),
+        CenterFilter::WithProblems => "No apps with known issues in this catalog.".to_string(),
+        CenterFilter::NotTested => "Every app in this catalog has a recorded test result.".to_string(),
+        CenterFilter::Works => "No apps are marked Works in this catalog yet.".to_string(),
+        CenterFilter::All => "No apps to show.".to_string(),
+    }
 }
 
 fn wrapped(class: &str, text: &str) -> gtk::Label {
@@ -343,7 +365,12 @@ impl Center {
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
         list.set_activate_on_single_click(false);
-        list.set_placeholder(Some(&wrapped("wcos-app-note", "No apps to show")));
+        let placeholder_label = wrapped("wcos-app-note", "No apps to show.");
+        placeholder_label.set_margin_top(12);
+        placeholder_label.set_margin_bottom(12);
+        placeholder_label.set_margin_start(8);
+        placeholder_label.set_margin_end(8);
+        placeholder_label.set_visible(false);
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         crate::scroll::enable_smooth_scroll(&scroll, "center");
@@ -364,6 +391,7 @@ impl Center {
         body.append(&summary);
         body.append(&hwcheck_banner);
         body.append(&gpu_expander);
+        body.append(&placeholder_label);
         body.append(&scroll);
         win.set_child(Some(&body));
 
@@ -400,6 +428,7 @@ impl Center {
             gpu_expander,
             gpu_tiers_box,
             list: list.clone(),
+            placeholder_label,
             filter: filter.clone(),
             filter_buttons,
             rows,
@@ -484,6 +513,9 @@ impl Center {
             .filter(|r| matches_center_row(r, tab, &query))
             .count();
         self.summary.set_text(&center_summary_line(&rows, shown));
+        self.placeholder_label
+            .set_text(&empty_state_message(rows.len(), tab, &query));
+        self.placeholder_label.set_visible(shown == 0);
     }
 
     fn row(self: &Rc<Self>, r: &CenterRow) -> gtk::ListBoxRow {
@@ -735,6 +767,25 @@ impl Center {
             None => {
                 self.search.grab_focus();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_state_messages_are_plain_language_and_offline() {
+        let missing = empty_state_message(0, CenterFilter::All, "");
+        assert!(missing.contains("isn't available yet"));
+        let miss = empty_state_message(24, CenterFilter::All, "no-such-app");
+        assert!(miss.contains("No apps match \"no-such-app\""));
+        assert!(miss.contains("clear the search box"));
+        let installed = empty_state_message(24, CenterFilter::Installed, "");
+        assert!(installed.contains("No tracked Windows apps are installed yet"));
+        for msg in [missing, miss, installed] {
+            assert!(!msg.contains("http") && !msg.contains("://"));
         }
     }
 }

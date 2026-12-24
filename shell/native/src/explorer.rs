@@ -106,6 +106,10 @@ pub struct Explorer {
     store: gio::ListStore,
     selection: gtk::MultiSelection,
     view: gtk::ColumnView,
+    content_stack: gtk::Stack,
+    empty_title: gtk::Label,
+    empty_detail: gtk::Label,
+    empty_action: gtk::Button,
     places: gtk::ListBox,
     status: gtk::Label,
     progress: gtk::ProgressBar,
@@ -326,9 +330,39 @@ impl Explorer {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         crate::scroll::enable_smooth_scroll(&side, "places");
+        let empty_title = gtk::Label::new(Some("This folder is empty"));
+        empty_title.set_use_markup(false);
+        empty_title.set_wrap(true);
+        empty_title.add_css_class("wcos-app-name");
+        let empty_detail = gtk::Label::new(Some(""));
+        empty_detail.set_use_markup(false);
+        empty_detail.set_wrap(true);
+        empty_detail.set_justify(gtk::Justification::Center);
+        empty_detail.add_css_class("wcos-app-note");
+        let empty_action = gtk::Button::with_label("Go Home");
+        empty_action.set_halign(gtk::Align::Center);
+        empty_action.set_visible(false);
+        let empty_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        empty_box.set_halign(gtk::Align::Center);
+        empty_box.set_valign(gtk::Align::Center);
+        empty_box.set_margin_start(24);
+        empty_box.set_margin_end(24);
+        empty_box.set_margin_top(24);
+        empty_box.set_margin_bottom(24);
+        empty_box.append(&empty_title);
+        empty_box.append(&empty_detail);
+        empty_box.append(&empty_action);
+
+        let content_stack = gtk::Stack::new();
+        content_stack.set_hexpand(true);
+        content_stack.set_vexpand(true);
+        content_stack.add_named(&scrolled, Some("list"));
+        content_stack.add_named(&empty_box, Some("empty"));
+        content_stack.set_visible_child_name("list");
+
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&side);
-        body.append(&scrolled);
+        body.append(&content_stack);
         body.set_vexpand(true);
 
         let status = gtk::Label::new(Some(""));
@@ -366,6 +400,10 @@ impl Explorer {
             store,
             selection,
             view,
+            content_stack,
+            empty_title,
+            empty_detail,
+            empty_action,
             places,
             status,
             progress,
@@ -387,6 +425,19 @@ impl Explorer {
             trash_full: RefCell::new(Vec::new()),
             show_hidden: Cell::new(false),
         });
+        {
+            let me = Rc::downgrade(&this);
+            this.empty_action.connect_clicked(move |_| {
+                let Some(me) = me.upgrade() else { return };
+                if !me.search.text().trim().is_empty() {
+                    me.search.set_text("");
+                    me.apply_filter();
+                } else {
+                    let home = me.home.clone();
+                    me.go(Place::Folder(home), true);
+                }
+            });
+        }
         this.add_columns();
         this.connect(&root);
         this.fill_places();
@@ -735,7 +786,7 @@ impl Explorer {
         let place = self.place.borrow().clone();
         let trimmed = query.trim();
         match problem {
-            Some(p) => self.say(&p),
+            Some(ref p) => self.say(p),
             None if !trimmed.is_empty() && shown == 0 => {
                 self.say(&format!("No items match \"{}\".", clean(trimmed, 60)));
             }
@@ -755,6 +806,21 @@ impl Explorer {
             } else {
                 format!("{shown} items")
             }),
+        }
+        if let Some((title, detail, action_label)) =
+            empty_or_error_state(&place, &query, shown, problem.as_deref())
+        {
+            self.empty_title.set_text(&title);
+            self.empty_detail.set_text(&detail);
+            if let Some(lbl) = action_label {
+                self.empty_action.set_label(lbl);
+                self.empty_action.set_visible(true);
+            } else {
+                self.empty_action.set_visible(false);
+            }
+            self.content_stack.set_visible_child_name("empty");
+        } else {
+            self.content_stack.set_visible_child_name("list");
         }
     }
 
@@ -2339,6 +2405,53 @@ struct DropPlan {
     copy: bool,
 }
 
+/// Plain-language offline empty or error state for the Files pane when 0 rows are shown.
+/// Returns `(headline, detail, optional_recovery_button_label)`.
+fn empty_or_error_state(
+    place: &Place,
+    query: &str,
+    shown: usize,
+    problem: Option<&str>,
+) -> Option<(String, String, Option<&'static str>)> {
+    if shown > 0 {
+        return None;
+    }
+    if let Some(err) = problem {
+        let title = if *place == Place::Trash {
+            "Recycle Bin isn't available"
+        } else {
+            "Couldn't open this folder"
+        };
+        return Some((
+            title.to_string(),
+            format!("{err} Use Back, Up, or Go Home to keep working."),
+            Some("Go Home"),
+        ));
+    }
+    let trimmed = query.trim();
+    if !trimmed.is_empty() {
+        return Some((
+            format!("No items match \"{}\"", clean(trimmed, 60)),
+            "Press Escape or clear the search box to see everything in this folder.".to_string(),
+            Some("Clear search"),
+        ));
+    }
+    if *place == Place::Trash {
+        Some((
+            "The Recycle Bin is empty".to_string(),
+            "Files you delete from your home folders appear here until you restore or empty them."
+                .to_string(),
+            None,
+        ))
+    } else {
+        Some((
+            "This folder is empty".to_string(),
+            "Create a new folder or paste files here to get started.".to_string(),
+            None,
+        ))
+    }
+}
+
 fn filter_rows(rows: &[Row], query: &str) -> Vec<Row> {
     let terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
     if terms.is_empty() {
@@ -2878,5 +2991,28 @@ MimeType=text/plain;application/json;
             assert!(!e.message().trim().is_empty());
             assert!(!e.message().contains('<'));
         }
+    }
+
+    #[test]
+    fn files_empty_and_error_states_are_plain_language_and_recoverable() {
+        let home = Place::Folder(PathBuf::from("/tmp"));
+        let err = empty_or_error_state(&home, "", 0, Some("Permission denied.")).unwrap();
+        assert_eq!(err.0, "Couldn't open this folder");
+        assert!(err.1.contains("Permission denied.") && err.1.contains("Go Home"));
+        assert_eq!(err.2, Some("Go Home"));
+
+        let miss = empty_or_error_state(&home, "missing.txt", 0, None).unwrap();
+        assert!(miss.0.contains("No items match"));
+        assert_eq!(miss.2, Some("Clear search"));
+
+        let empty_dir = empty_or_error_state(&home, "", 0, None).unwrap();
+        assert_eq!(empty_dir.0, "This folder is empty");
+        assert_eq!(empty_dir.2, None);
+
+        let empty_trash = empty_or_error_state(&Place::Trash, "", 0, None).unwrap();
+        assert_eq!(empty_trash.0, "The Recycle Bin is empty");
+        assert_eq!(empty_trash.2, None);
+
+        assert!(empty_or_error_state(&home, "", 3, None).is_none());
     }
 }

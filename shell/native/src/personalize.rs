@@ -235,6 +235,15 @@ pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo
     }
 }
 
+/// Plain-language offline recovery guidance shown in Settings > About / Live session.
+pub fn recovery_guidance_text(slot_code: &str) -> &'static str {
+    if slot_code == "live" {
+        "Running from Live USB. Your PC's installed drive stays untouched; rebooting discards temporary session changes. Use Reset to defaults below to restore shell settings."
+    } else {
+        "If an update ever fails to start, pick the previous system slot from the boot menu — your personal files stay untouched. Use Reset to defaults below to restore shell settings without deleting files."
+    }
+}
+
 pub fn read_about_info(shell_conf_path: &Path, theme: Theme) -> AboutInfo {
     let path = resolve_boot_entries_path(shell_conf_path);
     read_about_info_from_path(path.as_deref(), theme)
@@ -280,6 +289,7 @@ pub struct PersonalizationPanel {
     about_session_label: gtk::Label,
     about_slot_label: gtk::Label,
     about_theme_label: gtk::Label,
+    about_recovery_label: gtk::Label,
     install_live_btn: gtk::Button,
     status_label: gtk::Label,
     settings_path: PathBuf,
@@ -500,6 +510,45 @@ impl PersonalizationPanel {
         }
         body.append(&install_live_btn);
 
+        let about_recovery_label = plain_label("wcos-center-note", recovery_guidance_text("live"));
+        body.append(&about_recovery_label);
+
+        let help_links_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let shortcuts_link_btn = gtk::Button::with_label("Keyboard shortcuts (F1)");
+        shortcuts_link_btn.update_property(&[gtk::accessible::Property::Label(
+            "Open Keyboard Shortcuts and Help",
+        )]);
+        {
+            let app_clone = app.clone();
+            shortcuts_link_btn.connect_clicked(move |_| {
+                app_clone.activate_action("show-shortcuts", None);
+            });
+        }
+        let compat_link_btn = gtk::Button::with_label("Compatibility Center");
+        compat_link_btn.update_property(&[gtk::accessible::Property::Label(
+            "Open Compatibility Center",
+        )]);
+        {
+            let app_clone = app.clone();
+            compat_link_btn.connect_clicked(move |_| {
+                app_clone.activate_action("show-center", None);
+            });
+        }
+        let security_link_btn = gtk::Button::with_label("Security & Firewall");
+        security_link_btn.update_property(&[gtk::accessible::Property::Label(
+            "Open Security and Firewall",
+        )]);
+        {
+            let app_clone = app.clone();
+            security_link_btn.connect_clicked(move |_| {
+                app_clone.activate_action("show-security", None);
+            });
+        }
+        help_links_row.append(&shortcuts_link_btn);
+        help_links_row.append(&compat_link_btn);
+        help_links_row.append(&security_link_btn);
+        body.append(&help_links_row);
+
         // 9. Reset to defaults (P10)
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         body.append(&section_heading("Defaults"));
@@ -519,9 +568,13 @@ impl PersonalizationPanel {
 
         let keys = gtk::EventControllerKey::new();
         let win_esc = win.clone();
+        let app_f1 = app.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
             if should_close_on_key(key) {
                 win_esc.set_visible(false);
+                glib::Propagation::Stop
+            } else if key == gdk::Key::F1 {
+                app_f1.activate_action("show-shortcuts", None);
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -556,6 +609,7 @@ impl PersonalizationPanel {
             about_session_label,
             about_slot_label,
             about_theme_label,
+            about_recovery_label,
             install_live_btn,
             status_label,
             settings_path,
@@ -879,6 +933,8 @@ impl PersonalizationPanel {
             .set_text(&format!("Active slot: {}", info.active_slot_label));
         self.about_theme_label
             .set_text(&format!("Theme: {}", info.theme_label));
+        self.about_recovery_label
+            .set_text(recovery_guidance_text(info.slot_code));
         self.install_live_btn.set_visible(info.slot_code == "live");
         info
     }
@@ -1112,5 +1168,14 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovery_guidance_distinguishes_live_and_installed_offline() {
+        let live = recovery_guidance_text("live");
+        let slot_a = recovery_guidance_text("a");
+        assert!(live.contains("Live USB") && live.contains("Reset to defaults"));
+        assert!(slot_a.contains("previous system slot") && slot_a.contains("personal files"));
+        assert!(!live.contains("http") && !slot_a.contains("http"));
     }
 }
