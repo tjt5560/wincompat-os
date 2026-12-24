@@ -1985,3 +1985,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only unit tests for Windows shortcut non-conflict with labwc and offline plain-language compat caveats (compat/apps/tests/test_shortcut_and_dialog_consistency.py).
+[[test]]
+name = "compat.shortcut-dialog-consistency-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_shortcut_and_dialog_consistency.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
