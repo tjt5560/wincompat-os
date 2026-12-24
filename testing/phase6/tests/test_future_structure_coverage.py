@@ -48,6 +48,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.wine-bringup-gaps-d0006-parity-unit",
         "compat.compat-center-status-reporting-parity-unit",
         "compat.child-start-regression-signoff-parity-unit",
+        "compat.m1-peloader-adr0002-parity-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -66,6 +67,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.pc-runner-queue-decisions-phase1-closeout-parity-unit",
         "kernel.config-proposal-ab-decisions-parity-unit",
         "kernel.systemd-image-older-hw-docs-parity-unit",
+        "kernel.m1-and-subarea-docs-parity-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -77,6 +79,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.installer-trust-architecture-verify-hooks-parity-unit",
         "security.core-decisions-ipc-benchmark-parity-unit",
         "security.docs-verdict-format-parity-unit",
+        "security.m1-rust-verifier-firewall-decisions-parity-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -94,6 +97,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.optional-ai-boundary-defaults-parity-unit",
         "shell.native.product-direction-branding-core-decisions-parity-unit",
         "shell.native.readmes-notices-spike-parity-unit",
+        "shell.native.m1-adr0003-ux-decisions-parity-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -139,6 +143,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.project-plan-deps-decisions-parity-unit",
         "testing.phase6.decision-index-dco-phase-signoffs-parity-unit",
         "testing.phase6.legal-cleanroom-research-refs-parity-unit",
+        "testing.phase6.testing-m1-hooks-flakes-decisions-parity-unit",
         "testing.ci.phase6-parity-unit",
         "testing.appdb.phase6-parity-unit",
         "testing.privacy.lint-unit",

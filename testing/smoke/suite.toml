@@ -2685,3 +2685,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying testing/M1_SPEC.md, testing/hooks/README.md, testing/regression/FLAKES.md, .github/pull_request_template.md, and docs/decisions/D-0034..D-0036 (testing/phase6/tests/test_testing_m1_hooks_flakes_and_decisions_parity.py).
+[[test]]
+name = "testing.phase6.testing-m1-hooks-flakes-decisions-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_testing_m1_hooks_flakes_and_decisions_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying kernel/M1_SPEC.md, kernel/baseline/{README,BASELINE_REPORT}.md, kernel/{boot,minipc,preview,sysext}/README.md, and kernel/systemd-image/{DESKTOP_PACKAGES,WINE_IN_SYSTEMD_IMAGE}.md against live scripts/configs under kernel/ (kernel/systemd-image/tests/test_kernel_m1_and_subarea_docs_parity.py).
+[[test]]
+name = "kernel.m1-and-subarea-docs-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_kernel_m1_and_subarea_docs_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying security/M1_SPEC.md, security/firewall/guest/README.md, security/rust-verifier/DESIGN.md, and docs/decisions/D-0030..D-0033 against security/rust-verifier/ and security/firewall/guest/ (security/scanner-proto/tests/test_security_m1_rust_verifier_firewall_decisions_parity.py).
+[[test]]
+name = "security.m1-rust-verifier-firewall-decisions-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_security_m1_rust_verifier_firewall_decisions_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying shell/M1_SPEC.md, docs/adr/0003-shell-on-wayland.md, and docs/decisions/D-0013..D-0016 against shell/ (shell/native/tests/test_shell_m1_adr0003_and_ux_decisions_parity.py).
+[[test]]
+name = "shell.native.m1-adr0003-ux-decisions-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_m1_adr0003_and_ux_decisions_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying compat/M1_SPEC.md, compat/peloader/README.md, and docs/adr/0002-wine-derived-compat.md against compat/peloader/, compat/launcher/, and compat/apps/corpus.toml (compat/launcher/tests/test_compat_m1_peloader_and_adr0002_parity.py).
+[[test]]
+name = "compat.m1-peloader-adr0002-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_compat_m1_peloader_and_adr0002_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
