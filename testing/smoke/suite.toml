@@ -2635,3 +2635,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Phase 6 guard verifying docs/LEGAL_CLEANROOM.md, docs/design-notes/TEMPLATE.md, docs/research/{coordinator-references,testing-references,weekly-2026-12-21}.md, testing/README.md, and testing/ci/README.md (testing/phase6/tests/test_legal_cleanroom_and_research_refs_parity.py).
+[[test]]
+name = "testing.phase6.legal-cleanroom-research-refs-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_legal_cleanroom_and_research_refs_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying kernel/systemd-image/README.md, open-hook-compare/README.md, kernel/baseline/PHASE6_OLDER_HW_REPORT.md, and installer/M1_SPEC.md against repo code and configs (kernel/systemd-image/tests/test_systemd_image_and_older_hw_docs_parity.py).
+[[test]]
+name = "kernel.systemd-image-older-hw-docs-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_systemd_image_and_older_hw_docs_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 6 guard verifying shell/native/README.md, THIRD_PARTY_NOTICES.md, shell/session/README.md, and shell/spike/{README,RESULTS,TOPLEVELS}.md against Cargo.toml, src/*.rs, and shell/session/ (shell/native/tests/test_shell_readmes_notices_and_spike_parity.py).
+[[test]]
+name = "shell.native.readmes-notices-spike-parity-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_readmes_notices_and_spike_parity.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30

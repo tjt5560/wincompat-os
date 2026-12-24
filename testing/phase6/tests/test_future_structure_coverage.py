@@ -64,6 +64,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.desktop-image-data-partition-pc-runner-parity-unit",
         "kernel.pc-runner-queue-decisions-phase1-closeout-parity-unit",
         "kernel.config-proposal-ab-decisions-parity-unit",
+        "kernel.systemd-image-older-hw-docs-parity-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -90,6 +91,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.dn0003-dn0004-dn0005-shell-ui-parity-unit",
         "shell.native.optional-ai-boundary-defaults-parity-unit",
         "shell.native.product-direction-branding-core-decisions-parity-unit",
+        "shell.native.readmes-notices-spike-parity-unit",
     ),
     "4. Progressive disclosure": (
         "security.progressive-disclosure-views-unit",
@@ -134,6 +136,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phase6.adr-architecture-invariants-parity-unit",
         "testing.phase6.project-plan-deps-decisions-parity-unit",
         "testing.phase6.decision-index-dco-phase-signoffs-parity-unit",
+        "testing.phase6.legal-cleanroom-research-refs-parity-unit",
         "testing.ci.phase6-parity-unit",
         "testing.appdb.phase6-parity-unit",
         "testing.privacy.lint-unit",
