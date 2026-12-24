@@ -3855,3 +3855,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 7 Shell Tier 3 Wave 6 contract tests for P7-33, P7-34, P7-36, P7-38, P7-41 (shell/native/tests/test_phase7_wave6_tier3_shell_contract.py).
+[[test]]
+name = "shell.phase7-wave6-tier3-shell-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_wave6_tier3_shell_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 7 P7-DRV build-image.sh hardware-modules staging and Live ISO dry-run contract tests (kernel/systemd-image/tests/test_build_image_hardware_modules.py).
+[[test]]
+name = "kernel.systemd-image.build-image-hardware-modules-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_build_image_hardware_modules.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
