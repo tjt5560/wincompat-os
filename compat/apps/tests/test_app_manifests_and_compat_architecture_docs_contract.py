@@ -21,6 +21,17 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[3]
 MANIFESTS_DIR = REPO / "compat" / "apps" / "manifests"
+EXPECTED_MANIFESTS = (
+    "flac-1.5.0-win.files.sha256",
+    "keepassxc-2.7.12-win64.files.sha256",
+    "npp.8.9.9.1.portable.files.sha256",
+    "npp.8.9.9.1.portable.x64.files.sha256",
+    "peazip-11.5.0-win64.files.sha256",
+    "python-3.13.17-embed-amd64.files.sha256",
+    "qview-7.1-win64.files.sha256",
+    "sqlitebrowser-3.13.1-win32.files.sha256",
+    "winscp-6.7.2-portable.files.sha256",
+)
 CORPUS_TOML = REPO / "compat" / "apps" / "corpus.toml"
 DOCS_COMPAT = REPO / "docs" / "compat"
 SECRET_AUDIT_PY = REPO / "security" / "scanner-proto" / "secret_leak_audit.py"
@@ -74,7 +85,7 @@ def _load_module(name: str, path: Path) -> Any:
 class TestAppManifestsAndCompatArchitectureDocsContract(unittest.TestCase):
     def test_all_nine_app_manifests_strict_sha256_format_and_safe_relpaths(self) -> None:
         manifests = sorted(MANIFESTS_DIR.glob("*.files.sha256"))
-        self.assertEqual(len(manifests), 9, f"expected 9 manifests, got {len(manifests)}")
+        self.assertEqual(tuple(m.name for m in manifests), EXPECTED_MANIFESTS)
 
         total_lines = 0
         for mpath in manifests:
