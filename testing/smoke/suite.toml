@@ -2035,3 +2035,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only guardrails verifying LICENSES/MPL-2.0.txt parity with LICENSE, CONTRIBUTING.md Makefile targets, and zero orphan/missing suite.toml test paths (testing/phase6/tests/test_spdx_and_contrib_guardrails.py).
+[[test]]
+name = "testing.phase6.spdx-contrib-guardrails-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_spdx_and_contrib_guardrails.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
