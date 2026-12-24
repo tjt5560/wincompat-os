@@ -4125,3 +4125,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only recovery_verify.py wcos-hw-report-v1 capture tests (installer/tests/test_recovery_hw_report_capture.py).
+[[test]]
+name = "installer.recovery-hw-report-capture-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_recovery_hw_report_capture.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "installer"]
+timeout = 30
+
+# Host-only Compatibility Center wcos-compat-report-v1 export preview contract tests (shell/native/tests/test_compat_report_export_preview_contract.py).
+[[test]]
+name = "shell.native.compat-report-export-preview-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_compat_report_export_preview_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
