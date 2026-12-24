@@ -79,6 +79,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.phase6-exit4-intake-adversarial-unit",
         "compat.phase7-installer-resilience-and-rollback-unit",
         "compat.triage-bridge-unit",
+        "compat.compat-cli-triage-bundle-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -125,6 +126,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.systemd-image.firmware-handoff-live-iso-parity-contract-unit",
         "kernel.systemd-image.wcos-hw-report-unit",
         "kernel.systemd-image.build-image-hw-report-staging-unit",
+        "kernel.systemd-image.udev-and-hotplug-peripheral-contract-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
