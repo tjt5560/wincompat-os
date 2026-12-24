@@ -2245,3 +2245,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only cross-file Phase 6 release-readiness consistency matrix across ROADMAP.md, PHASE6_SIGNOFF.md, suite.toml, FUTURE_STRUCTURE.md measurable signals, and live Exit 4 fail-closed gate (testing/phase6/tests/test_phase6_release_readiness_matrix.py).
+[[test]]
+name = "testing.phase6.release-readiness-matrix-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_phase6_release_readiness_matrix.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+# Host-only fuzz and contract test verifying installer OOBE/answer-file handoff and shared settings schema validate on load, fall back safely to private defaults, and keep default install path <=6 clicks with Custom partitioning (installer/tests/test_shared_settings_schema_and_answer_file_fuzz.py).
+[[test]]
+name = "installer.shared-settings-schema-answer-file-fuzz-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_shared_settings_schema_and_answer_file_fuzz.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only test verifying settings pages are reachable in <=3 browsing clicks, common settings in <=2 search steps (top-3 including synonyms), and offline help in 1 step with troubleshooting topics in top 3 (shell/native/tests/test_settings_depth_and_help_search_ranking.py).
+[[test]]
+name = "shell.native.settings-depth-help-search-ranking-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_settings_depth_and_help_search_ranking.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
