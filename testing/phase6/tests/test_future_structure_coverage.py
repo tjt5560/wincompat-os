@@ -66,6 +66,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.peloader-sources-and-remaining-compat-docs-contract-unit",
         "compat.peloader-fixtures-and-corpus-coverage-contract-unit",
         "compat.phase7-wave1-unit",
+        "compat.phase7-wave2-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -102,6 +103,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "kernel.qemu-harnesses-and-host-probes-contract-unit",
         "kernel.open-hook-compare-and-handoff-pins-contract-unit",
         "kernel.hardware-driver-matrix-and-fragments-contract-unit",
+        "kernel.ab-rollback-cli-unit",
         "security.fail-closed-recovery-explanations-unit",
         "security.recovery-mode-fail-closed-unit",
         "security.dbus-ipc-versioning-caller-boundaries-unit",
@@ -131,6 +133,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.core-scanner-modules-and-open-gate-contract-unit",
         "security.release-audit-offline-bundle-and-defs-contract-unit",
         "security.privacy-indicators-unit",
+        "security.app-permissions-unit",
+        "security.app-receipts-unit",
         "shell.native.process-isolation-dismissable-hints-unit",
     ),
     "3. Consistency and muscle memory": (
@@ -141,6 +145,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.single-home-theme-fallback-unit",
         "shell.native.settings-schema-dialog-components-unit",
         "shell.native.theme-isolation-accessibility-shortcuts-unit",
+        "shell.phase7-wave1-palette-snap-and-ontop-contract-unit",
         "shell.native.ux-anti-patterns-firstboot-neutrality-unit",
         "shell.native.theme-authoring-perf-budget-parity-unit",
         "shell.native.desktop-security-status-themes-doc-parity-unit",

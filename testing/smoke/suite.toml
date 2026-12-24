@@ -3585,3 +3585,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Phase 7 Tier 1 Shell Wave 1 contract tests for P7-01 snap layouts, P7-02 always on top, P7-03 command palette, and P7-06 Windows-words search (shell/native/tests/test_phase7_wave1_palette_snap_and_ontop_contract.py).
+[[test]]
+name = "shell.phase7-wave1-palette-snap-and-ontop-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_phase7_wave1_palette_snap_and_ontop_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Phase 7 P7-27 visible A/B rollback backend/CLI unit tests (kernel/systemd-image/tests/test_ab_rollback_cli.py).
+[[test]]
+name = "kernel.ab-rollback-cli-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_ab_rollback_cli.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 7 P7-24 per-app permissions store, policy renderer, and CLI unit tests (security/scanner-proto/tests/test_app_permissions.py).
+[[test]]
+name = "security.app-permissions-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_app_permissions.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 7 P7-26 app activity receipts bounded ring buffer and CLI unit tests (security/scanner-proto/tests/test_app_receipts.py).
+[[test]]
+name = "security.app-receipts-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_app_receipts.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 7 Wave 2 Compat tests for P7-21/P7-23/P7-30 launcher profile & Mixed-DPI bridge, P7-22 crash explainer, and P7-29 per-app undo (compat/apps/tests/test_phase7_compat_wave2.py).
+[[test]]
+name = "compat.phase7-wave2-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_compat_wave2.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
