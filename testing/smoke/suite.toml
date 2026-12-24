@@ -3555,3 +3555,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Phase 7 P7-DRV contract guard for docs/kernel/HARDWARE_DRIVER_MATRIX.md, kernel/config/hardware/*.config, and merge_hardware_config.py (kernel/config/tests/test_hardware_driver_matrix_and_fragments_contract.py).
+[[test]]
+name = "kernel.hardware-driver-matrix-and-fragments-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/config/tests/test_hardware_driver_matrix_and_fragments_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Phase 7 P7-09 privacy indicators monitor & Phase 7 permissions/sandbox/receipts spec tests (security/scanner-proto/tests/test_privacy_indicators.py).
+[[test]]
+name = "security.privacy-indicators-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_privacy_indicators.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Phase 7 Wave 1 Compat tests for P7-20 app installer/uninstaller, P7-21/P7-23 compat/graphics profiles, and P7-06 Windows-terms map (compat/apps/tests/test_phase7_compat_wave1.py).
+[[test]]
+name = "compat.phase7-wave1-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_phase7_compat_wave1.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
