@@ -280,6 +280,7 @@ pub struct PersonalizationPanel {
     about_session_label: gtk::Label,
     about_slot_label: gtk::Label,
     about_theme_label: gtk::Label,
+    install_live_btn: gtk::Button,
     status_label: gtk::Label,
     settings_path: PathBuf,
     data_dir: PathBuf,
@@ -488,6 +489,16 @@ impl PersonalizationPanel {
         body.append(&about_session_label);
         body.append(&about_slot_label);
         body.append(&about_theme_label);
+        let install_live_btn = gtk::Button::with_label("Install WCOS…");
+        install_live_btn.set_halign(gtk::Align::Start);
+        install_live_btn.add_css_class("wcos-primary");
+        {
+            let app_clone = app.clone();
+            install_live_btn.connect_clicked(move |_| {
+                app_clone.activate_action("show-install", None);
+            });
+        }
+        body.append(&install_live_btn);
 
         // 9. Reset to defaults (P10)
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -545,6 +556,7 @@ impl PersonalizationPanel {
             about_session_label,
             about_slot_label,
             about_theme_label,
+            install_live_btn,
             status_label,
             settings_path,
             data_dir,
@@ -867,6 +879,7 @@ impl PersonalizationPanel {
             .set_text(&format!("Active slot: {}", info.active_slot_label));
         self.about_theme_label
             .set_text(&format!("Theme: {}", info.theme_label));
+        self.install_live_btn.set_visible(info.slot_code == "live");
         info
     }
 

@@ -17,6 +17,7 @@ mod events;
 mod geometry;
 mod hwcheck;
 // Security's strict reader, kept identical to security/rust-verifier/src/json.rs by a test.
+mod install_handoff;
 #[allow(dead_code)]
 mod json;
 mod launch;
@@ -63,6 +64,7 @@ const ACTION_TOGGLE_START: &str = "toggle-start";
 const ACTION_SHOW_SECURITY: &str = "show-security";
 const ACTION_SHOW_PERSONALIZATION: &str = "show-personalization";
 const ACTION_SHOW_OOBE: &str = "show-oobe";
+const ACTION_SHOW_INSTALL: &str = "show-install";
 const ACTION_TOGGLE_TRAY: &str = "toggle-tray";
 
 pub fn ls_edge(e: Edge) -> LsEdge {
@@ -193,6 +195,7 @@ struct Shell {
     security_panel: Rc<security_panel::SecurityPanel>,
     personalize_panel: RefCell<Option<Rc<personalize::PersonalizationPanel>>>,
     oobe_panel: RefCell<Option<Rc<oobe::OobePanel>>>,
+    install_handoff: RefCell<Option<Rc<install_handoff::InstallHandoffWindow>>>,
     current_settings: RefCell<settings::Settings>,
     combine_buttons: Cell<bool>,
     last_windows: RefCell<Vec<Window>>,
@@ -740,6 +743,14 @@ impl Shell {
         }
     }
 
+    fn show_install(&self) {
+        self.close_start();
+        let current = self.current_settings.borrow().clone();
+        if let Some(w) = self.install_handoff.borrow().as_ref() {
+            w.show(&current);
+        }
+    }
+
     fn maybe_auto_launch_oobe(&self) {
         if let Some((_, flag)) = oobe::should_auto_launch(&settings_path()) {
             self.close_start();
@@ -1102,6 +1113,7 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
         security_panel,
         personalize_panel: RefCell::new(None),
         oobe_panel: RefCell::new(None),
+        install_handoff: RefCell::new(None),
         current_settings: RefCell::new(cfg.clone()),
         combine_buttons: Cell::new(cfg.combine_buttons),
         last_windows: RefCell::new(Vec::new()),
@@ -1149,6 +1161,8 @@ fn build_bar(app: &gtk::Application, shell_slot: &Rc<RefCell<Option<Rc<Shell>>>>
             }),
         );
         *shell.oobe_panel.borrow_mut() = Some(o);
+        let ih = install_handoff::InstallHandoffWindow::new(app, settings_path());
+        *shell.install_handoff.borrow_mut() = Some(ih);
     }
     {
         let weak_sec = Rc::downgrade(&shell);
@@ -1344,6 +1358,14 @@ fn main() -> glib::ExitCode {
                 }
             });
             app.add_action(&show_oobe);
+            let show_inst = gio::SimpleAction::new(ACTION_SHOW_INSTALL, None);
+            let slot_inst = slot.clone();
+            show_inst.connect_activate(move |_, _| {
+                if let Some(s) = slot_inst.borrow().as_ref() {
+                    s.show_install();
+                }
+            });
+            app.add_action(&show_inst);
         });
     }
     {
@@ -1361,6 +1383,7 @@ fn main() -> glib::ExitCode {
             let show_pers = args.iter().any(|a| a == "--show-personalization");
             let toggle_tray = args.iter().any(|a| a == "--toggle-tray");
             let show_oobe = args.iter().any(|a| a == "--show-oobe");
+            let show_install = args.iter().any(|a| a == "--show-install");
             let unknown: Vec<&String> = args
                 .iter()
                 .filter(|a| {
@@ -1369,16 +1392,17 @@ fn main() -> glib::ExitCode {
                         && *a != "--show-personalization"
                         && *a != "--toggle-tray"
                         && *a != "--show-oobe"
+                        && *a != "--show-install"
                 })
                 .collect();
             if !unknown.is_empty() {
                 eprintln!("wcos-shell: unknown option {}", unknown[0]);
                 eprintln!(
-                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe]"
+                    "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install]"
                 );
                 return glib::ExitCode::from(2);
             }
-            if toggle || show_sec || show_pers || toggle_tray || show_oobe {
+            if toggle || show_sec || show_pers || toggle_tray || show_oobe || show_install {
                 if cmd.is_remote() {
                     if toggle {
                         app.activate_action(ACTION_TOGGLE_START, None);
@@ -1394,6 +1418,9 @@ fn main() -> glib::ExitCode {
                     }
                     if show_oobe {
                         app.activate_action(ACTION_SHOW_OOBE, None);
+                    }
+                    if show_install {
+                        app.activate_action(ACTION_SHOW_INSTALL, None);
                     }
                     return glib::ExitCode::SUCCESS;
                 }
@@ -1423,6 +1450,7 @@ fn main() -> glib::ExitCode {
                 | "--show-personalization"
                 | "--toggle-tray"
                 | "--show-oobe"
+                | "--show-install"
         )
     });
     if !remote_action && slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {
