@@ -166,8 +166,8 @@ console-mode keep
 editor no
 LOADER_EOF
 
-TRY_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=try wcos.offline=1 quiet"
-INSTALL_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=install wcos.offline=1 quiet"
+TRY_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=try wcos.offline=1 quiet loglevel=3"
+INSTALL_CMDLINE="console=tty0 console=ttyS0,115200n8 wcos.live=1 wcos.mode=install wcos.offline=1 quiet loglevel=3"
 
 cat <<TRY_EOF > "$ESP_STAGE/loader/entries/wcos-try.conf"
 title   Try WCOS without installing
@@ -219,6 +219,23 @@ if [ -n "$TESTER_BUNDLE" ]; then
   cp -a "$TESTER_BUNDLE"/. "$ISO_ROOT/live/tester-bundle/"
 fi
 
+# Stage verified Phase 6 constrained-RAM / older-hardware tuning drop-ins.
+mkdir -p "$ISO_ROOT/live/tuning"
+cat <<SYSCTL_EOF > "$ISO_ROOT/live/tuning/90-wcos-constrained-ram.conf"
+# SPDX-License-Identifier: MPL-2.0
+# Verified Phase 6 constrained-RAM / older-hardware VM tuning (1 GiB - 4 GiB+).
+vm.swappiness = 10
+vm.vfs_cache_pressure = 50
+vm.dirty_ratio = 10
+vm.dirty_background_ratio = 5
+SYSCTL_EOF
+cat <<WINE_TUNE_EOF > "$ISO_ROOT/live/tuning/90-wcos-wine-tuning.sh"
+# SPDX-License-Identifier: MPL-2.0
+# Verified Phase 6 Wine prefix template and persistent wineserver defaults.
+export WCOS_WINE_PREFIX_TEMPLATE="\${WCOS_WINE_PREFIX_TEMPLATE:-/usr/share/wcos/wine-prefix-template}"
+export WCOS_WINESERVER_PERSIST="\${WCOS_WINESERVER_PERSIST:-30}"
+WINE_TUNE_EOF
+
 MANIFEST_PATH="$ISO_ROOT/live/WCOS_LIVE_MANIFEST.json"
 python3 - "$MANIFEST_PATH" "$VERSION" "$ISO_NAME" "$ESP_MB" "$TIMEOUT_SEC" \
   "$KERNEL_SHA" "$KERNEL_SIZE" "$INITRD_SHA" "$INITRD_SIZE" "$EFI_SHA" "$EFI_SIZE" \
@@ -261,6 +278,19 @@ doc = {
         "efi_loader": {"rel_path": "EFI/BOOT/BOOTX64.EFI", "sha256": e_sha, "size_bytes": int(e_sz)},
     },
     "tester_bundle_embedded": (bundle_present == "true"),
+    "constrained_ram_tuning": {
+        "kernel_cmdline": ["quiet", "loglevel=3"],
+        "sysctl_dropin": "live/tuning/90-wcos-constrained-ram.conf",
+        "sysctl": {
+            "vm.swappiness": 10,
+            "vm.vfs_cache_pressure": 50,
+            "vm.dirty_ratio": 10,
+            "vm.dirty_background_ratio": 5,
+        },
+        "wine_profile_dropin": "live/tuning/90-wcos-wine-tuning.sh",
+        "wine_prefix_template": "/usr/share/wcos/wine-prefix-template",
+        "wineserver_persist_sec": 30,
+    },
 }
 if sq_sha:
     doc["artifacts"]["rootfs_squashfs"] = {
@@ -301,7 +331,13 @@ fi
 if [ -n "$ROOTFS_SQUASHFS" ]; then
   cp -L "$ROOTFS_SQUASHFS" "$ISO_ROOT/live/wcos-rootfs.squashfs"
 elif [ -n "$ROOTFS_DIR" ]; then
-  mksquashfs "$ROOTFS_DIR" "$ISO_ROOT/live/wcos-rootfs.squashfs" -comp zstd -noappend -no-progress >/dev/null
+  ROOTFS_STAGE="$WORK_DIR/rootfs-stage"
+  mkdir -p "$ROOTFS_STAGE"
+  cp -a "$ROOTFS_DIR"/. "$ROOTFS_STAGE/"
+  mkdir -p "$ROOTFS_STAGE/etc/sysctl.d" "$ROOTFS_STAGE/etc/profile.d"
+  cp "$ISO_ROOT/live/tuning/90-wcos-constrained-ram.conf" "$ROOTFS_STAGE/etc/sysctl.d/90-wcos-constrained-ram.conf"
+  cp "$ISO_ROOT/live/tuning/90-wcos-wine-tuning.sh" "$ROOTFS_STAGE/etc/profile.d/90-wcos-wine-tuning.sh"
+  mksquashfs "$ROOTFS_STAGE" "$ISO_ROOT/live/wcos-rootfs.squashfs" -comp zstd -noappend -no-progress >/dev/null
   SQUASHFS_SHA="$(sha256_of "$ISO_ROOT/live/wcos-rootfs.squashfs")"
   SQUASHFS_SIZE="$(size_of "$ISO_ROOT/live/wcos-rootfs.squashfs")"
   python3 - "$MANIFEST_PATH" "$SQUASHFS_SHA" "$SQUASHFS_SIZE" <<'PY'

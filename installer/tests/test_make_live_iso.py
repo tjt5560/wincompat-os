@@ -146,5 +146,34 @@ class TestMakeLiveIso(unittest.TestCase):
             self.assertIsNone(re.search(pat, src), msg=f"unexpected network reference matching {pat}")
 
 
+    def test_phase6_constrained_ram_tuning_wired(self) -> None:
+        stage = self.tmp / "stage-tune"
+        p = self._run(
+            "--dry-run",
+            "--kernel", str(self.kernel),
+            "--initramfs", str(self.initramfs),
+            "--efi-boot", str(self.efi),
+            "--out-dir", str(self.tmp / "out"),
+            "--stage-dir", str(stage),
+        )
+        self.assertEqual(p.returncode, 0, msg=p.stderr)
+        data = json.loads(p.stdout)
+        manifest = data["manifest"]
+        for entry in manifest["boot_entries"]:
+            self.assertIn("quiet", entry["options"])
+            self.assertIn("loglevel=3", entry["options"])
+        tune = manifest["constrained_ram_tuning"]
+        self.assertEqual(tune["sysctl"]["vm.swappiness"], 10)
+        self.assertEqual(tune["sysctl"]["vm.vfs_cache_pressure"], 50)
+        self.assertEqual(tune["sysctl"]["vm.dirty_ratio"], 10)
+        self.assertEqual(tune["sysctl"]["vm.dirty_background_ratio"], 5)
+        self.assertEqual(tune["wineserver_persist_sec"], 30)
+        sysctl_file = stage / "iso-root" / "live" / "tuning" / "90-wcos-constrained-ram.conf"
+        wine_file = stage / "iso-root" / "live" / "tuning" / "90-wcos-wine-tuning.sh"
+        self.assertTrue(sysctl_file.is_file())
+        self.assertTrue(wine_file.is_file())
+        self.assertIn("vm.swappiness = 10", sysctl_file.read_text(encoding="utf-8"))
+        self.assertIn("WCOS_WINESERVER_PERSIST", wine_file.read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     unittest.main()
