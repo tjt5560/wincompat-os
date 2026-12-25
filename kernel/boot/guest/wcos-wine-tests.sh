@@ -12,6 +12,66 @@ IFS='
 	'
 umask 077
 
+_scrub_path() {
+  _sp_s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    printf '%s' "$_sp_s" | sed -E 's#(/(home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\[:space:]'\''",;]+#\1[REDACTED]#g' | tr '\000-\037\177' ' '
+  else
+    printf '%s' "$_sp_s" | tr '\000-\037\177' ' '
+  fi
+}
+
+_reject_readonly_dir() {
+  _ro_label="$1"; _ro_dir="$2"
+  _ro_cur="$_ro_dir"
+  while [ ! -e "$_ro_cur" ] && [ ! -L "$_ro_cur" ]; do
+    _ro_parent="$(dirname -- "$_ro_cur")"
+    if [ "$_ro_parent" = "$_ro_cur" ] || [ "$_ro_parent" = "/" ] || [ "$_ro_parent" = "." ]; then
+      break
+    fi
+    _ro_cur="$_ro_parent"
+  done
+  if [ -d "$_ro_cur" ]; then
+    _ro_mode="$(stat -c '%a' -- "$_ro_cur" 2>/dev/null || true)"
+    case "$_ro_mode" in
+      [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7])
+        if [ $(( (0${_ro_mode} & 0222) )) -eq 0 ]; then
+          echo "error: refusing read-only ${_ro_label} directory: $(_scrub_path "$_ro_cur")" >&2
+          exit 2
+        fi
+        ;;
+    esac
+    if command -v python3 >/dev/null 2>&1; then
+      if ! python3 -c 'import os, sys; st = os.statvfs(sys.argv[1]); sys.exit(1 if (st.f_flag & getattr(os, "ST_RDONLY", 1)) else 0)' "$_ro_cur" 2>/dev/null; then
+        echo "error: refusing read-only filesystem for ${_ro_label}: $(_scrub_path "$_ro_cur")" >&2
+        exit 2
+      fi
+    elif [ ! -w "$_ro_cur" ]; then
+      echo "error: refusing read-only ${_ro_label} directory: $(_scrub_path "$_ro_cur")" >&2
+      exit 2
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  _ur_label="$1"; _ur_p="$2"
+  if [ -e "$_ur_p" ]; then
+    _ur_mode="$(stat -c '%a' -- "$_ur_p" 2>/dev/null || true)"
+    case "$_ur_mode" in
+      [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7])
+        if [ $(( (0${_ur_mode} & 0444) )) -eq 0 ]; then
+          echo "error: refusing unreadable ${_ur_label}: $(_scrub_path "$_ur_p")" >&2
+          exit 2
+        fi
+        ;;
+    esac
+    if [ ! -r "$_ur_p" ]; then
+      echo "error: refusing unreadable ${_ur_label}: $(_scrub_path "$_ur_p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   _rp_label="$1"; _rp_p="$2"
   if [ -z "$(printf '%s' "$_rp_p" | tr -d '[:space:]')" ]; then
@@ -20,18 +80,19 @@ _reject_unsafe_path() {
   fi
   case "$_rp_p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${_rp_label}: $_rp_p" >&2
+      echo "error: refusing control character in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
       exit 2
       ;;
   esac
   case "$_rp_p" in
     *".."*)
       _rp_old_ifs="$IFS"
+      _rp_norm="$(printf '%s' "$_rp_p" | tr '\\' '/')"
       IFS='/'
-      for _rp_comp in $_rp_p; do
+      for _rp_comp in $_rp_norm; do
         if [ "$_rp_comp" = ".." ]; then
           IFS="$_rp_old_ifs"
-          echo "error: refusing '..' traversal in ${_rp_label}: $_rp_p" >&2
+          echo "error: refusing '..' traversal in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
           exit 2
         fi
       done
@@ -40,16 +101,16 @@ _reject_unsafe_path() {
   esac
   case "$_rp_p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${_rp_label}: $_rp_p" >&2
+      echo "error: refusing virtual system path in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$_rp_p" ]; then
-    echo "error: refusing symlink in ${_rp_label}: $_rp_p" >&2
+    echo "error: refusing symlink in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
     exit 2
   fi
   if [ -e "$_rp_p" ] && [ ! -f "$_rp_p" ] && [ ! -d "$_rp_p" ]; then
-    echo "error: refusing special file in ${_rp_label}: $_rp_p" >&2
+    echo "error: refusing special file in ${_rp_label}: $(_scrub_path "$_rp_p")" >&2
     exit 2
   fi
   _rp_cur="$_rp_p"
@@ -59,7 +120,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$_rp_parent" ]; then
-      echo "error: refusing symlinked ancestor in ${_rp_label}: $_rp_parent" >&2
+      echo "error: refusing symlinked ancestor in ${_rp_label}: $(_scrub_path "$_rp_parent")" >&2
       exit 2
     fi
     _rp_cur="$_rp_parent"
@@ -69,7 +130,7 @@ _reject_unsafe_path() {
     _rp_res="$(realpath -m -- "$_rp_p" 2>/dev/null || true)"
     case "$_rp_res" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${_rp_label}: $_rp_res" >&2
+        echo "error: refusing resolved virtual system path in ${_rp_label}: $(_scrub_path "$_rp_res")" >&2
         exit 2
         ;;
     esac
@@ -89,10 +150,13 @@ if [ "${WINEPREFIX+set}" != "set" ]; then WINEPREFIX="$HOME/.wine"; fi
 export HOME WINEPREFIX
 _reject_unsafe_path "HOME" "$HOME"
 _reject_unsafe_path "WINEPREFIX" "$WINEPREFIX"
+_reject_readonly_dir "HOME" "$HOME"
+_reject_readonly_dir "WINEPREFIX" "$WINEPREFIX"
 if [ -n "${WCOS_WINE_TEMPLATE:-}" ]; then
   _reject_unsafe_path "WCOS_WINE_TEMPLATE" "$WCOS_WINE_TEMPLATE"
+  _reject_unreadable_file "WCOS_WINE_TEMPLATE" "$WCOS_WINE_TEMPLATE"
   if [ -L "$WCOS_WINE_TEMPLATE" ] || [ -p "$WCOS_WINE_TEMPLATE" ]; then
-    echo "error: refusing non-directory WCOS_WINE_TEMPLATE: $WCOS_WINE_TEMPLATE" >&2
+    echo "error: refusing non-directory WCOS_WINE_TEMPLATE: $(_scrub_path "$WCOS_WINE_TEMPLATE")" >&2
     exit 2
   fi
 fi
@@ -389,7 +453,7 @@ if command -v Xvfb >/dev/null; then
   check putty-config-window $rc "$(grep -m1 'title=' $R/wintext-putty.log)"
 
   t0; wine winemine >$R/winemine.log 2>&1 &
-  for _ in $(seq 1 90); do xwininfo -root -tree 2>/dev/null | grep -qi 'mine' && break; sleep 2; done
+  for _ in $(seq 1 90); do if xwininfo -root -tree 2>/dev/null | grep -qi 'mine'; then break; fi; sleep 2; done
   t1 "winemine window $(xwininfo -root -tree 2>/dev/null | grep -i -o '"[^"]*Mine[^"]*"' | head -1)"
   sleep 3
   xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng > $R/desktop.png 2>/dev/null && echo "WCOS-WINE: screenshot desktop.png $(stat -c %s $R/desktop.png) bytes"

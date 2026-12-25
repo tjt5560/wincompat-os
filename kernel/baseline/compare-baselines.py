@@ -35,7 +35,7 @@ def infer_variant(data):
 
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
 
 
 def _redact_user_path(text):
@@ -78,7 +78,7 @@ def _assert_safe_path(raw_path, label="path"):
     if not s.strip() or "\x00" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
         raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     p = Path(s)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in s.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: path traversal refused: {s}")
     if p.is_symlink():
         raise ValueError(f"{label}: symlink refused: {s}")
@@ -108,6 +108,8 @@ def _read_safe_text(raw_path, label="input", max_bytes=MAX_READ_BYTES):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: not a regular file: {p}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise ValueError(f"{label}: unreadable file permissions: {p}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {p}")
         with os.fdopen(fd, "rb") as fh:

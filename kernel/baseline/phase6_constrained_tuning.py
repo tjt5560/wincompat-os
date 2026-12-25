@@ -239,7 +239,7 @@ def compare_pair(
 
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\\\s'"\,;]+""")
 
 
 def _redact_user_path(text: Any) -> str:
@@ -281,7 +281,7 @@ def _assert_safe_path(path: Path, label: str = "path") -> Path:
     s = str(path)
     if not s.strip() or "\x00" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
         raise ValueError(f"{label}: empty, NUL, or control-character path refused")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in str(path).replace("\\", "/").split("/"):
         raise ValueError(f"{label}: path traversal refused: {s}")
     if path.is_symlink():
         raise ValueError(f"{label}: symlink refused: {s}")
@@ -311,6 +311,8 @@ def _read_safe_text(path: Path, label: str = "input", max_bytes: int = MAX_LOG_B
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: not a regular file: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise ValueError(f"{label}: unreadable file permissions: {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
         with os.fdopen(fd, "rb") as fh:
