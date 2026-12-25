@@ -8,37 +8,153 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/fanotify.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #define MAXF 64
 #define HOLD_MS 2000
+#define MAX_PATH_LEN 511
 static char names[MAXF][512];
 static unsigned counts[MAXF], nfiles;
 
-static void die(const char *what) { fprintf(stderr, "open_hook: %s: %s\n", what, strerror(errno)); exit(100); }
+static void die(const char *what)
+{
+    fprintf(stderr, "open_hook: %s: %s\n", what, strerror(errno));
+    exit(100);
+}
+
+static int has_control_chars(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) return 1;
+    }
+    return 0;
+}
+
+static int has_dotdot_component(const char *path)
+{
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        if ((size_t)(p - start) == 2 && start[0] == '.' && start[1] == '.') return 1;
+    }
+    return 0;
+}
+
+static int is_virtual_sys_path(const char *path)
+{
+    static const char *const prefixes[] = { "/dev", "/proc", "/sys" };
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        size_t len = strlen(prefixes[i]);
+        if (strncmp(path, prefixes[i], len) == 0 && (path[len] == '\0' || path[len] == '/')) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int has_symlink_ancestor(const char *path)
+{
+    char buf[PATH_MAX];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(buf)) return 1;
+    memcpy(buf, path, len + 1);
+    while (len > 1) {
+        struct stat st;
+        if (lstat(buf, &st) == 0 && S_ISLNK(st.st_mode)) return 1;
+        char *slash = strrchr(buf, '/');
+        if (!slash || slash == buf) break;
+        *slash = '\0';
+        len = (size_t)(slash - buf);
+    }
+    return 0;
+}
+
+static int validate_safe_path(const char *label, const char *path, int expect_dir)
+{
+    if (!path || !path[0]) {
+        fprintf(stderr, "open_hook: %s path must not be empty\n", label);
+        return -1;
+    }
+    if (strlen(path) > MAX_PATH_LEN) {
+        fprintf(stderr, "open_hook: %s path too long\n", label);
+        return -1;
+    }
+    if (has_control_chars(path)) {
+        fprintf(stderr, "open_hook: control character in %s path refused\n", label);
+        return -1;
+    }
+    if (has_dotdot_component(path)) {
+        fprintf(stderr, "open_hook: '..' traversal in %s path refused\n", label);
+        return -1;
+    }
+    if (is_virtual_sys_path(path)) {
+        fprintf(stderr, "open_hook: virtual system path in %s refused: %s\n", label, path);
+        return -1;
+    }
+    if (has_symlink_ancestor(path)) {
+        fprintf(stderr, "open_hook: symlink or symlinked ancestor in %s refused: %s\n", label, path);
+        return -1;
+    }
+    char resolved[PATH_MAX];
+    if (realpath(path, resolved) != NULL && is_virtual_sys_path(resolved)) {
+        fprintf(stderr, "open_hook: resolved virtual system path in %s refused: %s\n", label, resolved);
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        fprintf(stderr, "open_hook: cannot stat %s (%s): %s\n", label, path, strerror(errno));
+        return -1;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        fprintf(stderr, "open_hook: symlink in %s refused: %s\n", label, path);
+        return -1;
+    }
+    if (expect_dir) {
+        if (!S_ISDIR(st.st_mode)) {
+            fprintf(stderr, "open_hook: %s must be a directory: %s\n", label, path);
+            return -1;
+        }
+    } else {
+        if (!S_ISREG(st.st_mode)) {
+            fprintf(stderr, "open_hook: %s must be a regular file: %s\n", label, path);
+            return -1;
+        }
+    }
+    return 0;
+}
 
 static void note(const char *path)
 {
+    if (!path || !path[0]) return;
     unsigned i;
     for (i = 0; i < nfiles && strcmp(names[i], path); i++) ;
     if (i == MAXF) return;
     if (i == nfiles) snprintf(names[nfiles++], sizeof names[0], "%s", path);
-    counts[i]++;
+    if (counts[i] < UINT_MAX) counts[i]++;
 }
 
 static long ms_since(const struct timespec *a)
 {
     struct timespec b;
-    clock_gettime(CLOCK_MONOTONIC, &b);
-    return (long)((b.tv_sec - a->tv_sec) * 1000 + (b.tv_nsec - a->tv_nsec) / 1000000);
+    if (clock_gettime(CLOCK_MONOTONIC, &b) != 0) return 0;
+    int64_t delta = (int64_t)(b.tv_sec - a->tv_sec) * 1000 + (int64_t)(b.tv_nsec - a->tv_nsec) / 1000000;
+    if (delta < 0) return 0;
+    if (delta > LONG_MAX) return LONG_MAX;
+    return (long)delta;
 }
 
 static void allow(int fan, int fd)
@@ -56,10 +172,19 @@ int main(int argc, char **argv)
     long held_ms = -1;
     pid_t child;
 
-    if (argc < 4) { fprintf(stderr, "usage: open_hook none|exec|open|hold DIR COMMAND...\n"); return 100; }
+    if (argc < 4) {
+        fprintf(stderr, "usage: open_hook none|exec|open|hold DIR COMMAND...\n");
+        return 2;
+    }
     int exec_mode = !strcmp(argv[1], "exec"), hold_mode = !strcmp(argv[1], "hold"),
         open_mode = hold_mode || !strcmp(argv[1], "open");
-    if (!exec_mode && !open_mode && strcmp(argv[1], "none")) { fprintf(stderr, "open_hook: bad mode\n"); return 100; }
+    if (!exec_mode && !open_mode && strcmp(argv[1], "none")) {
+        fprintf(stderr, "open_hook: bad mode\n");
+        return 2;
+    }
+    if (validate_safe_path("DIR", argv[2], 1) != 0) return 2;
+    if (validate_safe_path("COMMAND", argv[3], 0) != 0) return 2;
+
     size_t dirlen = strlen(argv[2]);
     if (exec_mode || open_mode) {
         fan = fanotify_init(FAN_CLASS_CONTENT | FAN_CLOEXEC | FAN_NONBLOCK, O_RDONLY | O_CLOEXEC | O_LARGEFILE);
@@ -74,22 +199,30 @@ int main(int argc, char **argv)
     /* From here on this process opens no files, so it can't block on its own check. */
     while (!done) {
         if (fan < 0) {
-            if (waitpid(child, &rc, 0) != child) die("waitpid");
+            pid_t w;
+            do { w = waitpid(child, &rc, 0); } while (w < 0 && errno == EINTR);
+            if (w != child) die("waitpid");
             break;
         }
         struct pollfd p = { .fd = fan, .events = POLLIN };
-        poll(&p, 1, 5);
+        int prc = poll(&p, 1, 5);
+        if (prc < 0 && errno != EINTR) die("poll");
         if (held >= 0 && ms_since(&h) >= HOLD_MS) { held_ms = ms_since(&h); allow(fan, held); held = -1; }
         for (;;) {
             char buf[8192] __attribute__((aligned(8)));
             ssize_t n = read(fan, buf, sizeof buf);
-            if (n <= 0) break;
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR) continue;
+                break;
+            }
             struct fanotify_event_metadata *m = (void *)buf;
             for (; FAN_EVENT_OK(m, n); m = FAN_EVENT_NEXT(m, n)) {
                 char link[64], path[512], magic[2];
-                if (m->fd < 0) continue;
-                events++;
-                if (pread(m->fd, magic, 2, 0) == 2 && magic[0] == 'M' && magic[1] == 'Z') pe++;
+                if (m->metadata_len < sizeof(*m) || m->fd < 0) continue;
+                if (events < ULONG_MAX) events++;
+                if (pread(m->fd, magic, 2, 0) == 2 && magic[0] == 'M' && magic[1] == 'Z') {
+                    if (pe < ULONG_MAX) pe++;
+                }
                 snprintf(link, sizeof link, "/proc/self/fd/%d", m->fd);
                 int hold = 0;
                 ssize_t l = readlink(link, path, sizeof path - 1);
@@ -104,9 +237,15 @@ int main(int argc, char **argv)
                 else allow(fan, m->fd);
             }
         }
-        done = waitpid(child, &rc, WNOHANG) == child;
+        pid_t w = waitpid(child, &rc, WNOHANG);
+        if (w < 0 && errno != EINTR) die("waitpid");
+        done = (w == child);
     }
     long total = ms_since(&a);
+    if (held >= 0) {
+        close(held);
+        held = -1;
+    }
     if (fan >= 0) close(fan);          /* the kernel allows anything still waiting */
     rc = WIFEXITED(rc) ? WEXITSTATUS(rc) : 128 + WTERMSIG(rc);
     printf("HOOK mode=%s ms=%ld events=%lu pe=%lu rc=%d\n", argv[1],

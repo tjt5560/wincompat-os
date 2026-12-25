@@ -31,12 +31,18 @@ class Unreadable(Exception):
 
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_READ_MIB = 16
+MAX_START_MIB = 1 << 20  # 1 TiB upper bound on guest disk offset
+MAX_GPT_ENTRIES = 1024
+MIN_GPT_ENTRY_SIZE = 128
+MAX_GPT_ENTRY_SIZE = 4096
 
 
 def _assert_safe_path(path):
     raw = str(path)
     if not raw.strip() or "\x00" in raw:
         raise Unreadable("empty or NUL image path refused")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise Unreadable("control character in image path refused")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise Unreadable(f"path traversal refused: {raw}")
@@ -55,10 +61,18 @@ def _assert_safe_path(path):
 
 def read_mib(path, start, count):
     """`count` MiB of guest disk content from MiB `start`, for raw or qcow2 images."""
-    if start < 0 or count <= 0 or count > MAX_READ_MIB:
+    if isinstance(start, bool) or isinstance(count, bool) or not isinstance(start, int) or not isinstance(count, int):
+        raise Unreadable(f"invalid read window types: start={start!r} count={count!r}")
+    if start < 0 or start > MAX_START_MIB or count <= 0 or count > MAX_READ_MIB:
         raise Unreadable(f"invalid read window: start={start} count={count}")
     _assert_safe_path(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -73,12 +87,16 @@ def read_mib(path, start, count):
         if fd >= 0:
             os.close(fd)
     with tempfile.TemporaryDirectory() as t:   # qemu-img can't write to a pipe; its count includes the skipped part
+        os.chmod(t, 0o700)
         out = os.path.join(t, "part.raw")
         try:
             r = subprocess.run(["qemu-img", "dd", "-f", "qcow2", "-O", "raw", f"bs={MIB}", f"skip={start}",
-                                f"count={start + count}", f"if={path}", f"of={out}"], capture_output=True, text=True)
+                                f"count={start + count}", f"if={path}", f"of={out}"],
+                               capture_output=True, text=True, timeout=60)
         except FileNotFoundError:
             raise Unreadable("qemu-img is needed to read a qcow2 image") from None
+        except subprocess.TimeoutExpired:
+            raise Unreadable("qemu-img timed out while reading qcow2 slice") from None
         if r.returncode:
             raise Unreadable(r.stderr.strip())
         out_fd = os.open(out, flags)
@@ -99,10 +117,18 @@ def root_label(path):
     if head[512:520] != b"EFI PART":
         return None
     lba, count, size = struct.unpack_from("<QII", head, 512 + 72)
+    if lba < 2 or count == 0 or count > MAX_GPT_ENTRIES or size < MIN_GPT_ENTRY_SIZE or size > MAX_GPT_ENTRY_SIZE:
+        raise Unreadable(f"invalid GPT table geometry: lba={lba} count={count} size={size}")
+    table_off = lba * 512
+    if table_off + count * size > len(head):
+        raise Unreadable("GPT partition table exceeds 1 MiB header window")
     for i in range(count):
-        e = head[lba * 512 + i * size:lba * 512 + (i + 1) * size]
+        e = head[table_off + i * size:table_off + (i + 1) * size]
         if len(e) == size and e[56:128].decode("utf-16-le", "replace").rstrip("\0") == ROOT_PARTITION:
-            start = struct.unpack_from("<Q", e, 32)[0] * 512
+            start_lba = struct.unpack_from("<Q", e, 32)[0]
+            if start_lba == 0 or start_lba > (MAX_START_MIB * MIB) // 512:
+                raise Unreadable(f"invalid root partition start LBA: {start_lba}")
+            start = start_lba * 512
             block = read_mib(path, start // MIB, 2)[start % MIB + 1024:][:1024]
             if len(block) < 136 or block[56:58] != b"\x53\xef":
                 raise Unreadable("the root partition doesn't hold an ext4 filesystem")

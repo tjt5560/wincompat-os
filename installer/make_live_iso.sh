@@ -6,6 +6,7 @@
 # plus a matching .sha256 sidecar. Supports --dry-run / --plan-only for fast host-only
 # validation without requiring xorriso, mtools, or mkfs.vfat.
 set -euo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -89,6 +90,12 @@ fi
 case "$TIMEOUT_SEC" in
   ''|*[!0-9]*) die "--timeout must be a non-negative integer" ;;
 esac
+if [ "$TIMEOUT_SEC" -gt 3600 ]; then
+  die_unsafe "--timeout out of range (0..3600): $TIMEOUT_SEC"
+fi
+if ! [[ "$VERSION" =~ ^[A-Za-z0-9._+-]{1,64}$ ]]; then
+  die_unsafe "--version contains unsafe characters or length: $VERSION"
+fi
 case "$ISO_NAME" in
   */*|*..*|'') die "--iso-name must be a plain filename ending in .iso" ;;
   *.iso) ;;
@@ -98,29 +105,75 @@ if [ -n "$ROOTFS_SQUASHFS" ] && [ -n "$ROOTFS_DIR" ]; then
   die "pass at most one of --rootfs-squashfs or --rootfs-dir"
 fi
 
-check_safe_output_path() {
-  local p="$1"
-  [ -n "$p" ] || die_unsafe "empty path"
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  [ -n "$p" ] || die_unsafe "${label}: empty path"
   case "$p" in
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) die_unsafe "$p" ;;
+    *$'
+'*|*$''*|*$'	'*) die_unsafe "${label}: control character refused" ;;
+  esac
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          die_unsafe "${label}: '..' traversal refused: $p"
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) die_unsafe "${label}: virtual system path refused: $p" ;;
   esac
   if [ -L "$p" ]; then
-    die_unsafe "symlink target refused: $p"
+    die_unsafe "${label}: symlink target refused: $p"
   fi
-  local parent
-  parent="$(dirname "$p")"
-  if [ -L "$parent" ]; then
-    die_unsafe "symlink parent refused: $parent"
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    die_unsafe "${label}: special file refused: $p"
   fi
-  case "$parent" in
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) die_unsafe "$p" ;;
-  esac
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      die_unsafe "${label}: symlinked ancestor refused: $parent"
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        die_unsafe "${label}: resolved virtual system path refused: $rp"
+        ;;
+    esac
+  fi
 }
 
-check_safe_output_path "$OUT_DIR"
-check_safe_output_path "$OUT_DIR/$ISO_NAME"
+_reject_unsafe_path "KERNEL" "$KERNEL"
+_reject_unsafe_path "INITRAMFS" "$INITRAMFS"
+_reject_unsafe_path "EFI_BOOT" "$EFI_BOOT"
+if [ -n "$ROOTFS_SQUASHFS" ]; then
+  _reject_unsafe_path "ROOTFS_SQUASHFS" "$ROOTFS_SQUASHFS"
+fi
+if [ -n "$ROOTFS_DIR" ]; then
+  _reject_unsafe_path "ROOTFS_DIR" "$ROOTFS_DIR"
+fi
+if [ -n "$TESTER_BUNDLE" ]; then
+  _reject_unsafe_path "TESTER_BUNDLE" "$TESTER_BUNDLE"
+fi
+_reject_unsafe_path "OUT_DIR" "$OUT_DIR"
+_reject_unsafe_path "OUT_ISO" "$OUT_DIR/$ISO_NAME"
 if [ -n "$STAGE_DIR" ]; then
-  check_safe_output_path "$STAGE_DIR"
+  _reject_unsafe_path "STAGE_DIR" "$STAGE_DIR"
 fi
 
 # Validate required regular input files.
@@ -140,19 +193,24 @@ fi
 
 # Set up staging workspace.
 CLEANUP_WORK=0
+TMP_ISO=""
+TMP_SHA=""
 if [ -n "$STAGE_DIR" ]; then
-  mkdir -p "$STAGE_DIR"
+  mkdir -m 0700 -p "$STAGE_DIR"
   WORK_DIR="$STAGE_DIR"
 else
   WORK_DIR="$(mktemp -d /tmp/wcos-live-iso.XXXXXX)"
+  chmod 0700 "$WORK_DIR"
   CLEANUP_WORK=1
 fi
 cleanup() {
+  [ -z "$TMP_ISO" ] || rm -f -- "$TMP_ISO"
+  [ -z "$TMP_SHA" ] || rm -f -- "$TMP_SHA"
   if [ "$CLEANUP_WORK" -eq 1 ] && [ -d "$WORK_DIR" ]; then
-    rm -rf "$WORK_DIR"
+    rm -rf -- "$WORK_DIR"
   fi
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 ESP_STAGE="$WORK_DIR/esp-stage"
 ISO_ROOT="$WORK_DIR/iso-root"
@@ -195,10 +253,10 @@ options ${SAFE_CMDLINE}
 SAFE_EOF
 
 sha256_of() {
-  sha256sum "$1" | awk '{print $1}'
+  sha256sum -- "$1" | awk '{print $1}'
 }
 size_of() {
-  stat -c '%s' "$1"
+  stat -c '%s' -- "$1"
 }
 
 KERNEL_SHA="$(sha256_of "$KERNEL")"
@@ -326,7 +384,24 @@ if sq_sha:
         "size_bytes": int(sq_sz),
     }
 
-Path(out_path).write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+import os, tempfile
+payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+parent = os.path.dirname(os.path.abspath(out_path))
+fd, tmp = tempfile.mkstemp(prefix=".manifest.", dir=parent)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fd = -1
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, out_path)
+    tmp = None
+finally:
+    if fd >= 0:
+        os.close(fd)
+    if tmp and os.path.exists(tmp):
+        os.unlink(tmp)
 PY
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -341,7 +416,7 @@ summary = {
     "stage_dir": sys.argv[3],
     "manifest": manifest,
 }
-print(json.dumps(summary, indent=2, sort_keys=True))
+print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
 PY
   exit 0
 fi
@@ -356,7 +431,7 @@ fi
 
 # Prepare optional SquashFS payload inside ISO_ROOT/live/.
 if [ -n "$ROOTFS_SQUASHFS" ]; then
-  cp -L "$ROOTFS_SQUASHFS" "$ISO_ROOT/live/wcos-rootfs.squashfs"
+  cp -- "$ROOTFS_SQUASHFS" "$ISO_ROOT/live/wcos-rootfs.squashfs"
 elif [ -n "$ROOTFS_DIR" ]; then
   ROOTFS_STAGE="$WORK_DIR/rootfs-stage"
   mkdir -p "$ROOTFS_STAGE"
@@ -381,7 +456,7 @@ doc["artifacts"]["rootfs_squashfs"] = {
     "sha256": sys.argv[2],
     "size_bytes": int(sys.argv[3]),
 }
-p.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+p.write_text(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
 PY
 fi
 
@@ -406,7 +481,7 @@ mcopy -i "$EFI_IMG" "$ESP_STAGE/loader/entries/wcos-safe.conf" ::/loader/entries
   find EFI live -type f ! -name 'SHA256SUMS' | LC_ALL=C sort | xargs sha256sum > live/SHA256SUMS
 )
 
-mkdir -p "$OUT_DIR"
+mkdir -m 0700 -p "$OUT_DIR"
 OUT_ISO="$OUT_DIR/$ISO_NAME"
 TMP_ISO="$OUT_DIR/.${ISO_NAME}.tmp.$$"
 rm -f "$TMP_ISO"
@@ -445,5 +520,5 @@ print(json.dumps({
     "esp_size_mib": int(esp_mb),
     "hybrid_gpt_uefi": True,
     "boot_entries": [e["title"] for e in manifest["boot_entries"]],
-}, indent=2, sort_keys=True))
+}, indent=2, sort_keys=True, allow_nan=False))
 PY
