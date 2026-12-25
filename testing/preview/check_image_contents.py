@@ -449,7 +449,7 @@ def main(argv=None):
         commit_override = _validate_commit_ref(args.commit) if args.commit is not None else None
         target_paths = [_assert_safe_raw_path(t, label="target") for t in args.targets]
         results = [check_target(t, repo_path, commit_override) for t in target_paths]
-    except CheckError as e:
+    except (CheckError, OSError, ValueError) as e:
         print(f"image-contents: ERROR {e}", file=sys.stderr)
         return 2
     return 0 if all(results) else 1

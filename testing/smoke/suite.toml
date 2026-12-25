@@ -6467,3 +6467,30 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+
+[[test]]
+name = "compat.cli-gate-manifest-desktop-and-gen-center-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_cli_gate_manifest_desktop_and_gen_center_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.settings-security-panel-status-and-tray-flyout-baremetal-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_settings_security_panel_status_and_tray_flyout_baremetal_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.signoff-and-preview-image-fail-closed-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/smoke/tests/test_signoff_and_preview_image_fail_closed_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30

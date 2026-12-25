@@ -394,7 +394,11 @@ def main(argv=None):
         print(f"  problem: expected image sha256 {args.image_sha256}\nCORPUS-SIGNOFF: FAIL")
         return 1
     out = ROOT / "testing/results/corpus-signoff" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
-    out.mkdir(parents=True, mode=0o700)
+    try:
+        out.mkdir(parents=True, mode=0o700)
+    except OSError as e:
+        print(f"CORPUS-SIGNOFF: ERROR cannot create output directory {out}: {e}", file=sys.stderr)
+        return 2
     git = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=ROOT, capture_output=True, text=True)
     info = {"image_sha256": before, "accel": os.environ.get("QEMU_ACCEL", "tcg"),
             "qemu_extra": os.environ.get("QEMU_EXTRA", ""), "commit": git.stdout.strip(),

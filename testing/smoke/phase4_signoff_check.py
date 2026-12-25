@@ -283,10 +283,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         run_dir = _assert_safe_path(args.run_dir, label="--run-dir")
-    except ValueError as exc:
+        res = evaluate_run_dir(run_dir)
+    except (ValueError, OSError) as exc:
         print(f"phase4_signoff_check: ERROR {exc}", file=sys.stderr)
         return 2
-    res = evaluate_run_dir(run_dir)
     if args.as_json:
         print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
     else:

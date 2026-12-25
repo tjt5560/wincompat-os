@@ -342,7 +342,7 @@ def main(argv=None):
 
     try:
         result = evaluate_ref_dir(args.ref_dir, args.network_log) if args.ref_dir is not None else evaluate_box_dir(args.box_dir)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"phase3_signoff_check: {exc}", file=sys.stderr)
         return 2
 
