@@ -130,6 +130,33 @@ def judge(files: list[tuple[str, str]], messages: str) -> dict:
     return v
 
 
+FORBIDDEN_SYSTEM_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _validate_git_ref(ref: str, label: str) -> str:
+    if not ref or ref.startswith("-") or ".." in ref or any(ch.isspace() or ord(ch) < 32 for ch in ref):
+        raise RuntimeError(f"invalid {label} ref: {ref!r}")
+    return ref
+
+
+def _validate_root(root: str | None) -> str | None:
+    if root is None:
+        return None
+    if not root or "\x00" in root:
+        raise RuntimeError(f"invalid repo root: {root!r}")
+    parts = root.replace("\\", "/").split("/")
+    if ".." in parts:
+        raise RuntimeError(f"invalid repo root ('..' refused): {root!r}")
+    abs_norm = os.path.normpath(os.path.abspath(root))
+    real = os.path.realpath(root)
+    for cand in (os.path.normpath(root), abs_norm, real):
+        if any(cand == r or cand.startswith(r + "/") for r in FORBIDDEN_SYSTEM_ROOTS):
+            raise RuntimeError(f"invalid repo root (/dev|/proc|/sys refused): {root!r}")
+    if os.path.islink(root):
+        raise RuntimeError(f"invalid repo root (symlink refused): {root!r}")
+    return root
+
+
 def resolve_base(base: str | None, head: str, root: str | None) -> str:
     if base and not ZERO_SHA.match(base):
         git("rev-parse", "--verify", base + "^{commit}", root=root)
@@ -152,6 +179,10 @@ def main(argv: list[str] | None = None, root: str | None = None) -> int:
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
     try:
+        root = _validate_root(root)
+        _validate_git_ref(a.head, "--head")
+        if a.base is not None:
+            _validate_git_ref(a.base, "--base")
         head = git("rev-parse", "--verify", a.head + "^{commit}", root=root).decode().strip()
         base = resolve_base(a.base, head, root)
         results = []

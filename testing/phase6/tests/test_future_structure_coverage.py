@@ -303,6 +303,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.broker-ipc-fanotify-ebpf-and-mitigations-contract-unit",
         "testing.ci.subprocess-and-offline-module-hygiene-contract-unit",
         "testing.ci.shell-script-and-makefile-hygiene-contract-unit",
+        "testing.ci.pc-queue-and-change-gate-boundary-contract-unit",
         "compat.shader-cache-wayland-and-launcher-preflight-boundary-contract-unit",
         "shell.native.lan-drop-phone-link-and-backup-consent-parity-contract-unit",
         "security.archive-hook-receipts-and-status-boundary-contract-unit",

@@ -16,11 +16,13 @@ import contextlib
 import fcntl
 import tempfile
 import datetime
+import errno
 import hashlib
 import json
 import os
 import pathlib
 import shlex
+import stat
 import subprocess
 import sys
 from zoneinfo import ZoneInfo
@@ -30,6 +32,93 @@ DEFAULT_QUEUE = ROOT / "docs" / "pc-runner" / "QUEUE.md"
 ET = ZoneInfo("America/Toronto")
 HEADER_PREFIX = "| Team | Job | Est. minutes | Start (America/Toronto) |"
 SEP_PREFIX = "|---|---|---|---|"
+FORBIDDEN_SYSTEM_ROOTS = ("/dev", "/proc", "/sys")
+MAX_TEXT_BYTES = 1 << 20  # 1 MiB cap for queue and manifest files
+
+
+def _is_forbidden_system_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == root or norm.startswith(root + "/") for root in FORBIDDEN_SYSTEM_ROOTS)
+
+
+def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"invalid {label}: '..' traversal refused ({raw!r})")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    resolved = str(p.resolve(strict=False))
+    if (
+        _is_forbidden_system_path(raw)
+        or _is_forbidden_system_path(abs_norm)
+        or _is_forbidden_system_path(resolved)
+    ):
+        raise ValueError(f"invalid {label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+    if p.is_symlink():
+        raise ValueError(f"invalid {label}: symlink refused ({raw!r})")
+    for anc in p.parents:
+        if anc.is_symlink():
+            raise ValueError(f"invalid {label}: symlinked parent directory refused ({anc})")
+    return p
+
+
+def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MAX_TEXT_BYTES) -> str:
+    p = _assert_safe_path(path, label)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"invalid {label}: symlink refused ({p})") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"invalid {label}: not a regular file ({p})")
+        if st.st_size > max_bytes:
+            raise ValueError(f"invalid {label}: file exceeds {max_bytes} byte limit ({p})")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"invalid {label}: file exceeds {max_bytes} byte limit ({p})")
+        return data.decode("utf-8")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: int = 0o600) -> None:
+    p = _assert_safe_path(path, label)
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def _strict_json_loads(raw: str, label: str) -> object:
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"invalid {label}: duplicate JSON key {k!r}")
+            out[k] = v
+        return out
+
+    def _no_const(tok):
+        raise ValueError(f"invalid {label}: non-finite JSON constant {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_const)
 
 
 @contextlib.contextmanager
@@ -40,9 +129,14 @@ def queue_lock(qpath):
     so replacing the queue file atomically does not drop it and no lock file appears in the repo.
     Writers (claim, release) take LOCK_EX and wait for each other, so two concurrent claims are
     serialized and only the first one gets the slot."""
+    qpath = _assert_safe_path(qpath, "queue")
     key = hashlib.sha256(str(qpath.resolve()).encode()).hexdigest()[:16]
     lock_path = pathlib.Path(tempfile.gettempdir()) / f"wcos-pc-queue-{key}.lock"
-    with open(lock_path, "a+") as lf:
+    if lock_path.is_symlink():
+        raise ValueError(f"invalid queue lock: symlink refused ({lock_path})")
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(lock_path), flags, 0o600)
+    with os.fdopen(fd, "a+") as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
             yield
@@ -52,16 +146,9 @@ def queue_lock(qpath):
 
 def write_queue(qpath, text):
     """Write the queue atomically (temp file in the same directory, then os.replace)."""
-    fd, tmp = tempfile.mkstemp(prefix=f".{qpath.name}.", dir=str(qpath.parent))
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-        os.chmod(tmp, qpath.stat().st_mode & 0o7777)
-        os.replace(tmp, qpath)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
-        raise
+    qpath = _assert_safe_path(qpath, "queue")
+    mode = qpath.stat().st_mode & 0o7777
+    _write_atomic_text(qpath, text, "queue", mode=mode)
 
 
 def parse_now(raw=None):
@@ -117,7 +204,7 @@ def sanitize_cell(value, field):
 def cmd_status(args):
     qpath = pathlib.Path(args.queue)
     now = parse_now(args.now)
-    _, _, rows = parse_queue_table(qpath.read_text())
+    _, _, rows = parse_queue_table(_read_regular_text(qpath, "queue"))
     data = {
         "queue_file": str(qpath),
         "now_et": now.strftime("%Y-%m-%d %H:%M %Z"),
@@ -141,7 +228,7 @@ def cmd_status(args):
 def cmd_check(args):
     qpath = pathlib.Path(args.queue)
     now = parse_now(args.now)
-    _, _, rows = parse_queue_table(qpath.read_text())
+    _, _, rows = parse_queue_table(_read_regular_text(qpath, "queue"))
     if rows:
         r = rows[0][1]
         print(f"pc-queue: BUSY ({r['team']}: {r['job']}, started {r['start_et']})", file=sys.stderr)
@@ -159,7 +246,7 @@ def cmd_claim(args):
         print("pc-queue: --est-min must be a positive integer", file=sys.stderr)
         return 2
     with queue_lock(qpath):
-        text = qpath.read_text()
+        text = _read_regular_text(qpath, "queue")
         lines, sep_idx, rows = parse_queue_table(text)
         if rows:
             r = rows[0][1]
@@ -177,7 +264,7 @@ def cmd_release(args):
     qpath = pathlib.Path(args.queue)
     team = sanitize_cell(args.team, "team")
     with queue_lock(qpath):
-        text = qpath.read_text()
+        text = _read_regular_text(qpath, "queue")
         lines, _, rows = parse_queue_table(text)
         matches = [idx for idx, r in rows if r["team"].lower() == team.lower()]
         if not matches:
@@ -203,10 +290,13 @@ def sha256_file(path):
 
 
 def cmd_prepare(args):
-    repo = pathlib.Path(args.repo).resolve()
+    repo = _assert_safe_path(args.repo, "repo").resolve()
     team = sanitize_cell(args.team, "team").lower()
     job = sanitize_cell(args.job, "job")
     now = parse_now(args.now)
+    if not args.rev or args.rev.startswith("-") or any(c.isspace() for c in args.rev):
+        print(f"pc-queue: invalid revision {args.rev!r}", file=sys.stderr)
+        return 2
 
     rev_p = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "--verify", f"{args.rev}^{{commit}}"],
@@ -218,7 +308,7 @@ def cmd_prepare(args):
     sha = rev_p.stdout.strip()
     s12 = sha[:12]
 
-    out_dir = pathlib.Path(args.out_dir) if args.out_dir else (repo / "testing" / "results" / "pc-jobs" / s12)
+    out_dir = _assert_safe_path(args.out_dir, "out-dir") if args.out_dir else (repo / "testing" / "results" / "pc-jobs" / s12)
     out_dir.mkdir(parents=True, exist_ok=True)
     if not args.out_dir:
         ig = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", str(out_dir / "x")])
@@ -257,7 +347,7 @@ def cmd_prepare(args):
         "stage_dir": stage_dir,
     }
     manifest_path = out_dir / "job-manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    _write_atomic_text(manifest_path, json.dumps(manifest, indent=2) + "\n", "manifest", mode=0o600)
 
     print(f"pc-queue: prepared bundle {bundle} ({manifest['bundle_bytes']} bytes) for {sha}")
     print(f"pc-queue: manifest {manifest_path}")
@@ -273,18 +363,23 @@ def cmd_prepare(args):
 
 
 def cmd_record(args):
-    mpath = pathlib.Path(args.manifest)
+    mpath = _assert_safe_path(args.manifest, "manifest")
     if not mpath.is_file():
         print(f"pc-queue: manifest not found: {mpath}", file=sys.stderr)
         return 2
     try:
-        manifest = json.loads(mpath.read_text())
+        manifest = _strict_json_loads(_read_regular_text(mpath, "manifest"), "manifest")
     except (OSError, ValueError) as e:
         print(f"pc-queue: manifest is not valid JSON: {mpath} ({e})", file=sys.stderr)
         return 2
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("commit"), str) \
-            or not isinstance(manifest.get("short_sha"), str):
-        print(f"pc-queue: manifest lacks string 'commit'/'short_sha': {mpath}", file=sys.stderr)
+    if (
+        not isinstance(manifest, dict)
+        or not isinstance(manifest.get("commit"), str)
+        or not isinstance(manifest.get("short_sha"), str)
+        or not isinstance(manifest.get("team"), str)
+        or not isinstance(manifest.get("job"), str)
+    ):
+        print(f"pc-queue: manifest lacks required string fields ('commit'/'short_sha'/'team'/'job'): {mpath}", file=sys.stderr)
         return 2
     if args.results_dir and not pathlib.Path(args.results_dir).is_dir():
         # Warning only: results are sometimes copied back after record runs, so keep exit codes unchanged.
@@ -307,7 +402,7 @@ def cmd_record(args):
         "bundle_sha256": manifest.get("bundle_sha256"),
     }
     rpath = mpath.parent / "result.json"
-    rpath.write_text(json.dumps(rec, indent=2) + "\n")
+    _write_atomic_text(rpath, json.dumps(rec, indent=2) + "\n", "result", mode=0o600)
     print(f"pc-queue: recorded {args.status.upper()} for {commit} -> {rpath}")
     return 0
 
