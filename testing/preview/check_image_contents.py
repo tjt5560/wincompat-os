@@ -59,6 +59,15 @@ def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _assert_safe_raw_path(raw: str, label: str = "path") -> pathlib.Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise CheckError(f"{label}: empty, NUL, or control-character path")
@@ -140,6 +149,8 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, label: str = "path") 
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise CheckError(f"{label}: refusing non-regular file {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise CheckError('file has no read permission bits')
         if st.st_size > max_bytes:
             raise CheckError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
@@ -450,7 +461,7 @@ def main(argv=None):
         target_paths = [_assert_safe_raw_path(t, label="target") for t in args.targets]
         results = [check_target(t, repo_path, commit_override) for t in target_paths]
     except (CheckError, OSError, ValueError) as e:
-        print(f"image-contents: ERROR {e}", file=sys.stderr)
+        print(f"image-contents: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     return 0 if all(results) else 1
 

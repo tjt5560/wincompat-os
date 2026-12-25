@@ -77,6 +77,15 @@ def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
@@ -138,6 +147,8 @@ def _read_regular_bytes(path: pathlib.Path, max_bytes: int, label: str = "path")
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError('file has no read permission bits')
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
@@ -633,7 +644,7 @@ def main(argv=None):
             if not root.is_dir():
                 raise ValueError(f"--root: not a directory: {a.root!r}")
         except (ValueError, OSError) as e:
-            print(f"rust-check: ERROR {e}", file=sys.stderr)
+            print(f"rust-check: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
             return 2
     else:
         root = pathlib.Path(__file__).resolve().parents[2]
@@ -695,7 +706,7 @@ def main(argv=None):
             if seconds < 1 or seconds > 3600:
                 raise ValueError("RUST_FUZZ_SECONDS must be between 1 and 3600")
         except ValueError as e:
-            print(f"rust-fuzz: ERROR {e}", file=sys.stderr)
+            print(f"rust-fuzz: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
             return 2
         failed = libfuzzer_run(root, fuzz_dirs, triple, seconds)
         if failed:
@@ -708,7 +719,7 @@ def main(argv=None):
     try:
         td_ctx = tempfile.TemporaryDirectory(prefix="wcos-rust-target-")
     except OSError as e:
-        print(f"rust-check: ERROR cannot create temporary build dir: {e}", file=sys.stderr)
+        print(f"rust-check: ERROR cannot create temporary build dir: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     with td_ctx as td:
         for manifest, is_ws in units:

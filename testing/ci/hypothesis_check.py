@@ -8,11 +8,21 @@ Exit: 0 pass | 1 failure | 2 invalid args | 77 hypothesis not installed
 """
 import argparse
 import os
+import re
 import sys
 
 MIN_EXAMPLES = 1
 MAX_EXAMPLES = 10_000
 DEFAULT_EXAMPLES = 200
+
+
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _has_control_chars(raw: str) -> bool:
@@ -44,7 +54,7 @@ def main(argv=None) -> int:
     try:
         max_examples = _validate_max_examples(args.max_examples)
     except ValueError as exc:
-        print(f"hypothesis-check: ERROR {exc}", file=sys.stderr)
+        print(f"hypothesis-check: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
     try:
@@ -55,7 +65,7 @@ def main(argv=None) -> int:
         print("SKIP: hypothesis-check: hypothesis not installed (run 'make fuzz-tools')")
         return 77
     except OSError as exc:
-        print(f"hypothesis-check FAILED: could not import hypothesis: {exc}", file=sys.stderr)
+        print(f"hypothesis-check FAILED: could not import hypothesis: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 1
 
     ran = {"n": 0}

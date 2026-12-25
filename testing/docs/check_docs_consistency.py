@@ -53,6 +53,15 @@ def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = os.fspath(path)
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
@@ -89,7 +98,9 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_DOC_BYTES) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"refusing non-regular file: {path}")
+            raise ValueError(f"refusing non-regular file: {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"file has no read permission bits: {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
             raise ValueError(f"document exceeds {max_bytes} byte cap: {path}")
         chunks: list[bytes] = []
@@ -240,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.repo is not None:
         if not a.repo or not a.repo.strip() or "\x00" in a.repo or _has_control_chars(a.repo):
-            print(f"docs-consistency: error (refusing invalid repo: {a.repo!r})", file=sys.stderr)
+            print(f"docs-consistency: error (refusing invalid repo: {_scrub_pii(repr(a.repo))})", file=sys.stderr)
             return 2
         root = Path(a.repo)
     else:
@@ -250,16 +261,16 @@ def main(argv: list[str] | None = None) -> int:
         if not root.exists() or not root.is_dir():
             raise ValueError(f"repo is not an existing directory: {root}")
     except (ValueError, OSError) as e:
-        print(f"docs-consistency: error ({e})", file=sys.stderr)
+        print(f"docs-consistency: error ({_scrub_pii(str(e))})", file=sys.stderr)
         return 2
     try:
         found = run(root)
     except ValueError as e:
-        print(f"docs-consistency: error ({e})", file=sys.stderr)
+        print(f"docs-consistency: error ({_scrub_pii(str(e))})", file=sys.stderr)
         return 2
     except Exception as e:
         if a.strict:
-            print(f"docs-consistency: error ({e})", file=sys.stderr)
+            print(f"docs-consistency: error ({_scrub_pii(str(e))})", file=sys.stderr)
             return 2
         print(f"docs-consistency: skipped ({e})")
         return 0

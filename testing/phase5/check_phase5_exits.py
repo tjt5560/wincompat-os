@@ -66,6 +66,15 @@ def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":\)]+|[A-Za-z]:\\Users\\[^\\\s'\":\)]+|[A-Za-z]:/Users/[^/\s'\":\)]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _assert_safe_path(path: Path | str, label: str = "path") -> Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
@@ -124,6 +133,8 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_JSON_BYTES) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path.name}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError('file has no read permission bits')
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} bytes: {path.name}")
         chunks: list[bytes] = []
@@ -730,7 +741,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.iso is not None:
             args.iso = _assert_safe_path(args.iso, label="--iso")
     except ValueError as exc:
-        print(f"check_phase5_exits: ERROR {exc}", file=sys.stderr)
+        print(f"check_phase5_exits: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
     if args.live_evidence is not None:

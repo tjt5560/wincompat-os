@@ -599,6 +599,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.ci.phase-gates-and-docs-consistency-boundary-contract-unit",
         "testing.ci.appdb-preview-privacy-and-signoff-boundary-contract-unit",
         "testing.smoke-suite-lint-ship-test-and-phase7-exits-baremetal-strict-parity-contract",
+        "testing.hooks-rust-hypothesis-phase5-preview-and-docs-baremetal-strict-parity-contract",
     ),
 }
 

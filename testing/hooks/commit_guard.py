@@ -23,7 +23,7 @@ from pathlib import Path
 
 MAX_MSG_BYTES = 256 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
-_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+_PII_PATH_RE = re.compile(r"""(?:/(?:home|Users|run/media|media)/[^/\s'"\):]+|[A-Za-z]:\\Users\\[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""")
 
 
 def _scrub_pii(text: str) -> str:
@@ -82,7 +82,9 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_MSG_BYTES, label: str = 
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
