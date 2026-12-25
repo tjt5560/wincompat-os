@@ -663,7 +663,12 @@ pub fn read_catalog_checked() -> CatalogLoadState {
             reason: "The local compatibility catalog exceeds the safe size limit and was skipped. Installed apps still launch normally.",
         };
     }
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if (meta.permissions().mode() & 0o444) == 0 {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
+        };
+    }
     const O_NOFOLLOW: i32 = 0x20000;
     const O_NONBLOCK: i32 = 0x800;
     const O_CLOEXEC: i32 = 0x80000;
@@ -685,6 +690,11 @@ pub fn read_catalog_checked() -> CatalogLoadState {
     if !fmeta.is_file() || fmeta.len() > compat::MAX_DATA_BYTES {
         return CatalogLoadState::Fallback {
             reason: "The local compatibility catalog is not a regular file and was skipped for safety. Installed apps still launch normally.",
+        };
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
         };
     }
     let mut buf = Vec::new();

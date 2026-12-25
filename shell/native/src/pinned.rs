@@ -144,7 +144,7 @@ pub fn button_label(label: &str, vertical: bool) -> String {
 #[allow(dead_code)]
 pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::Component;
 
     let Some(raw_path) = path.to_str() else {
@@ -155,6 +155,10 @@ pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
         || raw_path.contains('\0')
         || raw_path.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
+        || raw_path
+            .replace('\\', "/")
+            .split('/')
+            .any(|seg| seg == "..")
     {
         return default_pinned_ids();
     }
@@ -192,6 +196,9 @@ pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
         return default_pinned_ids();
     };
     if !fmeta.is_file() || fmeta.len() as usize > MAX_PINNED_INPUT_BYTES {
+        return default_pinned_ids();
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
         return default_pinned_ids();
     }
     let mut buf = Vec::new();

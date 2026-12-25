@@ -235,7 +235,11 @@ pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo
     let Ok(fmeta) = file.metadata() else {
         return live_fallback;
     };
+    use std::os::unix::fs::PermissionsExt;
     if !fmeta.is_file() || (fmeta.len() as usize) > MAX_BOOT_ENTRIES_BYTES {
+        return live_fallback;
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
         return live_fallback;
     }
     let mut buf = Vec::new();
@@ -1175,8 +1179,14 @@ pub fn check_settings_dir_writable(settings_path: &Path) -> Result<(), &'static 
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return Err("Settings folder is unavailable.");
     };
+    use std::os::unix::fs::PermissionsExt;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Settings folder must be a regular directory.");
+    }
+    if (meta.permissions().mode() & 0o222) == 0 {
+        return Err(
+            "Live USB session is read-only; personalization changes apply to this session only.",
+        );
     }
     const O_NOFOLLOW: i32 = 0x20000;
     const O_CLOEXEC: i32 = 0x80000;

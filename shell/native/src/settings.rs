@@ -326,7 +326,14 @@ pub fn load_from_path(path: &Path) -> SettingsLoadReport {
             status: SettingsLoadStatus::Unreadable,
         };
     };
+    use std::os::unix::fs::PermissionsExt;
     if !fmeta.is_file() || fmeta.len() as usize > MAX_SETTINGS_BYTES {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    }
+    if (fmeta.permissions().mode() & 0o444) == 0 {
         return SettingsLoadReport {
             settings: Settings::default(),
             status: SettingsLoadStatus::Unreadable,
@@ -382,6 +389,30 @@ pub fn save_atomic(path: &Path, settings: &Settings) -> io::Result<()> {
             "settings path has no parent directory",
         ));
     };
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut anc = parent;
+        while fs::symlink_metadata(anc).is_err() {
+            let Some(p) = anc.parent() else {
+                break;
+            };
+            if p.as_os_str().is_empty() {
+                break;
+            }
+            anc = p;
+        }
+        if let Ok(am) = fs::symlink_metadata(anc) {
+            if am.file_type().is_symlink()
+                || !am.file_type().is_dir()
+                || (am.permissions().mode() & 0o222) == 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "settings directory is read-only or not a real directory",
+                ));
+            }
+        }
+    }
     if let Ok(meta) = fs::symlink_metadata(parent) {
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
             return Err(io::Error::new(

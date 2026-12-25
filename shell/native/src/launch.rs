@@ -427,7 +427,7 @@ pub const MAX_LAUNCH_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 /// returning clean offline copy with no raw user paths.
 #[allow(dead_code)]
 pub fn verify_launch_target_toctou(path: &std::path::Path) -> Result<(), &'static str> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let raw = path.to_string_lossy();
     if raw.trim().is_empty()
@@ -439,6 +439,7 @@ pub fn verify_launch_target_toctou(path: &std::path::Path) -> Result<(), &'stati
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
+        || raw.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err("Launch target path is not allowed.");
     }
@@ -462,7 +463,11 @@ pub fn verify_launch_target_toctou(path: &std::path::Path) -> Result<(), &'stati
     let fmeta = file
         .metadata()
         .map_err(|_| "Launch target metadata could not be read.")?;
-    if !fmeta.is_file() || fmeta.len() == 0 || fmeta.len() > MAX_LAUNCH_BINARY_BYTES {
+    if !fmeta.is_file()
+        || (fmeta.permissions().mode() & 0o444) == 0
+        || fmeta.len() == 0
+        || fmeta.len() > MAX_LAUNCH_BINARY_BYTES
+    {
         return Err("Launch target must be a regular, non-empty file within size limits.");
     }
     Ok(())
@@ -471,25 +476,8 @@ pub fn verify_launch_target_toctou(path: &std::path::Path) -> Result<(), &'stati
 /// Scrub raw user-home paths from launch diagnostic strings before logging.
 #[allow(dead_code)]
 pub fn scrub_launch_error_for_log(msg: &str) -> String {
-    let mut out = String::with_capacity(msg.len().min(256));
-    for word in msg.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        if word.starts_with("/home/")
-            || word.starts_with("/Users/")
-            || word.starts_with("C:\\Users\\")
-        {
-            out.push_str("<user-path>");
-        } else {
-            out.push_str(word);
-        }
-        if out.len() >= 256 {
-            out.truncate(256);
-            break;
-        }
-    }
-    out
+    let scrubbed = crate::text::scrub_user_path(msg).replace("/<user-dir>", "<user-path>");
+    crate::text::clean(&scrubbed, 256)
 }
 
 #[cfg(test)]
