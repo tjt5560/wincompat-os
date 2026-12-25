@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # WCOS smoke-test suite (Testing team, M1 seed).
 # Each [[test]] runs a command from the repo root. Fields:
 #   cmd            shell command (bash -c)
@@ -6177,4 +6178,13 @@ expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.docs-and-roadmap-consistency-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_docs_and_roadmap_consistency_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
 timeout = 30

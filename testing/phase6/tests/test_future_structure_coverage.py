@@ -478,6 +478,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "compat.bundle-triage-preflight-firstboot-strict-parity-contract",
     "security.fw-defs-open-gate-scan-update-strict-parity-contract",
     "shell.native-rust-strict-parity-inventory-contract",
+    "testing.docs-and-roadmap-consistency-strict-parity-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",
     "security.installer-license-live-usb-nearby-strict-parity-contract",
