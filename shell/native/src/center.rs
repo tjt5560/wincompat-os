@@ -17,9 +17,8 @@ use crate::apps::{
 };
 use crate::compat::{GpuTierInfo, Status};
 use crate::compat_report::{
-    build_report_preview, default_report_path, inspect_report_path,
-    recovery_banner_for_save_error, report_path_recovery_banner, save_report_opt_in,
-    ReportRequest, ALLOWED_STATUSES,
+    build_report_preview, default_report_path, inspect_report_path, recovery_banner_for_save_error,
+    report_path_recovery_banner, save_report_opt_in, ReportRequest, ALLOWED_STATUSES,
 };
 use crate::hwcheck::{read_current_report, HwcheckReport};
 use crate::launch::Launcher;

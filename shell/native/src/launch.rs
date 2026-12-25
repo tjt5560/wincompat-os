@@ -42,7 +42,10 @@ fn validate_launch_args(args: &[String]) -> Result<(), String> {
         return Err("too many launch arguments".to_string());
     }
     for arg in args {
-        if arg.len() > MAX_LAUNCH_ARG_BYTES || arg.contains('\0') || arg.chars().any(|c| c.is_control()) {
+        if arg.len() > MAX_LAUNCH_ARG_BYTES
+            || arg.contains('\0')
+            || arg.chars().any(|c| c.is_control())
+        {
             return Err("invalid control or oversized launch argument".to_string());
         }
     }
@@ -417,7 +420,6 @@ impl Launcher {
     }
 }
 
-
 pub const MAX_LAUNCH_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 
 /// TOCTOU-safe regular-file verification for a launch target on bare-metal Live USB.
@@ -441,7 +443,7 @@ pub fn verify_launch_target_toctou(path: &std::path::Path) -> Result<(), &'stati
         return Err("Launch target path is not allowed.");
     }
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
             return Err("System paths cannot be launched.");
         }
     }
@@ -474,7 +476,10 @@ pub fn scrub_launch_error_for_log(msg: &str) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        if word.starts_with("/home/") || word.starts_with("/Users/") || word.starts_with("C:\\Users\\") {
+        if word.starts_with("/home/")
+            || word.starts_with("/Users/")
+            || word.starts_with("C:\\Users\\")
+        {
             out.push_str("<user-path>");
         } else {
             out.push_str(word);
@@ -504,7 +509,11 @@ mod tests {
         let too_many: Vec<String> = (0..=MAX_LAUNCH_ARGS).map(|i| i.to_string()).collect();
         assert!(validate_launch_args(&too_many).is_err());
         assert!(validate_launch_binary("   ", "WCOS_OPEN").is_err());
-        assert!(validate_launch_binary(&format!("/{}", "a".repeat(MAX_LAUNCH_PATH_BYTES + 1)), "WCOS_OPEN").is_err());
+        assert!(validate_launch_binary(
+            &format!("/{}", "a".repeat(MAX_LAUNCH_PATH_BYTES + 1)),
+            "WCOS_OPEN"
+        )
+        .is_err());
         assert!(validate_windows_exe("   ").is_err());
         assert!(validate_windows_exe(&"a".repeat(MAX_LAUNCH_PATH_BYTES + 1)).is_err());
     }
@@ -535,5 +544,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
-
 }

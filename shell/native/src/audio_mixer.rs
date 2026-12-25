@@ -125,9 +125,9 @@ impl AudioMixer {
             return false;
         };
         entries.flatten().any(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("card") && n[4..].bytes().all(|b| b.is_ascii_digit()) && n.len() > 4)
+            e.file_name().to_str().is_some_and(|n| {
+                n.starts_with("card") && n[4..].bytes().all(|b| b.is_ascii_digit()) && n.len() > 4
+            })
         })
     }
 
@@ -166,7 +166,9 @@ impl AudioMixer {
             let Some(Value::Obj(props)) = obj_get(info, "props") else {
                 continue;
             };
-            let media_class = obj_get(props, "media.class").and_then(value_str).unwrap_or("");
+            let media_class = obj_get(props, "media.class")
+                .and_then(value_str)
+                .unwrap_or("");
             if media_class != "Stream/Output/Audio" {
                 continue;
             }
@@ -185,7 +187,9 @@ impl AudioMixer {
                 .map(|v| clamp_volume(v.min(255) as u8))
                 .unwrap_or(100);
             let muted = obj_get(info, "muted").and_then(value_bool).unwrap_or(false);
-            let state = obj_get(info, "state").and_then(value_str).unwrap_or("running");
+            let state = obj_get(info, "state")
+                .and_then(value_str)
+                .unwrap_or("running");
             let corked = !state.eq_ignore_ascii_case("running");
 
             streams.push(AppAudioStream {
@@ -240,7 +244,9 @@ impl AudioMixer {
         if self.master_muted || s.muted {
             return Some(0);
         }
-        let scaled = (u16::from(clamp_volume(self.master_volume_pct)) * u16::from(clamp_volume(s.volume_pct))) / 100;
+        let scaled = (u16::from(clamp_volume(self.master_volume_pct))
+            * u16::from(clamp_volume(s.volume_pct)))
+            / 100;
         Some(scaled.min(100) as u8)
     }
 }
@@ -349,7 +355,11 @@ impl QuickSettingsState {
                 id: "night-light",
                 label: "Night light",
                 active: self.night_light_enabled,
-                status_text: if self.night_light_enabled { "On" } else { "Off" },
+                status_text: if self.night_light_enabled {
+                    "On"
+                } else {
+                    "Off"
+                },
             },
             QuickTile {
                 id: "do-not-disturb",
@@ -360,7 +370,6 @@ impl QuickSettingsState {
         ]
     }
 }
-
 
 /// Keyboard-only navigation keys for the Per-App Volume Mixer (`P7-10`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -591,7 +600,9 @@ mod tests {
     #[test]
     fn mixer_keyboard_nav_empty_error_and_hidpi_fallback_work() {
         let mut mixer = AudioMixer::default();
-        assert!(mixer.status_banner(None).contains("No apps are playing audio"));
+        assert!(mixer
+            .status_banner(None)
+            .contains("No apps are playing audio"));
         assert!(mixer
             .status_banner(Some("PipeWire disconnected"))
             .contains("PipeWire disconnected"));

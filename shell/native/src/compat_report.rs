@@ -136,7 +136,14 @@ fn redact_emails(s: &str) -> String {
 }
 
 fn redact_unix_paths(s: &str) -> String {
-    const PREFIXES: &[&str] = &["/home/", "/Users/", "/root/", "/workspace/", "/run/media/", "/media/"];
+    const PREFIXES: &[&str] = &[
+        "/home/",
+        "/Users/",
+        "/root/",
+        "/workspace/",
+        "/run/media/",
+        "/media/",
+    ];
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
@@ -389,11 +396,7 @@ pub fn build_report_preview(req: &ReportRequest) -> String {
             .iter()
             .take(MAX_FAILED_CHECKS)
             .map(|c| {
-                let scrubbed: String = c
-                    .chars()
-                    .filter(|ch| !ch.is_control())
-                    .take(120)
-                    .collect();
+                let scrubbed: String = c.chars().filter(|ch| !ch.is_control()).take(120).collect();
                 json_escape(&scrubbed)
             })
             .collect();
@@ -903,14 +906,11 @@ mod tests {
             inspect_report_path(Path::new("/tmp/../etc/report.json")),
             ReportPathStatus::UnwritablePath(_)
         ));
-        assert!(save_report_opt_in(
-            Path::new("/tmp/../etc/report.json"),
-            "{}",
-            true
-        )
-        .is_err());
+        assert!(save_report_opt_in(Path::new("/tmp/../etc/report.json"), "{}", true).is_err());
         let huge = "x".repeat(MAX_REPORT_BYTES + 1);
-        assert!(save_report_opt_in(Path::new("/tmp/wcos-oversized-test.json"), &huge, true).is_err());
+        assert!(
+            save_report_opt_in(Path::new("/tmp/wcos-oversized-test.json"), &huge, true).is_err()
+        );
     }
 
     #[test]
@@ -937,7 +937,8 @@ mod tests {
 
     #[test]
     fn redacts_removable_usb_media_paths_and_clamps_comment() {
-        let raw = "Crashed launching /run/media/alice/WCOS-USB/app.exe and /media/bob/drive/log.txt";
+        let raw =
+            "Crashed launching /run/media/alice/WCOS-USB/app.exe and /media/bob/drive/log.txt";
         let out = redact_comment(raw);
         assert!(!out.contains("alice"));
         assert!(!out.contains("bob"));

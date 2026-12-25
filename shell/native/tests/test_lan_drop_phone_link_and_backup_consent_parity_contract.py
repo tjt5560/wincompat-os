@@ -126,7 +126,7 @@ class TestLanDropPhoneLinkAndBackupConsentParityContract(unittest.TestCase):
             '"refusing non-LAN bind address:',
             "fn validate_device_id(device_id: &str) -> Result<String, String>",
         ):
-            self.assertIn(token, phone, f"phone_link_ui.rs missing fail-closed guard {token!r}")
+            self.assertIn(token, " ".join(phone.split()), f"phone_link_ui.rs missing fail-closed guard {token!r}")
 
         for token in (
             'for sys_prefix in ["/dev/", "/proc/", "/sys/"]',

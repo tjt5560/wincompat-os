@@ -10,50 +10,50 @@
 pub mod audio_mixer;
 #[path = "auto_tiling.rs"]
 pub mod auto_tiling;
-#[path = "custom_zones.rs"]
-pub mod custom_zones;
-#[path = "virtual_desktops.rs"]
-pub mod virtual_desktops;
-#[path = "window_overview.rs"]
-pub mod window_overview;
 #[path = "batch_rename.rs"]
 pub mod batch_rename;
-#[path = "color_picker.rs"]
-pub mod color_picker;
-#[path = "files_tabs_archive.rs"]
-pub mod files_tabs_archive;
-#[path = "hot_corners.rs"]
-pub mod hot_corners;
-#[path = "controller_launcher.rs"]
-pub mod controller_launcher;
-#[path = "folder_search_tags.rs"]
-pub mod folder_search_tags;
-#[path = "phone_link_ui.rs"]
-pub mod phone_link_ui;
-#[path = "setup_migration.rs"]
-pub mod setup_migration;
-#[path = "snippets_cheatsheet.rs"]
-pub mod snippets_cheatsheet;
 #[path = "capture.rs"]
 pub mod capture;
 #[path = "clipboard.rs"]
 pub mod clipboard;
+#[path = "color_picker.rs"]
+pub mod color_picker;
+#[path = "compat.rs"]
+pub mod compat;
+#[path = "controller_launcher.rs"]
+pub mod controller_launcher;
+#[path = "custom_zones.rs"]
+pub mod custom_zones;
+#[path = "events.rs"]
+pub mod events;
 #[path = "files_polish.rs"]
 pub mod files_polish;
+#[path = "files_tabs_archive.rs"]
+pub mod files_tabs_archive;
+#[path = "folder_search_tags.rs"]
+pub mod folder_search_tags;
+#[path = "geometry.rs"]
+pub mod geometry;
+#[path = "hot_corners.rs"]
+pub mod hot_corners;
+#[path = "hwcheck.rs"]
+pub mod hwcheck;
+#[path = "night_light.rs"]
+pub mod night_light;
+#[path = "phone_link_ui.rs"]
+pub mod phone_link_ui;
 #[path = "privacy_tray.rs"]
 pub mod privacy_tray;
 #[path = "quick_look.rs"]
 pub mod quick_look;
-#[path = "compat.rs"]
-pub mod compat;
-#[path = "night_light.rs"]
-pub mod night_light;
-#[path = "events.rs"]
-pub mod events;
-#[path = "geometry.rs"]
-pub mod geometry;
-#[path = "hwcheck.rs"]
-pub mod hwcheck;
+#[path = "setup_migration.rs"]
+pub mod setup_migration;
+#[path = "snippets_cheatsheet.rs"]
+pub mod snippets_cheatsheet;
+#[path = "virtual_desktops.rs"]
+pub mod virtual_desktops;
+#[path = "window_overview.rs"]
+pub mod window_overview;
 // Security's strict reader, kept identical to security/rust-verifier/src/json.rs by a test.
 #[allow(dead_code)]
 #[path = "json.rs"]
@@ -101,7 +101,9 @@ mod tests {
         assert!(system_check::parse_system_check_report_json("{\"pii_scrubbed\":false}").is_err());
         assert!(fsops::is_forbidden_system_path(std::path::Path::new("   ")));
         assert!(!hwcheck::is_safe_hwcheck_path(std::path::Path::new("   ")));
-        assert!(!folder_search_tags::is_safe_folder_path(std::path::Path::new("   ")));
+        assert!(!folder_search_tags::is_safe_folder_path(
+            std::path::Path::new("   ")
+        ));
         assert_eq!(geometry::Edge::parse("bottom\n"), None);
     }
 }

@@ -556,7 +556,8 @@ pub fn open_desktop_entry_checked(path: &Path) -> Result<String, &'static str> {
             .map_err(|_| "Desktop entry could not be opened safely.")?
     };
     #[cfg(not(unix))]
-    let file = std::fs::File::open(path).map_err(|_| "Desktop entry could not be opened safely.")?;
+    let file =
+        std::fs::File::open(path).map_err(|_| "Desktop entry could not be opened safely.")?;
 
     let fmeta = file
         .metadata()
@@ -610,7 +611,7 @@ fn is_safe_catalog_path(path: &Path) -> bool {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -803,7 +804,7 @@ impl StartList {
                     return;
                 };
                 let idx = *obj.borrow::<usize>();
-                if idx >= PALETTE_ROW_BASE && idx < WEB_ROW_SENTINEL {
+                if (PALETTE_ROW_BASE..WEB_ROW_SENTINEL).contains(&idx) {
                     let hits = palette_for_bind.borrow();
                     let Some(hit) = hits.get(idx - PALETTE_ROW_BASE) else {
                         return;
@@ -1103,7 +1104,7 @@ impl StartList {
             return false;
         };
         let idx = *obj.borrow::<usize>();
-        if idx >= PALETTE_ROW_BASE && idx < WEB_ROW_SENTINEL {
+        if (PALETTE_ROW_BASE..WEB_ROW_SENTINEL).contains(&idx) {
             let action = self
                 .palette_hits
                 .borrow()

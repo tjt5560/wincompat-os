@@ -38,10 +38,7 @@ pub enum ZoneModifier {
 
 impl ZoneModifier {
     pub fn parse(s: &str) -> Option<Self> {
-        if s.len() > MAX_MODIFIER_LEN
-            || s.contains('\0')
-            || s.chars().any(|c| c.is_control())
-        {
+        if s.len() > MAX_MODIFIER_LEN || s.contains('\0') || s.chars().any(|c| c.is_control()) {
             return None;
         }
         match s.trim().to_ascii_lowercase().as_str() {
@@ -83,7 +80,8 @@ impl ZoneCell {
 
     /// Resolve this zone cell to logical pixel coordinates inside `area`, respecting `gap_px`.
     pub fn to_work_area(&self, area: WorkArea, gap_px: u16) -> WorkArea {
-        if area.width <= 0 || area.height <= 0
+        if area.width <= 0
+            || area.height <= 0
             || area.x.checked_add(area.width).is_none()
             || area.y.checked_add(area.height).is_none()
         {
@@ -96,8 +94,10 @@ impl ZoneCell {
         }
         let gap = i32::from(gap_px.min(MAX_ZONE_GAP_PX));
         let half_gap = gap / 2;
-        let x0 = area.x + ((i64::from(area.width) * i64::from(self.x_bp)) / i64::from(BP_FULL)) as i32;
-        let y0 = area.y + ((i64::from(area.height) * i64::from(self.y_bp)) / i64::from(BP_FULL)) as i32;
+        let x0 =
+            area.x + ((i64::from(area.width) * i64::from(self.x_bp)) / i64::from(BP_FULL)) as i32;
+        let y0 =
+            area.y + ((i64::from(area.height) * i64::from(self.y_bp)) / i64::from(BP_FULL)) as i32;
         let x1 = area.x
             + ((i64::from(area.width) * i64::from(self.x_bp.saturating_add(self.w_bp)))
                 / i64::from(BP_FULL)) as i32;
@@ -118,12 +118,22 @@ impl ZoneCell {
             half_gap
         };
 
-        let rx = x0.saturating_add(left_inset).clamp(area.x, area.x + area.width - 1);
-        let ry = y0.saturating_add(top_inset).clamp(area.y, area.y + area.height - 1);
+        let rx = x0
+            .saturating_add(left_inset)
+            .clamp(area.x, area.x + area.width - 1);
+        let ry = y0
+            .saturating_add(top_inset)
+            .clamp(area.y, area.y + area.height - 1);
         let max_w = (area.x + area.width - rx).max(1);
         let max_h = (area.y + area.height - ry).max(1);
-        let rw = x1.saturating_sub(right_inset).saturating_sub(rx).clamp(1, max_w);
-        let rh = y1.saturating_sub(bottom_inset).saturating_sub(ry).clamp(1, max_h);
+        let rw = x1
+            .saturating_sub(right_inset)
+            .saturating_sub(rx)
+            .clamp(1, max_w);
+        let rh = y1
+            .saturating_sub(bottom_inset)
+            .saturating_sub(ry)
+            .clamp(1, max_h);
 
         WorkArea {
             x: rx,
@@ -409,11 +419,8 @@ pub struct CustomZoneManager {
 
 impl Default for CustomZoneManager {
     fn default() -> Self {
-        let ultrawide = CustomZoneTemplate::ultrawide_three_column(
-            "ultrawide-3col",
-            "Ultrawide 3-Column",
-            8,
-        );
+        let ultrawide =
+            CustomZoneTemplate::ultrawide_three_column("ultrawide-3col", "Ultrawide 3-Column", 8);
         let active_id = ultrawide.id.clone();
         Self {
             templates: vec![ultrawide],
@@ -442,7 +449,9 @@ impl CustomZoneManager {
             return Ok(());
         }
         if self.templates.len() >= MAX_CUSTOM_TEMPLATES {
-            return Err(format!("maximum {MAX_CUSTOM_TEMPLATES} custom templates reached"));
+            return Err(format!(
+                "maximum {MAX_CUSTOM_TEMPLATES} custom templates reached"
+            ));
         }
         self.templates.push(template);
         Ok(())
@@ -635,21 +644,29 @@ pub fn save_zone_modifier_atomic(
     {
         Ok(f) => f,
         Err(e) if e.raw_os_error() == Some(30) => {
-            return Err("Storage is read-only. Custom zone settings stay active for this session only.");
+            return Err(
+                "Storage is read-only. Custom zone settings stay active for this session only.",
+            );
         }
         Err(_) => {
-            return Err("Could not save custom zone settings. Changes stay active for this session only.");
+            return Err(
+                "Could not save custom zone settings. Changes stay active for this session only.",
+            );
         }
     };
     if f.write_all(modifier.name().as_bytes()).is_err() || f.sync_all().is_err() {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save custom zone settings. Changes stay active for this session only.");
+        return Err(
+            "Could not save custom zone settings. Changes stay active for this session only.",
+        );
     }
     drop(f);
     if std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save custom zone settings. Changes stay active for this session only.");
+        return Err(
+            "Could not save custom zone settings. Changes stay active for this session only.",
+        );
     }
     Ok(())
 }
@@ -690,7 +707,9 @@ mod tests {
         assert!(!mgr.reopen_in_last_zone);
 
         // Without modifier held, drop is ignored.
-        assert!(mgr.drop_window("org.wcos.Explorer", area, 1720, 500, false).is_none());
+        assert!(mgr
+            .drop_window("org.wcos.Explorer", area, 1720, 500, false)
+            .is_none());
 
         // With modifier held over center 50% column, snaps into zone 1.
         let (idx, rect) = mgr
@@ -702,7 +721,10 @@ mod tests {
         // Reopen is off by default, then returns the saved rect once enabled.
         assert!(mgr.reopen_rect_for_app("org.wcos.Explorer", area).is_none());
         mgr.reopen_in_last_zone = true;
-        assert_eq!(mgr.reopen_rect_for_app("org.wcos.Explorer", area), Some(rect));
+        assert_eq!(
+            mgr.reopen_rect_for_app("org.wcos.Explorer", area),
+            Some(rect)
+        );
     }
 
     #[test]
@@ -724,21 +746,59 @@ mod tests {
         assert_eq!(ZoneModifier::parse(&huge), None);
         assert!(CustomZoneTemplate::grid("id\0", "Name", 2, 2, 8).is_err());
 
-        let cell = ZoneCell { x_bp: 0, y_bp: 0, w_bp: BP_FULL, h_bp: BP_FULL, label: "All".into() };
-        let zero = WorkArea { x: 10, y: 20, width: 0, height: 0 };
+        let cell = ZoneCell {
+            x_bp: 0,
+            y_bp: 0,
+            w_bp: BP_FULL,
+            h_bp: BP_FULL,
+            label: "All".into(),
+        };
+        let zero = WorkArea {
+            x: 10,
+            y: 20,
+            width: 0,
+            height: 0,
+        };
         assert_eq!(cell.to_work_area(zero, 8), zero);
         assert!(CustomZoneTemplate::grid("bad\x07id", "Name", 2, 2, 8).is_err());
         assert!(CustomZoneTemplate::grid("   ", "Name", 2, 2, 8).is_err());
         let mut mgr = CustomZoneManager::default();
-        assert!(mgr.drop_window("app\x07id", WorkArea { x: 0, y: 0, width: 1000, height: 800 }, 500, 400, true).is_none());
+        assert!(mgr
+            .drop_window(
+                "app\x07id",
+                WorkArea {
+                    x: 0,
+                    y: 0,
+                    width: 1000,
+                    height: 800
+                },
+                500,
+                400,
+                true
+            )
+            .is_none());
     }
 
     #[test]
     fn baremetal_custom_zones_unsettled_geometry_and_readonly_state_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
         let tmpl = CustomZoneTemplate::grid("g", "Grid", 2, 2, 8).unwrap();
-        assert!(tmpl.resolve_zones(WorkArea { x: 0, y: 0, width: 0, height: 720 }).is_empty());
-        assert!(tmpl.resolve_zones(WorkArea { x: 0, y: 0, width: -10, height: 720 }).is_empty());
+        assert!(tmpl
+            .resolve_zones(WorkArea {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 720
+            })
+            .is_empty());
+        assert!(tmpl
+            .resolve_zones(WorkArea {
+                x: 0,
+                y: 0,
+                width: -10,
+                height: 720
+            })
+            .is_empty());
 
         let dir = std::env::temp_dir().join(format!("wcos-cz-ro-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

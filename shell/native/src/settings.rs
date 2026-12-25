@@ -262,7 +262,7 @@ fn is_safe_settings_path(path: &Path) -> bool {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -773,10 +773,19 @@ taskbar = bottom
         );
         assert!(save_atomic(Path::new("/dev/null"), &Settings::default()).is_err());
         assert!(clear_recent_history(Path::new("/tmp/../etc")).is_err());
-        assert_eq!(load_from_path(Path::new("   ")).status, SettingsLoadStatus::Unreadable);
-        assert_eq!(load_from_path(Path::new("/tmp/bad\x07.conf")).status, SettingsLoadStatus::Unreadable);
+        assert_eq!(
+            load_from_path(Path::new("   ")).status,
+            SettingsLoadStatus::Unreadable
+        );
+        assert_eq!(
+            load_from_path(Path::new("/tmp/bad\x07.conf")).status,
+            SettingsLoadStatus::Unreadable
+        );
         let huge = format!("/tmp/{}", "a".repeat(MAX_SETTINGS_PATH_BYTES + 1));
-        assert_eq!(load_from_path(Path::new(&huge)).status, SettingsLoadStatus::Unreadable);
+        assert_eq!(
+            load_from_path(Path::new(&huge)).status,
+            SettingsLoadStatus::Unreadable
+        );
         assert!(parse_checked("theme = aurora\0").1);
     }
 
@@ -791,8 +800,10 @@ taskbar = bottom
         let before = fs::read_to_string(&conf).unwrap();
 
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
-        let mut next = Settings::default();
-        next.reduce_motion = true;
+        let next = Settings {
+            reduce_motion: true,
+            ..Default::default()
+        };
         let err = save_atomic(&conf, &next).unwrap_err();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
 
@@ -801,7 +812,11 @@ taskbar = bottom
         assert!(!msg.contains("wcos-settings-ro"));
         assert_eq!(fs::read_to_string(&conf).unwrap(), before);
         let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
-        assert_eq!(entries.len(), 1, "zero leftover .tmp files on read-only settings dir");
+        assert_eq!(
+            entries.len(),
+            1,
+            "zero leftover .tmp files on read-only settings dir"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

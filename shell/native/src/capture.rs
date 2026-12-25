@@ -140,9 +140,24 @@ impl AnnotationStack {
 
 fn is_valid_annotation(ann: Annotation) -> bool {
     match ann {
-        Annotation::Crop { x, y, width, height }
-        | Annotation::Highlight { x, y, width, height }
-        | Annotation::BlurRedact { x, y, width, height } => {
+        Annotation::Crop {
+            x,
+            y,
+            width,
+            height,
+        }
+        | Annotation::Highlight {
+            x,
+            y,
+            width,
+            height,
+        }
+        | Annotation::BlurRedact {
+            x,
+            y,
+            width,
+            height,
+        } => {
             width > 0
                 && height > 0
                 && x <= MAX_CAPTURE_DIM
@@ -175,10 +190,7 @@ fn is_valid_capture_mode(mode: &CaptureMode) -> bool {
                 && y.saturating_abs() <= MAX_CAPTURE_COORD
         }
         CaptureMode::FullScreen { width, height } => {
-            *width > 0
-                && *height > 0
-                && *width <= MAX_CAPTURE_DIM
-                && *height <= MAX_CAPTURE_DIM
+            *width > 0 && *height > 0 && *width <= MAX_CAPTURE_DIM && *height <= MAX_CAPTURE_DIM
         }
         CaptureMode::Window { title } => {
             title.len() <= 512 && !title.contains('\0') && !title.chars().any(|c| c.is_control())
@@ -330,7 +342,9 @@ pub fn check_capture_output_writable(out_path: &Path) -> Result<(), &'static str
         anc = p;
     }
     let Ok(meta) = std::fs::symlink_metadata(anc) else {
-        return Err("That folder is not accessible. Choose a writable folder such as Desktop or Pictures.");
+        return Err(
+            "That folder is not accessible. Choose a writable folder such as Desktop or Pictures.",
+        );
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Err("Choose a real local folder to save your capture.");
@@ -489,26 +503,57 @@ mod tests {
 
     #[test]
     fn refuses_traversal_system_and_symlink_paths() {
-        let fs_mode = CaptureMode::FullScreen { width: 1280, height: 800 };
-        assert!(wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/tmp/../clip.mp4")).is_none());
-        assert!(wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/dev/null")).is_none());
-        assert!(wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/proc/self/mem")).is_none());
+        let fs_mode = CaptureMode::FullScreen {
+            width: 1280,
+            height: 800,
+        };
+        assert!(wf_recorder_argv(
+            &fs_mode,
+            RecordingConfig::default(),
+            Path::new("/tmp/../clip.mp4")
+        )
+        .is_none());
+        assert!(
+            wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/dev/null"))
+                .is_none()
+        );
+        assert!(wf_recorder_argv(
+            &fs_mode,
+            RecordingConfig::default(),
+            Path::new("/proc/self/mem")
+        )
+        .is_none());
         assert!(tesseract_ocr_argv(Path::new("/sys/kernel/notes"), "eng").is_none());
         assert_eq!(clean_window_title("Docs\x07\nTitle"), "Docs Title");
     }
 
     #[test]
     fn rejects_control_char_paths_and_malformed_ocr_lang() {
-        let region = CaptureMode::FullScreen { width: 1280, height: 720 };
+        let region = CaptureMode::FullScreen {
+            width: 1280,
+            height: 720,
+        };
         assert!(grim_screenshot_argv(&region, Path::new("/tmp/bad\x07.png")).is_none());
         assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "+eng").is_none());
         assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "eng++fra").is_none());
         assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "eng+").is_none());
         assert!(grim_screenshot_argv(&region, Path::new("   ")).is_none());
         assert!(grim_screenshot_argv(&region, Path::new("/tmp")).is_none());
-        assert!(grim_screenshot_argv(&CaptureMode::FullScreen { width: 0, height: 720 }, Path::new("/tmp/s.png")).is_none());
+        assert!(grim_screenshot_argv(
+            &CaptureMode::FullScreen {
+                width: 0,
+                height: 720
+            },
+            Path::new("/tmp/s.png")
+        )
+        .is_none());
         let mut stack = AnnotationStack::default();
-        assert!(!stack.push(Annotation::Crop { x: 0, y: 0, width: 0, height: 10 }));
+        assert!(!stack.push(Annotation::Crop {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 10
+        }));
     }
 
     #[test]

@@ -305,7 +305,9 @@ impl DesktopTilingState {
 
         // Master column on the left, remaining stacks stacked vertically on the right.
         let usable_w = inner_w.saturating_sub(gap).max(2);
-        let clamped_ratio = self.master_ratio_bp.clamp(MIN_MASTER_RATIO_BP, MAX_MASTER_RATIO_BP);
+        let clamped_ratio = self
+            .master_ratio_bp
+            .clamp(MIN_MASTER_RATIO_BP, MAX_MASTER_RATIO_BP);
         let master_w = ((i64::from(usable_w) * i64::from(clamped_ratio)) / 10_000)
             .clamp(1, i64::from(usable_w - 1)) as i32;
         let side_w = usable_w.saturating_sub(master_w).max(1);
@@ -379,7 +381,11 @@ pub struct AutoTilingManager {
 
 impl AutoTilingManager {
     pub fn try_desktop_mut(&mut self, desktop_id: u32) -> Option<&mut DesktopTilingState> {
-        if let Some(idx) = self.desktops.iter().position(|d| d.desktop_id == desktop_id) {
+        if let Some(idx) = self
+            .desktops
+            .iter()
+            .position(|d| d.desktop_id == desktop_id)
+        {
             return Some(&mut self.desktops[idx]);
         }
         if self.desktops.len() >= MAX_TILING_DESKTOPS {
@@ -390,7 +396,11 @@ impl AutoTilingManager {
     }
 
     pub fn desktop_mut(&mut self, desktop_id: u32) -> &mut DesktopTilingState {
-        if let Some(idx) = self.desktops.iter().position(|d| d.desktop_id == desktop_id) {
+        if let Some(idx) = self
+            .desktops
+            .iter()
+            .position(|d| d.desktop_id == desktop_id)
+        {
             return &mut self.desktops[idx];
         }
         if self.desktops.len() >= MAX_TILING_DESKTOPS {
@@ -583,10 +593,7 @@ mod tests {
     use crate::geometry::{work_area, Edge};
 
     fn overlaps(a: WorkArea, b: WorkArea) -> bool {
-        a.x < b.x + b.width
-            && a.x + a.width > b.x
-            && a.y < b.y + b.height
-            && a.y + a.height > b.y
+        a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
     }
 
     #[test]
@@ -658,7 +665,12 @@ mod tests {
     fn content_rect_and_layout_fail_closed_on_zero_area() {
         let mut s = WindowStack::single(1, 10);
         s.push_window(20).unwrap();
-        let zero = WorkArea { x: 0, y: 0, width: 0, height: 0 };
+        let zero = WorkArea {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
         assert_eq!(s.content_rect(zero), zero);
 
         let mut dt = DesktopTilingState::new(1);
@@ -689,16 +701,42 @@ mod tests {
         };
         let placements = dt.layout(extreme);
         assert_eq!(placements.len(), 2);
-        assert!(placements.iter().all(|p| p.outer_rect.width >= 1 && p.outer_rect.height >= 1));
+        assert!(placements
+            .iter()
+            .all(|p| p.outer_rect.width >= 1 && p.outer_rect.height >= 1));
     }
 
     #[test]
     fn baremetal_auto_tiling_unsettled_geometry_and_readonly_state_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
-        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 0, height: 720 }).is_none());
-        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 1280, height: -5 }).is_none());
-        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 50_000, height: 720 }).is_none());
-        assert!(sanitize_tiling_work_area(WorkArea { x: 0, y: 0, width: 1920, height: 1080 }).is_some());
+        assert!(sanitize_tiling_work_area(WorkArea {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 720
+        })
+        .is_none());
+        assert!(sanitize_tiling_work_area(WorkArea {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: -5
+        })
+        .is_none());
+        assert!(sanitize_tiling_work_area(WorkArea {
+            x: 0,
+            y: 0,
+            width: 50_000,
+            height: 720
+        })
+        .is_none());
+        assert!(sanitize_tiling_work_area(WorkArea {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080
+        })
+        .is_some());
 
         let dir = std::env::temp_dir().join(format!("wcos-at-ro-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -708,14 +746,18 @@ mod tests {
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         assert_eq!(load_tiling_mode_from_file(&f), DesktopLayoutMode::AutoTile);
-        let err = save_tiling_mode_atomic(&dir.join("out.conf"), DesktopLayoutMode::Floating).unwrap_err();
+        let err = save_tiling_mode_atomic(&dir.join("out.conf"), DesktopLayoutMode::Floating)
+            .unwrap_err();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(err.contains("this session only"));
         assert!(!err.contains("wcos-at-ro"));
 
         let link = dir.join("link.conf");
         let _ = std::os::unix::fs::symlink(&f, &link);
-        assert_eq!(load_tiling_mode_from_file(&link), DesktopLayoutMode::Floating);
+        assert_eq!(
+            load_tiling_mode_from_file(&link),
+            DesktopLayoutMode::Floating
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

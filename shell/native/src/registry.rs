@@ -557,7 +557,6 @@ fn is_valid_mime(mime: &str) -> bool {
     ok(top) && ok(sub)
 }
 
-
 /// Probe whether the registered-apps directory is writable on a bare-metal Live USB
 /// without leaving `.tmp` residue. Returns clean offline copy with no raw user paths on `0o555`/`EROFS`.
 #[allow(dead_code)]
@@ -768,11 +767,13 @@ application/json=wcos-notepadpp-x64-8.9.9.1.desktop;
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
-        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+        assert!(
+            leftovers.is_empty(),
+            "read-only probe must leave zero .tmp residue"
+        );
 
         assert!(check_registry_dir_writable(Path::new("/proc/self")).is_err());
         assert!(check_registry_dir_writable(Path::new("/tmp/bad\0/apps")).is_err());
         let _ = fs::remove_dir_all(&base);
     }
-
 }

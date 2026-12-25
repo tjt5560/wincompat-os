@@ -81,7 +81,7 @@ class TestNativeControllerZonesEventsFilesStrictParity(unittest.TestCase):
             self.assertIn(token, text)
 
     def test_events_strict_control_char_and_match_window_bounds(self) -> None:
-        text = TARGETS["events.rs"].read_text(encoding="utf-8")
+        text = " ".join(TARGETS["events.rs"].read_text(encoding="utf-8").split()).replace("( ", "(").replace(" )", ")")
         for token in (
             "pub const MAX_EVENT_EXES: usize = 4096;",
             "!matches!(b, b'\\t' | b'\\r' | b'\\n')",

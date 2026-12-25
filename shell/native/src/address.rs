@@ -65,16 +65,20 @@ impl Locations {
             return false;
         }
         let s = path.to_string_lossy();
-        if s.is_empty() || s.len() > MAX_ADDRESS_INPUT_BYTES || s.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        if s.is_empty()
+            || s.len() > MAX_ADDRESS_INPUT_BYTES
+            || s.bytes().any(|b| b < 0x20 || b == 0x7F)
+        {
             return false;
         }
-        if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return false;
         }
-        if matches!(
-            s.as_ref(),
-            "/dev" | "/proc" | "/sys"
-        ) || s.starts_with("/dev/")
+        if matches!(s.as_ref(), "/dev" | "/proc" | "/sys")
+            || s.starts_with("/dev/")
             || s.starts_with("/proc/")
             || s.starts_with("/sys/")
         {
@@ -224,7 +228,10 @@ fn finish(path: PathBuf, typed: &str) -> Result<PathBuf, AddressError> {
 
 /// Resolve what was typed in the address bar. `current` is the folder shown now.
 pub fn resolve(input: &str, current: &Path, loc: &Locations) -> Result<PathBuf, AddressError> {
-    if input.len() > MAX_ADDRESS_INPUT_BYTES || input.contains('\0') || input.chars().any(|c| c.is_control()) {
+    if input.len() > MAX_ADDRESS_INPUT_BYTES
+        || input.contains('\0')
+        || input.chars().any(|c| c.is_control())
+    {
         return Err(AddressError::NotFound(clean(input, 120)));
     }
     let cur_s = current.to_string_lossy();
@@ -296,8 +303,8 @@ pub fn resolve_strict_no_symlink(
         if anc.as_os_str().is_empty() || anc == Path::new("/") {
             break;
         }
-        let meta = fs::symlink_metadata(anc)
-            .map_err(|_| AddressError::NotFound(clean(input, 120)))?;
+        let meta =
+            fs::symlink_metadata(anc).map_err(|_| AddressError::NotFound(clean(input, 120)))?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
             return Err(AddressError::NotAFolder(clean(input, 120)));
         }

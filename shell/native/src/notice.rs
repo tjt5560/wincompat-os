@@ -57,7 +57,12 @@ pub fn sanitize_card(card: &Card) -> Card {
         .map(|l| sanitize_notice_text(l))
         .filter(|l| !l.is_empty())
         .collect();
-    let actions = card.actions.iter().take(MAX_NOTICE_ACTIONS).cloned().collect();
+    let actions = card
+        .actions
+        .iter()
+        .take(MAX_NOTICE_ACTIONS)
+        .cloned()
+        .collect();
     Card {
         title: if title.is_empty() {
             "Notice".into()
@@ -98,7 +103,11 @@ pub fn sanitize_card_for_offline_display(card: &Card) -> Card {
         .filter(|l| !l.is_empty())
         .collect();
     Card {
-        title: if title.is_empty() { "Notice".into() } else { title },
+        title: if title.is_empty() {
+            "Notice".into()
+        } else {
+            title
+        },
         lines,
         actions: base.actions,
     }

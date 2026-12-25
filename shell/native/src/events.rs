@@ -243,7 +243,13 @@ pub fn parse(line: &str) -> Option<Event> {
         return None;
     }
     let v = json::parse(line).ok()?;
-    let file = || sanitize_card_text(&compat::string(&v, "file", 100).unwrap_or_else(|| "This app".into()), MAX_CARD_TITLE_BYTES, "This app");
+    let file = || {
+        sanitize_card_text(
+            &compat::string(&v, "file", 100).unwrap_or_else(|| "This app".into()),
+            MAX_CARD_TITLE_BYTES,
+            "This app",
+        )
+    };
     match compat::field(&v, "event")? {
         Value::Str(e) => match e.as_str() {
             "ask" => Some(Event::Ask(facts(&v)?)),
@@ -371,7 +377,6 @@ pub fn could_not_open(name: &str) -> Card {
     }
 }
 
-
 pub const MAX_EVENT_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_EVENT_PATH_BYTES: usize = 4096;
 
@@ -408,7 +413,7 @@ pub fn load_event_lines_from_file(path: &std::path::Path) -> Result<Vec<Event>, 
         return Err("Event log path is not allowed.");
     }
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
             return Err("System paths cannot be read as event logs.");
         }
     }
@@ -455,7 +460,10 @@ pub fn scrub_event_user_path(raw: &str) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        if word.starts_with("/home/") || word.starts_with("/Users/") || word.starts_with("C:\\Users\\") {
+        if word.starts_with("/home/")
+            || word.starts_with("/Users/")
+            || word.starts_with("C:\\Users\\")
+        {
             out.push_str("<user-path>");
         } else {
             out.push_str(word);
@@ -670,5 +678,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
-
 }

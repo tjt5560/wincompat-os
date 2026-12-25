@@ -43,7 +43,8 @@ pub enum CornerAction {
 
 impl CornerAction {
     pub fn parse(s: &str) -> Option<Self> {
-        if s.len() > MAX_CORNER_ACTION_LEN || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+        if s.len() > MAX_CORNER_ACTION_LEN || s.contains('\0') || s.chars().any(|c| c.is_control())
+        {
             return None;
         }
         match s.trim().to_ascii_lowercase().as_str() {
@@ -238,23 +239,24 @@ impl Default for LibinputGestureConfig {
 }
 
 /// Evaluate a completed libinput swipe gesture `(fingers, dx, dy)` against `cfg`.
-pub fn evaluate_swipe(
-    fingers: u8,
-    dx: i32,
-    dy: i32,
-    cfg: &LibinputGestureConfig,
-) -> GestureAction {
+pub fn evaluate_swipe(fingers: u8, dx: i32, dy: i32, cfg: &LibinputGestureConfig) -> GestureAction {
     if !cfg.enabled || (fingers != 3 && fingers != 4) {
         return GestureAction::None;
     }
-    let thresh = cfg.threshold_px.clamp(MIN_SWIPE_THRESHOLD_PX, MAX_SWIPE_THRESHOLD_PX);
+    let thresh = cfg
+        .threshold_px
+        .clamp(MIN_SWIPE_THRESHOLD_PX, MAX_SWIPE_THRESHOLD_PX);
     let abs_dx = dx.saturating_abs();
     let abs_dy = dy.saturating_abs();
     if abs_dx < thresh && abs_dy < thresh {
         return GestureAction::None;
     }
     let dir = if abs_dx >= abs_dy {
-        let eff_dx = if cfg.natural_swipe { dx } else { dx.saturating_neg() };
+        let eff_dx = if cfg.natural_swipe {
+            dx
+        } else {
+            dx.saturating_neg()
+        };
         if eff_dx < 0 {
             SwipeDirection::Left
         } else {
@@ -398,21 +400,29 @@ pub fn save_corner_action_atomic(
     {
         Ok(f) => f,
         Err(e) if e.raw_os_error() == Some(30) => {
-            return Err("Storage is read-only. Hot corner changes stay active for this session only.");
+            return Err(
+                "Storage is read-only. Hot corner changes stay active for this session only.",
+            );
         }
         Err(_) => {
-            return Err("Could not save hot corner settings. Changes stay active for this session only.");
+            return Err(
+                "Could not save hot corner settings. Changes stay active for this session only.",
+            );
         }
     };
     if f.write_all(action.name().as_bytes()).is_err() || f.sync_all().is_err() {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save hot corner settings. Changes stay active for this session only.");
+        return Err(
+            "Could not save hot corner settings. Changes stay active for this session only.",
+        );
     }
     drop(f);
     if std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save hot corner settings. Changes stay active for this session only.");
+        return Err(
+            "Could not save hot corner settings. Changes stay active for this session only.",
+        );
     }
     Ok(())
 }
@@ -477,18 +487,50 @@ mod tests {
         assert_eq!(CornerAction::parse("start\n"), None);
         let huge = "a".repeat(MAX_CORNER_ACTION_LEN + 1);
         assert_eq!(CornerAction::parse(&huge), None);
-        let mut cfg = LibinputGestureConfig::default();
-        cfg.natural_swipe = false;
-        assert_eq!(evaluate_swipe(3, i32::MIN, 0, &cfg), GestureAction::PrevDesktop);
-        let overflow_area = WorkArea { x: i32::MAX, y: 0, width: 100, height: 100 };
+        let cfg = LibinputGestureConfig {
+            natural_swipe: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_swipe(3, i32::MIN, 0, &cfg),
+            GestureAction::PrevDesktop
+        );
+        let overflow_area = WorkArea {
+            x: i32::MAX,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
         assert_eq!(detect_corner(overflow_area, i32::MAX, 0, 4), None);
     }
 
     #[test]
     fn baremetal_hot_corners_unsettled_geometry_and_readonly_state_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
-        assert!(detect_corner(WorkArea { x: 0, y: 0, width: 0, height: 720 }, 0, 0, 4).is_none());
-        assert!(detect_corner(WorkArea { x: 0, y: 0, width: -50, height: 720 }, 0, 0, 4).is_none());
+        assert!(detect_corner(
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 720
+            },
+            0,
+            0,
+            4
+        )
+        .is_none());
+        assert!(detect_corner(
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: -50,
+                height: 720
+            },
+            0,
+            0,
+            4
+        )
+        .is_none());
 
         let dir = std::env::temp_dir().join(format!("wcos-hc-ro-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -497,8 +539,12 @@ mod tests {
         save_corner_action_atomic(&f, CornerAction::WindowOverview).unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        assert_eq!(load_corner_action_from_file(&f), CornerAction::WindowOverview);
-        let err = save_corner_action_atomic(&dir.join("out.conf"), CornerAction::LockScreen).unwrap_err();
+        assert_eq!(
+            load_corner_action_from_file(&f),
+            CornerAction::WindowOverview
+        );
+        let err =
+            save_corner_action_atomic(&dir.join("out.conf"), CornerAction::LockScreen).unwrap_err();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(err.contains("this session only"));
         assert!(!err.contains("wcos-hc-ro"));

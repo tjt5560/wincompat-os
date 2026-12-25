@@ -6,8 +6,8 @@
 //! "Out of date" appears without a new D-Bus call (F11).
 
 use std::fs::{self, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -217,7 +217,7 @@ fn is_safe_snapshot_path(path: &Path) -> bool {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -290,7 +290,10 @@ pub(crate) fn inspect_snapshot_file(path: &Path) -> Option<&'static str> {
         );
     }
     let mut buf = Vec::new();
-    if file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut buf).is_err()
+    if file
+        .take(MAX_SNAPSHOT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
         || (buf.len() as u64) > MAX_SNAPSHOT_BYTES
     {
         return Some(
@@ -396,7 +399,15 @@ mod tests {
             big_notice,
             unavail_notice,
         ] {
-            for jargon in ["os error", "errno", "EACCES", "ENOENT", "org.freedesktop.DBus", "GDBus", "zbus"] {
+            for jargon in [
+                "os error",
+                "errno",
+                "EACCES",
+                "ENOENT",
+                "org.freedesktop.DBus",
+                "GDBus",
+                "zbus",
+            ] {
                 assert!(
                     !msg.contains(jargon),
                     "recovery notice leaked jargon {jargon}: {msg}"

@@ -1295,7 +1295,8 @@ mod tests {
         assert_eq!(format_unix_time(u64::MAX), "9999-12-31 23:59 UTC");
         let many: Vec<String> = (0..32).map(|_| "nsis".to_string()).collect();
         assert!(format_not_inspected_note(&many).contains("NSIS installer"));
-        let too_many_formats: Vec<String> = (0..(MAX_NAMES + 1)).map(|i| format!("fmt{i}")).collect();
+        let too_many_formats: Vec<String> =
+            (0..(MAX_NAMES + 1)).map(|i| format!("fmt{i}")).collect();
         let ni_entry = entry_dict(vec![
             ("time", NOW.to_variant()),
             ("app_id", "setup.exe".to_variant()),

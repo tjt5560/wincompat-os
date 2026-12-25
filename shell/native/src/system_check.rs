@@ -10,8 +10,8 @@
 //! or fell back to Desktop / `/tmp`.
 
 use std::fs::{self, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 
 use crate::json::{self, Value};
@@ -42,15 +42,27 @@ fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn val_str(val: &Value) -> Option<&str> {
-    if let Value::Str(s) = val { Some(s.as_str()) } else { None }
+    if let Value::Str(s) = val {
+        Some(s.as_str())
+    } else {
+        None
+    }
 }
 
 fn val_bool(val: &Value) -> Option<bool> {
-    if let Value::Bool(b) = val { Some(*b) } else { None }
+    if let Value::Bool(b) = val {
+        Some(*b)
+    } else {
+        None
+    }
 }
 
 fn val_arr(val: &Value) -> Option<&[Value]> {
-    if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
+    if let Value::Arr(a) = val {
+        Some(a.as_slice())
+    } else {
+        None
+    }
 }
 
 fn has_symlink_ancestor(path: &Path) -> bool {
@@ -210,7 +222,9 @@ pub fn authorized_system_check_argv(
     out_dir: Option<&Path>,
 ) -> Result<Vec<String>, String> {
     if consent != SystemCheckConsentStage::Confirmed {
-        return Err("user must confirm Privacy & Trust popup before running system check".to_string());
+        return Err(
+            "user must confirm Privacy & Trust popup before running system check".to_string(),
+        );
     }
     system_check_run_argv(bin_path, out_dir)
 }
@@ -263,12 +277,11 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
             CheckVerdict::Fail => fail_count = fail_count.saturating_add(1),
         }
         items.push(SystemCheckItem {
-            id: text::clean(
-                obj_get(row, "id").and_then(val_str).unwrap_or("check"),
-                64,
-            ),
+            id: text::clean(obj_get(row, "id").and_then(val_str).unwrap_or("check"), 64),
             category: text::clean(
-                obj_get(row, "category").and_then(val_str).unwrap_or("System"),
+                obj_get(row, "category")
+                    .and_then(val_str)
+                    .unwrap_or("System"),
                 48,
             ),
             title: text::clean(
@@ -314,13 +327,17 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
 /// Check whether a USB/local System Check report directory is writable without leaving partial files.
 pub fn check_report_dir_writable(dir: &Path) -> Result<(), &'static str> {
     if validate_safe_local_path(dir, "report directory").is_err() {
-        return Err("Report directory is not a safe local folder. Falling back to Desktop or /tmp.");
+        return Err(
+            "Report directory is not a safe local folder. Falling back to Desktop or /tmp.",
+        );
     }
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return Err("Report directory is not available. Falling back to Desktop or /tmp.");
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err("Report directory is not a safe local folder. Falling back to Desktop or /tmp.");
+        return Err(
+            "Report directory is not a safe local folder. Falling back to Desktop or /tmp.",
+        );
     }
     const O_NOFOLLOW_LOCAL: i32 = 0x20000;
     const O_CLOEXEC_LOCAL: i32 = 0x80000;
@@ -602,7 +619,8 @@ mod tests {
         assert_eq!(prompt.confirm_label, "Run System Check");
         assert_eq!(prompt.cancel_label, "Cancel");
         assert_eq!(prompt.bullets.len(), 3);
-        assert!(prompt.bullets[0].contains("IPs, MAC addresses, serial numbers, hostnames, and usernames"));
+        assert!(prompt.bullets[0]
+            .contains("IPs, MAC addresses, serial numbers, hostnames, and usernames"));
         assert!(prompt.bullets[1].contains("100% offline"));
         assert!(prompt.bullets[2].contains("USB partition or Desktop"));
 
@@ -673,7 +691,8 @@ mod tests {
         let desk = parse_system_check_report_json(&desktop_json).expect("desktop report");
         assert_eq!(desk.destination, ReportDestination::Desktop);
 
-        let unscrubbed = SAMPLE_USB_REPORT.replace("\"pii_scrubbed\": true", "\"pii_scrubbed\": false");
+        let unscrubbed =
+            SAMPLE_USB_REPORT.replace("\"pii_scrubbed\": true", "\"pii_scrubbed\": false");
         assert!(parse_system_check_report_json(&unscrubbed).is_err());
         let bad_status = SAMPLE_USB_REPORT.replace("\"warn\"", "\"mystery\"");
         assert!(parse_system_check_report_json(&bad_status).is_err());
@@ -705,7 +724,9 @@ mod tests {
         assert!(ui.handle_key(SystemCheckNavKey::Confirm));
         assert!(ui.status_banner().contains("Running"));
         ui.apply_result(parse_system_check_report_json(SAMPLE_USB_REPORT));
-        assert!(ui.status_banner().contains("WARN: 2 passed, 1 warnings, 0 failed."));
+        assert!(ui
+            .status_banner()
+            .contains("WARN: 2 passed, 1 warnings, 0 failed."));
         assert!(ui.report_location_banner().contains("USB partition"));
         ui.handle_key(SystemCheckNavKey::Down);
         assert_eq!(ui.selected_index, 1);
@@ -743,11 +764,22 @@ mod tests {
 
     #[test]
     fn system_check_dialog_clamps_to_baremetal_screens_and_hidpi() {
-        for &(lw, lh) in &[(1024, 600), (512, 300), (1280, 720), (640, 360), (1366, 768), (910, 512)] {
+        for &(lw, lh) in &[
+            (1024, 600),
+            (512, 300),
+            (1280, 720),
+            (640, 360),
+            (1366, 768),
+            (910, 512),
+        ] {
             let (w, h) = SystemCheckLayoutMetrics::dialog_size_for_screen(lw, lh);
             let wa = crate::geometry::work_area(lw, lh, crate::geometry::Edge::Bottom);
             assert!(w >= 1 && w <= lw, "width {w} exceeded {lw}");
-            assert!(h >= 1 && h <= wa.height, "height {h} exceeded work area {}", wa.height);
+            assert!(
+                h >= 1 && h <= wa.height,
+                "height {h} exceeded work area {}",
+                wa.height
+            );
         }
     }
 

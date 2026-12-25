@@ -283,7 +283,9 @@ pub fn validate_archive_member(name: &str) -> Result<String, String> {
         || name.contains('\0')
         || name.chars().any(|c| c.is_control())
     {
-        return Err("archive member name is empty, oversized, or contains control characters".into());
+        return Err(
+            "archive member name is empty, oversized, or contains control characters".into(),
+        );
     }
     let norm = name.replace('\\', "/");
     if norm.starts_with('/') {
@@ -318,12 +320,7 @@ pub fn archive_inspect_argv(
     if !is_supported_archive(archive_path) {
         return Err("unsupported archive format".into());
     }
-    Ok(vec![
-        "python3".into(),
-        hook_s,
-        "inspect".into(),
-        arc_s,
-    ])
+    Ok(vec!["python3".into(), hook_s, "inspect".into(), arc_s])
 }
 
 /// One validated member row from `wcos-archive-hook-v1`.
@@ -458,7 +455,9 @@ mod tests {
         assert!(sv.opposite_pane_dir().is_none());
         assert!(!sv.left.close_tab(0));
 
-        sv.left.open_tab(PathBuf::from("/home/user/Downloads")).unwrap();
+        sv.left
+            .open_tab(PathBuf::from("/home/user/Downloads"))
+            .unwrap();
         assert_eq!(sv.left.tabs.len(), 2);
         assert_eq!(sv.left.active().title, "Downloads");
 
@@ -514,7 +513,11 @@ mod tests {
             ArchiveExtractGate::Allowed { .. }
         ));
         assert!(matches!(
-            evaluate_pre_extract_verdict("malicious", Path::new("/tmp/wcos-arc/a.txt"), &valid_hash),
+            evaluate_pre_extract_verdict(
+                "malicious",
+                Path::new("/tmp/wcos-arc/a.txt"),
+                &valid_hash
+            ),
             ArchiveExtractGate::Blocked { .. }
         ));
         assert!(matches!(

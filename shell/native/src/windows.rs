@@ -576,7 +576,10 @@ mod tests {
         assert_eq!(l.toggle_always_on_top(w1), Some(true));
         assert_eq!(l.always_on_top_ids(), vec![w1]);
         assert!(l.set_snap_zone(w1, Some((0, 1))));
-        assert_eq!(l.windows().iter().find(|w| w.id == w1).unwrap().snap_zone, Some((0, 1)));
+        assert_eq!(
+            l.windows().iter().find(|w| w.id == w1).unwrap().snap_zone,
+            Some((0, 1))
+        );
         assert_eq!(l.toggle_always_on_top(w1), Some(false));
         assert!(l.always_on_top_ids().is_empty());
         assert_eq!(l.toggle_always_on_top(9999), None);
@@ -619,7 +622,9 @@ mod tests {
         assert!(sanitize_monitor_geometry(99_999, 720).is_none());
         assert_eq!(sanitize_monitor_geometry(1920, 1080), Some((1920, 1080)));
 
-        assert!(load_pinned_top_ids_from_file(std::path::Path::new("/tmp/bad\0ids.txt")).is_empty());
+        assert!(
+            load_pinned_top_ids_from_file(std::path::Path::new("/tmp/bad\0ids.txt")).is_empty()
+        );
         let dir = std::env::temp_dir().join(format!("wcos-win-ro-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

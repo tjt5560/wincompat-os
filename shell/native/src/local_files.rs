@@ -52,7 +52,7 @@ fn is_safe_user_path(p: &Path) -> bool {
         return false;
     }
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys) || s == &sys[..sys.len() - 1] {
+        if s.starts_with(sys) || s == sys[..sys.len() - 1] {
             return false;
         }
     }
@@ -90,7 +90,11 @@ fn scan_dir(dir: &Path, category: &str, depth: usize, out: &mut Vec<App>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    let mut entries: Vec<PathBuf> = rd.flatten().take(MAX_DIR_ENTRIES_SCAN).map(|e| e.path()).collect();
+    let mut entries: Vec<PathBuf> = rd
+        .flatten()
+        .take(MAX_DIR_ENTRIES_SCAN)
+        .map(|e| e.path())
+        .collect();
     entries.sort();
 
     for path in entries {
@@ -152,7 +156,11 @@ pub fn file_path_from_id(id: &str) -> Option<PathBuf> {
         return None;
     }
     let raw = id.strip_prefix(FILE_ID_PREFIX)?;
-    if raw.is_empty() || raw.trim().is_empty() || raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+    if raw.is_empty()
+        || raw.trim().is_empty()
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+    {
         return None;
     }
     let p = PathBuf::from(raw);
@@ -171,7 +179,8 @@ pub fn open_local_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink() || (!meta.file_type().is_file() && !meta.file_type().is_dir()) {
+    if meta.file_type().is_symlink() || (!meta.file_type().is_file() && !meta.file_type().is_dir())
+    {
         return false;
     }
     let target = if meta.file_type().is_dir() {
@@ -197,7 +206,6 @@ pub fn open_local_file(path: &Path) -> bool {
         .spawn()
         .is_ok()
 }
-
 
 /// TOCTOU-safe regular-file verification before previewing or handing off a local user file.
 /// Uses `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta.is_file()` + size cap,
@@ -410,5 +418,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
-
 }

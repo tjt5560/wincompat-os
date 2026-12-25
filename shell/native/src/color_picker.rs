@@ -115,9 +115,8 @@ impl RgbColor {
 
     /// Approximate luma in basis points (`0..=10_000`) for choosing loupe crosshair contrast.
     pub fn luma_bp(self) -> u16 {
-        let num = 2126u32 * u32::from(self.r)
-            + 7152u32 * u32::from(self.g)
-            + 722u32 * u32::from(self.b);
+        let num =
+            2126u32 * u32::from(self.r) + 7152u32 * u32::from(self.g) + 722u32 * u32::from(self.b);
         (num / 255) as u16
     }
 
@@ -412,7 +411,9 @@ pub fn save_color_history_atomic(path: &Path, colors: &[RgbColor]) -> Result<(),
             return Err("Storage is read-only. Picked colors stay active for this session only.");
         }
         Err(_) => {
-            return Err("Could not save color history. Picked colors stay active for this session only.");
+            return Err(
+                "Could not save color history. Picked colors stay active for this session only.",
+            );
         }
     };
     let payload: String = colors
@@ -424,12 +425,16 @@ pub fn save_color_history_atomic(path: &Path, colors: &[RgbColor]) -> Result<(),
     if f.write_all(payload.as_bytes()).is_err() || f.sync_all().is_err() {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save color history. Picked colors stay active for this session only.");
+        return Err(
+            "Could not save color history. Picked colors stay active for this session only.",
+        );
     }
     drop(f);
     if std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save color history. Picked colors stay active for this session only.");
+        return Err(
+            "Could not save color history. Picked colors stay active for this session only.",
+        );
     }
     Ok(())
 }
@@ -475,7 +480,17 @@ mod tests {
         assert!(pixel_capture_argv(10, 20, Path::new("rel.ppm")).is_err());
         assert!(pixel_capture_argv(10, 20, Path::new("/tmp/../p.ppm")).is_err());
         let argv = pixel_capture_argv(10, 20, Path::new("/run/user/1000/pick.ppm")).unwrap();
-        assert_eq!(argv, vec!["grim", "-g", "10,20 1x1", "-t", "ppm", "/run/user/1000/pick.ppm"]);
+        assert_eq!(
+            argv,
+            vec![
+                "grim",
+                "-g",
+                "10,20 1x1",
+                "-t",
+                "ppm",
+                "/run/user/1000/pick.ppm"
+            ]
+        );
     }
 
     #[test]

@@ -269,7 +269,9 @@ pub fn compositor_thumbnail_argv(output_path: &Path) -> Result<Vec<String>, Stri
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
     {
-        return Err("thumbnail output path must not contain traversal, NUL, or control chars".into());
+        return Err(
+            "thumbnail output path must not contain traversal, NUL, or control chars".into(),
+        );
     }
     if is_forbidden_thumbnail_path(s) {
         return Err("thumbnail output path must not target /dev, /proc, or /sys".into());
@@ -356,7 +358,10 @@ impl OverviewState {
             self.selected_window_id = None;
             return None;
         }
-        let next = match self.selected_window_id.and_then(|id| ids.iter().position(|&x| x == id)) {
+        let next = match self
+            .selected_window_id
+            .and_then(|id| ids.iter().position(|&x| x == id))
+        {
             Some(pos) => ids[(pos + 1) % ids.len()],
             None => ids[0],
         };
@@ -370,7 +375,10 @@ impl OverviewState {
             self.selected_window_id = None;
             return None;
         }
-        let prev = match self.selected_window_id.and_then(|id| ids.iter().position(|&x| x == id)) {
+        let prev = match self
+            .selected_window_id
+            .and_then(|id| ids.iter().position(|&x| x == id))
+        {
             Some(pos) => ids[(pos + ids.len() - 1) % ids.len()],
             None => ids[0],
         };
@@ -437,10 +445,7 @@ mod tests {
     use crate::geometry::{work_area, Edge};
 
     fn rects_overlap(a: WorkArea, b: WorkArea) -> bool {
-        a.x < b.x + b.width
-            && a.x + a.width > b.x
-            && a.y < b.y + b.height
-            && a.y + a.height > b.y
+        a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
     }
 
     #[test]
@@ -482,7 +487,10 @@ mod tests {
                 app_id: "org.wcos.Explorer".into(),
                 minimized: false,
                 always_on_top: false,
-                thumbnail: ThumbnailSource::CompositorCapture { width: 320, height: 180 },
+                thumbnail: ThumbnailSource::CompositorCapture {
+                    width: 320,
+                    height: 180,
+                },
             },
             OverviewWindowInput {
                 window_id: 20,
@@ -491,7 +499,10 @@ mod tests {
                 app_id: "notes".into(),
                 minimized: false,
                 always_on_top: true,
-                thumbnail: ThumbnailSource::CompositorCapture { width: 320, height: 180 },
+                thumbnail: ThumbnailSource::CompositorCapture {
+                    width: 320,
+                    height: 180,
+                },
             },
             OverviewWindowInput {
                 window_id: 30,
@@ -537,7 +548,10 @@ mod tests {
         assert!(compositor_thumbnail_argv(Path::new("/tmp/../escape.png")).is_err());
         let argv = compositor_thumbnail_argv(Path::new("/run/user/1000/thumb.png")).unwrap();
         assert_eq!(argv[0], "grim");
-        assert_eq!(argv.last().map(String::as_str), Some("/run/user/1000/thumb.png"));
+        assert_eq!(
+            argv.last().map(String::as_str),
+            Some("/run/user/1000/thumb.png")
+        );
     }
 
     #[test]
@@ -553,9 +567,35 @@ mod tests {
     #[test]
     fn baremetal_overview_unsettled_geometry_and_readonly_thumbnail_dir_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
-        assert!(layout_thumbnail_grid(4, WorkArea { x: 0, y: 0, width: 0, height: 0 }).is_empty());
-        assert!(layout_thumbnail_grid(4, WorkArea { x: 0, y: 0, width: -100, height: 800 }).is_empty());
-        let tiny = layout_thumbnail_grid(3, WorkArea { x: 0, y: 0, width: 64, height: 48 });
+        assert!(layout_thumbnail_grid(
+            4,
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0
+            }
+        )
+        .is_empty());
+        assert!(layout_thumbnail_grid(
+            4,
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: -100,
+                height: 800
+            }
+        )
+        .is_empty());
+        let tiny = layout_thumbnail_grid(
+            3,
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 48,
+            },
+        );
         assert_eq!(tiny.len(), 3);
         for r in tiny {
             assert!(r.width > 0 && r.height > 0);

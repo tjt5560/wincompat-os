@@ -3,6 +3,7 @@
 """Tests for testing/smoke/shell_themes.py, with made-up pictures and, when labwc is installed, a stand-in shell."""
 import contextlib
 import io
+import os
 import pathlib
 import sys
 import tempfile
@@ -103,7 +104,7 @@ class Judge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(th.verdict(pathlib.Path(d)), 1)
             self.assertEqual(th.main(["--bin", "/nonexistent"]), 77)
-            self.assertEqual(th.main(["--bin", "/bin/true"]), 77)       # a shell without themes
+            self.assertEqual(th.main(["--bin", os.path.realpath("/bin/true")]), 77)  # a shell without themes
         self.assertNotIn("PASS", out.getvalue())
 
 

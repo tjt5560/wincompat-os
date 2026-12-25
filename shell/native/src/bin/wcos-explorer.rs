@@ -6,6 +6,7 @@
 
 #[path = "../explorer.rs"]
 mod explorer;
+#[allow(dead_code)]
 #[path = "../scroll.rs"]
 mod scroll;
 use wcos_shell::timing;
@@ -170,10 +171,8 @@ mod tests {
 
     #[test]
     fn safe_folder_and_writable_checks_reject_symlinks_unreadable_and_readonly_dirs() {
-        let base = std::env::temp_dir().join(format!(
-            "wcos-explorer-cli-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("wcos-explorer-cli-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
 

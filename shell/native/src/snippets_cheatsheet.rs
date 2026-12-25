@@ -23,11 +23,14 @@ fn is_safe_snippet_path(path: &std::path::Path) -> bool {
     if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
-    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -107,8 +110,9 @@ pub fn check_snippets_dir_writable(dir: &std::path::Path) -> Result<(), &'static
     if !is_safe_snippet_path(dir) {
         return Err("Snippet directory path is not allowed.");
     }
-    let meta = std::fs::symlink_metadata(dir)
-        .map_err(|_| "Snippet directory is unavailable; snippets stay in memory for this session.")?;
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| {
+        "Snippet directory is unavailable; snippets stay in memory for this session."
+    })?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Snippet directory is not a regular folder.");
     }
@@ -138,7 +142,9 @@ pub fn check_snippets_dir_writable(dir: &std::path::Path) -> Result<(), &'static
             let _ = std::fs::remove_file(&probe);
             Ok(())
         }
-        Err(_) => Err("Live USB storage is read-only; snippets are available for this session only."),
+        Err(_) => {
+            Err("Live USB storage is read-only; snippets are available for this session only.")
+        }
     }
 }
 
@@ -206,7 +212,9 @@ impl SnippetStore {
                     )
             })
         {
-            return Err("snippet body must be non-empty, NUL-free, and within size limit".to_string());
+            return Err(
+                "snippet body must be non-empty, NUL-free, and within size limit".to_string(),
+            );
         }
         let rec = TextSnippet {
             id: clean_id.clone(),
@@ -254,7 +262,9 @@ impl SnippetStore {
 
     /// Search snippets across trigger, title, category, and body (case-insensitive).
     pub fn search(&self, query: &str) -> Vec<&TextSnippet> {
-        let q = text::clean(query, MAX_SEARCH_QUERY_BYTES).trim().to_ascii_lowercase();
+        let q = text::clean(query, MAX_SEARCH_QUERY_BYTES)
+            .trim()
+            .to_ascii_lowercase();
         if q.is_empty() {
             return self.items.iter().collect();
         }
@@ -368,7 +378,9 @@ pub fn search_shortcuts<'a>(
     query: &str,
     scope_filter: Option<&str>,
 ) -> Vec<&'a ShortcutEntry> {
-    let q = text::clean(query, MAX_SEARCH_QUERY_BYTES).trim().to_ascii_lowercase();
+    let q = text::clean(query, MAX_SEARCH_QUERY_BYTES)
+        .trim()
+        .to_ascii_lowercase();
     let scope_q = scope_filter
         .map(|s| text::clean(s, 64).trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
@@ -389,7 +401,6 @@ pub fn search_shortcuts<'a>(
         })
         .collect()
 }
-
 
 /// Keyboard-only navigation keys for the Snippets & Shortcuts Cheatsheet overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,7 +484,10 @@ impl CheatsheetNavState {
 
 /// User-facing empty/error banner for snippet and shortcut searches.
 pub fn empty_state_message(query: &str, store_is_empty: bool, last_error: Option<&str>) -> String {
-    if let Some(err) = last_error.map(|e| text::clean(e, 120)).filter(|e| !e.is_empty()) {
+    if let Some(err) = last_error
+        .map(|e| text::clean(e, 120))
+        .filter(|e| !e.is_empty())
+    {
         return format!("Snippet error: {err}");
     }
     let clean_q = text::clean(query, 64);
@@ -520,7 +534,9 @@ mod tests {
     #[test]
     fn snippet_store_upserts_expands_and_searches() {
         let mut store = SnippetStore::new();
-        assert!(store.upsert("sig", ";sig", "Email Sign-Off", "Best,\nAlex", "Work").is_ok());
+        assert!(store
+            .upsert("sig", ";sig", "Email Sign-Off", "Best,\nAlex", "Work")
+            .is_ok());
         assert_eq!(store.expand_trigger(";sig"), Some("Best,\nAlex"));
         assert_eq!(store.expand_trigger(";other"), None);
         assert_eq!(store.search("sign-off").len(), 1);
@@ -531,9 +547,15 @@ mod tests {
     #[test]
     fn snippet_store_rejects_bad_triggers() {
         let mut store = SnippetStore::new();
-        assert!(store.upsert("a", "x", "Too short", "hello", "General").is_err());
-        assert!(store.upsert("a", ";a b", "Whitespace", "hello", "General").is_err());
-        assert!(store.upsert("a", ";ok", "Empty body", "", "General").is_err());
+        assert!(store
+            .upsert("a", "x", "Too short", "hello", "General")
+            .is_err());
+        assert!(store
+            .upsert("a", ";a b", "Whitespace", "hello", "General")
+            .is_err());
+        assert!(store
+            .upsert("a", ";ok", "Empty body", "", "General")
+            .is_err());
     }
 
     #[test]
@@ -588,11 +610,17 @@ mod tests {
     #[test]
     fn rejects_control_char_snippet_body_and_sanitizes_queries() {
         let mut store = SnippetStore::new();
-        assert!(store.upsert("bad", ";bad", "Bad", "hi\x07there", "General").is_err());
-        assert!(store.upsert("ok", ";ok", "Ok", "line1\nline2\tindent", "General").is_ok());
+        assert!(store
+            .upsert("bad", ";bad", "Bad", "hi\x07there", "General")
+            .is_err());
+        assert!(store
+            .upsert("ok", ";ok", "Ok", "line1\nline2\tindent", "General")
+            .is_ok());
         assert_eq!(store.search("\x07ok").len(), 1);
         assert!(store.upsert("ws", ";ws", "Ws", "   ", "General").is_err());
-        assert!(store.upsert("bidi", ";bidi", "Bidi", "hi\u{202E}there", "General").is_err());
+        assert!(store
+            .upsert("bidi", ";bidi", "Bidi", "hi\u{202E}there", "General")
+            .is_err());
         assert!(store.expand_trigger(";ok\n").is_none());
         assert!(store.expand_trigger(&";".repeat(65)).is_none());
     }

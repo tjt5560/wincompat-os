@@ -293,7 +293,6 @@ impl QuickLookState {
     }
 }
 
-
 /// Keyboard-only navigation keys for Quick Look (`P7-07`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickLookNavKey {
@@ -310,7 +309,11 @@ impl QuickLookState {
         match key {
             QuickLookNavKey::Space => {
                 self.toggle_space();
-                if self.open { self.current_path() } else { None }
+                if self.open {
+                    self.current_path()
+                } else {
+                    None
+                }
             }
             QuickLookNavKey::Escape => {
                 self.close();
@@ -379,7 +382,9 @@ impl QuickLookLayoutMetrics {
         let min_w = (480u32 * u32::from(clamped) + 50) / 100;
         let min_h = (360u32 * u32::from(clamped) + 50) / 100;
         let overlay_width_px = ((width_px * 70) / 100).max(min_w).min(width_px.max(min_w));
-        let overlay_height_px = ((height_px * 75) / 100).max(min_h).min(height_px.max(min_h));
+        let overlay_height_px = ((height_px * 75) / 100)
+            .max(min_h)
+            .min(height_px.max(min_h));
         Self {
             theme: theme.unwrap_or_default(),
             scale_percent: clamped,
@@ -396,8 +401,14 @@ mod tests {
 
     #[test]
     fn classifies_media_docs_code_archives_and_blocks_executables() {
-        assert_eq!(classify_preview_kind(Path::new("photo.png")), PreviewKind::Image);
-        assert_eq!(classify_preview_kind(Path::new("doc.PDF")), PreviewKind::Pdf);
+        assert_eq!(
+            classify_preview_kind(Path::new("photo.png")),
+            PreviewKind::Image
+        );
+        assert_eq!(
+            classify_preview_kind(Path::new("doc.PDF")),
+            PreviewKind::Pdf
+        );
         assert_eq!(
             classify_preview_kind(Path::new("main.rs")),
             PreviewKind::Code("rust")
@@ -449,10 +460,17 @@ mod tests {
         assert!(argv.contains(&"--ro-bind".to_string()));
         assert!(argv.contains(&"--clearenv".to_string()));
         assert!(argv.contains(&"--cap-drop".to_string()));
-        assert!(sandboxed_previewer_argv(PreviewKind::Unsupported, Path::new("/a/b.exe")).is_none());
+        assert!(
+            sandboxed_previewer_argv(PreviewKind::Unsupported, Path::new("/a/b.exe")).is_none()
+        );
         assert!(sandboxed_previewer_argv(PreviewKind::Image, Path::new("rel.png")).is_none());
-        assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/home/u/../etc/shadow.pdf")).is_none());
-        assert!(sandboxed_previewer_argv(PreviewKind::Text, Path::new("/proc/self/environ")).is_none());
+        assert!(
+            sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/home/u/../etc/shadow.pdf"))
+                .is_none()
+        );
+        assert!(
+            sandboxed_previewer_argv(PreviewKind::Text, Path::new("/proc/self/environ")).is_none()
+        );
         let dir = std::env::temp_dir().join(format!("wcos_ql_sbx_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -468,7 +486,11 @@ mod tests {
     fn space_toggles_and_arrows_step_through_selection() {
         let mut ql = QuickLookState::default();
         ql.set_items(
-            vec![PathBuf::from("a.png"), PathBuf::from("b.rs"), PathBuf::from("c.pdf")],
+            vec![
+                PathBuf::from("a.png"),
+                PathBuf::from("b.rs"),
+                PathBuf::from("c.pdf"),
+            ],
             0,
         );
         assert!(ql.toggle_space());
@@ -487,14 +509,20 @@ mod tests {
             .status_banner(Some("symlink refused"))
             .contains("symlink refused"));
 
-        ql.set_items(
-            vec![PathBuf::from("a.png"), PathBuf::from("setup.exe")],
-            0,
+        ql.set_items(vec![PathBuf::from("a.png"), PathBuf::from("setup.exe")], 0);
+        assert_eq!(
+            ql.handle_key(QuickLookNavKey::Space),
+            Some(Path::new("a.png"))
         );
-        assert_eq!(ql.handle_key(QuickLookNavKey::Space), Some(Path::new("a.png")));
-        assert_eq!(ql.handle_key(QuickLookNavKey::End), Some(Path::new("setup.exe")));
+        assert_eq!(
+            ql.handle_key(QuickLookNavKey::End),
+            Some(Path::new("setup.exe"))
+        );
         assert!(ql.status_banner(None).contains("executables are never run"));
-        assert_eq!(ql.handle_key(QuickLookNavKey::Home), Some(Path::new("a.png")));
+        assert_eq!(
+            ql.handle_key(QuickLookNavKey::Home),
+            Some(Path::new("a.png"))
+        );
         assert_eq!(ql.handle_key(QuickLookNavKey::Escape), None);
         assert!(!ql.open);
 
@@ -515,7 +543,9 @@ mod tests {
     #[test]
     fn rejects_control_char_paths_and_caps_items() {
         assert!(read_text_preview(Path::new("/tmp/bad\x07.txt")).is_none());
-        assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/tmp/bad\x1b.pdf")).is_none());
+        assert!(
+            sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/tmp/bad\x1b.pdf")).is_none()
+        );
         let mut st = QuickLookState::default();
         let many: Vec<PathBuf> = (0..(MAX_QUICK_LOOK_ITEMS + 10))
             .map(|i| PathBuf::from(format!("/tmp/f-{i}.txt")))

@@ -20,7 +20,8 @@ impl Edge {
     pub fn parse(s: &str) -> Option<Edge> {
         if s.len() > MAX_EDGE_PARSE_BYTES
             || s.contains('\0')
-            || s.chars().any(|c| c.is_control() && !matches!(c, ' ' | '\t'))
+            || s.chars()
+                .any(|c| c.is_control() && !matches!(c, ' ' | '\t'))
         {
             return None;
         }
@@ -167,13 +168,19 @@ pub fn start_placement(edge: Edge, screen_w: i32, screen_h: i32) -> StartPlaceme
     let thick = edge.thickness();
     let (avail_w, avail_h) = if edge.vertical() {
         (
-            screen_w.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
+            screen_w
+                .saturating_sub(thick)
+                .saturating_sub(gap)
+                .saturating_sub(side_margin),
             screen_h.saturating_sub(2 * side_margin),
         )
     } else {
         (
             screen_w.saturating_sub(2 * side_margin),
-            screen_h.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
+            screen_h
+                .saturating_sub(thick)
+                .saturating_sub(gap)
+                .saturating_sub(side_margin),
         )
     };
     StartPlacement {
@@ -209,10 +216,20 @@ pub fn taskbar_rect(
     };
     let px = |v: f64| v.round() as i32;
     let (lx, ly, lw, lh) = match edge {
-        Edge::Bottom => (mon_x, mon_y.saturating_add(mon_h).saturating_sub(alloc_h), mon_w, alloc_h),
+        Edge::Bottom => (
+            mon_x,
+            mon_y.saturating_add(mon_h).saturating_sub(alloc_h),
+            mon_w,
+            alloc_h,
+        ),
         Edge::Top => (mon_x, mon_y, mon_w, alloc_h),
         Edge::Left => (mon_x, mon_y, alloc_w, mon_h),
-        Edge::Right => (mon_x.saturating_add(mon_w).saturating_sub(alloc_w), mon_y, alloc_w, mon_h),
+        Edge::Right => (
+            mon_x.saturating_add(mon_w).saturating_sub(alloc_w),
+            mon_y,
+            alloc_w,
+            mon_h,
+        ),
     };
     let (lx, ly, lw, lh) = (lx as f64, ly as f64, lw as f64, lh as f64);
     let x0 = px(lx * s);
@@ -281,13 +298,19 @@ pub fn tray_placement(edge: Edge, screen_w: i32, screen_h: i32) -> StartPlacemen
     let thick = edge.thickness();
     let (avail_w, avail_h) = if edge.vertical() {
         (
-            screen_w.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
+            screen_w
+                .saturating_sub(thick)
+                .saturating_sub(gap)
+                .saturating_sub(side_margin),
             screen_h.saturating_sub(2 * side_margin),
         )
     } else {
         (
             screen_w.saturating_sub(2 * side_margin),
-            screen_h.saturating_sub(thick).saturating_sub(gap).saturating_sub(side_margin),
+            screen_h
+                .saturating_sub(thick)
+                .saturating_sub(gap)
+                .saturating_sub(side_margin),
         )
     };
     StartPlacement {
@@ -398,7 +421,6 @@ pub fn popup_item_rect(
         h: px(oy as f64 + y + h) - y0,
     }
 }
-
 
 /// Usable desktop area after reserving the taskbar exclusive zone (P7-01).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,17 +533,11 @@ impl SnapLayout {
             height: zh.max(1),
         };
         match self {
-            SnapLayout::Halves => vec![
-                make(0, x, y, half_w, h),
-                make(1, x + half_w, y, rem_w, h),
-            ],
+            SnapLayout::Halves => vec![make(0, x, y, half_w, h), make(1, x + half_w, y, rem_w, h)],
             SnapLayout::TwoThirds => {
                 let major = ((w as i64 * 2) / 3) as i32;
                 let minor = w - major;
-                vec![
-                    make(0, x, y, major, h),
-                    make(1, x + major, y, minor, h),
-                ]
+                vec![make(0, x, y, major, h), make(1, x + major, y, minor, h)]
             }
             SnapLayout::ThreeColumns => {
                 let c1 = w / 3;
@@ -580,7 +596,13 @@ pub struct SnapPickerState {
 
 impl SnapPickerState {
     /// Open the hover picker anchored near `(anchor_x, anchor_y)`, clamped inside `area`.
-    pub fn open_for_window(&mut self, window_id: u64, anchor_x: i32, anchor_y: i32, area: WorkArea) {
+    pub fn open_for_window(
+        &mut self,
+        window_id: u64,
+        anchor_x: i32,
+        anchor_y: i32,
+        area: WorkArea,
+    ) {
         let pw = SNAP_PICKER_WIDTH.min(area.width.max(1));
         let ph = SNAP_PICKER_HEIGHT.min(area.height.max(1));
         let max_x = area.x.saturating_add(area.width.saturating_sub(pw).max(0));
@@ -934,12 +956,27 @@ mod tests {
     #[test]
     fn p7_snap_layouts_tile_work_area_without_overlap_or_gaps() {
         let area = work_area(1920, 1080, Edge::Bottom);
-        assert_eq!(area, WorkArea { x: 0, y: 0, width: 1920, height: 1028 });
+        assert_eq!(
+            area,
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1028
+            }
+        );
         for &layout in SNAP_LAYOUTS {
             let zones = layout.zones(area);
             assert!(zones.len() >= 2);
-            let total_area: i64 = zones.iter().map(|z| i64::from(z.width) * i64::from(z.height)).sum();
-            assert_eq!(total_area, i64::from(area.width) * i64::from(area.height), "layout {layout:?}");
+            let total_area: i64 = zones
+                .iter()
+                .map(|z| i64::from(z.width) * i64::from(z.height))
+                .sum();
+            assert_eq!(
+                total_area,
+                i64::from(area.width) * i64::from(area.height),
+                "layout {layout:?}"
+            );
             for z in &zones {
                 assert!(z.x >= area.x && z.y >= area.y);
                 assert!(z.x + z.width <= area.x + area.width);
@@ -973,7 +1010,12 @@ mod tests {
         assert!(p.width >= 1 && p.height >= 1);
         let wa = work_area(i32::MIN, i32::MIN, Edge::Top);
         assert!(wa.width >= 1 && wa.height >= 1);
-        let big = WorkArea { x: 0, y: 0, width: i32::MAX, height: 1000 };
+        let big = WorkArea {
+            x: 0,
+            y: 0,
+            width: i32::MAX,
+            height: 1000,
+        };
         let zones = SnapLayout::TwoThirds.zones(big);
         assert_eq!(zones.len(), 2);
         assert!(zones[0].width > 0 && zones[1].width > 0);
@@ -982,7 +1024,12 @@ mod tests {
         assert!(picker.open);
         let r = popup_item_rect(
             Edge::Bottom,
-            Rect { x: 0, y: 0, w: 1280, h: 720 },
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 720,
+            },
             (1280, 52),
             (f64::NAN, f64::INFINITY, 10.0, 10.0),
             1.0,
@@ -997,12 +1044,7 @@ mod tests {
     fn baremetal_screens_fractional_hidpi_and_multimonitor_stay_in_bounds() {
         // Bare-metal physical screens (1024x600, 1280x720, 1366x768, 1920x1080)
         // at 100%, 125%, 150%, 175%, and 200% scaling across primary & offset monitors.
-        let screens = [
-            (1024, 600),
-            (1280, 720),
-            (1366, 768),
-            (1920, 1080),
-        ];
+        let screens = [(1024, 600), (1280, 720), (1366, 768), (1920, 1080)];
         let scales = [1.0_f64, 1.25, 1.5, 1.75, 2.0];
         let origins = [(0, 0), (1920, 0), (-1280, 120)];
 
@@ -1051,7 +1093,10 @@ mod tests {
                             && sr.x + sr.w > bar.x
                             && sr.y < bar.y + bar.h
                             && sr.y + sr.h > bar.y;
-                        assert!(!start_overlaps, "Start overlapped bar for {phys_w}x{phys_h}@{scale} edge={edge:?}");
+                        assert!(
+                            !start_overlaps,
+                            "Start overlapped bar for {phys_w}x{phys_h}@{scale} edge={edge:?}"
+                        );
 
                         let tp = tray_placement(edge, lw, lh);
                         let tr = tray_rect(edge, false, bar, mx, my, lw, lh, tp, scale);
@@ -1063,7 +1108,10 @@ mod tests {
                             && tr.x + tr.w > bar.x
                             && tr.y < bar.y + bar.h
                             && tr.y + tr.h > bar.y;
-                        assert!(!tray_overlaps, "Tray overlapped bar for {phys_w}x{phys_h}@{scale} edge={edge:?}");
+                        assert!(
+                            !tray_overlaps,
+                            "Tray overlapped bar for {phys_w}x{phys_h}@{scale} edge={edge:?}"
+                        );
                     }
                 }
             }

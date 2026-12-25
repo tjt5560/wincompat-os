@@ -70,7 +70,9 @@ pub fn sandboxed_thumbnailer_argv(
         return None;
     }
     for (p, s) in [(src, src_s), (dst, dst_s)] {
-        if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return None;
         }
         for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
@@ -156,7 +158,10 @@ pub fn sort_file_rows(
             };
         }
         let primary = match column {
-            SortColumn::Name => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            SortColumn::Name => a
+                .name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase()),
             SortColumn::Size => a.size_bytes.cmp(&b.size_bytes),
             SortColumn::Modified => a.modified_secs.cmp(&b.modified_secs),
             SortColumn::Kind => a
@@ -168,7 +173,11 @@ pub fn sort_file_rows(
             SortDirection::Ascending => primary,
             SortDirection::Descending => primary.reverse(),
         };
-        ordered.then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        ordered.then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
 }
 
@@ -346,13 +355,17 @@ pub fn check_thumbnail_cache_dir_writable(dir: &Path) -> Result<(), &'static str
         || dir.components().any(|c| matches!(c, Component::ParentDir))
         || has_symlink_ancestor(dir)
     {
-        return Err("Thumbnail cache folder is not a safe local directory. Using file icons instead.");
+        return Err(
+            "Thumbnail cache folder is not a safe local directory. Using file icons instead.",
+        );
     }
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return Err("Thumbnail cache folder is unavailable. Using file icons instead.");
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err("Thumbnail cache folder is not a safe local directory. Using file icons instead.");
+        return Err(
+            "Thumbnail cache folder is not a safe local directory. Using file icons instead.",
+        );
     }
     const O_NOFOLLOW: i32 = 0x20000;
     const O_CLOEXEC: i32 = 0x80000;
@@ -512,7 +525,11 @@ mod tests {
         )
         .is_none());
         assert!(encode_uri_list(&[PathBuf::from("/proc/self/environ")]).is_none());
-        assert!(encode_gnome_copied_files(FileClipboardOp::Copy, &[PathBuf::from("/tmp/../etc/passwd")]).is_none());
+        assert!(encode_gnome_copied_files(
+            FileClipboardOp::Copy,
+            &[PathBuf::from("/tmp/../etc/passwd")]
+        )
+        .is_none());
     }
 
     #[test]

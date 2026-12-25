@@ -509,9 +509,15 @@ mod tests {
         assert!(parse_custom_template("example.org:99999/search?q=%s").is_none());
         let ddg = SearchProvider::Builtin("ddg");
         assert!(ddg.build_url("bad\x07query").is_none());
-        assert!(ddg.build_url(&"a".repeat(MAX_SEARCH_QUERY_BYTES + 1)).is_none());
-        assert!(!validate_web_url(&format!("{HTTPS_SCHEME}{SCHEME_SEP}user@example.org/")));
-        assert!(!validate_web_url(&format!("{HTTPS_SCHEME}{SCHEME_SEP}example.org:0/")));
+        assert!(ddg
+            .build_url(&"a".repeat(MAX_SEARCH_QUERY_BYTES + 1))
+            .is_none());
+        assert!(!validate_web_url(&format!(
+            "{HTTPS_SCHEME}{SCHEME_SEP}user@example.org/"
+        )));
+        assert!(!validate_web_url(&format!(
+            "{HTTPS_SCHEME}{SCHEME_SEP}example.org:0/"
+        )));
         assert!(SearchProvider::parse_setting("ddg\n").is_none());
         assert!(SearchProvider::parse_setting(&"a".repeat(MAX_CUSTOM_TEMPLATE_LEN + 32)).is_none());
     }

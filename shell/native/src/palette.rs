@@ -76,7 +76,13 @@ pub const WINDOWS_WORDS: &[WindowsWordEntry] = &[
         wcos_label: "Files",
         target_kind: "files",
         target_slug: "files",
-        keywords: &["file explorer", "this pc", "my computer", "folders", "drives"],
+        keywords: &[
+            "file explorer",
+            "this pc",
+            "my computer",
+            "folders",
+            "drives",
+        ],
     },
     WindowsWordEntry {
         windows_term: "Recycle Bin",
@@ -149,21 +155,42 @@ pub const WINDOWS_WORDS: &[WindowsWordEntry] = &[
         wcos_label: "Settings — Sound & Audio",
         target_kind: "settings",
         target_slug: "sound",
-        keywords: &["sound", "audio", "volume", "microphone", "speakers", "mixer"],
+        keywords: &[
+            "sound",
+            "audio",
+            "volume",
+            "microphone",
+            "speakers",
+            "mixer",
+        ],
     },
     WindowsWordEntry {
         windows_term: "Network & Wi-Fi",
         wcos_label: "Settings — Network & Offline Mode",
         target_kind: "settings",
         target_slug: "network",
-        keywords: &["wifi", "wi-fi", "ethernet", "network", "vpn", "airplane mode"],
+        keywords: &[
+            "wifi",
+            "wi-fi",
+            "ethernet",
+            "network",
+            "vpn",
+            "airplane mode",
+        ],
     },
     WindowsWordEntry {
         windows_term: "Bluetooth & Devices",
         wcos_label: "Settings — Devices & Printers",
         target_kind: "settings",
         target_slug: "devices",
-        keywords: &["bluetooth", "printer", "printers", "scanner", "usb", "device manager"],
+        keywords: &[
+            "bluetooth",
+            "printer",
+            "printers",
+            "scanner",
+            "usb",
+            "device manager",
+        ],
     },
     WindowsWordEntry {
         windows_term: "Mouse & Touchpad",
@@ -177,14 +204,25 @@ pub const WINDOWS_WORDS: &[WindowsWordEntry] = &[
         wcos_label: "Personalization — Reduce Motion & Contrast",
         target_kind: "personalization",
         target_slug: "accessibility",
-        keywords: &["accessibility", "ease of access", "reduce motion", "high contrast"],
+        keywords: &[
+            "accessibility",
+            "ease of access",
+            "reduce motion",
+            "high contrast",
+        ],
     },
     WindowsWordEntry {
         windows_term: "System Updates",
         wcos_label: "Settings — Updates & Rollback",
         target_kind: "settings",
         target_slug: "updates",
-        keywords: &["update", "updates", "rollback", "recovery", "system restore"],
+        keywords: &[
+            "update",
+            "updates",
+            "rollback",
+            "recovery",
+            "system restore",
+        ],
     },
     WindowsWordEntry {
         windows_term: "Date, Time & Language",
@@ -198,14 +236,26 @@ pub const WINDOWS_WORDS: &[WindowsWordEntry] = &[
         wcos_label: "Settings — Storage",
         target_kind: "settings",
         target_slug: "storage",
-        keywords: &["storage", "disk cleanup", "disk space", "partitions", "drive"],
+        keywords: &[
+            "storage",
+            "disk cleanup",
+            "disk space",
+            "partitions",
+            "drive",
+        ],
     },
     WindowsWordEntry {
         windows_term: "Privacy & Search Provider",
         wcos_label: "Settings — Privacy & Search",
         target_kind: "settings",
         target_slug: "privacy",
-        keywords: &["privacy", "search provider", "telemetry", "permissions", "local account"],
+        keywords: &[
+            "privacy",
+            "search provider",
+            "telemetry",
+            "permissions",
+            "local account",
+        ],
     },
     WindowsWordEntry {
         windows_term: "Keyboard Shortcuts & Snap",
@@ -226,7 +276,14 @@ pub const WINDOWS_WORDS: &[WindowsWordEntry] = &[
         wcos_label: "Compatibility Center — System & GPU",
         target_kind: "center",
         target_slug: "system-info",
-        keywords: &["about this pc", "system info", "dxdiag", "task manager", "gpu", "graphics"],
+        keywords: &[
+            "about this pc",
+            "system info",
+            "dxdiag",
+            "task manager",
+            "gpu",
+            "graphics",
+        ],
     },
 ];
 
@@ -575,7 +632,11 @@ pub fn match_windows_words(raw: &str) -> Vec<PaletteResult> {
     if !is_valid_palette_query(raw) {
         return Vec::new();
     }
-    let q = raw.trim().trim_start_matches('>').trim().to_ascii_lowercase();
+    let q = raw
+        .trim()
+        .trim_start_matches('>')
+        .trim()
+        .to_ascii_lowercase();
     if q.len() < 2 {
         return Vec::new();
     }
@@ -585,7 +646,10 @@ pub fn match_windows_words(raw: &str) -> Vec<PaletteResult> {
         let label_l = entry.wcos_label.to_ascii_lowercase();
         let matched = term_l.contains(&q)
             || label_l.contains(&q)
-            || entry.keywords.iter().any(|k| k.contains(&q) || q.contains(k));
+            || entry
+                .keywords
+                .iter()
+                .any(|k| k.contains(&q) || q.contains(k));
         if matched {
             out.push(PaletteResult {
                 title: entry.wcos_label.to_string(),
@@ -634,7 +698,6 @@ pub fn evaluate_palette(raw: &str) -> Vec<PaletteResult> {
 
     results
 }
-
 
 /// Keyboard-only navigation keys for the Command Palette (`P7-03`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -791,7 +854,8 @@ pub fn load_recent_queries_from_file(path: &std::path::Path) -> Vec<String> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return Vec::new();
     };
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_RECENT_BYTES {
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_RECENT_BYTES
+    {
         return Vec::new();
     }
     const O_NOFOLLOW: i32 = 0x20000;
@@ -938,7 +1002,9 @@ mod tests {
     #[test]
     fn baremetal_palette_readonly_usb_and_oversized_nul_queries_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
-        assert!(load_recent_queries_from_file(std::path::Path::new("/tmp/bad\0recent.txt")).is_empty());
+        assert!(
+            load_recent_queries_from_file(std::path::Path::new("/tmp/bad\0recent.txt")).is_empty()
+        );
 
         let dir = std::env::temp_dir().join(format!("wcos-pal-ro-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

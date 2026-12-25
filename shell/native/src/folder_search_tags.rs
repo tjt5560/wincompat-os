@@ -22,7 +22,6 @@ pub const MAX_QUERY_LEN: usize = 256;
 pub const MAX_FOLDER_PATH_BYTES: usize = 4096;
 pub const MAX_TAG_NAME_BYTES: usize = 32;
 
-
 pub fn is_safe_folder_path(path: &Path) -> bool {
     let Some(s) = path.to_str() else {
         return false;
@@ -195,12 +194,15 @@ pub fn search_folder(
         }
     }
     if let Some(ref tag) = query.tag {
-        if tag.len() > MAX_TAG_NAME_BYTES || tag.contains('\0') || tag.chars().any(|c| c.is_control()) {
+        if tag.len() > MAX_TAG_NAME_BYTES
+            || tag.contains('\0')
+            || tag.chars().any(|c| c.is_control())
+        {
             return Err("invalid search tag filter".to_string());
         }
     }
-    let root_meta = fs::symlink_metadata(root)
-        .map_err(|e| format!("cannot inspect search root: {e}"))?;
+    let root_meta =
+        fs::symlink_metadata(root).map_err(|e| format!("cannot inspect search root: {e}"))?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return Err("search root must be a real non-symlink directory".to_string());
     }
@@ -281,7 +283,6 @@ pub fn search_folder(
     hits.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(hits)
 }
-
 
 impl FileTagColor {
     /// Theme-aware WCAG-friendly accent hex for tag chips, falling back to `Theme::Aurora`.
@@ -423,7 +424,10 @@ pub fn folder_search_status_banner(
         Err(err) => format!("Search unavailable: {}", text::clean(err, 120)),
         Ok(hits) if hits.is_empty() => {
             if !query.text.trim().is_empty()
-                || query.extension.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || query
+                    .extension
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
                 || query.tag.as_deref().is_some_and(|s| !s.trim().is_empty())
             {
                 "No files match the current search and tag filters.".to_string()
@@ -432,7 +436,9 @@ pub fn folder_search_status_banner(
             }
         }
         Ok(hits) if hits.len() >= MAX_SEARCH_RESULTS => {
-            format!("Showing first {MAX_SEARCH_RESULTS} results. Refine your search to narrow down.")
+            format!(
+                "Showing first {MAX_SEARCH_RESULTS} results. Refine your search to narrow down."
+            )
         }
         Ok(hits) => format!("{} item(s) found.", hits.len()),
     }
@@ -513,10 +519,7 @@ mod tests {
 
     #[test]
     fn search_folder_filters_by_name_extension_tag_and_skips_symlinks() {
-        let base = std::env::temp_dir().join(format!(
-            "wcos-folder-search-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("wcos-folder-search-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let sub = base.join("nested");
         fs::create_dir_all(&sub).expect("mkdir");
@@ -594,21 +597,29 @@ mod tests {
         assert!(!is_safe_folder_path(Path::new("/proc/self")));
         assert!(!is_safe_folder_path(Path::new("/tmp/bad\x07dir")));
         let mut store = TagStore::new();
-        assert!(store.add_tag("/proc/self/cmdline", "bad", FileTagColor::Slate).is_err());
+        assert!(store
+            .add_tag("/proc/self/cmdline", "bad", FileTagColor::Slate)
+            .is_err());
         let bad_q = FolderSearchQuery {
             text: "bad\0query".to_string(),
             ..Default::default()
         };
         assert!(search_folder(&std::env::temp_dir(), &bad_q, &store).is_err());
         assert!(!is_safe_folder_path(Path::new("   ")));
-        assert!(!is_safe_folder_path(Path::new(&format!("/{}", "a".repeat(MAX_FOLDER_PATH_BYTES + 1)))));
-        assert!(store.add_tag("/tmp/ok.txt", "bad\x07tag", FileTagColor::Teal).is_err());
+        assert!(!is_safe_folder_path(Path::new(&format!(
+            "/{}",
+            "a".repeat(MAX_FOLDER_PATH_BYTES + 1)
+        ))));
+        assert!(store
+            .add_tag("/tmp/ok.txt", "bad\x07tag", FileTagColor::Teal)
+            .is_err());
     }
 
     #[test]
     fn baremetal_search_readonly_usb_and_tag_store_toctou_fallback() {
         use std::os::unix::fs::PermissionsExt;
-        assert!(!load_tag_store_from_file(Path::new("/tmp/bad\0tags.tsv")).has_tag(Path::new("/tmp/x"), "Work"));
+        assert!(!load_tag_store_from_file(Path::new("/tmp/bad\0tags.tsv"))
+            .has_tag(Path::new("/tmp/x"), "Work"));
 
         let dir = std::env::temp_dir().join(format!("wcos-fst-ro-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

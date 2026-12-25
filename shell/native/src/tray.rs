@@ -337,7 +337,10 @@ mod tests {
     #[test]
     fn rejects_nul_oversized_tray_inputs_and_saturates_shift_month() {
         let mut h = TrayHistory::new();
-        assert_eq!(h.push("Bad\0Title", "ok", "12:00", TraySource::Notice), None);
+        assert_eq!(
+            h.push("Bad\0Title", "ok", "12:00", TraySource::Notice),
+            None
+        );
         let huge = "a".repeat(MAX_TRAY_INPUT_BYTES + 1);
         assert_eq!(h.push(&huge, "ok", "12:00", TraySource::Notice), None);
         assert_eq!(h.push("   ", "ok", "12:00", TraySource::Notice), None);

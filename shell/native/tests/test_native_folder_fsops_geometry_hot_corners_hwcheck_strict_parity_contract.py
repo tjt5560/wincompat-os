@@ -109,7 +109,7 @@ class NativeFolderFsopsGeometryHotCornersHwcheckStrictParityContractTest(unittes
             "else if now_ms < self.entered_at_ms",
             "cfg.threshold_px.clamp(MIN_SWIPE_THRESHOLD_PX, MAX_SWIPE_THRESHOLD_PX)",
         ):
-            self.assertIn(marker, hc, f"hot_corners.rs missing parity marker: {marker}")
+            self.assertIn(marker, " ".join(hc.split()).replace("( ", "(").replace(" )", ")").replace(" .", "."), f"hot_corners.rs missing parity marker: {marker}")
 
         hw = self._read("hwcheck.rs")
         for marker in (

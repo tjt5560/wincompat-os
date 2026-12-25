@@ -19,20 +19,36 @@ fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn val_str(val: &Value) -> Option<&str> {
-    if let Value::Str(s) = val { Some(s.as_str()) } else { None }
+    if let Value::Str(s) = val {
+        Some(s.as_str())
+    } else {
+        None
+    }
 }
 
 fn val_bool(val: &Value) -> Option<bool> {
-    if let Value::Bool(b) = val { Some(*b) } else { None }
+    if let Value::Bool(b) = val {
+        Some(*b)
+    } else {
+        None
+    }
 }
 
 fn val_arr(val: &Value) -> Option<&[Value]> {
-    if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
+    if let Value::Arr(a) = val {
+        Some(a.as_slice())
+    } else {
+        None
+    }
 }
 
 #[allow(dead_code)]
 fn val_i64(val: &Value) -> Option<i64> {
-    if let Value::Int(n) = val { *n } else { None }
+    if let Value::Int(n) = val {
+        *n
+    } else {
+        None
+    }
 }
 
 pub const CONTROLLER_LAUNCH_SCHEMA: &str = "wcos-controller-launch-v1";
@@ -144,7 +160,8 @@ impl FullScreenLauncherState {
             }
             ControllerNavInput::Down => {
                 if n > 0 {
-                    self.selected_index = self.selected_index.saturating_add(self.columns).min(n - 1);
+                    self.selected_index =
+                        self.selected_index.saturating_add(self.columns).min(n - 1);
                 }
                 None
             }
@@ -258,7 +275,9 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
                             Some(clean_name)
                         }
                     } else {
-                        val_str(entry).map(|x| text::clean(x, 96)).filter(|x| !x.is_empty())
+                        val_str(entry)
+                            .map(|x| text::clean(x, 96))
+                            .filter(|x| !x.is_empty())
                     }
                 })
                 .collect()
@@ -269,7 +288,9 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
         .and_then(val_arr)
         .ok_or_else(|| "missing items array".to_string())?;
     if raw_items.len() > MAX_CATALOG_ITEMS {
-        return Err(format!("controller catalog exceeds max items ({MAX_CATALOG_ITEMS})"));
+        return Err(format!(
+            "controller catalog exceeds max items ({MAX_CATALOG_ITEMS})"
+        ));
     }
     let mut items = Vec::with_capacity(raw_items.len());
     for item in raw_items {
@@ -307,35 +328,49 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
                 || a.chars().any(|c| c.is_control())
                 || matches!(a.as_str(), "sh" | "bash" | "dash" | "zsh" | "env" | "-c")
         }) {
-            return Err("launch_argv contains forbidden shell, oversized, or control argument".to_string());
+            return Err(
+                "launch_argv contains forbidden shell, oversized, or control argument".to_string(),
+            );
         }
         items.push(ControllerAppTile {
             app_id: text::clean(obj_get(item, "app_id").and_then(val_str).unwrap_or(""), 64),
             display_name: text::clean(
-                obj_get(item, "display_name").and_then(val_str).unwrap_or("App"),
+                obj_get(item, "display_name")
+                    .and_then(val_str)
+                    .unwrap_or("App"),
                 96,
             ),
             sort_category: text::clean(
-                obj_get(item, "sort_category").and_then(val_str).unwrap_or("app"),
+                obj_get(item, "sort_category")
+                    .and_then(val_str)
+                    .unwrap_or("app"),
                 32,
             ),
             show_in_big_screen: obj_get(item, "show_in_big_screen")
                 .and_then(val_bool)
                 .unwrap_or(true),
             fullscreen_mode: text::clean(
-                obj_get(item, "fullscreen_mode").and_then(val_str).unwrap_or("borderless"),
+                obj_get(item, "fullscreen_mode")
+                    .and_then(val_str)
+                    .unwrap_or("borderless"),
                 32,
             ),
             controller_profile: text::clean(
-                obj_get(item, "controller_profile").and_then(val_str).unwrap_or("auto"),
+                obj_get(item, "controller_profile")
+                    .and_then(val_str)
+                    .unwrap_or("auto"),
                 32,
             ),
             effective_hud: text::clean(
-                obj_get(item, "effective_hud").and_then(val_str).unwrap_or("none"),
+                obj_get(item, "effective_hud")
+                    .and_then(val_str)
+                    .unwrap_or("none"),
                 32,
             ),
             d3d_backend: text::clean(
-                obj_get(item, "d3d_backend").and_then(val_str).unwrap_or("wined3d"),
+                obj_get(item, "d3d_backend")
+                    .and_then(val_str)
+                    .unwrap_or("wined3d"),
                 32,
             ),
             launch_via: launch_via.to_string(),
@@ -350,7 +385,6 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
         items,
     })
 }
-
 
 /// HiDPI and theme-fallback 10-foot grid layout for Controller Mode (`P7-36`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,7 +429,10 @@ impl ControllerGridLayout {
 impl FullScreenLauncherState {
     /// User-facing status banner for empty catalog, keyboard-only fallback, or catalog errors.
     pub fn status_banner(&self, last_error: Option<&str>) -> String {
-        if let Some(err) = last_error.map(|e| text::clean(e, 120)).filter(|e| !e.is_empty()) {
+        if let Some(err) = last_error
+            .map(|e| text::clean(e, 120))
+            .filter(|e| !e.is_empty())
+        {
             return format!("Controller catalog error: {err}");
         }
         if self.catalog.items.is_empty() {
@@ -526,19 +563,25 @@ mod tests {
     fn parses_valid_catalog_and_navigates_launcher() {
         let cat = parse_controller_catalog_json(SAMPLE).expect("valid catalog");
         assert_eq!(cat.gpu_tier, "Full");
-        assert_eq!(cat.detected_controllers, vec!["usb-Sony_DualSense_Wireless-event-joystick (hid-playstation)".to_string()]);
+        assert_eq!(
+            cat.detected_controllers,
+            vec!["usb-Sony_DualSense_Wireless-event-joystick (hid-playstation)".to_string()]
+        );
         assert_eq!(cat.items.len(), 1);
         let mut st = FullScreenLauncherState::new(cat, 3);
         st.enter_fullscreen();
         let launch = st.handle_input(ControllerNavInput::Confirm).expect("argv");
         assert_eq!(launch[0], "/usr/bin/wcos-open");
-        assert!(st.handle_input(ControllerNavInput::ExitFullscreen).is_none());
+        assert!(st
+            .handle_input(ControllerNavInput::ExitFullscreen)
+            .is_none());
         assert!(!st.active);
     }
 
     #[test]
     fn fails_closed_on_bypassed_scanner_or_direct_wine() {
-        let bad_scanner = SAMPLE.replace("\"scanner_enforced\": true", "\"scanner_enforced\": false");
+        let bad_scanner =
+            SAMPLE.replace("\"scanner_enforced\": true", "\"scanner_enforced\": false");
         assert!(parse_controller_catalog_json(&bad_scanner).is_err());
 
         let direct_wine = SAMPLE.replace("/usr/bin/wcos-open", "/usr/bin/wine");
@@ -559,7 +602,9 @@ mod tests {
         assert!(st.handle_input(ControllerNavInput::End).is_none());
         assert!(st.handle_input(ControllerNavInput::Confirm).is_none());
         assert!(st.status_banner(None).contains("No apps pinned"));
-        assert!(st.status_banner(Some("invalid catalog")).contains("invalid catalog"));
+        assert!(st
+            .status_banner(Some("invalid catalog"))
+            .contains("invalid catalog"));
 
         let layout = ControllerGridLayout::for_viewport(3840, 200, None);
         assert_eq!(layout.theme, Theme::Aurora);
@@ -571,11 +616,16 @@ mod tests {
     #[test]
     fn rejects_control_char_cli_path_and_non_string_or_control_argv() {
         assert!(controller_catalog_argv("/opt/compat_cli.py\x07", true).is_err());
-        assert!(parse_controller_catalog_json("{\"schema\":\"wcos-controller-launch-v1\"}\0").is_err());
+        assert!(
+            parse_controller_catalog_json("{\"schema\":\"wcos-controller-launch-v1\"}\0").is_err()
+        );
         let bad_ctrl = r#"{"schema":"wcos-controller-launch-v1","offline_only":true,"telemetry_enabled":false,"items":[{"launch_via":"/usr/bin/wcos-open","scanner_enforced":true,"launch_argv":["/usr/bin/wcos-open","app.exe"]}]}"#;
         assert!(parse_controller_catalog_json(bad_ctrl).is_err());
         assert!(controller_catalog_argv("/tmp", true).is_err());
-        assert!(controller_catalog_argv(&format!("/{}", "a".repeat(MAX_CLI_PATH_BYTES + 1)), true).is_err());
+        assert!(
+            controller_catalog_argv(&format!("/{}", "a".repeat(MAX_CLI_PATH_BYTES + 1)), true)
+                .is_err()
+        );
         let bad_empty_arg = r#"{"schema":"wcos-controller-launch-v1","offline_only":true,"telemetry_enabled":false,"items":[{"launch_via":"/usr/bin/wcos-open","scanner_enforced":true,"launch_argv":["/usr/bin/wcos-open","   "]}]}"#;
         assert!(parse_controller_catalog_json(bad_empty_arg).is_err());
     }
@@ -588,7 +638,8 @@ mod tests {
         assert_eq!(launcher_columns_for_monitor(99_999, 1080), 3);
         assert_eq!(launcher_columns_for_monitor(1920, 1080), 6);
 
-        let err_nul = load_catalog_from_file(std::path::Path::new("/tmp/bad\0cat.json")).unwrap_err();
+        let err_nul =
+            load_catalog_from_file(std::path::Path::new("/tmp/bad\0cat.json")).unwrap_err();
         assert!(!err_nul.contains("/tmp/bad"));
 
         let dir = std::env::temp_dir().join(format!("wcos-cl-ro-{}", std::process::id()));

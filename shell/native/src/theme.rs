@@ -244,7 +244,7 @@ fn is_safe_theme_pack_path(path: &Path) -> bool {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -695,11 +695,17 @@ mod tests {
         let huge = format!("/tmp/{}.json", "a".repeat(4200));
         assert!(matches!(
             load_community_theme_pack(Path::new(&huge), Theme::Aurora),
-            ThemePackLoad::Rejected { kept: Theme::Aurora, .. }
+            ThemePackLoad::Rejected {
+                kept: Theme::Aurora,
+                ..
+            }
         ));
         assert!(matches!(
             load_community_theme_pack(Path::new("/tmp/bad\0theme.json"), Theme::Aurora),
-            ThemePackLoad::Rejected { kept: Theme::Aurora, .. }
+            ThemePackLoad::Rejected {
+                kept: Theme::Aurora,
+                ..
+            }
         ));
         let dir = std::env::temp_dir().join(format!("wcos-theme-ro-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -710,7 +716,13 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
         let res = load_community_theme_pack(&empty, Theme::Aurora);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(matches!(res, ThemePackLoad::Rejected { kept: Theme::Aurora, .. }));
+        assert!(matches!(
+            res,
+            ThemePackLoad::Rejected {
+                kept: Theme::Aurora,
+                ..
+            }
+        ));
         let _ = fs::remove_dir_all(&dir);
     }
 }

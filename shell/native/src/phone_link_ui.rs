@@ -24,21 +24,37 @@ fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn val_str(val: &Value) -> Option<&str> {
-    if let Value::Str(s) = val { Some(s.as_str()) } else { None }
+    if let Value::Str(s) = val {
+        Some(s.as_str())
+    } else {
+        None
+    }
 }
 
 fn val_bool(val: &Value) -> Option<bool> {
-    if let Value::Bool(b) = val { Some(*b) } else { None }
+    if let Value::Bool(b) = val {
+        Some(*b)
+    } else {
+        None
+    }
 }
 
 #[allow(dead_code)]
 fn val_arr(val: &Value) -> Option<&[Value]> {
-    if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
+    if let Value::Arr(a) = val {
+        Some(a.as_slice())
+    } else {
+        None
+    }
 }
 
 #[allow(dead_code)]
 fn val_i64(val: &Value) -> Option<i64> {
-    if let Value::Int(n) = val { *n } else { None }
+    if let Value::Int(n) = val {
+        *n
+    } else {
+        None
+    }
 }
 
 pub const PHONE_LINK_SCHEMA: &str = "wcos-phone-link-v1";
@@ -95,6 +111,7 @@ pub struct PhoneLinkUiState {
     pub paired_devices: Vec<PairedPhoneView>,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for PhoneLinkUiState {
     fn default() -> Self {
         Self {
@@ -136,7 +153,11 @@ pub fn is_lan_only_bind_address(addr: &str) -> bool {
             };
             o[i] = v;
         }
-        if o == [0, 0, 0, 0] || o == [255, 255, 255, 255] || o[0] == 127 || (224..=239).contains(&o[0]) {
+        if o == [0, 0, 0, 0]
+            || o == [255, 255, 255, 255]
+            || o[0] == 127
+            || (224..=239).contains(&o[0])
+        {
             return false;
         }
         let rfc1918 = o[0] == 10
@@ -198,7 +219,7 @@ fn is_safe_abs_local_path(p: &Path) -> bool {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -279,7 +300,10 @@ pub fn phone_link_enable_argv(
     ])
 }
 
-pub fn phone_link_disable_argv(script_path: &str, state_path: &Path) -> Result<Vec<String>, String> {
+pub fn phone_link_disable_argv(
+    script_path: &str,
+    state_path: &Path,
+) -> Result<Vec<String>, String> {
     let st = validate_script_and_state(script_path, state_path)?;
     Ok(vec![
         "python3".to_string(),
@@ -386,9 +410,15 @@ pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String
             return None;
         }
         Some(PendingPairingView {
-            session_id: text::clean(obj_get(pp, "session_id").and_then(val_str).unwrap_or(""), 64),
+            session_id: text::clean(
+                obj_get(pp, "session_id").and_then(val_str).unwrap_or(""),
+                64,
+            ),
             sas_pin: text::clean(obj_get(pp, "sas_pin").and_then(val_str).unwrap_or(""), 16),
-            qr_payload: text::clean(obj_get(pp, "qr_payload").and_then(val_str).unwrap_or(""), 256),
+            qr_payload: text::clean(
+                obj_get(pp, "qr_payload").and_then(val_str).unwrap_or(""),
+                256,
+            ),
             expires_unix: obj_get(pp, "expires_unix").and_then(val_i64).unwrap_or(0),
         })
     });
@@ -399,15 +429,21 @@ pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String
             let caps = obj_get(dev, "capabilities");
             paired_devices.push(PairedPhoneView {
                 device_id: text::clean(
-                    obj_get(dev, "device_id").and_then(val_str).unwrap_or(k.as_str()),
+                    obj_get(dev, "device_id")
+                        .and_then(val_str)
+                        .unwrap_or(k.as_str()),
                     64,
                 ),
                 device_name: text::clean(
-                    obj_get(dev, "device_name").and_then(val_str).unwrap_or("Paired Phone"),
+                    obj_get(dev, "device_name")
+                        .and_then(val_str)
+                        .unwrap_or("Paired Phone"),
                     64,
                 ),
                 peer_pubkey_sha256: text::clean(
-                    obj_get(dev, "peer_pubkey_sha256").and_then(val_str).unwrap_or(""),
+                    obj_get(dev, "peer_pubkey_sha256")
+                        .and_then(val_str)
+                        .unwrap_or(""),
                     64,
                 ),
                 notifications: caps
@@ -438,7 +474,6 @@ pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String
         paired_devices,
     })
 }
-
 
 pub const ALL_CAPABILITIES: [PhoneLinkCapability; 4] = [
     PhoneLinkCapability::Notifications,
@@ -500,8 +535,8 @@ impl PhoneLinkFocusState {
                 self.selected_capability = (self.selected_capability + 1) % ALL_CAPABILITIES.len();
             }
             PhoneLinkNavKey::PrevCapability => {
-                self.selected_capability =
-                    (self.selected_capability + ALL_CAPABILITIES.len() - 1) % ALL_CAPABILITIES.len();
+                self.selected_capability = (self.selected_capability + ALL_CAPABILITIES.len() - 1)
+                    % ALL_CAPABILITIES.len();
             }
         }
     }
@@ -510,7 +545,10 @@ impl PhoneLinkFocusState {
 impl PhoneLinkUiState {
     /// User-facing status banner for disabled, empty, pending-pairing, or error states.
     pub fn status_banner(&self, last_error: Option<&str>) -> String {
-        if let Some(err) = last_error.map(|e| text::clean(e, 120)).filter(|e| !e.is_empty()) {
+        if let Some(err) = last_error
+            .map(|e| text::clean(e, 120))
+            .filter(|e| !e.is_empty())
+        {
             return format!("Phone Link error: {err}");
         }
         if !self.enabled {
@@ -526,7 +564,10 @@ impl PhoneLinkUiState {
         if self.paired_devices.is_empty() {
             return "Phone Link is enabled on LAN. No phones paired yet.".to_string();
         }
-        format!("{} paired phone(s) on local LAN.", self.paired_devices.len())
+        format!(
+            "{} paired phone(s) on local LAN.",
+            self.paired_devices.len()
+        )
     }
 }
 
@@ -557,7 +598,6 @@ impl PhoneLinkLayout {
     }
 }
 
-
 pub const MAX_PHONE_LINK_MONITOR_DIM: i32 = 32_768;
 
 fn has_symlink_ancestor_phone_link(path: &Path) -> bool {
@@ -587,7 +627,7 @@ fn is_safe_phone_link_path(path: &Path) -> bool {
         return false;
     }
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
             return false;
         }
     }
@@ -717,7 +757,10 @@ mod tests {
 
     #[test]
     fn fails_closed_on_cloud_relay_or_non_tls13_and_builds_argvs() {
-        let cloud = DEFAULT_STATE.replace("\"cloud_relay_enabled\": false", "\"cloud_relay_enabled\": true");
+        let cloud = DEFAULT_STATE.replace(
+            "\"cloud_relay_enabled\": false",
+            "\"cloud_relay_enabled\": true",
+        );
         assert!(parse_phone_link_state_json(&cloud).is_err());
 
         let old_tls = DEFAULT_STATE.replace("TLSv1.3", "TLSv1.2");
@@ -756,16 +799,24 @@ mod tests {
 
         let mut enabled_empty = st.clone();
         enabled_empty.enabled = true;
-        assert!(enabled_empty.status_banner(None).contains("No phones paired"));
+        assert!(enabled_empty
+            .status_banner(None)
+            .contains("No phones paired"));
 
         let mut focus = PhoneLinkFocusState {
             pairing_modal_open: true,
             ..Default::default()
         };
         focus.handle_key(PhoneLinkNavKey::NextCapability, &enabled_empty);
-        assert_eq!(focus.focused_capability(), PhoneLinkCapability::FileTransfer);
+        assert_eq!(
+            focus.focused_capability(),
+            PhoneLinkCapability::FileTransfer
+        );
         focus.handle_key(PhoneLinkNavKey::PrevCapability, &enabled_empty);
-        assert_eq!(focus.focused_capability(), PhoneLinkCapability::Notifications);
+        assert_eq!(
+            focus.focused_capability(),
+            PhoneLinkCapability::Notifications
+        );
         focus.handle_key(PhoneLinkNavKey::Escape, &enabled_empty);
         assert!(!focus.pairing_modal_open);
 
@@ -777,18 +828,28 @@ mod tests {
 
     #[test]
     fn refuses_traversal_system_paths_and_oversized_state_json() {
-        assert!(phone_link_status_argv("/usr/bin/../phone_link.py", Path::new("/tmp/s.json")).is_err());
-        assert!(phone_link_status_argv("/usr/bin/phone_link.py", Path::new("/tmp/../s.json")).is_err());
-        assert!(phone_link_status_argv("/usr/bin/phone_link.py", Path::new("/proc/self/mem")).is_err());
+        assert!(
+            phone_link_status_argv("/usr/bin/../phone_link.py", Path::new("/tmp/s.json")).is_err()
+        );
+        assert!(
+            phone_link_status_argv("/usr/bin/phone_link.py", Path::new("/tmp/../s.json")).is_err()
+        );
+        assert!(
+            phone_link_status_argv("/usr/bin/phone_link.py", Path::new("/proc/self/mem")).is_err()
+        );
         let big = " ".repeat(MAX_PHONE_LINK_JSON_BYTES + 1);
         assert!(parse_phone_link_state_json(&big).is_err());
     }
 
     #[test]
     fn rejects_control_char_paths_nul_json_and_oversized_bind_addr() {
-        assert!(!is_lan_only_bind_address(&"1".repeat(MAX_BIND_ADDR_BYTES + 1)));
+        assert!(!is_lan_only_bind_address(
+            &"1".repeat(MAX_BIND_ADDR_BYTES + 1)
+        ));
         assert!(!is_lan_only_bind_address("192.168.1.10\x07"));
-        assert!(phone_link_status_argv("/usr/bin/phone_link.py\x07", Path::new("/tmp/s.json")).is_err());
+        assert!(
+            phone_link_status_argv("/usr/bin/phone_link.py\x07", Path::new("/tmp/s.json")).is_err()
+        );
         assert!(parse_phone_link_state_json("{\"schema\":\"wcos-phone-link-v1\"}\0").is_err());
         assert!(parse_phone_link_state_json("   ").is_err());
         assert!(!is_lan_only_bind_address("192.168.1.10\n"));
@@ -838,9 +899,11 @@ mod tests {
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
-        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+        assert!(
+            leftovers.is_empty(),
+            "read-only probe must leave zero .tmp residue"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
-
 }

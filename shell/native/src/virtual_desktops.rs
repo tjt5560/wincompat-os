@@ -253,7 +253,10 @@ impl VirtualDesktopManager {
         }
         let mut unique = Vec::new();
         for mut m in members.into_iter().take(MAX_SNAP_GROUP_MEMBERS) {
-            if !unique.iter().any(|u: &SnapGroupMember| u.window_id == m.window_id) {
+            if !unique
+                .iter()
+                .any(|u: &SnapGroupMember| u.window_id == m.window_id)
+            {
                 m.app_id = clean_app_id(&m.app_id);
                 unique.push(m);
             }
@@ -299,7 +302,11 @@ impl VirtualDesktopManager {
 
     /// Build the taskbar hover preview for `window_id`, including its snap group when present.
     pub fn hover_preview_for_window(&self, window_id: u64) -> TaskbarHoverPreview {
-        if let Some(group) = self.snap_groups.iter().find(|g| g.contains_window(window_id)) {
+        if let Some(group) = self
+            .snap_groups
+            .iter()
+            .find(|g| g.contains_window(window_id))
+        {
             return TaskbarHoverPreview {
                 window_id,
                 group_id: Some(group.id),
@@ -399,27 +406,40 @@ pub fn save_desktop_names_atomic(
     {
         Ok(f) => f,
         Err(e) if e.raw_os_error() == Some(30) => {
-            return Err("Storage is read-only. Virtual desktop names stay active for this session only.");
+            return Err(
+                "Storage is read-only. Virtual desktop names stay active for this session only.",
+            );
         }
         Err(_) => {
-            return Err("Could not save virtual desktop names. Changes stay active for this session only.");
+            return Err(
+                "Could not save virtual desktop names. Changes stay active for this session only.",
+            );
         }
     };
     let payload: String = names
         .iter()
         .take(MAX_VIRTUAL_DESKTOPS)
-        .map(|n| clean_title(n).chars().take(MAX_DESKTOP_NAME_LEN).collect::<String>())
+        .map(|n| {
+            clean_title(n)
+                .chars()
+                .take(MAX_DESKTOP_NAME_LEN)
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n");
     if f.write_all(payload.as_bytes()).is_err() || f.sync_all().is_err() {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save virtual desktop names. Changes stay active for this session only.");
+        return Err(
+            "Could not save virtual desktop names. Changes stay active for this session only.",
+        );
     }
     drop(f);
     if std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save virtual desktop names. Changes stay active for this session only.");
+        return Err(
+            "Could not save virtual desktop names. Changes stay active for this session only.",
+        );
     }
     Ok(())
 }
@@ -459,19 +479,34 @@ mod tests {
                 window_id: 10,
                 app_id: "org.wcos.Explorer".into(),
                 zone_index: 0,
-                rect: WorkArea { x: 0, y: 0, width: 960, height: 1028 },
+                rect: WorkArea {
+                    x: 0,
+                    y: 0,
+                    width: 960,
+                    height: 1028,
+                },
             },
             SnapGroupMember {
                 window_id: 20,
                 app_id: "notes".into(),
                 zone_index: 1,
-                rect: WorkArea { x: 960, y: 0, width: 960, height: 1028 },
+                rect: WorkArea {
+                    x: 960,
+                    y: 0,
+                    width: 960,
+                    height: 1028,
+                },
             },
         ];
-        let gid = mgr.record_snap_group(d2, "Left/Right Halves", members).unwrap();
+        let gid = mgr
+            .record_snap_group(d2, "Left/Right Halves", members)
+            .unwrap();
 
         let menu = mgr.desktop_menu_targets(10);
-        assert_eq!(menu, vec![(1, "Desktop 1".into(), false), (d2, "Code".into(), true)]);
+        assert_eq!(
+            menu,
+            vec![(1, "Desktop 1".into(), false), (d2, "Code".into(), true)]
+        );
 
         // Hovering either window's taskbar button previews the whole snap group.
         let preview = mgr.hover_preview_for_window(20);
@@ -510,22 +545,49 @@ mod tests {
     #[test]
     fn baremetal_unsettled_geometry_and_readonly_desktop_state_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
-        let zero = WorkArea { x: 0, y: 0, width: 0, height: 0 };
-        let neg = WorkArea { x: 0, y: 0, width: -10, height: 720 };
-        let r = WorkArea { x: 50, y: 50, width: 400, height: 300 };
+        let zero = WorkArea {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        let neg = WorkArea {
+            x: 0,
+            y: 0,
+            width: -10,
+            height: 720,
+        };
+        let r = WorkArea {
+            x: 50,
+            y: 50,
+            width: 400,
+            height: 300,
+        };
         assert!(clamp_snap_rect_to_work_area(r, zero).is_none());
         assert!(clamp_snap_rect_to_work_area(r, neg).is_none());
         let clamped = clamp_snap_rect_to_work_area(
-            WorkArea { x: 2000, y: 2000, width: 500, height: 500 },
-            WorkArea { x: 0, y: 0, width: 1280, height: 720 },
-        ).unwrap();
+            WorkArea {
+                x: 2000,
+                y: 2000,
+                width: 500,
+                height: 500,
+            },
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
+        )
+        .unwrap();
         assert!(clamped.x + clamped.width <= 1280 && clamped.y + clamped.height <= 720);
 
         let dir = std::env::temp_dir().join(format!("wcos-vd-ro-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let err = save_desktop_names_atomic(&dir.join("desktops.txt"), &["Work".into()]).unwrap_err();
+        let err =
+            save_desktop_names_atomic(&dir.join("desktops.txt"), &["Work".into()]).unwrap_err();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(err.contains("this session only"));
         assert!(!err.contains("wcos-vd-ro"));

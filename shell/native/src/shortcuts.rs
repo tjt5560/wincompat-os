@@ -471,7 +471,11 @@ mod tests {
         assert!(!matches_shortcut(item, ShortcutContext::All, "Super\n"));
         let huge = "a".repeat(MAX_SHORTCUT_QUERY_BYTES + 1);
         assert!(!matches_shortcut(item, ShortcutContext::All, &huge));
-        assert!(!matches_shortcut(item, ShortcutContext::All, "Super\u{202E}"));
+        assert!(!matches_shortcut(
+            item,
+            ShortcutContext::All,
+            "Super\u{202E}"
+        ));
     }
 
     #[test]
@@ -498,12 +502,18 @@ mod tests {
         std::fs::write(&f, "windows\n").unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        assert_eq!(load_last_shortcut_context_from_file(&f), ShortcutContext::Windows);
+        assert_eq!(
+            load_last_shortcut_context_from_file(&f),
+            ShortcutContext::Windows
+        );
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let link = dir.join("link.conf");
         let _ = std::os::unix::fs::symlink(&f, &link);
-        assert_eq!(load_last_shortcut_context_from_file(&link), ShortcutContext::All);
+        assert_eq!(
+            load_last_shortcut_context_from_file(&link),
+            ShortcutContext::All
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

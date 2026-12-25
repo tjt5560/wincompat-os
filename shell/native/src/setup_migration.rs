@@ -21,20 +21,36 @@ fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn val_str(val: &Value) -> Option<&str> {
-    if let Value::Str(s) = val { Some(s.as_str()) } else { None }
+    if let Value::Str(s) = val {
+        Some(s.as_str())
+    } else {
+        None
+    }
 }
 
 fn val_bool(val: &Value) -> Option<bool> {
-    if let Value::Bool(b) = val { Some(*b) } else { None }
+    if let Value::Bool(b) = val {
+        Some(*b)
+    } else {
+        None
+    }
 }
 
 fn val_arr(val: &Value) -> Option<&[Value]> {
-    if let Value::Arr(a) = val { Some(a.as_slice()) } else { None }
+    if let Value::Arr(a) = val {
+        Some(a.as_slice())
+    } else {
+        None
+    }
 }
 
 #[allow(dead_code)]
 fn val_i64(val: &Value) -> Option<i64> {
-    if let Value::Int(n) = val { *n } else { None }
+    if let Value::Int(n) = val {
+        *n
+    } else {
+        None
+    }
 }
 
 pub const SETUP_MANIFEST_SCHEMA: &str = "wcos-compat-setup-manifest-v1";
@@ -106,7 +122,7 @@ fn validate_safe_user_path(path: &Path) -> Result<String, String> {
         return Err(format!("refusing parent-dir traversal path: {s}"));
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return Err(format!("refusing system path: {s}"));
         }
     }
@@ -142,7 +158,10 @@ fn validate_source_filename(name: &str) -> Result<String, String> {
 }
 
 fn validate_safe_cli_path(cli_path: &str) -> Result<String, String> {
-    if !cli_path.starts_with('/') || cli_path.contains('\0') || cli_path.chars().any(|c| c.is_control()) {
+    if !cli_path.starts_with('/')
+        || cli_path.contains('\0')
+        || cli_path.chars().any(|c| c.is_control())
+    {
         return Err("compat_cli.py path must be absolute without control characters".to_string());
     }
     validate_safe_user_path(Path::new(cli_path))
@@ -191,9 +210,9 @@ pub fn check_export_output_writable(output_path: &Path) -> Result<(), &'static s
         Err(e) if e.raw_os_error() == Some(30) => {
             Err("That drive is read-only. Choose a writable folder to export your setup manifest.")
         }
-        Err(_) => {
-            Err("That folder is not writable. Choose a writable folder to export your setup manifest.")
-        }
+        Err(_) => Err(
+            "That folder is not writable. Choose a writable folder to export your setup manifest.",
+        ),
     }
 }
 
@@ -283,7 +302,9 @@ pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, Stri
         .and_then(val_arr)
         .ok_or_else(|| "missing apps array".to_string())?;
     if raw_apps.len() > MAX_SETUP_MANIFEST_APPS {
-        return Err(format!("too many apps in setup manifest (max {MAX_SETUP_MANIFEST_APPS})"));
+        return Err(format!(
+            "too many apps in setup manifest (max {MAX_SETUP_MANIFEST_APPS})"
+        ));
     }
     let mut apps = Vec::with_capacity(raw_apps.len());
     for app in raw_apps {
@@ -306,7 +327,9 @@ pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, Stri
         apps.push(ManifestAppSummary {
             app_id: text::clean(obj_get(app, "app_id").and_then(val_str).unwrap_or(""), 64),
             display_name: text::clean(
-                obj_get(app, "display_name").and_then(val_str).unwrap_or("App"),
+                obj_get(app, "display_name")
+                    .and_then(val_str)
+                    .unwrap_or("App"),
                 96,
             ),
             arch: text::clean(
@@ -330,7 +353,6 @@ pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, Stri
         apps,
     })
 }
-
 
 /// Keyboard-only navigation keys for the Setup Export & Restore wizard (`P7-38`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,7 +420,9 @@ impl SetupMigrationUiState {
             }
             SetupMigrationKey::Back => {
                 self.step = match self.step {
-                    SetupMigrationStep::Idle | SetupMigrationStep::Completed => SetupMigrationStep::Idle,
+                    SetupMigrationStep::Idle | SetupMigrationStep::Completed => {
+                        SetupMigrationStep::Idle
+                    }
                     SetupMigrationStep::ExportPreview | SetupMigrationStep::RestoreDryRun => {
                         SetupMigrationStep::Idle
                     }
@@ -438,10 +462,16 @@ impl SetupMigrationUiState {
                 "Manifest contains 0 apps — only standalone profiles will be checked.".to_string()
             }
             (SetupMigrationStep::RestoreDryRun, Some(m)) => {
-                format!("Dry-run ready for {} app(s). Press Enter to confirm restore.", m.app_count)
+                format!(
+                    "Dry-run ready for {} app(s). Press Enter to confirm restore.",
+                    m.app_count
+                )
             }
             (SetupMigrationStep::RestoreConfirm, Some(m)) => {
-                format!("Ready to restore {} app(s) without overwriting existing files.", m.app_count)
+                format!(
+                    "Ready to restore {} app(s) without overwriting existing files.",
+                    m.app_count
+                )
             }
             (SetupMigrationStep::ExportPreview, _) => {
                 "Ready to export offline setup manifest (metadata and hashes only).".to_string()
@@ -518,17 +548,19 @@ mod tests {
 
     #[test]
     fn rejects_binaries_traversal_and_system_paths() {
-        let with_bin = VALID.replace("\"contains_binaries\": false", "\"contains_binaries\": true");
+        let with_bin = VALID.replace(
+            "\"contains_binaries\": false",
+            "\"contains_binaries\": true",
+        );
         assert!(parse_setup_manifest_json(&with_bin).is_err());
 
         let with_trav = VALID.replace("7za.exe", "../7za.exe");
         assert!(parse_setup_manifest_json(&with_trav).is_err());
 
-        assert!(manifest_export_argv(
-            "/usr/libexec/wcos/compat_cli.py",
-            Path::new("/dev/null")
-        )
-        .is_err());
+        assert!(
+            manifest_export_argv("/usr/libexec/wcos/compat_cli.py", Path::new("/dev/null"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -559,8 +591,12 @@ mod tests {
 
     #[test]
     fn refuses_traversal_symlink_ancestor_and_oversized_json() {
-        assert!(manifest_export_argv("/usr/bin/compat_cli.py", Path::new("/tmp/../out.json")).is_err());
-        assert!(manifest_export_argv("/usr/bin/compat_cli.py", Path::new("/proc/self/mem")).is_err());
+        assert!(
+            manifest_export_argv("/usr/bin/compat_cli.py", Path::new("/tmp/../out.json")).is_err()
+        );
+        assert!(
+            manifest_export_argv("/usr/bin/compat_cli.py", Path::new("/proc/self/mem")).is_err()
+        );
         let big = " ".repeat(MAX_SETUP_MANIFEST_BYTES + 1);
         assert!(parse_setup_manifest_json(&big).is_err());
     }
@@ -568,9 +604,13 @@ mod tests {
     #[test]
     fn rejects_control_char_paths_and_nul_manifest() {
         assert!(manifest_export_argv("/usr/bin/compat\x07.py", Path::new("/tmp/m.json")).is_err());
-        assert!(manifest_export_argv("/usr/bin/../bin/compat.py", Path::new("/tmp/m.json")).is_err());
+        assert!(
+            manifest_export_argv("/usr/bin/../bin/compat.py", Path::new("/tmp/m.json")).is_err()
+        );
         assert!(manifest_validate_argv("/usr/bin/compat.py", Path::new("/tmp/m\n.json")).is_err());
-        assert!(parse_setup_manifest_json("{\"schema\":\"wcos-compat-setup-manifest-v1\"}\0").is_err());
+        assert!(
+            parse_setup_manifest_json("{\"schema\":\"wcos-compat-setup-manifest-v1\"}\0").is_err()
+        );
         assert!(parse_setup_manifest_json("   ").is_err());
         let huge = format!("/tmp/{}", "a".repeat(MAX_SETUP_PATH_BYTES + 1));
         assert!(manifest_export_argv("/usr/bin/compat.py", Path::new(&huge)).is_err());

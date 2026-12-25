@@ -169,12 +169,10 @@ pub fn is_minute_in_window(now_minute: u16, start: u16, end: u16) -> bool {
     let now = now_minute % 1440;
     let s = start % 1440;
     let e = end % 1440;
-    if s < e {
-        now >= s && now < e
-    } else if s > e {
-        now >= s || now < e
-    } else {
-        false
+    match s.cmp(&e) {
+        std::cmp::Ordering::Less => now >= s && now < e,
+        std::cmp::Ordering::Greater => now >= s || now < e,
+        std::cmp::Ordering::Equal => false,
     }
 }
 
@@ -380,22 +378,30 @@ pub fn save_schedule_atomic(
     {
         Ok(f) => f,
         Err(e) if e.raw_os_error() == Some(30) => {
-            return Err("Storage is read-only. Night light changes stay active for this session only.");
+            return Err(
+                "Storage is read-only. Night light changes stay active for this session only.",
+            );
         }
         Err(_) => {
-            return Err("Could not save night light schedule. Changes stay active for this session only.");
+            return Err(
+                "Could not save night light schedule. Changes stay active for this session only.",
+            );
         }
     };
     let val = mode.to_setting_value();
     if f.write_all(val.as_bytes()).is_err() || f.sync_all().is_err() {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save night light schedule. Changes stay active for this session only.");
+        return Err(
+            "Could not save night light schedule. Changes stay active for this session only.",
+        );
     }
     drop(f);
     if std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("Could not save night light schedule. Changes stay active for this session only.");
+        return Err(
+            "Could not save night light schedule. Changes stay active for this session only.",
+        );
     }
     Ok(())
 }

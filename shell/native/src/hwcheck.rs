@@ -627,22 +627,30 @@ mod tests {
     #[test]
     fn rejects_traversal_system_paths_and_nul_reports() {
         assert!(!is_safe_hwcheck_path(Path::new("")));
-        assert!(!is_safe_hwcheck_path(Path::new("/tmp/../run/wcos-hwcheck.json")));
+        assert!(!is_safe_hwcheck_path(Path::new(
+            "/tmp/../run/wcos-hwcheck.json"
+        )));
         assert!(!is_safe_hwcheck_path(Path::new("/proc/self/cmdline")));
         assert!(!is_safe_hwcheck_path(Path::new("/dev/null")));
         assert!(read_report_from_path(Path::new("/dev/null")).is_err());
         assert!(parse_report("{\"gpus\":{\"best_tier\":\"Full\"}}\0").is_err());
         assert!(!is_safe_hwcheck_path(Path::new("   ")));
         assert!(!is_safe_hwcheck_path(Path::new("/tmp/bad\x07.json")));
-        assert!(!is_safe_hwcheck_path(Path::new(&format!("/{}", "a".repeat(MAX_HWCHECK_PATH_BYTES + 1)))));
+        assert!(!is_safe_hwcheck_path(Path::new(&format!(
+            "/{}",
+            "a".repeat(MAX_HWCHECK_PATH_BYTES + 1)
+        ))));
         assert!(parse_report("{\"gpus\":{\"best_tier\":\"Full\"}}\x07").is_err());
     }
 
     #[test]
     fn baremetal_hybrid_gpu_empty_json_and_oversized_driver_strings() {
         assert!(parse_report("").is_err());
-        assert!(parse_report("   
-	  ").is_err());
+        assert!(parse_report(
+            "   
+	  "
+        )
+        .is_err());
 
         // Hybrid laptop where nouveau dGPU precedes amdgpu iGPU: Full DXVK must win.
         let hybrid = r#"{

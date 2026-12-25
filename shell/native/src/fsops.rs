@@ -1161,7 +1161,13 @@ pub fn is_forbidden_system_path(p: &Path) -> bool {
 
 fn reject_system_path(p: &Path) -> Result<()> {
     if is_forbidden_system_path(p) {
-        return Err(Error::io(p, &io::Error::new(io::ErrorKind::PermissionDenied, "system paths cannot be modified")));
+        return Err(Error::io(
+            p,
+            &io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "system paths cannot be modified",
+            ),
+        ));
     }
     Ok(())
 }
@@ -3106,7 +3112,9 @@ mod tests {
 
     #[test]
     fn dev_shm_traversal_and_control_chars_are_forbidden() {
-        assert!(is_forbidden_system_path(Path::new("/dev/shm/../../proc/self/mem")));
+        assert!(is_forbidden_system_path(Path::new(
+            "/dev/shm/../../proc/self/mem"
+        )));
         assert!(is_forbidden_system_path(Path::new("/tmp/bad\x07path")));
         assert!(is_forbidden_system_path(Path::new("")));
     }
@@ -3140,18 +3148,29 @@ mod tests {
         .expect("rename spaced non-ASCII");
         let spaced = src_dir.join("Résumé 2026 (v2).txt");
         assert_eq!(display_name(&spaced), "Résumé 2026 (v2).txt");
-        run(Conflict::Ask, |c| copy(&[spaced.clone()], &dst_dir, c)).expect("copy spaced non-ASCII");
-        assert_eq!(read(&dst_dir.join("Résumé 2026 (v2).txt")), "offline live usb data");
+        run(Conflict::Ask, |c| copy(&[spaced.clone()], &dst_dir, c))
+            .expect("copy spaced non-ASCII");
+        assert_eq!(
+            read(&dst_dir.join("Résumé 2026 (v2).txt")),
+            "offline live usb data"
+        );
     }
 
     #[test]
     fn trash_home_from_env_rejects_missing_empty_or_relative_home() {
         assert!(Trash::home_from_env(None, None).is_none());
         assert!(Trash::home_from_env(Some(OsStr::new("")), Some(OsStr::new(""))).is_none());
-        assert!(Trash::home_from_env(Some(OsStr::new("rel/data")), Some(OsStr::new("rel/home"))).is_none());
+        assert!(
+            Trash::home_from_env(Some(OsStr::new("rel/data")), Some(OsStr::new("rel/home")))
+                .is_none()
+        );
         let ok = Trash::home_from_env(None, Some(OsStr::new("/home/live"))).unwrap();
         assert_eq!(ok.root(), Path::new("/home/live/.local/share/Trash"));
-        let xdg = Trash::home_from_env(Some(OsStr::new("/tmp/xdg-data")), Some(OsStr::new("/home/live"))).unwrap();
+        let xdg = Trash::home_from_env(
+            Some(OsStr::new("/tmp/xdg-data")),
+            Some(OsStr::new("/home/live")),
+        )
+        .unwrap();
         assert_eq!(xdg.root(), Path::new("/tmp/xdg-data/Trash"));
     }
 }

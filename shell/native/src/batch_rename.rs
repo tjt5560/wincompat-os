@@ -181,7 +181,11 @@ fn validate_filename(name: &str) -> Option<String> {
     if name.starts_with(BATCH_TMP_PREFIX) {
         return Some("resulting name uses reserved temporary rename prefix".into());
     }
-    if name.contains('/') || name.contains('\\') || name.contains('\0') || name.chars().any(|c| c.is_control()) {
+    if name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.chars().any(|c| c.is_control())
+    {
         return Some("resulting name contains invalid path separator or control character".into());
     }
     None
@@ -226,7 +230,8 @@ pub fn is_safe_batch_dir(dir: &Path) -> bool {
 }
 
 fn validate_date_stamp(raw: &str) -> Option<String> {
-    if raw.len() > MAX_DATE_STAMP_BYTES || raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+    if raw.len() > MAX_DATE_STAMP_BYTES || raw.contains('\0') || raw.chars().any(|c| c.is_control())
+    {
         return None;
     }
     let trimmed = raw.trim();
@@ -250,10 +255,7 @@ fn validate_date_stamp(raw: &str) -> Option<String> {
 
 /// Compute a before/after batch rename preview, flagging invalid names and duplicate collisions.
 pub fn build_rename_preview(names: &[String], rule: &BatchRenameRule) -> BatchRenamePlan {
-    let date_token = rule
-        .date_stamp
-        .as_deref()
-        .and_then(validate_date_stamp);
+    let date_token = rule.date_stamp.as_deref().and_then(validate_date_stamp);
 
     let mut rows = Vec::with_capacity(names.len().min(MAX_BATCH_RENAME_ITEMS));
     for (idx, old_name) in names.iter().take(MAX_BATCH_RENAME_ITEMS).enumerate() {
@@ -380,8 +382,8 @@ pub fn apply_batch_rename(
             return Err(format!("duplicate target filename in plan: {new_name}"));
         }
         let src = dir.join(old_name);
-        let meta = fs::symlink_metadata(&src)
-            .map_err(|e| format!("source missing ({old_name}): {e}"))?;
+        let meta =
+            fs::symlink_metadata(&src).map_err(|e| format!("source missing ({old_name}): {e}"))?;
         let ft = meta.file_type();
         if ft.is_symlink() {
             return Err(format!("refusing to batch-rename symlink: {old_name}"));

@@ -16,72 +16,86 @@ mod audio_mixer;
 #[allow(dead_code)]
 mod auto_tiling;
 #[allow(dead_code)]
-mod custom_zones;
-#[allow(dead_code)]
-mod virtual_desktops;
-#[allow(dead_code)]
-mod window_overview;
-#[allow(dead_code)]
 mod batch_rename;
 #[allow(dead_code)]
+mod capture;
+mod center;
+#[allow(dead_code)]
+mod clipboard;
+#[allow(dead_code)]
 mod color_picker;
-#[allow(dead_code)]
-mod files_tabs_archive;
-#[allow(dead_code)]
-mod hot_corners;
+mod compat;
+mod compat_report;
 #[allow(dead_code)]
 mod controller_launcher;
 #[allow(dead_code)]
+mod custom_zones;
+mod events;
+#[allow(dead_code)]
+mod files_polish;
+#[allow(dead_code)]
+mod files_tabs_archive;
+#[allow(dead_code)]
 mod folder_search_tags;
 #[allow(dead_code)]
+mod geometry;
+#[allow(dead_code)]
+mod hot_corners;
+mod hwcheck;
+#[allow(dead_code)]
 mod phone_link_ui;
+#[allow(dead_code)]
+mod privacy_tray;
+#[allow(dead_code)]
+mod quick_look;
 #[allow(dead_code)]
 mod setup_migration;
 #[allow(dead_code)]
 mod snippets_cheatsheet;
 #[allow(dead_code)]
-mod capture;
+mod virtual_desktops;
 #[allow(dead_code)]
-mod clipboard;
-#[allow(dead_code)]
-mod files_polish;
-mod privacy_tray;
-#[allow(dead_code)]
-mod quick_look;
-mod center;
-mod compat;
-mod compat_report;
-mod events;
-mod geometry;
-mod hwcheck;
+mod window_overview;
 // Security's strict reader, kept identical to security/rust-verifier/src/json.rs by a test.
 mod install_handoff;
 #[allow(dead_code)]
 mod json;
+#[allow(dead_code)]
 mod launch;
+#[allow(dead_code)]
 mod local_files;
 #[allow(dead_code)]
 mod night_light;
+#[allow(dead_code)]
 mod notice;
 mod oobe;
+#[allow(dead_code)]
 mod palette;
+#[allow(dead_code)]
 mod personalize;
 mod pinned;
+#[allow(dead_code)]
 mod ready;
+#[allow(dead_code)]
 mod scroll;
+#[allow(dead_code)]
 mod search_provider;
+#[allow(dead_code)]
 mod security_panel;
 mod security_status;
 mod settings;
 mod shortcuts;
+#[allow(dead_code)]
 mod start;
 mod text;
+#[allow(dead_code)]
 mod theme;
 mod timing;
 mod toplevels;
 mod tray;
 mod tray_flyout;
 mod wallpaper;
+#[allow(dead_code)]
 mod windows;
 
 use std::cell::{Cell, RefCell};
@@ -157,13 +171,23 @@ fn scrub_cli_user_path(raw: &str) -> String {
 #[allow(dead_code)]
 fn check_shell_config_dir_writable(dir: &std::path::Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let meta = std::fs::symlink_metadata(dir)
-        .map_err(|_| format!("config directory unavailable: {}", scrub_cli_user_path(&dir.to_string_lossy())))?;
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| {
+        format!(
+            "config directory unavailable: {}",
+            scrub_cli_user_path(&dir.to_string_lossy())
+        )
+    })?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(format!("config path is not a directory: {}", scrub_cli_user_path(&dir.to_string_lossy())));
+        return Err(format!(
+            "config path is not a directory: {}",
+            scrub_cli_user_path(&dir.to_string_lossy())
+        ));
     }
     if (meta.permissions().mode() & 0o222) == 0 {
-        return Err(format!("config directory is read-only: {}", scrub_cli_user_path(&dir.to_string_lossy())));
+        return Err(format!(
+            "config directory is read-only: {}",
+            scrub_cli_user_path(&dir.to_string_lossy())
+        ));
     }
     Ok(())
 }
@@ -952,7 +976,10 @@ impl Shell {
             match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("wcos-shell: settings changes won't show until the next start: {}", scrub_cli_user_path(&e.to_string()));
+                    eprintln!(
+                        "wcos-shell: settings changes won't show until the next start: {}",
+                        scrub_cli_user_path(&e.to_string())
+                    );
                     return;
                 }
             };
@@ -1689,16 +1716,17 @@ mod tests {
         assert!(validate_cli_args(&too_many).is_err());
         let err = validate_cli_args(&["/home/alice/secret".to_string()]).unwrap_err();
         assert!(!err.contains("alice"), "raw username leaked: {err}");
-        assert!(err.contains("<user-path>"), "missing redaction marker: {err}");
+        assert!(
+            err.contains("<user-path>"),
+            "missing redaction marker: {err}"
+        );
     }
 
     #[test]
     fn config_dir_writable_check_refuses_readonly_and_symlink_dirs() {
         use std::os::unix::fs::{symlink, PermissionsExt};
-        let base = std::env::temp_dir().join(format!(
-            "wcos-shell-main-ro-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("wcos-shell-main-ro-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let rw_dir = base.join("rw");

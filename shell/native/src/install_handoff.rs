@@ -166,7 +166,11 @@ impl InstallAnswer {
             return Err("replace_disk requires explicit erase confirmation");
         }
         oobe::validate_local_username(&self.username)?;
-        for field in [self.locale.as_str(), self.keyboard.as_str(), self.timezone.as_str()] {
+        for field in [
+            self.locale.as_str(),
+            self.keyboard.as_str(),
+            self.timezone.as_str(),
+        ] {
             if field.is_empty()
                 || field.len() > MAX_ANSWER_FIELD_BYTES
                 || field.chars().any(|c| c.is_control())
@@ -311,7 +315,9 @@ pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), Str
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err("refusing symlinked or non-directory ancestor for answer file".to_string());
+                return Err(
+                    "refusing symlinked or non-directory ancestor for answer file".to_string(),
+                );
             }
         }
     }
@@ -912,7 +918,9 @@ mod tests {
     #[test]
     fn rejects_control_char_paths_and_oversized_fields() {
         assert!(save_answer_atomic(Path::new(""), &InstallAnswer::default()).is_err());
-        assert!(save_answer_atomic(Path::new("/tmp/bad\x07.json"), &InstallAnswer::default()).is_err());
+        assert!(
+            save_answer_atomic(Path::new("/tmp/bad\x07.json"), &InstallAnswer::default()).is_err()
+        );
         let bad_loc = InstallAnswer {
             locale: "en_US\x07".to_string(),
             ..Default::default()

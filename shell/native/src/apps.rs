@@ -273,11 +273,14 @@ pub fn windows_command(argv: &[String]) -> Option<(String, Vec<String>)> {
     // Field codes such as %f stand for files to open; Start has none to pass.
     let field_code = |a: &&String| a.len() == 2 && a.starts_with('%') && *a != "%%";
     let mut rest = rest.iter().filter(|a| !field_code(a)).cloned();
-    let exe = rest
-        .next()
-        .filter(|e| !e.starts_with('-') && !e.contains('\0') && !e.chars().any(|c| c.is_control()))?;
+    let exe = rest.next().filter(|e| {
+        !e.starts_with('-') && !e.contains('\0') && !e.chars().any(|c| c.is_control())
+    })?;
     let args: Vec<String> = rest.collect();
-    if args.iter().any(|a| a.contains('\0') || a.chars().any(|c| c.is_control())) {
+    if args
+        .iter()
+        .any(|a| a.contains('\0') || a.chars().any(|c| c.is_control()))
+    {
         return None;
     }
     Some((exe, args))
@@ -979,12 +982,9 @@ mod tests {
             ..Default::default()
         }]);
         assert!(search(&idx, "alpha\x07").is_empty());
-        assert!(windows_command(&[
-            "wcos-run".into(),
-            "app.exe".into(),
-            "bad\x1barg".into(),
-        ])
-        .is_none());
+        assert!(
+            windows_command(&["wcos-run".into(), "app.exe".into(), "bad\x1barg".into(),]).is_none()
+        );
         let row = CenterRow {
             compat_id: Some("a".into()),
             name: "Alpha".into(),

@@ -100,7 +100,6 @@ fn print(line: &str) {
     let _ = out.flush();
 }
 
-
 pub const MAX_READY_COORD: i32 = 32_768;
 pub const MAX_READY_PATH_BYTES: usize = 4096;
 
@@ -135,7 +134,7 @@ pub fn check_ready_log_dir_writable(log_path: &std::path::Path) -> Result<(), &'
         return Err("Ready log path is not allowed.");
     }
     for sys in ["/dev/", "/proc/", "/sys/"] {
-        if raw.starts_with(sys) || raw == &sys[..sys.len() - 1] {
+        if raw.starts_with(sys) || raw == sys[..sys.len() - 1] {
             return Err("System paths are not allowed for ready logs.");
         }
     }
@@ -274,11 +273,17 @@ mod tests {
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
-        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+        assert!(
+            leftovers.is_empty(),
+            "read-only probe must leave zero .tmp residue"
+        );
 
-        assert!(check_ready_log_dir_writable(std::path::Path::new("/proc/self/ready.log")).is_err());
-        assert!(check_ready_log_dir_writable(std::path::Path::new("/tmp/bad\0/ready.log")).is_err());
+        assert!(
+            check_ready_log_dir_writable(std::path::Path::new("/proc/self/ready.log")).is_err()
+        );
+        assert!(
+            check_ready_log_dir_writable(std::path::Path::new("/tmp/bad\0/ready.log")).is_err()
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
-
 }

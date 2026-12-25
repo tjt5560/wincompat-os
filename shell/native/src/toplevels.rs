@@ -309,10 +309,10 @@ mod tests {
 
     #[test]
     fn toplevel_handle_cap_matches_window_list_budget() {
-        assert!(MAX_TOPLEVEL_HANDLES > 0);
-        assert!(MAX_TOPLEVEL_HANDLES <= 128);
-        assert!(MAX_TOPLEVEL_TEXT_BYTES <= 8192);
-        assert!(MAX_TOPLEVEL_STATE_BYTES <= 512);
+        const { assert!(MAX_TOPLEVEL_HANDLES > 0) };
+        const { assert!(MAX_TOPLEVEL_HANDLES <= 128) };
+        const { assert!(MAX_TOPLEVEL_TEXT_BYTES <= 8192) };
+        const { assert!(MAX_TOPLEVEL_STATE_BYTES <= 512) };
         assert_eq!(bound_utf8_prefix("ééé", 3), "é");
     }
 }

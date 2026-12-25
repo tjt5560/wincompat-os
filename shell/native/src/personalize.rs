@@ -180,7 +180,7 @@ fn is_safe_boot_entries_path(path: &Path) -> bool {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -967,7 +967,11 @@ impl PersonalizationPanel {
             .and_downcast::<gdk::Monitor>()
         {
             let g = mon.geometry();
-            let (w, h) = if g.width() > 0 && g.height() > 0 && g.width() <= MAX_PERSONALIZE_MONITOR_DIM && g.height() <= MAX_PERSONALIZE_MONITOR_DIM {
+            let (w, h) = if g.width() > 0
+                && g.height() > 0
+                && g.width() <= MAX_PERSONALIZE_MONITOR_DIM
+                && g.height() <= MAX_PERSONALIZE_MONITOR_DIM
+            {
                 crate::geometry::window_size_for_screen(540, 560, g.width(), g.height())
             } else {
                 clamp_personalize_window_size(g.width(), g.height())
@@ -1143,7 +1147,6 @@ impl PersonalizationPanel {
     }
 }
 
-
 pub const MAX_PERSONALIZE_MONITOR_DIM: i32 = 32_768;
 
 /// Clamp Personalization window dimensions against unsettled, zero, negative, or oversized
@@ -1190,7 +1193,9 @@ pub fn check_settings_dir_writable(settings_path: &Path) -> Result<(), &'static 
             let _ = fs::remove_file(&probe);
             Ok(())
         }
-        Err(_) => Err("Live USB session is read-only; personalization changes apply to this session only."),
+        Err(_) => Err(
+            "Live USB session is read-only; personalization changes apply to this session only.",
+        ),
     }
 }
 
@@ -1362,10 +1367,12 @@ mod tests {
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert!(err.contains("read-only") && !err.contains(&base.to_string_lossy().to_string()));
-        assert!(leftovers.is_empty(), "read-only probe must leave zero .tmp residue");
+        assert!(
+            leftovers.is_empty(),
+            "read-only probe must leave zero .tmp residue"
+        );
 
         assert!(check_settings_dir_writable(Path::new("/tmp/bad\0/shell.conf")).is_err());
         let _ = fs::remove_dir_all(&base);
     }
-
 }

@@ -459,7 +459,7 @@ pub fn parse(text: &str) -> Result<Records, &'static str> {
 
 /// TOCTOU-safe read of `compat_center.json` (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`
 /// + `fmeta` regular-file and `MAX_DATA_BYTES` checks). Returns `None` cleanly on any error
-/// so Start falls back to `UNAVAILABLE` without panicking on read-only Live USB boots.
+///   so Start falls back to `UNAVAILABLE` without panicking on read-only Live USB boots.
 #[allow(dead_code)]
 pub fn load_records_from_file(path: &std::path::Path) -> Option<Records> {
     use std::io::Read;

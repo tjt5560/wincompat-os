@@ -7,8 +7,8 @@
 //! Windows apps via Wine); fails closed (`Degraded`) on malformed or symlinked input.
 
 use std::fs::{self, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 
 use crate::json::{self, Value};
@@ -45,9 +45,7 @@ pub enum PrivacyBadge {
         detail: String,
     },
     /// Probe reported degraded or snapshot file was malformed/symlinked (fail-closed).
-    Degraded {
-        reason: String,
-    },
+    Degraded { reason: String },
 }
 
 fn obj_get<'a>(entries: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
@@ -70,10 +68,7 @@ fn val_bool(v: &Value) -> Option<bool> {
 
 /// Parse a `wcos-privacy-indicators-v1` JSON snapshot into a `PrivacyBadge`.
 pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
-    if raw.trim().is_empty()
-        || raw.len() > MAX_PRIVACY_JSON_BYTES as usize
-        || raw.contains('\0')
-    {
+    if raw.trim().is_empty() || raw.len() > MAX_PRIVACY_JSON_BYTES as usize || raw.contains('\0') {
         return PrivacyBadge::Degraded {
             reason: "Privacy indicator feed refused".to_string(),
         };
@@ -113,7 +108,9 @@ pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
         let Some(Value::Obj(ch_obj)) = obj_get(indicators, key) else {
             continue;
         };
-        let is_active = obj_get(ch_obj, "active").and_then(val_bool).unwrap_or(false);
+        let is_active = obj_get(ch_obj, "active")
+            .and_then(val_bool)
+            .unwrap_or(false);
         if !is_active {
             continue;
         }
@@ -185,7 +182,7 @@ fn is_safe_snapshot_path(path: &Path) -> bool {
         return false;
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
-        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+        if s.starts_with(sys_prefix) || s == sys_prefix[..sys_prefix.len() - 1] {
             return false;
         }
     }
@@ -294,7 +291,6 @@ impl PrivacyBadge {
     }
 }
 
-
 /// Keyboard-only navigation keys for the Privacy Indicators tray popover (`P7-09`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivacyTrayNavKey {
@@ -361,7 +357,9 @@ impl PrivacyBadge {
             PrivacyBadge::Quiet => {
                 "No apps are using your microphone, camera, or screen right now.".to_string()
             }
-            PrivacyBadge::Active { summary, detail, .. } => format!("{summary} — {detail}"),
+            PrivacyBadge::Active {
+                summary, detail, ..
+            } => format!("{summary} — {detail}"),
             PrivacyBadge::Degraded { reason } => {
                 format!("Privacy indicator degraded: {}", text::clean(reason, 120))
             }
@@ -387,7 +385,11 @@ impl PrivacyTrayLayoutMetrics {
             scale_percent.clamp(100, 300)
         };
         let resolved = theme.unwrap_or_default();
-        let active_badge_hex = if resolved.is_dark() { "#fbbf24" } else { "#b45309" };
+        let active_badge_hex = if resolved.is_dark() {
+            "#fbbf24"
+        } else {
+            "#b45309"
+        };
         Self {
             theme: resolved,
             scale_percent: clamped,
@@ -459,14 +461,19 @@ mod tests {
             load_from_path(&link),
             PrivacyBadge::Degraded { .. }
         ));
-        assert_eq!(load_from_path(&dir.join("missing.json")), PrivacyBadge::Quiet);
+        assert_eq!(
+            load_from_path(&dir.join("missing.json")),
+            PrivacyBadge::Quiet
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn privacy_tray_keyboard_nav_banners_and_hidpi_theme_fallback_work() {
         let quiet = PrivacyBadge::Quiet;
-        assert!(quiet.accessible_status_banner().contains("No apps are using"));
+        assert!(quiet
+            .accessible_status_banner()
+            .contains("No apps are using"));
         let deg = PrivacyBadge::Degraded {
             reason: "probe offline".to_string(),
         };
@@ -556,10 +563,19 @@ mod tests {
             parse_snapshot("{\"schema\":\"wcos-privacy-indicators-v1\"}\0"),
             PrivacyBadge::Degraded { .. }
         ));
-        assert!(matches!(parse_snapshot("   "), PrivacyBadge::Degraded { .. }));
-        assert!(matches!(load_from_path(Path::new("   ")), PrivacyBadge::Degraded { .. }));
+        assert!(matches!(
+            parse_snapshot("   "),
+            PrivacyBadge::Degraded { .. }
+        ));
+        assert!(matches!(
+            load_from_path(Path::new("   ")),
+            PrivacyBadge::Degraded { .. }
+        ));
         let huge = format!("/tmp/{}", "a".repeat(MAX_PRIVACY_PATH_BYTES + 1));
-        assert!(matches!(load_from_path(Path::new(&huge)), PrivacyBadge::Degraded { .. }));
+        assert!(matches!(
+            load_from_path(Path::new(&huge)),
+            PrivacyBadge::Degraded { .. }
+        ));
     }
 
     #[test]

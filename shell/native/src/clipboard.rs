@@ -63,7 +63,9 @@ impl RetentionPolicy {
 
     pub fn from_setting_value(raw: &str) -> Option<Self> {
         if raw.len() > MAX_RETENTION_SETTING_BYTES
-            || raw.chars().any(|c| c.is_control() && !c.is_ascii_whitespace())
+            || raw
+                .chars()
+                .any(|c| c.is_control() && !c.is_ascii_whitespace())
         {
             return None;
         }
@@ -180,7 +182,10 @@ pub fn has_secret_mime_hint(mime_types: &[&str]) -> bool {
         return true;
     }
     mime_types.iter().any(|m| {
-        if m.contains('\0') || m.chars().any(|c| c.is_control() && !c.is_ascii_whitespace()) {
+        if m.contains('\0')
+            || m.chars()
+                .any(|c| c.is_control() && !c.is_ascii_whitespace())
+        {
             return true;
         }
         let lower = m.trim().to_ascii_lowercase();
@@ -199,7 +204,8 @@ pub fn has_secret_mime_hint(mime_types: &[&str]) -> bool {
 /// forgot to attach a secret MIME hint.
 pub fn looks_like_private_key_block(content: &str) -> bool {
     let upper = content.to_ascii_uppercase();
-    upper.contains("-----BEGIN ") && (upper.contains("PRIVATE KEY-----") || upper.contains("PRIVATE KEY BLOCK-----"))
+    upper.contains("-----BEGIN ")
+        && (upper.contains("PRIVATE KEY-----") || upper.contains("PRIVATE KEY BLOCK-----"))
 }
 
 /// In-memory bounded clipboard history with pins, retention, search, and secret-skipping.
@@ -267,11 +273,8 @@ impl ClipboardHistory {
             return RecordOutcome::SkippedEmptyOrOversized;
         }
 
-        let plain = if is_rich_markup {
-            strip_markup_to_plain_text(raw)
-        } else {
-            strip_markup_to_plain_text(raw)
-        };
+        let _ = is_rich_markup;
+        let plain = strip_markup_to_plain_text(raw);
         if plain.trim().is_empty() {
             return RecordOutcome::SkippedEmptyOrOversized;
         }
@@ -292,6 +295,7 @@ impl ClipboardHistory {
 
     /// Record metadata for a copied image (pixels live in the Wayland clipboard buffer
     /// or user-only memory, never synced).
+    #[allow(clippy::too_many_arguments)]
     pub fn record_image_meta(
         &mut self,
         mime: &str,
@@ -475,7 +479,6 @@ impl ClipboardHistory {
         self.entries.clear();
     }
 }
-
 
 /// Keyboard-only navigation keys for the Clipboard History popup (`P7-04`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -742,7 +745,14 @@ mod tests {
         assert_eq!(hist.toggle_pin(first_id), Some(true));
 
         for i in 0..(MAX_CLIPBOARD_ENTRIES + 5) {
-            hist.record_text(&format!("item-{i}"), false, &[], false, "Editor", 10 + i as u64);
+            hist.record_text(
+                &format!("item-{i}"),
+                false,
+                &[],
+                false,
+                "Editor",
+                10 + i as u64,
+            );
         }
         assert_eq!(hist.len(), MAX_CLIPBOARD_ENTRIES);
         let results = hist.search("");
@@ -795,7 +805,9 @@ mod tests {
         assert!(!nav.open);
 
         assert!(clipboard_status_banner(0, None).contains("empty"));
-        assert!(clipboard_status_banner(0, Some(RecordOutcome::SkippedSecret)).contains("Sensitive"));
+        assert!(
+            clipboard_status_banner(0, Some(RecordOutcome::SkippedSecret)).contains("Sensitive")
+        );
         assert!(
             clipboard_status_banner(0, Some(RecordOutcome::SkippedEmptyOrOversized))
                 .contains("64 KiB")
@@ -847,7 +859,11 @@ mod tests {
         h.record_text("hello world", false, &[], false, "app", 1);
         assert!(h.search("hello\0").is_empty());
         assert!(h.search(&"a".repeat(MAX_SEARCH_QUERY_BYTES + 1)).is_empty());
-        let mut nav = ClipboardNavState { open: true, selected_index: usize::MAX, entry_count: 5 };
+        let mut nav = ClipboardNavState {
+            open: true,
+            selected_index: usize::MAX,
+            entry_count: 5,
+        };
         nav.handle_key(ClipboardNavKey::Down);
         assert_eq!(nav.selected_index, usize::MAX);
         nav.handle_key(ClipboardNavKey::Up);
@@ -861,7 +877,16 @@ mod tests {
             RecordOutcome::SkippedEmptyOrOversized
         );
         assert_eq!(
-            h.record_image_meta("image/png", MAX_IMAGE_DIM + 1, 10, 100, &[], false, "app", 4),
+            h.record_image_meta(
+                "image/png",
+                MAX_IMAGE_DIM + 1,
+                10,
+                100,
+                &[],
+                false,
+                "app",
+                4
+            ),
             RecordOutcome::SkippedEmptyOrOversized
         );
         assert!(has_secret_mime_hint(&["text/plain\x07"]));
@@ -888,7 +913,10 @@ mod tests {
 
         let link = dir.join("link.conf");
         let _ = std::os::unix::fs::symlink(&f, &link);
-        assert_eq!(load_retention_policy_from_file(&link), RetentionPolicy::Session);
+        assert_eq!(
+            load_retention_policy_from_file(&link),
+            RetentionPolicy::Session
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
