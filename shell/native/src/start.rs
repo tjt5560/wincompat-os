@@ -533,6 +533,70 @@ pub enum CatalogLoadState {
 }
 
 pub const MAX_CATALOG_PATH_BYTES: usize = 4096;
+pub const MAX_DESKTOP_ENTRY_BYTES: u64 = 64 * 1024;
+pub const MAX_START_LIST_ROWS: usize = 512;
+
+/// TOCTOU-safe bounded desktop-entry reader (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`).
+/// Returns clean static offline copy with no raw user paths.
+pub fn open_desktop_entry_checked(path: &Path) -> Result<String, &'static str> {
+    if !is_safe_catalog_path(path) {
+        return Err("Desktop entry path is not allowed.");
+    }
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NOFOLLOW: i32 = 0x20000;
+        const O_NONBLOCK: i32 = 0x800;
+        const O_CLOEXEC: i32 = 0x80000;
+        const O_NOCTTY: i32 = 0x100;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+            .open(path)
+            .map_err(|_| "Desktop entry could not be opened safely.")?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path).map_err(|_| "Desktop entry could not be opened safely.")?;
+
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "Desktop entry metadata could not be verified.")?;
+    if !fmeta.is_file() || fmeta.len() > MAX_DESKTOP_ENTRY_BYTES {
+        return Err("Desktop entry is not a bounded regular file.");
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_DESKTOP_ENTRY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "Desktop entry could not be read.")?;
+    if buf.len() as u64 > MAX_DESKTOP_ENTRY_BYTES || buf.contains(&0) {
+        return Err("Desktop entry exceeds size limit or contains binary data.");
+    }
+    String::from_utf8(buf).map_err(|_| "Desktop entry is not valid UTF-8.")
+}
+
+/// Cap Start search result lists so oversized app/file trees cannot stall the virtual list.
+pub fn bound_start_search_results<T>(mut items: Vec<T>) -> Vec<T> {
+    if items.len() > MAX_START_LIST_ROWS {
+        items.truncate(MAX_START_LIST_ROWS);
+    }
+    items
+}
+
+/// Redact raw `/home/<user>` or `/Users/<user>` segments and control chars from Start status copy.
+pub fn scrub_start_error_for_ui(msg: &str) -> String {
+    let mut out = clean(msg, 256);
+    for prefix in ["/home/", "/Users/"] {
+        while let Some(pos) = out.find(prefix) {
+            let after = pos + prefix.len();
+            let end = out[after..]
+                .find(|c: char| c == '/' || c.is_whitespace() || c == ':' || c == ',' || c == ')')
+                .map(|i| after + i)
+                .unwrap_or(out.len());
+            out.replace_range(pos..end, "<user-path>");
+        }
+    }
+    out
+}
 
 fn is_safe_catalog_path(path: &Path) -> bool {
     if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_CATALOG_PATH_BYTES {
@@ -1589,5 +1653,42 @@ MimeType=text/plain;application/json;
         assert!(!is_safe_catalog_path(Path::new("/tmp/bad\x07.json")));
         let huge = format!("/tmp/{}", "a".repeat(MAX_CATALOG_PATH_BYTES + 1));
         assert!(!is_safe_catalog_path(Path::new(&huge)));
+    }
+
+    #[test]
+    fn baremetal_start_desktop_entry_toctou_and_list_bounds_fail_closed() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("wcos-start-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let good = root.join("ok.desktop");
+        std::fs::write(&good, "[Desktop Entry]\nName=Files\nType=Application\n").unwrap();
+        let text = open_desktop_entry_checked(&good).unwrap();
+        assert!(text.contains("Name=Files"));
+
+        let link = root.join("link.desktop");
+        symlink(&good, &link).unwrap();
+        assert!(open_desktop_entry_checked(&link).is_err());
+
+        let big = root.join("big.desktop");
+        std::fs::write(&big, vec![b'a'; (MAX_DESKTOP_ENTRY_BYTES + 16) as usize]).unwrap();
+        assert!(open_desktop_entry_checked(&big).is_err());
+
+        let nul_file = root.join("nul.desktop");
+        std::fs::write(&nul_file, b"[Desktop Entry]\0\n").unwrap();
+        assert!(open_desktop_entry_checked(&nul_file).is_err());
+
+        assert!(open_desktop_entry_checked(&root).is_err());
+        assert!(open_desktop_entry_checked(Path::new("/dev/null")).is_err());
+
+        let bounded = bound_start_search_results((0..(MAX_START_LIST_ROWS + 50)).collect());
+        assert_eq!(bounded.len(), MAX_START_LIST_ROWS);
+
+        let scrubbed = scrub_start_error_for_ui("Failed to open /home/alice/app.desktop\x07");
+        assert!(!scrubbed.contains("/home/alice"));
+        assert!(scrubbed.contains("<user-path>"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

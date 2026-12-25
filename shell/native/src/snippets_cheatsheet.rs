@@ -12,6 +12,135 @@ use crate::theme::Theme;
 pub const MAX_SNIPPETS: usize = 256;
 pub const MAX_SNIPPET_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_SEARCH_QUERY_BYTES: usize = 256;
+pub const MAX_SNIPPET_FILE_BYTES: u64 = 256 * 1024;
+pub const MAX_SNIPPET_PATH_BYTES: usize = 4096;
+
+fn is_safe_snippet_path(path: &std::path::Path) -> bool {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_SNIPPET_PATH_BYTES {
+        return false;
+    }
+    let s = path.to_string_lossy();
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// TOCTOU-safe bounded snippet loader (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`).
+/// Parses `id\ttrigger\ttitle\tcategory\tbody` lines; returns clean offline copy with no raw paths.
+pub fn load_snippets_from_file(path: &std::path::Path) -> Result<SnippetStore, &'static str> {
+    if !is_safe_snippet_path(path) {
+        return Err("Snippet file path is not allowed.");
+    }
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NOFOLLOW: i32 = 0x20000;
+        const O_NONBLOCK: i32 = 0x800;
+        const O_CLOEXEC: i32 = 0x80000;
+        const O_NOCTTY: i32 = 0x100;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+            .open(path)
+            .map_err(|_| "Snippet file could not be opened safely.")?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path).map_err(|_| "Snippet file could not be opened safely.")?;
+
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "Snippet file metadata could not be verified.")?;
+    if !fmeta.is_file() || fmeta.len() > MAX_SNIPPET_FILE_BYTES {
+        return Err("Snippet file is not a bounded regular file.");
+    }
+    let mut buf = Vec::new();
+    use std::io::Read;
+    file.take(MAX_SNIPPET_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "Snippet file could not be read.")?;
+    if buf.len() as u64 > MAX_SNIPPET_FILE_BYTES || buf.contains(&0) {
+        return Err("Snippet file exceeds size limit or contains binary data.");
+    }
+    let content = std::str::from_utf8(&buf).map_err(|_| "Snippet file is not valid UTF-8.")?;
+    let mut store = SnippetStore::new();
+    for line in content.lines().take(MAX_SNIPPETS) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(5, '\t');
+        if let (Some(id), Some(trig), Some(title), Some(cat), Some(body)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) {
+            let _ = store.upsert(id, trig, title, body, cat);
+        }
+    }
+    Ok(store)
+}
+
+/// Probe whether a snippet storage directory is writable without leaving `.tmp` residue on
+/// read-only (`0o555`/`EROFS`) Live USB media.
+pub fn check_snippets_dir_writable(dir: &std::path::Path) -> Result<(), &'static str> {
+    if !is_safe_snippet_path(dir) {
+        return Err("Snippet directory path is not allowed.");
+    }
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|_| "Snippet directory is unavailable; snippets stay in memory for this session.")?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Snippet directory is not a regular folder.");
+    }
+    let probe = dir.join(format!(".wcos-snippets-probe-{}.tmp", std::process::id()));
+    #[cfg(unix)]
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NOFOLLOW: i32 = 0x20000;
+        const O_CLOEXEC: i32 = 0x80000;
+        const O_NOCTTY: i32 = 0x100;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+            .open(&probe)
+    };
+    #[cfg(not(unix))]
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+
+    match opened {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err("Live USB storage is read-only; snippets are available for this session only."),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextSnippet {
@@ -466,5 +595,45 @@ mod tests {
         assert!(store.upsert("bidi", ";bidi", "Bidi", "hi\u{202E}there", "General").is_err());
         assert!(store.expand_trigger(";ok\n").is_none());
         assert!(store.expand_trigger(&";".repeat(65)).is_none());
+    }
+
+    #[test]
+    fn baremetal_snippets_toctou_load_and_readonly_dir_fail_closed() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("wcos-snippets-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let good = root.join("snippets.tsv");
+        std::fs::write(&good, "s1\t;sig\tSignature\tGeneral\tBest regards\n").unwrap();
+        let loaded = load_snippets_from_file(&good).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded.expand_trigger(";sig"), Some("Best regards"));
+
+        let link = root.join("link.tsv");
+        symlink(&good, &link).unwrap();
+        assert!(load_snippets_from_file(&link).is_err());
+
+        let big = root.join("big.tsv");
+        std::fs::write(&big, vec![b'a'; (MAX_SNIPPET_FILE_BYTES + 16) as usize]).unwrap();
+        assert!(load_snippets_from_file(&big).is_err());
+
+        let nul_file = root.join("nul.tsv");
+        std::fs::write(&nul_file, b"s1\t;hi\tHi\tGeneral\ta\0b\n").unwrap();
+        assert!(load_snippets_from_file(&nul_file).is_err());
+
+        assert!(load_snippets_from_file(&root).is_err());
+        assert!(load_snippets_from_file(std::path::Path::new("/proc/self/cmdline")).is_err());
+
+        let ro_dir = root.join("ro");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_err = check_snippets_dir_writable(&ro_dir).unwrap_err();
+        assert!(ro_err.contains("read-only"));
+        assert!(!ro_err.contains(&ro_dir.to_string_lossy().to_string()));
+        assert_eq!(std::fs::read_dir(&ro_dir).unwrap().count(), 0);
+
+        let _ = std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

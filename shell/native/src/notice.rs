@@ -71,6 +71,44 @@ pub fn sanitize_card(card: &Card) -> Card {
 const WIDTH: i32 = 340;
 const MIN_NOTICE_WIDTH: i32 = 120;
 
+/// Redact raw `/home/<user>` or `/Users/<user>` segments so notices never leak local paths.
+pub fn scrub_notice_user_path(s: &str) -> String {
+    let mut out = sanitize_notice_text(s);
+    for prefix in ["/home/", "/Users/"] {
+        while let Some(pos) = out.find(prefix) {
+            let after = pos + prefix.len();
+            let end = out[after..]
+                .find(|c: char| c == '/' || c.is_whitespace() || c == ':' || c == ',' || c == ')')
+                .map(|i| after + i)
+                .unwrap_or(out.len());
+            out.replace_range(pos..end, "<user-path>");
+        }
+    }
+    out
+}
+
+/// Return a PII-scrubbed, bounded copy of `Card` safe for offline Live USB display.
+pub fn sanitize_card_for_offline_display(card: &Card) -> Card {
+    let base = sanitize_card(card);
+    let title = scrub_notice_user_path(&base.title);
+    let lines = base
+        .lines
+        .iter()
+        .map(|l| scrub_notice_user_path(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    Card {
+        title: if title.is_empty() { "Notice".into() } else { title },
+        lines,
+        actions: base.actions,
+    }
+}
+
+/// Return `true` while the waiting notice queue still has room below `MAX_WAITING`.
+pub fn notice_queue_has_room(waiting_len: usize) -> bool {
+    waiting_len < MAX_WAITING
+}
+
 /// Clamp notice card width so notices never overflow narrow or HiDPI logical screens.
 pub fn notice_width_for_screen(screen_w: i32) -> i32 {
     let avail = screen_w.saturating_sub(2 * START_GAP).max(1);
@@ -289,5 +327,30 @@ mod tests {
         assert_eq!(notice_width_for_screen(320), 320 - 2 * START_GAP);
         assert_eq!(notice_width_for_screen(100), 100 - 2 * START_GAP);
         assert_eq!(notice_width_for_screen(0), 1);
+    }
+
+    #[test]
+    fn baremetal_notice_pii_scrub_and_queue_budget_fail_closed() {
+        let card = Card {
+            title: "Blocked /home/alice/Downloads/app.exe\x07".into(),
+            lines: vec![
+                "Check /Users/bob/Desktop/report.txt for details".into(),
+                "\u{202E}hidden\x00".into(),
+            ],
+            actions: vec![Action::Dismiss; MAX_NOTICE_ACTIONS + 4],
+        };
+        let clean = sanitize_card_for_offline_display(&card);
+        assert!(!clean.title.contains("/home/alice"));
+        assert!(clean.title.contains("<user-path>"));
+        assert!(!clean.lines[0].contains("/Users/bob"));
+        assert!(clean.lines[0].contains("<user-path>"));
+        assert_eq!(clean.actions.len(), MAX_NOTICE_ACTIONS);
+
+        assert!(notice_queue_has_room(0));
+        assert!(notice_queue_has_room(MAX_WAITING - 1));
+        assert!(!notice_queue_has_room(MAX_WAITING));
+        assert!(!notice_queue_has_room(usize::MAX));
+        assert_eq!(notice_width_for_screen(-320), 1);
+        assert_eq!(notice_width_for_screen(i32::MIN), 1);
     }
 }

@@ -50,6 +50,26 @@ pub fn next_idle_ticks(cur: u32) -> (u32, bool) {
     }
 }
 
+/// Maximum single-step scroll delta accepted from USB/touchpad input hardware.
+pub const MAX_SCROLL_STEP_DELTA: f64 = 4096.0;
+
+/// Reject NaN/Inf and clamp extreme scroll deltas to `[-MAX_SCROLL_STEP_DELTA, MAX_SCROLL_STEP_DELTA]`.
+pub fn clamp_scroll_delta(delta: f64) -> f64 {
+    if !delta.is_finite() {
+        return 0.0;
+    }
+    delta.clamp(-MAX_SCROLL_STEP_DELTA, MAX_SCROLL_STEP_DELTA)
+}
+
+/// Clamp a viewport scroll offset safely when display/page geometry is unsettled or non-finite.
+pub fn clamp_viewport_offset(offset: f64, upper: f64, page_size: f64) -> f64 {
+    if !offset.is_finite() || !upper.is_finite() || !page_size.is_finite() {
+        return 0.0;
+    }
+    let max_offset = (upper - page_size).max(0.0);
+    offset.clamp(0.0, max_offset)
+}
+
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
@@ -147,5 +167,21 @@ mod tests {
             sanitize_surface_name(&"a".repeat(MAX_SURFACE_LABEL_BYTES + 16)).len(),
             MAX_SURFACE_LABEL_BYTES
         );
+    }
+
+    #[test]
+    fn baremetal_scroll_delta_and_viewport_bounds_fail_closed() {
+        assert_eq!(clamp_scroll_delta(f64::NAN), 0.0);
+        assert_eq!(clamp_scroll_delta(f64::INFINITY), 0.0);
+        assert_eq!(clamp_scroll_delta(f64::NEG_INFINITY), 0.0);
+        assert_eq!(clamp_scroll_delta(1.0e9), MAX_SCROLL_STEP_DELTA);
+        assert_eq!(clamp_scroll_delta(-1.0e9), -MAX_SCROLL_STEP_DELTA);
+        assert_eq!(clamp_scroll_delta(48.5), 48.5);
+
+        assert_eq!(clamp_viewport_offset(f64::NAN, 1000.0, 200.0), 0.0);
+        assert_eq!(clamp_viewport_offset(50.0, f64::INFINITY, 200.0), 0.0);
+        assert_eq!(clamp_viewport_offset(-20.0, 1000.0, 200.0), 0.0);
+        assert_eq!(clamp_viewport_offset(950.0, 1000.0, 200.0), 800.0);
+        assert_eq!(clamp_viewport_offset(50.0, 100.0, 400.0), 0.0);
     }
 }
