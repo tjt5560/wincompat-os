@@ -4795,3 +4795,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Compat fetch-apps, overlay-boot, watch_opens, guest_npp, and npp_desktop_test boundary contract tests (compat/apps/tests/test_fetch_overlay_watch_and_desktop_npp_boundary_contract.py).
+[[test]]
+name = "compat.fetch-overlay-watch-and-desktop-npp-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_fetch_overlay_watch_and_desktop_npp_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Security app_permissions, archive_scan, security_system_check, and security_env_preflight boundary contract tests (security/scanner-proto/tests/test_permissions_archive_syscheck_and_preflight_boundary_contract.py).
+[[test]]
+name = "security.permissions-archive-syscheck-and-preflight-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_permissions_archive_syscheck_and_preflight_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
