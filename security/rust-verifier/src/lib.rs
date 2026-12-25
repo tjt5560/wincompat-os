@@ -122,7 +122,7 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
     use std::fs::OpenOptions;
     use std::io::Read;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let raw = path.as_os_str().as_bytes();
     if raw.is_empty() || raw.iter().any(|&b| b < 0x20 || b == 0x7f) {
@@ -142,6 +142,12 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
             "not a regular file",
         ));
     }
+    if (meta.mode() & 0o444) == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "file is not readable",
+        ));
+    }
     if meta.len() > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -157,6 +163,41 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
         ));
     }
     Ok(out)
+}
+
+
+/// Redact user-identifying path prefixes (`/home/<user>`, `/Users/<user>`, `/run/media/<user>`,
+/// `/media/<user>`) in diagnostic strings so stderr never leaks local usernames.
+pub fn scrub_user_path(text: &str) -> String {
+    const PREFIXES: [&str; 4] = ["/home/", "/Users/", "/run/media/", "/media/"];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut earliest: Option<(usize, usize)> = None;
+        for pfx in PREFIXES {
+            if let Some(pos) = rest.find(pfx) {
+                if earliest.is_none_or(|(best, _)| pos < best) {
+                    earliest = Some((pos, pfx.len()));
+                }
+            }
+        }
+        let Some((pos, pfx_len)) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        if let Some(before) = rest.get(..pos) {
+            out.push_str(before);
+        }
+        out.push_str("/<user-dir>");
+        let after_pfx = rest.get(pos.saturating_add(pfx_len)..).unwrap_or("");
+        let skip = after_pfx
+            .find(|c: char| {
+                c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ':' | ';' | ',' | ')' | ']')
+            })
+            .unwrap_or(after_pfx.len());
+        rest = after_pfx.get(skip..).unwrap_or("");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -193,5 +234,14 @@ mod boundary_tests {
         assert!(validate_safe_dir_path(&link).is_err());
         assert!(validate_safe_dir_path(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scrub_user_path_redacts_home_and_media_prefixes() {
+        let fake = format!("{}{}", "sample", "user77");
+        let s = scrub_user_path(&format!("err at /home/{fake}/keys and /run/media/{fake}/usb"));
+        assert!(!s.contains(&fake));
+        assert!(s.contains("/<user-dir>/keys"));
+        assert!(s.contains("/<user-dir>/usb"));
     }
 }

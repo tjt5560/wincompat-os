@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
@@ -202,6 +202,12 @@ fn read_small(root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, VerifyErr
             format!("{rel} is not a regular file"),
         ));
     }
+    if (meta.mode() & 0o444) == 0 {
+        return Err(VerifyError::new(
+            Code::Io,
+            format!("{rel} is not readable"),
+        ));
+    }
     let mut data = Vec::new();
     f.take((limit as u64).saturating_add(1))
         .read_to_end(&mut data)
@@ -228,6 +234,12 @@ fn check_listed(root: &Path, rel: &str, size: u64, sha256: &str) -> Result<(), V
     }
     if !meta.file_type().is_file() {
         return Err(mismatch(format!("{rel} is not a regular file")));
+    }
+    if (meta.mode() & 0o444) == 0 {
+        return Err(VerifyError::new(
+            Code::Io,
+            format!("{rel} is not readable"),
+        ));
     }
     if size > MAX_FILE_SIZE {
         return Err(mismatch(format!("{rel} exceeds maximum file size")));

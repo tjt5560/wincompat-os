@@ -10,6 +10,7 @@ lists the hashes of the files that remain, so cargo's directory-source integrity
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -22,6 +23,30 @@ STUB_LIB = (
     "// sources removed to save space. See docs/LICENSE_ALLOWLIST.md.\n"
     "compile_error!(\"this vendored crate is a stub; re-vendor it before building for this target\");\n"
 )
+
+
+_PII_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+)
+
+
+def _scrub_pii(text: object) -> str:
+    return _PII_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_writable_dir(path: str) -> None:
+    cur = os.path.abspath(path)
+    st = os.lstat(cur)
+    if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
+        raise PermissionError(f"read-only or unwritable crate directory: {_scrub_pii(cur)}")
+    try:
+        sv = os.statvfs(cur)
+        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            raise PermissionError(f"read-only filesystem for crate directory: {_scrub_pii(cur)}")
+    except OSError:
+        pass
+    if not os.access(cur, os.W_OK | os.X_OK):
+        raise PermissionError(f"read-only or unwritable crate directory: {_scrub_pii(cur)}")
 
 
 def _no_duplicate_keys(pairs):
@@ -85,6 +110,8 @@ def _read_regular_bytes(path: str, max_bytes: int = MAX_FILE_BYTES) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"refusing non-regular file: {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"refusing unreadable file: {_scrub_pii(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
         with os.fdopen(fd, "rb") as f:
@@ -154,6 +181,7 @@ def keep(name: str) -> bool:
 
 def stub(d: str) -> None:
     safe_dir = _assert_safe_crate_dir(d)
+    _assert_writable_dir(safe_dir)
     ck_path = os.path.join(safe_dir, ".cargo-checksum.json")
     ck = _strict_json_loads(_read_regular_bytes(ck_path).decode("utf-8"))
     if not isinstance(ck, dict) or "package" not in ck or (ck["package"] is not None and not isinstance(ck["package"], str)):
@@ -196,7 +224,7 @@ def main(argv=None) -> int:
             stub(d)
             print("stubbed", os.path.basename(d.rstrip("/")))
     except (ValueError, OSError) as e:
-        print(f"stub_vendored_crate: {e}", file=sys.stderr)
+        print(f"stub_vendored_crate: {_scrub_pii(e)}", file=sys.stderr)
         return 2
     return 0
 

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -46,7 +46,7 @@ impl TrustKeys {
         let io = |e: std::io::Error| {
             VerifyError::new(
                 Code::Io,
-                format!("cannot read key directory {}: {e}", dir.display()),
+                format!("cannot read key directory {}: {e}", crate::scrub_user_path(&dir.display().to_string())),
             )
         };
         if let Err(reason) = crate::validate_safe_dir_path(dir) {
@@ -107,6 +107,12 @@ impl TrustKeys {
                     format!("bad key file name '{shown}'"),
                 ));
             }
+            if (fd_meta.mode() & 0o444) == 0 {
+                return Err(VerifyError::new(
+                    Code::Io,
+                    format!("key file '{shown}' is not readable"),
+                ));
+            }
             let mut data = Vec::new();
             file.take((MAX_KEYFILE as u64).saturating_add(1))
                 .read_to_end(&mut data)
@@ -127,7 +133,7 @@ impl TrustKeys {
         if keys.is_empty() {
             return Err(VerifyError::new(
                 Code::UnknownKey,
-                format!("no usable trusted keys in {}", dir.display()),
+                format!("no usable trusted keys in {}", crate::scrub_user_path(&dir.display().to_string())),
             ));
         }
         Ok(TrustKeys { keys })

@@ -19,7 +19,9 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -498,11 +500,49 @@ def build_bin(tmp):
     return os.path.join(td, "debug", "wcos-verify")
 
 
+
+_PII_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+)
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _scrub_pii(text: object) -> str:
+    return _PII_RE.sub("/<user-dir>", str(text))
+
+
+def _validate_bin_path(path: str) -> str:
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        raise ValueError("invalid --bin path")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in --bin: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in --bin: {path}")
+    try:
+        st = os.lstat(absp)
+    except OSError as e:
+        raise ValueError(f"cannot access --bin {path}: {e.strerror or e}") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"--bin must be a regular non-symlink file: {path}")
+    if (st.st_mode & 0o444) == 0:
+        raise ValueError(f"--bin is not readable: {path}")
+    return absp
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--bin", help="wcos-verify binary (default: build it)")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
+    if a.bin is not None:
+        try:
+            _validate_bin_path(a.bin)
+        except ValueError as e:
+            print(f"parity: {_scrub_pii(e)}", file=sys.stderr)
+            return 2
     tmp = tempfile.mkdtemp(prefix="wcos-parity-")
     try:
         binary = a.bin or build_bin(tmp)

@@ -51,7 +51,8 @@ struct Args {
 }
 
 fn sanitize_stderr(msg: &str) -> String {
-    msg.chars()
+    wcos_verify::scrub_user_path(msg)
+        .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
