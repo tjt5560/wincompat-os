@@ -54,10 +54,10 @@ class InstallError(ValueError):
 
 
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
-    raw = str(path)
-    for prefix in FORBIDDEN_PATH_PREFIXES:
-        if raw == prefix.rstrip("/") or raw.startswith(prefix):
-            raise InstallError(f"forbidden system path: {path}", code="forbidden-path")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PATH_PREFIXES:
+            if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
+                raise InstallError(f"forbidden system path: {path}", code="forbidden-path")
     if path.is_symlink():
         raise InstallError(f"refusing symlink path: {path}", code="symlink-refused")
     if not allow_missing and not path.exists():
@@ -402,6 +402,7 @@ def uninstall_app(
 
 
 def list_apps(state_root: Path = DEFAULT_STATE_ROOT) -> list[dict[str, Any]]:
+    _assert_safe_path(state_root, allow_missing=True)
     meta_dir = state_root / "metadata"
     _assert_safe_path(meta_dir, allow_missing=True)
     if not meta_dir.exists():

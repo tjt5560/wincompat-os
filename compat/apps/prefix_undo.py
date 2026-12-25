@@ -45,10 +45,10 @@ class UndoError(ValueError):
 
 
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
-    raw = str(path)
-    for prefix in FORBIDDEN_PATH_PREFIXES:
-        if raw == prefix.rstrip("/") or raw.startswith(prefix):
-            raise UndoError(f"forbidden system path: {path}")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PATH_PREFIXES:
+            if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
+                raise UndoError(f"forbidden system path: {path}")
     if path.is_symlink():
         raise UndoError(f"refusing symlink path: {path}")
     if not allow_missing and not path.exists():

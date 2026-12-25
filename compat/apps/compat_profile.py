@@ -66,20 +66,20 @@ def validate_app_id(app_id: str) -> str:
 
 
 def _assert_safe_dir(path: Path) -> Path:
-    raw = str(path)
-    for prefix in FORBIDDEN_PATH_PREFIXES:
-        if raw == prefix.rstrip("/") or raw.startswith(prefix):
-            raise ProfileError(f"forbidden system path: {path}")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PATH_PREFIXES:
+            if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
+                raise ProfileError(f"forbidden system path: {path}")
     if path.is_symlink():
         raise ProfileError(f"refusing symlink directory: {path}")
     return path
 
 
 def _assert_safe_file(path: Path) -> Path:
-    raw = str(path)
-    for prefix in FORBIDDEN_PATH_PREFIXES:
-        if raw == prefix.rstrip("/") or raw.startswith(prefix):
-            raise ProfileError(f"forbidden system path: {path}")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PATH_PREFIXES:
+            if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
+                raise ProfileError(f"forbidden system path: {path}")
     if path.is_symlink():
         raise ProfileError(f"refusing symlink file: {path}")
     return path
