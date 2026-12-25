@@ -137,6 +137,40 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     return b"".join(chunks).decode("utf-8", errors=errors)
 
 
+_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+_FAT_FCHMOD_ERRNOS = frozenset(
+    e for e in (
+        getattr(os, "errno", None),
+        1,   # EPERM
+        22,  # EINVAL
+        95,  # EOPNOTSUPP / ENOTSUP
+    ) if isinstance(e, int)
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", text)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_FCHMOD_ERRNOS:
+            raise
+
+
+def _check_writable_dir(parent: pathlib.Path) -> None:
+    try:
+        stv = os.statvfs(str(parent))
+        if getattr(os, "ST_RDONLY", 0) and (stv.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"output parent is on a read-only filesystem: {parent}")
+    except OSError:
+        pass
+    if not os.access(str(parent), os.W_OK | os.X_OK):
+        raise PermissionError(f"output parent is not writable: {parent}")
+
+
 def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(path, label="output")
     try:
@@ -148,9 +182,10 @@ def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o600) -> None
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _assert_safe_path(parent, label="output parent")
+    _check_writable_dir(parent)
     fd, tmp_name = tempfile.mkstemp(prefix=".trend-", dir=str(parent))
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
@@ -1060,11 +1095,11 @@ def main(argv=None):
             _assert_safe_path(args.md_out, label="--md-out")
         if args.runner is not None and (not args.runner or _has_control_chars(args.runner)):
             raise ValueError("--runner: empty or control-character runner name")
-    except ValueError as e:
-        print(f"trend_report: ERROR {e}", file=sys.stderr)
+    except (ValueError, OSError) as e:
+        print(f"trend_report: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     if not results_dir.is_dir():
-        print(f"trend_report: results dir not found: {results_dir}", file=sys.stderr)
+        print(f"trend_report: results dir not found: {_scrub_pii(str(results_dir))}", file=sys.stderr)
         return 2
     fmt = args.format or ("text" if args.phase2_check else "md")
     if fmt == "text" and not args.phase2_check:
@@ -1077,23 +1112,31 @@ def main(argv=None):
         if fmt == "both":
             print("trend_report: --phase2-check supports --format text, md or json", file=sys.stderr)
             return 2
-        rep = phase2_check(results_dir, pathlib.Path(args.corpus))
+        try:
+            rep = phase2_check(results_dir, pathlib.Path(args.corpus))
+        except (OSError, ValueError) as e:
+            print(f"trend_report: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
+            return 2
         for w in rep["warnings"]:
-            print(f"trend_report: warning: {w}", file=sys.stderr)
+            print(f"trend_report: warning: {_scrub_pii(str(w))}", file=sys.stderr)
         out = json.dumps(rep, indent=2, sort_keys=True, allow_nan=False) + "\n" if fmt == "json" else render_phase2(rep, fmt)
         target = args.json_out if fmt == "json" else args.md_out
         if target:
             try:
                 _write_text_atomic(pathlib.Path(target), out)
             except (OSError, ValueError) as e:
-                print(f"trend_report: ERROR {e}", file=sys.stderr)
+                print(f"trend_report: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
                 return 2
         else:
             sys.stdout.write(out)
         return 0 if rep["overall"] == "PASS" else 1
-    rep = build_report(results_dir, args.recent, args.runner, flake_window=args.window, since=args.since)
+    try:
+        rep = build_report(results_dir, args.recent, args.runner, flake_window=args.window, since=args.since)
+    except (OSError, ValueError) as e:
+        print(f"trend_report: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
+        return 2
     for w in rep["warnings"]:
-        print(f"trend_report: warning: {w}", file=sys.stderr)
+        print(f"trend_report: warning: {_scrub_pii(str(w))}", file=sys.stderr)
     js = json.dumps(rep, indent=2, sort_keys=True, allow_nan=False) + "\n"
     md = render_md(rep)
     try:
@@ -1102,7 +1145,7 @@ def main(argv=None):
         if args.md_out:
             _write_text_atomic(pathlib.Path(args.md_out), md)
     except (OSError, ValueError) as e:
-        print(f"trend_report: ERROR {e}", file=sys.stderr)
+        print(f"trend_report: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     if fmt in ("json", "both") and not args.json_out:
         sys.stdout.write(js)

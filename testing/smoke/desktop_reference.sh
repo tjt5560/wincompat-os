@@ -11,8 +11,12 @@ IFS=$'\n\t'
 umask 077
 CALLER_PWD=$PWD
 
+_scrub_pii() {
+  printf '%s' "$*" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]"'"'"')]+#/<user-dir>#g'
+}
+
 _die_usage() {
-  echo "DESKTOP-REFERENCE: FAIL ($*)" >&2
+  echo "DESKTOP-REFERENCE: FAIL ($(_scrub_pii "$*"))" >&2
   exit 2
 }
 
@@ -134,14 +138,20 @@ if [[ ! "$WANT" =~ ^[0-9a-fA-F]{64}$ ]]; then
   exit 1
 fi
 if [ ! -f "$IMAGE" ]; then
-  echo "DESKTOP-REFERENCE: FAIL (image not found: $IMAGE)"
+  echo "DESKTOP-REFERENCE: FAIL (image not found: $(_scrub_pii "$IMAGE"))"
   exit 1
 fi
 echo "$WANT  $IMAGE" | sha256sum -c --quiet || { echo "DESKTOP-REFERENCE: FAIL (wrong image)"; exit 1; }
 
 umask 077
-mkdir -p "$OUT" testing/results || exit 2
-chmod 0700 "$OUT"
+if [ -d "$OUT" ] && [ ! -w "$OUT" ]; then
+  _die_usage "OUT_FOLDER: directory is read-only"
+fi
+mkdir -p "$OUT" testing/results 2>/dev/null || _die_usage "OUT_FOLDER: cannot create writable output directory"
+if [ ! -w "$OUT" ]; then
+  _die_usage "OUT_FOLDER: directory is read-only"
+fi
+chmod 0700 "$OUT" 2>/dev/null || true
 
 START_MARK=""
 TMP_TGZ=""

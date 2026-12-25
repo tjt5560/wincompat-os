@@ -372,7 +372,8 @@ def run_case(image, case_name, results_dir, timeout=300):
         if case_name == "damaged-partition":
             facts["damaged_sha256_after"] = hash_partition_bytes(boot_img, part_index=2)
             _write_json_atomic_0600(out / "facts.json", facts, label="facts.json")
-        log = log_path.read_text(errors="replace") if log_path.is_file() else ""
+        log_bytes = shot._read_regular_bytes(log_path, shot.MAX_LOG_BYTES, label=log_path.name) if (log_path.exists() or log_path.is_symlink()) else None
+        log = log_bytes.decode("utf-8", errors="replace") if log_bytes is not None else ""
         checks = dict((n, (s, d)) for n, s, d in CHECK_RE.findall(log))
         ok = (
             rc == 0
@@ -384,6 +385,13 @@ def run_case(image, case_name, results_dir, timeout=300):
         print(f"DATA-PARTITION-GUEST[{case_name}]: {'PASS' if ok else 'FAIL'} (qemu_rc={rc})")
         return 0 if ok else 1
 
+
+
+_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", text)
 
 
 def _assert_safe_cli_path(raw: str, label: str) -> pathlib.Path:
@@ -454,8 +462,8 @@ def main(argv=None):
         img = _assert_safe_cli_path(args.image, label="image")
         rdir = _assert_safe_cli_path(args.results_dir, label="results-dir")
         return run_case(img, args.case, rdir, timeout=args.timeout)
-    except ValueError as exc:
-        print(f"data_partition_guest: {exc}", file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        print(f"data_partition_guest: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
 
