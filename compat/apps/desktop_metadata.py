@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shlex
 import stat
 import sys
@@ -334,12 +335,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _raw_cli_path(raw: str) -> Path:
-    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return Path(raw)
 
 
 def _assert_safe_fs_path(path: Path, label: str = "path") -> Path:
+    raw = str(path)
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"refusing empty, whitespace-only, or control-character {label}")
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in {label}: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -354,10 +358,23 @@ def _assert_safe_fs_path(path: Path, label: str = "path") -> Path:
             st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"refusing non-directory ancestor in {label}: {anc}") from exc
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlinked ancestor in {label}: {anc}")
-    if path.is_symlink():
-        raise ValueError(f"refusing symlink {label}: {path}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {anc}")
+    try:
+        t_st = os.lstat(str(path))
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"refusing non-directory ancestor in {label}: {path}") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise ValueError(f"refusing symlink {label}: {path}")
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise ValueError(f"refusing special file {label}: {path}")
     return path
 
 
@@ -441,11 +458,16 @@ def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Audit WCOS Phase 3 Windows-app desktop metadata.")
     ap.add_argument("--compat-center", type=_raw_cli_path, default=COMPAT_CENTER_JSON)
     ap.add_argument("--json", action="store_true")
     ns = ap.parse_args(argv)
-    rep = audit_corpus_metadata(ns.compat_center)
+    try:
+        rep = audit_corpus_metadata(ns.compat_center)
+    except (ValueError, OSError) as exc:
+        print(f"desktop-metadata: error: {exc}", file=sys.stderr)
+        return 2
     if ns.json:
         print(json.dumps(rep, indent=2, allow_nan=False))
     else:
@@ -488,7 +510,8 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
         pass
     parent = path.parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = parent / f".{path.name}.tmp.{os.getpid()}"
+    payload = text.encode("utf-8")
+    tmp = parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(
         str(tmp),
         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
@@ -496,12 +519,23 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
     )
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while writing desktop metadata")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp, path)
-    except Exception:
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp)
         except OSError:

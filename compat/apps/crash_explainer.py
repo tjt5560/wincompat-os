@@ -333,8 +333,8 @@ def _has_control_chars(raw: str) -> bool:
 
 
 def _raw_cli_path(raw: str) -> Path:
-    if not raw or "\x00" in raw or _has_control_chars(raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return Path(raw)
 
 
@@ -350,6 +350,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = _build_parser()
     args = ap.parse_args(argv)
     stderr_text = args.stderr
@@ -358,8 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         if ".." in sf.parts:
             print(f"crash-explainer: error: refusing parent traversal: {sf}", file=sys.stderr)
             return 2
-        if _has_control_chars(str(sf)) or "\x00" in str(sf):
-            print(f"crash-explainer: error: refusing control-character path: {sf!r}", file=sys.stderr)
+        if not str(sf).strip() or _has_control_chars(str(sf)) or "\x00" in str(sf):
+            print(f"crash-explainer: error: refusing empty, whitespace-only, or control-character path: {sf!r}", file=sys.stderr)
             return 2
         for candidate in (str(sf), os.path.abspath(str(sf)), str(sf.resolve(strict=False))):
             for prefix in ("/dev/", "/proc/", "/sys/"):
@@ -374,12 +375,29 @@ def main(argv: list[str] | None = None) -> int:
                 ast_st = os.lstat(str(anc))
             except FileNotFoundError:
                 continue
+            except NotADirectoryError:
+                print(f"crash-explainer: error: refusing non-directory ancestor: {anc}", file=sys.stderr)
+                return 2
             if stat.S_ISLNK(ast_st.st_mode):
                 print(f"crash-explainer: error: refusing symlinked ancestor: {anc}", file=sys.stderr)
                 return 2
-        if sf.is_symlink():
-            print("crash-explainer: error: refusing symlink stderr file", file=sys.stderr)
+            if not stat.S_ISDIR(ast_st.st_mode):
+                print(f"crash-explainer: error: refusing non-directory ancestor: {anc}", file=sys.stderr)
+                return 2
+        try:
+            t_st = os.lstat(str(sf))
+        except FileNotFoundError:
+            t_st = None
+        except NotADirectoryError:
+            print(f"crash-explainer: error: refusing non-directory ancestor in stderr file: {sf}", file=sys.stderr)
             return 2
+        if t_st is not None:
+            if stat.S_ISLNK(t_st.st_mode):
+                print("crash-explainer: error: refusing symlink stderr file", file=sys.stderr)
+                return 2
+            if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+                print(f"crash-explainer: error: refusing special file stderr file: {sf}", file=sys.stderr)
+                return 2
         try:
             flags = (
                 os.O_RDONLY

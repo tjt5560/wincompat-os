@@ -34,6 +34,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import secrets
 import shutil
 import stat
 import struct
@@ -102,10 +103,11 @@ def _assert_safe_path(
     *,
     allow_binfmt_proc: bool = False,
     check_ancestors: bool = True,
+    allow_socket: bool = False,
 ) -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise UnsafePathError(f"{label}: empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise UnsafePathError(f"{label}: empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise UnsafePathError(f"{label}: parent traversal '..' refused")
@@ -131,10 +133,22 @@ def _assert_safe_path(
                 st = os.lstat(str(cand))
             except FileNotFoundError:
                 continue
+            except NotADirectoryError as exc:
+                raise UnsafePathError(f"{label}: non-directory ancestor refused") from exc
             except OSError as exc:
                 raise UnsafePathError(f"{label}: stat failed: {exc}") from exc
             if stat.S_ISLNK(st.st_mode):
                 raise UnsafePathError(f"{label}: symlink refused")
+            if cand != cur and not stat.S_ISDIR(st.st_mode):
+                raise UnsafePathError(f"{label}: non-directory ancestor refused")
+            if cand == cur:
+                if (
+                    stat.S_ISFIFO(st.st_mode)
+                    or (stat.S_ISSOCK(st.st_mode) and not allow_socket)
+                    or stat.S_ISBLK(st.st_mode)
+                    or stat.S_ISCHR(st.st_mode)
+                ):
+                    raise UnsafePathError(f"{label}: special file refused")
     return pathlib.Path(abs_raw)
 
 
@@ -417,7 +431,7 @@ def _check_wayland_display(
 
     for cand in candidates:
         try:
-            safe = _assert_safe_path(cand, "wayland_socket")
+            safe = _assert_safe_path(cand, "wayland_socket", allow_socket=True)
         except UnsafePathError as exc:
             details["error"] = str(exc)
             return {
@@ -826,10 +840,21 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
         raise UnsafePathError(f"out: path is a directory: {safe}")
     payload = (json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-compat-check-", suffix=".tmp", dir=str(parent))
+    tmp_name = str(parent / f".{safe.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
+    fd = os.open(
+        tmp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        0o600,
+    )
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, payload)
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while writing compat system check report")
+            written += n
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -860,6 +885,7 @@ def _format_human(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(
         description="Fast offline WCOS Compatibility System Check (zero network)."
     )
@@ -887,10 +913,10 @@ def main(argv: list[str] | None = None) -> int:
         sample_pe=args.sample_pe,
     )
 
-    if args.out:
+    if args.out is not None:
         try:
             write_report_atomic(args.out, report)
-        except UnsafePathError as exc:
+        except (UnsafePathError, OSError) as exc:
             sys.stderr.write(f"compat_system_check: {exc}\n")
             return 2
 

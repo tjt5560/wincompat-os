@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -77,15 +78,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _raw_cli_path(raw: str) -> Path:
-    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return Path(raw)
 
 
 def _assert_safe_storage_path(path: Path) -> Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ControllerLaunchError("refusing empty or control-character path", code="forbidden-path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ControllerLaunchError("refusing empty, whitespace-only, or control-character path", code="forbidden-path")
     if ".." in path.parts:
         raise ControllerLaunchError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -100,10 +101,23 @@ def _assert_safe_storage_path(path: Path) -> Path:
             st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ControllerLaunchError(f"refusing non-directory ancestor: {anc}", code="forbidden-path") from exc
         if stat.S_ISLNK(st.st_mode):
             raise ControllerLaunchError(f"refusing symlinked ancestor: {anc}", code="symlink-refused")
-    if path.is_symlink():
-        raise ControllerLaunchError(f"refusing symlink path: {path}", code="symlink-refused")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ControllerLaunchError(f"refusing non-directory ancestor: {anc}", code="forbidden-path")
+    try:
+        t_st = os.lstat(str(path))
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise ControllerLaunchError(f"refusing non-directory ancestor in path: {path}", code="forbidden-path") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise ControllerLaunchError(f"refusing symlink path: {path}", code="symlink-refused")
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise ControllerLaunchError(f"refusing special file path: {path}", code="forbidden-path")
     return path
 
 
@@ -272,16 +286,32 @@ def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path
     except FileNotFoundError:
         pass
 
-    text = json.dumps(validated, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-ctrl-", suffix=".tmp", dir=str(controller_dir))
+    payload = (json.dumps(validated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    tmp_name = str(controller_dir / f".{target.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
+    fd = os.open(
+        tmp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        0o600,
+    )
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while saving controller config")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(target))
-    except Exception:
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -427,6 +457,7 @@ def build_controller_catalog(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(
         description="WCOS controller-friendly full-screen game/app launch metadata helper (P7-36, offline-only)."
     )
