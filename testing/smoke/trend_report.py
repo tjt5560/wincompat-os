@@ -45,7 +45,110 @@ import json
 import math
 import pathlib
 import re
+import os
+import stat
 import sys
+import tempfile
+
+MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_TOML_BYTES = 4 * 1024 * 1024
+MAX_LOG_BYTES = 32 * 1024 * 1024
+MAX_TEXT_BYTES = 256 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {path}")
+    cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return path
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "strict", label: str = "path") -> str:
+    _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors=errors)
+
+
+def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+    _assert_safe_path(path, label="output")
+    if path.exists() and path.is_dir():
+        raise ValueError(f"output: refusing directory target {path}")
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    _assert_safe_path(parent, label="output parent")
+    fd, tmp_name = tempfile.mkstemp(prefix=".trend-", dir=str(parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 import tomllib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -59,8 +162,7 @@ RUN_ID_RUNNER_RE = re.compile(r"^\d{8}-\d{6}-(.+)-[0-9A-Za-z]+$")
 
 def load_json(path, warnings):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return json.load(f)
+        return _strict_json_loads(_read_regular_text(pathlib.Path(path), MAX_JSON_BYTES, errors="replace", label="json"))
     except (OSError, ValueError) as e:
         warnings.append(f"{path}: unreadable or malformed JSON ({e.__class__.__name__}: {e}); skipped")
         return None
@@ -496,7 +598,7 @@ SIGNOFF_DIRS = {"box": "corpus-signoff", "minipc-kvm": "corpus-signoff-minipc-kv
 
 def signoff_image():
     """sha256 of the only image the sign-off counts for, from corpus/signoff-image.txt."""
-    text = (corpus_signoff.HERE / "signoff-image.txt").read_text(encoding="utf-8")
+    text = _read_regular_text(corpus_signoff.HERE / "signoff-image.txt", MAX_TEXT_BYTES, label="signoff-image.txt")
     pins = re.findall(r"^([0-9a-f]{64})\b", text, re.M)
     if len(pins) != 1:
         raise ValueError(f"signoff-image.txt must name exactly one image, found {len(pins)}")
@@ -513,7 +615,7 @@ def signoff_check(results_dir, runner, accel):
     problems, rows = [], []
     for d in dirs:
         try:
-            info = json.loads((d / "run.json").read_text(encoding="utf-8"))
+            info = _strict_json_loads(_read_regular_text(d / "run.json", MAX_JSON_BYTES, label="run.json"))
         except (OSError, ValueError):
             info = {}
         image = str(info.get("image_sha256") or "")
@@ -526,7 +628,7 @@ def signoff_check(results_dir, runner, accel):
     if len(dirs) < STREAK:
         problems.append(f"only {len(dirs)} corpus sign-off run(s) in {SIGNOFF_DIRS[runner]}/")
     else:
-        corpus = tomllib.loads(DEFAULT_CORPUS.read_text(encoding="utf-8"))
+        corpus = tomllib.loads(_read_regular_text(DEFAULT_CORPUS, MAX_TOML_BYTES, label="corpus.toml"))
         with contextlib.redirect_stdout(io.StringIO()):
             problems += corpus_signoff.criterion2(corpus, corpus_signoff.wanted_apps(), dirs)
     return {"criterion": f"{STREAK} corpus sign-off runs in a row on {runner} pass every listed app, on the sign-off "
@@ -573,7 +675,7 @@ def load_corpus_apps(path, warnings):
     except ImportError:  # pragma: no cover
         return None, "tomllib not available (Python 3.11+ needed)"
     try:
-        data = tomllib.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        data = tomllib.loads(_read_regular_text(pathlib.Path(path), MAX_TOML_BYTES, label="--corpus"))
     except FileNotFoundError:
         return None, f"corpus not found: {path}"
     except (OSError, ValueError) as e:
@@ -611,7 +713,7 @@ def run_checks(results_dir, run, warnings):
             return checks, "summary.json per_app"
     log = pathlib.Path(results_dir) / run["dir"] / WINE_LOG
     try:
-        text = log.read_text(encoding="utf-8", errors="replace")
+        text = _read_regular_text(log, MAX_LOG_BYTES, errors="replace", label="wine log")
     except OSError:
         return None, "none"
     checks = parse_wine_checks(text)
@@ -934,7 +1036,17 @@ def main(argv=None):
                     help="exit 1 if any historical flake is still active in the last --window non-skipped runs")
     args = ap.parse_args(argv)
 
-    results_dir = pathlib.Path(args.results_dir)
+    try:
+        results_dir = _assert_safe_path(pathlib.Path(args.results_dir), label="--results-dir")
+        if args.phase2_check:
+            _assert_safe_path(pathlib.Path(args.corpus), label="--corpus")
+        if args.json_out:
+            _assert_safe_path(pathlib.Path(args.json_out), label="--json-out")
+        if args.md_out:
+            _assert_safe_path(pathlib.Path(args.md_out), label="--md-out")
+    except ValueError as e:
+        print(f"trend_report: ERROR {e}", file=sys.stderr)
+        return 2
     if not results_dir.is_dir():
         print(f"trend_report: results dir not found: {results_dir}", file=sys.stderr)
         return 2
@@ -952,22 +1064,30 @@ def main(argv=None):
         rep = phase2_check(results_dir, pathlib.Path(args.corpus))
         for w in rep["warnings"]:
             print(f"trend_report: warning: {w}", file=sys.stderr)
-        out = json.dumps(rep, indent=2, sort_keys=True) + "\n" if fmt == "json" else render_phase2(rep, fmt)
+        out = json.dumps(rep, indent=2, sort_keys=True, allow_nan=False) + "\n" if fmt == "json" else render_phase2(rep, fmt)
         target = args.json_out if fmt == "json" else args.md_out
         if target:
-            pathlib.Path(target).write_text(out, encoding="utf-8")
+            try:
+                _write_text_atomic(pathlib.Path(target), out)
+            except (OSError, ValueError) as e:
+                print(f"trend_report: ERROR {e}", file=sys.stderr)
+                return 2
         else:
             sys.stdout.write(out)
         return 0 if rep["overall"] == "PASS" else 1
     rep = build_report(results_dir, args.recent, args.runner, flake_window=args.window, since=args.since)
     for w in rep["warnings"]:
         print(f"trend_report: warning: {w}", file=sys.stderr)
-    js = json.dumps(rep, indent=2, sort_keys=True) + "\n"
+    js = json.dumps(rep, indent=2, sort_keys=True, allow_nan=False) + "\n"
     md = render_md(rep)
-    if args.json_out:
-        pathlib.Path(args.json_out).write_text(js, encoding="utf-8")
-    if args.md_out:
-        pathlib.Path(args.md_out).write_text(md, encoding="utf-8")
+    try:
+        if args.json_out:
+            _write_text_atomic(pathlib.Path(args.json_out), js)
+        if args.md_out:
+            _write_text_atomic(pathlib.Path(args.md_out), md)
+    except (OSError, ValueError) as e:
+        print(f"trend_report: ERROR {e}", file=sys.stderr)
+        return 2
     if fmt in ("json", "both") and not args.json_out:
         sys.stdout.write(js)
     if fmt in ("md", "both") and not args.md_out:

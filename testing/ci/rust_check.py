@@ -59,7 +59,88 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import stat
 import tomllib
+
+MAX_TOML_BYTES = 4 * 1024 * 1024
+MAX_ALLOWLIST_BYTES = 1 * 1024 * 1024
+MAX_JSON_BYTES = 2 * 1024 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {path}")
+    cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return path
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_bytes(path: pathlib.Path, max_bytes: int, label: str = "path") -> bytes:
+    _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int, label: str = "path") -> str:
+    return _read_regular_bytes(path, max_bytes, label=label).decode("utf-8")
 
 SKIP_DIRS = {"target", "vendor", ".git", "__pycache__", "node_modules"}
 TOOLS = [("cargo", ["cargo", "--version"]),
@@ -115,9 +196,8 @@ def split_exempt(root, manifests):
 
 def load(manifest):
     try:
-        with open(manifest, "rb") as f:
-            return tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError) as e:
+        return tomllib.loads(_read_regular_text(pathlib.Path(manifest), MAX_TOML_BYTES, label="Cargo.toml"))
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
         print(f"FAIL: rust-check: cannot read {manifest}: {e}")
         sys.exit(1)
 
@@ -217,7 +297,7 @@ def norm_license(s):
 
 def parse_allowlist(path):
     """Return (allowed SPDX ids, vendored rows) from docs/LICENSE_ALLOWLIST.md."""
-    text = path.read_text(encoding="utf-8")
+    text = _read_regular_text(pathlib.Path(path), MAX_ALLOWLIST_BYTES, label="allowlist")
     m = re.search(r"^- \*\*Allowed:\*\*\s*(.+)$", text, re.M)
     if not m:
         raise ValueError("no '- **Allowed:**' line in section 1")
@@ -242,13 +322,13 @@ def parse_allowlist(path):
 
 
 def deny_allow_list(path):
-    with open(path, "rb") as f:
-        return list(tomllib.load(f).get("licenses", {}).get("allow", []))
+    data = tomllib.loads(_read_regular_text(pathlib.Path(path), MAX_TOML_BYTES, label="deny.toml"))
+    return list(data.get("licenses", {}).get("allow", []))
 
 
 def lock_packages(lock):
-    with open(lock, "rb") as f:
-        return tomllib.load(f).get("package", [])
+    data = tomllib.loads(_read_regular_text(pathlib.Path(lock), MAX_TOML_BYTES, label="Cargo.lock"))
+    return data.get("package", [])
 
 
 def vendor_dirs_for(manifest):
@@ -260,8 +340,8 @@ def vendor_dirs_for(manifest):
             cfg = anc / ".cargo" / name
             if cfg.is_file():
                 try:
-                    data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-                except tomllib.TOMLDecodeError:
+                    data = tomllib.loads(_read_regular_text(cfg, MAX_TOML_BYTES, label="cargo config"))
+                except (OSError, ValueError, tomllib.TOMLDecodeError):
                     continue
                 src = data.get("source", {})
                 for key, val in src.items():
@@ -276,8 +356,26 @@ def vendor_dirs_for(manifest):
 
 
 def sha256_file(p):
+    _assert_safe_path(pathlib.Path(p), label="vendor file")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(p), flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError(f"vendor file: refusing non-regular file {p}")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
     h = hashlib.sha256()
-    with open(p, "rb") as f:
+    with os.fdopen(fd, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -345,7 +443,7 @@ def license_gate(root, manifest, is_ws, deny_exe, target_dir):
                 ck = vendored[key][0] / ".cargo-checksum.json"
                 if ck.is_file():
                     try:
-                        sums.add((json.loads(ck.read_text()).get("package") or "").lower())
+                        sums.add((_strict_json_loads(_read_regular_text(ck, MAX_JSON_BYTES, label="cargo checksum")).get("package") or "").lower())
                     except ValueError:
                         pass
             sums.discard("")
@@ -497,8 +595,15 @@ def main():
     ap.add_argument("--libfuzzer", action="store_true", help="short timed libFuzzer run on stable")
     ap.add_argument("--list", action="store_true", help="list discovered crates and exit")
     a = ap.parse_args()
-    root = pathlib.Path(a.root).resolve() if a.root else \
-        pathlib.Path(__file__).resolve().parents[2]
+    if a.root:
+        try:
+            _assert_safe_path(pathlib.Path(a.root), label="--root")
+        except ValueError as e:
+            print(f"rust-check: ERROR {e}", file=sys.stderr)
+            return 2
+        root = pathlib.Path(a.root).resolve()
+    else:
+        root = pathlib.Path(__file__).resolve().parents[2]
     gates = a.gate or GATES
     tag = "rust-fuzz" if a.libfuzzer else "rust-check"
 

@@ -4695,3 +4695,83 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only Security ab_slot_policy, app_receipts, privacy_indicators, precompiled_rules, and live_usb_trust IPv6 zone boundary contract tests (security/scanner-proto/tests/test_ab_slot_receipts_privacy_and_precompiled_boundary_contract.py).
+[[test]]
+name = "security.ab-slot-receipts-privacy-and-precompiled-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_ab_slot_receipts_privacy_and_precompiled_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Installer answer_file, install_plan, repart_validate, and build-gpu-sysext boundary contract tests (installer/tests/test_answer_install_repart_and_gpu_build_boundary_contract.py).
+[[test]]
+name = "installer.answer-install-repart-and-gpu-build-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_answer_install_repart_and_gpu_build_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Shell snippets_cheatsheet, clipboard, privacy_tray, and security_panel boundary contract tests (shell/native/tests/test_snippets_clipboard_privacy_tray_and_security_panel_boundary_contract.py).
+[[test]]
+name = "shell.snippets-clipboard-privacy-tray-and-security-panel-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_snippets_clipboard_privacy_tray_and_security_panel_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Kernel baseline and QEMU watchdog boundary contract tests (kernel/systemd-image/tests/test_baseline_and_watchdog_boundary_contract.py).
+[[test]]
+name = "kernel.baseline-and-watchdog-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_baseline_and_watchdog_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Compat demo_smoke_plan, compat_system_check, live_compat_check, and corpus_coverage boundary contract tests (compat/apps/tests/test_demo_sys_check_live_and_corpus_coverage_boundary_contract.py).
+[[test]]
+name = "compat.demo-sys-check-live-and-corpus-coverage-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_demo_sys_check_live_and_corpus_coverage_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Security fw_policy, wcos_fw, wcos_update_check, and wcos_update_install boundary contract tests (security/scanner-proto/tests/test_fw_policy_and_update_check_install_boundary_contract.py).
+[[test]]
+name = "security.fw-policy-and-update-check-install-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_fw_policy_and_update_check_install_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Shell settings, personalize, pinned, and compat_report boundary contract tests (shell/native/tests/test_settings_personalize_pinned_and_compat_report_boundary_contract.py).
+[[test]]
+name = "shell.settings-personalize-pinned-and-compat-report-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_settings_personalize_pinned_and_compat_report_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Testing commit_guard, rust_check, and trend_report boundary contract tests (testing/ci/test_commit_guard_rust_check_and_trend_report_boundary_contract.py).
+[[test]]
+name = "testing.commit-guard-rust-check-and-trend-report-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_commit_guard_rust_check_and_trend_report_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

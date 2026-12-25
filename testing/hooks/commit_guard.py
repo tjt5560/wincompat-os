@@ -14,9 +14,70 @@ staged code change with no test is reported as a warning.
 from __future__ import annotations
 
 import importlib.util
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
+
+MAX_MSG_BYTES = 256 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: Path, label: str = "commit message") -> Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {path}")
+    cur = path if path.is_absolute() else (Path.cwd() / path)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return path
+
+
+def _read_regular_text(path: Path, max_bytes: int = MAX_MSG_BYTES, label: str = "commit message") -> str:
+    _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "testing" / "ci" / "check_change_ships_test.py"
@@ -56,7 +117,7 @@ def main(argv: list[str]) -> int:
     try:
         root = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
                                    text=True, check=True).stdout.strip())
-        message = Path(argv[1]).read_text(encoding="utf-8", errors="replace") if len(argv) > 1 else ""
+        message = _read_regular_text(Path(argv[1]), MAX_MSG_BYTES) if len(argv) > 1 else ""
         v = check(root, message)
     except Exception as e:  # advisory: never break a commit
         print(f"commit-guard: skipped ({e})", file=sys.stderr)
