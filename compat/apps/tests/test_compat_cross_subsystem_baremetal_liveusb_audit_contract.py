@@ -212,5 +212,23 @@ class TestCompatCrossSubsystemBaremetalLiveUsbAuditContract(unittest.TestCase):
                     self.assertTrue(target.exists(), f"{md.name} references missing path `{ref}`")
 
 
+    def test_compat_shell_scripts_have_no_set_e_trailing_and_break_before_done(self) -> None:
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "compat/*.sh", "compat/**/*.sh"],
+            cwd=str(REPO),
+            text=True,
+        ).splitlines()
+        self.assertGreater(len(tracked), 0)
+        for rel in tracked:
+            lines = (REPO / rel).read_text(encoding="utf-8").splitlines()
+            for idx, line in enumerate(lines):
+                self.assertNotIn("&& break", line, f"{rel}:{idx + 1} uses unsafe set -e '&& break'")
+                if idx + 1 < len(lines) and lines[idx + 1].strip() == "done":
+                    self.assertNotRegex(
+                        line,
+                        r"\]\s*&&\s+",
+                        f"{rel}:{idx + 1} has unsafe set -e trailing '&&' before 'done'",
+                    )
+
 if __name__ == "__main__":
     unittest.main()

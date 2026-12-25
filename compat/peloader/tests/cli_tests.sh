@@ -24,8 +24,9 @@ _reject_unsafe_path() {
     if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       echo "error: unsafe $label path" >&2; exit 2
     fi
-    [ "$cur" = "/" ] && break
+    if [ "$cur" = "/" ]; then break; fi
   done
+  return 0
 }
 
 [ $# -ge 2 ] && [ $# -le 3 ] || { echo "usage: $0 BIN FIXTURES_DIR [SYNTH_DIR]" >&2; exit 2; }
