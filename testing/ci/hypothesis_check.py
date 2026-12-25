@@ -14,6 +14,10 @@ MAX_EXAMPLES = 10_000
 DEFAULT_EXAMPLES = 200
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
 def _validate_max_examples(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("max-examples must be an integer")

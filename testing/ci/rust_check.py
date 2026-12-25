@@ -73,10 +73,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
@@ -116,6 +120,7 @@ def _read_regular_bytes(path: pathlib.Path, max_bytes: int, label: str = "path")
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -595,13 +600,15 @@ def main():
     ap.add_argument("--libfuzzer", action="store_true", help="short timed libFuzzer run on stable")
     ap.add_argument("--list", action="store_true", help="list discovered crates and exit")
     a = ap.parse_args()
-    if a.root:
+    if a.root is not None:
         try:
-            _assert_safe_path(pathlib.Path(a.root), label="--root")
+            _assert_safe_path(a.root, label="--root")
+            root = pathlib.Path(a.root).resolve()
+            if not root.is_dir():
+                raise ValueError(f"--root: not a directory: {a.root!r}")
         except ValueError as e:
             print(f"rust-check: ERROR {e}", file=sys.stderr)
             return 2
-        root = pathlib.Path(a.root).resolve()
     else:
         root = pathlib.Path(__file__).resolve().parents[2]
     gates = a.gate or GATES
@@ -657,7 +664,13 @@ def main():
                 return 77
             print("rust-fuzz: no Rust fuzz targets found (no <crate>/fuzz/ crate)")
             return 0
-        seconds = int(os.environ.get("RUST_FUZZ_SECONDS", "30"))
+        try:
+            seconds = int(os.environ.get("RUST_FUZZ_SECONDS", "30"))
+            if seconds < 1 or seconds > 3600:
+                raise ValueError("RUST_FUZZ_SECONDS must be between 1 and 3600")
+        except ValueError as e:
+            print(f"rust-fuzz: ERROR {e}", file=sys.stderr)
+            return 2
         failed = libfuzzer_run(root, fuzz_dirs, triple, seconds)
         if failed:
             print("rust-fuzz: FAIL (" + "; ".join(failed) + ")")

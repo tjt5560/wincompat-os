@@ -43,10 +43,14 @@ def _is_forbidden_system_path(raw: str) -> bool:
     return any(norm == root or norm.startswith(root + "/") for root in FORBIDDEN_SYSTEM_ROOTS)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
 def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"invalid {label}: empty or NUL path")
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"invalid {label}: empty, NUL, or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"invalid {label}: '..' traversal refused ({raw!r})")
@@ -68,7 +72,7 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
 
 def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MAX_TEXT_BYTES) -> str:
     p = _assert_safe_path(path, label)
-    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(str(p), flags)
     except OSError as exc:
@@ -96,8 +100,12 @@ def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MA
 
 def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: int = 0o600) -> None:
     p = _assert_safe_path(path, label)
-    if p.exists() and p.is_dir():
-        raise ValueError(f"invalid {label}: target is a directory ({p})")
+    try:
+        st_existing = os.lstat(p)
+    except FileNotFoundError:
+        st_existing = None
+    if st_existing is not None and not stat.S_ISREG(st_existing.st_mode):
+        raise ValueError(f"invalid {label}: target is not a regular file ({p})")
     fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
     try:
         os.fchmod(fd, mode)
@@ -140,7 +148,7 @@ def queue_lock(qpath):
     lock_path = pathlib.Path(tempfile.gettempdir()) / f"wcos-pc-queue-{key}.lock"
     if lock_path.is_symlink():
         raise ValueError(f"invalid queue lock: symlink refused ({lock_path})")
-    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(lock_path), flags, 0o600)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
@@ -215,7 +223,7 @@ def sanitize_cell(value, field):
 
 
 def cmd_status(args):
-    qpath = pathlib.Path(args.queue)
+    qpath = _assert_safe_path(args.queue, "queue")
     now = parse_now(args.now)
     _, _, rows = parse_queue_table(_read_regular_text(qpath, "queue"))
     data = {
@@ -239,7 +247,7 @@ def cmd_status(args):
 
 
 def cmd_check(args):
-    qpath = pathlib.Path(args.queue)
+    qpath = _assert_safe_path(args.queue, "queue")
     now = parse_now(args.now)
     _, _, rows = parse_queue_table(_read_regular_text(qpath, "queue"))
     if rows:
@@ -251,7 +259,7 @@ def cmd_check(args):
 
 
 def cmd_claim(args):
-    qpath = pathlib.Path(args.queue)
+    qpath = _assert_safe_path(args.queue, "queue")
     now = parse_now(args.now)
     team = sanitize_cell(args.team, "team")
     job = sanitize_cell(args.job, "job")
@@ -274,7 +282,7 @@ def cmd_claim(args):
 
 
 def cmd_release(args):
-    qpath = pathlib.Path(args.queue)
+    qpath = _assert_safe_path(args.queue, "queue")
     team = sanitize_cell(args.team, "team")
     with queue_lock(qpath):
         text = _read_regular_text(qpath, "queue")
@@ -296,7 +304,7 @@ def cmd_release(args):
 
 def sha256_file(path):
     p = _assert_safe_path(path, "bundle")
-    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(str(p), flags)
     except OSError as exc:
@@ -325,7 +333,7 @@ def cmd_prepare(args):
     team = sanitize_cell(args.team, "team").lower()
     job = sanitize_cell(args.job, "job")
     now = parse_now(args.now)
-    if not args.rev or args.rev.startswith("-") or ".." in args.rev or any(c.isspace() or ord(c) < 32 for c in args.rev):
+    if not args.rev or len(args.rev) > 256 or args.rev.startswith("-") or ".." in args.rev or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in args.rev):
         print(f"pc-queue: invalid revision {args.rev!r}", file=sys.stderr)
         return 2
 
@@ -339,7 +347,7 @@ def cmd_prepare(args):
     sha = rev_p.stdout.strip()
     s12 = sha[:12]
 
-    out_dir = _assert_safe_path(args.out_dir, "out-dir") if args.out_dir else (repo / "testing" / "results" / "pc-jobs" / s12)
+    out_dir = _assert_safe_path(args.out_dir, "out-dir") if args.out_dir is not None else (repo / "testing" / "results" / "pc-jobs" / s12)
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not args.out_dir:
         ig = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", str(out_dir / "x")])
@@ -412,7 +420,7 @@ def cmd_record(args):
     ):
         print(f"pc-queue: manifest lacks required string fields ('commit'/'short_sha'/'team'/'job'): {mpath}", file=sys.stderr)
         return 2
-    if args.results_dir:
+    if args.results_dir is not None:
         rdir = _assert_safe_path(args.results_dir, "results-dir")
         if not rdir.is_dir():
             # Warning only: results are sometimes copied back after record runs, so keep exit codes unchanged.
@@ -525,7 +533,7 @@ def main(argv=None):
     except FileNotFoundError as e:
         print(f"pc-queue: file not found: {e.filename}", file=sys.stderr)
         return 2
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         # malformed queue table, missing table header, invalid cell, bad --now, bad manifest fields
         print(f"pc-queue: {e}", file=sys.stderr)
         return 2

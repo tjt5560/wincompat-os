@@ -148,10 +148,14 @@ def _validate_git_ref(ref: str, label: str) -> str:
     return ref
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
 def _validate_root(root: str | None) -> str | None:
     if root is None:
         return None
-    if not root or "\x00" in root:
+    if not root or "\x00" in root or _has_control_chars(root):
         raise RuntimeError(f"invalid repo root: {root!r}")
     parts = root.replace("\\", "/").split("/")
     if ".." in parts:
