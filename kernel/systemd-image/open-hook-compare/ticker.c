@@ -3,18 +3,26 @@
  * the other only sleeps and reads the clock. Prints each one's longest gap, so a freeze shows up as a long gap. */
 #include <windows.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #define TICKER_DEFAULT_SECONDS 5UL
 #define TICKER_MAX_SECONDS 3600UL
+#define TICKER_MAX_ARG_LEN 16U
 #define TICKER_ERR_SENTINEL 0xffffffffUL
 
 static ULONGLONG end;
 
 static int parse_seconds(const char *s, unsigned long *out)
 {
-    if (!s || !s[0] || s[0] < '0' || s[0] > '9') return -1;
+    if (!out || !s || !s[0]) return -1;
+    size_t len = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < '0' || *p > '9') return -1;
+        len++;
+        if (len > TICKER_MAX_ARG_LEN) return -1;
+    }
     errno = 0;
     char *ep = NULL;
     unsigned long v = strtoul(s, &ep, 10);
@@ -46,27 +54,38 @@ static DWORD WINAPI tick(void *server)
 
 int main(int argc, char **argv)
 {
-    DWORD id, asks = TICKER_ERR_SENTINEL, sleeps;
+    DWORD id = 0, asks = TICKER_ERR_SENTINEL, sleeps;
     unsigned long seconds = TICKER_DEFAULT_SECONDS;
+    if (!argv || argc < 0) {
+        fprintf(stderr, "usage: ticker.exe [SECONDS (1..%lu)]\n", TICKER_MAX_SECONDS);
+        return 2;
+    }
     if (argc > 2) {
         fprintf(stderr, "usage: ticker.exe [SECONDS (1..%lu)]\n", TICKER_MAX_SECONDS);
         return 2;
     }
-    if (argc == 2 && parse_seconds(argv[1], &seconds) != 0) {
+    if (argc == 2 && (!argv[1] || parse_seconds(argv[1], &seconds) != 0)) {
         fprintf(stderr, "ticker: invalid SECONDS (expected 1..%lu)\n", TICKER_MAX_SECONDS);
         return 2;
     }
-    end = GetTickCount64() + 1000ULL * (ULONGLONG)seconds;
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG dur = 1000ULL * (ULONGLONG)seconds;
+    end = (now <= ULLONG_MAX - dur) ? (now + dur) : ULLONG_MAX;
     printf("TICK READY\n");
     fflush(stdout);
     HANDLE t = CreateThread(NULL, 0, tick, &id, 0, &id);
-    if (!t) return 1;
+    if (!t) {
+        fprintf(stderr, "ticker: CreateThread failed\n");
+        return 1;
+    }
     sleeps = tick(NULL);
     if (WaitForSingleObject(t, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeThread(t, &asks)) {
+        fprintf(stderr, "ticker: worker thread failed\n");
         CloseHandle(t);
         return 1;
     }
     CloseHandle(t);
-    printf("TICK DONE server_gap_ms=%lu plain_gap_ms=%lu\n", asks, sleeps);
+    printf("TICK DONE server_gap_ms=%lu plain_gap_ms=%lu\n",
+           (unsigned long)asks, (unsigned long)sleeps);
     return asks == TICKER_ERR_SENTINEL;
 }

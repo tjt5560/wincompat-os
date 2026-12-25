@@ -24,6 +24,8 @@
 #define MAXF 64
 #define HOLD_MS 2000
 #define MAX_PATH_LEN 511
+#define MAX_ARGC 256
+#define MAX_ARG_LEN 4096
 static char names[MAXF][512];
 static unsigned counts[MAXF], nfiles;
 
@@ -31,6 +33,17 @@ static void die(const char *what)
 {
     fprintf(stderr, "open_hook: %s: %s\n", what, strerror(errno));
     exit(100);
+}
+
+static int is_whitespace_only(const char *s)
+{
+    if (!s || !s[0]) return 1;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != '\v' && *p != '\f') {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static int has_control_chars(const char *s)
@@ -85,8 +98,8 @@ static int has_symlink_ancestor(const char *path)
 
 static int validate_safe_path(const char *label, const char *path, int expect_dir)
 {
-    if (!path || !path[0]) {
-        fprintf(stderr, "open_hook: %s path must not be empty\n", label);
+    if (!path || !path[0] || is_whitespace_only(path)) {
+        fprintf(stderr, "open_hook: %s path must not be empty or whitespace\n", label);
         return -1;
     }
     if (strlen(path) > MAX_PATH_LEN) {
@@ -133,17 +146,25 @@ static int validate_safe_path(const char *label, const char *path, int expect_di
             fprintf(stderr, "open_hook: %s must be a regular file: %s\n", label, path);
             return -1;
         }
+        if (access(path, X_OK) != 0) {
+            fprintf(stderr, "open_hook: %s must be executable: %s\n", label, path);
+            return -1;
+        }
     }
     return 0;
 }
 
 static void note(const char *path)
 {
-    if (!path || !path[0]) return;
+    if (!path || !path[0] || has_control_chars(path)) return;
     unsigned i;
     for (i = 0; i < nfiles && strcmp(names[i], path); i++) ;
     if (i == MAXF) return;
-    if (i == nfiles) snprintf(names[nfiles++], sizeof names[0], "%s", path);
+    if (i == nfiles) {
+        int w = snprintf(names[nfiles], sizeof names[0], "%s", path);
+        if (w < 0 || (size_t)w >= sizeof names[0]) return;
+        nfiles++;
+    }
     if (counts[i] < UINT_MAX) counts[i]++;
 }
 
@@ -160,7 +181,11 @@ static long ms_since(const struct timespec *a)
 static void allow(int fan, int fd)
 {
     struct fanotify_response r = { .fd = fd, .response = FAN_ALLOW };
-    if (write(fan, &r, sizeof r) != sizeof r) die("response");
+    ssize_t wr;
+    do {
+        wr = write(fan, &r, sizeof r);
+    } while (wr < 0 && errno == EINTR);
+    if (wr != (ssize_t)sizeof r) die("response");
     close(fd);
 }
 
@@ -172,8 +197,19 @@ int main(int argc, char **argv)
     long held_ms = -1;
     pid_t child;
 
-    if (argc < 4) {
+    umask(077);
+    if (!argv || argc < 4 || argc > MAX_ARGC) {
         fprintf(stderr, "usage: open_hook none|exec|open|hold DIR COMMAND...\n");
+        return 2;
+    }
+    for (int i = 1; i < argc; i++) {
+        if (!argv[i] || strlen(argv[i]) > MAX_ARG_LEN) {
+            fprintf(stderr, "open_hook: invalid or oversized argument at index %d\n", i);
+            return 2;
+        }
+    }
+    if (has_control_chars(argv[1])) {
+        fprintf(stderr, "open_hook: bad mode\n");
         return 2;
     }
     int exec_mode = !strcmp(argv[1], "exec"), hold_mode = !strcmp(argv[1], "hold"),
@@ -187,12 +223,13 @@ int main(int argc, char **argv)
 
     size_t dirlen = strlen(argv[2]);
     if (exec_mode || open_mode) {
-        fan = fanotify_init(FAN_CLASS_CONTENT | FAN_CLOEXEC | FAN_NONBLOCK, O_RDONLY | O_CLOEXEC | O_LARGEFILE);
+        fan = fanotify_init(FAN_CLASS_CONTENT | FAN_CLOEXEC | FAN_NONBLOCK,
+                            O_RDONLY | O_CLOEXEC | O_LARGEFILE | O_NOCTTY | O_NONBLOCK);
         if (fan < 0) die("fanotify_init");
         if (fanotify_mark(fan, FAN_MARK_ADD | FAN_MARK_FILESYSTEM, exec_mode ? FAN_OPEN_EXEC_PERM : FAN_OPEN_PERM,
                           AT_FDCWD, argv[2]) < 0) die("fanotify_mark");
     }
-    clock_gettime(CLOCK_MONOTONIC, &a);
+    if (clock_gettime(CLOCK_MONOTONIC, &a) != 0) die("clock_gettime");
     child = fork();
     if (child < 0) die("fork");
     if (child == 0) { execv(argv[3], argv + 3); _exit(127); }
@@ -223,18 +260,24 @@ int main(int argc, char **argv)
                 if (pread(m->fd, magic, 2, 0) == 2 && magic[0] == 'M' && magic[1] == 'Z') {
                     if (pe < ULONG_MAX) pe++;
                 }
-                snprintf(link, sizeof link, "/proc/self/fd/%d", m->fd);
+                int lr = snprintf(link, sizeof link, "/proc/self/fd/%d", m->fd);
                 int hold = 0;
-                ssize_t l = readlink(link, path, sizeof path - 1);
-                if (l > 0) {
-                    path[l] = 0;
-                    if (!strncmp(path, argv[2], dirlen) && path[dirlen] == '/') {
-                        note(path);
-                        hold = hold_mode && held < 0 && held_ms < 0 && !strcmp(path + dirlen, "/childstart.dll");
+                if (lr > 0 && (size_t)lr < sizeof link) {
+                    ssize_t l = readlink(link, path, sizeof path - 1);
+                    if (l > 0 && (size_t)l < sizeof path) {
+                        path[l] = 0;
+                        if (!strncmp(path, argv[2], dirlen) && path[dirlen] == '/') {
+                            note(path);
+                            hold = hold_mode && held < 0 && held_ms < 0 && !strcmp(path + dirlen, "/childstart.dll");
+                        }
                     }
                 }
-                if (hold) { held = m->fd; clock_gettime(CLOCK_MONOTONIC, &h); }
-                else allow(fan, m->fd);
+                if (hold) {
+                    held = m->fd;
+                    if (clock_gettime(CLOCK_MONOTONIC, &h) != 0) die("clock_gettime");
+                } else {
+                    allow(fan, m->fd);
+                }
             }
         }
         pid_t w = waitpid(child, &rc, WNOHANG);
