@@ -9,15 +9,67 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" d="$2"
+  local probe="$d"
+  while [ ! -e "$probe" ]; do
+    local next_p
+    next_p="$(dirname -- "$probe")"
+    [ "$next_p" = "$probe" ] && break
+    probe="$next_p"
+  done
+  if [ -d "$probe" ]; then
+    if ! python3 -c '
+import os, stat, sys
+p = sys.argv[1]
+st = os.stat(p)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    vfs = os.statvfs(p)
+    if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+' "$probe" 2>/dev/null; then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$probe")" >&2
+      exit 2
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -e "$p" ]; then
+    if [ ! -r "$p" ] || ! python3 -c '
+import os, stat, sys
+st = os.stat(sys.argv[1])
+if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+' "$p" 2>/dev/null; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -28,7 +80,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -37,16 +89,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -56,7 +108,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -68,7 +120,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -82,9 +134,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 if [ "${QEMU_LOG+set}" = "set" ]; then LOG="$QEMU_LOG"; else LOG="$WORK/pstore-test.log"; fi
 _reject_unsafe_path "QEMU_LOG" "$LOG"
 if [ -L "$LOG" ] || [ -p "$LOG" ] || [ -d "$LOG" ]; then
-  echo "error: refusing non-regular QEMU_LOG target: $LOG" >&2
+  echo "error: refusing non-regular QEMU_LOG target: $(_scrub_path "$LOG")" >&2
   exit 2
 fi
+_reject_unsafe_path "WORK" "$WORK"
+_reject_unsafe_path "QEMU_LOG.lock" "$LOG.lock"
+_reject_readonly_dir "QEMU_LOG" "$(dirname "$LOG")"
+_reject_readonly_dir "WORK" "$WORK"
 [ -e "$WORK/wcos-systemd.img" ] || "$HERE/build-image.sh" || exit 1
 mkdir -p "$(dirname "$LOG")" "$WORK"
 if command -v flock >/dev/null 2>&1; then

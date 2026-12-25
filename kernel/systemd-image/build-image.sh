@@ -28,15 +28,69 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" d="$2"
+  local probe="$d"
+  while [ ! -e "$probe" ]; do
+    local next_p
+    next_p="$(dirname -- "$probe")"
+    [ "$next_p" = "$probe" ] && break
+    probe="$next_p"
+  done
+  if [ -d "$probe" ]; then
+    if ! python3 -c '
+import os, stat, sys
+p = sys.argv[1]
+st = os.stat(p)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    vfs = os.statvfs(p)
+    if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+' "$probe" 2>/dev/null; then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$probe")" >&2
+      exit 2
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -e "$p" ]; then
+    if [ ! -r "$p" ] || ! python3 -c '
+import os, stat, sys
+st = os.stat(sys.argv[1])
+if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+' "$p" 2>/dev/null; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -47,7 +101,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -56,16 +110,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing unsafe virtual system path in ${label}: $p" >&2
+      echo "error: refusing unsafe virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -75,7 +129,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -87,7 +141,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing unsafe resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -215,7 +269,7 @@ while [ $# -gt 0 ]; do
     -h|--help)
       usage; exit 0 ;;
     *)
-      echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+      echo "error: unknown argument: $(_scrub_path "$1")" >&2; usage >&2; exit 2 ;;
   esac
 done
 if [ -n "$GPU_SYSEXT_ABI_SHA256" ] && ! [[ "$GPU_SYSEXT_ABI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
@@ -278,7 +332,7 @@ ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-$DEF_ROOT_MB}"; DATA_MB="${DATA_MB:
 for _mb_pair in "ESP_MB:$ESP_MB" "ROOT_MB:$ROOT_MB" "DATA_MB:$DATA_MB"; do
   _ml="${_mb_pair%%:*}"; _mv="${_mb_pair#*:}"
   if ! [[ "$_mv" =~ ^[1-9][0-9]*$ ]]; then
-    echo "error: $_ml must be a positive integer (got '$_mv')" >&2; exit 2
+    echo "error: $_ml must be a positive integer (got '$(_scrub_path "$_mv")')" >&2; exit 2
   fi
 done
 # Fixed GPT partition UUIDs: the loader entry uses root=PARTUUID=, fstab uses both, DN-0006 uses DATA_UUID.
@@ -330,7 +384,8 @@ SYSEXT_VERIFIER="$ROOT/kernel/sysext/verify-gpu-sysext.py"
 
 verify_gpu_sysext() {
   local raw="$1"
-  [ ! -L "$raw" ] && [ ! -p "$raw" ] && [ -f "$raw" ] || { echo "error: GPU sysext not found or non-regular: $raw" >&2; exit 2; }
+  [ ! -L "$raw" ] && [ ! -p "$raw" ] && [ -f "$raw" ] || { echo "error: GPU sysext not found or non-regular: $(_scrub_path "$raw")" >&2; exit 2; }
+  _reject_unreadable_file "GPU sysext" "$raw"
   case "$raw" in
     *.raw) ;;
     *) echo "error: GPU sysext must be a .raw image: $raw" >&2; exit 2 ;;
@@ -345,7 +400,8 @@ verify_gpu_sysext() {
       abi_f="$ROOT/kernel/boot/work/MODULES_ABI.sha256"
     fi
     if [ -n "$abi_f" ]; then
-      [ ! -L "$abi_f" ] && [ ! -p "$abi_f" ] && [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found or non-regular: $abi_f" >&2; exit 2; }
+      [ ! -L "$abi_f" ] && [ ! -p "$abi_f" ] && [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found or non-regular: $(_scrub_path "$abi_f")" >&2; exit 2; }
+      _reject_unreadable_file "GPU sysext ABI file" "$abi_f"
       local fsize first_tok
       fsize=$(stat -c %s "$abi_f")
       first_tok=$(head -c 256 "$abi_f" | awk 'NR==1 {print $1; exit}')
@@ -372,7 +428,8 @@ if [ -n "$GPU_SYSEXT" ]; then
 fi
 
 if [ -n "$STAGE_SYSEXT_ONLY" ]; then
-  [ -d "$STAGE_SYSEXT_ONLY" ] || { echo "error: stage rootfs directory not found: $STAGE_SYSEXT_ONLY" >&2; exit 2; }
+  [ -d "$STAGE_SYSEXT_ONLY" ] || { echo "error: stage rootfs directory not found: $(_scrub_path "$STAGE_SYSEXT_ONLY")" >&2; exit 2; }
+  _reject_readonly_dir "stage rootfs" "$STAGE_SYSEXT_ONLY"
   install -d -m 0755 "$STAGE_SYSEXT_ONLY/var/lib/extensions"     "$STAGE_SYSEXT_ONLY/etc/systemd/system/sysinit.target.wants"
   install -m 0644 "$GPU_SYSEXT" "$STAGE_SYSEXT_ONLY/var/lib/extensions/$(basename "$GPU_SYSEXT")"
   ln -sfn /usr/lib/systemd/system/systemd-sysext.service     "$STAGE_SYSEXT_ONLY/etc/systemd/system/sysinit.target.wants/systemd-sysext.service"
@@ -425,7 +482,8 @@ if [ -n "$STAGE_HARDWARE_MODULES_ONLY" ]; then
       echo "error: unsafe stage rootfs path: $STAGE_HARDWARE_MODULES_ONLY" >&2; exit 2 ;;
   esac
   [ ! -L "$STAGE_HARDWARE_MODULES_ONLY" ] || { echo "error: symlink stage rootfs refused: $STAGE_HARDWARE_MODULES_ONLY" >&2; exit 2; }
-  [ -d "$STAGE_HARDWARE_MODULES_ONLY" ] || { echo "error: stage rootfs directory not found: $STAGE_HARDWARE_MODULES_ONLY" >&2; exit 2; }
+  [ -d "$STAGE_HARDWARE_MODULES_ONLY" ] || { echo "error: stage rootfs directory not found: $(_scrub_path "$STAGE_HARDWARE_MODULES_ONLY")" >&2; exit 2; }
+  _reject_readonly_dir "stage rootfs" "$STAGE_HARDWARE_MODULES_ONLY"
   install -d -m 0755 "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER"     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/udev/rules.d"
   cp -a "$HARDWARE_MODULES_DIR/lib/modules/$HW_MODULES_KVER/."     "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER/"
   chmod -R u=rwX,go=rX "$STAGE_HARDWARE_MODULES_ONLY/usr/lib/modules/$HW_MODULES_KVER"
@@ -446,6 +504,7 @@ if [ -n "$FIRMWARE_DIR" ]; then
 fi
 
 if [ -n "$STAGE_FIRMWARE_ONLY" ]; then
+  _reject_readonly_dir "stage rootfs" "$STAGE_FIRMWARE_ONLY"
   python3 "$HERE/stage_firmware.py" stage --firmware-dir "$FIRMWARE_DIR" --rootfs "$STAGE_FIRMWARE_ONLY"
   exit $?
 fi
@@ -462,7 +521,8 @@ stage_hw_report_into_rootfs() {
     echo "error: symlink stage rootfs refused: $dst" >&2
     return 2
   fi
-  [ -d "$dst" ] || { echo "error: stage rootfs directory not found: $dst" >&2; return 2; }
+  [ -d "$dst" ] || { echo "error: stage rootfs directory not found: $(_scrub_path "$dst")" >&2; return 2; }
+  if [ "$use_sudo" -eq 0 ]; then _reject_readonly_dir "stage rootfs" "$dst"; fi
   for p in "$dst/usr" "$dst/usr/bin" "$dst/usr/libexec" "$dst/usr/libexec/wcos"; do
     if [ -L "$p" ]; then
       echo "error: symlink destination refused in rootfs: $p" >&2
@@ -503,7 +563,8 @@ stage_system_check_into_rootfs() {
     echo "error: symlink stage rootfs refused: $dst" >&2
     return 2
   fi
-  [ -d "$dst" ] || { echo "error: stage rootfs directory not found: $dst" >&2; return 2; }
+  [ -d "$dst" ] || { echo "error: stage rootfs directory not found: $(_scrub_path "$dst")" >&2; return 2; }
+  if [ "$use_sudo" -eq 0 ]; then _reject_readonly_dir "stage rootfs" "$dst"; fi
   for p in "$dst/usr" "$dst/usr/bin" "$dst/usr/libexec" "$dst/usr/libexec/wcos" "$dst/usr/share" "$dst/usr/share/applications" "$dst/etc" "$dst/etc/skel" "$dst/etc/skel/Desktop"; do
     if [ -L "$p" ]; then
       echo "error: symlink destination refused in rootfs: $p" >&2
@@ -557,7 +618,7 @@ fi
 MISSING=()
 for t in "${NEED[@]}"; do command -v "$t" >/dev/null 2>&1 || MISSING+=("$t"); done
 if [ "$DRY_RUN" = 0 ] && [ "${#MISSING[@]}" -gt 0 ]; then
-  echo "error: missing image build tools: ${MISSING[*]}" >&2
+  echo "error: missing image build tools: $(IFS=' '; echo "${MISSING[*]}")" >&2
   echo "hint (Debian): apt-get install sudo mmdebstrap e2fsprogs python3 binutils-mingw-w64-x86-64 binutils-mingw-w64-i686" >&2
   exit 1
 fi
