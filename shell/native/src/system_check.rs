@@ -87,15 +87,15 @@ fn validate_safe_local_path(path: &Path, label: &str) -> Result<String, String> 
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
         if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
-            return Err(format!("refusing system path for {label}: {s}"));
+            return Err(format!("refusing system path for {label}"));
         }
     }
     if has_symlink_ancestor(path) {
-        return Err(format!("refusing symlinked ancestor for {label}: {s}"));
+        return Err(format!("refusing symlinked ancestor for {label}"));
     }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
-            return Err(format!("refusing symlink for {label}: {s}"));
+            return Err(format!("refusing symlink for {label}"));
         }
     }
     Ok(s.to_string())
@@ -311,6 +311,42 @@ pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, S
 
 /// Safely read and parse a local `report.json` file (refuses symlinks, non-regular files,
 /// traversal, `/dev|/proc|/sys`, and oversized files).
+/// Check whether a USB/local System Check report directory is writable without leaving partial files.
+pub fn check_report_dir_writable(dir: &Path) -> Result<(), &'static str> {
+    if validate_safe_local_path(dir, "report directory").is_err() {
+        return Err("Report directory is not a safe local folder. Falling back to Desktop or /tmp.");
+    }
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return Err("Report directory is not available. Falling back to Desktop or /tmp.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Report directory is not a safe local folder. Falling back to Desktop or /tmp.");
+    }
+    const O_NOFOLLOW_LOCAL: i32 = 0x20000;
+    const O_CLOEXEC_LOCAL: i32 = 0x80000;
+    const O_NOCTTY_LOCAL: i32 = 0x100;
+    let probe = dir.join(format!(".wcos-syscheck-probe.{}", std::process::id()));
+    let _ = fs::remove_file(&probe);
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW_LOCAL | O_CLOEXEC_LOCAL | O_NOCTTY_LOCAL)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) if e.raw_os_error() == Some(30) => {
+            Err("That USB drive is read-only. Saving your System Check report to Desktop or /tmp instead.")
+        }
+        Err(_) => {
+            Err("That folder is not writable. Saving your System Check report to Desktop or /tmp instead.")
+        }
+    }
+}
+
 pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> {
     let _ = validate_safe_local_path(path, "report file")?;
     let meta = fs::symlink_metadata(path).map_err(|_| "report file unreadable".to_string())?;
@@ -713,5 +749,24 @@ mod tests {
             assert!(w >= 1 && w <= lw, "width {w} exceeded {lw}");
             assert!(h >= 1 && h <= wa.height, "height {h} exceeded work area {}", wa.height);
         }
+    }
+
+    #[test]
+    fn baremetal_readonly_usb_report_dir_and_oversized_nul_paths_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let huge = format!("/tmp/{}", "a".repeat(MAX_SYSTEM_CHECK_PATH_BYTES + 32));
+        assert!(load_report_from_path(Path::new(&huge)).is_err());
+        assert!(load_report_from_path(Path::new("/tmp/bad\0report.json")).is_err());
+
+        let dir = std::env::temp_dir().join(format!("wcos-syscheck-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(check_report_dir_writable(&dir).is_ok());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let msg = check_report_dir_writable(&dir).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(msg.contains("Desktop or /tmp"));
+        assert!(!msg.contains("wcos-syscheck-ro"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

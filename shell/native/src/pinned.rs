@@ -139,6 +139,76 @@ pub fn button_label(label: &str, vertical: bool) -> String {
     }
 }
 
+/// TOCTOU-safe read of a local pinned-apps file (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`
+/// + `fmeta` regular-file and size checks). Falls back to `default_pinned_ids()` on any error.
+#[allow(dead_code)]
+pub fn load_pinned_from_file(path: &std::path::Path) -> Vec<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw_path) = path.to_str() else {
+        return default_pinned_ids();
+    };
+    if !path.is_absolute()
+        || raw_path.len() > 4096
+        || raw_path.contains('\0')
+        || raw_path.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return default_pinned_ids();
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return default_pinned_ids();
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return default_pinned_ids();
+    };
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() as usize > MAX_PINNED_INPUT_BYTES
+    {
+        return default_pinned_ids();
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return default_pinned_ids();
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return default_pinned_ids();
+    };
+    if !fmeta.is_file() || fmeta.len() as usize > MAX_PINNED_INPUT_BYTES {
+        return default_pinned_ids();
+    }
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_PINNED_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_PINNED_INPUT_BYTES
+    {
+        return default_pinned_ids();
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return default_pinned_ids();
+    };
+    parse_pinned_ids(&text).unwrap_or_else(default_pinned_ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +316,29 @@ mod tests {
             .collect();
         let inst: Vec<(String, String)> = ids.iter().map(|id| (id.clone(), "App".into())).collect();
         assert_eq!(resolve_pinned(&ids, &inst).len(), MAX_PINNED_APPS);
+    }
+
+    #[test]
+    fn baremetal_load_pinned_from_file_toctou_readonly_and_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            load_pinned_from_file(std::path::Path::new("/tmp/bad\0pinned.conf")),
+            default_pinned_ids()
+        );
+        let dir = std::env::temp_dir().join(format!("wcos-pinned-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("pinned.conf");
+        std::fs::write(&f, "wcos-explorer.desktop, calc.desktop").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let loaded = load_pinned_from_file(&f);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(loaded, vec!["wcos-explorer.desktop", "calc.desktop"]);
+
+        let link = dir.join("link.conf");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert_eq!(load_pinned_from_file(&link), default_pinned_ids());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -465,4 +465,24 @@ mod tests {
             Err(WallpaperError::InvalidChars)
         );
     }
+
+    #[test]
+    fn baremetal_wallpaper_readonly_usb_oversized_and_nul_path_handling() {
+        use std::os::unix::fs::PermissionsExt;
+        let huge = format!("/tmp/{}.png", "a".repeat(4200));
+        assert!(validate_custom_path(&huge).is_err());
+        assert!(validate_custom_path("/tmp/bad\0wall.png").is_err());
+
+        let dir = std::env::temp_dir().join(format!("wcos-wp-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("aurora.png");
+        fs::write(&png, &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]).unwrap();
+        fs::set_permissions(&png, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = validate_custom_path(png.to_str().unwrap());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(res.is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

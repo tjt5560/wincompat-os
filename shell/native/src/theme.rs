@@ -688,4 +688,29 @@ mod tests {
             ));
         }
     }
+
+    #[test]
+    fn baremetal_theme_pack_oversized_nul_and_readonly_usb_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let huge = format!("/tmp/{}.json", "a".repeat(4200));
+        assert!(matches!(
+            load_community_theme_pack(Path::new(&huge), Theme::Aurora),
+            ThemePackLoad::Rejected { kept: Theme::Aurora, .. }
+        ));
+        assert!(matches!(
+            load_community_theme_pack(Path::new("/tmp/bad\0theme.json"), Theme::Aurora),
+            ThemePackLoad::Rejected { kept: Theme::Aurora, .. }
+        ));
+        let dir = std::env::temp_dir().join(format!("wcos-theme-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty.json");
+        fs::write(&empty, b"").unwrap();
+        fs::set_permissions(&empty, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = load_community_theme_pack(&empty, Theme::Aurora);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(res, ThemePackLoad::Rejected { kept: Theme::Aurora, .. }));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
