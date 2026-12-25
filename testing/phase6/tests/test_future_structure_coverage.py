@@ -383,6 +383,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.center-status-ab-slot-receipts-and-hook-strict-boundary-contract-unit",
         "shell.events-geometry-notice-and-ready-boundary-contract-unit",
         "testing.guest-corpus-data-desktop-and-window-boundary-contract-unit",
+        "compat.controller-metadata-feedback-and-compat-center-strict-boundary-contract-unit",
         "shell.native.audio-mixer-night-light-privacy-tray-and-quick-settings-parity-contract-unit",
         "shell.native.productivity-tools-privacy-and-a11y-parity-contract-unit",
         "kernel.systemd-image.ab-slot-and-rollback-state-machine-parity-contract-unit",

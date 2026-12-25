@@ -5214,3 +5214,12 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+[[test]]
+name = "compat.controller-metadata-feedback-and-compat-center-strict-boundary-contract-unit"
+description = "Compat controller_launch, desktop_metadata, feedback_triage, and gen_compat_center strict boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_controller_metadata_feedback_and_compat_center_strict_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
