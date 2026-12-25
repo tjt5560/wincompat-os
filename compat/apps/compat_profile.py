@@ -65,24 +65,47 @@ def validate_app_id(app_id: str) -> str:
     return app_id
 
 
-def _assert_safe_dir(path: Path) -> Path:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _check_safe_path_common(path: Path, kind: str) -> Path:
+    if ".." in path.parts:
+        raise ProfileError(f"refusing parent traversal in {kind}: {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                 raise ProfileError(f"forbidden system path: {path}")
+    cur = Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ProfileError(f"refusing symlinked ancestor: {anc}")
     if path.is_symlink():
-        raise ProfileError(f"refusing symlink directory: {path}")
+        raise ProfileError(f"refusing symlink {kind}: {path}")
     return path
+
+
+def _assert_safe_dir(path: Path) -> Path:
+    return _check_safe_path_common(path, "directory")
 
 
 def _assert_safe_file(path: Path) -> Path:
-    for candidate in (str(path), str(path.resolve(strict=False))):
-        for prefix in FORBIDDEN_PATH_PREFIXES:
-            if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise ProfileError(f"forbidden system path: {path}")
-    if path.is_symlink():
-        raise ProfileError(f"refusing symlink file: {path}")
-    return path
+    return _check_safe_path_common(path, "file")
 
 
 def default_profile(app_id: str) -> dict[str, Any]:
@@ -192,7 +215,10 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
     target = profile_path(profiles_dir, app_id)
     if not target.exists():
         return default_profile(app_id)
-    fd = os.open(str(target), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(
+        str(target),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -200,11 +226,17 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
         if st.st_size > MAX_PROFILE_BYTES:
             raise ProfileError(f"profile exceeds {MAX_PROFILE_BYTES} bytes: {target}")
         raw = os.read(fd, MAX_PROFILE_BYTES + 1).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ProfileError(f"invalid UTF-8 in {target}: {exc}") from exc
     finally:
         os.close(fd)
     try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
+        parsed = json.loads(
+            raw,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_strict_json_pairs,
+        )
+    except ValueError as exc:
         raise ProfileError(f"malformed JSON in {target}: {exc}") from exc
     validated = validate_profile(parsed)
     if validated["app_id"] != app_id:

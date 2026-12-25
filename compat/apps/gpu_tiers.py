@@ -260,6 +260,24 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
     Raises ValueError or OSError fail-closed on symlinks, non-regular files, oversized
     files, or invalid JSON structure.
     """
+    p = pathlib.Path(os.fspath(path))
+    if ".." in p.parts:
+        raise ValueError(f"{path}: refusing parent traversal")
+    for cand in (str(p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
+        for pref in ("/dev", "/proc", "/sys"):
+            if cand == pref or cand.startswith(pref + "/"):
+                raise ValueError(f"{path}: refusing system path")
+    cur = pathlib.Path(os.path.abspath(str(p)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{path}: refusing symlinked ancestor {anc}")
+
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(os.fspath(path), flags)
     try:
@@ -281,9 +299,24 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
     finally:
         os.close(fd)
 
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"disallowed JSON constant: {tok}")
+
+    def _strict_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
     try:
-        doc = json.loads(b"".join(chunks).decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        doc = json.loads(
+            b"".join(chunks).decode("utf-8"),
+            parse_constant=_reject_const,
+            object_pairs_hook=_strict_pairs,
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"{path}: corrupt hwcheck JSON: {exc}") from exc
 
     if not isinstance(doc, dict) or not isinstance(doc.get("gpus"), dict):

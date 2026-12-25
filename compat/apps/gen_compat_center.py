@@ -26,7 +26,7 @@ Status mapping (honest: an app is only "Works" if its recorded status says it pa
   not-run, skip, no-check   -> Not tested yet
   anything else             -> Not tested yet (unrecognised status), shown with the raw status
 """
-import argparse, difflib, importlib.util, json, os, pathlib, re, sys, tomllib
+import argparse, difflib, importlib.util, json, os, pathlib, re, stat, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "compat/apps/corpus.toml"
@@ -289,10 +289,75 @@ def desktop_data(corpus):
     return json.dumps(payload, indent=1, ensure_ascii=False) + "\n"
 
 
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_MAX_IO_BYTES = 4 * 1024 * 1024
+
+
+def _assert_safe_fs_path(path: pathlib.Path, label: str) -> pathlib.Path:
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    return path
+
+
+def _read_safe_text(path: pathlib.Path, label: str, max_bytes: int = _MAX_IO_BYTES) -> str:
+    _assert_safe_fs_path(path, label)
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    return raw.decode("utf-8")
+
+
+def _atomic_write_text(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+    _assert_safe_fs_path(path, "output")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def stale(path, text):
     """True if the file differs from what corpus.toml gives, after saying how."""
     try:
-        have = path.read_text()
+        have = _read_safe_text(pathlib.Path(path), "check-target")
     except FileNotFoundError:
         print(f"compat-center: STALE: {path} does not exist; run gen_compat_center.py --write", file=sys.stderr)
         return True
@@ -315,7 +380,11 @@ def main(argv=None):
     g.add_argument("--write", action="store_true", help="write the generated files")
     g.add_argument("--check", action="store_true", help="exit 1 if a file differs from what would be generated")
     a = ap.parse_args(argv)
-    corpus = tomllib.loads(pathlib.Path(a.corpus).read_text())
+    try:
+        corpus = tomllib.loads(_read_safe_text(pathlib.Path(a.corpus), "corpus.toml"))
+    except (OSError, ValueError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        print(f"compat-center: ERROR: invalid corpus: {exc}", file=sys.stderr)
+        return 2
     both = not (a.out or a.data)
     files = []
     if both or a.out:
@@ -324,10 +393,18 @@ def main(argv=None):
     if both or a.data:
         files.append((pathlib.Path(a.data or DATA), desktop_data(corpus)))
     if a.check:
-        return 1 if any([stale(p, text) for p, text in files]) else 0
+        try:
+            return 1 if any([stale(p, text) for p, text in files]) else 0
+        except (OSError, ValueError) as exc:
+            print(f"compat-center: ERROR: {exc}", file=sys.stderr)
+            return 2
     for p, text in files:
         if a.write:
-            p.write_text(text)
+            try:
+                _atomic_write_text(p, text, mode=0o644)
+            except (OSError, ValueError) as exc:
+                print(f"compat-center: ERROR: {exc}", file=sys.stderr)
+                return 2
             print(f"compat-center: wrote {p}")
         elif p != DATA:
             sys.stdout.write(text)

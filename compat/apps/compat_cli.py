@@ -74,11 +74,40 @@ def format_plain_error(exc: Exception) -> str:
     return "Could not complete that request. Check the arguments and file path, then try again."
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if cand == prefix or cand.startswith(prefix + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+
+
 def _check_safe_regular_file(path: pathlib.Path, label: str) -> None:
-    s = str(path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if s == prefix or s.startswith(prefix + "/"):
-            raise ValueError(f"{label}: refusing system path {path}")
+    _assert_safe_path_no_symlinks(path, label)
     st = os.lstat(str(path))
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {path}")
@@ -107,12 +136,22 @@ def _sha256_regular_file(path: pathlib.Path) -> str:
 
 def _load_compat_center(cc_path: pathlib.Path = DEFAULT_COMPAT_CENTER) -> list[dict[str, Any]]:
     _check_safe_regular_file(cc_path, "compat_center.json")
-    fd = os.open(str(cc_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    max_bytes = 4 * 1024 * 1024
+    fd = os.open(
+        str(cc_path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC,
+    )
     try:
-        raw = os.read(fd, 4 * 1024 * 1024)
+        raw = os.read(fd, max_bytes + 1)
     finally:
         os.close(fd)
-    data = json.loads(raw.decode("utf-8"))
+    if len(raw) > max_bytes:
+        raise ValueError(f"compat_center.json exceeds {max_bytes} byte limit")
+    data = json.loads(
+        raw.decode("utf-8"),
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_strict_json_pairs,
+    )
     apps = data.get("apps", [])
     if not isinstance(apps, list):
         raise ValueError("compat_center.json: missing apps list")
@@ -562,27 +601,33 @@ def build_and_optionally_save_report(
 
 def _load_recent_crashes(crashes_dir: pathlib.Path | None, *, limit: int = 20) -> list[dict[str, Any]]:
     """Safely load bounded local redacted crash explanations (O_NOFOLLOW, <= 64 KiB each)."""
-    if crashes_dir is None or not crashes_dir.exists():
+    if crashes_dir is None:
         return []
-    raw_dir = str(crashes_dir)
-    for prefix in ("/dev/", "/proc/", "/sys/"):
-        if raw_dir == prefix.rstrip("/") or raw_dir.startswith(prefix):
-            raise ValueError(f"forbidden system path: {crashes_dir}")
+    _assert_safe_path_no_symlinks(crashes_dir, "crashes_dir")
     if crashes_dir.is_symlink():
         raise ValueError(f"refusing symlink crashes dir: {crashes_dir}")
+    if not crashes_dir.exists():
+        return []
     entries: list[dict[str, Any]] = []
     for fp in sorted(crashes_dir.glob("*.json"), reverse=True):
         if len(entries) >= limit:
             break
         if fp.is_symlink():
             raise ValueError(f"refusing symlink crash report: {fp}")
-        fd = os.open(str(fp), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        fd = os.open(
+            str(fp),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
                 continue
-            parsed = json.loads(os.read(fd, 65537).decode("utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            parsed = json.loads(
+                os.read(fd, 65537).decode("utf-8"),
+                parse_constant=_reject_json_constant,
+                object_pairs_hook=_strict_json_pairs,
+            )
+        except (OSError, UnicodeDecodeError, ValueError):
             continue
         finally:
             os.close(fd)
