@@ -41,7 +41,7 @@ PM_PROFILES = {
 MAX_SYSFS_BYTES = 256 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 
 
 def _redact_user_path(text: str) -> str:
@@ -60,7 +60,7 @@ def _read_text(path: pathlib.Path) -> str | None:
     try:
         fd = os.open(str(path), flags)
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             return None
         with os.fdopen(fd, "rb") as fh:
             fd = -1
@@ -102,7 +102,7 @@ def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
     raw = str(sysfs_root)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"sysfs_root is empty or contains NUL/control characters: {raw!r}")
-    if ".." in sysfs_root.parts:
+    if ".." in sysfs_root.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"sysfs_root must not contain '..' traversal: {sysfs_root}")
     if sysfs_root.is_symlink():
         raise ValueError(f"sysfs_root must not be a symlink: {sysfs_root}")

@@ -194,6 +194,8 @@ def _read_firmware_manifest_summary(manifest_path: Path | None) -> dict[str, Any
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 return {"present": False, "error": "manifest is not a regular file"}
+            if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+                return {"present": False, "error": "manifest is unreadable"}
             if st.st_size > MAX_MANIFEST_BYTES:
                 return {"present": False, "error": "manifest exceeds 16 MiB size cap"}
             with os.fdopen(fd, "rb") as fh:
@@ -225,7 +227,7 @@ def _check_safe_out_path(path: Path) -> None:
     raw = str(path)
     if "\x00" in raw or not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError("output path is empty or contains NUL/control characters")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"path traversal refused: {raw}")
     for prefix in UNSAFE_OUT_PREFIXES:
         if raw == prefix or raw.startswith(prefix + "/"):
@@ -296,7 +298,7 @@ def _read_cmdline_safe(cmdline_file: Path, max_bytes: int = 65536) -> str:
     try:
         fd = os.open(str(cmdline_file), flags)
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             return ""
         if st.st_size > max_bytes:
             return ""

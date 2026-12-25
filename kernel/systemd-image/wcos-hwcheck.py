@@ -42,7 +42,7 @@ INTEL_XE_PREFIXES = (0x56, 0x64, 0xE2)
 
 
 MAX_SYSFS_BYTES = 1 * 1024 * 1024
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 
 
 def _redact_user_path(text: Any) -> str:
@@ -61,7 +61,7 @@ def _read_bytes(path: Path, max_bytes: int = MAX_SYSFS_BYTES) -> bytes | None:
     try:
         fd = os.open(str(path), flags)
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (stat.S_IMODE(st.st_mode) & 0o444) == 0:
             return None
         if st.st_size > max_bytes:
             return None
@@ -453,7 +453,7 @@ def _assert_safe_probe_root(path: Path, label: str) -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"{label} is empty or contains NUL/control characters: {raw!r}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label} must not contain '..' traversal: {path}")
     if path.is_symlink():
         raise ValueError(f"{label} must not be a symlink: {path}")

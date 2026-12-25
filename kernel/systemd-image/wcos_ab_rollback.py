@@ -64,7 +64,7 @@ MAX_STATE_BYTES = 1 * 1024 * 1024
 MAX_CONF_BYTES = 256 * 1024
 
 
-USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+USER_PATH_PII_RE = re.compile(r"""(?i)(/(?:home|Users|run/media|media)/|[A-Za-z]:\\+Users\\+)[^/\s'"\\,;]+""")
 
 
 def _redact_user_path(text: str) -> str:
@@ -100,7 +100,7 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         raise ValueError(f"refusing empty, NUL, or control-character path for {label}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing path traversal for {label}: {path}")
     if path.is_symlink():
         raise ValueError(f"refusing symlink for {label}: {path}")
@@ -138,6 +138,8 @@ def _read_regular_text(path: pathlib.Path, label: str, max_bytes: int = MAX_CONF
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"refusing non-regular {label}: {path}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"refusing unreadable {label}: {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label} exceeds size cap ({max_bytes} bytes): {path}")
         with os.fdopen(fd, "rb") as fh:
@@ -168,6 +170,8 @@ def _strict_json_loads(raw: str, label: str) -> object:
 
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
     _assert_safe_path(path, label="output file")
+    if _is_readonly_fs(path.parent):
+        raise PermissionError(errno.EROFS, "read-only filesystem or directory", str(path.parent))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     if hasattr(os, "O_NOFOLLOW"):
