@@ -14,7 +14,9 @@ Exit: 0 = ok or not requested, 1 = requested but would not be enforced, 2 = usag
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -24,11 +26,59 @@ SET = re.compile(r"^CONFIG_(\w+)=(.*)$")
 UNSET = re.compile(r"^# CONFIG_(\w+) is not set$")
 
 
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_CONFIG_BYTES = 8 * 1024 * 1024
+
+
+def _assert_safe_path(path: Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: path traversal refused: {raw}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {raw}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {raw}")
+
+
+def _read_bounded_text(path: Path, label: str = "config", max_bytes: int = MAX_CONFIG_BYTES) -> str:
+    _assert_safe_path(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeded {max_bytes} byte cap while reading: {path}")
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
+
+
 def parse(paths: list[Path]) -> dict[str, str]:
     """Merge config files the way merge_config.sh does: the last setting of a symbol wins."""
     out: dict[str, str] = {}
     for path in paths:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in _read_bounded_text(path, "fragment").splitlines():
             line = line.strip()
             if m := SET.match(line):
                 out[m[1]] = m[2]
@@ -68,9 +118,9 @@ def main() -> int:
     a = ap.parse_args()
     try:
         want = parse(a.fragments)
-        kconfig = a.kconfig.read_text(encoding="utf-8") if a.kconfig else None
+        kconfig = _read_bounded_text(a.kconfig, "kconfig") if a.kconfig else None
         got = parse([a.resolved]) if a.resolved else None
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, UnicodeDecodeError, ValueError) as e:
         print(f"verity-sig-check: ERROR: {e}", file=sys.stderr)
         return 2
     if want.get(FORCE) != "y":

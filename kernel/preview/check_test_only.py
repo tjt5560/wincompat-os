@@ -13,6 +13,8 @@ A file without a GPT partition table can't boot as one of our images. It passes,
 packaging tests can use small stand-ins.
 """
 import os
+import pathlib
+import stat
 import struct
 import subprocess
 import sys
@@ -27,12 +29,49 @@ class Unreadable(Exception):
     pass
 
 
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_READ_MIB = 16
+
+
+def _assert_safe_path(path):
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise Unreadable("empty or NUL image path refused")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise Unreadable(f"path traversal refused: {raw}")
+    if p.is_symlink():
+        raise Unreadable(f"symlink refused: {raw}")
+    for ancestor in p.parents:
+        if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise Unreadable(f"symlinked ancestor refused: {ancestor}")
+    for candidate in (raw, str(p.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise Unreadable(f"system path refused: {raw}")
+
+
 def read_mib(path, start, count):
     """`count` MiB of guest disk content from MiB `start`, for raw or qcow2 images."""
-    with open(path, "rb") as f:
-        if f.read(4) != b"QFI\xfb":
-            f.seek(start * MIB)
-            return f.read(count * MIB)
+    if start < 0 or count <= 0 or count > MAX_READ_MIB:
+        raise Unreadable(f"invalid read window: start={start} count={count}")
+    _assert_safe_path(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Unreadable(f"not a regular file: {path}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            if f.read(4) != b"QFI\xfb":
+                f.seek(start * MIB)
+                return f.read(count * MIB)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     with tempfile.TemporaryDirectory() as t:   # qemu-img can't write to a pipe; its count includes the skipped part
         out = os.path.join(t, "part.raw")
         try:
@@ -42,8 +81,16 @@ def read_mib(path, start, count):
             raise Unreadable("qemu-img is needed to read a qcow2 image") from None
         if r.returncode:
             raise Unreadable(r.stderr.strip())
-        with open(out, "rb") as f:
-            return f.read(count * MIB)
+        out_fd = os.open(out, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(out_fd).st_mode):
+                raise Unreadable("extracted qcow2 slice is not a regular file")
+            with os.fdopen(out_fd, "rb") as f:
+                out_fd = -1
+                return f.read(count * MIB)
+        finally:
+            if out_fd >= 0:
+                os.close(out_fd)
 
 
 def root_label(path):

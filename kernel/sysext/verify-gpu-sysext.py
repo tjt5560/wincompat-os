@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -37,12 +38,85 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_METADATA_BYTES = 16 * 1024 * 1024
+
+
+def _assert_safe_path(path: Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: path traversal refused: {raw}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {raw}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {raw}")
+
+
+def _strict_json_loads(raw: str, label: str = "manifest") -> Any:
+    def _no_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"{label}: duplicate JSON key {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"{label}: non-standard JSON constant {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
+def _read_bounded_bytes(path: Path, label: str = "file", max_bytes: int = MAX_METADATA_BYTES) -> bytes:
+    _assert_safe_path(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeded {max_bytes} byte cap while reading: {path}")
+            chunks.append(buf)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
+    _assert_safe_path(path, "sha256_file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        h = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
             h.update(chunk)
-    return h.hexdigest()
+        return h.hexdigest()
+    finally:
+        os.close(fd)
 
 
 class SysextReader:
@@ -56,12 +130,18 @@ class SysextReader:
             raise RuntimeError("debugfs not found on PATH or /usr/sbin")
 
     def read_bytes(self, rel_path: str) -> bytes | None:
+        if not rel_path or "\x00" in rel_path:
+            return None
         clean = rel_path.lstrip("/")
+        rel_p = Path(clean)
+        if ".." in rel_p.parts or rel_p.is_absolute():
+            return None
         if self.is_dir:
-            target = self.artifact / clean
-            if not target.is_file():
+            target = self.artifact / rel_p
+            try:
+                return _read_bounded_bytes(target, clean)
+            except (OSError, ValueError):
                 return None
-            return target.read_bytes()
         assert self.debugfs is not None
         res = subprocess.run(
             [self.debugfs, "-R", f"cat /{clean}", str(self.artifact)],
@@ -133,8 +213,16 @@ def verify_artifact(
         if not ok:
             errors.append(f"{name}: {detail}")
 
+    try:
+        _assert_safe_path(artifact, "artifact")
+    except ValueError as exc:
+        record("artifact_safe_path", False, str(exc))
+        return {"status": "fail", "artifact": str(artifact), "checks": checks, "errors": errors}
     if not artifact.exists():
         record("artifact_exists", False, f"not found: {artifact}")
+        return {"status": "fail", "artifact": str(artifact), "checks": checks, "errors": errors}
+    if not (artifact.is_dir() or stat.S_ISREG(artifact.lstat().st_mode)):
+        record("artifact_exists", False, f"not a regular file or directory: {artifact}")
         return {"status": "fail", "artifact": str(artifact), "checks": checks, "errors": errors}
     record("artifact_exists", True, "dir" if artifact.is_dir() else "raw")
 
@@ -145,14 +233,18 @@ def verify_artifact(
         elif not sha256_path.is_file():
             record("raw_sha256", False, f"sha256 file missing: {sha256_path}")
         else:
-            line = sha256_path.read_text(encoding="utf-8").strip().split()
-            expected_hex = line[0] if line else ""
-            actual_hex = sha256_file(artifact)
-            record(
-                "raw_sha256",
-                actual_hex == expected_hex,
-                f"expected={expected_hex[:12]}.. actual={actual_hex[:12]}..",
-            )
+            try:
+                sha_raw = _read_bounded_bytes(sha256_path, "sha256_file", max_bytes=65536).decode("utf-8")
+                line = sha_raw.strip().split()
+                expected_hex = line[0] if line else ""
+                actual_hex = sha256_file(artifact)
+                record(
+                    "raw_sha256",
+                    actual_hex == expected_hex,
+                    f"expected={expected_hex[:12]}.. actual={actual_hex[:12]}..",
+                )
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                record("raw_sha256", False, f"unsafe or unreadable sha256 file: {exc}")
 
     ext_name = artifact.name[:-4] if artifact.name.endswith(".raw") else artifact.name
     reader = SysextReader(artifact)
@@ -236,14 +328,17 @@ def verify_artifact(
         record("manifest_present", False, f"missing {manifest_rel}")
     else:
         try:
-            manifest = json.loads(manifest_bytes.decode("utf-8"))
+            parsed = _strict_json_loads(manifest_bytes.decode("utf-8"), "manifest")
+            if not isinstance(parsed, dict):
+                raise ValueError("manifest root must be a JSON object")
+            manifest = parsed
             ok_meta = (
                 manifest.get("extension_name") == ext_name
                 and manifest.get("kernel_release") == kver
                 and manifest.get("branch") == branch
             )
             record("manifest_present", ok_meta, f"ext={manifest.get('extension_name')} kver={manifest.get('kernel_release')}")
-        except json.JSONDecodeError as exc:
+        except (UnicodeDecodeError, ValueError) as exc:
             record("manifest_present", False, f"invalid json: {exc}")
 
     files_sha = manifest.get("files_sha256")
@@ -294,10 +389,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     abi_sha = args.expected_abi_sha256
     if args.abi_file is not None:
-        if not args.abi_file.is_file():
-            print(f"error: abi-file not found: {args.abi_file}", file=sys.stderr)
+        try:
+            abi_sha = sha256_file(args.abi_file)
+        except (OSError, ValueError) as exc:
+            print(f"error: unsafe or unreadable abi-file: {exc}", file=sys.stderr)
             return 2
-        abi_sha = sha256_file(args.abi_file)
 
     report = verify_artifact(
         args.artifact,

@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import sys
 import tempfile
 from typing import Iterable
@@ -55,13 +56,63 @@ def default_paths() -> tuple[pathlib.Path, pathlib.Path]:
     return config_dir / "wcos.config", config_dir / "hardware"
 
 
+FORBIDDEN_PREFIXES: tuple[str, ...] = ("/dev", "/proc", "/sys")
+MAX_FRAGMENT_BYTES: int = 8 * 1024 * 1024
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: path traversal refused: {raw}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {raw}")
+    for ancestor in path.parents:
+        if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {raw}")
+
+
+def _read_bounded_text(path: pathlib.Path, label: str = "fragment", max_bytes: int = MAX_FRAGMENT_BYTES) -> str:
+    _assert_safe_path(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: must be a regular non-symlink file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeded {max_bytes} byte cap while reading: {path}")
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
+
+
 def parse_config_fragment(path: pathlib.Path) -> tuple[dict[str, str], list[str]]:
     """Parse a kconfig fragment, returning (options_map, parse_errors)."""
-    if path.is_symlink() or not path.is_file():
-        return {}, [f"{path.name}: must be a regular non-symlink file"]
+    try:
+        text = _read_bounded_text(path, path.name or "fragment")
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return {}, [f"{path.name}: {exc}"]
     opts: dict[str, str] = {}
     errors: list[str] = []
-    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line:
             continue
@@ -86,6 +137,7 @@ def parse_config_fragment(path: pathlib.Path) -> tuple[dict[str, str], list[str]
 
 
 def list_fragments(hardware_dir: pathlib.Path, selected: Iterable[str] | None = None) -> list[pathlib.Path]:
+    _assert_safe_path(hardware_dir, "hardware_dir")
     if not hardware_dir.is_dir():
         return []
     all_frags = sorted(p for p in hardware_dir.iterdir() if p.suffix == ".config")
@@ -180,14 +232,17 @@ def render_merged_config(
 
 
 def write_atomic(out_path: pathlib.Path, content: str) -> None:
-    if out_path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {out_path}")
+    _assert_safe_path(out_path, "out_path")
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {out_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-hwcfg-", dir=str(out_path.parent))
     try:
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        os.chmod(tmp_name, 0o644)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp_name, out_path)
     except Exception:
         if os.path.exists(tmp_name):
@@ -247,7 +302,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.out.resolve() == args.base.resolve():
             print("HARDWARE-CONFIG: ERROR - refusing to overwrite base wcos.config", file=sys.stderr)
             return 2
-        write_atomic(args.out, render_merged_config(args.base, frags, merged))
+        try:
+            write_atomic(args.out, render_merged_config(args.base, frags, merged))
+        except (OSError, ValueError) as exc:
+            print(f"HARDWARE-CONFIG: ERROR - {exc}", file=sys.stderr)
+            return 2
 
     payload = {
         "ok": True,
