@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import errno
 import json
 import os
 import re
@@ -148,15 +149,39 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     if not parent.is_dir():
         raise PreflightError("output_dir", f"output directory does not exist: {parent}")
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sec-preflight-", suffix=".tmp", dir=str(parent))
     try:
-        os.fchmod(fd, 0o600)
+        fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sec-preflight-", suffix=".tmp", dir=str(parent))
+    except OSError as exc:
+        raise PreflightError("io", f"cannot create output file in {parent} (read-only or unwritable): {exc}") from None
+    fd_owned = True
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as chmod_err:
+            if chmod_err.errno not in (
+                errno.EPERM,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EINVAL,
+            ):
+                raise
+        fd_owned = False
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_name, str(out_path))
+    except OSError as exc:
+        if fd_owned:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise PreflightError("io", f"cannot write output file {out_path}: {exc}") from None
     except Exception:
+        if fd_owned:
+            os.close(fd)
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -487,8 +512,9 @@ def main(argv: list[str] | None = None) -> int:
         report = run_release_security_preflight(_parse_cli_path(args.repo_root, "repo_root"))
         if args.out is not None:
             _atomic_write_0600_json(_parse_cli_path(args.out, "output_path"), report)
-    except PreflightError as exc:
-        print(f"release-security-preflight: {exc}", file=sys.stderr)
+    except (PreflightError, rel_audit.ReleaseAuditError, OSError, ValueError) as exc:
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"release-security-preflight: {msg}", file=sys.stderr)
         return 2
 
     if args.json:

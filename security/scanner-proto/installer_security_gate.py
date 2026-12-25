@@ -28,6 +28,7 @@ Exit status is 0 on verified pass and 2 on any fail-closed rejection.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import hmac
 import json
@@ -335,9 +336,23 @@ def _atomic_write_nofollow(
             | _CLOEXEC
             | _NOCTTY
         )
-        fd = os.open(tmp_name, flags, mode, dir_fd=dfd)
         try:
-            os.fchmod(fd, mode)
+            fd = os.open(tmp_name, flags, mode, dir_fd=dfd)
+        except OSError as exc:
+            raise InstallerSecurityGateError(
+                "io_error", f"cannot create {name} in read-only or unwritable directory: {exc}"
+            ) from None
+        try:
+            try:
+                os.fchmod(fd, mode)
+            except OSError as chmod_err:
+                if chmod_err.errno not in (
+                    errno.EPERM,
+                    errno.EOPNOTSUPP,
+                    getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                    errno.EINVAL,
+                ):
+                    raise
             view = memoryview(payload)
             written = 0
             while written < len(payload):
@@ -1256,10 +1271,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except InstallerSecurityGateError as exc:
-        print(f"INSTALLER-SECURITY-GATE: FAIL ({exc})", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"INSTALLER-SECURITY-GATE: FAIL ({msg})", file=sys.stderr)
         return 2
     except Exception as exc:
-        print(f"INSTALLER-SECURITY-GATE: FAIL (unexpected: {exc})", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"INSTALLER-SECURITY-GATE: FAIL (unexpected: {msg})", file=sys.stderr)
         return 2
 
 

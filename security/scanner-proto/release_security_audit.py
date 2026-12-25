@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import errno
 import hashlib
 import importlib.util
 import json
@@ -159,15 +160,39 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     _check_safe_path(parent, "out_dir")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-release-audit-", dir=str(parent))
     try:
-        os.fchmod(fd, 0o600)
+        fd, tmp_name = tempfile.mkstemp(prefix=".wcos-release-audit-", dir=str(parent))
+    except OSError as exc:
+        raise ReleaseAuditError("io", f"cannot create output file in {parent} (read-only or unwritable): {exc}") from None
+    fd_owned = True
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as chmod_err:
+            if chmod_err.errno not in (
+                errno.EPERM,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EINVAL,
+            ):
+                raise
+        fd_owned = False
         with os.fdopen(fd, "wb") as f:
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_name, str(out_path))
+    except OSError as exc:
+        if fd_owned:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise ReleaseAuditError("io", f"cannot write output file {out_path}: {exc}") from None
     except Exception:
+        if fd_owned:
+            os.close(fd)
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -848,7 +873,8 @@ def main(argv: list[str] | None = None) -> int:
             out_path=_parse_cli_path(args.out, "output_path") if args.out is not None else None,
         )
     except Exception as exc:
-        print(f"PHASE6-RELEASE-SECURITY-AUDIT: FAIL ({exc})", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"PHASE6-RELEASE-SECURITY-AUDIT: FAIL ({msg})", file=sys.stderr)
         return 2
 
     if args.json:

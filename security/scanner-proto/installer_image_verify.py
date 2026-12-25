@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hashlib
 import hmac
 import json
@@ -428,9 +429,21 @@ def _atomic_write_nofollow(parent_dir: str, name: str, payload: bytes, mode: int
     target = os.path.join(parent_dir, name)
     if os.path.islink(target):
         raise InstallerTrustError("io", f"refusing to overwrite symlink: {target}")
-    fd, tmp_path = tempfile.mkstemp(prefix=f".{name}.", dir=parent_dir)
     try:
-        os.fchmod(fd, mode)
+        fd, tmp_path = tempfile.mkstemp(prefix=f".{name}.", dir=parent_dir)
+    except OSError as exc:
+        raise InstallerTrustError("io", f"cannot create output file in {parent_dir} (read-only or unwritable): {exc}") from None
+    try:
+        try:
+            os.fchmod(fd, mode)
+        except OSError as chmod_err:
+            if chmod_err.errno not in (
+                errno.EPERM,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EINVAL,
+            ):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(payload):
@@ -439,6 +452,13 @@ def _atomic_write_nofollow(parent_dir: str, name: str, payload: bytes, mode: int
                 raise InstallerTrustError("io", f"short write to {name}")
             written += n
         os.fsync(fd)
+    except OSError as exc:
+        os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise InstallerTrustError("io", f"cannot write {name}: {exc}") from None
     except BaseException:
         os.close(fd)
         try:
@@ -447,7 +467,14 @@ def _atomic_write_nofollow(parent_dir: str, name: str, payload: bytes, mode: int
             pass
         raise
     os.close(fd)
-    os.replace(tmp_path, target)
+    try:
+        os.replace(tmp_path, target)
+    except OSError as exc:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise InstallerTrustError("io", f"cannot commit {name}: {exc}") from None
 
 
 def build_signed_image_manifest(
@@ -595,8 +622,9 @@ def main(argv: list[str] | None = None) -> int:
             validate_privacy_defaults(data)
             print("INSTALLER-PRIVACY-DEFAULTS: OK")
             return 0
-    except InstallerTrustError as e:
-        print(f"INSTALLER-IMAGE-VERIFY: FAIL ({e})", file=sys.stderr)
+    except (InstallerTrustError, OSError, ValueError) as e:
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(e))
+        print(f"INSTALLER-IMAGE-VERIFY: FAIL ({msg})", file=sys.stderr)
         return 2
     return 2
 
