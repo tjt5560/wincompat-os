@@ -5,7 +5,7 @@
 //! Pure Rust, no GTK, no network, safe Rust only. Respects `reduce_motion` by setting
 //! animation duration to 0 ms when reduced motion is active.
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 use crate::geometry::WorkArea;
 use crate::text::{clean_app_id, clean_title};
@@ -112,8 +112,8 @@ pub fn layout_thumbnail_grid(count: usize, area: WorkArea) -> Vec<WorkArea> {
 
     let pad_x = OVERVIEW_PADDING_PX.min((area.width - 1).max(0) / 4);
     let pad_y = OVERVIEW_PADDING_PX.min((area.height - 1).max(0) / 4);
-    let inner_x = area.x + pad_x;
-    let inner_y = area.y + pad_y;
+    let inner_x = area.x.saturating_add(pad_x);
+    let inner_y = area.y.saturating_add(pad_y);
     let inner_w = (area.width - pad_x * 2).max(1);
     let inner_h = (area.height - pad_y * 2).max(1);
 
@@ -242,15 +242,36 @@ pub fn build_overview_layout(
 /// Build a shell-free compositor thumbnail capture argv for a local output path.
 ///
 /// Rejects relative paths, `..` traversal, or empty paths.
+fn is_forbidden_thumbnail_path(s: &str) -> bool {
+    matches!(s, "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+}
+
 pub fn compositor_thumbnail_argv(output_path: &Path) -> Result<Vec<String>, String> {
     if !output_path.is_absolute() {
         return Err("thumbnail output path must be absolute".into());
     }
+    if output_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("thumbnail output path must not contain traversal".into());
+    }
     let s = output_path
         .to_str()
         .ok_or_else(|| "thumbnail output path must be valid UTF-8".to_string())?;
-    if s.contains("..") || s.contains('\0') {
-        return Err("thumbnail output path must not contain traversal or NUL".into());
+    if s.contains("..") || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+        return Err("thumbnail output path must not contain traversal, NUL, or control chars".into());
+    }
+    if is_forbidden_thumbnail_path(s) {
+        return Err("thumbnail output path must not target /dev, /proc, or /sys".into());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(output_path) {
+        if meta.file_type().is_symlink() {
+            return Err("thumbnail output path must not be a symlink".into());
+        }
     }
     Ok(vec![
         "grim".into(),
@@ -458,5 +479,13 @@ mod tests {
         let argv = compositor_thumbnail_argv(Path::new("/run/user/1000/thumb.png")).unwrap();
         assert_eq!(argv[0], "grim");
         assert_eq!(argv.last().map(String::as_str), Some("/run/user/1000/thumb.png"));
+    }
+
+    #[test]
+    fn compositor_thumbnail_argv_rejects_system_control_and_symlink_paths() {
+        assert!(compositor_thumbnail_argv(Path::new("/dev/null")).is_err());
+        assert!(compositor_thumbnail_argv(Path::new("/proc/self/cmdline")).is_err());
+        assert!(compositor_thumbnail_argv(Path::new("/sys/kernel/notes")).is_err());
+        assert!(compositor_thumbnail_argv(Path::new("/tmp/thumb\n.png")).is_err());
     }
 }

@@ -18,6 +18,8 @@ pub const MAX_DESKTOP_NAME_LEN: usize = 48;
 pub const MAX_SNAP_GROUPS: usize = 32;
 /// Maximum windows in a single snap group.
 pub const MAX_SNAP_GROUP_MEMBERS: usize = 8;
+/// Maximum windows assigned to a single virtual desktop.
+pub const MAX_WINDOWS_PER_DESKTOP: usize = 256;
 
 /// One named virtual desktop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,7 +107,7 @@ impl VirtualDesktopManager {
             return None;
         }
         let id = self.next_desktop_id;
-        self.next_desktop_id += 1;
+        self.next_desktop_id = self.next_desktop_id.saturating_add(1);
         self.desktops.push(VirtualDesktop {
             id,
             name: sanitize_desktop_name(name, id),
@@ -161,6 +163,9 @@ impl VirtualDesktopManager {
     }
 
     pub fn switch_next(&mut self) -> u32 {
+        if self.desktops.is_empty() {
+            return self.active_desktop_id;
+        }
         let pos = self
             .desktops
             .iter()
@@ -172,6 +177,9 @@ impl VirtualDesktopManager {
     }
 
     pub fn switch_prev(&mut self) -> u32 {
+        if self.desktops.is_empty() {
+            return self.active_desktop_id;
+        }
         let pos = self
             .desktops
             .iter()
@@ -197,6 +205,9 @@ impl VirtualDesktopManager {
             d.window_ids.retain(|&w| w != window_id);
         }
         if let Some(target) = self.desktops.iter_mut().find(|d| d.id == desktop_id) {
+            if target.window_ids.len() >= MAX_WINDOWS_PER_DESKTOP {
+                return false;
+            }
             target.window_ids.push(window_id);
         }
         true
@@ -252,7 +263,7 @@ impl VirtualDesktopManager {
             self.snap_groups.remove(0);
         }
         let id = self.next_group_id;
-        self.next_group_id += 1;
+        self.next_group_id = self.next_group_id.saturating_add(1);
         let label = format!("Group ({} windows)", unique.len());
         self.snap_groups.push(SnapGroup {
             id,
@@ -372,5 +383,15 @@ mod tests {
         assert_eq!(mgr.desktop_of_window(10), Some(1));
         assert!(mgr.snap_groups.is_empty());
         assert_eq!(mgr.hover_preview_for_window(20).group_id, None);
+    }
+
+    #[test]
+    fn enforces_per_desktop_window_cap_and_saturating_ids() {
+        let mut mgr = VirtualDesktopManager::new();
+        for w in 1..=(MAX_WINDOWS_PER_DESKTOP as u64) {
+            assert!(mgr.assign_window(w, 1));
+        }
+        assert!(!mgr.assign_window(999_999, 1));
+        assert_eq!(mgr.desktops[0].window_ids.len(), MAX_WINDOWS_PER_DESKTOP);
     }
 }

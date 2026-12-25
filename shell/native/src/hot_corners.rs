@@ -16,6 +16,8 @@ pub const DEFAULT_CORNER_MARGIN_PX: i32 = 4;
 pub const MAX_CORNER_MARGIN_PX: i32 = 24;
 /// Default libinput swipe distance threshold in logical pixels.
 pub const DEFAULT_SWIPE_THRESHOLD_PX: i32 = 48;
+/// Maximum accepted byte length for a corner action name.
+pub const MAX_CORNER_ACTION_LEN: usize = 32;
 
 /// The four corners of a monitor work area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,9 @@ pub enum CornerAction {
 
 impl CornerAction {
     pub fn parse(s: &str) -> Option<Self> {
+        if s.len() > MAX_CORNER_ACTION_LEN || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+            return None;
+        }
         match s.trim().to_ascii_lowercase().as_str() {
             "off" | "none" | "" => Some(Self::Off),
             "overview" | "window_overview" => Some(Self::WindowOverview),
@@ -118,10 +123,12 @@ pub fn detect_corner(area: WorkArea, px: i32, py: i32, margin_px: i32) -> Option
         return None;
     }
     let m = margin_px.clamp(1, MAX_CORNER_MARGIN_PX);
-    let left = px >= area.x && px < area.x + m;
-    let right = px >= area.x + area.width - m && px <= area.x + area.width;
-    let top = py >= area.y && py < area.y + m;
-    let bottom = py >= area.y + area.height - m && py <= area.y + area.height;
+    let right_edge = area.x.saturating_add(area.width);
+    let bottom_edge = area.y.saturating_add(area.height);
+    let left = px >= area.x && px < area.x.saturating_add(m);
+    let right = px >= right_edge.saturating_sub(m) && px <= right_edge;
+    let top = py >= area.y && py < area.y.saturating_add(m);
+    let bottom = py >= bottom_edge.saturating_sub(m) && py <= bottom_edge;
 
     match (left, right, top, bottom) {
         (true, _, true, _) => Some(Corner::TopLeft),
@@ -234,11 +241,13 @@ pub fn evaluate_swipe(
         return GestureAction::None;
     }
     let thresh = cfg.threshold_px.clamp(16, 256);
-    if dx.abs() < thresh && dy.abs() < thresh {
+    let abs_dx = dx.saturating_abs();
+    let abs_dy = dy.saturating_abs();
+    if abs_dx < thresh && abs_dy < thresh {
         return GestureAction::None;
     }
-    let dir = if dx.abs() >= dy.abs() {
-        let eff_dx = if cfg.natural_swipe { dx } else { -dx };
+    let dir = if abs_dx >= abs_dy {
+        let eff_dx = if cfg.natural_swipe { dx } else { dx.saturating_neg() };
         if eff_dx < 0 {
             SwipeDirection::Left
         } else {
@@ -309,5 +318,16 @@ mod tests {
         // Disabled -> None.
         cfg.enabled = false;
         assert_eq!(evaluate_swipe(3, 0, -100, &cfg), GestureAction::None);
+    }
+
+    #[test]
+    fn rejects_nul_action_and_handles_i32_min_swipe() {
+        assert_eq!(CornerAction::parse("lock\0"), None);
+        assert_eq!(CornerAction::parse("start\n"), None);
+        let huge = "a".repeat(MAX_CORNER_ACTION_LEN + 1);
+        assert_eq!(CornerAction::parse(&huge), None);
+        let mut cfg = LibinputGestureConfig::default();
+        cfg.natural_swipe = false;
+        assert_eq!(evaluate_swipe(3, i32::MIN, 0, &cfg), GestureAction::PrevDesktop);
     }
 }

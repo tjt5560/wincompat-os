@@ -4,12 +4,16 @@
 //!
 //! Pure Rust, no GTK, no network, safe Rust only.
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 /// Maximum picked colors kept in local history.
 pub const MAX_COLOR_HISTORY: usize = 24;
 /// Default odd pixel grid dimension for the magnifier loupe (9x9 pixels).
 pub const LOUPE_GRID_SIZE: usize = 9;
+/// Maximum accepted byte length for color format / hex strings.
+pub const MAX_COLOR_INPUT_LEN: usize = 32;
+/// Maximum accepted pixel coordinate for single-pixel capture.
+pub const MAX_CAPTURE_COORD: i32 = 32_768;
 
 /// Output format copied to the clipboard when a color is picked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,6 +27,9 @@ pub enum ColorFormat {
 
 impl ColorFormat {
     pub fn parse(s: &str) -> Option<Self> {
+        if s.len() > MAX_COLOR_INPUT_LEN || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+            return None;
+        }
         match s.trim().to_ascii_lowercase().as_str() {
             "hex" | "hex_upper" => Some(Self::Hex),
             "hex_lower" => Some(Self::HexLower),
@@ -57,6 +64,9 @@ impl RgbColor {
 
     /// Parse `#RRGGBB` or `RRGGBB`.
     pub fn parse_hex(s: &str) -> Option<Self> {
+        if s.len() > MAX_COLOR_INPUT_LEN || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+            return None;
+        }
         let trimmed = s.trim().strip_prefix('#').unwrap_or(s.trim());
         if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
@@ -190,18 +200,39 @@ impl ColorPickerState {
 }
 
 /// Build a shell-free `grim` argv to sample a single pixel at `(x, y)` into `output_path`.
+fn is_forbidden_capture_path(s: &str) -> bool {
+    matches!(s, "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+}
+
 pub fn pixel_capture_argv(x: i32, y: i32, output_path: &Path) -> Result<Vec<String>, String> {
-    if x < 0 || y < 0 {
-        return Err("pixel coordinates must be non-negative".into());
+    if x < 0 || y < 0 || x > MAX_CAPTURE_COORD || y > MAX_CAPTURE_COORD {
+        return Err("pixel coordinates out of bounds".into());
     }
     if !output_path.is_absolute() {
         return Err("capture output path must be absolute".into());
     }
+    if output_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("capture output path must not contain traversal".into());
+    }
     let s = output_path
         .to_str()
         .ok_or_else(|| "capture output path must be valid UTF-8".to_string())?;
-    if s.contains("..") || s.contains('\0') {
-        return Err("capture output path must not contain traversal or NUL".into());
+    if s.contains("..") || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+        return Err("capture output path must not contain traversal, NUL, or control chars".into());
+    }
+    if is_forbidden_capture_path(s) {
+        return Err("capture output path must not target /dev, /proc, or /sys".into());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(output_path) {
+        if meta.file_type().is_symlink() {
+            return Err("capture output path must not be a symlink".into());
+        }
     }
     Ok(vec![
         "grim".into(),
@@ -255,5 +286,16 @@ mod tests {
         assert!(pixel_capture_argv(10, 20, Path::new("/tmp/../p.ppm")).is_err());
         let argv = pixel_capture_argv(10, 20, Path::new("/run/user/1000/pick.ppm")).unwrap();
         assert_eq!(argv, vec!["grim", "-g", "10,20 1x1", "-t", "ppm", "/run/user/1000/pick.ppm"]);
+    }
+
+    #[test]
+    fn rejects_nul_control_system_paths_and_huge_coords() {
+        assert_eq!(ColorFormat::parse("hex\0"), None);
+        assert_eq!(ColorFormat::parse("rgb\n"), None);
+        assert_eq!(RgbColor::parse_hex("#18A999\0"), None);
+        assert!(pixel_capture_argv(MAX_CAPTURE_COORD + 1, 0, Path::new("/tmp/p.ppm")).is_err());
+        assert!(pixel_capture_argv(10, 20, Path::new("/dev/null")).is_err());
+        assert!(pixel_capture_argv(10, 20, Path::new("/proc/self/mem")).is_err());
+        assert!(pixel_capture_argv(10, 20, Path::new("/tmp/p\n.ppm")).is_err());
     }
 }
