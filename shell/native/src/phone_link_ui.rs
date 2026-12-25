@@ -44,6 +44,8 @@ fn val_i64(val: &Value) -> Option<i64> {
 pub const PHONE_LINK_SCHEMA: &str = "wcos-phone-link-v1";
 pub const REQUIRED_TLS_MIN_VERSION: &str = "TLSv1.3";
 pub const MAX_PHONE_LINK_JSON_BYTES: usize = 1024 * 1024;
+pub const MAX_PAIRED_DEVICES: usize = 32;
+pub const MAX_BIND_ADDR_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneLinkCapability {
@@ -109,7 +111,7 @@ impl Default for PhoneLinkUiState {
 /// IPv6 ULA (`fc00::/7`), or IPv6 link-local (`fe80::/10`).
 pub fn is_lan_only_bind_address(addr: &str) -> bool {
     let s = addr.trim();
-    if s.is_empty() || s.contains('%') || s.contains('/') {
+    if s.is_empty() || s.len() > MAX_BIND_ADDR_BYTES || s.chars().any(|c| c.is_control()) || s.contains('%') || s.contains('/') {
         return false;
     }
     if s.contains('.') && !s.contains(':') {
@@ -164,7 +166,7 @@ pub fn is_lan_only_bind_address(addr: &str) -> bool {
 
 fn is_safe_abs_local_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
-    if !p.is_absolute() || s.contains('\0') {
+    if !p.is_absolute() || s.contains('\0') || s.chars().any(|c| c.is_control()) || s.starts_with('-') {
         return false;
     }
     if p.components()
@@ -323,7 +325,7 @@ pub fn phone_link_unpair_argv(
 
 /// Strictly parse Security's `wcos-phone-link-v1` state JSON (fail-closed).
 pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String> {
-    if raw.len() > MAX_PHONE_LINK_JSON_BYTES {
+    if raw.len() > MAX_PHONE_LINK_JSON_BYTES || raw.contains('\0') {
         return Err("phone link JSON exceeds maximum size".to_string());
     }
     let val = json::parse(raw).map_err(|_| "invalid phone link JSON".to_string())?;
@@ -369,7 +371,7 @@ pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String
 
     let mut paired_devices = Vec::new();
     if let Some(Value::Obj(entries)) = obj_get(&val, "paired_devices") {
-        for (k, dev) in entries {
+        for (k, dev) in entries.iter().take(MAX_PAIRED_DEVICES) {
             let caps = obj_get(dev, "capabilities");
             paired_devices.push(PairedPhoneView {
                 device_id: text::clean(
@@ -630,5 +632,13 @@ mod tests {
         assert!(phone_link_status_argv("/usr/bin/phone_link.py", Path::new("/proc/self/mem")).is_err());
         let big = " ".repeat(MAX_PHONE_LINK_JSON_BYTES + 1);
         assert!(parse_phone_link_state_json(&big).is_err());
+    }
+
+    #[test]
+    fn rejects_control_char_paths_nul_json_and_oversized_bind_addr() {
+        assert!(!is_lan_only_bind_address(&"1".repeat(MAX_BIND_ADDR_BYTES + 1)));
+        assert!(!is_lan_only_bind_address("192.168.1.10\x07"));
+        assert!(phone_link_status_argv("/usr/bin/phone_link.py\x07", Path::new("/tmp/s.json")).is_err());
+        assert!(parse_phone_link_state_json("{\"schema\":\"wcos-phone-link-v1\"}\0").is_err());
     }
 }

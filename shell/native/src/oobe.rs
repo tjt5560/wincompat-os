@@ -21,7 +21,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -208,7 +208,46 @@ pub fn resolve_firstboot_flag_path(shell_conf_path: &Path) -> PathBuf {
 
 /// Read and strictly validate `firstboot_oobe.json`. Fails closed (`None`) on missing,
 /// symlinked, oversized, malformed, or already-completed flags.
+fn has_symlink_ancestor(path: &Path) -> bool {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn read_regular_bounded(path: &Path, max_bytes: usize) -> Option<String> {
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || (meta.len() as usize) > max_bytes {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take((max_bytes.saturating_add(1)) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 fn is_forbidden_oobe_path(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return true;
+    }
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -216,12 +255,19 @@ fn is_forbidden_oobe_path(path: &Path) -> bool {
         return true;
     }
     let s = path.to_string_lossy();
-    s == "/dev"
+    if s.chars().any(|c| c.is_control()) {
+        return true;
+    }
+    if s == "/dev"
         || s.starts_with("/dev/")
         || s == "/proc"
         || s.starts_with("/proc/")
         || s == "/sys"
         || s.starts_with("/sys/")
+    {
+        return true;
+    }
+    has_symlink_ancestor(path)
 }
 
 pub fn read_firstboot_flag(path: &Path) -> Option<FirstBootFlag> {
@@ -235,7 +281,7 @@ pub fn read_firstboot_flag(path: &Path) -> Option<FirstBootFlag> {
     if meta.len() as usize > MAX_FIRSTBOOT_FLAG_BYTES {
         return None;
     }
-    let raw = fs::read_to_string(path).ok()?;
+    let raw = read_regular_bounded(path, MAX_FIRSTBOOT_FLAG_BYTES)?;
     let JsonValue::Obj(root) = json::parse(&raw).ok()? else {
         return None;
     };
@@ -372,6 +418,9 @@ pub fn mark_firstboot_completed(flag_path: &Path, outcome: &OobeOutcome) -> io::
 
 #[allow(dead_code)]
 fn parse_bool(raw: &str) -> Option<bool> {
+    if raw.len() > 32 {
+        return None;
+    }
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Some(true),
         "false" | "0" | "no" | "off" => Some(false),
@@ -381,6 +430,12 @@ fn parse_bool(raw: &str) -> Option<bool> {
 
 /// Atomically persist `privacy.conf` with mode 0600, refusing symlinked targets or parents.
 pub fn save_privacy_atomic(path: &Path, choices: &PrivacyChoices) -> io::Result<()> {
+    if is_forbidden_oobe_path(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing invalid, traversal, control-char, symlinked, or system privacy path",
+        ));
+    }
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -396,6 +451,7 @@ pub fn save_privacy_atomic(path: &Path, choices: &PrivacyChoices) -> io::Result<
         }
     } else {
         fs::create_dir_all(parent)?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() || !meta.is_file() {
@@ -449,9 +505,9 @@ pub fn load_privacy(settings_path: &Path) -> PrivacyChoices {
     {
         return PrivacyChoices::default();
     }
-    match fs::read_to_string(&p) {
-        Ok(raw) => parse_privacy(&raw),
-        Err(_) => PrivacyChoices::default(),
+    match read_regular_bounded(&p, MAX_PRIVACY_BYTES) {
+        Some(raw) => parse_privacy(&raw),
+        None => PrivacyChoices::default(),
     }
 }
 
@@ -1819,5 +1875,12 @@ mod tests {
         assert!(read_firstboot_flag(Path::new("/proc/self/cmdline")).is_none());
         assert!(save_privacy_atomic(Path::new("/dev/null"), &PrivacyChoices::default()).is_err());
         assert!(save_privacy_atomic(Path::new("/tmp/../privacy.conf"), &PrivacyChoices::default()).is_err());
+    }
+
+    #[test]
+    fn refuses_control_char_and_symlinked_ancestor_oobe_paths() {
+        assert!(read_firstboot_flag(Path::new("")).is_none());
+        assert!(read_firstboot_flag(Path::new("/tmp/bad\x07.json")).is_none());
+        assert!(save_privacy_atomic(Path::new("/tmp/bad\x07.conf"), &PrivacyChoices::default()).is_err());
     }
 }

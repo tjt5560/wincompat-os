@@ -19,6 +19,33 @@ use crate::pinned::PinnedApp;
 use crate::start;
 
 const WCOS_OPEN: &str = "/usr/bin/wcos-open";
+const MAX_LAUNCH_ARGS: usize = 64;
+const MAX_LAUNCH_ARG_BYTES: usize = 4096;
+
+fn has_symlink_ancestor(path: &std::path::Path) -> bool {
+    let mut cur = std::path::PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn validate_launch_args(args: &[String]) -> Result<(), String> {
+    if args.len() > MAX_LAUNCH_ARGS {
+        return Err("too many launch arguments".to_string());
+    }
+    for arg in args {
+        if arg.len() > MAX_LAUNCH_ARG_BYTES || arg.contains('\0') || arg.chars().any(|c| c.is_control()) {
+            return Err("invalid control or oversized launch argument".to_string());
+        }
+    }
+    Ok(())
+}
 
 /// A `wcos-open start` that hasn't ended.
 struct Running {
@@ -39,7 +66,7 @@ pub struct Launcher {
 
 fn validate_launch_binary(path: &str, label: &str) -> Result<String, String> {
     let p = std::path::Path::new(path);
-    if !p.is_absolute() || path.contains('\0') || path.starts_with('-') {
+    if !p.is_absolute() || path.contains('\0') || path.chars().any(|c| c.is_control()) || path.starts_with('-') {
         return Err(format!("{label} must be a safe absolute path"));
     }
     if p.components()
@@ -57,11 +84,14 @@ fn validate_launch_binary(path: &str, label: &str) -> Result<String, String> {
             return Err(format!("refusing symlink for {label}"));
         }
     }
+    if has_symlink_ancestor(p) {
+        return Err(format!("refusing symlinked ancestor for {label}"));
+    }
     Ok(path.to_string())
 }
 
 fn validate_windows_exe(exe: &str) -> Result<(), String> {
-    if exe.is_empty() || exe.contains('\0') || exe.starts_with('-') {
+    if exe.is_empty() || exe.contains('\0') || exe.chars().any(|c| c.is_control()) || exe.starts_with('-') {
         return Err("invalid Windows executable path".to_string());
     }
     let p = std::path::Path::new(exe);
@@ -79,6 +109,9 @@ fn validate_windows_exe(exe: &str) -> Result<(), String> {
         if meta.file_type().is_symlink() {
             return Err("refusing symlink executable".to_string());
         }
+    }
+    if has_symlink_ancestor(p) {
+        return Err("refusing symlinked ancestor for executable".to_string());
     }
     Ok(())
 }
@@ -161,6 +194,7 @@ impl Launcher {
     fn open_windows(self: &Rc<Self>, app: &App, anyway: bool) -> Result<(), String> {
         let (exe, args) = app.command.clone().ok_or("not a Windows app")?;
         validate_windows_exe(&exe)?;
+        validate_launch_args(&args)?;
         let program = wcos_open()?;
         let mut argv = vec![program.as_str(), "start"];
         if anyway {
@@ -172,7 +206,7 @@ impl Launcher {
         // Its standard input is /dev/null, and its messages go to the shell's log.
         let process = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE)
             .map_err(|e| e.to_string())?;
-        let key = self.next_key.replace(self.next_key.get() + 1);
+        let key = self.next_key.replace(self.next_key.get().saturating_add(1));
         self.running.borrow_mut().push(Running {
             key,
             exe,
@@ -363,5 +397,24 @@ impl Launcher {
             .get_or_insert_with(|| Center::new(&self.app, self))
             .clone();
         center.show(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_validators_refuse_control_chars_traversal_system_paths_and_excess_args() {
+        assert!(validate_launch_binary("/usr/bin/wcos-open\x07", "WCOS_OPEN").is_err());
+        assert!(validate_launch_binary("/usr/bin/../bin/sh", "WCOS_OPEN").is_err());
+        assert!(validate_launch_binary("/proc/self/exe", "WCOS_OPEN").is_err());
+        assert!(validate_windows_exe("").is_err());
+        assert!(validate_windows_exe("app\x07.exe").is_err());
+        assert!(validate_windows_exe("/dev/null").is_err());
+        assert!(validate_launch_args(&["ok".to_string()]).is_ok());
+        assert!(validate_launch_args(&["bad\x07".to_string()]).is_err());
+        let too_many: Vec<String> = (0..=MAX_LAUNCH_ARGS).map(|i| i.to_string()).collect();
+        assert!(validate_launch_args(&too_many).is_err());
     }
 }

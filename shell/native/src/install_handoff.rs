@@ -27,6 +27,8 @@ use crate::theme::Theme;
 pub const INSTALL_ANSWER_ENV_VAR: &str = "WCOS_INSTALL_ANSWER_PATH";
 pub const INSTALL_TOTAL_SCREENS: u8 = 4;
 pub const INSTALL_DEFAULT_CLICKS: u8 = 4;
+pub const MAX_ANSWER_FIELD_BYTES: usize = 128;
+pub const MAX_SEARCH_CUSTOM_URL_BYTES: usize = 512;
 
 /// Neutral, strictly alphabetical search choices accepted by `installer/answer_file.py`.
 pub const ANSWER_SEARCH_CHOICES: &[(&str, &str)] = &[
@@ -85,8 +87,15 @@ impl Default for InstallAnswer {
 pub fn answer_path_for(settings_path: &Path) -> PathBuf {
     if let Ok(env_path) = std::env::var(INSTALL_ANSWER_ENV_VAR) {
         let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+        let candidate = Path::new(trimmed);
+        if !trimmed.is_empty()
+            && !trimmed.chars().any(|c| c.is_control())
+            && !candidate
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            && !is_forbidden_system_path(candidate)
+        {
+            return candidate.to_path_buf();
         }
     }
     settings_path
@@ -127,7 +136,7 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
+            c if c.is_control() => {}
             c => out.push(c),
         }
     }
@@ -147,6 +156,19 @@ impl InstallAnswer {
             return Err("replace_disk requires explicit erase confirmation");
         }
         oobe::validate_local_username(&self.username)?;
+        for field in [self.locale.as_str(), self.keyboard.as_str(), self.timezone.as_str()] {
+            if field.is_empty()
+                || field.len() > MAX_ANSWER_FIELD_BYTES
+                || field.chars().any(|c| c.is_control())
+            {
+                return Err("invalid locale, keyboard, or timezone field");
+            }
+        }
+        if self.search_custom_url.len() > MAX_SEARCH_CUSTOM_URL_BYTES
+            || self.search_custom_url.chars().any(|c| c.is_control())
+        {
+            return Err("invalid custom search URL");
+        }
         let valid_search = matches!(
             self.search_choice.as_str(),
             "none"
@@ -244,6 +266,10 @@ fn is_forbidden_system_path(path: &Path) -> bool {
 /// Atomically write `install_answer.json` with mode `0600`, refusing symlinks and
 /// `/dev`, `/proc`, `/sys` destinations.
 pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), String> {
+    let raw_s = path.to_string_lossy();
+    if path.as_os_str().is_empty() || raw_s.chars().any(|c| c.is_control()) {
+        return Err("refusing empty or control-character answer file path".to_string());
+    }
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -851,5 +877,21 @@ mod tests {
         assert!(save_answer_atomic(Path::new("/dev/null"), &InstallAnswer::default()).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_control_char_paths_and_oversized_fields() {
+        assert!(save_answer_atomic(Path::new(""), &InstallAnswer::default()).is_err());
+        assert!(save_answer_atomic(Path::new("/tmp/bad\x07.json"), &InstallAnswer::default()).is_err());
+        let bad_loc = InstallAnswer {
+            locale: "en_US\x07".to_string(),
+            ..Default::default()
+        };
+        assert!(bad_loc.validate().is_err());
+        let long_tz = InstallAnswer {
+            timezone: "A".repeat(MAX_ANSWER_FIELD_BYTES + 1),
+            ..Default::default()
+        };
+        assert!(long_tz.validate().is_err());
     }
 }
