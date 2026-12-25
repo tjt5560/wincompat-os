@@ -21,30 +21,47 @@ IFS=$'\n\t'
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
+_scrub_pii() {
+  printf '%s' "$*" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]"'"'"')]+#/<user-dir>#g'
+}
+_reject_readonly_dir() {
+  local label="$1" cur="$2"
+  while [ ! -e "$cur" ]; do
+    local parent; parent="$(dirname -- "$cur")"
+    [ "$parent" = "$cur" ] && break
+    cur="$parent"
+  done
+  [ -d "$cur" ] || _die_usage "$label: parent is not a directory ($cur)"
+  [ -w "$cur" ] || _die_usage "$label: directory is read-only / not writable ($cur)"
+}
+_die_usage() {
+  echo "python_fuzz.sh: $(_scrub_pii "$*")" >&2
+  exit 2
+}
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
   if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
-    echo "python_fuzz.sh: $label must not be empty" >&2; exit 2
+    _die_usage "$label must not be empty"
   fi
   case "$raw" in
-    *[[:cntrl:]]*) echo "python_fuzz.sh: $label contains control characters" >&2; exit 2 ;;
-    ".."|"../"*|*"/.."|*"/../"*) echo "python_fuzz.sh: $label must not contain '..' traversal: $raw" >&2; exit 2 ;;
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "python_fuzz.sh: $label must not point into /dev, /proc, or /sys: $raw" >&2; exit 2 ;;
+    *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
+    ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label must not point into /dev, /proc, or /sys: $raw" ;;
   esac
   if command -v realpath >/dev/null 2>&1; then
     resolved="$(realpath -m -- "$raw" 2>/dev/null || true)"
     case "$resolved" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "python_fuzz.sh: $label resolves into /dev, /proc, or /sys: $resolved" >&2; exit 2 ;;
+        _die_usage "$label resolves into /dev, /proc, or /sys: $resolved" ;;
     esac
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
-      echo "python_fuzz.sh: $label must not be or traverse a symlink: $cur" >&2; exit 2
+    if [ -L "$cur" ]; then
+      _die_usage "$label must not be or traverse a symlink: $cur"
     fi
-    if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
-      echo "python_fuzz.sh: $label must not be or traverse a special file: $cur" >&2; exit 2
+    if [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
+      _die_usage "$label must not be or traverse a special file: $cur"
     fi
     local next="${cur%/*}"
     [ "$next" = "$cur" ] && break
@@ -68,13 +85,14 @@ fi
 VENV="${WCOS_FUZZ_VENV-$ROOT/.venv-fuzz}"
 _reject_unsafe_path "WCOS_FUZZ_VENV" "$VENV"
 if [ -e "$VENV" ] && [ ! -d "$VENV" ]; then
-  echo "python_fuzz.sh: WCOS_FUZZ_VENV exists and is not a directory: $VENV" >&2; exit 2
+  _die_usage "WCOS_FUZZ_VENV exists and is not a directory: $VENV"
 fi
-OUT="$ROOT/testing/results/python-fuzz"
+OUT="${PYFUZZ_OUT-$ROOT/testing/results/python-fuzz}"
 _reject_unsafe_path "python-fuzz output dir" "$OUT"
 if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
-  echo "python_fuzz.sh: output path exists and is not a directory: $OUT" >&2; exit 2
+  _die_usage "output path exists and is not a directory: $OUT"
 fi
+_reject_readonly_dir "python-fuzz output dir" "$OUT"
 
 PY="$VENV/bin/python"
 if [ ! -x "$PY" ]; then echo "SKIP: python-fuzz: $VENV not found (run 'make fuzz-tools')"; exit 77; fi
@@ -84,7 +102,8 @@ done
 export PYTHONDONTWRITEBYTECODE=1
 SYSDIST="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' 2>/dev/null)"
 export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$SYSDIST"
-mkdir -p "$OUT" && chmod 0700 "$OUT" 2>/dev/null || true
+mkdir -p "$OUT" || _die_usage "cannot create output dir: $OUT"
+chmod 0700 "$OUT" 2>/dev/null || true
 ARTIFACTS="$(mktemp -d "${TMPDIR:-/tmp}/wcos-pyfuzz.XXXXXX")"
 chmod 0700 "$ARTIFACTS" 2>/dev/null || true
 trap 'rm -rf "$ARTIFACTS"' EXIT INT TERM

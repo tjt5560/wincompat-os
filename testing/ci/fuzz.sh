@@ -17,30 +17,47 @@ IFS=$'\n\t'
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
+_scrub_pii() {
+  printf '%s' "$*" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]"'"'"')]+#/<user-dir>#g'
+}
+_reject_readonly_dir() {
+  local label="$1" cur="$2"
+  while [ ! -e "$cur" ]; do
+    local parent; parent="$(dirname -- "$cur")"
+    [ "$parent" = "$cur" ] && break
+    cur="$parent"
+  done
+  [ -d "$cur" ] || _die_usage "$label: parent is not a directory ($cur)"
+  [ -w "$cur" ] || _die_usage "$label: directory is read-only / not writable ($cur)"
+}
+_die_usage() {
+  echo "fuzz.sh: $(_scrub_pii "$*")" >&2
+  exit 2
+}
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
   if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
-    echo "fuzz.sh: $label must not be empty" >&2; exit 2
+    _die_usage "$label must not be empty"
   fi
   case "$raw" in
-    *[[:cntrl:]]*) echo "fuzz.sh: $label contains control characters" >&2; exit 2 ;;
-    ".."|"../"*|*"/.."|*"/../"*) echo "fuzz.sh: $label must not contain '..' traversal: $raw" >&2; exit 2 ;;
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "fuzz.sh: $label must not point into /dev, /proc, or /sys: $raw" >&2; exit 2 ;;
+    *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
+    ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label must not point into /dev, /proc, or /sys: $raw" ;;
   esac
   if command -v realpath >/dev/null 2>&1; then
     resolved="$(realpath -m -- "$raw" 2>/dev/null || true)"
     case "$resolved" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "fuzz.sh: $label resolves into /dev, /proc, or /sys: $resolved" >&2; exit 2 ;;
+        _die_usage "$label resolves into /dev, /proc, or /sys: $resolved" ;;
     esac
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
-      echo "fuzz.sh: $label must not be or traverse a symlink: $cur" >&2; exit 2
+    if [ -L "$cur" ]; then
+      _die_usage "$label must not be or traverse a symlink: $cur"
     fi
-    if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
-      echo "fuzz.sh: $label must not be or traverse a special file: $cur" >&2; exit 2
+    if [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
+      _die_usage "$label must not be or traverse a special file: $cur"
     fi
     local next="${cur%/*}"
     [ "$next" = "$cur" ] && break
@@ -59,8 +76,9 @@ fi
 ART="${FUZZ_ARTIFACT_DIR-$ROOT/testing/results/fuzz}"
 _reject_unsafe_path "FUZZ_ARTIFACT_DIR" "$ART"
 if [ -e "$ART" ] && [ ! -d "$ART" ]; then
-  echo "fuzz.sh: FUZZ_ARTIFACT_DIR exists and is not a directory: $ART" >&2; exit 2
+  _die_usage "FUZZ_ARTIFACT_DIR exists and is not a directory: $ART"
 fi
+_reject_readonly_dir "FUZZ_ARTIFACT_DIR" "$ART"
 
 command -v clang >/dev/null 2>&1 || { echo "SKIP: fuzz-libfuzzer needs clang (apt install clang libclang-rt-19-dev)"; exit 77; }
 RUN="$ART/run-$(date +%Y%m%d-%H%M%S)-$$"

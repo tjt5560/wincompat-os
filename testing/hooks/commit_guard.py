@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -22,6 +23,11 @@ from pathlib import Path
 
 MAX_MSG_BYTES = 256 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", text)
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
@@ -48,11 +54,16 @@ def _assert_safe_path(path: Path | str, label: str = "commit message") -> Path:
             st = os.lstat(node)
         except FileNotFoundError:
             continue
+        except OSError as exc:
+            raise ValueError(f"{label}: cannot stat {node}: {exc}") from exc
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlink {node}")
         if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
             raise ValueError(f"{label}: refusing special file {node}")
-    resolved = os.path.realpath(str(cur))
+    try:
+        resolved = os.path.realpath(str(cur))
+    except OSError as exc:
+        raise ValueError(f"{label}: cannot resolve {cur}: {exc}") from exc
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
     return path
@@ -94,6 +105,8 @@ GATE = ROOT / "testing" / "ci" / "check_change_ships_test.py"
 
 def load_gate():
     spec = importlib.util.spec_from_file_location("check_change_ships_test", GATE)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load change gate from {GATE}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -130,7 +143,7 @@ def main(argv: list[str]) -> int:
         message = _read_regular_text(_assert_safe_path(argv[1]), MAX_MSG_BYTES) if len(argv) > 1 else ""
         v = check(root, message)
     except Exception as e:  # advisory: never break a commit
-        print(f"commit-guard: skipped ({e})", file=sys.stderr)
+        print(f"commit-guard: skipped ({_scrub_pii(str(e))})", file=sys.stderr)
         return 0
     if v["status"] == "fail":
         print("commit-guard: WARNING: " + v["why"], file=sys.stderr)
