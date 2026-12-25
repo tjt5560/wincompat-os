@@ -6,9 +6,74 @@
 # find a dmesg-ramoops record (in /sys/fs/pstore, or moved by systemd-pstore to
 # /var/lib/systemd/pstore). Log: $QEMU_LOG (default work/pstore-test.log, flocked)
 set -uo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+if [ "$#" -gt 0 ]; then
+  echo "usage: QEMU_LOG=... $0" >&2
+  exit 2
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
-[ -e "$WORK/wcos-systemd.img" ] || "$HERE/build-image.sh" || exit 1
 LOG="${QEMU_LOG:-$WORK/pstore-test.log}"
+_reject_unsafe_path "QEMU_LOG" "$LOG"
+if [ -L "$LOG" ] || [ -p "$LOG" ] || [ -d "$LOG" ]; then
+  echo "error: refusing non-regular QEMU_LOG target: $LOG" >&2
+  exit 2
+fi
+[ -e "$WORK/wcos-systemd.img" ] || "$HERE/build-image.sh" || exit 1
 mkdir -p "$(dirname "$LOG")" "$WORK"
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOG.lock"
@@ -16,13 +81,14 @@ if command -v flock >/dev/null 2>&1; then
 fi
 FLAG=$(mktemp "$WORK/pstore-flag.XXXXXX.img")
 CLEAN=$(mktemp "$WORK/pstore-test.clean.XXXXXX")
-trap 'rm -f "$FLAG" "$CLEAN"' EXIT
+chmod 600 "$FLAG" "$CLEAN"
+trap 'rm -f "$FLAG" "$CLEAN"' EXIT INT TERM
 truncate -s 1M "$FLAG"
 start=$(date +%s)
 WCOS_LOG_LOCKED=1 QEMU_LOG="$LOG" QEMU_REBOOT=1 QEMU_EXTRA="-drive file=$FLAG,if=none,id=wcosflag,format=raw,readonly=on -device virtio-blk-pci,drive=wcosflag,serial=wcospstore" \
   "$HERE/run-uefi-qemu.sh"; rc=$?
 echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
-tr -d '\r' < "$LOG" > "$CLEAN"
+head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 pass=0; fail=0
 expect() { if grep -aEq "$2" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "crash armed, sysrq-c sent"        "WCOS-PSTORE: crashing"

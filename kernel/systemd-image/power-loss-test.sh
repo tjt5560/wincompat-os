@@ -19,6 +19,62 @@
 #   power-loss-test.sh --check-logs BOOT1.log BOOT2.log
 set -euo pipefail
 
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMG="${IMG:-$HERE/work/wcos-systemd.img}"
 ACCEL="${QEMU_ACCEL:-${WCOS_QEMU_ACCEL:-auto}}"
@@ -48,17 +104,38 @@ USAGE
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --image)      IMG="$2"; shift 2 ;;
-    --accel)      ACCEL="$2"; shift 2 ;;
-    --mem)        MEM="$2"; shift 2 ;;
-    --smp)        SMP="$2"; shift 2 ;;
-    --timeout)    TIMEOUT_S="$2"; shift 2 ;;
-    --log-dir)    LOG_DIR="$2"; shift 2 ;;
-    --check-logs) CHECK_BOOT1="$2"; CHECK_BOOT2="$3"; shift 3 ;;
+    --image)      [ $# -ge 2 ] || { echo "power-loss-test: --image needs a value" >&2; exit 2; }; IMG="$2"; shift 2 ;;
+    --accel)      [ $# -ge 2 ] || { echo "power-loss-test: --accel needs a value" >&2; exit 2; }; ACCEL="$2"; shift 2 ;;
+    --mem)        [ $# -ge 2 ] || { echo "power-loss-test: --mem needs a value" >&2; exit 2; }; MEM="$2"; shift 2 ;;
+    --smp)        [ $# -ge 2 ] || { echo "power-loss-test: --smp needs a value" >&2; exit 2; }; SMP="$2"; shift 2 ;;
+    --timeout)    [ $# -ge 2 ] || { echo "power-loss-test: --timeout needs a value" >&2; exit 2; }; TIMEOUT_S="$2"; shift 2 ;;
+    --log-dir)    [ $# -ge 2 ] || { echo "power-loss-test: --log-dir needs a value" >&2; exit 2; }; LOG_DIR="$2"; shift 2 ;;
+    --check-logs) [ $# -ge 3 ] || { echo "power-loss-test: --check-logs needs BOOT1 and BOOT2 paths" >&2; exit 2; }; CHECK_BOOT1="$2"; CHECK_BOOT2="$3"; shift 3 ;;
     -h|--help)    usage; exit 0 ;;
     *)            echo "power-loss-test: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+case "$ACCEL" in
+  auto|kvm|tcg) ;;
+  *) echo "power-loss-test: --accel must be auto, kvm, or tcg (got '$ACCEL')" >&2; exit 2 ;;
+esac
+if ! [[ "$MEM" =~ ^[1-9][0-9]*[MmGg]?$ ]]; then
+  echo "power-loss-test: --mem must be a positive integer/size (got '$MEM')" >&2; exit 2
+fi
+if ! [[ "$SMP" =~ ^[1-9][0-9]*$ ]] || [ "$SMP" -gt 128 ]; then
+  echo "power-loss-test: --smp must be an integer 1..128 (got '$SMP')" >&2; exit 2
+fi
+if ! [[ "$TIMEOUT_S" =~ ^[1-9][0-9]*$ ]]; then
+  echo "power-loss-test: --timeout must be a positive integer (got '$TIMEOUT_S')" >&2; exit 2
+fi
+if [ -n "$LOG_DIR" ]; then
+  _reject_unsafe_path "--log-dir" "$LOG_DIR"
+fi
+_reject_unsafe_path "POWER_LOSS_FAIL_DIR" "$FAIL_DIR"
+if [ -n "${OVMF_CODE:-}" ]; then _reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"; fi
+if [ -n "${OVMF_VARS:-}" ]; then _reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"; fi
+MAX_LOG_BYTES=16777216
 
 PASS=0
 FAIL=0
@@ -125,8 +202,16 @@ check_logs() {
 }
 
 if [ -n "$CHECK_BOOT1" ]; then
-  [ -r "$CHECK_BOOT1" ] || { echo "power-loss-test: unreadable boot1 log: $CHECK_BOOT1" >&2; exit 2; }
-  [ -r "$CHECK_BOOT2" ] || { echo "power-loss-test: unreadable boot2 log: $CHECK_BOOT2" >&2; exit 2; }
+  _reject_unsafe_path "--check-logs boot1" "$CHECK_BOOT1"
+  _reject_unsafe_path "--check-logs boot2" "$CHECK_BOOT2"
+  for _lf in "$CHECK_BOOT1" "$CHECK_BOOT2"; do
+    if [ -L "$_lf" ] || [ -p "$_lf" ] || [ -d "$_lf" ] || [ ! -f "$_lf" ] || [ ! -r "$_lf" ]; then
+      echo "power-loss-test: unreadable or non-regular log: $_lf" >&2; exit 2
+    fi
+    if [ "$(stat -c %s "$_lf")" -gt "$MAX_LOG_BYTES" ]; then
+      echo "power-loss-test: log exceeds ${MAX_LOG_BYTES} bytes: $_lf" >&2; exit 2
+    fi
+  done
   check_logs "$CHECK_BOOT1" "$CHECK_BOOT2"
   if [ "$FAIL" -ne 0 ]; then
     dump_failure_diagnostics "$CHECK_BOOT1" "$CHECK_BOOT2"
@@ -136,6 +221,11 @@ if [ -n "$CHECK_BOOT1" ]; then
   exit $?
 fi
 
+_reject_unsafe_path "--image" "$IMG"
+if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
+  echo "power-loss-test: refusing non-regular --image: $IMG" >&2
+  exit 2
+fi
 if [ ! -r "$IMG" ]; then
   echo "SKIP: prebuilt systemd image not found or unreadable ($IMG)"
   exit 77
@@ -174,6 +264,7 @@ BASE_FMT="raw"
 case "$IMG_ABS" in *.qcow2) BASE_FMT="qcow2" ;; esac
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/wcos-powerloss.XXXXXX")"
+chmod 700 "$TMP"
 QEMU_PID=""
 cleanup() {
   if [ -n "$QEMU_PID" ] && kill -0 "$QEMU_PID" 2>/dev/null; then
@@ -182,7 +273,7 @@ cleanup() {
   fi
   rm -rf "$TMP"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 OVERLAY="$TMP/overlay.qcow2"
 VARS_COPY="$TMP/OVMF_VARS.fd"

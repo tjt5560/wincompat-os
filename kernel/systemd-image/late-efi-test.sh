@@ -9,13 +9,91 @@
 #          This copies the stall seen once on Dec 22. The healthy boot must still be marked good.
 # Usage: late-efi-test.sh [IMAGE]   (default work/wcos-systemd.img). MODES="late never freeze" picks the cases.
 set -uo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+if [ "$#" -gt 1 ]; then
+  echo "usage: late-efi-test.sh [IMAGE]" >&2
+  exit 2
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"; IMG="${1:-$WORK/wcos-systemd.img}"
+_reject_unsafe_path "image" "$IMG"
+if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
+  echo "error: refusing non-regular image: $IMG" >&2
+  exit 2
+fi
+if ! [[ "${QEMU_TIMEOUT:-1200}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: QEMU_TIMEOUT must be a positive integer (got '${QEMU_TIMEOUT:-}')" >&2
+  exit 2
+fi
+for _m in ${MODES:-late never freeze}; do
+  case "$_m" in
+    late|never|freeze) ;;
+    *) echo "error: invalid mode in MODES: '$_m' (allowed: late, never, freeze)" >&2; exit 2 ;;
+  esac
+done
 ESP=c12a7328-0000-4000-8000-00000000e5b0
 OFFSET=$((264192 * 512))   # root partition, after the 128 MiB EFI partition (build-image.sh)
 PATH="$PATH:/usr/sbin:/sbin"
 for t in debugfs qemu-system-x86_64 qemu-img; do command -v $t >/dev/null || { echo "SKIP: missing $t"; exit 77; }; done
 [ -r "$IMG" ] || { echo "SKIP: no image at $IMG"; exit 77; }
-T=$(mktemp -d "$WORK/late-efi.XXXXXX"); trap 'rm -rf "$T"' EXIT
+mkdir -p "$WORK"
+T=$(mktemp -d "$WORK/late-efi.XXXXXX")
+chmod 700 "$T"
+trap 'rm -rf "$T"' EXIT INT TERM
 pass=0; fail=0
 res() { if [ "$2" = 0 ]; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 has() { grep -aEq "$2" "$CLEAN"; res "$1" $?; }
@@ -60,7 +138,7 @@ for mode in ${MODES:-late never freeze}; do
   if [ "$mode" = freeze ]; then freeze & FREEZER=$!; fi
   QEMU_LOG="$LOG" QEMU_TIMEOUT="${QEMU_TIMEOUT:-1200}" "$HERE/run-uefi-qemu.sh" "$D"
   [ -z "$FREEZER" ] || { kill "$FREEZER" 2>/dev/null; wait "$FREEZER" 2>/dev/null; }
-  tr -d '\r' < "$LOG" > "$CLEAN"
+  head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
   if [ "$mode" = freeze ]; then has "the first wait for the EFI partition timed out" "Timed out waiting for device dev-disk-by.*partuuid-c12a7328"; fi
   has "the health check passed" "WCOS-BOOTCHECK: OK "
   has "the wait before marking the boot good was used" "WCOS-EFI: WAIT "
