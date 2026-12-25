@@ -93,15 +93,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _raw_cli_path(raw: str) -> pathlib.Path:
-    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return pathlib.Path(raw)
 
 
 def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: refusing empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
     for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -116,8 +116,23 @@ def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        t_st = os.lstat(str(path))
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor in {path}") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {path}")
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise ValueError(f"{label}: refusing special file {path}")
 
 
 def _check_safe_regular_file(path: pathlib.Path, label: str) -> None:
@@ -703,6 +718,7 @@ def build_compat_dashboard(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Offline WCOS Compatibility CLI (search, check, report).")
     ap.add_argument("--compat-center", type=_raw_cli_path, default=DEFAULT_COMPAT_CENTER)
     sub = ap.add_subparsers(dest="cmd", required=True)

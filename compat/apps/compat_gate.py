@@ -403,12 +403,13 @@ def run_gate(
 
 
 def _raw_cli_path(raw: str) -> pathlib.Path:
-    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return pathlib.Path(raw)
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Compatibility Center integrity & release-readiness gate.")
     ap.add_argument("--corpus", type=_raw_cli_path, default=DEFAULT_CORPUS)
     ap.add_argument("--compat-center", type=_raw_cli_path, default=DEFAULT_COMPAT_CENTER)
@@ -423,9 +424,42 @@ def main(argv: list[str] | None = None) -> int:
         if not raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p) or ".." in pathlib.PurePosixPath(raw_p).parts:
             print(f"error: unsafe {label} path", file=sys.stderr)
             return 2
-        norm_p = os.path.normpath(raw_p)
+        if not raw_p.strip():
+            print(f"error: unsafe {label} path", file=sys.stderr)
+            return 2
+        norm_p = os.path.normpath(os.path.abspath(raw_p))
         if any(norm_p == pref or norm_p.startswith(pref + "/") for pref in ("/dev", "/proc", "/sys")):
             print(f"error: virtual-fs {label} path refused", file=sys.stderr)
+            return 2
+        cur_p = pathlib.Path(norm_p)
+        for anc in cur_p.parents:
+            if anc == pathlib.Path(anc.anchor):
+                break
+            try:
+                ast_st = os.lstat(str(anc))
+            except FileNotFoundError:
+                continue
+            except NotADirectoryError:
+                print(f"error: non-directory ancestor in {label} path refused", file=sys.stderr)
+                return 2
+            if stat.S_ISLNK(ast_st.st_mode) or not stat.S_ISDIR(ast_st.st_mode):
+                print(f"error: unsafe ancestor in {label} path refused", file=sys.stderr)
+                return 2
+        try:
+            t_st = os.lstat(norm_p)
+        except FileNotFoundError:
+            t_st = None
+        except NotADirectoryError:
+            print(f"error: non-directory ancestor in {label} path refused", file=sys.stderr)
+            return 2
+        if t_st is not None and (
+            stat.S_ISLNK(t_st.st_mode)
+            or stat.S_ISFIFO(t_st.st_mode)
+            or stat.S_ISSOCK(t_st.st_mode)
+            or stat.S_ISBLK(t_st.st_mode)
+            or stat.S_ISCHR(t_st.st_mode)
+        ):
+            print(f"error: symlink or special file {label} path refused", file=sys.stderr)
             return 2
     result = run_gate(
         corpus_path=args.corpus,

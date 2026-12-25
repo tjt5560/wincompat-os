@@ -83,15 +83,15 @@ def _has_control_chars(raw: str) -> bool:
 
 
 def _raw_cli_path(raw: str) -> Path:
-    if not raw or "\x00" in raw or _has_control_chars(raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return Path(raw)
 
 
 def _check_safe_path_common(path: Path, kind: str) -> Path:
     raw = str(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
-        raise ProfileError(f"empty or control-character path refused in {kind}: {path!r}")
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ProfileError(f"empty, whitespace-only, or control-character path refused in {kind}: {path!r}")
     if ".." in path.parts:
         raise ProfileError(f"refusing parent traversal in {kind}: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -106,10 +106,23 @@ def _check_safe_path_common(path: Path, kind: str) -> Path:
             st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ProfileError(f"refusing non-directory ancestor: {anc}") from exc
         if stat.S_ISLNK(st.st_mode):
             raise ProfileError(f"refusing symlinked ancestor: {anc}")
-    if path.is_symlink():
-        raise ProfileError(f"refusing symlink {kind}: {path}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ProfileError(f"refusing non-directory ancestor: {anc}")
+    try:
+        t_st = os.lstat(str(path))
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise ProfileError(f"refusing non-directory ancestor in {kind}: {path}") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise ProfileError(f"refusing symlink {kind}: {path}")
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise ProfileError(f"refusing special file {kind}: {path}")
     return path
 
 
@@ -384,6 +397,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = _build_parser()
     args = ap.parse_args(argv)
     try:

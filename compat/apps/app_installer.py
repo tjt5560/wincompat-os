@@ -71,15 +71,15 @@ def _has_control_chars(raw: str) -> bool:
 
 
 def _raw_cli_path(raw: str) -> Path:
-    if not raw or "\x00" in raw or _has_control_chars(raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return Path(raw)
 
 
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     raw = str(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
-        raise InstallError(f"empty or control-character path refused: {path!r}", code="forbidden-path")
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise InstallError(f"empty, whitespace-only, or control-character path refused: {path!r}", code="forbidden-path")
     if ".." in path.parts:
         raise InstallError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -94,10 +94,23 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
             st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise InstallError(f"refusing non-directory ancestor: {anc}", code="forbidden-path") from exc
         if stat.S_ISLNK(st.st_mode):
             raise InstallError(f"refusing symlinked ancestor: {anc}", code="symlink-refused")
-    if path.is_symlink():
-        raise InstallError(f"refusing symlink path: {path}", code="symlink-refused")
+        if not stat.S_ISDIR(st.st_mode):
+            raise InstallError(f"refusing non-directory ancestor: {anc}", code="forbidden-path")
+    try:
+        target_st = os.lstat(str(path))
+    except FileNotFoundError:
+        target_st = None
+    except NotADirectoryError as exc:
+        raise InstallError(f"refusing non-directory ancestor in path: {path}", code="forbidden-path") from exc
+    if target_st is not None:
+        if stat.S_ISLNK(target_st.st_mode):
+            raise InstallError(f"refusing symlink path: {path}", code="symlink-refused")
+        if stat.S_ISFIFO(target_st.st_mode) or stat.S_ISSOCK(target_st.st_mode) or stat.S_ISBLK(target_st.st_mode) or stat.S_ISCHR(target_st.st_mode):
+            raise InstallError(f"refusing special file path: {path}", code="forbidden-path")
     if not allow_missing and not path.exists():
         raise InstallError(f"path does not exist: {path}", code="not-found")
     return path
@@ -504,6 +517,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = _build_parser()
     args = ap.parse_args(argv)
     try:
