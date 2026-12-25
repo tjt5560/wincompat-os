@@ -10,18 +10,30 @@ pub const IDLE_GAP_US: u64 = 250_000;
 pub const MAX_SAMPLES: usize = 4096;
 /// Maximum length of a sanitized timing surface token.
 pub const MAX_SURFACE_LABEL_BYTES: usize = 64;
+/// Maximum input bytes scanned by `sanitize_surface_label()`.
+pub const MAX_SURFACE_INPUT_BYTES: usize = 256;
 
 /// Sanitize a surface label to a safe single-line ASCII token.
 pub fn sanitize_surface_label(raw: &str) -> String {
-    let out: String = raw
+    let bounded = if raw.len() <= MAX_SURFACE_INPUT_BYTES {
+        raw
+    } else {
+        let mut end = MAX_SURFACE_INPUT_BYTES;
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        &raw[..end]
+    };
+    let out: String = bounded
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .take(MAX_SURFACE_LABEL_BYTES)
         .collect();
-    if out.is_empty() {
+    let trimmed = out.trim_start_matches('.');
+    if trimmed.is_empty() {
         "unknown".to_string()
     } else {
-        out
+        trimmed.to_string()
     }
 }
 
@@ -224,5 +236,8 @@ mod tests {
         assert!(line.contains("fps=0.0"));
         assert!(line.ends_with("target=slow"));
         assert_eq!(sanitize_surface_label("\x00\x07\n"), "unknown");
+        assert_eq!(sanitize_surface_label("..."), "unknown");
+        let huge = format!("{}{}", "!".repeat(MAX_SURFACE_INPUT_BYTES + 32), "tail");
+        assert_eq!(sanitize_surface_label(&huge), "unknown");
     }
 }

@@ -174,12 +174,14 @@ impl TrayHistory {
         time_text: &str,
         source: TraySource,
     ) -> Option<u64> {
-        if title.len() > MAX_TRAY_INPUT_BYTES
+        if title.trim().is_empty()
+            || title.len() > MAX_TRAY_INPUT_BYTES
             || detail.len() > MAX_TRAY_INPUT_BYTES
             || time_text.len() > MAX_TRAY_INPUT_BYTES
             || title.contains('\0')
             || detail.contains('\0')
             || time_text.contains('\0')
+            || time_text.chars().any(|c| c.is_control())
         {
             return None;
         }
@@ -338,6 +340,8 @@ mod tests {
         assert_eq!(h.push("Bad\0Title", "ok", "12:00", TraySource::Notice), None);
         let huge = "a".repeat(MAX_TRAY_INPUT_BYTES + 1);
         assert_eq!(h.push(&huge, "ok", "12:00", TraySource::Notice), None);
+        assert_eq!(h.push("   ", "ok", "12:00", TraySource::Notice), None);
+        assert_eq!(h.push("Title", "ok", "12:00\n", TraySource::Notice), None);
         assert_eq!(shift_month(i32::MAX, 12, 100), (9999, 12));
         assert_eq!(shift_month(i32::MIN, 1, -100), (1, 1));
     }

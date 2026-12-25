@@ -10,6 +10,8 @@ pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_APP_ID_CHARS: usize = 64;
 /// Maximum input bytes scanned by `clean()` to prevent pathological CPU burn.
 pub const MAX_INPUT_SCAN_BYTES: usize = 64 * 1024;
+/// Hard ceiling on output characters from `clean()`.
+pub const MAX_CLEAN_CHARS: usize = 4096;
 
 fn is_removed(c: char) -> bool {
     if c.is_control() {
@@ -18,7 +20,9 @@ fn is_removed(c: char) -> bool {
     matches!(
         c,
         '\u{061c}' // Arabic letter mark
+            | '\u{180e}' // Mongolian vowel separator
             | '\u{200b}'..='\u{200f}' // zero-width chars, LRM, RLM
+            | '\u{2028}'..='\u{2029}' // Unicode line/paragraph separators
             | '\u{202a}'..='\u{202e}' // bidi embeddings and overrides
             | '\u{2060}'..='\u{2064}' // word joiner, invisible operators
             | '\u{2066}'..='\u{2069}' // bidi isolates
@@ -28,6 +32,7 @@ fn is_removed(c: char) -> bool {
 
 /// Clean untrusted text for display. Returns an empty string if nothing visible remains.
 pub fn clean(input: &str, max_chars: usize) -> String {
+    let max_chars = max_chars.min(MAX_CLEAN_CHARS);
     if max_chars == 0 {
         return String::new();
     }
@@ -150,5 +155,8 @@ mod tests {
         assert_eq!(clean("hello", 0), "");
         let huge = format!("{}{}", "\x00".repeat(MAX_INPUT_SCAN_BYTES + 1024), "tail");
         assert_eq!(clean(&huge, 32), "");
+        assert_eq!(clean("a\u{2028}b\u{2029}c", 32), "a b c");
+        let many = "x".repeat(MAX_CLEAN_CHARS + 100);
+        assert_eq!(clean(&many, usize::MAX).chars().count(), MAX_CLEAN_CHARS);
     }
 }

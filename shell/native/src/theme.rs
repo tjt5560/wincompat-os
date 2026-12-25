@@ -161,6 +161,8 @@ impl Theme {
 
 /// Upper bound on an offline community theme pack JSON file (64 KiB).
 pub const MAX_THEME_PACK_BYTES: u64 = 64 * 1024;
+#[allow(dead_code)]
+pub const MAX_THEME_PACK_PATH_BYTES: usize = 4096;
 
 /// A validated offline community theme pack rendered through the shell's single stylesheet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,8 +233,11 @@ fn obj_field<'a>(
 /// `fallback` unchanged with zero panics.
 #[allow(dead_code)]
 fn is_safe_theme_pack_path(path: &Path) -> bool {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_THEME_PACK_PATH_BYTES {
+        return false;
+    }
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') {
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -248,7 +253,7 @@ fn is_safe_theme_pack_path(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return false;
             }
         }
@@ -283,9 +288,24 @@ pub fn load_community_theme_pack(path: &Path, fallback: Theme) -> ThemePackLoad 
         return reject("theme pack exceeds 64 KiB size limit");
     }
 
-    let Ok(file) = fs::File::open(path) else {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
         return reject("theme pack file is missing or unreadable");
     };
+    let Ok(fmeta) = file.metadata() else {
+        return reject("theme pack file is missing or unreadable");
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_THEME_PACK_BYTES {
+        return reject("theme pack must be a regular local file");
+    }
     let mut buf = Vec::new();
     if file
         .take(MAX_THEME_PACK_BYTES + 1)
@@ -301,6 +321,9 @@ pub fn load_community_theme_pack(path: &Path, fallback: Theme) -> ThemePackLoad 
         Ok(s) => s,
         Err(_) => return reject("theme pack is not valid UTF-8"),
     };
+    if raw.contains('\0') {
+        return reject("theme pack is not valid JSON");
+    }
     let parsed = match crate::json::parse(&raw) {
         Ok(v) => v,
         Err(_) => return reject("theme pack is not valid JSON"),
@@ -647,7 +670,15 @@ mod tests {
 
     #[test]
     fn rejects_traversal_and_system_theme_pack_paths() {
-        for bad in ["/tmp/../etc/passwd", "/proc/self/cmdline", "/dev/null"] {
+        let huge = format!("/tmp/{}", "a".repeat(MAX_THEME_PACK_PATH_BYTES + 1));
+        for bad in [
+            "/tmp/../etc/passwd",
+            "/proc/self/cmdline",
+            "/dev/null",
+            "   ",
+            "/tmp/bad\x07.json",
+            huge.as_str(),
+        ] {
             assert!(matches!(
                 load_community_theme_pack(Path::new(bad), Theme::Aurora),
                 ThemePackLoad::Rejected {

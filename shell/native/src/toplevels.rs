@@ -29,6 +29,21 @@ use crate::windows::{ClickAction, Window, WindowList};
 
 /// Hard cap on tracked foreign toplevel handles.
 pub const MAX_TOPLEVEL_HANDLES: usize = 64;
+/// Hard cap on raw UTF-8 bytes accepted per Wayland title or app_id event.
+pub const MAX_TOPLEVEL_TEXT_BYTES: usize = 4096;
+/// Hard cap on raw state array bytes accepted per Wayland state event.
+pub const MAX_TOPLEVEL_STATE_BYTES: usize = 256;
+
+fn bound_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
 
 /// Called whenever the visible window list changed.
 pub type OnChange = Box<dyn Fn(&[Window])>;
@@ -106,12 +121,17 @@ impl Toplevels {
         let weak = Rc::downgrade(&tl);
         glib::unix_fd_add_local(
             fd,
-            glib::IOCondition::IN | glib::IOCondition::HUP,
+            glib::IOCondition::IN
+                | glib::IOCondition::HUP
+                | glib::IOCondition::ERR
+                | glib::IOCondition::NVAL,
             move |_, cond| {
                 let Some(tl) = weak.upgrade() else {
                     return ControlFlow::Break;
                 };
-                if cond.contains(glib::IOCondition::HUP) {
+                if cond.intersects(
+                    glib::IOCondition::HUP | glib::IOCondition::ERR | glib::IOCondition::NVAL,
+                ) {
                     return ControlFlow::Break;
                 }
                 tl.borrow_mut().read_and_dispatch();
@@ -256,9 +276,20 @@ impl Dispatch<handle::ZwlrForeignToplevelHandleV1, ()> for State {
             return;
         };
         match event {
-            handle::Event::Title { title } => state.list.set_title(id, &title),
-            handle::Event::AppId { app_id } => state.list.set_app_id(id, &app_id),
-            handle::Event::State { state: bytes } => state.list.set_state(id, &bytes),
+            handle::Event::Title { title } => {
+                state
+                    .list
+                    .set_title(id, bound_utf8_prefix(&title, MAX_TOPLEVEL_TEXT_BYTES));
+            }
+            handle::Event::AppId { app_id } => {
+                state
+                    .list
+                    .set_app_id(id, bound_utf8_prefix(&app_id, MAX_TOPLEVEL_TEXT_BYTES));
+            }
+            handle::Event::State { state: bytes } => {
+                let bounded = &bytes[..bytes.len().min(MAX_TOPLEVEL_STATE_BYTES)];
+                state.list.set_state(id, bounded);
+            }
             handle::Event::Done => state.changed(id),
             handle::Event::Closed => {
                 state.ids.remove(proxy);
@@ -280,5 +311,8 @@ mod tests {
     fn toplevel_handle_cap_matches_window_list_budget() {
         assert!(MAX_TOPLEVEL_HANDLES > 0);
         assert!(MAX_TOPLEVEL_HANDLES <= 128);
+        assert!(MAX_TOPLEVEL_TEXT_BYTES <= 8192);
+        assert!(MAX_TOPLEVEL_STATE_BYTES <= 512);
+        assert_eq!(bound_utf8_prefix("ééé", 3), "é");
     }
 }
