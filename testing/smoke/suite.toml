@@ -4435,3 +4435,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "git", "bash"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only clean-room PE loader malformed-header, bounds & symlink fail-closed contract tests (compat/apps/tests/test_peloader_malformed_bounds_and_symlink_contract.py).
+[[test]]
+name = "compat.peloader-malformed-bounds-and-symlink-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_peloader_malformed_bounds_and_symlink_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only file-manager tabs, archive preview, batch-rename & folder-search/tags fail-closed parity contract tests (shell/native/tests/test_files_tabs_archive_rename_and_tags_parity_contract.py).
+[[test]]
+name = "shell.native.files-tabs-archive-rename-and-tags-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_files_tabs_archive_rename_and_tags_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only crash-rollback, live-USB trust & installer security-gate fail-closed boundary contract tests (security/scanner-proto/tests/test_crash_rollback_usb_trust_and_installer_gate_boundary_contract.py).
+[[test]]
+name = "security.crash-rollback-usb-trust-and-installer-gate-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_crash_rollback_usb_trust_and_installer_gate_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only core launcher modules fail-closed boundary contract tests (compat/launcher/tests/test_launcher_core_modules_boundary_contract.py).
+[[test]]
+name = "compat.launcher.core-modules-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/launcher/tests/test_launcher_core_modules_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only sleep-check, firmware-staging, build-manifest & hwcheck fail-closed boundary contract tests (kernel/systemd-image/tests/test_sleep_firmware_manifest_and_hwcheck_boundary_contract.py).
+[[test]]
+name = "kernel.systemd-image.sleep-firmware-manifest-and-hwcheck-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_sleep_firmware_manifest_and_hwcheck_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
