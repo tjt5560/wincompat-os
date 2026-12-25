@@ -72,11 +72,27 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
+def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+
+
 def _check_safe_dir(path: pathlib.Path, label: str) -> None:
-    s = str(path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if s == prefix or s.startswith(prefix + "/"):
-            raise ValueError(f"{label}: refusing system path {path}")
+    _check_safe_path_boundary(path, label)
     if path.is_symlink():
         raise ValueError(f"{label}: refusing symlink directory {path}")
     if path.exists() and not path.is_dir():
@@ -84,19 +100,33 @@ def _check_safe_dir(path: pathlib.Path, label: str) -> None:
 
 
 def _atomic_write_bytes(dest: pathlib.Path, data: bytes, mode: int = 0o644) -> None:
+    _check_safe_path_boundary(dest, "output")
     if dest.is_symlink():
         raise ValueError(f"refusing symlink target: {dest}")
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
+        os.fchmod(fd, mode)
         os.write(fd, data)
         os.fsync(fd)
-    finally:
         os.close(fd)
-    os.replace(str(tmp), str(dest))
+        fd = -1
+        os.replace(str(tmp), str(dest))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
 
 
 def _read_regular_bytes(path: pathlib.Path, label: str) -> bytes:
+    _check_safe_path_boundary(path, label)
     st = os.lstat(str(path))
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {path.name}")

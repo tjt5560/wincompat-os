@@ -43,15 +43,27 @@ class BridgeError(ValueError):
     """Fail-closed validation error raised by the offline triage bridge."""
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
-    raw = str(path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if raw == prefix or raw.startswith(prefix + "/"):
-            raise BridgeError(f"{label}: refusing system path {path}")
-    resolved = str(path.resolve(strict=False))
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if resolved == prefix or resolved.startswith(prefix + "/"):
-            raise BridgeError(f"{label}: refusing resolved system path {path}")
+    if ".." in path.parts:
+        raise BridgeError(f"{label}: refusing parent traversal in {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise BridgeError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise BridgeError(f"{label}: refusing symlinked ancestor {anc}")
 
 
 def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -> dict[str, Any]:
@@ -67,7 +79,10 @@ def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -
     if st.st_size > max_bytes:
         raise BridgeError(f"{label}: file exceeds {max_bytes} byte cap ({st.st_size} bytes)")
 
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
     try:
         raw = os.read(fd, max_bytes + 1)
     finally:
@@ -75,8 +90,8 @@ def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -
     if len(raw) > max_bytes:
         raise BridgeError(f"{label}: read exceeded {max_bytes} byte cap")
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError) as exc:
         raise BridgeError(f"{label}: malformed JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise BridgeError(f"{label}: top-level JSON must be an object")
@@ -271,6 +286,8 @@ def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
     _check_not_system_path(dest, "out")
     if dest.is_symlink():
         raise BridgeError(f"out: refusing symlink target {dest}")
+    if dest.exists() and dest.is_dir():
+        raise BridgeError(f"out: refusing directory target {dest}")
     parent = dest.parent
     _check_not_system_path(parent, "out_parent")
     if parent.is_symlink():

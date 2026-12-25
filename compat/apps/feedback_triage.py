@@ -45,10 +45,22 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
 
 
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
-    s = str(path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if s == prefix or s.startswith(prefix + "/"):
-            raise ValueError(f"{label}: refusing system path {path}")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
 
 
 def _check_safe_report_file(path: pathlib.Path) -> None:
@@ -231,11 +243,23 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
+        os.fchmod(fd, mode)
         os.write(fd, content.encode("utf-8"))
         os.fsync(fd)
-    finally:
         os.close(fd)
-    os.replace(str(tmp), str(dest))
+        fd = -1
+        os.replace(str(tmp), str(dest))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:

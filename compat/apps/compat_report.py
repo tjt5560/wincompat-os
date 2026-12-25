@@ -247,12 +247,27 @@ def format_preview_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
+def _check_safe_path_boundary(path: pathlib.Path, label: str = "path") -> None:
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in {label}: {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_SYSTEM_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise ValueError(f"refusing system path: {path}")
+    cur = pathlib.Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlinked ancestor in {label}: {anc}")
+
+
 def _check_safe_output_path(out_path: pathlib.Path) -> None:
-    resolved_parent = out_path.parent.resolve()
-    full_str = str(out_path)
-    for prefix in FORBIDDEN_SYSTEM_PREFIXES:
-        if full_str == prefix or full_str.startswith(prefix + "/") or str(resolved_parent).startswith(prefix + "/"):
-            raise ValueError(f"refusing system path: {out_path}")
+    _check_safe_path_boundary(out_path, "output path")
     if out_path.is_symlink():
         raise ValueError(f"refusing symlink output path: {out_path}")
     if out_path.exists() and not out_path.is_file():
@@ -286,11 +301,23 @@ def export_opt_in_report(
     tmp_path = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
+        os.fchmod(fd, 0o600)
         os.write(fd, rendered)
         os.fsync(fd)
-    finally:
         os.close(fd)
-    os.replace(str(tmp_path), str(out_path))
+        fd = -1
+        os.replace(str(tmp_path), str(out_path))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(str(tmp_path))
+        except OSError:
+            pass
+        raise
     return out_path
 
 
@@ -300,6 +327,10 @@ def load_and_verify_report_file(
     extra_sensitive: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Fail-closed loader + privacy verifier for an existing report JSON file."""
+    try:
+        _check_safe_path_boundary(report_path, "report file")
+    except ValueError as exc:
+        return None, [str(exc)]
     try:
         st = os.lstat(str(report_path))
     except OSError as exc:
