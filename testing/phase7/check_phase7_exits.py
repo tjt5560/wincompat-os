@@ -35,6 +35,14 @@ EXCLUDED_PREFIXES = (
 )
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 TIER_RANGES: dict[int, tuple[int, int]] = {
     1: (1, 11),
     2: (12, 32),
@@ -103,7 +111,9 @@ def _read_regular_prefix(path: Path, max_bytes: int = 4096) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {path}")
+            raise ValueError(f"not a regular file: {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"file has no read permission bits: {_scrub_pii(str(path))}")
         chunks: list[bytes] = []
         remaining = max_bytes
         while remaining > 0:
@@ -130,7 +140,9 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"refusing non-regular file: {path}")
+            raise ValueError(f"refusing non-regular file: {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"file has no read permission bits: {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
         chunks: list[bytes] = []
@@ -418,6 +430,28 @@ def _git_head_short(repo_root: Path) -> str:
     return "unknown"
 
 
+def _assert_writable_dir(path: Path, label: str = "directory") -> Path:
+    p = _reject_special_or_symlink(path)
+    target = p
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"{label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    except OSError:
+        pass
+    return p
+
+
 def write_evidence_bundle(
     dest: Path,
     report: dict,
@@ -451,9 +485,13 @@ def write_evidence_bundle(
         "exits": report["exits"],
     }
     payload = json.dumps(bundle, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    _assert_writable_dir(dest.parent, label="evidence directory")
     fd, tmp_name = tempfile.mkstemp(prefix=".phase7-evidence-", suffix=".tmp", dir=str(dest.parent))
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(payload)
             fh.flush()
@@ -489,9 +527,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except Exception as exc:
         if args.json:
-            print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}, allow_nan=False))
+            print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": _scrub_pii(str(exc))}, allow_nan=False))
         else:
-            print(f"PHASE7-EXITS-ERROR: {exc}", file=sys.stderr)
+            print(f"PHASE7-EXITS-ERROR: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
     if evidence_path is not None:
@@ -499,9 +537,9 @@ def main(argv: list[str] | None = None) -> int:
             write_evidence_bundle(evidence_path, report, plan_path=plan_path, repo_root=REPO_ROOT)
         except Exception as exc:
             if args.json:
-                print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": str(exc)}, allow_nan=False))
+                print(json.dumps({"schema": "wcos-phase7-exits-v1", "passed": False, "error": _scrub_pii(str(exc))}, allow_nan=False))
             else:
-                print(f"PHASE7-EXITS-ERROR: {exc}", file=sys.stderr)
+                print(f"PHASE7-EXITS-ERROR: {_scrub_pii(str(exc))}", file=sys.stderr)
             return 2
 
     if args.json:

@@ -15,8 +15,10 @@ Checks
     PINNED_PATTERNS, unless the (test name, string) pair is in LEGACY_PINNED_COUNTS. That list is
     empty now; make the expect count-free instead (for example " passed, 0 failed").
 """
+import os
 import pathlib
 import re
+import stat
 import sys
 import tomllib
 import unittest
@@ -92,9 +94,71 @@ def lint_suite(data, known_tags=KNOWN_TAGS, legacy=LEGACY_PINNED_COUNTS):
     return findings
 
 
+MAX_SUITE_BYTES = 16 * 1024 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_safe_suite_path(path) -> pathlib.Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("suite path: empty, NUL, or control-character path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"suite path: parent traversal refused ({_scrub_pii(raw)})")
+    norm = os.path.normpath(raw)
+    if any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES):
+        raise ValueError(f"suite path: virtual filesystem path refused ({_scrub_pii(raw)})")
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"suite path: symlink refused ({_scrub_pii(str(node))})")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"suite path: special file refused ({_scrub_pii(str(node))})")
+    return p
+
+
 def load(path):
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    p = _assert_safe_suite_path(path)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(p), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"suite path: non-regular file refused ({_scrub_pii(str(p))})")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"suite path: file has no read permission bits ({_scrub_pii(str(p))})")
+        if st.st_size > MAX_SUITE_BYTES:
+            raise ValueError(f"suite path: exceeds {MAX_SUITE_BYTES} byte limit ({_scrub_pii(str(p))})")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_SUITE_BYTES:
+                raise ValueError(f"suite path: exceeds {MAX_SUITE_BYTES} byte limit ({_scrub_pii(str(p))})")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return tomllib.loads(b"".join(chunks).decode("utf-8"))
 
 
 def entry(name="a.one", **kw):
@@ -170,7 +234,11 @@ class SuiteLint(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--lint":
         path = sys.argv[2] if len(sys.argv) > 2 else SUITE
-        found = lint_suite(load(path))
+        try:
+            found = lint_suite(load(path))
+        except (ValueError, OSError, tomllib.TOMLDecodeError) as exc:
+            print(f"suite-lint: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
+            sys.exit(2)
         for x in found:
             print(f"suite-lint: {x}")
         print("suite-lint: OK" if not found else f"suite-lint: {len(found)} finding(s)")

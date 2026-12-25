@@ -95,6 +95,14 @@ _VIRTUAL_FS_ROOTS = ("/dev", "/proc", "/sys")
 _USR_MERGE_SYMLINKS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _TEST_NAME_BAD_RE = re.compile(r"[/\\\x00-\x1f\x7f]")
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 
 def _is_virtual_fs_path(raw: str) -> bool:
     norm = os.path.normpath(raw)
@@ -156,7 +164,9 @@ def _read_regular_bytes(path, max_bytes: int, *, label="file") -> bytes:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: not a regular file: {p}")
+            raise ValueError(f"{label}: not a regular file: {_scrub_pii(str(p))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits: {_scrub_pii(str(p))}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit: {p}")
         chunks = []
@@ -174,12 +184,38 @@ def _read_regular_bytes(path, max_bytes: int, *, label="file") -> bytes:
         os.close(fd)
 
 
+def _assert_writable_dir(path, *, label="directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label, allow_missing=True, expect_dir=True)
+    target = p
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"{label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    except OSError:
+        pass
+    return p
+
+
 def _write_bytes_atomic_0600(path: pathlib.Path, data: bytes) -> None:
     parent = path.parent
+    _assert_writable_dir(parent, label="output directory")
     parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(parent))
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
@@ -932,13 +968,13 @@ def main():
         for lp in a.import_log:
             _assert_safe_path(lp, label="--import-log", allow_missing=True, expect_file=True)
     except ValueError as e:
-        ap.error(str(e))  # exit 2
+        ap.error(_scrub_pii(str(e)))  # exit 2
     tags = set(a.tags.split(","))
     exclude = {t for t in a.exclude_tags.split(",") if t}
     try:
         all_tests, tests = select(a.suite, tags, a.only, exclude)
     except (OSError, ValueError) as e:
-        ap.error(str(e))
+        ap.error(_scrub_pii(str(e)))
     if a.list:
         list_tests(all_tests, tests)
         return 0
@@ -953,9 +989,10 @@ def main():
         return 2
     results_root = pathlib.Path(a.results_dir).resolve()
     try:
+        _assert_writable_dir(results_root, label="--results-dir")
         run_id, outdir = new_run_dir(results_root, label)
-    except OSError as e:
-        print(f"smoke: ERROR: cannot create results directory under {results_root}: {e}", file=sys.stderr)
+    except (OSError, ValueError) as e:
+        print(f"smoke: ERROR: cannot create results directory under {_scrub_pii(str(results_root))}: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     started = datetime.datetime.now().astimezone()
     results, warnings = [], []

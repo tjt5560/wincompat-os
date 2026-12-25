@@ -84,7 +84,7 @@ def classify(path: str) -> str:
     return "other"
 
 
-_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+_PII_PATH_RE = re.compile(r"""(?:/(?:home|Users|run/media|media)/[^/\s'"\):]+|[A-Za-z]:\\Users\\[^\\\s'"\):]+|[A-Za-z]:/Users/[^/\s'"\):]+)""")
 
 
 def _scrub_pii(text: str) -> str:
@@ -201,8 +201,9 @@ def _validate_root(root: str | None) -> str | None:
         cur = parent
     if not os.path.isdir(root):
         raise RuntimeError(f"invalid repo root (not a directory): {root!r}")
-    if not os.access(root, os.R_OK | os.X_OK):
-        raise RuntimeError(f"invalid repo root (not readable/searchable): {root!r}")
+    root_st = os.lstat(root)
+    if (stat.S_IMODE(root_st.st_mode) & 0o444) == 0 or not os.access(root, os.R_OK | os.X_OK):
+        raise RuntimeError(f"invalid repo root (not readable/searchable): {_scrub_pii(root)!r}")
     return root
 
 
