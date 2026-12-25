@@ -116,6 +116,22 @@ pub fn sandboxed_previewer_argv(kind: PreviewKind, file_path: &Path) -> Option<V
     if path_str.contains('\0') || path_str.starts_with('-') {
         return None;
     }
+    if file_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if path_str.starts_with(sys_prefix) || path_str == &sys_prefix[..sys_prefix.len() - 1] {
+            return None;
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(file_path) {
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
     let helper = match kind {
         PreviewKind::Image => "/usr/libexec/wcos/wcos-preview-image",
         PreviewKind::Pdf => "/usr/libexec/wcos/wcos-preview-pdf",
@@ -130,6 +146,9 @@ pub fn sandboxed_previewer_argv(kind: PreviewKind, file_path: &Path) -> Option<V
         "--new-session".to_string(),
         "--unshare-all".to_string(),
         "--unshare-net".to_string(),
+        "--clearenv".to_string(),
+        "--cap-drop".to_string(),
+        "ALL".to_string(),
         "--ro-bind".to_string(),
         "/usr".to_string(),
         "/usr".to_string(),
@@ -361,8 +380,21 @@ mod tests {
         assert!(argv.contains(&"--unshare-all".to_string()));
         assert!(argv.contains(&"--unshare-net".to_string()));
         assert!(argv.contains(&"--ro-bind".to_string()));
+        assert!(argv.contains(&"--clearenv".to_string()));
+        assert!(argv.contains(&"--cap-drop".to_string()));
         assert!(sandboxed_previewer_argv(PreviewKind::Unsupported, Path::new("/a/b.exe")).is_none());
         assert!(sandboxed_previewer_argv(PreviewKind::Image, Path::new("rel.png")).is_none());
+        assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/home/u/../etc/shadow.pdf")).is_none());
+        assert!(sandboxed_previewer_argv(PreviewKind::Text, Path::new("/proc/self/environ")).is_none());
+        let dir = std::env::temp_dir().join(format!("wcos_ql_sbx_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("doc.pdf");
+        let link = dir.join("link.pdf");
+        fs::write(&target, b"%PDF-1.4").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(sandboxed_previewer_argv(PreviewKind::Pdf, &link).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

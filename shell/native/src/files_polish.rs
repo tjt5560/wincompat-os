@@ -39,12 +39,30 @@ pub fn sandboxed_thumbnailer_argv(
     if src_s.contains('\0') || dst_s.contains('\0') || src_s.starts_with('-') || dst_s.starts_with('-') {
         return None;
     }
+    for (p, s) in [(src, src_s), (dst, dst_s)] {
+        if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return None;
+        }
+        for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+            if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+                return None;
+            }
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(p) {
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+        }
+    }
     Some(vec![
         "bwrap".to_string(),
         "--die-with-parent".to_string(),
         "--new-session".to_string(),
         "--unshare-all".to_string(),
         "--unshare-net".to_string(),
+        "--clearenv".to_string(),
+        "--cap-drop".to_string(),
+        "ALL".to_string(),
         "--ro-bind".to_string(),
         "/usr".to_string(),
         "/usr".to_string(),

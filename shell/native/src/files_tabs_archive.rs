@@ -277,6 +277,18 @@ pub fn archive_inspect_argv(
     if hook_s.contains("..") || arc_s.contains("..") || hook_s.contains('\0') || arc_s.contains('\0') {
         return Err("path traversal or NUL rejected".into());
     }
+    for (p, s) in [(hook_script, hook_s), (archive_path, arc_s)] {
+        for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+            if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+                return Err("system path rejected".into());
+            }
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(p) {
+            if meta.file_type().is_symlink() {
+                return Err("symlink path rejected".into());
+            }
+        }
+    }
     if !is_supported_archive(archive_path) {
         return Err("unsupported archive format".into());
     }
