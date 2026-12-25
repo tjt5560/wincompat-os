@@ -9,7 +9,7 @@
 use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::compat::{field, string};
 use crate::json::{self, Value};
@@ -136,6 +136,9 @@ impl HwcheckReport {
 }
 
 pub fn parse_report(text: &str) -> Result<HwcheckReport, &'static str> {
+    if text.len() as u64 > MAX_HWCHECK_BYTES || text.contains('\0') {
+        return Err("hwcheck report oversized or contains NUL");
+    }
     let doc = json::parse(text)?;
     let Some(gpus @ Value::Obj(_)) = field(&doc, "gpus") else {
         return Err("missing required gpus object");
@@ -181,7 +184,29 @@ pub fn parse_report(text: &str) -> Result<HwcheckReport, &'static str> {
     })
 }
 
+pub fn is_safe_hwcheck_path(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    if s.is_empty()
+        || s.contains('\0')
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    !(matches!(s, "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/"))
+}
+
 pub fn read_report_from_path(path: &Path) -> Result<HwcheckReport, io::Error> {
+    if !is_safe_hwcheck_path(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "disallowed hwcheck path",
+        ));
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -564,5 +589,15 @@ mod tests {
                 evaluate_app_gpu(Some(r), Some("Desktop-only"), Some("wined3d"), None).unwrap();
             assert_eq!(fit.badge, "GPU: Limited (Software)");
         }
+    }
+
+    #[test]
+    fn rejects_traversal_system_paths_and_nul_reports() {
+        assert!(!is_safe_hwcheck_path(Path::new("")));
+        assert!(!is_safe_hwcheck_path(Path::new("/tmp/../run/wcos-hwcheck.json")));
+        assert!(!is_safe_hwcheck_path(Path::new("/proc/self/cmdline")));
+        assert!(!is_safe_hwcheck_path(Path::new("/dev/null")));
+        assert!(read_report_from_path(Path::new("/dev/null")).is_err());
+        assert!(parse_report("{\"gpus\":{\"best_tier\":\"Full\"}}\0").is_err());
     }
 }

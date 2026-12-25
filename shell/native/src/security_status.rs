@@ -23,6 +23,7 @@ pub const SIGNAL_STATUS_CHANGED: &str = "StatusChanged";
 pub const CALL_TIMEOUT_MS: u64 = 30_000;
 const MAX_ENTRIES: usize = 8;
 const MAX_NAMES: usize = 8;
+pub const MAX_DISPLAY_UNIX_SECS: u64 = 253_402_300_799;
 
 pub const MSG_STARTING: &str = "Scanner starting. Windows apps wait until it's ready.";
 pub const MSG_READY: &str = "Scanner ready. Windows apps are checked before they start.";
@@ -224,7 +225,7 @@ fn known_format_label(code: &str) -> Option<&'static str> {
 /// (never shown raw); when no known format is present, the brackets are omitted.
 pub fn format_not_inspected_note(formats: &[String]) -> String {
     let mut known: Vec<&'static str> = Vec::new();
-    for f in formats {
+    for f in formats.iter().take(MAX_NAMES) {
         if let Some(label) = known_format_label(f.as_str()) {
             if !known.contains(&label) {
                 known.push(label);
@@ -243,8 +244,9 @@ pub fn format_not_inspected_note(formats: &[String]) -> String {
 
 /// Format a Unix timestamp in seconds as UTC `YYYY-MM-DD HH:MM UTC` using pure integer arithmetic.
 pub fn format_unix_time(unix_secs: u64) -> String {
-    let secs_of_day = unix_secs % 86_400;
-    let days = (unix_secs / 86_400) as i64;
+    let clamped = unix_secs.min(MAX_DISPLAY_UNIX_SECS);
+    let secs_of_day = clamped % 86_400;
+    let days = (clamped / 86_400) as i64;
     let hour = secs_of_day / 3600;
     let minute = (secs_of_day % 3600) / 60;
     // Howard Hinnant's civil_from_days algorithm (public domain).
@@ -1282,5 +1284,12 @@ mod tests {
         assert!(parse_variant(&"corrupt".to_variant()).is_none());
         assert!(parse_variant(&42u32.to_variant()).is_none());
         assert!(parse_variant(&wrap_tuple(entry_dict(vec![]))).is_none());
+    }
+
+    #[test]
+    fn clamps_extreme_unix_time_and_caps_format_list() {
+        assert_eq!(format_unix_time(u64::MAX), "9999-12-31 23:59 UTC");
+        let many: Vec<String> = (0..32).map(|_| "nsis".to_string()).collect();
+        assert!(format_not_inspected_note(&many).contains("NSIS installer"));
     }
 }

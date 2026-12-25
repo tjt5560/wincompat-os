@@ -27,6 +27,9 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
 
 use crate::windows::{ClickAction, Window, WindowList};
 
+/// Hard cap on tracked foreign toplevel handles.
+pub const MAX_TOPLEVEL_HANDLES: usize = 64;
+
 /// Called whenever the visible window list changed.
 pub type OnChange = Box<dyn Fn(&[Window])>;
 
@@ -223,8 +226,14 @@ impl Dispatch<manager::ZwlrForeignToplevelManagerV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let manager::Event::Toplevel { toplevel } = event {
+            if state.ids.len() >= MAX_TOPLEVEL_HANDLES {
+                toplevel.destroy();
+                return;
+            }
             if let Some(id) = state.list.add() {
                 state.ids.insert(toplevel, id);
+            } else {
+                toplevel.destroy();
             }
         }
     }
@@ -260,5 +269,16 @@ impl Dispatch<handle::ZwlrForeignToplevelHandleV1, ()> for State {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toplevel_handle_cap_matches_window_list_budget() {
+        assert!(MAX_TOPLEVEL_HANDLES > 0);
+        assert!(MAX_TOPLEVEL_HANDLES <= 128);
     }
 }

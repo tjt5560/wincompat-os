@@ -13,6 +13,8 @@ use crate::text::clean;
 const MAX_DESKTOP_BYTES: u64 = 32 * 1024;
 const MAX_MIMEAPPS_BYTES: u64 = 128 * 1024;
 const MAX_NAME_CHARS: usize = 80;
+pub const MAX_REGISTERED_APPS: usize = 256;
+pub const MAX_MIMEAPPS_ENTRIES: usize = 512;
 
 /// One validated Windows app registered in `$XDG_DATA_HOME/applications/wcos-*.desktop`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,8 +99,24 @@ pub fn find_user_app_by_compat_id(compat_id: &str) -> Option<RegisteredApp> {
 }
 
 /// Discover registered Windows `.desktop` apps in `apps_dir`, sorted deterministically by ID.
+pub fn is_safe_registry_path(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    if s.is_empty()
+        || s.contains('\0')
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    !(matches!(s, "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/"))
+}
+
 pub fn discover_in_dir(apps_dir: &Path) -> Vec<RegisteredApp> {
-    if is_symlink(apps_dir) {
+    if !is_safe_registry_path(apps_dir) || is_symlink(apps_dir) {
         return Vec::new();
     }
     let Ok(rd) = fs::read_dir(apps_dir) else {
@@ -118,6 +136,9 @@ pub fn discover_in_dir(apps_dir: &Path) -> Vec<RegisteredApp> {
 
     let mut out = Vec::new();
     for (id, path) in entries {
+        if out.len() >= MAX_REGISTERED_APPS {
+            break;
+        }
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
@@ -136,6 +157,9 @@ pub fn discover_in_dir(apps_dir: &Path) -> Vec<RegisteredApp> {
 
 /// Parse `$XDG_DATA_HOME/applications/mimeapps.list` (fail-closed on symlinks / oversized files).
 pub fn parse_mimeapps(path: &Path) -> MimeAssociations {
+    if !is_safe_registry_path(path) {
+        return MimeAssociations::default();
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
         return MimeAssociations::default();
     };
@@ -150,7 +174,7 @@ pub fn parse_mimeapps(path: &Path) -> MimeAssociations {
 
 pub fn parse_mimeapps_str(text: &str) -> MimeAssociations {
     let mut out = MimeAssociations::default();
-    if text.contains('\0') {
+    if text.len() as u64 > MAX_MIMEAPPS_BYTES || text.contains('\0') {
         return out;
     }
     let mut section = "";
@@ -181,10 +205,14 @@ pub fn parse_mimeapps_str(text: &str) -> MimeAssociations {
         }
         match section {
             "Default Applications" => {
-                out.defaults.insert(mime, ids);
+                if out.defaults.len() < MAX_MIMEAPPS_ENTRIES {
+                    out.defaults.insert(mime, ids);
+                }
             }
             "Added Associations" => {
-                out.added.insert(mime, ids);
+                if out.added.len() < MAX_MIMEAPPS_ENTRIES {
+                    out.added.insert(mime, ids);
+                }
             }
             _ => {}
         }
@@ -633,5 +661,14 @@ application/json=wcos-notepadpp-x64-8.9.9.1.desktop;
         assert_eq!(list_after.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_traversal_system_paths_and_caps_mimeapps() {
+        assert!(!is_safe_registry_path(Path::new("/tmp/../applications")));
+        assert!(!is_safe_registry_path(Path::new("/proc/self/fd")));
+        assert!(discover_in_dir(Path::new("/dev")).is_empty());
+        let huge = "a".repeat((MAX_MIMEAPPS_BYTES as usize) + 1);
+        assert!(parse_mimeapps_str(&huge).defaults.is_empty());
     }
 }
