@@ -9,12 +9,17 @@
  *   test_pe_dirs                   run the checks (also truncation + mutation sweeps; use the ASan build)
  *   test_pe_dirs --emit DIR        write the synthetic images to DIR (used by cli_tests.sh)
  */
+#define _POSIX_C_SOURCE 200809L
 #include "pe.h"
 #include "win32.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failures, checks;
 #define CHECK(c)                                                                                  \
@@ -624,8 +629,56 @@ static void test_overflow_and_boundary_hardening(void)
 }
 
 /* ---------------- --emit ---------------- */
+static int is_safe_dir_path(const char *p)
+{
+    if (!p || !p[0]) return 0;
+    int all_ws = 1;
+    for (const unsigned char *c = (const unsigned char *)p; *c; c++) {
+        if (*c < 0x20u || *c == 0x7fu) return 0;
+        if (*c != ' ' && *c != '\t') all_ws = 0;
+    }
+    if (all_ws) return 0;
+    if (!strcmp(p, "/dev") || !strncmp(p, "/dev/", 5) ||
+        !strcmp(p, "/proc") || !strncmp(p, "/proc/", 6) ||
+        !strcmp(p, "/sys") || !strncmp(p, "/sys/", 5)) return 0;
+    const char *seg = p;
+    while (*seg) {
+        while (*seg == '/') seg++;
+        if (!*seg) break;
+        const char *end = seg;
+        while (*end && *end != '/') end++;
+        if ((size_t)(end - seg) == 2 && seg[0] == '.' && seg[1] == '.') return 0;
+        seg = end;
+    }
+    char cur[1024];
+    size_t len = strlen(p);
+    if (len >= sizeof cur) return 0;
+    memcpy(cur, p, len + 1);
+    while (len > 1 && cur[len - 1] == '/') cur[--len] = '\0';
+    struct stat dst;
+    if (lstat(cur, &dst) != 0 || !S_ISDIR(dst.st_mode)) return 0;
+    for (;;) {
+        struct stat st;
+        if (lstat(cur, &st) == 0) {
+            if (S_ISLNK(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) ||
+                S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode)) return 0;
+        }
+        char *slash = strrchr(cur, '/');
+        if (!slash) break;
+        if (slash == cur) {
+            cur[1] = '\0';
+            struct stat rst;
+            if (lstat(cur, &rst) == 0 && S_ISLNK(rst.st_mode)) return 0;
+            break;
+        }
+        *slash = '\0';
+    }
+    return 1;
+}
+
 static void emit(const char *dir)
 {
+    if (!is_safe_dir_path(dir)) { fprintf(stderr, "test_pe_dirs: unsafe emit directory\n"); exit(2); }
     struct { const char *name; int is64; builder b; builder mut; } out[] = {
         {"exports64", 1, build_exports, NULL}, {"exports32", 0, build_exports, NULL},
         {"delay64", 1, build_delay, NULL}, {"delay32", 0, build_delay, NULL},
@@ -641,16 +694,28 @@ static void emit(const char *dir)
         out[i].b(&s);
         if (out[i].mut) out[i].mut(&s);
         char path[1024];
-        snprintf(path, sizeof path, "%s/%s.exe", dir, out[i].name);
-        FILE *f = fopen(path, "wb");
-        if (!f || fwrite(s.buf, 1, sizeof s.buf, f) != sizeof s.buf) { fprintf(stderr, "cannot write %s\n", path); exit(2); }
-        fclose(f);
+        int pw = snprintf(path, sizeof path, "%s/%s.exe", dir, out[i].name);
+        if (pw < 0 || (size_t)pw >= sizeof path) { fprintf(stderr, "test_pe_dirs: path too long\n"); exit(2); }
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY, 0600);
+        if (fd < 0) { fprintf(stderr, "cannot write %s\n", path); exit(2); }
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); fprintf(stderr, "non-regular target %s\n", path); exit(2); }
+        size_t off = 0;
+        while (off < sizeof s.buf) {
+            ssize_t w = write(fd, s.buf + off, sizeof s.buf - off);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { close(fd); fprintf(stderr, "cannot write %s\n", path); exit(2); }
+            off += (size_t)w;
+        }
+        if (close(fd) != 0) { fprintf(stderr, "cannot close %s\n", path); exit(2); }
     }
 }
 
 int main(int argc, char **argv)
 {
-    if (argc == 3 && !strcmp(argv[1], "--emit")) { emit(argv[2]); return 0; }
+    if (!argv) return 2;
+    if (argc == 3 && argv[1] && argv[2] && !strcmp(argv[1], "--emit")) { emit(argv[2]); return 0; }
+    if (argc != 1) { fprintf(stderr, "usage: test_pe_dirs [--emit DIR]\n"); return 2; }
     for (int is64 = 0; is64 < 2; is64++) { test_exports(is64); test_delay(is64, 1); if (!is64) test_delay(0, 0); test_tls(is64); }
     test_exports_bad();
     test_delay_bad();

@@ -15,6 +15,9 @@
  *
  * Clean-room: original code, written from the public PE format specification only.
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +55,7 @@ static int on_reloc(uint32_t rva, int type, void *ctx)
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
+    if (!data) return 0;
     pe_image img;
     char err[256];
     if (pe_parse(&img, data, size, err, sizeof err) != 0) return 0;
@@ -89,6 +93,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 #ifdef WCOS_FUZZ_STANDALONE
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -101,17 +109,97 @@ static uint32_t rnd(void)
 
 typedef struct { uint8_t *d; size_t n; } blob;
 
+static int is_safe_dir_path(const char *p)
+{
+    if (!p || !p[0]) return 0;
+    int all_ws = 1;
+    for (const unsigned char *c = (const unsigned char *)p; *c; c++) {
+        if (*c < 0x20u || *c == 0x7fu) return 0;
+        if (*c != ' ' && *c != '\t') all_ws = 0;
+    }
+    if (all_ws) return 0;
+    if (!strcmp(p, "/dev") || !strncmp(p, "/dev/", 5) ||
+        !strcmp(p, "/proc") || !strncmp(p, "/proc/", 6) ||
+        !strcmp(p, "/sys") || !strncmp(p, "/sys/", 5)) return 0;
+    const char *seg = p;
+    while (*seg) {
+        while (*seg == '/') seg++;
+        if (!*seg) break;
+        const char *end = seg;
+        while (*end && *end != '/') end++;
+        if ((size_t)(end - seg) == 2 && seg[0] == '.' && seg[1] == '.') return 0;
+        seg = end;
+    }
+    char cur[1024];
+    size_t len = strlen(p);
+    if (len >= sizeof cur) return 0;
+    memcpy(cur, p, len + 1);
+    while (len > 1 && cur[len - 1] == '/') cur[--len] = '\0';
+    struct stat dst;
+    if (lstat(cur, &dst) != 0 || !S_ISDIR(dst.st_mode)) return 0;
+    for (;;) {
+        struct stat st;
+        if (lstat(cur, &st) == 0) {
+            if (S_ISLNK(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) ||
+                S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode)) return 0;
+        }
+        char *slash = strrchr(cur, '/');
+        if (!slash) break;
+        if (slash == cur) {
+            cur[1] = '\0';
+            struct stat rst;
+            if (lstat(cur, &rst) == 0 && S_ISLNK(rst.st_mode)) return 0;
+            break;
+        }
+        *slash = '\0';
+    }
+    return 1;
+}
+
+static int parse_positive_long(const char *s, long *out)
+{
+    if (!s || s[0] < '0' || s[0] > '9') return 0;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || v <= 0) return 0;
+    *out = v;
+    return 1;
+}
+
+static int parse_ull(const char *s, unsigned long long *out)
+{
+    if (!s || s[0] < '0' || s[0] > '9') return 0;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0') return 0;
+    *out = v;
+    return 1;
+}
+
 static blob read_file(const char *path)
 {
     blob b = {0};
-    FILE *f = fopen(path, "rb");
-    if (!f) return b;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    b.d = malloc(n ? (size_t)n : 1);
-    b.n = fread(b.d, 1, (size_t)n, f);
-    fclose(f);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0) return b;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (off_t)(16u << 20)) {
+        close(fd);
+        return b;
+    }
+    size_t sz = (size_t)st.st_size;
+    b.d = malloc(sz);
+    if (!b.d) { close(fd); return b; }
+    size_t off = 0;
+    while (off < sz) {
+        ssize_t r = read(fd, b.d + off, sz - off);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) { free(b.d); b.d = NULL; close(fd); return b; }
+        off += (size_t)r;
+    }
+    close(fd);
+    b.n = off;
     return b;
 }
 
@@ -144,9 +232,13 @@ static size_t mutate(const blob *seed, const blob *other, uint8_t *out, size_t c
 
 int main(int argc, char **argv)
 {
+    if (!argv || argc > 4) { fprintf(stderr, "usage: fuzz_pe [seed_dir [iterations [seed]]]\n"); return 2; }
     const char *dir = argc > 1 ? argv[1] : "fixtures/bin";
-    long iters = argc > 2 ? atol(argv[2]) : 30000;
-    unsigned long long seed0 = argc > 3 ? strtoull(argv[3], NULL, 10) : 1214;
+    if (!is_safe_dir_path(dir)) { fprintf(stderr, "fuzz_pe: unsafe seed directory\n"); return 2; }
+    long iters = 30000;
+    if (argc > 2 && !parse_positive_long(argv[2], &iters)) { fprintf(stderr, "fuzz_pe: invalid iterations\n"); return 2; }
+    unsigned long long seed0 = 1214;
+    if (argc > 3 && !parse_ull(argv[3], &seed0)) { fprintf(stderr, "fuzz_pe: invalid seed\n"); return 2; }
     rng_state = seed0;
     blob seeds[64];
     int ns = 0;
@@ -157,7 +249,8 @@ int main(int argc, char **argv)
         size_t l = strlen(e->d_name);
         if (l < 5 || (strcmp(e->d_name + l - 4, ".exe") && strcmp(e->d_name + l - 4, ".dll"))) continue;
         char path[1024];
-        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        int pw = snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (pw < 0 || (size_t)pw >= sizeof path) continue;
         seeds[ns] = read_file(path);
         if (seeds[ns].n) ns++;
     }
@@ -167,6 +260,7 @@ int main(int argc, char **argv)
     alarm(300); /* a hang is a failure: SIGALRM kills the run */
     size_t cap = 1 << 20;
     uint8_t *buf = malloc(cap);
+    if (!buf) { for (int i = 0; i < ns; i++) free(seeds[i].d); return 2; }
     long parsed = 0;
     for (long i = 0; i < iters; i++) {
         const blob *s = &seeds[rnd() % ns], *o = &seeds[rnd() % ns];
@@ -177,6 +271,8 @@ int main(int argc, char **argv)
     }
     printf("fuzz_pe: %d seeds, %ld mutated inputs (%ld still parse), no sanitizer findings (seed %llu)\n",
            ns, iters, parsed, seed0);
+    free(buf);
+    for (int i = 0; i < ns; i++) free(seeds[i].d);
     (void)sink;
     return 0;
 }
