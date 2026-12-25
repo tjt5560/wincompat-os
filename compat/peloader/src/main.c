@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 /* wcos-peload: report on or run a PE image.
  *   wcos-peload [--report] [--run] [--force-relocate] [--lenient] [--coverage] [--json] FILE [args...]
  * --json prints the report (and, with --coverage, the Win32 coverage) as one JSON object
@@ -10,14 +10,36 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int is_forbidden_sys_path(const char *p)
+{
+    if (!p) return 1;
+    static const char *const prefixes[] = {"/dev", "/proc", "/sys"};
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        size_t len = strlen(prefixes[i]);
+        if (strncmp(p, prefixes[i], len) == 0 && (p[len] == '\0' || p[len] == '/'))
+            return 1;
+    }
+    return 0;
+}
+
 static uint8_t *slurp(const char *path, size_t *n)
 {
+    if (is_forbidden_sys_path(path)) { errno = EACCES; return NULL; }
+    struct stat lst;
+    if (lstat(path, &lst) != 0) return NULL;
+    if (S_ISLNK(lst.st_mode)) { errno = ELOOP; return NULL; }
+    char resolved[PATH_MAX];
+    if (realpath(path, resolved) != NULL && is_forbidden_sys_path(resolved)) {
+        errno = EACCES;
+        return NULL;
+    }
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return NULL;
     struct stat st;
