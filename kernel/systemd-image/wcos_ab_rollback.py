@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
@@ -56,19 +57,52 @@ class SlotInfo:
     bootable: bool
 
 
-def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
+FORBIDDEN_PATH_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
+    raw = str(path)
     if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
+        raise ValueError(f"refusing symlink for {label}: {path}")
+    if path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked parent for {label}: {path.parent}")
+    for candidate in (raw, str(path.resolve(strict=False)), str(path.parent.resolve(strict=False))):
+        for prefix in FORBIDDEN_PATH_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise ValueError(f"refusing system path for {label}: {path}")
+
+
+def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
+    _assert_safe_path(path, label="output file")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-ab-", dir=str(path.parent))
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    tmp_path: pathlib.Path | None = None
+    fd = -1
+    for attempt in range(32):
+        candidate = path.parent / f".wcos-ab-{os.getpid()}-{attempt}.tmp"
+        try:
+            fd = os.open(str(candidate), flags, mode)
+            tmp_path = candidate
+            break
+        except FileExistsError:
+            continue
+    if fd < 0 or tmp_path is None:
+        raise OSError(f"unable to create atomic temp file in {path.parent}")
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
             fh.write(content)
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp_path), str(path))
     except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+        if fd >= 0:
+            os.close(fd)
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink()
         raise
 
 
@@ -86,7 +120,9 @@ def _parse_bls(path: pathlib.Path) -> dict[str, str]:
 
 def _read_loader_default(esp_dir: pathlib.Path) -> str | None:
     loader_conf = esp_dir / "loader" / "loader.conf"
-    if not loader_conf.is_file() or loader_conf.is_symlink():
+    if loader_conf.is_symlink():
+        raise ValueError(f"refusing symlinked loader.conf: {loader_conf}")
+    if not loader_conf.is_file():
         return None
     for raw in loader_conf.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -116,7 +152,13 @@ def _set_loader_default(esp_dir: pathlib.Path, default_value: str) -> None:
 
 
 def scan_slots(esp_dir: pathlib.Path) -> tuple[dict[str, SlotInfo], str | None]:
-    entries_dir = esp_dir / "loader" / "entries"
+    _assert_safe_path(esp_dir, label="esp_dir")
+    loader_dir = esp_dir / "loader"
+    if loader_dir.is_symlink():
+        raise ValueError(f"refusing symlinked loader dir: {loader_dir}")
+    entries_dir = loader_dir / "entries"
+    if entries_dir.is_symlink():
+        raise ValueError(f"refusing symlinked entries dir: {entries_dir}")
     slots: dict[str, SlotInfo] = {}
     safe_entry: str | None = None
     if not entries_dir.is_dir():
@@ -205,12 +247,35 @@ def detect_active_slot(
 
 
 def _read_state(state_file: pathlib.Path | None) -> dict | None:
-    if not state_file or not state_file.is_file() or state_file.is_symlink():
+    if state_file is None:
         return None
+    _assert_safe_path(state_file, label="state_file")
+    if not state_file.exists():
+        return None
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
     try:
-        return json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        fd = os.open(str(state_file), flags)
+    except OSError as exc:
+        raise ValueError(f"cannot safely open state_file {state_file}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular state_file: {state_file}")
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            raw = fh.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"corrupted or truncated state_file JSON ({state_file}): {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"state_file JSON must be an object ({state_file})")
+    return parsed
 
 
 def build_status(
@@ -364,10 +429,12 @@ def cancel_rollback(
     esp_dir: pathlib.Path,
     state_file: pathlib.Path,
 ) -> dict:
+    _assert_safe_path(esp_dir, label="esp_dir")
     prev_state = _read_state(state_file)
     restore_default = (prev_state or {}).get("previous_default") or "wcos-*"
     _set_loader_default(esp_dir, restore_default)
-    if state_file.is_file() and not state_file.is_symlink():
+    if state_file.exists():
+        _assert_safe_path(state_file, label="state_file")
         state_file.unlink()
     return {"ok": True, "restored_default": restore_default}
 
@@ -400,6 +467,14 @@ def main(argv: list[str] | None = None) -> int:
         if proc_cmdline.is_file():
             cmdline = proc_cmdline.read_text(encoding="utf-8").strip()
 
+    try:
+        return _dispatch(args, cmdline)
+    except (ValueError, OSError) as exc:
+        print(f"AB-ROLLBACK: ERROR - {exc}", file=sys.stderr)
+        return 2
+
+
+def _dispatch(args: argparse.Namespace, cmdline: str | None) -> int:
     if args.cmd == "status":
         st = build_status(args.esp_dir, cmdline=cmdline, explicit_slot=args.active_slot, state_file=args.state_file)
         if args.json:
