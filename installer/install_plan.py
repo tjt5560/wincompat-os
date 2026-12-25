@@ -115,6 +115,8 @@ def _assert_safe_dir_or_file_path(path: Path, label: str) -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw:
         raise InstallPlanError("io", f"{label}: empty or NUL path refused")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise InstallPlanError("io", f"{label}: control character in path refused")
     if ".." in path.parts:
         raise InstallPlanError("io", f"{label}: path traversal refused: {path}")
     if path.is_symlink():
@@ -185,20 +187,37 @@ def probe_boot_sector_signatures(image_path: Path, offsets: Sequence[int]) -> Di
         raise InstallPlanError("io", f"probe image does not exist: {safe_path}")
     size = safe_path.stat().st_size
     detected: Dict[int, str] = {}
-    with safe_path.open("rb") as fh:
-        for off in offsets:
-            if off < 0 or off + 16 > size:
-                detected[off] = "out_of_range"
-                continue
-            fh.seek(off)
-            header = fh.read(16)
-            oem = header[3:11]
-            if oem == BITLOCKER_OEM_ID:
-                detected[off] = "bitlocker"
-            elif oem == NTFS_OEM_ID:
-                detected[off] = "ntfs"
-            else:
-                detected[off] = "unknown"
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(safe_path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise InstallPlanError("io", f"probe image is not a regular file: {safe_path}")
+        size = st.st_size
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            for off in offsets:
+                if off < 0 or off + 16 > size:
+                    detected[off] = "out_of_range"
+                    continue
+                fh.seek(off)
+                header = fh.read(16)
+                oem = header[3:11]
+                if oem == BITLOCKER_OEM_ID:
+                    detected[off] = "bitlocker"
+                elif oem == NTFS_OEM_ID:
+                    detected[off] = "ntfs"
+                else:
+                    detected[off] = "unknown"
+    finally:
+        if fd >= 0:
+            os.close(fd)
     return detected
 
 
@@ -547,6 +566,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        _assert_safe_dir_or_file_path(args.keys_dir, "keys_dir")
         fixture = load_disk_fixture_json(args.fixture)
         keys = sec_defs.load_keys(str(args.keys_dir))
         if args.package_list is not None:
@@ -572,19 +592,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
     except PreflightBlockedError as exc:
         if args.json_out:
-            print(json.dumps({"ok": False, "code": exc.code, "detail": exc.detail}, indent=2))
+            print(json.dumps({"ok": False, "code": exc.code, "detail": exc.detail}, indent=2, allow_nan=False))
         else:
             print(f"BLOCKED ({exc.code}): {exc.detail}", file=sys.stderr)
         return 1
     except (InstallPlanError, iiv.InstallerTrustError, rv.RepartError) as exc:
         if args.json_out:
-            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2, allow_nan=False))
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 2
 
     if args.json_out:
-        print(json.dumps(result, indent=2))
+        print(json.dumps(result, indent=2, allow_nan=False))
     else:
         print(
             f"OK: dry-run install verified (version={result['image_version']}, "

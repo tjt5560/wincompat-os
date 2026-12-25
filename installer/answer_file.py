@@ -167,6 +167,8 @@ def _assert_safe_input_path(path: Path, label: str = "input") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw:
         raise AnswerFileError(f"{label}: empty or NUL path refused")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise AnswerFileError(f"{label}: control character in path refused")
     if ".." in path.parts:
         raise AnswerFileError(f"{label}: path traversal refused: {path}")
     if path.is_symlink():
@@ -185,7 +187,7 @@ def _assert_safe_input_path(path: Path, label: str = "input") -> None:
 def read_safe_regular_text(path: Path, max_bytes: int = MAX_INPUT_BYTES) -> str:
     """Open a regular file with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, verify S_ISREG, and enforce size cap."""
     _assert_safe_input_path(path, "input")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
@@ -643,12 +645,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             if findings or cfg is None:
                 if args.json_out:
-                    print(json.dumps({"ok": False, "findings": findings}, indent=2))
+                    print(json.dumps({"ok": False, "findings": findings}, indent=2, allow_nan=False))
                 else:
                     print(f"FAIL: {'; '.join(findings)}", file=sys.stderr)
                 return 1
             if args.json_out:
-                print(json.dumps({"ok": True, "config": cfg.to_dict()}, indent=2))
+                print(json.dumps({"ok": True, "config": cfg.to_dict()}, indent=2, allow_nan=False))
             else:
                 print(
                     f"OK: answer file valid (install_type={cfg.install_type}, "
@@ -661,7 +663,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             installed = parse_package_list_text(read_safe_regular_text(args.package_list, max_bytes=512 * 1024))
             res = check_package_allowlist(installed, allowlist)
             if args.json_out:
-                print(json.dumps(res, indent=2))
+                print(json.dumps(res, indent=2, allow_nan=False))
             elif res["ok"]:
                 print(
                     f"OK: {res['installed_count']} installed packages match allow-list "
@@ -680,7 +682,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             installed = extract_build_image_packages(args.build_script, args.desktop_script)
             res = check_package_allowlist(installed, allowlist)
             if args.json_out:
-                print(json.dumps(res, indent=2))
+                print(json.dumps(res, indent=2, allow_nan=False))
             elif res["ok"]:
                 print(
                     f"OK: {res['installed_count']} build-image packages match allow-list "

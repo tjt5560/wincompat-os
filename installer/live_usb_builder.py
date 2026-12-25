@@ -29,7 +29,9 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import math
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -69,6 +71,8 @@ def _assert_safe_usb_path(path: Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw:
         raise rv.UnsafeTargetError(f"{label} is empty or contains NUL")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise rv.UnsafeTargetError(f"{label} contains control characters")
     if ".." in path.parts:
         raise rv.UnsafeTargetError(f"path traversal refused for {label}: {raw}")
     if path.is_symlink():
@@ -100,17 +104,36 @@ def _strict_json_loads(raw: str, label: str) -> Any:
 
 
 def _sha256_file_range(path: Path, offset: int, length: int) -> str:
-    h = hashlib.sha256()
-    remaining = length
-    with path.open("rb") as fh:
-        fh.seek(offset)
-        while remaining > 0:
-            chunk = fh.read(min(1 << 20, remaining))
-            if not chunk:
-                break
-            h.update(chunk)
-            remaining -= len(chunk)
-    return h.hexdigest()
+    _assert_safe_usb_path(path, "hash_target")
+    if offset < 0 or length < 0 or length > (1 << 30):
+        raise rv.UnsafeTargetError(f"invalid hash range: offset={offset} length={length}")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise rv.UnsafeTargetError(f"hash target is not a regular file: {path}")
+        h = hashlib.sha256()
+        remaining = length
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            fh.seek(offset)
+            while remaining > 0:
+                chunk = fh.read(min(1 << 20, remaining))
+                if not chunk:
+                    break
+                h.update(chunk)
+                remaining -= len(chunk)
+        return h.hexdigest()
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 WCOS_PERSIST_PARTUUID = "0fc63daf-0000-4000-8000-000000009e51"
@@ -442,6 +465,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "build-usb":
+            if args.size_mib < 64 or args.size_mib > (1 << 20):
+                raise rv.UnsafeTargetError(f"--size-mib out of range (64..1048576): {args.size_mib}")
             size_bytes = args.size_mib * 1024 * 1024
             if args.dry_run:
                 res = build_live_usb_dry_run_plan(
@@ -460,6 +485,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     usb_size_bytes=size_bytes,
                 )
         elif args.cmd == "unattended-install":
+            if not math.isfinite(args.budget_seconds) or args.budget_seconds <= 0 or args.budget_seconds > 86400:
+                raise rv.UnsafeTargetError(f"--budget-seconds out of range: {args.budget_seconds}")
             fixture = ip.load_disk_fixture_json(args.fixture)
             pkgs = af.extract_build_image_packages(
                 REPO_ROOT / "kernel" / "systemd-image" / "build-image.sh",
@@ -488,7 +515,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 mode=args.mode,
             )
         if args.as_json:
-            print(json.dumps(res, indent=2, sort_keys=True))
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
         else:
             print(f"{args.cmd.upper()}: PASS")
         return 0

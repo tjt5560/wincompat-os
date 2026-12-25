@@ -237,7 +237,13 @@ def parse_repart_file(path: Path) -> Tuple[Optional[PartitionDefinition], List[s
     kv: Dict[str, str] = {}
 
     raw_path = str(path)
-    if not raw_path.strip() or "\x00" in raw_path or ".." in path.parts or path.is_symlink():
+    if (
+        not raw_path.strip()
+        or "\x00" in raw_path
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_path)
+        or ".." in path.parts
+        or path.is_symlink()
+    ):
         raise ValueError(f"refusing unsafe repart file path: {path}")
     for ancestor in path.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
@@ -248,7 +254,7 @@ def parse_repart_file(path: Path) -> Tuple[Optional[PartitionDefinition], List[s
         for forbidden in ("/dev", "/proc", "/sys"):
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
                 raise ValueError(f"refusing system path for repart file: {path}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(raw_path, flags)
     try:
         st = os.fstat(fd)
@@ -406,6 +412,24 @@ def parse_repart_file(path: Path) -> Tuple[Optional[PartitionDefinition], List[s
 
 
 def load_repart_dir(repart_dir: Path) -> Tuple[List[PartitionDefinition], List[str]]:
+    raw_dir = str(repart_dir)
+    if (
+        not raw_dir.strip()
+        or "\x00" in raw_dir
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_dir)
+        or ".." in repart_dir.parts
+        or repart_dir.is_symlink()
+    ):
+        raise RepartError(f"refusing unsafe repart_dir path: {repart_dir}")
+    for ancestor in repart_dir.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise RepartError(f"refusing symlinked ancestor for repart_dir: {ancestor}")
+    for candidate in (raw_dir, str(repart_dir.resolve(strict=False))):
+        for forbidden in ("/dev", "/proc", "/sys"):
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise RepartError(f"refusing system path for repart_dir: {repart_dir}")
     if not repart_dir.is_dir():
         raise RepartError(f"repart definitions directory not found: {repart_dir}")
 
@@ -651,6 +675,8 @@ def assert_safe_temp_image_path(path: Path) -> Path:
     raw_str = str(path)
     if not raw_str.strip() or "\x00" in raw_str:
         raise UnsafeTargetError("refusing empty or NUL target path")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_str):
+        raise UnsafeTargetError("refusing control characters in target path")
     if ".." in path.parts:
         raise UnsafeTargetError(f"refusing path traversal target: {raw_str!r}")
     for ancestor in path.parents:
@@ -1031,13 +1057,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except RepartError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
     if findings:
         if args.json_out:
-            print(json.dumps({"ok": False, "findings": findings}, indent=2))
+            print(json.dumps({"ok": False, "findings": findings}, indent=2, allow_nan=False))
         else:
             for item in findings:
                 print(f"FAIL: {item}", file=sys.stderr)
@@ -1047,7 +1073,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         plan = plan_layout(defs, disk_size_bytes)
     except LayoutValidationError as exc:
         if args.json_out:
-            print(json.dumps({"ok": False, "findings": [str(exc)]}, indent=2))
+            print(json.dumps({"ok": False, "findings": [str(exc)]}, indent=2, allow_nan=False))
         else:
             print(f"FAIL: {exc}", file=sys.stderr)
         return 1
@@ -1063,6 +1089,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             isolation_verified = True
         elif args.verify_temp_gpt:
             with tempfile.TemporaryDirectory(prefix="wcos-repart-dryrun-") as tmpdir:
+                os.chmod(tmpdir, 0o700)
                 tmp_img = Path(tmpdir) / "dryrun-gpt.img"
                 write_dry_run_gpt(plan, tmp_img)
                 verify_gpt_image(tmp_img, expected_plan=plan)
@@ -1074,7 +1101,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     except (GptVerificationError, LayoutValidationError) as exc:
         if args.json_out:
-            print(json.dumps({"ok": False, "findings": [str(exc)]}, indent=2))
+            print(json.dumps({"ok": False, "findings": [str(exc)]}, indent=2, allow_nan=False))
         else:
             print(f"FAIL: {exc}", file=sys.stderr)
         return 1
@@ -1086,7 +1113,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "slot_reimage_isolation_verified": isolation_verified,
             "plan": plan.to_dict(),
         }
-        print(json.dumps(payload, indent=2))
+        print(json.dumps(payload, indent=2, allow_nan=False))
     else:
         print(
             f"OK: {len(plan.partitions)} partitions planned on {args.disk_size} "
