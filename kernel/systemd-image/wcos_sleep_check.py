@@ -103,10 +103,17 @@ def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"sysfs_root must not have a symlinked ancestor: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"non-directory ancestor refused for sysfs_root: {ancestor}")
     if os.path.lexists(raw):
         st = os.lstat(raw)
-        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
-            raise ValueError(f"sysfs_root must not be a FIFO or socket: {sysfs_root}")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"sysfs_root must not be a special file: {sysfs_root}")
 
 
 def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> dict:
@@ -249,8 +256,9 @@ def evaluate_cycle(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="WCOS P7-31 ACPI/S0ix/S3 sleep & resume readiness CLI.")
-    ap.add_argument("--sysfs-root", type=pathlib.Path, default=pathlib.Path("/sys"))
+    ap.add_argument("--sysfs-root", type=str, default="/sys")
     ap.add_argument("--json", action="store_true")
 
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -275,6 +283,10 @@ def main(argv: list[str] | None = None) -> int:
             print("SLEEP-CHECK: ERROR - --sysfs-root must not be empty", file=sys.stderr)
             return 2
     args = ap.parse_args(argv)
+    if not isinstance(args.sysfs_root, str) or not args.sysfs_root.strip():
+        print("SLEEP-CHECK: ERROR - --sysfs-root must not be empty", file=sys.stderr)
+        return 2
+    args.sysfs_root = pathlib.Path(args.sysfs_root)
     try:
         if args.cmd == "probe":
             out = probe_sleep_readiness(args.sysfs_root)

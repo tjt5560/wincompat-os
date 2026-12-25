@@ -56,6 +56,8 @@ def _assert_safe_profile_path(path: pathlib.Path) -> None:
     while True:
         if cur.is_symlink():
             raise ValueError(f"refusing symlinked parent directory for profile: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"non-directory ancestor refused for profile: {cur}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -259,21 +261,22 @@ def set_monitor_profile(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="WCOS P7-40 HDR & VRR capability and Wayland profile CLI.")
-    ap.add_argument("--drm-root", type=pathlib.Path, default=pathlib.Path("/sys/class/drm"))
+    ap.add_argument("--drm-root", type=str, default="/sys/class/drm")
     ap.add_argument("--json", action="store_true")
 
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("probe", help="Probe connected DRM outputs for VRR and HDR capabilities")
 
     p_set = sub.add_parser("set-profile", help="Validate and save per-monitor VRR/HDR profile")
-    p_set.add_argument("--profile-file", type=pathlib.Path, required=True)
+    p_set.add_argument("--profile-file", type=str, required=True)
     p_set.add_argument("--output", required=True)
     p_set.add_argument("--vrr", choices=("off", "auto", "on"), required=True)
     p_set.add_argument("--hdr", choices=("off", "on"), required=True)
 
     p_get = sub.add_parser("get-profile", help="Read saved per-monitor display profile")
-    p_get.add_argument("--profile-file", type=pathlib.Path, required=True)
+    p_get.add_argument("--profile-file", type=str, required=True)
 
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     path_flags = {"--drm-root", "--profile-file"}
@@ -287,6 +290,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"DISPLAY-CAPS: ERROR - empty path argument refused for {flag}", file=sys.stderr)
                 return 2
     args = ap.parse_args(argv)
+    if not isinstance(args.drm_root, str) or not args.drm_root.strip():
+        print("DISPLAY-CAPS: ERROR - empty path argument refused for --drm-root", file=sys.stderr)
+        return 2
+    args.drm_root = pathlib.Path(args.drm_root)
+    if hasattr(args, "profile_file"):
+        if not isinstance(args.profile_file, str) or not args.profile_file.strip():
+            print("DISPLAY-CAPS: ERROR - empty path argument refused for --profile-file", file=sys.stderr)
+            return 2
+        args.profile_file = pathlib.Path(args.profile_file)
     try:
         if args.cmd == "probe":
             out = probe_displays(args.drm_root)

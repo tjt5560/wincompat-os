@@ -221,6 +221,8 @@ def _check_safe_out_path(path: Path) -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"symlink ancestor directory refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"non-directory ancestor refused: {ancestor}")
     parent_raw = str(parent)
     for prefix in UNSAFE_OUT_PREFIXES:
         if parent_raw == prefix or parent_raw.startswith(prefix + "/"):
@@ -359,20 +361,21 @@ def format_summary(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(
         prog="wcos-hw-report",
         description="Capture an offline, PII-scrubbed WCOS hardware diagnostic JSON report.",
     )
-    ap.add_argument("--sysfs", type=Path, default=Path("/sys"))
-    ap.add_argument("--proc", type=Path, default=Path("/proc"))
-    ap.add_argument("--dev", type=Path, default=Path("/dev"))
-    ap.add_argument("--disk", type=Path, default=Path("/"))
-    ap.add_argument("--esp", type=Path, default=Path("/efi"))
+    ap.add_argument("--sysfs", type=str, default="/sys")
+    ap.add_argument("--proc", type=str, default="/proc")
+    ap.add_argument("--dev", type=str, default="/dev")
+    ap.add_argument("--disk", type=str, default="/")
+    ap.add_argument("--esp", type=str, default="/efi")
     ap.add_argument("--cmdline", type=str, default=None)
-    ap.add_argument("--ab-state-file", type=Path, default=None)
-    ap.add_argument("--firmware-manifest", type=Path, default=None)
+    ap.add_argument("--ab-state-file", type=str, default=None)
+    ap.add_argument("--firmware-manifest", type=str, default=None)
     ap.add_argument("--redact-token", action="append", default=[])
-    ap.add_argument("--out", type=Path, default=None, help="Optional atomic 0600 JSON output file.")
+    ap.add_argument("--out", type=str, default=None, help="Optional atomic 0600 JSON output file.")
     ap.add_argument("--summary", action="store_true", help="Print a one-line summary instead of JSON.")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     path_flags = {
@@ -389,6 +392,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: empty path argument refused for {flag}", file=sys.stderr)
                 return 2
     args = ap.parse_args(argv)
+    for _lbl, _attr in (
+        ("--sysfs", "sysfs"),
+        ("--proc", "proc"),
+        ("--dev", "dev"),
+        ("--disk", "disk"),
+        ("--esp", "esp"),
+        ("--ab-state-file", "ab_state_file"),
+        ("--firmware-manifest", "firmware_manifest"),
+        ("--out", "out"),
+    ):
+        _val = getattr(args, _attr)
+        if _val is not None:
+            if not isinstance(_val, str) or not _val.strip():
+                print(f"error: empty path argument refused for {_lbl}", file=sys.stderr)
+                return 2
+            setattr(args, _attr, Path(_val))
 
     try:
         if args.out is not None:

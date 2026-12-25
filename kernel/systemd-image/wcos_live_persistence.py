@@ -120,6 +120,8 @@ def _validate_persist_root(persist_root: pathlib.Path) -> pathlib.Path:
     while True:
         if cur.is_symlink():
             raise ValueError(f"persist_root must not traverse a symlinked parent: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"non-directory ancestor refused for persist_root: {cur}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -316,8 +318,9 @@ def boot_cmdline(persist_root: pathlib.Path, ephemeral: bool = False) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="WCOS P7-39 Live USB persistence partition & recovery CLI.")
-    ap.add_argument("--persist-root", type=pathlib.Path, required=True)
+    ap.add_argument("--persist-root", type=str, required=True)
     ap.add_argument("--json", action="store_true")
 
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -342,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
             print("LIVE-PERSISTENCE: ERROR - --persist-root must not be empty", file=sys.stderr)
             return 2
     args = ap.parse_args(argv)
+    if not isinstance(args.persist_root, str) or not args.persist_root.strip():
+        print("LIVE-PERSISTENCE: ERROR - --persist-root must not be empty", file=sys.stderr)
+        return 2
+    args.persist_root = pathlib.Path(args.persist_root)
     try:
         if args.cmd == "init":
             out = init_persistence(args.persist_root, encrypted=args.encrypted, size_mib=args.size_mib)

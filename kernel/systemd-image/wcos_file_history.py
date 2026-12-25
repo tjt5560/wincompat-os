@@ -76,6 +76,8 @@ def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
     while True:
         if cur.is_symlink():
             raise ValueError(f"{label} must not traverse a symlinked parent: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"non-directory ancestor refused for {label}: {cur}")
         if cur == cur.parent:
             break
         cur = cur.parent
@@ -497,9 +499,10 @@ def restore_path(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="WCOS P7-28 local user-folder file history & restore CLI.")
-    ap.add_argument("--data-root", type=pathlib.Path, default=pathlib.Path("/var/wcos-data/home"))
-    ap.add_argument("--backup-root", type=pathlib.Path, required=True)
+    ap.add_argument("--data-root", type=str, default="/var/wcos-data/home")
+    ap.add_argument("--backup-root", type=str, required=True)
     ap.add_argument("--json", action="store_true")
 
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -513,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     p_res = sub.add_parser("restore", help="Restore a verified file or folder from a snapshot")
     p_res.add_argument("--snapshot", required=True)
     p_res.add_argument("--path", required=True)
-    p_res.add_argument("--dest", type=pathlib.Path, default=None)
+    p_res.add_argument("--dest", type=str, default=None)
     p_res.add_argument("--dry-run", action="store_true")
 
     p_pr = sub.add_parser("prune", help="Prune oldest snapshots")
@@ -531,6 +534,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"FILE-HISTORY: ERROR - empty path argument refused for {flag}", file=sys.stderr)
                 return 2
     args = ap.parse_args(argv)
+    for _lbl, _raw in (("--data-root", args.data_root), ("--backup-root", args.backup_root)):
+        if not isinstance(_raw, str) or not _raw.strip():
+            print(f"FILE-HISTORY: ERROR - empty path argument refused for {_lbl}", file=sys.stderr)
+            return 2
+    args.data_root = pathlib.Path(args.data_root)
+    args.backup_root = pathlib.Path(args.backup_root)
+    if getattr(args, "dest", None) is not None:
+        if not isinstance(args.dest, str) or not args.dest.strip():
+            print("FILE-HISTORY: ERROR - empty path argument refused for --dest", file=sys.stderr)
+            return 2
+        args.dest = pathlib.Path(args.dest)
     try:
         if args.cmd == "snapshot":
             out = create_snapshot(args.data_root, args.backup_root, label=args.label, max_snapshots=args.max_snapshots)
