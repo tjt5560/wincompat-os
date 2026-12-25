@@ -65,8 +65,8 @@ MAX_CONF_BYTES = 256 * 1024
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError(f"refusing empty or NUL path for {label}")
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"refusing empty, NUL, or control-character path for {label}")
     if ".." in path.parts:
         raise ValueError(f"refusing path traversal for {label}: {path}")
     if path.is_symlink():
@@ -80,11 +80,21 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
                 raise ValueError(f"refusing system path for {label}: {path}")
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"refusing special file for {label}: {path}")
 
 
 def _read_regular_text(path: pathlib.Path, label: str, max_bytes: int = MAX_CONF_BYTES) -> str:
     _assert_safe_path(path, label=label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
@@ -123,8 +133,8 @@ def _strict_json_loads(raw: str, label: str) -> object:
 
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
     _assert_safe_path(path, label="output file")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     tmp_path: pathlib.Path | None = None
@@ -301,9 +311,13 @@ def _read_state(state_file: pathlib.Path | None) -> dict | None:
     _assert_safe_path(state_file, label="state_file")
     if not state_file.exists():
         return None
-    flags = os.O_RDONLY | os.O_CLOEXEC
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+    flags = (
+        os.O_RDONLY
+        | os.O_CLOEXEC
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(str(state_file), flags)
     except OSError as exc:
@@ -474,7 +488,7 @@ def arm_rollback(
     if not dry_run:
         ensure_boot_menu_labels(esp_dir, cmdline=cmdline, explicit_slot=explicit_slot)
         _set_loader_default(esp_dir, prev_slot["entry_file"])
-        _write_atomic(state_file, json.dumps(receipt, indent=2) + "\n", mode=0o600)
+        _write_atomic(state_file, json.dumps(receipt, indent=2, allow_nan=False) + "\n", mode=0o600)
 
     return True, {"ok": True, "receipt": receipt}
 
@@ -514,6 +528,17 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("cancel-rollback", help="Cancel an armed rollback and restore default wcos-*")
     sub.add_parser("ensure-boot-menu-labels", help="Ensure 'Start previous version' label on inactive slot")
 
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {"--esp-dir", "--state-file"}
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print(f"AB-ROLLBACK: ERROR - empty path argument refused for {tok}", file=sys.stderr)
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                print(f"AB-ROLLBACK: ERROR - empty path argument refused for {flag}", file=sys.stderr)
+                return 2
     args = ap.parse_args(argv)
     cmdline = args.cmdline
     if cmdline is None:
@@ -532,7 +557,7 @@ def _dispatch(args: argparse.Namespace, cmdline: str | None) -> int:
     if args.cmd == "status":
         st = build_status(args.esp_dir, cmdline=cmdline, explicit_slot=args.active_slot, state_file=args.state_file)
         if args.json:
-            print(json.dumps(st, indent=2))
+            print(json.dumps(st, indent=2, allow_nan=False))
         else:
             print(
                 f"AB-ROLLBACK STATUS: active={st['active_slot']} previous={st['previous_slot']} "
@@ -550,7 +575,7 @@ def _dispatch(args: argparse.Namespace, cmdline: str | None) -> int:
             dry_run=args.dry_run,
         )
         if args.json:
-            print(json.dumps(payload, indent=2))
+            print(json.dumps(payload, indent=2, allow_nan=False))
         elif ok:
             r = payload["receipt"]
             mode = "DRY-RUN" if r["dry_run"] else "ARMED"
@@ -562,7 +587,7 @@ def _dispatch(args: argparse.Namespace, cmdline: str | None) -> int:
     if args.cmd == "cancel-rollback":
         res = cancel_rollback(args.esp_dir, args.state_file)
         if args.json:
-            print(json.dumps(res, indent=2))
+            print(json.dumps(res, indent=2, allow_nan=False))
         else:
             print(f"AB-ROLLBACK: CANCELED (default restored to {res['restored_default']})")
         return 0
@@ -570,7 +595,7 @@ def _dispatch(args: argparse.Namespace, cmdline: str | None) -> int:
     if args.cmd == "ensure-boot-menu-labels":
         res = ensure_boot_menu_labels(args.esp_dir, cmdline=cmdline, explicit_slot=args.active_slot)
         if args.json:
-            print(json.dumps(res, indent=2))
+            print(json.dumps(res, indent=2, allow_nan=False))
         else:
             print(f"AB-ROLLBACK: updated labels on {', '.join(res['updated_entries']) or 'none'}")
         return 0

@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import os
+import stat
 import re
 import stat
 import sys
@@ -41,11 +42,32 @@ TIER_RANK = {
 INTEL_XE_PREFIXES = (0x56, 0x64, 0xE2)
 
 
+MAX_SYSFS_BYTES = 1 * 1024 * 1024
+
+
 def _read_text(path: Path) -> str | None:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = -1
     try:
-        return path.read_text(encoding="utf-8", errors="replace").strip()
+        fd = os.open(str(path), flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(MAX_SYSFS_BYTES)
+        return data.decode("utf-8", errors="replace").strip()
     except OSError:
         return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _parse_hex_id(raw: str | None) -> int | None:
@@ -408,10 +430,22 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
 
 
 def _assert_safe_probe_root(path: Path, label: str) -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label} is empty or contains NUL/control characters: {raw!r}")
     if ".." in path.parts:
         raise ValueError(f"{label} must not contain '..' traversal: {path}")
     if path.is_symlink():
         raise ValueError(f"{label} must not be a symlink: {path}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label} must not have a symlinked ancestor: {ancestor}")
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
+            raise ValueError(f"{label} must not be a FIFO or socket: {path}")
 
 
 def run_preflight(
@@ -524,6 +558,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--disk-free-gib", type=float, default=None, help="synthetic disk free GiB (testing)")
     ap.add_argument("--json", action="store_true", help="emit JSON output")
     ap.add_argument("--strict", action="store_true", help="exit 1 if preflight_status is fail")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {"--sysfs", "--proc", "--dev", "--disk-path"}
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print(f"WCOS-HWCHECK: ERROR: empty path argument refused for {tok}", file=sys.stderr)
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                print(f"WCOS-HWCHECK: ERROR: empty path argument refused for {flag}", file=sys.stderr)
+                return 2
     args = ap.parse_args(argv)
 
     min_ram = 1536 if args.vm_mode else args.min_ram_mib
@@ -542,13 +587,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as exc:
         if args.json:
-            print(json.dumps({"schema_version": 1, "ok": False, "error": str(exc)}, indent=2, sort_keys=True))
+            print(json.dumps({"schema_version": 1, "ok": False, "error": str(exc)}, indent=2, sort_keys=True, allow_nan=False))
         else:
             print(f"WCOS-HWCHECK: ERROR - {exc}", file=sys.stderr)
         return 2
 
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(format_human(report))
 

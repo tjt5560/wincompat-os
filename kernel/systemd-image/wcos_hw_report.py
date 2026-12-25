@@ -165,7 +165,13 @@ def _read_firmware_manifest_summary(manifest_path: Path | None) -> dict[str, Any
     if not manifest_path.is_file():
         return {"present": False}
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
         fd = os.open(str(manifest_path), flags)
         try:
             st = os.fstat(fd)
@@ -200,8 +206,8 @@ def _read_firmware_manifest_summary(manifest_path: Path | None) -> dict[str, Any
 
 def _check_safe_out_path(path: Path) -> None:
     raw = str(path)
-    if "\x00" in raw or not raw.strip():
-        raise ValueError("output path is empty or contains null byte")
+    if "\x00" in raw or not raw.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("output path is empty or contains NUL/control characters")
     if ".." in path.parts:
         raise ValueError(f"path traversal refused: {raw}")
     for prefix in UNSAFE_OUT_PREFIXES:
@@ -226,11 +232,15 @@ def _check_safe_out_path(path: Path) -> None:
             raise ValueError(f"unsafe resolved output path refused: {raw}")
         if resolved_parent == prefix or resolved_parent.startswith(prefix + "/"):
             raise ValueError(f"unsafe resolved output parent refused: {parent_raw}")
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"special file refused: {raw}")
 
 
 def _write_atomic_0600(path: Path, payload: str) -> None:
     _check_safe_out_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-hw-report.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     flags = (
         os.O_WRONLY
@@ -238,6 +248,7 @@ def _write_atomic_0600(path: Path, payload: str) -> None:
         | os.O_EXCL
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(tmp_path), flags, 0o600)
     try:
@@ -363,6 +374,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--redact-token", action="append", default=[])
     ap.add_argument("--out", type=Path, default=None, help="Optional atomic 0600 JSON output file.")
     ap.add_argument("--summary", action="store_true", help="Print a one-line summary instead of JSON.")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {
+        "--sysfs", "--proc", "--dev", "--disk", "--esp",
+        "--ab-state-file", "--firmware-manifest", "--out",
+    }
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print(f"error: empty path argument refused for {tok}", file=sys.stderr)
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                print(f"error: empty path argument refused for {flag}", file=sys.stderr)
+                return 2
     args = ap.parse_args(argv)
 
     try:
@@ -379,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
             firmware_manifest=args.firmware_manifest,
             extra_redact=args.redact_token,
         )
-        encoded = json.dumps(report, indent=2, sort_keys=True) + "\n"
+        encoded = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.out is not None:
             _write_atomic_0600(args.out, encoded)
         if args.summary:
@@ -387,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(encoded, end="")
         return 0
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

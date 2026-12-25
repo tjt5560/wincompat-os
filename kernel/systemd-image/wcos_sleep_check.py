@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import pathlib
+import stat
 import sys
 
 SCHEMA_VERSION = "wcos-sleep-report-v1"
@@ -35,13 +37,32 @@ PM_PROFILES = {
 }
 
 
+MAX_SYSFS_BYTES = 256 * 1024
+
+
 def _read_text(path: pathlib.Path) -> str | None:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = -1
     try:
-        if path.is_symlink() or not path.is_file():
+        fd = os.open(str(path), flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             return None
-        return path.read_text(encoding="utf-8").strip()
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(MAX_SYSFS_BYTES)
+        return data.decode("utf-8", errors="replace").strip()
     except OSError:
         return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _read_int(path: pathlib.Path) -> int | None:
@@ -70,10 +91,22 @@ def _parse_mem_sleep(raw: str | None) -> tuple[list[str], str | None]:
 
 
 def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
+    raw = str(sysfs_root)
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"sysfs_root is empty or contains NUL/control characters: {raw!r}")
     if ".." in sysfs_root.parts:
         raise ValueError(f"sysfs_root must not contain '..' traversal: {sysfs_root}")
     if sysfs_root.is_symlink():
         raise ValueError(f"sysfs_root must not be a symlink: {sysfs_root}")
+    for ancestor in sysfs_root.parents:
+        if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"sysfs_root must not have a symlinked ancestor: {ancestor}")
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
+            raise ValueError(f"sysfs_root must not be a FIFO or socket: {sysfs_root}")
 
 
 def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> dict:
@@ -233,11 +266,21 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--s0ix-after-us", type=int, default=None)
     p_ev.add_argument("--failed-dev", default="")
 
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    for idx, tok in enumerate(raw_argv):
+        if tok == "--sysfs-root" and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print("SLEEP-CHECK: ERROR - --sysfs-root must not be empty", file=sys.stderr)
+            return 2
+        if tok.startswith("--sysfs-root=") and not tok.split("=", 1)[1].strip():
+            print("SLEEP-CHECK: ERROR - --sysfs-root must not be empty", file=sys.stderr)
+            return 2
     args = ap.parse_args(argv)
     try:
         if args.cmd == "probe":
             out = probe_sleep_readiness(args.sysfs_root)
         elif args.cmd == "evaluate-cycle":
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in args.failed_dev):
+                raise ValueError("--failed-dev must not contain control characters")
             out = evaluate_cycle(
                 mode=args.mode,
                 before_pct=args.before_pct,
@@ -252,13 +295,13 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     except ValueError as exc:
         if args.json:
-            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2))
+            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2, allow_nan=False))
         else:
             print(f"SLEEP-CHECK: ERROR - {exc}", file=sys.stderr)
         return 2
 
     if args.json:
-        print(json.dumps(out, indent=2))
+        print(json.dumps(out, indent=2, allow_nan=False))
     else:
         print(f"SLEEP-CHECK ({args.cmd.upper()}): {out['summary']}")
     return 0
