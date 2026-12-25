@@ -17,6 +17,7 @@ import errno
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import sys
@@ -160,7 +161,16 @@ def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
                 if n <= 0:
                     raise OSError("short write")
                 written += n
-            os.fchmod(fd, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError as chmod_err:
+                if chmod_err.errno not in (
+                    errno.EPERM,
+                    errno.EOPNOTSUPP,
+                    getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                    errno.EINVAL,
+                ):
+                    raise
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -483,7 +493,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             res = guard.status()
     except (OSError, ValueError, defs.DefinitionsError) as exc:
-        print(f"crash-rollback: {exc}", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"crash-rollback: {msg}", file=sys.stderr)
         return 2
     print(json.dumps(res, sort_keys=True, allow_nan=False))
     return 0

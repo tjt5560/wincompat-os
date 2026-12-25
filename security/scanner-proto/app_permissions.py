@@ -22,6 +22,7 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -282,7 +283,16 @@ def save_store_atomic(path: Path, doc: dict[str, Any], mode: int = 0o640) -> Non
     )
     fd = os.open(str(tmp_path), wflags, mode)
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as chmod_err:
+            if chmod_err.errno not in (
+                errno.EPERM,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EINVAL,
+            ):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(payload):
@@ -496,7 +506,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return 2
     except (ValueError, KeyError, OSError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"ERROR: {msg}", file=sys.stderr)
         return 2
 
 

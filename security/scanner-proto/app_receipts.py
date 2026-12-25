@@ -21,6 +21,7 @@ Design invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -259,7 +260,16 @@ def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> No
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-receipts-", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as chmod_err:
+            if chmod_err.errno not in (
+                errno.EPERM,
+                errno.EOPNOTSUPP,
+                getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+                errno.EINVAL,
+            ):
+                raise
         if payload:
             view = memoryview(payload)
             written = 0
@@ -425,7 +435,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--retention-days must be between 0 and 3650")
         return _dispatch_cli(args)
     except (OSError, ValueError) as exc:
-        print(f"app-receipts: {exc}", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"app-receipts: {msg}", file=sys.stderr)
         return 2
 
 
