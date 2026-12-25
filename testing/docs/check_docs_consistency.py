@@ -247,7 +247,9 @@ def main(argv: list[str] | None = None) -> int:
         root = Path(__file__).resolve().parents[2]
     try:
         _assert_safe_path(root, "repo")
-    except ValueError as e:
+        if not root.exists() or not root.is_dir():
+            raise ValueError(f"repo is not an existing directory: {root}")
+    except (ValueError, OSError) as e:
         print(f"docs-consistency: error ({e})", file=sys.stderr)
         return 2
     try:
@@ -256,6 +258,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"docs-consistency: error ({e})", file=sys.stderr)
         return 2
     except Exception as e:
+        if a.strict:
+            print(f"docs-consistency: error ({e})", file=sys.stderr)
+            return 2
         print(f"docs-consistency: skipped ({e})")
         return 0
     for check, loc, msg in found:

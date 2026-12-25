@@ -6449,3 +6449,21 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["compat", "fast"]
 timeout = 30
+
+[[test]]
+name = "kernel.baremetal-sleep-history-gpu-probe-and-manifest-edge-cases-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_baremetal_sleep_history_gpu_probe_and_manifest_edge_cases_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.docs-phase5-and-phase6-exits-fail-closed-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_docs_phase5_and_phase6_exits_fail_closed_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30

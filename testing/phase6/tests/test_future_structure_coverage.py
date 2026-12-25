@@ -507,6 +507,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "security.live-usb-guest-sandbox-and-privacy-indicators-baremetal-strict-parity-contract",
     "shell.oobe-migration-privacy-tray-and-audio-mixer-baremetal-strict-parity-contract",
     "testing.smoke-trend-and-commit-guard-fail-closed-strict-parity-contract",
+    "kernel.baremetal-sleep-history-gpu-probe-and-manifest-edge-cases-strict-parity-contract",
+    "testing.docs-phase5-and-phase6-exits-fail-closed-strict-parity-contract",
     "compat.profile-wayland-gpu-d3d-live-check-baremetal-strict-parity-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",

@@ -746,10 +746,28 @@ def main(argv: list[str] | None = None) -> int:
             }
         tag = "PHASE5-LIVE-EVIDENCE"
     elif args.evidence_dir is not None:
-        report = evaluate_evidence_dir(args.evidence_dir, iso_path=args.iso)
+        try:
+            report = evaluate_evidence_dir(args.evidence_dir, iso_path=args.iso)
+        except Exception as exc:
+            report = {
+                "mode": "evidence-dir",
+                "passed": False,
+                "passed_count": 0,
+                "total_exits": 6,
+                "exits": [{"exit": 1, "name": "evidence_dir_load", "passed": False, "detail": str(exc)}],
+            }
         tag = "PHASE5-EXITS-1-6"
     else:
-        report = evaluate_dry_run(REPO_ROOT, run_live_oobe=args.run_live_oobe, iso_path=args.iso)
+        try:
+            report = evaluate_dry_run(REPO_ROOT, run_live_oobe=args.run_live_oobe, iso_path=args.iso)
+        except Exception as exc:
+            report = {
+                "mode": "dry-run",
+                "passed": False,
+                "passed_count": 0,
+                "total_exits": 6,
+                "exits": [{"exit": 1, "name": "dry_run_load", "passed": False, "detail": str(exc)}],
+            }
         tag = "PHASE5-EXITS-1-6-DRYRUN"
 
     if args.json:
