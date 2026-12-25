@@ -153,6 +153,11 @@ fn parse_path_syntax(raw: &str) -> Result<PathBuf, WallpaperError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(WallpaperError::ParentTraversal);
     }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if trimmed.starts_with(sys_prefix) || trimmed == &sys_prefix[..sys_prefix.len() - 1] {
+            return Err(WallpaperError::NotRegularFile);
+        }
+    }
     if extension_format(&path).is_none() {
         return Err(WallpaperError::UnsupportedFormat);
     }
@@ -166,8 +171,11 @@ pub fn validate_custom_path(raw: &str) -> Result<(PathBuf, ImageFormat), Wallpap
     let path = parse_path_syntax(raw)?;
     let expected = extension_format(&path).ok_or(WallpaperError::UnsupportedFormat)?;
 
-    if let Some(parent) = path.parent() {
-        match fs::symlink_metadata(parent) {
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        match fs::symlink_metadata(anc) {
             Ok(meta) if meta.file_type().is_symlink() => return Err(WallpaperError::Symlink),
             Ok(meta) if !meta.file_type().is_dir() => return Err(WallpaperError::NotFound),
             Ok(_) => {}
@@ -396,5 +404,28 @@ mod tests {
         assert_eq!(c.to_setting_value(), "/home/user/Pictures/sky.png");
         assert!(WallpaperChoice::parse_setting("relative.png").is_none());
         assert!(WallpaperChoice::parse_setting("/home/user/file.exe").is_none());
+    }
+
+    #[test]
+    fn rejects_system_pseudo_fs_and_symlinked_grandparent() {
+        assert_eq!(
+            validate_custom_path("/proc/self/fake.png"),
+            Err(WallpaperError::NotRegularFile)
+        );
+        assert_eq!(
+            validate_custom_path("/dev/fake.png"),
+            Err(WallpaperError::NotRegularFile)
+        );
+        let dir = temp_dir("grandparent");
+        let real_sub = dir.join("real/sub");
+        fs::create_dir_all(&real_sub).unwrap();
+        fs::write(real_sub.join("bg.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
+        let link_gp = dir.join("linked_gp");
+        symlink(dir.join("real"), &link_gp).unwrap();
+        assert_eq!(
+            validate_custom_path(link_gp.join("sub/bg.png").to_str().unwrap()),
+            Err(WallpaperError::Symlink)
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -73,7 +73,45 @@ pub struct TextPreview {
 
 /// Read a bounded, sanitized UTF-8 text preview from a regular, non-symlink file.
 /// Fails closed (`None`) on symlinks, directories, binary NUL bytes, or I/O errors.
+fn has_symlink_ancestor(path: &Path) -> bool {
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_safe_preview_path(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    if s.is_empty() || s.contains('\0') || s.starts_with('-') {
+        return false;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    !has_symlink_ancestor(path)
+}
+
 pub fn read_text_preview(path: &Path) -> Option<TextPreview> {
+    if !is_safe_preview_path(path) {
+        return None;
+    }
     let meta = fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
@@ -127,8 +165,11 @@ pub fn sandboxed_previewer_argv(kind: PreviewKind, file_path: &Path) -> Option<V
             return None;
         }
     }
+    if has_symlink_ancestor(file_path) {
+        return None;
+    }
     if let Ok(meta) = fs::symlink_metadata(file_path) {
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() || !meta.is_file() {
             return None;
         }
     }
@@ -435,5 +476,13 @@ mod tests {
         assert_eq!(layout.theme, Theme::Aurora);
         assert!(layout.overlay_width_px >= 960);
         assert!(layout.focus_outline_px >= 4);
+    }
+
+    #[test]
+    fn read_text_preview_refuses_traversal_and_system_paths() {
+        assert!(read_text_preview(Path::new("/tmp/../etc/hostname")).is_none());
+        assert!(read_text_preview(Path::new("/proc/self/cmdline")).is_none());
+        assert!(read_text_preview(Path::new("/dev/null")).is_none());
+        assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/tmp/../doc.pdf")).is_none());
     }
 }

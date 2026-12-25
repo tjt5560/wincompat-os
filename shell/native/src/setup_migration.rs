@@ -38,6 +38,7 @@ fn val_i64(val: &Value) -> Option<i64> {
 }
 
 pub const SETUP_MANIFEST_SCHEMA: &str = "wcos-compat-setup-manifest-v1";
+pub const MAX_SETUP_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 const FORBIDDEN_BINARY_KEYS: &[&str] = &[
     "binary",
     "exe_bytes",
@@ -72,19 +73,45 @@ pub enum SetupMigrationStep {
     Completed,
 }
 
+fn has_symlink_ancestor(path: &Path) -> bool {
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn validate_safe_user_path(path: &Path) -> Result<String, String> {
     let s = path.to_string_lossy();
     if !path.is_absolute() || s.contains('\0') {
         return Err("path must be absolute without NUL bytes".to_string());
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("refusing parent-dir traversal path: {s}"));
     }
     for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
         if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
             return Err(format!("refusing system path: {s}"));
         }
     }
+    if has_symlink_ancestor(path) {
+        return Err(format!("refusing symlinked ancestor path: {s}"));
+    }
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             return Err(format!("refusing symlink path: {s}"));
+        }
+        if !meta.is_file() {
+            return Err(format!("refusing non-regular path: {s}"));
         }
     }
     Ok(s.into_owned())
@@ -166,6 +193,9 @@ pub fn manifest_restore_argv(
 
 /// Strictly parse Compat's `wcos-compat-setup-manifest-v1` JSON (fail-closed).
 pub fn parse_setup_manifest_json(raw: &str) -> Result<SetupManifestSummary, String> {
+    if raw.len() > MAX_SETUP_MANIFEST_BYTES {
+        return Err("setup manifest exceeds maximum size".to_string());
+    }
     let val = json::parse(raw).map_err(|_| "invalid setup manifest JSON".to_string())?;
     if obj_get(&val, "schema").and_then(val_str) != Some(SETUP_MANIFEST_SCHEMA) {
         return Err("unexpected setup manifest schema".to_string());
@@ -464,5 +494,13 @@ mod tests {
         let layout = SetupMigrationLayout::for_scale(150, None);
         assert_eq!(layout.theme, Theme::Aurora);
         assert_eq!(layout.row_height_px, 66);
+    }
+
+    #[test]
+    fn refuses_traversal_symlink_ancestor_and_oversized_json() {
+        assert!(manifest_export_argv("/usr/bin/compat_cli.py", Path::new("/tmp/../out.json")).is_err());
+        assert!(manifest_export_argv("/usr/bin/compat_cli.py", Path::new("/proc/self/mem")).is_err());
+        let big = " ".repeat(MAX_SETUP_MANIFEST_BYTES + 1);
+        assert!(parse_setup_manifest_json(&big).is_err());
     }
 }

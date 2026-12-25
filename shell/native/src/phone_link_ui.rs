@@ -43,6 +43,7 @@ fn val_i64(val: &Value) -> Option<i64> {
 
 pub const PHONE_LINK_SCHEMA: &str = "wcos-phone-link-v1";
 pub const REQUIRED_TLS_MIN_VERSION: &str = "TLSv1.3";
+pub const MAX_PHONE_LINK_JSON_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneLinkCapability {
@@ -161,20 +162,52 @@ pub fn is_lan_only_bind_address(addr: &str) -> bool {
     false
 }
 
-fn validate_script_and_state(script_path: &str, state_path: &Path) -> Result<String, String> {
-    if !script_path.starts_with('/') || script_path.contains('\0') {
-        return Err("phone_link.py path must be absolute".to_string());
+fn is_safe_abs_local_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if !p.is_absolute() || s.contains('\0') {
+        return false;
     }
-    let s = state_path.to_string_lossy();
-    if !state_path.is_absolute() || s.contains('\0') {
-        return Err("state path must be absolute".to_string());
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in p.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return false;
+        }
+    }
+    true
+}
+
+fn validate_script_and_state(script_path: &str, state_path: &Path) -> Result<String, String> {
+    if !is_safe_abs_local_path(Path::new(script_path)) {
+        return Err("phone_link.py path must be a safe absolute path".to_string());
     }
     if let Ok(meta) = std::fs::symlink_metadata(state_path) {
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() || !meta.is_file() {
             return Err("refusing symlinked phone link state file".to_string());
         }
     }
-    Ok(s.into_owned())
+    if !is_safe_abs_local_path(state_path) {
+        return Err("state path must be a safe absolute non-symlink path".to_string());
+    }
+    Ok(state_path.to_string_lossy().into_owned())
 }
 
 fn validate_device_id(device_id: &str) -> Result<String, String> {
@@ -290,6 +323,9 @@ pub fn phone_link_unpair_argv(
 
 /// Strictly parse Security's `wcos-phone-link-v1` state JSON (fail-closed).
 pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String> {
+    if raw.len() > MAX_PHONE_LINK_JSON_BYTES {
+        return Err("phone link JSON exceeds maximum size".to_string());
+    }
     let val = json::parse(raw).map_err(|_| "invalid phone link JSON".to_string())?;
     if obj_get(&val, "schema").and_then(val_str) != Some(PHONE_LINK_SCHEMA) {
         return Err("unexpected phone link schema".to_string());
@@ -585,5 +621,14 @@ mod tests {
         assert_eq!(layout.theme, Theme::Aurora);
         assert_eq!(layout.qr_box_px, 384);
         assert!(layout.focus_outline_px >= 4);
+    }
+
+    #[test]
+    fn refuses_traversal_system_paths_and_oversized_state_json() {
+        assert!(phone_link_status_argv("/usr/bin/../phone_link.py", Path::new("/tmp/s.json")).is_err());
+        assert!(phone_link_status_argv("/usr/bin/phone_link.py", Path::new("/tmp/../s.json")).is_err());
+        assert!(phone_link_status_argv("/usr/bin/phone_link.py", Path::new("/proc/self/mem")).is_err());
+        let big = " ".repeat(MAX_PHONE_LINK_JSON_BYTES + 1);
+        assert!(parse_phone_link_state_json(&big).is_err());
     }
 }
