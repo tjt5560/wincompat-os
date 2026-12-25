@@ -27,6 +27,9 @@ static const char *g_cmdline = "";
 #define STD_OUTPUT_HANDLE ((DWORD)-11)
 #define STD_ERROR_HANDLE ((DWORD)-12)
 #define ERROR_INVALID_HANDLE 6
+#define ERROR_INVALID_PARAMETER 87
+#define ERROR_NOT_ENOUGH_MEMORY 8
+#define WIN32_MAX_HEAP_ALLOC (64U * 1024U * 1024U)
 /* Pseudo handles for the standard streams: fd + 0x10 (never NULL / INVALID_HANDLE_VALUE). */
 static int handle_to_fd(HANDLE h)
 {
@@ -49,6 +52,7 @@ static WINAPI BOOL k32_WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *writ
     (void)overlapped;
     int fd = handle_to_fd(h);
     if (fd < 0) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
+    if (!buf && n > 0) { g_last_error = ERROR_INVALID_PARAMETER; if (written) *written = 0; return 0; }
     ssize_t r = write(fd, buf, n);
     if (written) *written = r > 0 ? (DWORD)r : 0;
     return r >= 0;
@@ -73,23 +77,33 @@ static WINAPI HANDLE k32_GetProcessHeap(void) { return (HANDLE)0x20; }
 static WINAPI void *k32_HeapAlloc(HANDLE heap, DWORD flags, size_t n)
 {
     (void)heap;
+    if (n > WIN32_MAX_HEAP_ALLOC) {
+        g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
     return (flags & 0x8) ? calloc(1, n ? n : 1) : malloc(n ? n : 1); /* 0x8 = HEAP_ZERO_MEMORY */
 }
 static WINAPI BOOL k32_HeapFree(HANDLE heap, DWORD flags, void *p) { (void)heap; (void)flags; free(p); return 1; }
 static WINAPI DWORD k32_GetTickCount(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (DWORD)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (DWORD)(((uint64_t)ts.tv_sec * 1000ULL) + ((uint64_t)ts.tv_nsec / 1000000ULL));
 }
-static WINAPI void k32_Sleep(DWORD ms) { usleep((useconds_t)ms * 1000u); }
+static WINAPI void k32_Sleep(DWORD ms)
+{
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000u);
+    req.tv_nsec = (long)((ms % 1000u) * 1000000u);
+    nanosleep(&req, NULL);
+}
 
 /* user32!MessageBoxA has no display yet (Graphics M1): log it headlessly and return IDOK. */
 static WINAPI int u32_MessageBoxA(HANDLE hwnd, const char *text, const char *caption, unsigned type)
 {
     (void)hwnd; (void)type;
     fflush(stdout);
-    dprintf(1, "[MessageBoxA] %s: %s\n", caption ? caption : "Error", text ? text : "");
+    dprintf(1, "[MessageBoxA] %.256s: %.1024s\n", caption ? caption : "Error", text ? text : "");
     return 1; /* IDOK */
 }
 
@@ -121,7 +135,7 @@ static const export_entry exports[] = {
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
 {
     (void)ordinal;
-    if (by_ordinal || !name) return NULL;
+    if (!dll || by_ordinal || !name) return NULL;
     for (size_t i = 0; i < sizeof exports / sizeof exports[0]; i++)
         if (strcasecmp(dll, exports[i].dll) == 0 && strcmp(name, exports[i].name) == 0) return exports[i].fn;
     return NULL;
@@ -131,6 +145,10 @@ void *win32_unimplemented_stub(void) { return (void *)unimplemented; }
 int win32_export_count(void) { return (int)(sizeof exports / sizeof exports[0]); }
 const char *win32_export_name(int i, const char **dll)
 {
+    if (i < 0 || (size_t)i >= sizeof exports / sizeof exports[0]) {
+        if (dll) *dll = NULL;
+        return NULL;
+    }
     if (dll) *dll = exports[i].dll;
     return exports[i].name;
 }
@@ -138,6 +156,7 @@ const char *win32_export_name(int i, const char **dll)
 int win32_run_exe(void *entry, const char *cmdline)
 {
     typedef DWORD(WINAPI * exe_entry)(void);
+    if (!entry) return -1;
     g_cmdline = cmdline ? cmdline : "";
     fflush(NULL);
     if (setjmp(g_exit_jmp) == 0) {

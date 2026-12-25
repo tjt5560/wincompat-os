@@ -56,14 +56,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <limits.h>
 #include <wchar.h>
+
+#define WINTEXT_MAX_ARG_WCHARS 4096
+#define WINTEXT_MAX_TIMEOUT_SECS 3600
+#define WINTEXT_MAX_CMD_ID 65535
 
 static const wchar_t *g_want;
 static HWND g_found;
 static HWND g_edit;
 static HWND g_sci;
 static int g_sci_count;
-static long g_sci_area;
+static long long g_sci_area;
 static const wchar_t *g_scitype;
 static int g_cmd, g_dump;
 static const wchar_t *g_dlgfile;
@@ -76,16 +82,42 @@ static int g_dialog_wait = 20, g_wait_enabled, g_close_retry;
 static DWORD g_main_pid;
 static wchar_t buf_cls[128];
 
+static int parse_bounded_int(const wchar_t *s, int min_v, int max_v, int *out)
+{
+    if (!s || !s[0]) return 0;
+    errno = 0;
+    wchar_t *end = NULL;
+    long v = wcstol(s, &end, 10);
+    if (errno != 0 || end == s || *end != L'\0' || v < min_v || v > max_v) return 0;
+    *out = (int)v;
+    return 1;
+}
+
+static int valid_arg_wstr(const wchar_t *s)
+{
+    if (!s) return 0;
+    size_t len = wcsnlen(s, WINTEXT_MAX_ARG_WCHARS + 1);
+    return len <= WINTEXT_MAX_ARG_WCHARS;
+}
+
 static void put_utf8(const char *label, const wchar_t *w)
 {
+    if (!w) w = L"";
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-    char *s = malloc(n > 0 ? (size_t)n : 1);
+    if (n <= 0 || n > (4 << 20)) {
+        printf("WINTEXT %s=\n", label);
+        return;
+    }
+    char *s = malloc((size_t)n);
     if (!s) return;
-    if (n <= 0) s[0] = 0; else WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) <= 0) s[0] = 0;
+    s[n - 1] = 0;
     printf("WINTEXT %s=", label);
-    for (char *p = s; *p; p++) {
+    for (unsigned char *p = (unsigned char *)s; *p; p++) {
         if (*p == '\r') continue;
-        if (*p == '\n') fputs("\\n", stdout); else putchar(*p);
+        if (*p == '\n') { fputs("\\n", stdout); continue; }
+        if (*p < 0x20 || *p == 0x7f) { printf("\\x%02x", *p); continue; }
+        putchar(*p);
     }
     putchar('\n');
     free(s);
@@ -160,7 +192,9 @@ static BOOL CALLBACK child_cb(HWND h, LPARAM lp)
          * take the one with the largest area, not the first one enumerated. */
         RECT rc;
         GetWindowRect(h, &rc);
-        long area = (long)(rc.right - rc.left) * (long)(rc.bottom - rc.top);
+        long long w = rc.right > rc.left ? (long long)rc.right - (long long)rc.left : 0;
+        long long hh = rc.bottom > rc.top ? (long long)rc.bottom - (long long)rc.top : 0;
+        long long area = w * hh;
         g_sci_count++;
         if (!g_sci || area > g_sci_area) { g_sci = h; g_sci_area = area; }
     }
@@ -199,7 +233,9 @@ static BOOL CALLBACK dump_cb(HWND h, LPARAM lp)
     cls[0] = title[0] = 0;
     GetClassNameW(h, cls, 128);
     GetWindowTextW(h, title, 256);
-    WideCharToMultiByte(CP_UTF8, 0, title, -1, u, sizeof u, NULL, NULL);
+    u[0] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, title, -1, u, (int)sizeof u, NULL, NULL);
+    u[sizeof u - 1] = 0;
     printf("WINTEXT window hwnd=%p owner=%p title=%s\n", (void *)h, (void *)GetWindow(h, GW_OWNER), u);
     put_utf8("window-class", cls);
     return TRUE;
@@ -216,8 +252,10 @@ static BOOL CALLBACK dump_all_cb(HWND h, LPARAM lp)
     GetClassNameW(h, cls, 128);
     GetWindowTextW(h, title, 256);
     GetWindowThreadProcessId(h, &pid);
-    WideCharToMultiByte(CP_UTF8, 0, title, -1, ut, sizeof ut, NULL, NULL);
-    WideCharToMultiByte(CP_UTF8, 0, cls, -1, uc, sizeof uc, NULL, NULL);
+    ut[0] = uc[0] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, title, -1, ut, (int)sizeof ut, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, cls, -1, uc, (int)sizeof uc, NULL, NULL);
+    ut[sizeof ut - 1] = uc[sizeof uc - 1] = 0;
     printf("WINTEXT win hwnd=%p owner=%p pid=%lu vis=%d en=%d class=%s title=%s\n", (void *)h,
            (void *)GetWindow(h, GW_OWNER), (unsigned long)pid, IsWindowVisible(h) ? 1 : 0,
            IsWindowEnabled(h) ? 1 : 0, uc, ut);
@@ -312,27 +350,31 @@ int wmain(int argc, wchar_t **argv)
         if (wcscmp(argv[i], L"--close") == 0) do_close = 1;
         else if (wcscmp(argv[i], L"--save") == 0) g_save = 1;
         else if (wcscmp(argv[i], L"--noedit") == 0) g_noedit = 1;
-        else if (wcscmp(argv[i], L"--class") == 0 && i + 1 < argc) g_cls = argv[++i];
-        else if (wcscmp(argv[i], L"--saveas") == 0 && i + 1 < argc) g_saveas = argv[++i];
-        else if (wcscmp(argv[i], L"--type") == 0 && i + 1 < argc) g_type = argv[++i];
-        else if (wcscmp(argv[i], L"--sci-type") == 0 && i + 1 < argc) g_scitype = argv[++i];
-        else if (wcscmp(argv[i], L"--cmd") == 0 && i + 1 < argc) g_cmd = _wtoi(argv[++i]);
+        else if (wcscmp(argv[i], L"--class") == 0 && i + 1 < argc) { g_cls = argv[++i]; if (!valid_arg_wstr(g_cls) || !g_cls[0]) { fprintf(stderr, "wcos-wintext: invalid --class\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--saveas") == 0 && i + 1 < argc) { g_saveas = argv[++i]; if (!valid_arg_wstr(g_saveas)) { fprintf(stderr, "wcos-wintext: invalid --saveas\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--type") == 0 && i + 1 < argc) { g_type = argv[++i]; if (!valid_arg_wstr(g_type)) { fprintf(stderr, "wcos-wintext: invalid --type\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--sci-type") == 0 && i + 1 < argc) { g_scitype = argv[++i]; if (!valid_arg_wstr(g_scitype)) { fprintf(stderr, "wcos-wintext: invalid --sci-type\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--cmd") == 0 && i + 1 < argc) { if (!parse_bounded_int(argv[++i], 1, WINTEXT_MAX_CMD_ID, &g_cmd)) { fprintf(stderr, "wcos-wintext: invalid --cmd\n"); return 2; } }
         else if (wcscmp(argv[i], L"--dump") == 0) g_dump = 1;
         else if (wcscmp(argv[i], L"--dump-all") == 0) g_dump_all = 1;
-        else if (wcscmp(argv[i], L"--dialog-wait") == 0 && i + 1 < argc) { g_dialog_wait = _wtoi(argv[++i]); if (g_dialog_wait < 1) g_dialog_wait = 1; }
-        else if (wcscmp(argv[i], L"--wait-enabled") == 0 && i + 1 < argc) g_wait_enabled = _wtoi(argv[++i]);
+        else if (wcscmp(argv[i], L"--dialog-wait") == 0 && i + 1 < argc) { if (!parse_bounded_int(argv[++i], 1, WINTEXT_MAX_TIMEOUT_SECS, &g_dialog_wait)) { fprintf(stderr, "wcos-wintext: invalid --dialog-wait\n"); return 2; } }
+        else if (wcscmp(argv[i], L"--wait-enabled") == 0 && i + 1 < argc) { if (!parse_bounded_int(argv[++i], 0, WINTEXT_MAX_TIMEOUT_SECS, &g_wait_enabled)) { fprintf(stderr, "wcos-wintext: invalid --wait-enabled\n"); return 2; } }
         else if (wcscmp(argv[i], L"--close-retry") == 0) g_close_retry = 1;
         else if (wcscmp(argv[i], L"--dialog") == 0 && i + 1 < argc) {
             g_dialog_act = argv[++i];
             if (wcscmp(g_dialog_act, L"close") != 0 && wcscmp(g_dialog_act, L"ok") != 0) { fprintf(stderr, "wcos-wintext: --dialog needs close or ok\n"); return 2; }
         }
-        else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) g_dlgfile = argv[++i];
+        else if (wcscmp(argv[i], L"--dialog-file") == 0 && i + 1 < argc) { g_dlgfile = argv[++i]; if (!valid_arg_wstr(g_dlgfile)) { fprintf(stderr, "wcos-wintext: invalid --dialog-file\n"); return 2; } }
         else { fprintf(stderr, "wcos-wintext: bad option\n"); return 2; }
     }
     if (i >= argc) { fprintf(stderr, "usage: wcos-wintext [--class CLASS|*] [--noedit] [--type TEXT] [--saveas FILE] [--save] [--dump] [--dump-all] [--dialog close|ok] [--dialog-wait N] [--wait-enabled N] [--close] [--close-retry] TITLE-SUBSTRING [TIMEOUT-SECONDS]\n"); return 2; }
     g_want = argv[i++];
-    int timeout = (i < argc) ? _wtoi(argv[i]) : 60;
-    if (timeout <= 0) timeout = 60;
+    if (!valid_arg_wstr(g_want) || !g_want[0]) { fprintf(stderr, "wcos-wintext: invalid TITLE-SUBSTRING\n"); return 2; }
+    int timeout = 60;
+    if (i < argc) {
+        if (!parse_bounded_int(argv[i++], 1, WINTEXT_MAX_TIMEOUT_SECS, &timeout)) { fprintf(stderr, "wcos-wintext: invalid TIMEOUT-SECONDS\n"); return 2; }
+    }
+    if (i < argc) { fprintf(stderr, "wcos-wintext: unexpected extra argument\n"); return 2; }
     for (int t = 0; t < timeout * 4 && !g_found; t++) {
         EnumWindows(top_cb, 0);
         if (!g_found) Sleep(250);
@@ -346,12 +388,13 @@ int wmain(int argc, wchar_t **argv)
     EnumChildWindows(g_found, child_cb, 0);
     if (g_sci) {
         GetClassNameW(g_sci, buf, 128); put_utf8("sci_class", buf);
-        printf("WINTEXT sci_count=%d sci_hwnd=%p sci_area=%ld\n", g_sci_count, (void *)g_sci, g_sci_area);
+        printf("WINTEXT sci_count=%d sci_hwnd=%p sci_area=%lld\n", g_sci_count, (void *)g_sci, g_sci_area);
         printf("WINTEXT sci_encoding=%lld\n", (long long)SendMessageW(g_sci, 2137 /* SCI_GETCODEPAGE */, 0, 0));
         read_sci("scintilla");
     }
     if (g_edit && !g_noedit) {
         LRESULT n = SendMessageW(g_edit, WM_GETTEXTLENGTH, 0, 0);
+        if (n < 0) n = 0;
         if (n > 1 << 20) n = 1 << 20;
         wchar_t *text = calloc((size_t)n + 1, sizeof(wchar_t));
         if (text) {

@@ -44,6 +44,12 @@ static int apply_reloc(uint32_t rva, int type, void *vctx)
 {
     reloc_ctx *c = vctx;
     if (type == PE_REL_ABSOLUTE) return 0;
+    if (!c || !c->l || !c->l->base) return 1;
+    if ((uint64_t)c->l->relocs_applied >= PE_MAX_RELOCS) {
+        lfail(c->err, c->errlen, "relocation count exceeds limit (%u)", PE_MAX_RELOCS);
+        c->bad = 1;
+        return 1;
+    }
     if (type == PE_REL_DIR64) {
         if ((uint64_t)rva + 8 > c->l->size) goto oob;
         uint64_t v;
@@ -80,6 +86,15 @@ typedef struct {
 static int bind_import(const pe_import *imp, void *vctx)
 {
     import_ctx *c = vctx;
+    if (!c || !c->l || !c->l->base || !c->o || !imp || !imp->dll || (!imp->by_ordinal && !imp->name)) {
+        if (c) { lfail(c->err, c->errlen, "malformed import entry"); c->bad = 2; }
+        return 1;
+    }
+    if ((uint64_t)c->l->imports_bound >= PE_MAX_IMPORTS) {
+        lfail(c->err, c->errlen, "import count exceeds limit (%u)", PE_MAX_IMPORTS);
+        c->bad = 2;
+        return 1;
+    }
     void *fn = c->o->resolve ? c->o->resolve(imp->dll, imp->name, imp->hint_or_ordinal, imp->by_ordinal) : NULL;
     if (!fn) {
         c->l->imports_unresolved++;
@@ -112,11 +127,27 @@ static int prot_for(uint32_t ch)
 
 int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err, size_t errlen)
 {
+    if (!l) return lfail(err, errlen, "null output handle");
     memset(l, 0, sizeof *l);
+    if (!img || !o || !img->data)
+        return lfail(err, errlen, "null image or options");
     if (img->machine != PE_MACHINE_AMD64 || !img->is64)
         return lfail(err, errlen, "only x86-64 PE32+ images can be executed (machine %s)", pe_machine_name(img->machine));
+    if (img->nsections > PE_MAX_SECTIONS)
+        return lfail(err, errlen, "section count %u exceeds maximum (%u)", img->nsections, PE_MAX_SECTIONS);
+    if (img->size_of_image == 0 || img->size_of_image > PE_MAX_IMAGE_SIZE)
+        return lfail(err, errlen, "SizeOfImage 0x%x out of bounds (max %u)", img->size_of_image, PE_MAX_IMAGE_SIZE);
     long pg = sysconf(_SC_PAGESIZE);
-    size_t size = ((size_t)img->size_of_image + pg - 1) & ~(size_t)(pg - 1);
+    if (pg <= 0 || ((size_t)pg & ((size_t)pg - 1)) != 0)
+        return lfail(err, errlen, "invalid host page size %ld", pg);
+    size_t pg_sz = (size_t)pg;
+    if ((size_t)img->size_of_image > SIZE_MAX - (pg_sz - 1))
+        return lfail(err, errlen, "SizeOfImage page rounding overflow");
+    size_t size = ((size_t)img->size_of_image + pg_sz - 1) & ~(pg_sz - 1);
+    if (img->size_of_headers > img->size || img->size_of_headers > size)
+        return lfail(err, errlen, "SizeOfHeaders 0x%x exceeds file or image size", img->size_of_headers);
+    if (img->entry_rva >= size)
+        return lfail(err, errlen, "entry RVA 0x%x outside image", img->entry_rva);
     void *want = (void *)(uintptr_t)img->image_base;
     void *base = MAP_FAILED;
     /* A preferred base in the first 64 KiB (0 included) is never used: page 0 must stay unmapped so a
@@ -145,7 +176,17 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
         const pe_section *s = &img->sections[i];
         uint32_t n = s->raw_size;
         if (s->virtual_size && s->virtual_size < n) n = s->virtual_size;
-        if (n) memcpy(l->base + s->virtual_address, img->data + s->raw_offset, n);
+        if (n) {
+            if ((uint64_t)s->raw_offset + n > img->size) {
+                lfail(err, errlen, "section %s raw data exceeds file size", s->name);
+                goto fail;
+            }
+            if ((uint64_t)s->virtual_address + n > size) {
+                lfail(err, errlen, "section %s virtual range exceeds image size", s->name);
+                goto fail;
+            }
+            memcpy(l->base + s->virtual_address, img->data + s->raw_offset, n);
+        }
     }
 
     if (l->delta) {
@@ -164,19 +205,39 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
     /* Page protections. Headers read-only; each section per its flags.
      * Images with SectionAlignment < page size share pages between sections,
      * so they are left RWX (documented limitation). */
-    if (img->section_alignment >= (uint32_t)pg) {
-        mprotect(l->base, ((size_t)img->size_of_headers + pg - 1) & ~(size_t)(pg - 1), PROT_READ);
+    if (img->section_alignment >= (uint32_t)pg_sz) {
+        size_t hdr_len = ((size_t)img->size_of_headers + pg_sz - 1) & ~(pg_sz - 1);
+        if (hdr_len > size || (hdr_len && mprotect(l->base, hdr_len, PROT_READ) != 0)) {
+            lfail(err, errlen, "mprotect failed for headers");
+            goto fail;
+        }
         for (unsigned i = 0; i < img->nsections; i++) {
             const pe_section *s = &img->sections[i];
             uint32_t vsz = s->virtual_size ? s->virtual_size : s->raw_size;
-            size_t len = ((size_t)vsz + pg - 1) & ~(size_t)(pg - 1);
-            if (len && mprotect(l->base + s->virtual_address, len, prot_for(s->characteristics)) != 0) {
+            if (!vsz) continue;
+            if (((size_t)s->virtual_address & (pg_sz - 1)) != 0) {
+                lfail(err, errlen, "section %s virtual address 0x%x not page-aligned", s->name, s->virtual_address);
+                goto fail;
+            }
+            if ((size_t)vsz > SIZE_MAX - (pg_sz - 1)) {
+                lfail(err, errlen, "section %s size rounding overflow", s->name);
+                goto fail;
+            }
+            size_t len = ((size_t)vsz + pg_sz - 1) & ~(pg_sz - 1);
+            if ((uint64_t)s->virtual_address + len > size) {
+                lfail(err, errlen, "section %s mprotect range exceeds image size", s->name);
+                goto fail;
+            }
+            if (mprotect(l->base + s->virtual_address, len, prot_for(s->characteristics)) != 0) {
                 lfail(err, errlen, "mprotect failed for section %s", s->name);
                 goto fail;
             }
         }
     } else {
-        mprotect(l->base, size, PROT_READ | PROT_WRITE | PROT_EXEC);
+        if (mprotect(l->base, size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            lfail(err, errlen, "mprotect failed for unaligned image");
+            goto fail;
+        }
     }
     l->entry = l->base + img->entry_rva;
     return 0;
@@ -187,6 +248,9 @@ fail:
 
 void pe_unload(pe_loaded *l)
 {
-    if (l->base) munmap(l->base, l->size);
+    if (!l) return;
+    if (l->base && l->size) munmap(l->base, l->size);
     l->base = NULL;
+    l->size = 0;
+    l->entry = NULL;
 }

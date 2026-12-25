@@ -16,6 +16,9 @@
 
 #define PE_MAX_SECTIONS 96 /* Windows loader limit documented in the PE spec */
 #define PE_NUM_DIRS 16
+#define PE_MAX_IMAGE_SIZE (512U * 1024U * 1024U) /* 512 MiB cap on SizeOfImage */
+#define PE_MAX_RELOCS 262144U
+#define PE_MAX_IMPORTS 65536U
 
 enum {
     PE_MACHINE_I386 = 0x014c,
