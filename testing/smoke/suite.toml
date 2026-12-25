@@ -4225,3 +4225,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 45
+
+# Host-only precompiled YARA & quarantine/firewall offline integrity contract tests (security/scanner-proto/tests/test_precompiled_yara_quarantine_firewall_integrity_contract.py).
+[[test]]
+name = "security.precompiled-yara-quarantine-firewall-integrity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_precompiled_yara_quarantine_firewall_integrity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Settings (personalize.rs) & OOBE privacy/theme defaults parity contract tests (shell/native/tests/test_settings_personalize_and_oobe_privacy_theme_parity_contract.py).
+[[test]]
+name = "shell.native.settings-personalize-and-oobe-privacy-theme-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_settings_personalize_and_oobe_privacy_theme_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
