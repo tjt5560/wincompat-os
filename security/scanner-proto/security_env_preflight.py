@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import shutil
+import secrets
 import stat
 import subprocess
 import sys
@@ -62,10 +63,17 @@ class EnvPreflightError(RuntimeError):
         self.message = message
 
 
+def _parse_cli_path(raw: str | Path, label: str) -> Path:
+    s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(s, str) or not s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        raise EnvPreflightError(label, "refusing empty, whitespace-only, or control-char path")
+    return Path(s)
+
+
 def _check_safe_path(path: Path | str, label: str) -> Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise EnvPreflightError(label, "refusing empty or NUL path")
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise EnvPreflightError(label, "refusing empty, whitespace-only, or control-char path")
     if ".." in raw.replace("\\", "/").split("/"):
         raise EnvPreflightError(label, f"refusing '..' traversal: {raw}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
@@ -74,7 +82,8 @@ def _check_safe_path(path: Path | str, label: str) -> Path:
                 raise EnvPreflightError(label, f"refusing system path: {cand}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
-    for part in p.parts[1:]:
+    parts = p.parts[1:]
+    for idx, part in enumerate(parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -82,6 +91,10 @@ def _check_safe_path(path: Path | str, label: str) -> Path:
             break
         if stat.S_ISLNK(st.st_mode):
             raise EnvPreflightError(label, f"refusing symlink component: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise EnvPreflightError(label, f"refusing special file component: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise EnvPreflightError(label, f"refusing non-directory ancestor: {cur}")
     return p
 
 
@@ -95,15 +108,25 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
         raise EnvPreflightError("output_dir", f"output directory does not exist: {parent}")
     out_path = safe
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sec-env-", suffix=".tmp", dir=str(parent))
+    tmp_name = str(parent / f".wcos-sec-env-{secrets.token_hex(6)}.tmp")
+    wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(tmp_name, wflags, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while persisting preflight report")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(out_path))
     except Exception:
+        if fd >= 0:
+            os.close(fd)
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -445,18 +468,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out", default=None, help="Optional atomic 0600 JSON output path")
     ap.add_argument("--json", action="store_true", help="Print full JSON report to stdout")
+    os.umask(0o077)
     args = ap.parse_args(argv)
 
     try:
-        report = run_security_env_preflight(Path(args.repo_root))
+        report = run_security_env_preflight(_parse_cli_path(args.repo_root, "repo_root"))
         if args.out is not None:
-            _atomic_write_0600_json(Path(args.out), report)
+            _atomic_write_0600_json(_parse_cli_path(args.out, "output_path"), report)
     except EnvPreflightError as exc:
         print(f"security-env-preflight: {exc}", file=sys.stderr)
         return 2
 
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         status = "PASS" if report["passed"] else "FAIL"
         print(

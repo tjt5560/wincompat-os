@@ -52,8 +52,8 @@ class SecuritySystemCheckError(ValueError):
 
 def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise SecuritySystemCheckError(f"invalid {label}: empty or NUL byte")
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise SecuritySystemCheckError(f"invalid {label}: empty, whitespace-only, or control character")
     # Refuse explicit '..' traversal components.
     parts = raw.replace("\\", "/").split("/")
     if ".." in parts:
@@ -67,10 +67,11 @@ def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise SecuritySystemCheckError(f"refusing system path in {label}: {raw}")
-    # Walk existing ancestors from root downward and reject any symlink component.
+    # Walk existing ancestors from root downward and reject symlink, special-file, or non-directory ancestors.
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
-    for part in p.parts[1:]:
+    p_parts = p.parts[1:]
+    for idx, part in enumerate(p_parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -78,6 +79,10 @@ def _validate_safe_path(path: str | Path, *, label: str = "path") -> Path:
             break
         if stat.S_ISLNK(st.st_mode):
             raise SecuritySystemCheckError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise SecuritySystemCheckError(f"refusing special file component in {label}: {cur}")
+        if idx < len(p_parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise SecuritySystemCheckError(f"refusing non-directory ancestor in {label}: {cur}")
     return p
 
 
@@ -88,6 +93,7 @@ def _read_regular_bytes_nofollow(path: str | Path, *, label: str, max_bytes: int
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(safe), flags)
@@ -590,7 +596,19 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     args = _build_parser().parse_args(argv)
+    for flag, val in (
+        ("--rules", args.rules),
+        ("--state-dir", args.state_dir),
+        ("--quarantine-dir", args.quarantine_dir),
+        ("--firewall-policy", args.firewall_policy),
+        ("--privacy-config", args.privacy_config),
+        ("--verify-bundle", args.verify_bundle),
+    ):
+        if val is not None and (not isinstance(val, str) or not val.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in val)):
+            print(f"security-system-check: invalid {flag}: empty, whitespace-only, or control character", file=sys.stderr)
+            return 2
     report = run_security_system_check(
         rules_path=args.rules,
         state_dir=args.state_dir,

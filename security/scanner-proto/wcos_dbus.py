@@ -270,8 +270,8 @@ _DEFS_HASH_FILE_CAP = 32 << 20
 def _check_safe_path(
     path: str, label: str = "path", *, check_final_symlink: bool = False, check_symlinks: bool = True
 ) -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {path}")
     absp = os.path.abspath(path)
@@ -284,7 +284,7 @@ def _check_safe_path(
     parts = [p for p in absp.split(os.sep) if p]
     check_parts = parts if check_final_symlink else parts[:-1]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in check_parts:
+    for idx, part in enumerate(check_parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
@@ -292,6 +292,10 @@ def _check_safe_path(
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
     return absp
 
 
@@ -2415,16 +2419,17 @@ async def _serve(cfg: Config, address, system: bool, allow_unsandboxed: bool, co
 
 
 def main(argv=None) -> int:
+    os.umask(0o077)
     ap = build_arg_parser()
     a = ap.parse_args(argv)
     if not HAVE_DBUS:
         print("wcos-dbus: python3-dbus-next is not installed", file=sys.stderr)
         return 2
-    if a.address is not None and (not a.address or any(ord(ch) < 32 for ch in a.address)):
+    if a.address is not None and (not a.address.strip() or any(ord(ch) < 32 or ord(ch) == 0x7F for ch in a.address)):
         print("wcos-dbus: bad config: invalid --address", file=sys.stderr)
         return 2
     try:
-        cfg = Config.load(a.config) if a.config else Config()
+        cfg = Config.load(_check_safe_path(a.config, "--config", check_final_symlink=True)) if a.config is not None else Config()
         apply_serve_cli_overrides(cfg, a)
     except (OSError, ValueError) as e:
         print(f"wcos-dbus: bad config: {e}", file=sys.stderr)

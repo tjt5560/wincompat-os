@@ -50,9 +50,9 @@ STDERR_LINE_MAX = 300
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
-def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise BrokerError(f"invalid {label}: empty or NUL byte")
+def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False, allow_socket: bool = False) -> str:
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        raise BrokerError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise BrokerError(f"refusing '..' traversal in {label}: {path}")
     absp = os.path.abspath(path)
@@ -63,7 +63,7 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
     parts = [p for p in absp.split(os.sep) if p]
     check_parts = parts if check_final_symlink else parts[:-1]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in check_parts:
+    for idx, part in enumerate(check_parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
@@ -71,6 +71,11 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
             break
         if stat.S_ISLNK(st.st_mode):
             raise BrokerError(f"refusing symlink component in {label}: {cur}")
+        is_final = idx == len(parts) - 1
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode) or (stat.S_ISSOCK(st.st_mode) and not (allow_socket and is_final)):
+            raise BrokerError(f"refusing special file component in {label}: {cur}")
+        if not is_final and not stat.S_ISDIR(st.st_mode):
+            raise BrokerError(f"refusing non-directory ancestor in {label}: {cur}")
     return absp
 
 
@@ -614,6 +619,7 @@ def main(argv=None) -> int:
         if name == "serve":
             p.add_argument("--socket", required=True)
             p.add_argument("--allow-uid", type=int, action="append", default=[])
+    os.umask(0o077)
     a = ap.parse_args(argv)
     try:
         _check_safe_path(a.store, "--store")
@@ -622,7 +628,7 @@ def main(argv=None) -> int:
         for rp in (a.rules or ()):
             _check_safe_path(rp, "--rules", check_final_symlink=True)
         if a.cmd == "serve":
-            _check_safe_path(a.socket, "--socket", check_final_symlink=True)
+            _check_safe_path(a.socket, "--socket", check_final_symlink=True, allow_socket=True)
             if any(u < 0 for u in a.allow_uid):
                 raise BrokerError("--allow-uid must be non-negative")
     except BrokerError as e:
