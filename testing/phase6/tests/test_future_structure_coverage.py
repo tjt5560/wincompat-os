@@ -295,6 +295,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.smoke.trend-report-regression-diff-contract-unit",
         "testing.ci.public-push-repo-hygiene-preflight-contract-unit",
         "testing.ci.container-and-suite-parity-contract-unit",
+        "testing.ci.privacy-lint-and-spdx-fail-closed-contract-unit",
         "testing.ci.phase6-parity-unit",
         "testing.ci.suites-hygiene-and-suite-parity-unit",
         "testing.appdb.phase6-parity-unit",

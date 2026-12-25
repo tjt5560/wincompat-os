@@ -4245,3 +4245,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only privacy-lint & strict-SPDX fail-closed contract tests (testing/ci/test_privacy_lint_and_spdx_fail_closed_contract.py).
+[[test]]
+name = "testing.ci.privacy-lint-and-spdx-fail-closed-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_privacy_lint_and_spdx_fail_closed_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "git"]
+tags = ["fast", "testing"]
+timeout = 45
