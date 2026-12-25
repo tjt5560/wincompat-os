@@ -37,11 +37,20 @@ pub fn edge_line(edge: Edge) -> String {
 /// Maximum byte length of a sanitized ready-line token.
 pub const MAX_READY_MODE_BYTES: usize = 128;
 
-/// Strip control characters and whitespace so a ready line stays single-line.
+fn is_unsafe_ready_char(ch: char) -> bool {
+    ch.is_control()
+        || ch.is_whitespace()
+        || matches!(
+            ch,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Strip control, whitespace, and BiDi override characters so a ready line stays single-line.
 pub fn sanitize_ready_token(mode: &str) -> String {
     let mut out = String::new();
     for ch in mode.chars() {
-        if ch.is_control() || ch.is_whitespace() {
+        if is_unsafe_ready_char(ch) {
             continue;
         }
         if out.len() + ch.len_utf8() > MAX_READY_MODE_BYTES {
@@ -149,5 +158,10 @@ mod tests {
             long.len(),
             "WCOS-SHELL-WALLPAPER ".len() + MAX_READY_MODE_BYTES
         );
+        assert_eq!(
+            wallpaper_line("custom\u{202E}evil\u{2066}"),
+            "WCOS-SHELL-WALLPAPER customevil"
+        );
+        assert_eq!(wallpaper_line("   "), "WCOS-SHELL-WALLPAPER unknown");
     }
 }

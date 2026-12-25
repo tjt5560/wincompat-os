@@ -50,7 +50,10 @@ pub fn default_pinned_ids() -> Vec<String> {
 /// - If any non-empty token is present and *every* token is invalid, returns `None` so the caller
 ///   keeps its previous/default value.
 pub fn parse_pinned_ids(value: &str) -> Option<Vec<String>> {
-    if value.len() > MAX_PINNED_INPUT_BYTES || value.contains('\0') {
+    if value.len() > MAX_PINNED_INPUT_BYTES
+        || value.contains('\0')
+        || value.chars().any(|c| c.is_control())
+    {
         return None;
     }
     let trimmed = value.trim();
@@ -90,6 +93,9 @@ pub fn parse_pinned_ids(value: &str) -> Option<Vec<String>> {
 pub fn resolve_pinned<S: AsRef<str>>(ids: &[String], installed: &[(S, S)]) -> Vec<PinnedApp> {
     let mut out = Vec::new();
     for id in ids {
+        if out.len() >= MAX_PINNED_APPS {
+            break;
+        }
         if !is_valid_desktop_id(id) || out.iter().any(|p: &PinnedApp| p.id == *id) {
             continue;
         }
@@ -234,5 +240,11 @@ mod tests {
         let huge = "a".repeat(MAX_PINNED_INPUT_BYTES + 1);
         assert_eq!(parse_pinned_ids(&huge), None);
         assert_eq!(button_label("\u{202e}Files\n", false), "Files");
+        assert_eq!(parse_pinned_ids("wcos-explorer.desktop\n"), None);
+        let ids: Vec<String> = (0..(MAX_PINNED_APPS + 5))
+            .map(|i| format!("app{i}.desktop"))
+            .collect();
+        let inst: Vec<(String, String)> = ids.iter().map(|id| (id.clone(), "App".into())).collect();
+        assert_eq!(resolve_pinned(&ids, &inst).len(), MAX_PINNED_APPS);
     }
 }

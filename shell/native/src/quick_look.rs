@@ -22,9 +22,11 @@ pub const MAX_PREVIEW_LINES: usize = 400;
 pub const MAX_ARCHIVE_ENTRIES: usize = 200;
 /// Maximum items tracked in a Quick Look selection list.
 pub const MAX_QUICK_LOOK_ITEMS: usize = 4096;
+pub const MAX_PREVIEW_PATH_BYTES: usize = 4096;
 const O_NOFOLLOW: i32 = 0o400000;
 const O_NONBLOCK: i32 = 0o004000;
 const O_CLOEXEC: i32 = 0o2000000;
+const O_NOCTTY: i32 = 0o000400;
 
 /// Supported instant-preview categories. Executables are always `Unsupported`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +87,7 @@ fn has_symlink_ancestor(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return true;
             }
         }
@@ -97,7 +99,12 @@ fn is_safe_preview_path(path: &Path) -> bool {
     let Some(s) = path.to_str() else {
         return false;
     };
-    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) || s.starts_with('-') {
+    if s.trim().is_empty()
+        || s.len() > MAX_PREVIEW_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || s.starts_with('-')
+    {
         return false;
     }
     if path
@@ -124,7 +131,7 @@ pub fn read_text_preview(path: &Path) -> Option<TextPreview> {
     }
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -164,7 +171,12 @@ pub fn sandboxed_previewer_argv(kind: PreviewKind, file_path: &Path) -> Option<V
         return None;
     }
     let path_str = file_path.to_str()?;
-    if path_str.contains('\0') || path_str.chars().any(|c| c.is_control()) || path_str.starts_with('-') {
+    if path_str.trim().is_empty()
+        || path_str.len() > MAX_PREVIEW_PATH_BYTES
+        || path_str.contains('\0')
+        || path_str.chars().any(|c| c.is_control())
+        || path_str.starts_with('-')
+    {
         return None;
     }
     if file_path
@@ -510,5 +522,9 @@ mod tests {
             .collect();
         st.set_items(many, 0);
         assert_eq!(st.items.len(), MAX_QUICK_LOOK_ITEMS);
+        assert!(read_text_preview(Path::new("   ")).is_none());
+        let huge = format!("/tmp/{}", "a".repeat(MAX_PREVIEW_PATH_BYTES + 1));
+        assert!(read_text_preview(Path::new(&huge)).is_none());
+        assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new(&huge)).is_none());
     }
 }

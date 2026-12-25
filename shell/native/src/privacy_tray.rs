@@ -23,6 +23,8 @@ pub const ENV_PRIVACY_INDICATORS_FILE: &str = "WCOS_PRIVACY_INDICATORS_FILE";
 pub const SCHEMA_ID: &str = "wcos-privacy-indicators-v1";
 /// Hard byte cap for reading the local snapshot (256 KiB).
 pub const MAX_PRIVACY_JSON_BYTES: u64 = 256 * 1024;
+pub const MAX_PRIVACY_PATH_BYTES: usize = 4096;
+pub const MAX_SESSIONS_PER_CHANNEL: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivePrivacyChannel {
@@ -68,7 +70,10 @@ fn val_bool(v: &Value) -> Option<bool> {
 
 /// Parse a `wcos-privacy-indicators-v1` JSON snapshot into a `PrivacyBadge`.
 pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
-    if raw.len() > MAX_PRIVACY_JSON_BYTES as usize || raw.contains('\0') {
+    if raw.trim().is_empty()
+        || raw.len() > MAX_PRIVACY_JSON_BYTES as usize
+        || raw.contains('\0')
+    {
         return PrivacyBadge::Degraded {
             reason: "Privacy indicator feed refused".to_string(),
         };
@@ -114,7 +119,7 @@ pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
         }
         let mut apps = Vec::new();
         if let Some(Value::Arr(sessions)) = obj_get(ch_obj, "sessions") {
-            for sess in sessions {
+            for sess in sessions.iter().take(MAX_SESSIONS_PER_CHANNEL) {
                 if let Value::Obj(sf) = sess {
                     let raw_app = obj_get(sf, "app_name")
                         .and_then(val_str)
@@ -169,8 +174,11 @@ pub fn parse_snapshot(raw: &str) -> PrivacyBadge {
 /// Read a local `wcos-privacy-indicators-v1` file safely (refuses symlinks and oversized files).
 /// Missing file returns `PrivacyBadge::Quiet` so desktops without the daemon stay calm.
 fn is_safe_snapshot_path(path: &Path) -> bool {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_PRIVACY_PATH_BYTES {
+        return false;
+    }
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -186,7 +194,7 @@ fn is_safe_snapshot_path(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return false;
             }
         }
@@ -217,9 +225,10 @@ pub fn load_from_path(path: &Path) -> PrivacyBadge {
     const O_NOFOLLOW: i32 = 0x20000;
     const O_NONBLOCK: i32 = 0x800;
     const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
     let Ok(file) = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)
     else {
         return PrivacyBadge::Degraded {
@@ -547,5 +556,9 @@ mod tests {
             parse_snapshot("{\"schema\":\"wcos-privacy-indicators-v1\"}\0"),
             PrivacyBadge::Degraded { .. }
         ));
+        assert!(matches!(parse_snapshot("   "), PrivacyBadge::Degraded { .. }));
+        assert!(matches!(load_from_path(Path::new("   ")), PrivacyBadge::Degraded { .. }));
+        let huge = format!("/tmp/{}", "a".repeat(MAX_PRIVACY_PATH_BYTES + 1));
+        assert!(matches!(load_from_path(Path::new(&huge)), PrivacyBadge::Degraded { .. }));
     }
 }

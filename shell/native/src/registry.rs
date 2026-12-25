@@ -5,7 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::text::clean;
@@ -15,6 +17,11 @@ const MAX_MIMEAPPS_BYTES: u64 = 128 * 1024;
 const MAX_NAME_CHARS: usize = 80;
 pub const MAX_REGISTERED_APPS: usize = 256;
 pub const MAX_MIMEAPPS_ENTRIES: usize = 512;
+pub const MAX_REGISTRY_PATH_BYTES: usize = 4096;
+const O_NOFOLLOW: i32 = 0x20000;
+const O_NONBLOCK: i32 = 0x800;
+const O_CLOEXEC: i32 = 0x80000;
+const O_NOCTTY: i32 = 0x100;
 
 /// One validated Windows app registered in `$XDG_DATA_HOME/applications/wcos-*.desktop`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,16 +110,52 @@ pub fn is_safe_registry_path(path: &Path) -> bool {
     let Some(s) = path.to_str() else {
         return false;
     };
-    if s.is_empty()
+    if s.trim().is_empty()
+        || s.len() > MAX_REGISTRY_PATH_BYTES
         || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
         || path.components().any(|c| matches!(c, Component::ParentDir))
     {
         return false;
     }
-    !(matches!(s, "/dev" | "/proc" | "/sys")
+    if matches!(s, "/dev" | "/proc" | "/sys")
         || s.starts_with("/dev/")
         || s.starts_with("/proc/")
-        || s.starts_with("/sys/"))
+        || s.starts_with("/sys/")
+    {
+        return false;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn read_regular_text_bounded(path: &Path, max_bytes: u64) -> Option<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let fmeta = file.metadata().ok()?;
+    if !fmeta.is_file() || fmeta.len() > max_bytes {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 pub fn discover_in_dir(apps_dir: &Path) -> Vec<RegisteredApp> {
@@ -145,7 +188,7 @@ pub fn discover_in_dir(apps_dir: &Path) -> Vec<RegisteredApp> {
         if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_DESKTOP_BYTES {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Some(text) = read_regular_text_bounded(&path, MAX_DESKTOP_BYTES) else {
             continue;
         };
         if let Some(app) = parse_registered_desktop(&id, path, &text) {
@@ -166,7 +209,7 @@ pub fn parse_mimeapps(path: &Path) -> MimeAssociations {
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_MIMEAPPS_BYTES {
         return MimeAssociations::default();
     }
-    let Ok(text) = fs::read_to_string(path) else {
+    let Some(text) = read_regular_text_bounded(path, MAX_MIMEAPPS_BYTES) else {
         return MimeAssociations::default();
     };
     parse_mimeapps_str(&text)
@@ -670,5 +713,9 @@ application/json=wcos-notepadpp-x64-8.9.9.1.desktop;
         assert!(discover_in_dir(Path::new("/dev")).is_empty());
         let huge = "a".repeat((MAX_MIMEAPPS_BYTES as usize) + 1);
         assert!(parse_mimeapps_str(&huge).defaults.is_empty());
+        assert!(!is_safe_registry_path(Path::new("   ")));
+        assert!(!is_safe_registry_path(Path::new("/tmp/bad\x07/apps")));
+        let huge_path = format!("/tmp/{}", "a".repeat(MAX_REGISTRY_PATH_BYTES + 1));
+        assert!(!is_safe_registry_path(Path::new(&huge_path)));
     }
 }
