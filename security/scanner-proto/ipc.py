@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import stat
 import struct
 
 PROTO = 1
@@ -70,6 +71,12 @@ def send_msg(sock: socket.socket, obj: dict, fds=()) -> None:
     for fd in fds:
         if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0 or fd > 1_048_576:
             raise IpcError(f"invalid fd: {fd!r}")
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            raise IpcError(f"invalid or closed fd: {fd!r}") from None
+        if stat.S_ISDIR(st.st_mode):
+            raise IpcError("directory fds are not allowed over IPC")
     try:
         sent = socket.send_fds(sock, [buf], fds) if fds else sock.send(buf)
         if sent < len(buf):
@@ -91,6 +98,8 @@ def _close_all(fds):
 def recv_msg(sock: socket.socket, expect_fds=(0,)):
     """Return (object, [fds]). expect_fds: allowed fd counts (int or tuple). The caller must still
     check that the count matches the op. Raises IpcClosed / IpcError / TimeoutError."""
+    if sock is None:
+        raise IpcError("socket must not be None")
     if isinstance(expect_fds, bool):
         raise IpcError("invalid expect_fds")
     allowed = (expect_fds,) if isinstance(expect_fds, int) else tuple(expect_fds)

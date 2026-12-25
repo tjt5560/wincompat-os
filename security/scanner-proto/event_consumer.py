@@ -17,10 +17,45 @@ import json
 import math
 import os
 import posixpath
+import re
+import stat
 from typing import BinaryIO
 
 import behavioural_cli as bcli
 import behavioural_rules as br
+
+_PII_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_writable_parent(path: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path)) or "/"
+    cur = parent
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            nxt = os.path.dirname(cur)
+            if nxt == cur:
+                raise PermissionError(f"parent directory does not exist: {_scrub_user_path(parent)}")
+            cur = nxt
+    if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
+        raise PermissionError(f"read-only or unwritable output directory: {_scrub_user_path(cur)}")
+    try:
+        sv = os.statvfs(cur)
+        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            raise PermissionError(f"read-only filesystem for output directory: {_scrub_user_path(cur)}")
+    except OSError:
+        pass
+    if not os.access(cur, os.W_OK | os.X_OK):
+        raise PermissionError(f"read-only or unwritable output directory: {_scrub_user_path(cur)}")
+
 
 SCHEMA_V1 = "wcos.security.event.v1"
 VALID_SOURCES = frozenset({"bpf_lsm", "fanotify"})
@@ -282,6 +317,10 @@ class EventConsumer:
             raise ValueError("max_lines must be between 1 and 10000000")
         malformed = 0
         alerts_emitted = 0
+        if events_out_path is not None:
+            _assert_writable_parent(events_out_path)
+        if alerts_out_path is not None:
+            _assert_writable_parent(alerts_out_path)
         ev_fh = bcli._open_output_nosymlink(events_out_path) if events_out_path is not None else None
         try:
             al_fh = bcli._open_output_nosymlink(alerts_out_path) if alerts_out_path is not None else None

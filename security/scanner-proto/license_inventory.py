@@ -104,6 +104,38 @@ BUNDLED_COMPONENT_SPECS = (
 )
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home|/Users|/run/media|/media)/[^/\s'\"`:;,)\]]+|(?:[A-Za-z]:\\Users\\)[^\\\s'\"`:;,)\]]+"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _assert_writable_dir(path: Path, label: str = "out_path.parent") -> None:
+    cur = os.path.abspath(os.fspath(path))
+    while True:
+        try:
+            st = os.lstat(cur)
+            break
+        except FileNotFoundError:
+            nxt = os.path.dirname(cur)
+            if nxt == cur:
+                raise PermissionError(f"{label}: parent directory does not exist: {_scrub_user_path(path)}")
+            cur = nxt
+    if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o222) == 0:
+        raise PermissionError(f"{label}: read-only or unwritable directory: {_scrub_user_path(cur)}")
+    try:
+        sv = os.statvfs(cur)
+        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            raise PermissionError(f"{label}: read-only filesystem: {_scrub_user_path(cur)}")
+    except OSError:
+        pass
+    if not os.access(cur, os.W_OK | os.X_OK):
+        raise PermissionError(f"{label}: read-only or unwritable directory: {_scrub_user_path(cur)}")
+
+
 def _check_safe_path(path: Path, label: str) -> None:
     s = os.fspath(path)
     if not isinstance(s, str) or not s.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
@@ -138,6 +170,8 @@ def _read_regular_bytes(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: not a regular file: {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"{label}: file is not readable: {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: file exceeds {max_bytes} bytes: {path}")
         chunks: list[bytes] = []
@@ -163,13 +197,17 @@ def _atomic_write_json_0600(out_path: Path, payload: dict[str, Any]) -> None:
         raise ValueError(f"out_path parent is not a directory: {parent}")
     if out_path.exists() and out_path.is_dir():
         raise ValueError(f"out_path is a directory: {out_path}")
+    _assert_writable_dir(parent, "out_path.parent")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(parent / f".wcos-licinv-{secrets.token_hex(6)}.tmp")
     wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_name, wflags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
         view = memoryview(raw)
         written = 0
         while written < len(view):
@@ -405,6 +443,7 @@ def audit_bundled_notices(repo_root: Path) -> dict[str, Any]:
 def run_license_inventory(
     repo_root: Path, *, out_path: Path | None = None
 ) -> dict[str, Any]:
+    _check_safe_path(repo_root, "repo_root")
     repo_root = repo_root.resolve()
     vendored = audit_vendored_crates(repo_root)
     bundled = audit_bundled_notices(repo_root)
@@ -445,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path=Path(args.out) if args.out else None,
         )
     except Exception as exc:
-        print(f"PHASE6-LICENSE-INVENTORY: FAIL ({exc})", file=sys.stderr)
+        print(f"PHASE6-LICENSE-INVENTORY: FAIL ({_scrub_user_path(exc)})", file=sys.stderr)
         return 2
 
     if args.json:
