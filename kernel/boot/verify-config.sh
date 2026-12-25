@@ -3,9 +3,83 @@
 # Check that every CONFIG_ line of the WCOS fragment made it into a final .config,
 # and that every LSM named in CONFIG_LSM has its option built in (=y).
 set -uo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FRAG="$HERE/../config/wcos.config"
-CFG="${1:?usage: verify-config.sh path/to/.config}"
+if [ "$#" -ne 1 ]; then
+  echo "usage: verify-config.sh path/to/.config" >&2
+  exit 2
+fi
+CFG="$1"
+_reject_unsafe_path "config" "$CFG"
+_reject_unsafe_path "fragment" "$FRAG"
+if [ -L "$CFG" ] || [ -p "$CFG" ] || [ ! -f "$CFG" ]; then
+  echo "verify-config: config is missing or not a regular file: $CFG" >&2
+  exit 2
+fi
+if [ -L "$FRAG" ] || [ -p "$FRAG" ] || [ ! -f "$FRAG" ]; then
+  echo "verify-config: fragment is missing or not a regular file: $FRAG" >&2
+  exit 2
+fi
+if [ "$(stat -c %s "$CFG")" -gt 8388608 ] || [ "$(stat -c %s "$FRAG")" -gt 8388608 ]; then
+  echo "verify-config: config or fragment exceeds 8 MiB size cap" >&2
+  exit 2
+fi
 miss=0
 while IFS= read -r line; do
   case "$line" in CONFIG_*) ;; *) continue;; esac

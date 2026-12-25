@@ -8,24 +8,96 @@
 # Reads kernel/boot/work/ only; never runs QEMU; never modifies the boot artifacts.
 # Env: BUNDLE_COMPRESS_LEVEL (default 10)
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 BOOT="$ROOT/kernel/boot/work"; OUT="$HERE/work/bundle"
 LEVEL="${BUNDLE_COMPRESS_LEVEL:-10}"
 
 die() { echo "make-bundle: $*" >&2; exit 1; }
 
+if ! [[ "$LEVEL" =~ ^[1-9][0-9]*$ ]] || [ "$LEVEL" -gt 19 ]; then
+  echo "make-bundle: BUNDLE_COMPRESS_LEVEL must be an integer 1..19 (got '$LEVEL')" >&2
+  exit 2
+fi
+_reject_unsafe_path "BOOT" "$BOOT"
+_reject_unsafe_path "OUT" "$OUT"
+
 K="$BOOT/bzImage-wcos"
 [ -e "$K" ] || die "no kernel at $K"
 KREAL="$(readlink -f "$K")"
-[ -f "$BOOT/initramfs.cpio.gz" ] || die "no $BOOT/initramfs.cpio.gz (run kernel/boot/build-initramfs.sh)"
-[ -f "$BOOT/rootfs-wine.ext4" ] || die "no $BOOT/rootfs-wine.ext4 (run kernel/boot/build-rootfs.sh)"
+_reject_unsafe_path "kernel" "$KREAL"
+[ ! -p "$KREAL" ] && [ -f "$KREAL" ] || die "kernel is not a regular file: $KREAL"
+for _art in "$BOOT/initramfs.cpio.gz" "$BOOT/rootfs-wine.ext4"; do
+  _reject_unsafe_path "artifact" "$_art"
+  [ ! -L "$_art" ] && [ ! -p "$_art" ] && [ -f "$_art" ] || die "missing or non-regular artifact: $_art"
+done
 command -v zstd >/dev/null || die "zstd not installed (apt-get install zstd), or use xz"
 
 # Record source mtimes/sizes so we can tell if another job rebuilt an artifact while we copied it.
 src_state() { stat -c '%n %s %Y' "$KREAL" "$BOOT/initramfs.cpio.gz" "$BOOT/rootfs-wine.ext4"; }
 before="$(src_state)"
 
-rm -rf "$OUT"; mkdir -p "$OUT"
+mkdir -p "$(dirname -- "$OUT")"
+STAGE="$(mktemp -d "$(dirname -- "$OUT")/.bundle-stage.XXXXXX")"
+chmod 700 "$STAGE"
+trap 'rm -rf "$STAGE"' EXIT INT TERM
+OUT_FINAL="$OUT"
+OUT="$STAGE"
 cp --dereference "$K" "$OUT/bzImage-wcos"
 [ ! -L "$OUT/bzImage-wcos" ] || die "bzImage-wcos copy is a symlink"
 cp "$BOOT/initramfs.cpio.gz" "$OUT/initramfs.cpio.gz"
@@ -60,7 +132,7 @@ cd "$OUT"
   echo "$sha_rootfs_uncompressed  rootfs-wine.ext4"
 } > SHA256SUMS
 
-kver=$(cat "$BOOT/VERSION" 2>/dev/null || echo unknown)
+kver=$([ ! -L "$BOOT/VERSION" ] && [ -f "$BOOT/VERSION" ] && head -c 256 "$BOOT/VERSION" 2>/dev/null || echo unknown)
 kbuild=$(strings bzImage-wcos | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+-wcos \(.*?\) #[0-9]+ .*' || true)
 {
   echo "WCOS mini PC transfer bundle"
@@ -85,4 +157,9 @@ kbuild=$(strings bzImage-wcos | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+-wcos \(.*?\
 
 sha256sum -c SHA256SUMS --ignore-missing
 cat MANIFEST.txt
+cd "$HERE"
+rm -rf "$OUT_FINAL"
+mv "$STAGE" "$OUT_FINAL"
+STAGE=""
+OUT="$OUT_FINAL"
 echo "bundle: $OUT ($(du -sh "$OUT" | cut -f1) on disk)"

@@ -40,6 +40,62 @@
 # 4 QEMU itself failed (could not start or accelerator failed) and produced no guest output.
 set -uo pipefail
 
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ORIG_ARGS=("$@")
 TEST=""; ACCEL="auto"; BUNDLE=""; RESULTS=""; SMP=4; MEM=""; CPU="max"; TIMEOUT=""; SKIP_HASH=0; WAIT_IDLE=0
@@ -68,10 +124,26 @@ done
 
 case "$TEST" in boot|wine) ;; *) echo "run-wcos: --test boot|wine is required" >&2; exit 2 ;; esac
 case "$ACCEL" in auto|kvm|tcg) ;; *) echo "run-wcos: --accel must be auto, kvm or tcg" >&2; exit 2 ;; esac
-[[ "$SMP" =~ ^[0-9]+$ ]] || { echo "run-wcos: --smp must be a number" >&2; exit 2; }
-[[ "$WAIT_IDLE" =~ ^[0-9]+$ ]] || { echo "run-wcos: --wait-idle must be a number" >&2; exit 2; }
-[ -z "$TIMEOUT" ] || [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || { echo "run-wcos: --timeout must be a number" >&2; exit 2; }
-[ "$SMP" -ge 1 ] || { echo "run-wcos: --smp must be >= 1" >&2; exit 2; }
+[[ "$SMP" =~ ^[1-9][0-9]*$ ]] && [ "$SMP" -le 128 ] || { echo "run-wcos: --smp must be an integer 1..128" >&2; exit 2; }
+[[ "$WAIT_IDLE" =~ ^[0-9]+$ ]] && [ "$WAIT_IDLE" -le 86400 ] || { echo "run-wcos: --wait-idle must be an integer 0..86400" >&2; exit 2; }
+[ -z "$TIMEOUT" ] || [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "run-wcos: --timeout must be a positive integer" >&2; exit 2; }
+[ -z "$MEM" ] || [[ "$MEM" =~ ^[1-9][0-9]*[MmGg]?$ ]] || { echo "run-wcos: --mem must be a positive size like 512M or 3G" >&2; exit 2; }
+[[ "$CPU" =~ ^[A-Za-z0-9._,+:-]+$ ]] || { echo "run-wcos: invalid --cpu value: $CPU" >&2; exit 2; }
+if [ -n "$BUNDLE" ]; then _reject_unsafe_path "--bundle" "$BUNDLE"; fi
+if [ -n "$RESULTS" ]; then
+  _reject_unsafe_path "--results" "$RESULTS"
+  if [ -e "$RESULTS" ] && [ ! -d "$RESULTS" ]; then
+    echo "run-wcos: --results exists and is not a directory: $RESULTS" >&2
+    exit 2
+  fi
+fi
+if [ "$LIVE_LOG" != "none" ]; then
+  _reject_unsafe_path "--live-log" "$LIVE_LOG"
+  if [ -e "$LIVE_LOG" ] && { [ -L "$LIVE_LOG" ] || [ -p "$LIVE_LOG" ] || [ -d "$LIVE_LOG" ]; }; then
+    echo "run-wcos: refusing non-regular --live-log target: $LIVE_LOG" >&2
+    exit 2
+  fi
+fi
 
 # ---- locate bundle and results dir
 if [ -z "$BUNDLE" ]; then
@@ -156,7 +228,8 @@ cd "$BUNDLE" || fail "cannot cd to $BUNDLE"
 if [ "$SKIP_HASH" = 0 ]; then
   [ -f SHA256SUMS ] || fail "SHA256SUMS missing in $BUNDLE"
   echo "run-wcos: verifying SHA256SUMS in $BUNDLE"
-  for f in bzImage-wcos initramfs.cpio.gz; do [ -f "$f" ] || fail "$f missing from bundle"; done
+  [ ! -L SHA256SUMS ] && [ ! -p SHA256SUMS ] || fail "SHA256SUMS must be a regular file"
+  for f in bzImage-wcos initramfs.cpio.gz; do [ ! -L "$f" ] && [ ! -p "$f" ] && [ -f "$f" ] || fail "$f missing or non-regular in bundle"; done
   if [ "$TEST" = wine ]; then
     if [ ! -f rootfs-wine.ext4 ]; then
       [ -f rootfs-wine.ext4.zst ] || fail "neither rootfs-wine.ext4 nor rootfs-wine.ext4.zst in bundle"
@@ -198,7 +271,7 @@ RESULTS_TAR="$RESULTS/$TEST-$STAMP.results.tar"
 if [ "$TEST" = wine ]; then
   [ -f "$BUNDLE/results.tar" ] || fail "results.tar missing from bundle $BUNDLE"
   cp --sparse=always "$BUNDLE/results.tar" "$RESULTS_TAR" || fail "cannot copy results.tar to $RESULTS_TAR"
-  rm -rf "$WINE_OUT"; mkdir -p "$WINE_OUT"
+  rm -rf "$WINE_OUT"; mkdir -p "$WINE_OUT"; chmod 700 "$WINE_OUT"
 fi
 
 SERIAL="$RESULTS/$TEST-$STAMP.serial.log"

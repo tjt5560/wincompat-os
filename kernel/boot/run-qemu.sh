@@ -7,20 +7,120 @@
 #      QEMU_SMP (vCPUs, default 4:
 #      boots are always multi-CPU so SMP/locking bugs show up in smoke, not later)
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+if [ "$#" -gt 1 ]; then
+  echo "usage: run-qemu.sh [kernel-image]" >&2
+  exit 2
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 K="${1:-}"
-if [ -z "$K" ]; then
+K_EXPLICIT=0
+if [ -n "$K" ]; then
+  K_EXPLICIT=1
+  _reject_unsafe_path "kernel-image" "$K"
+  if [ -L "$K" ] || [ -p "$K" ] || [ -d "$K" ]; then
+    echo "run-qemu: refusing non-regular kernel image: $K" >&2
+    exit 2
+  fi
+else
   if [ -e "$WORK/bzImage-wcos" ]; then K="$WORK/bzImage-wcos"; else K="$WORK/vmlinuz-distro"; fi
 fi
-[ -e "$K" ] || { echo "no kernel image (run build-kernel.sh or fetch-distro-kernel.sh)"; exit 1; }
+if [ -n "${QEMU_ACCEL:-}" ]; then
+  case "$QEMU_ACCEL" in
+    kvm|tcg) ACCEL="$QEMU_ACCEL" ;;
+    *) echo "run-qemu: QEMU_ACCEL must be kvm or tcg (got '$QEMU_ACCEL')" >&2; exit 2 ;;
+  esac
+else
+  ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"
+fi
+SMP_VAL="${QEMU_SMP:-4}"
+TIMEOUT_VAL="${QEMU_TIMEOUT:-300}"
+MEM_VAL="${QEMU_MEM:-512M}"
+if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
+  echo "run-qemu: QEMU_SMP must be an integer 1..128 (got '$SMP_VAL')" >&2
+  exit 2
+fi
+if ! [[ "$TIMEOUT_VAL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "run-qemu: QEMU_TIMEOUT must be a positive integer (got '$TIMEOUT_VAL')" >&2
+  exit 2
+fi
+if ! [[ "$MEM_VAL" =~ ^[1-9][0-9]*[MmGg]?$ ]]; then
+  echo "run-qemu: QEMU_MEM must be a positive size like 512M or 2G (got '$MEM_VAL')" >&2
+  exit 2
+fi
+[ -f "$K" ] && [ ! -p "$K" ] || { echo "no kernel image (run build-kernel.sh or fetch-distro-kernel.sh)" >&2; exit 1; }
+if [ "$K_EXPLICIT" -eq 0 ]; then
+  KREAL="$(readlink -f "$K")"
+  _reject_unsafe_path "kernel-image" "$KREAL"
+fi
 # initrd: INITRD overrides; the Debian test kernel gets its own image (with its matched binfmt_misc.ko)
-if [ -z "${INITRD:-}" ]; then
+if [ -n "${INITRD:-}" ]; then
+  _reject_unsafe_path "INITRD" "$INITRD"
+  if [ -L "$INITRD" ] || [ -p "$INITRD" ] || [ -d "$INITRD" ]; then
+    echo "run-qemu: refusing non-regular INITRD: $INITRD" >&2
+    exit 2
+  fi
+else
   INITRD="$WORK/initramfs.cpio.gz"
   [ "$(basename "$K")" = vmlinuz-distro ] && INITRD="$WORK/initramfs-distro.cpio.gz"
 fi
-[ -e "$INITRD" ] || { echo "no initramfs $INITRD (run build-initramfs.sh)"; exit 1; }
+[ ! -L "$INITRD" ] && [ ! -p "$INITRD" ] && [ -f "$INITRD" ] || { echo "no initramfs $INITRD (run build-initramfs.sh)" >&2; exit 1; }
 echo "initrd $INITRD sha256 $(sha256sum "$INITRD" | cut -d' ' -f1)" >&2
-if [ -n "${QEMU_ACCEL:-}" ]; then ACCEL="$QEMU_ACCEL"; else ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"; fi
 echo "booting $K with accel=$ACCEL" >&2
 exec timeout "${QEMU_TIMEOUT:-300}" qemu-system-x86_64 -machine q35,accel="$ACCEL" -cpu max -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-512M}" \
   -nographic -no-reboot -kernel "$K" -initrd "$INITRD" \
