@@ -55,13 +55,14 @@ def _assert_safe_path(raw: str | os.PathLike[str], label: str = "path", *, allow
     p = pathlib.Path(s)
     if ".." in p.parts:
         raise ValueError(f"{label} must not contain '..' traversal: {s!r}")
+    abs_norm = os.path.normpath(os.path.abspath(s))
     if not allow_virtual:
-        if _is_virtual_fs(s):
+        if _is_virtual_fs(s) or _is_virtual_fs(abs_norm):
             raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {s!r}")
-        resolved = os.path.realpath(s)
+        resolved = os.path.realpath(abs_norm)
         if _is_virtual_fs(resolved):
             raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
-    cur = p
+    cur = pathlib.Path(abs_norm)
     while True:
         cur_s = str(cur)
         if cur_s in ("", "/", "."):
@@ -167,8 +168,14 @@ def disk(serial, sys_block="/sys/block"):
         if not _DEVNAME_RE.fullmatch(dev_name) or dev_name in (".", ".."):
             continue
         try:
-            with open(s, "rb") as f:
-                raw = f.read(MAX_SERIAL_BYTES)
+            fd = os.open(
+                s,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+            )
+            try:
+                raw = os.read(fd, MAX_SERIAL_BYTES)
+            finally:
+                os.close(fd)
         except OSError:
             continue
         if raw.decode("utf-8", errors="replace").strip() == serial:

@@ -47,12 +47,13 @@ def _assert_safe_path(raw, label="path"):
     p = pathlib.Path(s)
     if ".." in p.parts:
         raise ValueError(f"{label} must not contain '..' traversal: {s!r}")
-    if _is_virtual_fs(s):
+    abs_norm = os.path.normpath(os.path.abspath(s))
+    if _is_virtual_fs(s) or _is_virtual_fs(abs_norm):
         raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {s!r}")
-    resolved = os.path.realpath(s)
+    resolved = os.path.realpath(abs_norm)
     if _is_virtual_fs(resolved):
         raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
-    cur = p
+    cur = pathlib.Path(abs_norm)
     while True:
         cur_s = str(cur)
         if cur_s in ("", "/", "."):
@@ -99,11 +100,27 @@ def _read_regular_text(path, max_bytes=MAX_SENTINEL_BYTES, label="file"):
 
 
 def _read_mountinfo(path="/proc/self/mountinfo"):
-    with open(path, "rb") as f:
-        data = f.read(MAX_MOUNTINFO_BYTES + 1)
-    if len(data) > MAX_MOUNTINFO_BYTES:
-        raise ValueError(f"mountinfo exceeds {MAX_MOUNTINFO_BYTES} bytes")
-    return data.decode("utf-8", errors="replace")
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
+        raise ValueError("mountinfo path must be non-empty without control characters")
+    fd = os.open(
+        raw,
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+    )
+    try:
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_MOUNTINFO_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_MOUNTINFO_BYTES:
+                raise ValueError(f"mountinfo exceeds {MAX_MOUNTINFO_BYTES} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
 
 
 def _validate_token(token):
@@ -253,7 +270,7 @@ def write_persist_sentinel(path, token):
         raise
     os.close(tmp_fd)
     os.replace(tmp_name, p)
-    dir_fd = os.open(p.parent, os.O_RDONLY | os.O_CLOEXEC)
+    dir_fd = os.open(p.parent, os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         os.fsync(dir_fd)
     finally:
@@ -337,7 +354,7 @@ def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=
                 if write_fn is not None:
                     write_fn(target, chunk)
                 else:
-                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
                     try:
                         os.write(fd, chunk)
                     finally:
@@ -355,7 +372,7 @@ def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=
         td.mkdir(mode=0o700, parents=True, exist_ok=True)
         probe = td / "recovered.txt"
         try:
-            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
             try:
                 os.write(fd, b"ok\n")
             finally:
@@ -383,7 +400,7 @@ def check_full_by_inodes(data_root=DATA_ROOT, max_files=250000, create_fn=None):
                 if create_fn is not None:
                     create_fn(target)
                 else:
-                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
                     os.close(fd)
             except OSError as e:
                 if e.errno == errno.ENOSPC:
@@ -397,7 +414,7 @@ def check_full_by_inodes(data_root=DATA_ROOT, max_files=250000, create_fn=None):
         td.mkdir(mode=0o700, parents=True, exist_ok=True)
         probe = td / "recovered.txt"
         try:
-            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
             try:
                 os.write(fd, b"ok\n")
             finally:

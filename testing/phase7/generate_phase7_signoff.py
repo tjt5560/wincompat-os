@@ -16,7 +16,7 @@ import json
 import os
 import stat
 import sys
-import tempfile
+import secrets
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -25,16 +25,21 @@ MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 
-def _reject_symlink(path: Path, label: str) -> None:
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _reject_symlink(path: Path | str, label: str) -> Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
+    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
         raise ValueError(f"Refusing invalid path for {label}: {path!r}")
-    if ".." in path.parts:
+    p = Path(raw)
+    if ".." in p.parts:
         raise ValueError(f"Refusing parent traversal for {label}: {path}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
-        if any(cand == p.rstrip("/") or cand.startswith(p) for p in FORBIDDEN_PREFIXES):
+        if any(cand == pref.rstrip("/") or cand.startswith(pref) for pref in FORBIDDEN_PREFIXES):
             raise ValueError(f"Refusing special system path for {label}: {path}")
     cur = Path(abs_norm)
     for node in (cur, *cur.parents):
@@ -44,6 +49,9 @@ def _reject_symlink(path: Path, label: str) -> None:
             continue
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"Refusing symlink for {label}: {node}")
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"Refusing special file for {label}: {node}")
+    return p
 
 
 def _strict_json_loads(text: str) -> object:
@@ -68,6 +76,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_EVIDENCE_BYTES) -> str:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(path), flags)
@@ -172,44 +181,64 @@ def render_signoff_markdown(evidence: dict, *, allow_pending: bool = False) -> s
     return "\n".join(lines)
 
 
-def write_signoff_file(dest: Path, content: str) -> Path:
-    _reject_symlink(dest, "sign-off output")
-    if dest.exists() and dest.is_dir():
-        raise ValueError(f"Refusing directory target for sign-off output: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp_name = tempfile.mkstemp(prefix=".phase7-signoff-", suffix=".tmp", dir=str(dest.parent))
+def write_signoff_file(dest: Path | str, content: str) -> Path:
+    dest_p = _reject_symlink(dest, "sign-off output")
+    try:
+        st = os.lstat(dest_p)
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Refusing non-regular target for sign-off output: {dest_p}")
+    dest_p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    tmp_name = str(dest_p.parent / f".phase7-signoff-{os.getpid()}-{secrets.token_hex(8)}.tmp")
+    fd = os.open(tmp_name, flags, 0o600)
     try:
         os.fchmod(fd, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_name, dest)
+        os.replace(tmp_name, dest_p)
     except Exception:
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
-    return dest
+    return dest_p
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate docs/roadmap/PHASE7_SIGNOFF.md from Phase 7 evidence JSON.")
-    ap.add_argument("--evidence", type=Path, required=True, help="Path to wcos-phase7-exit-evidence-v1 JSON.")
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Destination Markdown path.")
+    ap.add_argument("--evidence", type=str, required=True, help="Path to wcos-phase7-exit-evidence-v1 JSON.")
+    ap.add_argument("--out", type=str, default=str(DEFAULT_OUT), help="Destination Markdown path.")
     ap.add_argument("--allow-pending", action="store_true", help="Allow generating a PENDING preview when not 5/5 live.")
     args = ap.parse_args(argv)
 
     try:
-        ev = load_evidence(args.evidence)
+        ev_path = _reject_symlink(args.evidence, "evidence input")
+        out_path = _reject_symlink(args.out, "sign-off output")
+    except ValueError as exc:
+        print(f"PHASE7-SIGNOFF-ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        ev = load_evidence(ev_path)
         md = render_signoff_markdown(ev, allow_pending=args.allow_pending)
-        write_signoff_file(args.out, md)
+        write_signoff_file(out_path, md)
     except Exception as exc:
         print(f"PHASE7-SIGNOFF-ERROR: {exc}", file=sys.stderr)
         return 1
 
-    print(f"PHASE7-SIGNOFF: wrote {args.out}")
+    print(f"PHASE7-SIGNOFF: wrote {out_path}")
     return 0
 
 

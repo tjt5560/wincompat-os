@@ -5477,3 +5477,92 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+[[test]]
+name = "compat.compat-apps-core-strict-parity-contract-unit"
+description = "Compat core apps modules (app_installer, compat_cli, compat_gate, compat_profile, compat_report) strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_apps_core_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "compat.compat-shell-scripts-strict-parity-contract-unit"
+description = "Compat shell and guest launcher scripts strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_shell_scripts_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.baseline-and-watch-strict-parity-contract-unit"
+description = "Kernel baseline and host/stall watch Python modules strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_baseline_and_watch_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.boot-core-scripts-strict-parity-contract-unit"
+description = "Kernel core boot shell scripts strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_core_scripts_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.boot-install-and-fetch-scripts-strict-parity-contract-unit"
+description = "Kernel boot install and fetch shell scripts strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_install_and_fetch_scripts_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.archive-ipc-sandbox-and-defs-strict-parity-contract-unit"
+description = "Security archive_scan, ipc, sandbox, and wcos_defs strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_ipc_sandbox_and_defs_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.guest-units-and-stub-tool-strict-parity-contract-unit"
+description = "Security guest unit scripts and rust-verifier stub tool strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_guest_units_and_stub_tool_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.mockup-and-spike-harness-strict-parity-contract-unit"
+description = "Shell mockup fonts, screenshot, and spike_harness strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_mockup_and_spike_harness_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.phase7-signoff-and-guest-smoke-strict-parity-contract-unit"
+description = "Testing generate_phase7_signoff and guest smoke modules strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_phase7_signoff_and_guest_smoke_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30

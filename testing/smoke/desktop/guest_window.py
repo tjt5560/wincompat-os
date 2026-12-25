@@ -32,12 +32,13 @@ def _assert_safe_npp_path(raw) -> pathlib.Path:
     p = pathlib.Path(s)
     if ".." in p.parts:
         raise ValueError(f"npp helper path must not contain '..' traversal: {s!r}")
-    if _is_virtual_fs(s):
+    abs_norm = os.path.normpath(os.path.abspath(s))
+    if _is_virtual_fs(s) or _is_virtual_fs(abs_norm):
         raise ValueError(f"npp helper path must not point into /dev, /proc, or /sys: {s!r}")
-    resolved = os.path.realpath(s)
+    resolved = os.path.realpath(abs_norm)
     if _is_virtual_fs(resolved):
         raise ValueError(f"npp helper path resolves into /dev, /proc, or /sys: {resolved!r}")
-    cur = p
+    cur = pathlib.Path(abs_norm)
     while True:
         cur_s = str(cur)
         if cur_s in ("", "/", "."):
@@ -55,6 +56,11 @@ def _assert_safe_npp_path(raw) -> pathlib.Path:
         if parent == cur:
             break
         cur = parent
+    return p
+
+
+def _read_safe_npp_source(path) -> tuple[pathlib.Path, bytes]:
+    p = _assert_safe_npp_path(path)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(p, flags)
     try:
@@ -63,22 +69,33 @@ def _assert_safe_npp_path(raw) -> pathlib.Path:
             raise ValueError(f"npp helper path is not a regular file: {p}")
         if st.st_size > MAX_NPP_BYTES:
             raise ValueError(f"npp helper exceeds {MAX_NPP_BYTES} bytes: {p}")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_NPP_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_NPP_BYTES:
+                raise ValueError(f"npp helper exceeds {MAX_NPP_BYTES} bytes: {p}")
+            chunks.append(chunk)
+        return p, b"".join(chunks)
     finally:
         os.close(fd)
-    return p
 
 
 def load_npp(path=DEFAULT_NPP_PATH):
     global _npp_cache
-    p = _assert_safe_npp_path(path)
     if _npp_cache is not None and path == DEFAULT_NPP_PATH:
+        _assert_safe_npp_path(path)
         return _npp_cache
-    loader = importlib.machinery.SourceFileLoader("guest_npp", str(p))
-    spec = importlib.util.spec_from_loader("guest_npp", loader)
+    p, src_bytes = _read_safe_npp_source(path)
+    spec = importlib.util.spec_from_loader("guest_npp", loader=None, origin=str(p))
     if spec is None:
         raise RuntimeError(f"failed to build module spec for {p}")
     mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
+    mod.__file__ = str(p)
+    exec(compile(src_bytes, str(p), "exec"), mod.__dict__)
     if path == DEFAULT_NPP_PATH:
         _npp_cache = mod
     return mod

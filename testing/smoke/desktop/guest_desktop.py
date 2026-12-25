@@ -70,12 +70,13 @@ def _assert_safe_path(raw, label="path", *, allow_tty=False):
         if os.path.islink(s):
             raise ValueError(f"{label} must not be a symlink: {s!r}")
         return p
-    if _is_virtual_fs(s):
+    abs_norm = os.path.normpath(os.path.abspath(s))
+    if _is_virtual_fs(s) or _is_virtual_fs(abs_norm):
         raise ValueError(f"{label} must not point into /dev, /proc, or /sys: {s!r}")
-    resolved = os.path.realpath(s)
+    resolved = os.path.realpath(abs_norm)
     if _is_virtual_fs(resolved):
         raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
-    cur = p
+    cur = pathlib.Path(abs_norm)
     while True:
         cur_s = str(cur)
         if cur_s in ("", "/", "."):
@@ -121,9 +122,45 @@ def _read_regular_text(path, max_bytes, label="file"):
         os.close(fd)
 
 
+def _read_proc_bytes(path, max_bytes=MAX_PROC_BYTES):
+    fd = os.open(
+        path,
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+    )
+    try:
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _atomic_write_text(path, content, mode=0o600):
     p = _assert_safe_path(path, "output path")
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"output path is not a regular file: {p}")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    tmp_name = str(p.parent / f".{p.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    fd = os.open(tmp_name, flags, 0o600)
     try:
         os.fchmod(fd, mode)
         os.write(fd, content.encode("utf-8"))
@@ -326,7 +363,7 @@ def folder_attempts(folder=FOLDER, sock=SOCKET):
     new = f"{folder}/test-{os.getuid()}"
     return {"connect": attempt(lambda: connect(sock)),
             "list": attempt(lambda: os.listdir(folder)),
-            "add": attempt(lambda: os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600))),
+            "add": attempt(lambda: os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600))),
             "replace": attempt(lambda: os.rename(sock, new)),
             "delete": attempt(lambda: os.unlink(sock)),
             "chmod": attempt(lambda: os.chmod(folder, 0o777))}
@@ -337,7 +374,7 @@ def folder_control(folder=FOLDER):
     new = f"{folder}/test-{os.getuid()}"
 
     def add():
-        os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+        os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600))
     return {"add": attempt(add), "delete": attempt(lambda: os.unlink(new))}
 
 
