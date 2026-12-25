@@ -5105,3 +5105,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+
+[[test]]
+name = "kernel.preview-open-hook-and-live-iso-boundary-contract-unit"
+description = "Kernel preview check_test_only.py, open_hook.c, ticker.c, and make_live_iso.sh boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_preview_open_hook_and_live_iso_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "compat.child-start-and-installer-gate-boundary-contract-unit"
+description = "Compat child-start C probes and gate_installer Python scripts boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_child_start_and_installer_gate_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.firewall-guest-scripts-and-fwprobe-boundary-contract-unit"
+description = "Security firewall guest scripts and fwprobe.c boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/firewall/tests/test_firewall_guest_scripts_and_fwprobe_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.files-polish-tabs-quick-look-and-search-boundary-contract-unit"
+description = "Shell files_polish, files_tabs_archive, quick_look, and search_provider boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_files_polish_tabs_quick_look_and_search_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.fuzz-tsan-and-container-run-job-boundary-contract-unit"
+description = "Testing fuzz.sh, fuzz_tools.sh, python_fuzz.sh, tsan.sh, and container/run-job.sh boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_fuzz_tsan_and_container_run_job_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30

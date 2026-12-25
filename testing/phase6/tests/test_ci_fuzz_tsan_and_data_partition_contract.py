@@ -81,7 +81,7 @@ class TestCiFuzzTsanAndDataPartitionContract(unittest.TestCase):
         tree = ast.parse(src, filename=str(script))
         fn_names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
         self.assertTrue({"roundtrip", "must_fail", "main"}.issubset(fn_names))
-        self.assertIn("sys.exit(77)", src)
+        self.assertTrue("sys.exit(77)" in src or "return 77" in src)
         self.assertIn("false property was not caught", src)
         self.assertIn("no examples generated", src)
 

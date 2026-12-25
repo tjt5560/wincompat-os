@@ -11,11 +11,52 @@
 # the distro python3-yara module, so python_fuzz.sh adds the system dist-packages at the END of sys.path.
 # Exit: 0 tools available | 1 install failed | 2 usage | 77 missing (--check only)
 set -uo pipefail
+umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
-VENV="${WCOS_FUZZ_VENV:-$ROOT/.venv-fuzz}"
-PY="$VENV/bin/python"
+
+_reject_unsafe_path() {
+  local label="$1" raw="$2" resolved="" cur=""
+  if [ -z "$raw" ]; then
+    echo "fuzz-tools: $label must not be empty" >&2; exit 2
+  fi
+  case "$raw" in
+    *[[:cntrl:]]*) echo "fuzz-tools: $label contains control characters" >&2; exit 2 ;;
+    ".."|"../"*|*"/.."|*"/../"*) echo "fuzz-tools: $label must not contain '..' traversal: $raw" >&2; exit 2 ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "fuzz-tools: $label must not point into /dev, /proc, or /sys: $raw" >&2; exit 2 ;;
+  esac
+  if command -v realpath >/dev/null 2>&1; then
+    resolved="$(realpath -m -- "$raw" 2>/dev/null || true)"
+    case "$resolved" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "fuzz-tools: $label resolves into /dev, /proc, or /sys: $resolved" >&2; exit 2 ;;
+    esac
+  fi
+  cur="$raw"
+  while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    if [ -L "$cur" ]; then
+      echo "fuzz-tools: $label must not be or traverse a symlink: $cur" >&2; exit 2
+    fi
+    if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
+      echo "fuzz-tools: $label must not be or traverse a special file: $cur" >&2; exit 2
+    fi
+    local next="${cur%/*}"
+    [ "$next" = "$cur" ] && break
+    cur="${next:-/}"
+  done
+}
+
+if [ "$#" -gt 1 ]; then
+  echo "fuzz-tools: usage: $0 [--check]" >&2; exit 2
+fi
 CHECK=0
 case "${1:-}" in "") ;; --check) CHECK=1 ;; *) echo "fuzz-tools: usage: $0 [--check]" >&2; exit 2 ;; esac
+
+VENV="${WCOS_FUZZ_VENV-$ROOT/.venv-fuzz}"
+_reject_unsafe_path "WCOS_FUZZ_VENV" "$VENV"
+if [ -e "$VENV" ] && [ ! -d "$VENV" ]; then
+  echo "fuzz-tools: WCOS_FUZZ_VENV exists and is not a directory: $VENV" >&2; exit 2
+fi
+PY="$VENV/bin/python"
 
 have() { [ -x "$PY" ] && "$PY" -c "import $1" >/dev/null 2>&1; }
 report() {
@@ -40,6 +81,7 @@ fi
 if [ ! -x "$PY" ]; then
   echo "fuzz-tools: creating $VENV"
   python3 -m venv "$VENV" || { echo "fuzz-tools: FAILED: python3 -m venv $VENV"; exit 1; }
+  chmod 0700 "$VENV" 2>/dev/null || true
 fi
 if ! git -C "$ROOT" check-ignore -q "$VENV/pyvenv.cfg" 2>/dev/null; then
   echo "fuzz-tools: note: $VENV is not git-ignored"
@@ -47,8 +89,13 @@ fi
 # Pinned versions (testing/ci/requirements-fuzz.txt): install any tool that is missing or at
 # another version, so an old venv is brought to the pins instead of drifting with PyPI.
 REQS="$HERE/requirements-fuzz.txt"
-[ -f "$REQS" ] || { echo "fuzz-tools: FAILED: $REQS missing"; exit 1; }
-pinned() { sed -nE "s/^$1==([^[:space:]#]+).*/\1/p" "$REQS" | head -1; }
+_reject_unsafe_path "requirements-fuzz.txt" "$REQS"
+[ -f "$REQS" ] && [ ! -L "$REQS" ] || { echo "fuzz-tools: FAILED: $REQS missing or unsafe"; exit 1; }
+req_bytes="$(wc -c < "$REQS" 2>/dev/null || echo 0)"
+if [ "$req_bytes" -gt 1048576 ]; then
+  echo "fuzz-tools: FAILED: $REQS exceeds 1 MiB" >&2; exit 1
+fi
+pinned() { head -c 1048576 "$REQS" | sed -nE "s/^$1==([^[:space:]#]+).*/\1/p" | head -1; }
 installed() { "$PY" -c "import importlib.metadata as md; print(md.version('$1'))" 2>/dev/null; }
 stale=()
 for m in hypothesis atheris; do

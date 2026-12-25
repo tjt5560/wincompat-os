@@ -12,16 +12,90 @@
 #   is appended: job, step, exit code, seconds).
 # Like GitHub Actions, the job stops at the first failing step and exits with that step's code.
 set -uo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" raw="$2" resolved="" cur=""
+  if [ -z "$raw" ]; then
+    echo "run-job: $label must not be empty" >&2; exit 2
+  fi
+  case "$raw" in
+    *[[:cntrl:]]*) echo "run-job: $label contains control characters" >&2; exit 2 ;;
+    ".."|"../"*|*"/.."|*"/../"*) echo "run-job: $label must not contain '..' traversal: $raw" >&2; exit 2 ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "run-job: $label must not point into /dev, /proc, or /sys: $raw" >&2; exit 2 ;;
+  esac
+  if command -v realpath >/dev/null 2>&1; then
+    resolved="$(realpath -m -- "$raw" 2>/dev/null || true)"
+    case "$resolved" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "run-job: $label resolves into /dev, /proc, or /sys: $resolved" >&2; exit 2 ;;
+    esac
+  fi
+  cur="$raw"
+  while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    if [ -L "$cur" ]; then
+      echo "run-job: $label must not be or traverse a symlink: $cur" >&2; exit 2
+    fi
+    if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
+      echo "run-job: $label must not be or traverse a special file: $cur" >&2; exit 2
+    fi
+    local next="${cur%/*}"
+    [ "$next" = "$cur" ] && break
+    cur="${next:-/}"
+  done
+}
+
+if [ "$#" -ne 1 ]; then
+  echo "run-job: usage: $0 <build-test|boot|change-gate|fuzz|tsan|rust>" >&2; exit 2
+fi
 JOB="${1:-}"
 case "$JOB" in build-test|boot|change-gate|fuzz|tsan|rust) ;; *)
   echo "run-job: usage: $0 <build-test|boot|change-gate|fuzz|tsan|rust>" >&2; exit 2 ;; esac
 [ -f Makefile ] && [ -d testing/ci ] || { echo "run-job: run from the repo root" >&2; exit 2; }
-STEPS="${WCOS_CI_STEPS:-/dev/null}"
+
+if [ -n "${WCOS_CI_STEPS:-}" ]; then
+  if [ "$WCOS_CI_STEPS" != "/dev/null" ]; then
+    _reject_unsafe_path "WCOS_CI_STEPS" "$WCOS_CI_STEPS"
+    if [ -e "$WCOS_CI_STEPS" ] && [ ! -f "$WCOS_CI_STEPS" ]; then
+      echo "run-job: WCOS_CI_STEPS must be a regular file: $WCOS_CI_STEPS" >&2; exit 2
+    fi
+  fi
+  STEPS="$WCOS_CI_STEPS"
+else
+  STEPS="/dev/null"
+fi
+
+if [ -n "${FUZZ_SECONDS:-}" ]; then
+  case "$FUZZ_SECONDS" in ''|*[!0-9]*) echo "run-job: FUZZ_SECONDS must be a non-negative integer, got '$FUZZ_SECONDS'" >&2; exit 2 ;; esac
+  if [ "$FUZZ_SECONDS" -gt 86400 ]; then
+    echo "run-job: FUZZ_SECONDS exceeds 86400: '$FUZZ_SECONDS'" >&2; exit 2
+  fi
+fi
+
+if [ -n "${BASE:-}" ]; then
+  case "$BASE" in
+    *[[:cntrl:][:space:]]*|*..*|-*) echo "run-job: invalid BASE git ref: '$BASE'" >&2; exit 2 ;;
+    *[!0-9A-Za-z._/@^{}~:-]*) echo "run-job: BASE contains unsafe characters: '$BASE'" >&2; exit 2 ;;
+  esac
+  if [ "${#BASE}" -gt 128 ]; then
+    echo "run-job: BASE exceeds 128 characters" >&2; exit 2
+  fi
+fi
+
+if [ -n "${WCOS_REQUIRE_DBUS:-}" ]; then
+  case "$WCOS_REQUIRE_DBUS" in 0|1) ;; *)
+    echo "run-job: WCOS_REQUIRE_DBUS must be 0 or 1, got '$WCOS_REQUIRE_DBUS'" >&2; exit 2 ;; esac
+fi
+
 _wcos_tmpdirs=()
-cleanup_tmpdirs() { [ "${#_wcos_tmpdirs[@]}" -eq 0 ] || rm -rf "${_wcos_tmpdirs[@]}"; }
-trap cleanup_tmpdirs EXIT
+cleanup_tmpdirs() { [ "${#_wcos_tmpdirs[@]}" -eq 0 ] || rm -rf -- "${_wcos_tmpdirs[@]}"; }
+trap cleanup_tmpdirs EXIT INT TERM
 # docker run --user <uid> may leave HOME unset or unwritable (pip, cargo and git want one).
-if [ ! -w "${HOME:-/nonexistent}" ]; then HOME="$(mktemp -d)"; _wcos_tmpdirs+=("$HOME"); export HOME; fi
+if [ ! -w "${HOME:-/nonexistent}" ]; then
+  HOME="$(umask 077 && mktemp -d)"
+  chmod 0700 "$HOME" 2>/dev/null || true
+  _wcos_tmpdirs+=("$HOME")
+  export HOME
+fi
 [ "$(id -u)" -ne 0 ] || echo "run-job: WARNING: running as root; the hosted runner and ci-local run jobs unprivileged"
 
 step() {  # step <name> <cmd...>
@@ -37,8 +111,11 @@ step() {  # step <name> <cmd...>
 sh_step() { local name=$1; shift; step "$name" bash -o pipefail -c "$*"; }
 
 echo "run-job: $JOB at $(git rev-parse HEAD 2>/dev/null || echo '?') in container=${WCOS_CI_CONTAINER:-0}"
-if [ -f /etc/wcos-ci/versions.txt ]; then sed -n '/^--- /q;p' /etc/wcos-ci/versions.txt
-else echo "run-job: WARNING: not in the wcos-ci image (/etc/wcos-ci/versions.txt missing); results are not parity results"; fi
+if [ -f /etc/wcos-ci/versions.txt ] && [ ! -L /etc/wcos-ci/versions.txt ] && [ "$(wc -c < /etc/wcos-ci/versions.txt 2>/dev/null || echo 0)" -le 65536 ]; then
+  sed -n '/^--- /q;p' /etc/wcos-ci/versions.txt
+else
+  echo "run-job: WARNING: not in the wcos-ci image (/etc/wcos-ci/versions.txt missing); results are not parity results"
+fi
 
 case "$JOB" in
   build-test)
@@ -72,7 +149,7 @@ case "$JOB" in
     # keep a private clang -> clang-19 link first on PATH so non-trixie hosts with clang-18 as
     # default still use clang-19 when installed. Without clang-19, clang is left as is.
     if command -v clang-19 >/dev/null 2>&1; then
-      clang19_bin="$(mktemp -d)" && _wcos_tmpdirs+=("$clang19_bin") && ln -s "$(command -v clang-19)" "$clang19_bin/clang" && export PATH="$clang19_bin:$PATH"
+      clang19_bin="$(umask 077 && mktemp -d)" && chmod 0700 "$clang19_bin" && _wcos_tmpdirs+=("$clang19_bin") && ln -s "$(command -v clang-19)" "$clang19_bin/clang" && export PATH="$clang19_bin:$PATH"
     else echo "run-job: WARNING: clang-19 not found; fuzz uses $(command -v clang || echo 'no clang')"; fi
     sh_step "clang (clang-19 preferred)" 'clang --version; echo "clang path: $(command -v clang)"'
     step "libFuzzer, ${FUZZ_SECONDS:-60} s" testing/ci/fuzz.sh "${FUZZ_SECONDS:-60}"
@@ -81,7 +158,7 @@ case "$JOB" in
     ;;
   tsan)
     # ci.yml sets vm.mmap_rnd_bits=28 on the host before this (a sysctl is not per-container).
-    sh_step "mmap_rnd_bits (set on the host)" 'v=$(cat /proc/sys/vm/mmap_rnd_bits 2>/dev/null || echo "?"); echo "vm.mmap_rnd_bits=$v"; [ "$v" = "?" ] || [ "$v" -le 28 ] || echo "WARNING: vm.mmap_rnd_bits=$v > 28; TSan may fail to map its shadow memory"'
+    sh_step "mmap_rnd_bits (set on the host)" 'v=$(head -c 64 /proc/sys/vm/mmap_rnd_bits 2>/dev/null || echo "?"); echo "vm.mmap_rnd_bits=$v"; [ "$v" = "?" ] || [ "$v" -le 28 ] || echo "WARNING: vm.mmap_rnd_bits=$v > 28; TSan may fail to map its shadow memory"'
     step "ThreadSanitizer job (peloader tests + seeded-race self-test)" make tsan
     ;;
   rust)

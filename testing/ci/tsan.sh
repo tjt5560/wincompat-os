@@ -12,26 +12,98 @@
 # Add new threaded C components to the COMPONENTS section below. No Makefile of another team is touched;
 # everything is built into testing/results/tsan/ (git-ignored).
 # Option: --probe   only check that a TSan-capable compiler exists (exit 0, or 77).
-# Exit: 0 pass | 1 a test failed or the self-test did not detect the race | 77 no TSan-capable compiler
+# Exit: 0 pass | 1 a test failed or the self-test did not detect the race | 2 usage | 77 no TSan-capable compiler
 set -uo pipefail
+umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
-OUT="${TSAN_OUT:-$ROOT/testing/results/tsan}"; mkdir -p "$OUT"
+
+_reject_unsafe_path() {
+  local label="$1" raw="$2" resolved="" cur=""
+  if [ -z "$raw" ]; then
+    echo "tsan: $label must not be empty" >&2; exit 2
+  fi
+  case "$raw" in
+    *[[:cntrl:]]*) echo "tsan: $label contains control characters" >&2; exit 2 ;;
+    ".."|"../"*|*"/.."|*"/../"*) echo "tsan: $label must not contain '..' traversal: $raw" >&2; exit 2 ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "tsan: $label must not point into /dev, /proc, or /sys: $raw" >&2; exit 2 ;;
+  esac
+  if command -v realpath >/dev/null 2>&1; then
+    resolved="$(realpath -m -- "$raw" 2>/dev/null || true)"
+    case "$resolved" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "tsan: $label resolves into /dev, /proc, or /sys: $resolved" >&2; exit 2 ;;
+    esac
+  fi
+  cur="$raw"
+  while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    if [ -L "$cur" ]; then
+      echo "tsan: $label must not be or traverse a symlink: $cur" >&2; exit 2
+    fi
+    if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
+      echo "tsan: $label must not be or traverse a special file: $cur" >&2; exit 2
+    fi
+    local next="${cur%/*}"
+    [ "$next" = "$cur" ] && break
+    cur="${next:-/}"
+  done
+}
+
+PROBE_ONLY=0
+if [ "$#" -gt 1 ]; then
+  echo "tsan: usage: $0 [--probe]" >&2; exit 2
+fi
+case "${1:-}" in
+  "") ;;
+  --probe) PROBE_ONLY=1 ;;
+  *) echo "tsan: usage: $0 [--probe]" >&2; exit 2 ;;
+esac
+
+if [ -n "${CC_TSAN:-}" ]; then
+  case "$CC_TSAN" in
+    *[[:cntrl:][:space:]]*) echo "tsan: CC_TSAN contains whitespace or control characters" >&2; exit 2 ;;
+    -*|*[!A-Za-z0-9_./+-]*) echo "tsan: CC_TSAN contains unsafe characters: $CC_TSAN" >&2; exit 2 ;;
+  esac
+  if [[ "$CC_TSAN" == */* ]]; then
+    _reject_unsafe_path "CC_TSAN" "$CC_TSAN"
+    if [ -e "$CC_TSAN" ] && [ ! -f "$CC_TSAN" ]; then
+      echo "tsan: CC_TSAN must be a regular executable file: $CC_TSAN" >&2; exit 2
+    fi
+  fi
+fi
+
+OUT="${TSAN_OUT-$ROOT/testing/results/tsan}"
+_reject_unsafe_path "TSAN_OUT" "$OUT"
+if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
+  echo "tsan: TSAN_OUT exists and is not a directory: $OUT" >&2; exit 2
+fi
+mkdir -p "$OUT" || exit 2
+chmod 0700 "$OUT" 2>/dev/null || true
+
+PROBE_BASE=""
+cleanup() { [ -z "$PROBE_BASE" ] || rm -f -- "$PROBE_BASE" "$PROBE_BASE.c"; }
+trap cleanup EXIT INT TERM
+
 export TSAN_OPTIONS="halt_on_error=1:exitcode=66:second_deadlock_stack=1"
 SAN=(-fsanitize=thread -fno-omit-frame-pointer)
 CFLAGS=(-O1 -g -std=c11 -Wall -Wextra -Wno-unused-parameter)
 
 pick_cc() {
-  local cc probe="$OUT/.probe"
+  local cc probe="$OUT/.probe.$$"
+  PROBE_BASE="$probe"
   for cc in "${CC_TSAN:-}" clang gcc; do
     [ -n "$cc" ] || continue
     command -v "$cc" >/dev/null 2>&1 || continue
     printf 'int main(void){return 0;}\n' > "$probe.c"
-    if "$cc" "${SAN[@]}" -o "$probe" "$probe.c" >/dev/null 2>&1 && "$probe" >/dev/null 2>&1; then echo "$cc"; return; fi
+    if "$cc" "${SAN[@]}" -o "$probe" "$probe.c" >/dev/null 2>&1 && "$probe" >/dev/null 2>&1; then
+      rm -f -- "$probe" "$probe.c"
+      echo "$cc"; return
+    fi
   done
+  rm -f -- "$probe" "$probe.c"
 }
 CC="$(pick_cc)"
 [ -n "$CC" ] || { echo "tsan: SKIP no compiler with a working -fsanitize=thread (install clang or gcc+libtsan)"; exit 77; }
-[ "${1:-}" = "--probe" ] && { echo "tsan: probe ok ($CC)"; exit 0; }
+[ "$PROBE_ONLY" -eq 1 ] && { echo "tsan: probe ok ($CC)"; exit 0; }
 echo "tsan: compiler $($CC --version | head -1)"
 fail=0
 step() { local name=$1; shift; echo "=== tsan: $name"; "$@"; local rc=$?; if [ $rc -eq 0 ]; then echo "--- $name: pass"; else echo "--- $name: FAIL (exit $rc)"; fail=1; fi; }
@@ -56,9 +128,10 @@ selftest() {
   "$CC" "${CFLAGS[@]}" "${SAN[@]}" -pthread -o "$OUT/tsan_selftest" "$HERE/tsan_selftest.c" || return 1
   "$OUT/tsan_selftest" clean > "$OUT/selftest-clean.log" 2>&1; local c=$?
   "$OUT/tsan_selftest" race > "$OUT/selftest-race.log" 2>&1; local r=$?
+  chmod 0600 "$OUT/selftest-clean.log" "$OUT/selftest-race.log" 2>/dev/null || true
   echo "selftest clean: exit $c; race: exit $r (expected 0 and 66)"
-  [ "$c" -eq 0 ] && [ "$r" -eq 66 ] && grep -q "ThreadSanitizer: data race" "$OUT/selftest-race.log" \
-    && ! grep -q "ThreadSanitizer" "$OUT/selftest-clean.log"
+  [ "$c" -eq 0 ] && [ "$r" -eq 66 ] && head -c 1048576 "$OUT/selftest-race.log" | grep -q "ThreadSanitizer: data race" \
+    && ! head -c 1048576 "$OUT/selftest-clean.log" | grep -q "ThreadSanitizer"
 }
 step "TSan detects a seeded data race, passes the locked variant" selftest
 

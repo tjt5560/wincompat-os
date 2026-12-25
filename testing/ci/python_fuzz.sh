@@ -17,12 +17,64 @@
 # ("atheris requested but not installed") counts as a failure, not a pass.
 # Exit: 0 pass | 1 failure | 2 usage | 77 venv, hypothesis or atheris missing
 set -uo pipefail
+umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
+
+_reject_unsafe_path() {
+  local label="$1" raw="$2" resolved="" cur=""
+  if [ -z "$raw" ]; then
+    echo "python_fuzz.sh: $label must not be empty" >&2; exit 2
+  fi
+  case "$raw" in
+    *[[:cntrl:]]*) echo "python_fuzz.sh: $label contains control characters" >&2; exit 2 ;;
+    ".."|"../"*|*"/.."|*"/../"*) echo "python_fuzz.sh: $label must not contain '..' traversal: $raw" >&2; exit 2 ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "python_fuzz.sh: $label must not point into /dev, /proc, or /sys: $raw" >&2; exit 2 ;;
+  esac
+  if command -v realpath >/dev/null 2>&1; then
+    resolved="$(realpath -m -- "$raw" 2>/dev/null || true)"
+    case "$resolved" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "python_fuzz.sh: $label resolves into /dev, /proc, or /sys: $resolved" >&2; exit 2 ;;
+    esac
+  fi
+  cur="$raw"
+  while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    if [ -L "$cur" ]; then
+      echo "python_fuzz.sh: $label must not be or traverse a symlink: $cur" >&2; exit 2
+    fi
+    if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
+      echo "python_fuzz.sh: $label must not be or traverse a special file: $cur" >&2; exit 2
+    fi
+    local next="${cur%/*}"
+    [ "$next" = "$cur" ] && break
+    cur="${next:-/}"
+  done
+}
+
+if [ "$#" -gt 1 ]; then
+  echo "python_fuzz.sh: usage: $0 [seconds-per-atheris-target]" >&2; exit 2
+fi
 SECS="${1:-${PYFUZZ_SECONDS:-3}}"
 case "$SECS" in ''|*[!0-9]*) echo "python_fuzz.sh: seconds must be a non-negative integer, got '$SECS'" >&2; exit 2 ;; esac
+if [ "$SECS" -gt 86400 ]; then
+  echo "python_fuzz.sh: seconds exceeds 86400: '$SECS'" >&2; exit 2
+fi
 UNIT_TIMEOUT="${PYFUZZ_UNIT_TIMEOUT:-20}"
 case "$UNIT_TIMEOUT" in ''|0|*[!0-9]*) echo "python_fuzz.sh: PYFUZZ_UNIT_TIMEOUT must be a positive integer, got '$UNIT_TIMEOUT'" >&2; exit 2 ;; esac
-VENV="${WCOS_FUZZ_VENV:-$ROOT/.venv-fuzz}"
+if [ "$UNIT_TIMEOUT" -gt 3600 ]; then
+  echo "python_fuzz.sh: PYFUZZ_UNIT_TIMEOUT exceeds 3600: '$UNIT_TIMEOUT'" >&2; exit 2
+fi
+VENV="${WCOS_FUZZ_VENV-$ROOT/.venv-fuzz}"
+_reject_unsafe_path "WCOS_FUZZ_VENV" "$VENV"
+if [ -e "$VENV" ] && [ ! -d "$VENV" ]; then
+  echo "python_fuzz.sh: WCOS_FUZZ_VENV exists and is not a directory: $VENV" >&2; exit 2
+fi
+OUT="$ROOT/testing/results/python-fuzz"
+_reject_unsafe_path "python-fuzz output dir" "$OUT"
+if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then
+  echo "python_fuzz.sh: output path exists and is not a directory: $OUT" >&2; exit 2
+fi
+
 PY="$VENV/bin/python"
 if [ ! -x "$PY" ]; then echo "SKIP: python-fuzz: $VENV not found (run 'make fuzz-tools')"; exit 77; fi
 for m in hypothesis atheris; do
@@ -31,15 +83,18 @@ done
 export PYTHONDONTWRITEBYTECODE=1
 SYSDIST="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' 2>/dev/null)"
 export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$SYSDIST"
-OUT="$ROOT/testing/results/python-fuzz"; mkdir -p "$OUT"
+mkdir -p "$OUT" && chmod 0700 "$OUT" 2>/dev/null || true
 ARTIFACTS="$(mktemp -d "${TMPDIR:-/tmp}/wcos-pyfuzz.XXXXXX")"
-trap 'rm -rf "$ARTIFACTS"' EXIT
+chmod 0700 "$ARTIFACTS" 2>/dev/null || true
+trap 'rm -rf "$ARTIFACTS"' EXIT INT TERM
 fail=0
 
 if "$PY" "$HERE/hypothesis_check.py" > "$OUT/hypothesis.log" 2>&1; then
-  cat "$OUT/hypothesis.log"
+  chmod 0600 "$OUT/hypothesis.log" 2>/dev/null || true
+  head -c 1048576 "$OUT/hypothesis.log"
 else
-  fail=1; echo "python-fuzz: hypothesis check FAILED"; cat "$OUT/hypothesis.log"
+  chmod 0600 "$OUT/hypothesis.log" 2>/dev/null || true
+  fail=1; echo "python-fuzz: hypothesis check FAILED"; head -c 1048576 "$OUT/hypothesis.log"
 fi
 
 TARGETS=(
@@ -55,19 +110,22 @@ TARGETS=(
 ok=0
 for t in "${TARGETS[@]}"; do
   name="$(basename "$t" .py)"
-  if [ ! -f "$ROOT/$t" ]; then echo "python-fuzz: $name missing ($t)"; fail=1; continue; fi
+  if [ ! -f "$ROOT/$t" ] || [ -L "$ROOT/$t" ]; then echo "python-fuzz: $name missing or symlink ($t)"; fail=1; continue; fi
   log="$OUT/$name.log"
   ( cd "$(dirname "$ROOT/$t")" && "$PY" "$(basename "$t")" --atheris -- -max_total_time="$SECS" -timeout="$UNIT_TIMEOUT" -artifact_prefix="$ARTIFACTS/${name}-" ) > "$log" 2>&1
   rc=$?
-  runs="$(grep -oE '^Done [0-9]+ runs' "$log" | tail -1)"
+  chmod 0600 "$log" 2>/dev/null || true
+  cap="$ARTIFACTS/${name}.cap.log"
+  head -c 16777216 "$log" > "$cap"
+  runs="$(grep -oE '^Done [0-9]+ runs' "$cap" | tail -1)"
   if [ "$rc" -ne 0 ]; then
-    fail=1; echo "python-fuzz: $name atheris FAILED (exit $rc)"; tail -n 15 "$log"
-  elif grep -q 'atheris requested but not installed' "$log"; then
+    fail=1; echo "python-fuzz: $name atheris FAILED (exit $rc)"; tail -n 15 "$cap"
+  elif grep -q 'atheris requested but not installed' "$cap"; then
     fail=1; echo "python-fuzz: $name FAILED: fell back to the seeded loop (atheris not used)"
   elif [ -z "$runs" ]; then
-    fail=1; echo "python-fuzz: $name FAILED: no 'Done N runs' line from atheris"; tail -n 15 "$log"
-  elif grep -qE 'ERROR: (AddressSanitizer|libFuzzer)|Traceback' "$log"; then
-    fail=1; echo "python-fuzz: $name FAILED: error in log"; tail -n 15 "$log"
+    fail=1; echo "python-fuzz: $name FAILED: no 'Done N runs' line from atheris"; tail -n 15 "$cap"
+  elif grep -qE 'ERROR: (AddressSanitizer|libFuzzer)|Traceback' "$cap"; then
+    fail=1; echo "python-fuzz: $name FAILED: error in log"; tail -n 15 "$cap"
   else
     ok=$((ok+1)); echo "python-fuzz: $name atheris OK ($runs, ${SECS}s budget)"
   fi
