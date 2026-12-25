@@ -19,6 +19,7 @@ import os
 import pathlib
 import pty
 import pwd
+import re
 import select
 import socket
 import stat
@@ -49,12 +50,48 @@ _VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
 def _is_virtual_fs(path_str: str) -> bool:
     return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_writable_dir(path, label="directory"):
+    p = _assert_safe_path(path, label)
+    try:
+        st = os.lstat(p)
+    except OSError as exc:
+        raise ValueError(f"{label} is inaccessible: {_scrub_pii(str(p))}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} is not a directory: {_scrub_pii(str(p))}")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(p, os.W_OK):
+        raise PermissionError(f"{label} is read-only: {_scrub_pii(str(p))}")
+    try:
+        vfs = os.statvfs(p)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
+    except OSError:
+        pass
+    return p
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise
 
 
 def _assert_safe_path(raw, label="path", *, allow_tty=False):
@@ -113,13 +150,18 @@ def _assert_safe_path(raw, label="path", *, allow_tty=False):
 def _read_regular_text(path, max_bytes, label="file"):
     p = _assert_safe_path(path, label)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
-    fd = os.open(p, flags)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise OSError(exc.errno, f"{label} unreadable: {_scrub_pii(str(p))}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label} is not a regular file: {p}")
+            raise ValueError(f"{label} is not a regular file: {_scrub_pii(str(p))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label} has no read permission bits: {_scrub_pii(str(p))}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+            raise ValueError(f"{label} exceeds {max_bytes} bytes: {_scrub_pii(str(p))}")
         chunks = []
         total = 0
         while True:
@@ -128,7 +170,7 @@ def _read_regular_text(path, max_bytes, label="file"):
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+                raise ValueError(f"{label} exceeds {max_bytes} bytes: {_scrub_pii(str(p))}")
             chunks.append(chunk)
         return b"".join(chunks).decode("utf-8", errors="replace")
     finally:
@@ -158,12 +200,13 @@ def _read_proc_bytes(path, max_bytes=MAX_PROC_BYTES):
 
 def _atomic_write_text(path, content, mode=0o600):
     p = _assert_safe_path(path, "output path")
+    _assert_writable_dir(p.parent, "output parent")
     try:
         st = os.lstat(p)
     except FileNotFoundError:
         st = None
     if st is not None and not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"output path is not a regular file: {p}")
+        raise ValueError(f"output path is not a regular file: {_scrub_pii(str(p))}")
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -175,8 +218,15 @@ def _atomic_write_text(path, content, mode=0o600):
     tmp_name = str(p.parent / f".{p.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
     fd = os.open(tmp_name, flags, 0o600)
     try:
-        os.fchmod(fd, mode)
-        os.write(fd, content.encode("utf-8"))
+        _best_effort_fchmod(fd, mode)
+        data = content.encode("utf-8")
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(errno.EIO, "short write")
+            written += n
         os.fsync(fd)
     except BaseException:
         os.close(fd)
@@ -225,8 +275,7 @@ def tty_nr(pid="self"):
             raise ValueError(f"invalid pid: {pid!r}")
     else:
         pid_s = "self"
-    with open(f"/proc/{pid_s}/stat", "rb") as f:
-        raw = f.read(MAX_PROC_BYTES).decode("utf-8", errors="replace")
+    raw = _read_proc_bytes(f"/proc/{pid_s}/stat", MAX_PROC_BYTES).decode("utf-8", errors="replace")
     return int(raw.rsplit(")", 1)[1].split()[4])
 
 
@@ -250,8 +299,7 @@ def terminal_state():
 
 
 def app_report():
-    with open("/proc/self/cgroup", "rb") as f:
-        cg = f.read(MAX_PROC_BYTES).decode("utf-8", errors="replace").strip()
+    cg = _read_proc_bytes("/proc/self/cgroup", MAX_PROC_BYTES).decode("utf-8", errors="replace").strip()
     return dict(terminal_state(), uid=os.getuid(), cgroup=cg,
                 display={k: os.environ[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET") if k in os.environ})
 
@@ -319,8 +367,7 @@ def judge_control(r, typing_allowed):
 def typing_allowed():
     """dev.tty.legacy_tiocsti: once the kernel turns this off, no process can type into a terminal this way."""
     try:
-        with open("/proc/sys/dev/tty/legacy_tiocsti", "rb") as f:
-            return f.read(64).decode("utf-8", errors="replace").strip() != "0"
+        return _read_proc_bytes("/proc/sys/dev/tty/legacy_tiocsti", 64).decode("utf-8", errors="replace").strip() != "0"
     except OSError:
         return True
 
@@ -404,10 +451,8 @@ def processes():
     found = {}
     for p in glob.glob("/proc/[0-9]*"):
         try:
-            with open(os.path.join(p, "status"), "rb") as sf:
-                status = sf.read(MAX_PROC_BYTES).decode("utf-8", errors="replace")
-            with open(os.path.join(p, "cmdline"), "rb") as cf:
-                args = cf.read(MAX_PROC_BYTES).split(b"\0")
+            status = _read_proc_bytes(os.path.join(p, "status"), MAX_PROC_BYTES).decode("utf-8", errors="replace")
+            args = _read_proc_bytes(os.path.join(p, "cmdline"), MAX_PROC_BYTES).split(b"\0")
         except OSError:
             continue
         field = {k: v.split() for k, _, v in (ln.partition(":") for ln in status.splitlines())}
@@ -426,8 +471,11 @@ def family(procs, top):
         inside |= more
 
 
-def run(*argv):
-    return subprocess.run(argv, capture_output=True, text=True).stdout.strip()
+def run(*argv, limit=60):
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=limit).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
 
 
 def find_labwc(procs):
@@ -526,7 +574,7 @@ def check_terminal_app():
     conf_mode = stat.S_IMODE(os.lstat(CONF).st_mode)
     try:
         _atomic_write_text(CONF, before + f'\nwine = "{FAKE_WINE}"\n', mode=conf_mode)
-        (WORK / "start").touch()
+        _atomic_write_text(WORK / "start", "", mode=0o600)
         for _ in range(600):
             if (WORK / "rc").exists():
                 break
@@ -592,5 +640,13 @@ def main(argv=None):
     return 0
 
 
+def cli(argv=None) -> int:
+    try:
+        return main(argv)
+    except (ValueError, OSError, KeyError) as exc:
+        print(f"guest_desktop: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

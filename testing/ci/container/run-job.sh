@@ -15,30 +15,73 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_pii() {
+  printf '%s' "$1" | sed -E \
+    -e 's#/home/[^/[:space:]'\''":]+#/<user-dir>#g' \
+    -e 's#/Users/[^/[:space:]'\''":]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:\\Users\\[^\\[:space:]'\''":]+#<user-dir>#g' \
+    -e 's#[A-Za-z]:/Users/[^/[:space:]'\''":]+#<user-dir>#g'
+}
+
+_die_usage() {
+  echo "run-job: $(_scrub_pii "$1")" >&2
+  exit 2
+}
+
+_reject_readonly_dir() {
+  local label="$1" dir="$2" ro_rc=0
+  if [ ! -d "$dir" ]; then
+    _die_usage "$label directory does not exist: $dir"
+  fi
+  if [ ! -w "$dir" ]; then
+    _die_usage "$label directory is not writable (read-only): $dir"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$dir" <<'RO_PY' || ro_rc=$?
+import os, stat, sys
+d = sys.argv[1]
+try:
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode):
+        sys.exit(2)
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        sys.exit(3)
+    vfs = os.statvfs(d)
+    if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+        sys.exit(4)
+except OSError:
+    sys.exit(5)
+RO_PY
+    if [ "$ro_rc" -ne 0 ]; then
+      _die_usage "$label directory is read-only or inaccessible: $dir"
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
   if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
-    echo "run-job: $label must not be empty" >&2; exit 2
+    _die_usage "$label must not be empty"
   fi
   case "$raw" in
-    *[[:cntrl:]]*) echo "run-job: $label contains control characters" >&2; exit 2 ;;
-    ".."|"../"*|*"/.."|*"/../"*) echo "run-job: $label must not contain '..' traversal: $raw" >&2; exit 2 ;;
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "run-job: $label must not point into /dev, /proc, or /sys: $raw" >&2; exit 2 ;;
+    *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
+    ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label must not point into /dev, /proc, or /sys: $raw" ;;
   esac
   if command -v realpath >/dev/null 2>&1; then
     resolved="$(realpath -m -- "$raw" 2>/dev/null || true)"
     case "$resolved" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "run-job: $label resolves into /dev, /proc, or /sys: $resolved" >&2; exit 2 ;;
+        _die_usage "$label resolves into /dev, /proc, or /sys: $resolved" ;;
     esac
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
-      echo "run-job: $label must not be or traverse a symlink: $cur" >&2; exit 2
+    if [ -L "$cur" ]; then
+      _die_usage "$label must not be or traverse a symlink: $cur"
     fi
     if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
-      echo "run-job: $label must not be or traverse a special file: $cur" >&2; exit 2
+      _die_usage "$label must not be or traverse a special file: $cur"
     fi
     local next="${cur%/*}"
     [ "$next" = "$cur" ] && break
@@ -47,45 +90,57 @@ _reject_unsafe_path() {
 }
 
 if [ "$#" -ne 1 ]; then
-  echo "run-job: usage: $0 <build-test|boot|change-gate|fuzz|tsan|rust>" >&2; exit 2
+  _die_usage "usage: run-job.sh <build-test|boot|change-gate|fuzz|tsan|rust>"
 fi
 JOB="${1:-}"
 case "$JOB" in build-test|boot|change-gate|fuzz|tsan|rust) ;; *)
-  echo "run-job: usage: $0 <build-test|boot|change-gate|fuzz|tsan|rust>" >&2; exit 2 ;; esac
-[ -f Makefile ] && [ -d testing/ci ] || { echo "run-job: run from the repo root" >&2; exit 2; }
+  _die_usage "usage: run-job.sh <build-test|boot|change-gate|fuzz|tsan|rust>" ;; esac
+[ -f Makefile ] && [ -d testing/ci ] || _die_usage "run from the repo root"
 
 if [ -n "${WCOS_CI_STEPS:-}" ]; then
   if [ "$WCOS_CI_STEPS" != "/dev/null" ]; then
     _reject_unsafe_path "WCOS_CI_STEPS" "$WCOS_CI_STEPS"
-    if [ -e "$WCOS_CI_STEPS" ] && [ ! -f "$WCOS_CI_STEPS" ]; then
-      echo "run-job: WCOS_CI_STEPS must be a regular file: $WCOS_CI_STEPS" >&2; exit 2
+    if [ -e "$WCOS_CI_STEPS" ]; then
+      if [ ! -f "$WCOS_CI_STEPS" ]; then
+        _die_usage "WCOS_CI_STEPS must be a regular file: $WCOS_CI_STEPS"
+      fi
+      if [ ! -w "$WCOS_CI_STEPS" ]; then
+        _die_usage "WCOS_CI_STEPS is not writable: $WCOS_CI_STEPS"
+      fi
     fi
+    steps_parent="$(dirname -- "$WCOS_CI_STEPS")"
+    _reject_readonly_dir "WCOS_CI_STEPS parent" "$steps_parent"
   fi
   STEPS="$WCOS_CI_STEPS"
 else
   STEPS="/dev/null"
 fi
 
+if [ -n "${TMPDIR:-}" ]; then
+  _reject_unsafe_path "TMPDIR" "$TMPDIR"
+  _reject_readonly_dir "TMPDIR" "$TMPDIR"
+fi
+
 if [ -n "${FUZZ_SECONDS:-}" ]; then
-  case "$FUZZ_SECONDS" in ''|*[!0-9]*) echo "run-job: FUZZ_SECONDS must be a non-negative integer, got '$FUZZ_SECONDS'" >&2; exit 2 ;; esac
+  case "$FUZZ_SECONDS" in ''|*[!0-9]*) _die_usage "FUZZ_SECONDS must be a non-negative integer, got '$FUZZ_SECONDS'" ;; esac
   if [ "$FUZZ_SECONDS" -gt 86400 ]; then
-    echo "run-job: FUZZ_SECONDS exceeds 86400: '$FUZZ_SECONDS'" >&2; exit 2
+    _die_usage "FUZZ_SECONDS exceeds 86400: '$FUZZ_SECONDS'"
   fi
 fi
 
 if [ -n "${BASE:-}" ]; then
   case "$BASE" in
-    *[[:cntrl:][:space:]]*|*..*|-*) echo "run-job: invalid BASE git ref: '$BASE'" >&2; exit 2 ;;
-    *[!0-9A-Za-z._/@^{}~:-]*) echo "run-job: BASE contains unsafe characters: '$BASE'" >&2; exit 2 ;;
+    *[[:cntrl:][:space:]]*|*..*|-*) _die_usage "invalid BASE git ref: '$BASE'" ;;
+    *[!0-9A-Za-z._/@^{}~:-]*) _die_usage "BASE contains unsafe characters: '$BASE'" ;;
   esac
   if [ "${#BASE}" -gt 128 ]; then
-    echo "run-job: BASE exceeds 128 characters" >&2; exit 2
+    _die_usage "BASE exceeds 128 characters"
   fi
 fi
 
 if [ -n "${WCOS_REQUIRE_DBUS:-}" ]; then
   case "$WCOS_REQUIRE_DBUS" in 0|1) ;; *)
-    echo "run-job: WCOS_REQUIRE_DBUS must be 0 or 1, got '$WCOS_REQUIRE_DBUS'" >&2; exit 2 ;; esac
+    _die_usage "WCOS_REQUIRE_DBUS must be 0 or 1, got '$WCOS_REQUIRE_DBUS'" ;; esac
 fi
 
 _wcos_tmpdirs=()
@@ -114,7 +169,7 @@ step() {  # step <name> <cmd...>
 sh_step() { local name=$1; shift; step "$name" bash -o pipefail -c "$*"; }
 
 echo "run-job: $JOB at $(git rev-parse HEAD 2>/dev/null || echo '?') in container=${WCOS_CI_CONTAINER:-0}"
-if [ -f /etc/wcos-ci/versions.txt ] && [ ! -L /etc/wcos-ci/versions.txt ] && [ "$(wc -c < /etc/wcos-ci/versions.txt 2>/dev/null || echo 0)" -le 65536 ]; then
+if [ -f /etc/wcos-ci/versions.txt ] && [ ! -L /etc/wcos-ci/versions.txt ] && [ -r /etc/wcos-ci/versions.txt ] && [ "$(wc -c < /etc/wcos-ci/versions.txt 2>/dev/null || echo 0)" -le 65536 ]; then
   sed -n '/^--- /q;p' /etc/wcos-ci/versions.txt
 else
   echo "run-job: WARNING: not in the wcos-ci image (/etc/wcos-ci/versions.txt missing); results are not parity results"

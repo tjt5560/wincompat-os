@@ -40,12 +40,40 @@ _VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
 def _is_virtual_fs(path_str: str) -> bool:
     return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_writable_dir(path: str | os.PathLike[str], label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label)
+    try:
+        st = os.lstat(p)
+    except OSError as exc:
+        raise ValueError(f"{label} is inaccessible: {_scrub_pii(str(p))}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} is not a directory: {_scrub_pii(str(p))}")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(p, os.W_OK):
+        raise PermissionError(f"{label} is read-only: {_scrub_pii(str(p))}")
+    try:
+        vfs = os.statvfs(p)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
+    except OSError:
+        pass
+    return p
 
 
 def _assert_safe_path(raw: str | os.PathLike[str], label: str = "path", *, allow_virtual: bool = False) -> pathlib.Path:
@@ -99,13 +127,18 @@ def _assert_safe_path(raw: str | os.PathLike[str], label: str = "path", *, allow
 def _read_regular_bytes(path: str | os.PathLike[str], max_bytes: int, label: str = "file") -> bytes:
     p = _assert_safe_path(path, label)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
-    fd = os.open(p, flags)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise OSError(exc.errno, f"{label} unreadable: {_scrub_pii(str(p))}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label} is not a regular file: {p}")
+            raise ValueError(f"{label} is not a regular file: {_scrub_pii(str(p))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label} has no read permission bits: {_scrub_pii(str(p))}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+            raise ValueError(f"{label} exceeds {max_bytes} bytes: {_scrub_pii(str(p))}")
         chunks = []
         total = 0
         while True:
@@ -114,7 +147,7 @@ def _read_regular_bytes(path: str | os.PathLike[str], max_bytes: int, label: str
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+                raise ValueError(f"{label} exceeds {max_bytes} bytes: {_scrub_pii(str(p))}")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -176,9 +209,15 @@ def missing_packages(image_status, donor_status, want=WANT_PKGS):
 def disk(serial, sys_block="/sys/block"):
     if not isinstance(serial, str) or not _SERIAL_RE.fullmatch(serial):
         raise ValueError(f"unsafe disk serial: {serial!r}")
-    for s in sorted(pathlib.Path(sys_block).glob("*/serial")):
+    sb_raw = os.fspath(sys_block)
+    if not isinstance(sb_raw, str) or not sb_raw or not sb_raw.strip() or "\x00" in sb_raw or _has_control_chars(sb_raw):
+        raise ValueError("sys_block must be a non-empty path without control characters")
+    sb_path = pathlib.Path(sb_raw)
+    if ".." in sb_path.parts:
+        raise ValueError(f"sys_block must not contain '..' traversal: {_scrub_pii(sb_raw)}")
+    for s in sorted(sb_path.glob("*/serial")):
         dev_name = s.parent.name
-        if not _DEVNAME_RE.fullmatch(dev_name) or dev_name in (".", ".."):
+        if not _DEVNAME_RE.fullmatch(dev_name) or dev_name in (".", "..") or s.is_symlink():
             continue
         try:
             fd = os.open(
@@ -186,6 +225,9 @@ def disk(serial, sys_block="/sys/block"):
                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
             )
             try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
                 raw = os.read(fd, MAX_SERIAL_BYTES)
             finally:
                 os.close(fd)
@@ -240,9 +282,9 @@ def serve_binfmt():
     """Same contract as wcos-guest-init: a FIFO pair that accepts only the test's own registrations."""
     req, ack = "/run/wcos/bm.req", "/run/wcos/bm.ack"
     for f in (req, ack):
-        _assert_safe_path(pathlib.Path(f).parent, "binfmt fifo dir")
-        if os.path.islink(f):
-            raise SystemExit(f"CORPUS-GUEST: FAIL symlink at {f}")
+        _assert_writable_dir(pathlib.Path(f).parent, "binfmt fifo dir")
+        if os.path.lexists(f):
+            raise SystemExit(f"CORPUS-GUEST: FAIL pre-existing path at {_scrub_pii(f)}")
         os.mkfifo(f, 0o600)
         run("chown", f"{APP_USER}:{APP_USER}", f)
 
@@ -313,5 +355,13 @@ def main(argv=None):
     return rc
 
 
+def cli(argv=None) -> int:
+    try:
+        return main(argv)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"guest_corpus: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())
