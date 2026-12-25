@@ -377,6 +377,9 @@ def write_snapshot_atomic(out_path: Path, snapshot: dict[str, Any], mode: int = 
     """Atomically write snapshot JSON without following symlinks on parent or target."""
     if out_path.is_symlink():
         raise ValueError(f"refusing to overwrite symlink: {out_path}")
+    for candidate in (str(out_path), str(out_path.resolve(strict=False))):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise ValueError(f"refusing system path: {out_path}")
     parent = out_path.parent
     if parent.is_symlink():
         raise ValueError(f"refusing to write inside symlink dir: {parent}")
@@ -408,8 +411,11 @@ def serve_unix_snapshot(
     timeout_sec: float = 5.0,
 ) -> int:
     """Serve read-only JSON snapshots over a local AF_UNIX stream socket (no IP/TCP)."""
-    if socket_path.is_symlink():
-        raise ValueError(f"refusing to bind symlink socket path: {socket_path}")
+    for candidate in (str(socket_path), str(socket_path.resolve(strict=False))):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise ValueError(f"refusing system socket path: {socket_path}")
+    if socket_path.is_symlink() or socket_path.parent.is_symlink():
+        raise ValueError(f"refusing to bind symlink socket path or parent dir: {socket_path}")
     if socket_path.exists():
         st = os.lstat(str(socket_path))
         if not stat.S_ISSOCK(st.st_mode):

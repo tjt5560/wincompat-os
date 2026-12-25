@@ -120,8 +120,9 @@ def validate_receipt(rec: Any) -> list[str]:
         errs.append(f"schema_version must be {SCHEMA_VERSION}")
     if rec.get("telemetry_enabled") is not False:
         errs.append("telemetry_enabled must be false")
-    if not isinstance(rec.get("timestamp_unix"), int):
-        errs.append("timestamp_unix must be an int")
+    ts = rec.get("timestamp_unix")
+    if not isinstance(ts, int) or isinstance(ts, bool) or ts < 0:
+        errs.append("timestamp_unix must be a non-negative int")
     aid = rec.get("app_id")
     if not isinstance(aid, str) or not APP_ID_RE.match(aid):
         errs.append("invalid app_id")
@@ -129,10 +130,35 @@ def validate_receipt(rec: Any) -> list[str]:
         errs.append("invalid event_type")
     if rec.get("outcome") not in VALID_OUTCOMES:
         errs.append("invalid outcome")
+    for field in ("app_name", "resource", "summary"):
+        if field in rec and not isinstance(rec[field], str):
+            errs.append(f"{field} must be a string")
+    allowed_keys = {
+        "schema",
+        "schema_version",
+        "telemetry_enabled",
+        "timestamp_unix",
+        "app_id",
+        "app_name",
+        "event_type",
+        "resource",
+        "outcome",
+        "summary",
+    }
+    extra = sorted(set(rec.keys()) - allowed_keys)
+    if extra:
+        errs.append(f"unexpected fields: {', '.join(extra)}")
     return errs
 
 
+def _reject_system_path(path: Path) -> None:
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise ValueError(f"refusing system path: {path}")
+
+
 def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
+    _reject_system_path(path)
     if path.is_symlink():
         raise ValueError(f"refusing symlinked receipts file: {path}")
     if path.parent.is_symlink():
@@ -159,11 +185,12 @@ def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
 
 
 def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> None:
+    _reject_system_path(path)
     if path.is_symlink():
         raise ValueError(f"refusing to overwrite symlink: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
     if path.parent.is_symlink():
         raise ValueError(f"refusing symlinked parent directory: {path.parent}")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = b"".join(ln.rstrip(b"\r\n") + b"\n" for ln in lines)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-receipts-", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
@@ -278,6 +305,7 @@ def prune_receipts(
 
 
 def clear_receipts(path: Path) -> bool:
+    _reject_system_path(path)
     if path.is_symlink():
         raise ValueError(f"refusing symlinked receipts file: {path}")
     if path.parent.is_symlink():

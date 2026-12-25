@@ -46,6 +46,8 @@ def validate_member_name(name: str) -> str:
     if not isinstance(name, str) or not name or "\x00" in name:
         raise ValueError(f"invalid archive member name: {name!r}")
     norm = name.replace("\\", "/")
+    if len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":":
+        raise ValueError(f"drive-prefixed path rejected in archive member: {name!r}")
     if norm.startswith("/") or norm.startswith("../") or "/../" in norm or norm == "..":
         raise ValueError(f"path traversal rejected in archive member: {name!r}")
     cleaned = posixpath.normpath(norm)
@@ -54,9 +56,16 @@ def validate_member_name(name: str) -> str:
     return cleaned
 
 
+def _reject_system_path(path: Path) -> None:
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise ValueError(f"refusing system path: {path}")
+
+
 def _check_archive_path(archive_path: Path) -> None:
-    if archive_path.is_symlink():
-        raise ValueError(f"refusing symlinked archive: {archive_path}")
+    _reject_system_path(archive_path)
+    if archive_path.is_symlink() or archive_path.parent.is_symlink():
+        raise ValueError(f"refusing symlinked archive or parent dir: {archive_path}")
     st = archive_path.stat()
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"archive must be a regular file: {archive_path}")
@@ -140,7 +149,8 @@ def extract_and_scan_member(
     """Extract one validated member to an isolated 0700 dir and enforce fail-closed scan before open."""
     report = inspect_archive_readonly(archive_path)
     wanted = validate_member_name(member_name)
-    if staging_root.is_symlink():
+    _reject_system_path(staging_root)
+    if staging_root.is_symlink() or staging_root.parent.is_symlink():
         raise ValueError(f"refusing symlinked staging_root: {staging_root}")
     staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp(prefix="wcos-arc-", dir=str(staging_root)))
@@ -153,7 +163,8 @@ def extract_and_scan_member(
             with zipfile.ZipFile(archive_path, "r") as zf:
                 for info in zf.infolist():
                     if not info.is_dir() and validate_member_name(info.filename) == wanted:
-                        data = zf.read(info)
+                        with zf.open(info, "r") as zf_in:
+                            data = zf_in.read(MAX_MEMBER_BYTES + 1)
                         break
         else:
             with tarfile.open(archive_path, "r:*") as tf:
