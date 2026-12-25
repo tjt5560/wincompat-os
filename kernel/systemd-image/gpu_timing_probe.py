@@ -21,6 +21,7 @@ import errno
 import fcntl
 import gzip
 import json
+import math
 import os
 import statistics
 import struct
@@ -63,6 +64,23 @@ STRICT_MIN_FPS = 57.0
 STRICT_MAX_P95_MS = 20.0
 STRICT_MAX_GAP_MS = 100.0
 MAX_CLOCK_RES_NS = 1_000_000  # 1 ms ceiling; hrtimers normally report 1 ns.
+MAX_FRAMES = 10_000
+MAX_TARGET_FPS = 10_000.0
+MAX_CLOCKSOURCE_BYTES = 4096
+MAX_CONFIG_GZ_LINES = 50_000
+
+
+def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
+    if not isinstance(path_str, str) or not path_str.strip() or "\x00" in path_str:
+        raise ValueError(f"{label} is empty or contains NUL")
+    p = Path(path_str)
+    if ".." in p.parts:
+        raise ValueError(f"path traversal refused for {label}: {path_str}")
+    if p.is_symlink():
+        raise ValueError(f"symlink refused for {label}: {path_str}")
+    if p.parent.is_symlink():
+        raise ValueError(f"symlinked parent refused for {label}: {p.parent}")
+    return p
 
 
 IoctlFn = Callable[[int, int, bytearray, bool], int]
@@ -88,9 +106,10 @@ def probe_drm_caps(
         "ok": False,
         "error": None,
     }
+    _validate_no_traversal_or_symlink(card_path, "card_path")
     fd: int | None = None
     try:
-        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC)
+        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
         caps = {
             "timestamp_monotonic": DRM_CAP_TIMESTAMP_MONOTONIC,
             "dumb_buffer": DRM_CAP_DUMB_BUFFER,
@@ -152,9 +171,10 @@ def probe_vsync(
     if samples < 2:
         samples = 2
 
+    _validate_no_traversal_or_symlink(card_path, "card_path")
     fd: int | None = None
     try:
-        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC)
+        fd = open_fn(card_path, os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
         timestamps_ns: list[int] = []
         for _ in range(samples):
             buf = bytearray(struct.pack("=IIqq", DRM_VBLANK_RELATIVE, 1, 0, 0))
@@ -228,8 +248,13 @@ def probe_timer_readiness(
     }
     reasons: list[str] = []
 
+    cs_file = _validate_no_traversal_or_symlink(clocksource_path, "clocksource_path")
+    cfg_file = _validate_no_traversal_or_symlink(config_gz_path, "config_gz_path")
+
     try:
         res_s = clock_getres_fn(time.CLOCK_MONOTONIC)
+        if not isinstance(res_s, (int, float)) or not math.isfinite(res_s):
+            raise ValueError(f"non-finite clock_getres value: {res_s!r}")
         res_ns = int(round(res_s * 1e9))
         result["clock_res_ns"] = res_ns
         if res_ns <= 0 or res_ns > MAX_CLOCK_RES_NS:
@@ -237,9 +262,9 @@ def probe_timer_readiness(
     except OSError as exc:
         reasons.append(f"clock_getres_err={exc.errno}")
 
-    cs_file = Path(clocksource_path)
     try:
-        cs = cs_file.read_text(encoding="utf-8").strip()
+        with open(cs_file, "rb") as fh:
+            cs = fh.read(MAX_CLOCKSOURCE_BYTES).decode("utf-8", errors="replace").strip()
         result["clocksource"] = cs or "empty"
         if not cs or cs == "jiffies":
             reasons.append(f"clocksource={result['clocksource']}")
@@ -247,12 +272,13 @@ def probe_timer_readiness(
         result["clocksource"] = "missing"
         reasons.append("clocksource=missing")
 
-    cfg_file = Path(config_gz_path)
     if cfg_file.is_file():
         try:
             with gzip.open(cfg_file, "rt", encoding="utf-8", errors="replace") as fh:
                 found = False
-                for line in fh:
+                for idx, line in enumerate(fh):
+                    if idx >= MAX_CONFIG_GZ_LINES:
+                        break
                     if line.strip() == "CONFIG_HIGH_RES_TIMERS=y":
                         found = True
                         break
@@ -280,10 +306,12 @@ def probe_frame_pacing(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Run a short monotonic deadline pacing loop and record frame-interval statistics."""
+    if isinstance(frames, bool) or not isinstance(frames, int) or frames < 0 or frames > MAX_FRAMES:
+        raise ValueError(f"frames out of bounds (0..{MAX_FRAMES}): {frames!r}")
     if frames < 3:
         frames = 3
-    if target_fps <= 0.0:
-        raise ValueError("target_fps must be positive")
+    if isinstance(target_fps, bool) or not isinstance(target_fps, (int, float)) or not math.isfinite(target_fps) or target_fps <= 0.0 or target_fps > MAX_TARGET_FPS:
+        raise ValueError(f"target_fps must be finite and in (0, {MAX_TARGET_FPS}]: {target_fps!r}")
 
     period_ns = int(round(1e9 / target_fps))
     timestamps: list[int] = []
@@ -439,6 +467,8 @@ def format_graphics_lines(report: dict[str, Any]) -> list[str]:
 
 def detect_drm_driver(card_name: str = "card0") -> str:
     """Read DRM driver name from /sys/class/drm/<card>/device/driver or uevent."""
+    if not card_name or "/" in card_name or "\x00" in card_name or card_name in (".", "..") or ".." in card_name:
+        return "unknown"
     base = Path("/sys/class/drm") / card_name / "device"
     drv_link = base / "driver"
     if drv_link.is_symlink():
@@ -478,15 +508,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON report instead of WCOS-GRAPHICS lines")
     args = parser.parse_args(argv)
 
-    driver = args.driver or detect_drm_driver(Path(args.card).name)
-    report = run_probe(
-        card_path=args.card,
-        driver=driver,
-        frames=args.frames,
-        target_fps=args.target_fps,
-        strict_60fps=args.strict_60fps,
-        require_hw_vblank=args.require_hw_vblank,
-    )
+    try:
+        _validate_no_traversal_or_symlink(args.card, "card_path")
+        driver = args.driver or detect_drm_driver(Path(args.card).name)
+        report = run_probe(
+            card_path=args.card,
+            driver=driver,
+            frames=args.frames,
+            target_fps=args.target_fps,
+            strict_60fps=args.strict_60fps,
+            require_hw_vblank=args.require_hw_vblank,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -49,6 +50,8 @@ UUID_RE = re.compile(
 MAC_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
+IPV6_RE = re.compile(r"(?<![0-9a-fA-F:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,5})?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?)(?![0-9a-fA-F:])")
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
 LINUX_HOME_RE = re.compile(r"/home/[^/\s\"']+")
 MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
@@ -82,6 +85,7 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = MAC_RE.sub("<mac>", out)
     out = EMAIL_RE.sub("<email>", out)
     out = IPV4_RE.sub("<ip>", out)
+    out = IPV6_RE.sub("<ip>", out)
     out = SERIAL_KV_RE.sub(r"\1\2<redacted>", out)
     out = LINUX_HOME_RE.sub("/home/<user>", out)
     out = MACOS_HOME_RE.sub("/Users/<user>", out)
@@ -136,12 +140,49 @@ def _collect_local_identity_tokens(extra_redact: list[str] | None = None) -> tup
     return tuple(uniq)
 
 
+def _strict_json_loads(raw: str, label: str) -> Any:
+    def _no_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key {k!r} in {label}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"non-standard JSON constant {tok!r} in {label}")
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
 def _read_firmware_manifest_summary(manifest_path: Path | None) -> dict[str, Any]:
-    if manifest_path is None or manifest_path.is_symlink() or not manifest_path.is_file():
+    if manifest_path is None:
         return {"present": False}
     try:
-        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        _check_safe_out_path(manifest_path)
+    except (ValueError, OSError) as exc:
+        return {"present": False, "error": str(exc)}
+    if not manifest_path.is_file():
+        return {"present": False}
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(str(manifest_path), flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return {"present": False, "error": "manifest is not a regular file"}
+            if st.st_size > MAX_MANIFEST_BYTES:
+                return {"present": False, "error": "manifest exceeds 16 MiB size cap"}
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                data = fh.read(MAX_MANIFEST_BYTES + 1)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        if len(data) > MAX_MANIFEST_BYTES:
+            return {"present": False, "error": "manifest exceeds 16 MiB size cap"}
+        doc = _strict_json_loads(data.decode("utf-8"), "firmware_manifest")
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
         return {"present": False, "error": str(exc)}
     if not isinstance(doc, dict):
         return {"present": False, "error": "manifest is not a JSON object"}
@@ -161,14 +202,19 @@ def _check_safe_out_path(path: Path) -> None:
     raw = str(path)
     if "\x00" in raw or not raw.strip():
         raise ValueError("output path is empty or contains null byte")
+    if ".." in path.parts:
+        raise ValueError(f"path traversal refused: {raw}")
     for prefix in UNSAFE_OUT_PREFIXES:
         if raw == prefix or raw.startswith(prefix + "/"):
             raise ValueError(f"unsafe output path refused: {raw}")
     if path.is_symlink():
         raise ValueError(f"symlink output path refused: {raw}")
     parent = path.parent
-    if parent.is_symlink():
-        raise ValueError(f"symlink parent directory refused: {parent}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"symlink ancestor directory refused: {ancestor}")
     parent_raw = str(parent)
     for prefix in UNSAFE_OUT_PREFIXES:
         if parent_raw == prefix or parent_raw.startswith(prefix + "/"):
@@ -320,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
+        if args.out is not None:
+            _check_safe_out_path(args.out)
         report = collect_hw_report(
             sysfs_dir=args.sysfs,
             proc_dir=args.proc,

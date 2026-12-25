@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -58,18 +59,66 @@ class SlotInfo:
 
 
 FORBIDDEN_PATH_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_STATE_BYTES = 1 * 1024 * 1024
+MAX_CONF_BYTES = 256 * 1024
 
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"refusing empty or NUL path for {label}")
+    if ".." in path.parts:
+        raise ValueError(f"refusing path traversal for {label}: {path}")
     if path.is_symlink():
         raise ValueError(f"refusing symlink for {label}: {path}")
-    if path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked parent for {label}: {path.parent}")
+    for ancestor in path.parents:
+        if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"refusing symlinked ancestor for {label}: {ancestor}")
     for candidate in (raw, str(path.resolve(strict=False)), str(path.parent.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
                 raise ValueError(f"refusing system path for {label}: {path}")
+
+
+def _read_regular_text(path: pathlib.Path, label: str, max_bytes: int = MAX_CONF_BYTES) -> str:
+    _assert_safe_path(path, label=label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise ValueError(f"cannot safely open {label} {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular {label}: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds size cap ({max_bytes} bytes): {path}")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(data) > max_bytes:
+        raise ValueError(f"{label} exceeds size cap ({max_bytes} bytes): {path}")
+    return data.decode("utf-8")
+
+
+def _strict_json_loads(raw: str, label: str) -> object:
+    def _no_dup(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key {k!r} in {label}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> None:
+        raise ValueError(f"non-standard JSON constant {tok!r} in {label}")
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_reject_const)
 
 
 def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
@@ -81,7 +130,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
     tmp_path: pathlib.Path | None = None
     fd = -1
     for attempt in range(32):
-        candidate = path.parent / f".wcos-ab-{os.getpid()}-{attempt}.tmp"
+        candidate = path.parent / f".wcos-ab-{os.getpid()}-{secrets.token_hex(6)}-{attempt}.tmp"
         try:
             fd = os.open(str(candidate), flags, mode)
             tmp_path = candidate
@@ -108,7 +157,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
 
 def _parse_bls(path: pathlib.Path) -> dict[str, str]:
     fields: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in _read_regular_text(path, "bls_entry", MAX_CONF_BYTES).splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -124,7 +173,7 @@ def _read_loader_default(esp_dir: pathlib.Path) -> str | None:
         raise ValueError(f"refusing symlinked loader.conf: {loader_conf}")
     if not loader_conf.is_file():
         return None
-    for raw in loader_conf.read_text(encoding="utf-8").splitlines():
+    for raw in _read_regular_text(loader_conf, "loader.conf", MAX_CONF_BYTES).splitlines():
         line = raw.strip()
         if line.startswith("default "):
             return line.split(None, 1)[1].strip()
@@ -263,15 +312,19 @@ def _read_state(state_file: pathlib.Path | None) -> dict | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"refusing non-regular state_file: {state_file}")
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        if st.st_size > MAX_STATE_BYTES:
+            raise ValueError(f"state_file exceeds 1 MiB size cap ({state_file})")
+        with os.fdopen(fd, "rb") as fh:
             fd = -1
-            raw = fh.read()
+            data = fh.read(MAX_STATE_BYTES + 1)
     finally:
         if fd >= 0:
             os.close(fd)
+    if len(data) > MAX_STATE_BYTES:
+        raise ValueError(f"state_file exceeds 1 MiB size cap ({state_file})")
     try:
-        parsed = json.loads(raw)
-    except ValueError as exc:
+        parsed = _strict_json_loads(data.decode("utf-8"), f"state_file ({state_file})")
+    except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError(f"corrupted or truncated state_file JSON ({state_file}): {exc}") from exc
     if not isinstance(parsed, dict):
         raise ValueError(f"state_file JSON must be an object ({state_file})")
@@ -395,6 +448,7 @@ def arm_rollback(
     explicit_slot: str | None = None,
     dry_run: bool = False,
 ) -> tuple[bool, dict]:
+    _assert_safe_path(state_file, label="state_file")
     status = build_status(esp_dir, cmdline=cmdline, explicit_slot=explicit_slot, state_file=state_file)
     if not status["rollback_available"]:
         return False, {

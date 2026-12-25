@@ -8,12 +8,103 @@ the broker lets only root read the status, and with a wrong one it lets the wron
 
 Usage: set_status_gids.py ROOTFS   (as root, after systemd-sysusers and install-security.sh)
 """
+from __future__ import annotations
+
 import json
 import os
+import secrets
+import stat
 import sys
+from pathlib import Path
 
 GROUP = "wcos-users"
 APP = "wcos-app"      # Windows apps run as this account; it must not be able to read the status
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_FILE_BYTES = 1 * 1024 * 1024
+
+
+def _assert_safe_path(path: Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError(f"{label} is empty or contains NUL")
+    if ".." in path.parts:
+        raise ValueError(f"path traversal refused for {label}: {raw}")
+    if path.is_symlink():
+        raise ValueError(f"symlink refused for {label}: {raw}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"symlinked ancestor refused for {label}: {ancestor}")
+    for candidate in (raw, str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                raise ValueError(f"forbidden system path refused for {label}: {raw}")
+
+
+def _read_regular_text(path: Path, label: str, max_bytes: int = MAX_FILE_BYTES) -> str:
+    _assert_safe_path(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"non-regular file refused for {label}: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds size cap ({max_bytes} bytes)")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(data) > max_bytes:
+        raise ValueError(f"{label} exceeds size cap ({max_bytes} bytes)")
+    return data.decode("utf-8")
+
+
+def _strict_json_loads(raw: str, label: str) -> object:
+    def _no_dup(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key {k!r} in {label}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> None:
+        raise ValueError(f"non-standard JSON constant {tok!r} in {label}")
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
+def _write_atomic_text(path: Path, payload: str, mode: int = 0o644) -> None:
+    _assert_safe_path(path, "broker.json")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    tmp_path = path.parent / f".set-status-gids.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(str(tmp_path), flags, mode)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp_path), str(path))
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def group_id(group_text, passwd_text):
@@ -29,6 +120,8 @@ def group_id(group_text, passwd_text):
     if [r[0] for r in rows if r[2] == number] != [GROUP]:
         raise ValueError(f"another group shares number {number}")
     app = [x.split(":") for x in passwd_text.splitlines() if x.startswith(APP + ":")]
+    if any(len(r) < 4 for r in app):
+        raise ValueError(f"etc/passwd has a malformed {APP} line")
     if APP in members or any(r[3] == number for r in app):
         raise ValueError(f"{APP} is in {GROUP}")
     return int(number)
@@ -38,20 +131,22 @@ def main(argv):
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
-    root = argv[0]
-    path = os.path.join(root, "etc/wcos/security/broker.json")
+    root = Path(argv[0])
+    broker_path = root / "etc" / "wcos" / "security" / "broker.json"
+    group_path = root / "etc" / "group"
+    passwd_path = root / "etc" / "passwd"
     try:
-        with open(os.path.join(root, "etc/group"), encoding="utf-8") as g, \
-                open(os.path.join(root, "etc/passwd"), encoding="utf-8") as p:
-            gid = group_id(g.read(), p.read())
-        with open(path, encoding="utf-8") as f:
-            config = json.load(f)
+        _assert_safe_path(root, "rootfs")
+        group_text = _read_regular_text(group_path, "etc/group")
+        passwd_text = _read_regular_text(passwd_path, "etc/passwd")
+        gid = group_id(group_text, passwd_text)
+        broker_raw = _read_regular_text(broker_path, "broker.json")
+        config = _strict_json_loads(broker_raw, "broker.json")
         if not isinstance(config, dict):
             raise ValueError("broker.json isn't a JSON object")
         config["status_gids"] = [gid]
-        with open(path, "w", encoding="utf-8") as f:   # in place: keeps root:root 0644
-            f.write(json.dumps(config, indent=2) + "\n")
-    except (OSError, ValueError) as e:
+        _write_atomic_text(broker_path, json.dumps(config, indent=2) + "\n", mode=0o644)
+    except (OSError, ValueError, UnicodeDecodeError) as e:
         print(f"error: can't set status_gids: {e}", file=sys.stderr)
         return 1
     print(f"status_gids: {GROUP} is {gid}")
