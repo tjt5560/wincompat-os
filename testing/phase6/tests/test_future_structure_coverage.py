@@ -82,6 +82,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.compat-cli-triage-bundle-unit",
         "compat.tester-bundle-out-of-tree-triage-unit",
         "compat.multi-tester-feedback-batch-contract-unit",
+        "compat.apps.setup-controller-metadata-and-gate-boundary-contract-unit",
+        "compat.apps.triage-bundle-and-feedback-boundary-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
@@ -179,6 +181,9 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.apps.system-check-unit",
         "security.system-check-unit",
         "kernel.systemd-image.system-check-contract-unit",
+        "security.behavioural-event-consumer-and-worker-boundary-contract-unit",
+        "security.sharing-session-and-sandbox-boundary-contract-unit",
+        "kernel.systemd-image.ab-rollback-hw-report-gids-and-gpu-probe-boundary-contract-unit",
     ),
     "3. Consistency and muscle memory": (
         "compat.launcher.runtime-blocker-preflight-unit",
@@ -251,6 +256,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.process-isolation-dismissable-hints-unit",
         "testing.phase6.installer-progressive-disclosure-errors-unit",
         "shell.native.system-check-ui-and-launcher-contract-unit",
+        "shell.native.launch-install-handoff-controller-and-search-boundary-contract-unit",
     ),
     "6. Long-term maintainability": (
         "testing.phase6.exits-unit",

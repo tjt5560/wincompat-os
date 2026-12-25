@@ -76,18 +76,21 @@ class WcosSystemCheckE2EContractTest(unittest.TestCase):
             dmesg_file = root / "dmesg.log"
             synthetic_pii = (
                 "192.0.2.42",
+                "2001:db8::cafe:1",
                 "fe80::cafe:1",
                 "aa:bb:cc:dd:ee:ff",
                 "12345678-1234-5678-1234-567812345678",
                 "tester@example.invalid",
+                "SN-TEST-987654",
+                "/home/alice/secret",
             )
             dmesg_file.write_text(
                 "\n".join(
                     [
                         "[    1.100] amdgpu 0000:03:00.0: Direct firmware load failed for amdgpu/test.bin",
                         "[    1.200] iwlwifi 0000:04:00.0: addr 192.0.2.42 mac aa:bb:cc:dd:ee:ff",
-                        "[    1.300] r8169: ipv6 fe80::cafe:1 uuid 12345678-1234-5678-1234-567812345678",
-                        "[    1.400] usb 1-1: contact tester@example.invalid",
+                        "[    1.300] r8169: ipv6 2001:db8::cafe:1 link fe80::cafe:1 uuid 12345678-1234-5678-1234-567812345678",
+                        "[    1.400] usb 1-1: serial=SN-TEST-987654 contact tester@example.invalid path=/home/alice/secret",
                     ]
                 )
                 + "\n",

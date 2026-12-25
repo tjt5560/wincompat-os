@@ -4545,3 +4545,63 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "bash"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only behavioural CLI, rules, event consumer & engine worker boundary contract tests (security/scanner-proto/tests/test_behavioural_event_consumer_and_worker_boundary_contract.py).
+[[test]]
+name = "security.behavioural-event-consumer-and-worker-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_behavioural_event_consumer_and_worker_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only nearby-drop, phone-link, guest-session & disposable-sandbox boundary contract tests (security/scanner-proto/tests/test_sharing_session_and_sandbox_boundary_contract.py).
+[[test]]
+name = "security.sharing-session-and-sandbox-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_sharing_session_and_sandbox_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only setup-manifest, controller-launch, desktop-metadata & compat-gate boundary contract tests (compat/apps/tests/test_setup_controller_metadata_and_gate_boundary_contract.py).
+[[test]]
+name = "compat.apps.setup-controller-metadata-and-gate-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_setup_controller_metadata_and_gate_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only triage, feedback & tester-bundle boundary contract tests (compat/apps/tests/test_triage_bundle_and_feedback_boundary_contract.py).
+[[test]]
+name = "compat.apps.triage-bundle-and-feedback-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_triage_bundle_and_feedback_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only launch, install-handoff, controller & search-provider boundary contract tests (shell/native/tests/test_launch_install_handoff_controller_and_search_boundary_contract.py).
+[[test]]
+name = "shell.native.launch-install-handoff-controller-and-search-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_launch_install_handoff_controller_and_search_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only A/B rollback, hw-report, status-gids & gpu-timing-probe boundary contract tests (kernel/systemd-image/tests/test_ab_rollback_hw_report_gids_and_gpu_probe_boundary_contract.py).
+[[test]]
+name = "kernel.systemd-image.ab-rollback-hw-report-gids-and-gpu-probe-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_ab_rollback_hw_report_gids_and_gpu_probe_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
