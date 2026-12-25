@@ -51,11 +51,26 @@ static void on_first_frame(GdkFrameClock *fc, gpointer data) {
     g_signal_handlers_disconnect_by_func(fc, on_first_frame, data);
 }
 
+static gboolean valid_env_token(const char *s, size_t max_len) {
+    if (!s || !*s) return FALSE;
+    size_t n = 0;
+    for (; s[n] != '\0'; n++) {
+        unsigned char c = (unsigned char)s[n];
+        if (c < 0x20 || c == 0x7F) return FALSE;
+        if (n >= max_len) return FALSE;
+    }
+    return TRUE;
+}
+
 static void update_clock(void) {
     const char *fixed = g_getenv("WCOS_SPIKE_TIME");
-    if (fixed && *fixed) { gtk_label_set_text(GTK_LABEL(clock_label), fixed); return; }
-    time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
-    char buf[8]; strftime(buf, sizeof buf, "%H:%M", &tm);
+    if (valid_env_token(fixed, 32)) { gtk_label_set_text(GTK_LABEL(clock_label), fixed); return; }
+    time_t t = time(NULL);
+    struct tm tm;
+    char buf[16];
+    if (!localtime_r(&t, &tm) || strftime(buf, sizeof buf, "%H:%M", &tm) == 0) {
+        g_strlcpy(buf, "--:--", sizeof buf);
+    }
     gtk_label_set_text(GTK_LABEL(clock_label), buf);
 }
 static gboolean clock_tick(gpointer d) { (void)d; update_clock(); return G_SOURCE_CONTINUE; }
@@ -74,9 +89,14 @@ static gint64 search_t0 = 0;
 static void on_search_changed(GtkEditable *e, gpointer d) {
     (void)d;
     search_t0 = mono_ns();
-    char *q = g_utf8_strdown(gtk_editable_get_text(e), -1);
-    g_strlcpy(query, q, sizeof query);
-    g_free(q);
+    const char *raw = gtk_editable_get_text(e);
+    char *q = g_utf8_strdown(raw ? raw : "", -1);
+    if (q) {
+        g_strlcpy(query, q, sizeof query);
+        g_free(q);
+    } else {
+        query[0] = '\0';
+    }
     gtk_filter_changed(GTK_FILTER(filter), GTK_FILTER_CHANGE_DIFFERENT);
 }
 
@@ -241,14 +261,30 @@ static void activate(GtkApplication *app, gpointer d) {
 }
 
 int main(int argc, char **argv) {
+    if (argc <= 0 || !argv) {
+        fprintf(stderr, "spike-gtk: invalid argv\n");
+        return 2;
+    }
     rtl = g_getenv("WCOS_SPIKE_RTL") != NULL;
     scroll_bench = g_getenv("WCOS_SPIKE_SCROLL") != NULL;
     const char *e = g_getenv("WCOS_SPIKE_EDGE");
-    if (g_strcmp0(e, "top") == 0) edge = GTK_LAYER_SHELL_EDGE_TOP;
-    else if (g_strcmp0(e, "left") == 0) edge = GTK_LAYER_SHELL_EDGE_LEFT;
-    else if (g_strcmp0(e, "right") == 0) edge = GTK_LAYER_SHELL_EDGE_RIGHT;
+    if (e && *e) {
+        if (!valid_env_token(e, 16)) {
+            fprintf(stderr, "spike-gtk: invalid WCOS_SPIKE_EDGE\n");
+            return 2;
+        }
+        if (g_strcmp0(e, "bottom") == 0) edge = GTK_LAYER_SHELL_EDGE_BOTTOM;
+        else if (g_strcmp0(e, "top") == 0) edge = GTK_LAYER_SHELL_EDGE_TOP;
+        else if (g_strcmp0(e, "left") == 0) edge = GTK_LAYER_SHELL_EDGE_LEFT;
+        else if (g_strcmp0(e, "right") == 0) edge = GTK_LAYER_SHELL_EDGE_RIGHT;
+        else {
+            fprintf(stderr, "spike-gtk: unknown WCOS_SPIKE_EDGE\n");
+            return 2;
+        }
+    }
     fill_model();
     GtkApplication *app = gtk_application_new("org.wcos.spike.gtk", G_APPLICATION_NON_UNIQUE);
+    if (!app) return 1;
     g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
     int rc = g_application_run(G_APPLICATION(app), argc, argv);
     g_object_unref(app);

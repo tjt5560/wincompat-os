@@ -7,7 +7,17 @@ A metric that was not measured is "untested": it scores 0 points and is listed a
 """
 from __future__ import annotations
 
+import argparse
+import json
 import math
+import os
+import stat
+import sys
+
+MAX_NAME_BYTES = 128
+MAX_PATH_BYTES = 4096
+MAX_JSON_BYTES = 16 * 1024 * 1024
+_VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 WEIGHTS = {
     "C1": 13, "C2": 13, "C3": 4, "C4": 8, "C5": 11, "C6": 6, "C7": 8,
@@ -33,17 +43,119 @@ BANDS = {
 }
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _as_finite_number(value, label: str = "value") -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{label} must be finite")
+    return fval
+
+
+def _is_virtual_fs_path(path: str) -> bool:
+    norm = os.path.normpath(path)
+    return any(norm == pfx or norm.startswith(pfx + "/") for pfx in _VIRTUAL_FS_PREFIXES)
+
+
+def _has_symlink_component(path: str) -> bool:
+    norm = os.path.normpath(path)
+    if norm in ("", "."):
+        return False
+    cur = "/" if norm.startswith("/") else ""
+    for part in [seg for seg in norm.split("/") if seg]:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    return False
+
+
+def _validate_safe_file_path(raw: str, label: str = "path") -> str:
+    if not isinstance(raw, str) or not raw or not raw.strip():
+        raise ValueError(f"{label} must not be empty")
+    if len(raw.encode("utf-8", errors="surrogateescape")) > MAX_PATH_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_PATH_BYTES} bytes")
+    if _has_control_chars(raw):
+        raise ValueError(f"{label} contains forbidden control characters")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label} must not contain '..' traversal")
+    if _is_virtual_fs_path(raw):
+        raise ValueError(f"{label} must not target /dev, /proc, or /sys")
+    if _has_symlink_component(raw):
+        raise ValueError(f"{label} must not be or traverse a symlink")
+    return raw
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_non_finite(token: str) -> None:
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def _strict_json_loads(raw_text: str):
+    return json.loads(
+        raw_text,
+        object_pairs_hook=_no_duplicate_keys,
+        parse_constant=_reject_non_finite,
+    )
+
+
+def _read_regular_text(path: str, max_bytes: int = MAX_JSON_BYTES) -> str:
+    safe_path = _validate_safe_file_path(path, "input path")
+    flags = os.O_RDONLY
+    for attr in ("O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_NOCTTY"):
+        flags |= getattr(os, attr, 0)
+    fd = os.open(safe_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {safe_path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+        chunks = []
+        total = 0
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+                chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
+
+
 def band_points(crit: str, value):
     if value is None:
         return 0
+    num = _as_finite_number(value, crit)
+    if num < 0.0:
+        return 0
     for threshold, pts in BANDS[crit]:
-        if value <= threshold:
+        if num <= threshold:
             return pts
     return 0
 
 
 def median(values):
-    vals = sorted(v for v in values if v is not None)
+    vals = sorted(_as_finite_number(v, "median value") for v in values if v is not None)
     if not vals:
         return None
     n = len(vals)
@@ -53,7 +165,7 @@ def median(values):
 
 def p95(values):
     """Nearest-rank 95th percentile."""
-    vals = sorted(v for v in values if v is not None)
+    vals = sorted(_as_finite_number(v, "p95 value") for v in values if v is not None)
     if not vals:
         return None
     rank = max(1, math.ceil(0.95 * len(vals)))
@@ -61,7 +173,7 @@ def p95(values):
 
 
 def summary(values):
-    vals = [v for v in values if v is not None]
+    vals = [_as_finite_number(v, "summary value") for v in values if v is not None]
     return {"n": len(vals), "median": median(vals), "p95": p95(vals),
             "min": min(vals) if vals else None, "max": max(vals) if vals else None}
 
@@ -69,13 +181,16 @@ def summary(values):
 def share_points(share):
     if share is None:
         return 0
-    return int(round(10 * max(0.0, min(1.0, share))))
+    num = _as_finite_number(share, "share")
+    return int(round(10 * max(0.0, min(1.0, num))))
 
 
 def criterion_points(crit: str, m: dict):
     """Points (0-10) for one criterion from the candidate's metrics dict.
 
     Returns (points, tested)."""
+    if not isinstance(m, dict):
+        raise ValueError("metrics must be a dict")
     if crit in BANDS:
         key = {"C1": "startup_ms_median", "C2": "pss_mib_median", "C3": "rss_mib_median",
                "C4": "idle_cpu_pct_median", "C5": "frame_p95_ms", "C6": "search_p95_ms",
@@ -92,16 +207,34 @@ def criterion_points(crit: str, m: dict):
         v = m.get(key)
         if v is None:
             return 0, False
-        return max(0, min(10, v)), True
+        num = _as_finite_number(v, key)
+        return max(0, min(10, num)), True
     raise KeyError(crit)
 
 
 def gate_status(gates: dict) -> dict:
     """Each gate is True (pass), False (fail) or None (untested)."""
-    return {g: gates.get(g) for g in GATES}
+    if not isinstance(gates, dict):
+        raise ValueError("gates must be a dict")
+    out = {}
+    for g in GATES:
+        val = gates.get(g)
+        if val is not None and not isinstance(val, bool):
+            raise ValueError(f"gate {g} must be True, False, or None")
+        out[g] = val
+    return out
 
 
 def score_candidate(name: str, metrics: dict, gates: dict) -> dict:
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or len(name.encode("utf-8", errors="surrogateescape")) > MAX_NAME_BYTES
+        or _has_control_chars(name)
+    ):
+        raise ValueError("candidate name must be non-empty, <= 128 bytes, with no control characters")
+    if not isinstance(metrics, dict):
+        raise ValueError("metrics must be a dict")
     crits = {}
     gaps = []
     total = 0.0
@@ -116,15 +249,27 @@ def score_candidate(name: str, metrics: dict, gates: dict) -> dict:
     failed = [g for g, v in gs.items() if v is False]
     untested = [g for g, v in gs.items() if v is None]
     a11y = sum(crits[c]["points"] for c in ("C7", "C8", "C9"))
+    pss = metrics.get("pss_mib_median")
+    if pss is not None:
+        pss = _as_finite_number(pss, "pss_mib_median")
     return {"candidate": name, "criteria": crits, "weighted_total": round(total, 2),
             "gates": gs, "gates_failed": failed, "gates_untested": untested,
             "eligible": not failed and not untested, "untested_criteria": gaps,
-            "accessibility_subtotal": a11y, "pss_mib_median": metrics.get("pss_mib_median")}
+            "accessibility_subtotal": a11y, "pss_mib_median": pss}
 
 
 def rank(results: list) -> dict:
     """Rank eligible candidates. Ties within 3 weighted points: higher accessibility
     subtotal (C7+C8+C9), then lower PSS (RUBRIC.md section 4)."""
+    if not isinstance(results, list):
+        raise ValueError("results must be a list")
+    for r in results:
+        if not isinstance(r, dict):
+            raise ValueError("each result must be a dict")
+        _as_finite_number(r["weighted_total"], "weighted_total")
+        _as_finite_number(r["accessibility_subtotal"], "accessibility_subtotal")
+        if r.get("pss_mib_median") is not None:
+            _as_finite_number(r["pss_mib_median"], "pss_mib_median")
     eligible = [r for r in results if r["eligible"]]
     eligible.sort(key=lambda r: -r["weighted_total"])
     if len(eligible) >= 2 and eligible[0]["weighted_total"] - eligible[1]["weighted_total"] <= 3:
@@ -136,3 +281,23 @@ def rank(results: list) -> dict:
     return {"order": [r["candidate"] for r in eligible],
             "ineligible": {r["candidate"]: {"failed": r["gates_failed"], "untested": r["gates_untested"]}
                            for r in results if not r["eligible"]}}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Score a candidate metrics JSON file using the ADR-0003 rubric.")
+    ap.add_argument("--score-json", required=True, type=str, help="path to a JSON object with candidate, metrics, gates")
+    args = ap.parse_args(argv)
+    try:
+        doc = _strict_json_loads(_read_regular_text(args.score_json))
+        if not isinstance(doc, dict):
+            raise ValueError("input JSON must be an object")
+        scored = score_candidate(doc.get("candidate", ""), doc.get("metrics", {}), doc.get("gates", {}))
+        print(json.dumps(scored, indent=1, allow_nan=False))
+        return 0
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

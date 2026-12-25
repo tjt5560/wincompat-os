@@ -6,20 +6,120 @@
 # Starts the restricted display for Windows apps (DN-0003), then the shell. A crashed shell is started again.
 # After more than MAX_CRASHES crashes within WINDOW seconds this script gives up with exit 1. When it ends, for
 # any reason, labwc ends too and systemd starts the whole session again (DN-0002). Exit 0: the shell ended normally.
-SHELL_CMD=${WCOS_SHELL_CMD:-/usr/libexec/wcos/wcos-shell}
+set -eu
+if (set -o pipefail) 2>/dev/null; then
+    set -o pipefail
+fi
+IFS="$(printf '\n\t')"
+umask 077
+
+say() { printf 'wcos-desktop-session: %s\n' "$*" >&2; }
+now() {
+    IFS=' ' read -r up _ < /proc/uptime
+    printf '%s\n' "${up%%.*}"
+}
+
+if [ "$#" -ne 0 ]; then
+    say "unexpected CLI arguments"
+    exit 2
+fi
+
+has_cntrl() {
+    case "$1" in
+        *[[:cntrl:]]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+validate_safe_path() {
+    _name="$1"
+    _val="$2"
+    _kind="$3" # "file" | "dir" | "any"
+    if [ -z "$_val" ]; then
+        say "$_name must not be empty"
+        exit 2
+    fi
+    if has_cntrl "$_val"; then
+        say "$_name contains control characters"
+        exit 2
+    fi
+    case "$_val" in
+        /*) ;;
+        *)
+            say "$_name must be an absolute path"
+            exit 2
+            ;;
+    esac
+    case "/$_val/" in
+        */../*)
+            say "$_name must not contain parent traversal"
+            exit 2
+            ;;
+    esac
+    case "$_val" in
+        /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+            say "$_name points into virtual filesystem"
+            exit 2
+            ;;
+    esac
+    _cur="$_val"
+    while [ "$_cur" != "/" ] && [ -n "$_cur" ]; do
+        if [ -L "$_cur" ]; then
+            say "$_name must not traverse symlinks ($_cur)"
+            exit 2
+        fi
+        _parent="${_cur%/*}"
+        [ -z "$_parent" ] && _parent="/"
+        [ "$_parent" = "$_cur" ] && break
+        _cur="$_parent"
+    done
+    if [ "$_kind" = "file" ]; then
+        if [ -e "$_val" ] && { [ ! -f "$_val" ] || [ -d "$_val" ]; }; then
+            say "$_name must be a regular file"
+            exit 2
+        fi
+    elif [ "$_kind" = "dir" ]; then
+        if [ -e "$_val" ] && [ ! -d "$_val" ]; then
+            say "$_name must be a directory"
+            exit 2
+        fi
+    fi
+}
+
 APP_DISPLAY_CMD=${WCOS_APP_DISPLAY_CMD:-/usr/libexec/wcos/wcos-app-display}
+SHELL_CMD=${WCOS_SHELL_CMD:-/usr/libexec/wcos/wcos-shell}
 MAX_CRASHES=3
 WINDOW=60
 
-say() { echo "wcos-desktop-session: $*" >&2; }
-now() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
-
 # labwc sets DISPLAY for Xwayland. Nothing of ours uses X11, so nothing inherits it.
 unset DISPLAY XAUTHORITY
-if [ -z "$WAYLAND_DISPLAY" ]; then
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
     say "WAYLAND_DISPLAY isn't set; this must be started by labwc"
     exit 1
 fi
+if has_cntrl "$WAYLAND_DISPLAY"; then
+    say "WAYLAND_DISPLAY contains control characters"
+    exit 2
+fi
+case "$WAYLAND_DISPLAY" in
+    *../*|*/..|..|*/../*)
+        say "WAYLAND_DISPLAY must not contain parent traversal"
+        exit 2
+        ;;
+    /*)
+        validate_safe_path "WAYLAND_DISPLAY" "$WAYLAND_DISPLAY" "any"
+        ;;
+    */*)
+        say "WAYLAND_DISPLAY must be a socket name or absolute path"
+        exit 2
+        ;;
+esac
+
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    validate_safe_path "XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR" "dir"
+fi
+validate_safe_path "WCOS_APP_DISPLAY_CMD" "$APP_DISPLAY_CMD" "file"
+validate_safe_path "WCOS_SHELL_CMD" "$SHELL_CMD" "file"
 
 orig_ppid=$PPID
 case "$WAYLAND_DISPLAY" in
@@ -38,20 +138,29 @@ fi
 compositor_alive() {
     [ -n "$orig_ppid" ] || return 1
     kill -0 "$orig_ppid" 2>/dev/null || return 1
+    _old_ifs="$IFS"
+    IFS=' '
     if [ -r "/proc/$$/stat" ]; then
-        stat_rest=$(cat "/proc/$$/stat" 2>/dev/null) || return 1
+        stat_rest=$(cat "/proc/$$/stat" 2>/dev/null) || { IFS="$_old_ifs"; return 1; }
         stat_rest=${stat_rest##*) }
         # shellcheck disable=SC2086
         set -- $stat_rest
-        [ "$2" = "$orig_ppid" ] || return 1
+        if [ "${2:-}" != "$orig_ppid" ]; then
+            IFS="$_old_ifs"
+            return 1
+        fi
     fi
     if [ -r "/proc/$orig_ppid/stat" ]; then
-        pstat=$(cat "/proc/$orig_ppid/stat" 2>/dev/null) || return 1
+        pstat=$(cat "/proc/$orig_ppid/stat" 2>/dev/null) || { IFS="$_old_ifs"; return 1; }
         pstat=${pstat##*) }
         # shellcheck disable=SC2086
         set -- $pstat
-        [ "$1" != "Z" ] && [ "$1" != "X" ] || return 1
+        if [ "${1:-}" = "Z" ] || [ "${1:-}" = "X" ]; then
+            IFS="$_old_ifs"
+            return 1
+        fi
     fi
+    IFS="$_old_ifs"
     if [ -n "$orig_sock_id" ]; then
         [ -S "$wayland_sock" ] || return 1
         cur_sock_id=$(stat -c '%d:%i:%y:%z' "$wayland_sock" 2>/dev/null) || return 1
@@ -65,7 +174,9 @@ shell=''
 sleeper=''
 stop() {
     trap - EXIT TERM INT HUP
-    for p in $shell $app_display $sleeper; do kill "$p" 2>/dev/null; done
+    for p in "$shell" "$app_display" "$sleeper"; do
+        [ -n "$p" ] && kill "$p" 2>/dev/null || true
+    done
     exit "$1"
 }
 trap 'stop $?' EXIT
@@ -79,8 +190,8 @@ crashes=
 while :; do
     "$SHELL_CMD" </dev/null &
     shell=$!
-    wait "$shell"
-    rc=$?
+    rc=0
+    wait "$shell" || rc=$?
     shell=
     if [ "$rc" -eq 0 ]; then
         say "the shell ended normally"
@@ -98,9 +209,12 @@ while :; do
     t=$(now)
     recent=''
     n=0
+    _old_ifs="$IFS"
+    IFS=' '
     for c in $crashes $t; do
         if [ $((t - c)) -lt "$WINDOW" ]; then recent="$recent $c"; n=$((n + 1)); fi
     done
+    IFS="$_old_ifs"
     crashes=$recent
     if [ "$n" -gt "$MAX_CRASHES" ]; then
         say "the shell crashed $n times in $WINDOW s (last status $rc); giving up"
@@ -110,7 +224,7 @@ while :; do
     # Background sleep + wait lets TERM/INT/HUP traps run immediately during backoff.
     sleep 1 &
     sleeper=$!
-    wait "$sleeper"
+    wait "$sleeper" || true
     sleeper=
     if ! compositor_alive; then
         say "labwc ended during restart delay, so the shell isn't started again"

@@ -12,6 +12,8 @@
  * - ext-foreign-toplevel-list-v1.xml: MIT (Expat-style notice), from wayland-protocols.
  * Generated gen-*.c/h come from wayland-scanner and keep those notices.
  */
+#include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -24,6 +26,7 @@
 #include "gen-wlr.h"
 
 #define MAX_TOPLEVELS 64
+#define MAX_EXT_TOPLEVELS 256
 
 struct toplevel {
     int id;
@@ -45,7 +48,14 @@ static int next_id = 1;
 static bool initial_done;
 
 static void copy(char *dst, size_t n, const char *src) {
-    snprintf(dst, n, "%s", src ? src : "");
+    if (!dst || n == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t i = 0;
+    for (; i + 1 < n && src[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)src[i];
+        dst[i] = (c < 0x20 || c == 0x7F) ? ' ' : (char)c;
+    }
+    dst[i] = '\0';
 }
 
 static struct toplevel *add_toplevel(void) {
@@ -66,7 +76,10 @@ static struct toplevel *find_wlr(struct zwlr_foreign_toplevel_handle_v1 *h) {
 static void on_global(void *data, struct wl_registry *reg, uint32_t name,
                       const char *iface, uint32_t version) {
     (void)data;
-    printf("TL GLOBAL name=%u interface=%s version=%u\n", name, iface, version);
+    if (!iface) return;
+    char safe_iface[128];
+    copy(safe_iface, sizeof safe_iface, iface);
+    printf("TL GLOBAL name=%u interface=%s version=%u\n", name, safe_iface, version);
     if (strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name) == 0) {
         uint32_t v = version < 3 ? version : 3;
         manager = wl_registry_bind(reg, name, &zwlr_foreign_toplevel_manager_v1_interface, v);
@@ -89,8 +102,10 @@ static void h_title(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const ch
     (void)d;
     struct toplevel *t = find_wlr(h);
     if (!t) return;
-    bool changed = t->listed && strcmp(t->title, title) != 0;
-    copy(t->title, sizeof t->title, title);
+    char clean_title[sizeof t->title];
+    copy(clean_title, sizeof clean_title, title);
+    bool changed = t->listed && strcmp(t->title, clean_title) != 0;
+    copy(t->title, sizeof t->title, clean_title);
     if (changed) printf("TL TITLE_CHANGE id=%d title=\"%s\"\n", t->id, t->title);
 }
 static void h_app_id(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *app_id) {
@@ -168,17 +183,26 @@ static void e_done(void *d, struct ext_foreign_toplevel_handle_v1 *h) { (void)d;
 static void e_title(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *title) {
     (void)h;
     struct toplevel *t = d;
-    printf("TL EXT_TITLE id=%d title=\"%s\"\n", t->id, title);
+    if (!t) return;
+    char safe[256];
+    copy(safe, sizeof safe, title);
+    printf("TL EXT_TITLE id=%d title=\"%s\"\n", t->id, safe);
 }
 static void e_app_id(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *app_id) {
     (void)h;
     struct toplevel *t = d;
-    printf("TL EXT_APP_ID id=%d app_id=\"%s\"\n", t->id, app_id);
+    if (!t) return;
+    char safe[128];
+    copy(safe, sizeof safe, app_id);
+    printf("TL EXT_APP_ID id=%d app_id=\"%s\"\n", t->id, safe);
 }
 static void e_identifier(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *id) {
     (void)h;
     struct toplevel *t = d;
-    printf("TL EXT_IDENTIFIER id=%d identifier=%s\n", t->id, id);
+    if (!t) return;
+    char safe[128];
+    copy(safe, sizeof safe, id);
+    printf("TL EXT_IDENTIFIER id=%d identifier=%s\n", t->id, safe);
 }
 static const struct ext_foreign_toplevel_handle_v1_listener ext_handle_listener = {
     e_closed, e_done, e_title, e_app_id, e_identifier,
@@ -187,6 +211,7 @@ static int next_ext = 1;
 static void l_toplevel(void *d, struct ext_foreign_toplevel_list_v1 *l,
                        struct ext_foreign_toplevel_handle_v1 *h) {
     (void)d; (void)l;
+    if (next_ext > MAX_EXT_TOPLEVELS) return;
     struct toplevel *t = calloc(1, sizeof *t);
     if (!t) return;
     t->id = next_ext++;
@@ -208,10 +233,29 @@ static struct toplevel *by_id(int id) {
 }
 
 static bool do_command(char *line) {
+    if (!line) return true;
+    for (size_t i = 0; line[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)line[i];
+        if ((c < 0x20 && c != '\n' && c != '\r' && c != '\t') || c == 0x7F) {
+            printf("TL CMD_ERROR cmd=invalid reason=control-char\n");
+            fflush(stdout);
+            return true;
+        }
+    }
     char cmd[32];
-    int id = 0;
-    if (sscanf(line, "%31s %d", cmd, &id) < 1) return true;
+    char id_tok[32] = "";
+    int matched = sscanf(line, "%31s %31s", cmd, id_tok);
+    if (matched < 1) return true;
     if (strcmp(cmd, "quit") == 0) return false;
+    int id = 0;
+    if (matched >= 2) {
+        char *endp = NULL;
+        errno = 0;
+        long parsed = strtol(id_tok, &endp, 10);
+        if (errno == 0 && endp && *endp == '\0' && parsed >= 1 && parsed <= INT_MAX) {
+            id = (int)parsed;
+        }
+    }
     struct toplevel *t = by_id(id);
     if (!t) {
         printf("TL CMD_ERROR cmd=%s id=%d reason=no-such-window\n", cmd, id);
@@ -240,7 +284,11 @@ static bool do_command(char *line) {
     return true;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 || (argc > 0 && !argv)) {
+        fprintf(stderr, "toplevels: unexpected CLI arguments\n");
+        return 2;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
     display = wl_display_connect(NULL);
     if (!display) {
@@ -248,6 +296,11 @@ int main(void) {
         return 2;
     }
     struct wl_registry *reg = wl_display_get_registry(display);
+    if (!reg) {
+        wl_registry_destroy(reg);
+    wl_display_disconnect(display);
+        return 2;
+    }
     wl_registry_add_listener(reg, &registry_listener, NULL);
     wl_display_roundtrip(display);
     if (manager)
@@ -271,7 +324,7 @@ int main(void) {
         while (wl_display_prepare_read(display) != 0)
             wl_display_dispatch_pending(display);
         wl_display_flush(display);
-        if (poll(fds, 2, -1) < 0) { wl_display_cancel_read(display); break; }
+        if (poll(fds, 2, -1) < 0) { wl_display_cancel_read(display); if (errno == EINTR) continue; break; }
         if (fds[0].revents & POLLIN) wl_display_read_events(display);
         else wl_display_cancel_read(display);
         wl_display_dispatch_pending(display);
