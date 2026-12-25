@@ -54,7 +54,7 @@ _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
 _PII_PATH_RE = re.compile(
-    r"(?:/(?:home|Users|run/media|media)/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+)"
+    r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)"
 )
 
 
@@ -94,6 +94,14 @@ def _best_effort_fchmod(fd: int, mode: int) -> None:
     except OSError as exc:
         if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
             raise
+
+def _best_effort_chmod(path: str, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise
+
 
 
 def _has_control_chars(value: str) -> bool:
@@ -266,7 +274,7 @@ class Session:
         self.size = size
         self.procs = []
         self.tmp = tempfile.mkdtemp(prefix="wcos-spike-")
-        os.chmod(self.tmp, 0o700)
+        _best_effort_chmod(self.tmp, 0o700)
 
     def __enter__(self):
         self.dbus = None
@@ -279,7 +287,7 @@ class Session:
             self.dbus = (addr, int(pid))
             env["DBUS_SESSION_BUS_ADDRESS"] = addr
         except Exception as e:  # noqa: BLE001
-            print("dbus session not started:", e, file=sys.stderr)
+            print("dbus session not started:", _scrub_pii(e), file=sys.stderr)
         env.update({"XDG_RUNTIME_DIR": self.tmp, "WLR_BACKENDS": "headless",
                     "WLR_LIBINPUT_NO_DEVICES": "1", "WLR_RENDERER": "pixman"})
         env.pop("WAYLAND_DISPLAY", None)
@@ -758,7 +766,7 @@ def main():
         res = measure_candidate(cand, binary, outdir, args)
         _write_json_atomic(os.path.join(outdir, f"{cand}.json"), res)
         print(f"   done, non_final={res['non_final']}", flush=True)
-    print("results:", outdir)
+    print("results:", _scrub_pii(outdir))
     return 0
 
 

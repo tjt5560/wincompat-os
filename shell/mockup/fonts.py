@@ -26,7 +26,7 @@ MAX_FONT_FILE_BYTES = 32 * 1024 * 1024
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
-_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\\\Users\\\\[^\\\\\s:,)]+)")
+_USER_PATH_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)")
 
 
 def _scrub_pii(text: str) -> str:
@@ -145,7 +145,7 @@ def problem(match=None):
     for name, (family, digest) in REQUIRED.items():
         got, got_digest = match(name)
         if family not in got:
-            missing.append(f"{family} (would use {got[0] or 'nothing'})")
+            missing.append(f"{family} (would use {_scrub_pii(got[0]) if got[0] else 'nothing'})")
         elif got_digest != digest:
             other.append(f"{family} (sha256 {got_digest[:12] or 'unreadable'}, expected {digest[:12]})")
     parts = []

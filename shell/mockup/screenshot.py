@@ -18,7 +18,7 @@ rerun with --update-baselines to replace the baselines with this run's screensho
 
 Exit codes: 0 = pass, 1 = failure, 77 = SKIP (Playwright, a browser, Pillow, or a font the
 baselines were made with is missing)."""
-import argparse, re, datetime, functools, http.server, io, json, os, pathlib, random, secrets, shutil, stat, sys, threading
+import argparse, errno, re, datetime, functools, http.server, io, json, os, pathlib, random, secrets, shutil, stat, sys, threading
 
 SKIP_EXIT = 77
 HERE = pathlib.Path(__file__).resolve().parent
@@ -32,7 +32,7 @@ MAX_PNG_BYTES = 32 * 1024 * 1024
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
-_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\\\Users\\\\[^\\\\\s:,)]+)")
+_USER_PATH_RE = re.compile(r"(?:/(?:home|Users|run/media|media|mnt)/[^/\s'\":,)]+|[A-Za-z]:\\Users\\[^\\\s'\":,)]+)")
 
 
 def _scrub_pii(text: str) -> str:
@@ -62,6 +62,15 @@ def _assert_writable_dir(path: pathlib.Path, label: str) -> None:
         pass
     if os.geteuid() != 0 and not os.access(cur, os.W_OK | os.X_OK):
         raise PermissionError(f"{label} is not writable")
+
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise
 
 
 def _has_control_chars(value: str) -> bool:
@@ -133,7 +142,7 @@ def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_PNG_BYTES) -> b
         if (st.st_mode & 0o444) == 0:
             raise PermissionError("image file has no read permission bits")
         if st.st_size > max_bytes:
-            raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+            raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_pii(safe_path)}")
         chunks = []
         total = 0
         with os.fdopen(fd, "rb", closefd=False) as f:
@@ -143,7 +152,7 @@ def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_PNG_BYTES) -> b
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
+                    raise ValueError(f"file exceeds {max_bytes} bytes: {_scrub_pii(safe_path)}")
                 chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -169,6 +178,7 @@ def _write_bytes_atomic(dst: pathlib.Path, data: bytes) -> None:
             if n <= 0:
                 raise OSError("short write")
             written += n
+        _best_effort_fchmod(fd, 0o600)
         os.fsync(fd)
     except Exception:
         os.close(fd)
@@ -482,6 +492,7 @@ except PlaywrightError as e:
         skip(f"browser {exe} could not be launched: {msg.splitlines()[0]}")
     raise
 
+_assert_writable_dir(OUT, '--out')
 OUT.mkdir(parents=True, exist_ok=True, mode=0o700)  # only once a browser is actually available
 
 
@@ -529,6 +540,7 @@ def compare(name):
     if args.update_baselines and (problems or errors):
         return False, f"{name}: baseline NOT updated because this run had render problems or JavaScript errors"
     if args.update_baselines:
+        _assert_writable_dir(BASELINE_DIR, 'baseline directory')
         BASELINE_DIR.mkdir(exist_ok=True, mode=0o700)
         _write_bytes_atomic(base_png, _read_regular_bytes(shot))
         return True, f"{name}: baseline updated from {shot}"
@@ -555,7 +567,7 @@ def compare(name):
         _write_bytes_atomic(diff_path, buf.getvalue())
         return False, (f"{name}: DIFFERS from baseline: {changed} of {total} pixels changed "
                        f"({frac:.3%} > {MAX_CHANGED_FRACTION:.3%}), max channel delta {worst.getextrema()[1]}, "
-                       f"changed area {bbox}; diff image {diff_path}")
+                       f"changed area {bbox}; diff image {_scrub_pii(diff_path)}")
     return True, f"{name}: matches baseline ({changed} of {total} pixels changed, {frac:.3%})"
 
 comparisons = [compare(name) for name in SHOTS]
@@ -563,7 +575,7 @@ for ok, msg in comparisons:
     print(("  ok   " if ok else "  FAIL ") + msg)
 base_failed = sum(1 for ok, _ in comparisons if not ok)
 verb = "updated" if args.update_baselines else "matched"
-print(f"screenshot baselines: {len(comparisons) - base_failed} {verb}, {base_failed} differ  (run output: {OUT})")
+print(f"screenshot baselines: {len(comparisons) - base_failed} {verb}, {base_failed} differ  (run output: {_scrub_pii(OUT)})")
 
 for n, ok, msg in results:
     print(("  ok   " if ok else "  FAIL ") + n + (f"  {msg}" if msg else ""))
