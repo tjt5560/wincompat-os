@@ -69,11 +69,27 @@ class ManifestError(ValueError):
         self.code = code
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    if ".." in path.parts:
+        raise ManifestError(f"refusing parent traversal in path: {path}", code="forbidden-path")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                 raise ManifestError(f"forbidden system path: {path}", code="forbidden-path")
+    cur = Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ManifestError(f"refusing symlinked ancestor: {anc}", code="symlink-refused")
     if path.is_symlink():
         raise ManifestError(f"refusing symlink path: {path}", code="symlink-refused")
     if not allow_missing and not path.exists():
@@ -346,7 +362,10 @@ def validate_manifest(data: Any) -> dict[str, Any]:
 def load_manifest(path: Path) -> dict[str, Any]:
     """Safely read (O_NOFOLLOW, bounded <= 2 MiB) and validate a setup manifest file."""
     _assert_safe_path(path, allow_missing=False)
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -363,8 +382,8 @@ def load_manifest(path: Path) -> dict[str, Any]:
         os.close(fd)
 
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+        data = json.loads(raw, parse_constant=_reject_json_constant)
+    except ValueError as exc:
         raise ManifestError(f"manifest is not valid JSON: {exc}", code="invalid-json") from exc
     return validate_manifest(data)
 

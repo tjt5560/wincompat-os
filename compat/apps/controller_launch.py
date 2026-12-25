@@ -63,11 +63,27 @@ class ControllerLaunchError(ValueError):
         self.code = code
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
 def _assert_safe_storage_path(path: Path) -> Path:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    if ".." in path.parts:
+        raise ControllerLaunchError(f"refusing parent traversal in path: {path}", code="forbidden-path")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                 raise ControllerLaunchError(f"forbidden system path: {path}", code="forbidden-path")
+    cur = Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ControllerLaunchError(f"refusing symlinked ancestor: {anc}", code="symlink-refused")
     if path.is_symlink():
         raise ControllerLaunchError(f"refusing symlink path: {path}", code="symlink-refused")
     return path
@@ -190,10 +206,13 @@ def config_path(controller_dir: Path, app_id: str) -> Path:
 
 def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
     path = config_path(controller_dir, app_id)
+    _assert_safe_storage_path(path)
     if not path.exists():
         return default_controller_config(app_id)
-    _assert_safe_storage_path(path)
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -206,8 +225,8 @@ def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
     finally:
         os.close(fd)
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+        data = json.loads(raw, parse_constant=_reject_json_constant)
+    except ValueError as exc:
         raise ControllerLaunchError(f"config is not valid JSON: {exc}", code="invalid-json") from exc
     validated = validate_controller_config(data)
     if validated["app_id"] != app_id:

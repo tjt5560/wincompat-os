@@ -316,10 +316,56 @@ def validate_desktop_entry(
     return problems
 
 
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_MAX_METADATA_JSON_BYTES = 4 * 1024 * 1024
+
+
+def _assert_safe_fs_path(path: Path, label: str = "path") -> Path:
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in {label}: {path}")
+    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise ValueError(f"refusing system path for {label}: {path}")
+    cur = Path(os.path.abspath(str(path)))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlinked ancestor in {label}: {anc}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink {label}: {path}")
+    return path
+
+
+def _read_regular_utf8_capped(path: Path, max_bytes: int, label: str) -> str:
+    _assert_safe_fs_path(path, label)
+    fd = os.open(
+        str(path),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular {label}: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds {max_bytes} byte limit: {path}")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label} exceeds {max_bytes} byte limit: {path}")
+    return raw.decode("utf-8")
+
+
 def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict[str, Any]:
     """Audit every app in compat_center.json for Phase 3 desktop & GPU-tier metadata readiness."""
     gt = _load_gpu_tiers()
-    data = json.loads(compat_center_path.read_text(encoding="utf-8"))
+    data = json.loads(_read_regular_utf8_capped(compat_center_path, _MAX_METADATA_JSON_BYTES, "compat_center"))
     apps = data.get("apps", [])
     by_id = {a["id"]: a for a in apps}
     problems: list[str] = []
@@ -414,15 +460,17 @@ def desktop_entry_filename(compat_id: str) -> str:
 
 def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
     """Write text atomically without following symlinks at the target path."""
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
+    _assert_safe_fs_path(path, "output")
     parent = path.parent
-    if parent.is_symlink():
-        raise ValueError(f"refusing to write inside symlinked directory: {parent}")
     parent.mkdir(parents=True, exist_ok=True)
     tmp = parent / f".{path.name}.tmp.{os.getpid()}"
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    fd = os.open(
+        str(tmp),
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        mode,
+    )
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()

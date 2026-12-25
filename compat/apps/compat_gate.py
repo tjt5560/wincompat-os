@@ -27,7 +27,9 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import pathlib
+import stat
 import re
 import sys
 import tomllib
@@ -139,25 +141,63 @@ def run_gate(
     """Run all Compatibility Center integrity & release-readiness checks. Fail-closed."""
     errors: list[str] = []
 
-    for label, p in (
-        ("corpus.toml", corpus_path),
-        ("compat_center.json", compat_center_path),
-        ("COMPATIBILITY_STATUS.md", status_doc_path),
-    ):
-        if not p.is_file():
-            return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"missing required file: {label} ({p})"]}
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"disallowed JSON constant: {tok}")
+
+    def _read_safe_gate_text(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
+        if ".." in path.parts:
+            raise ValueError(f"{label}: refusing parent traversal in {path}")
+        for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+            for pref in ("/dev", "/proc", "/sys"):
+                if cand == pref or cand.startswith(pref + "/"):
+                    raise ValueError(f"{label}: refusing system path {path}")
+        cur = pathlib.Path(os.path.abspath(str(path)))
+        for anc in cur.parents:
+            if anc == pathlib.Path(anc.anchor):
+                break
+            try:
+                ast_st = os.lstat(str(anc))
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(ast_st.st_mode):
+                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        st = os.lstat(str(path))
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {path}")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        fd = os.open(
+            str(path),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        )
+        try:
+            raw = os.read(fd, max_bytes + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        return raw.decode("utf-8")
 
     try:
-        corpus_data = tomllib.loads(corpus_path.read_text(encoding="utf-8"))
+        corpus_text = _read_safe_gate_text(corpus_path, "corpus.toml")
+        cc_text = _read_safe_gate_text(compat_center_path, "compat_center.json")
+        status_text = _read_safe_gate_text(status_doc_path, "COMPATIBILITY_STATUS.md")
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"unsafe or missing input: {exc}"]}
+
+    try:
+        corpus_data = tomllib.loads(corpus_text)
     except Exception as exc:
         return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid corpus.toml: {exc}"]}
 
     try:
-        cc_data = json.loads(compat_center_path.read_text(encoding="utf-8"))
+        cc_data = json.loads(cc_text, parse_constant=_reject_const)
     except Exception as exc:
         return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid compat_center.json: {exc}"]}
 
-    status_doc = _parse_status_doc(status_doc_path.read_text(encoding="utf-8"))
+    status_doc = _parse_status_doc(status_text)
     gpu_tiers_mod = _load_module("gpu_tiers", REPO_ROOT / "compat" / "apps" / "gpu_tiers.py")
     preflight_mod = _load_module("installer_preflight", REPO_ROOT / "compat" / "launcher" / "installer_preflight.py")
 
