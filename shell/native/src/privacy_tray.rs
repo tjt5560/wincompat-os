@@ -561,4 +561,14 @@ mod tests {
         let huge = format!("/tmp/{}", "a".repeat(MAX_PRIVACY_PATH_BYTES + 1));
         assert!(matches!(load_from_path(Path::new(&huge)), PrivacyBadge::Degraded { .. }));
     }
+
+    #[test]
+    fn baremetal_missing_parent_dir_stays_quiet_and_truncated_json_degrades() {
+        let missing = Path::new("/tmp/wcos-nonexistent-privacy-node-dir/privacy-indicators.json");
+        assert_eq!(load_from_path(missing), PrivacyBadge::Quiet);
+        assert!(matches!(
+            parse_snapshot(r#"{"schema":"wcos-privacy-indicators-v1""#),
+            PrivacyBadge::Degraded { .. }
+        ));
+    }
 }

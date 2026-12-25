@@ -148,6 +148,55 @@ fn validate_safe_cli_path(cli_path: &str) -> Result<String, String> {
     validate_safe_user_path(Path::new(cli_path))
 }
 
+/// Preflight an export destination for read-only USB / unwritable folders without partial writes.
+pub fn check_export_output_writable(output_path: &Path) -> Result<(), &'static str> {
+    if validate_safe_user_path(output_path).is_err() {
+        return Err("Choose a valid local folder to export your setup manifest.");
+    }
+    let Some(parent) = output_path.parent() else {
+        return Err("Choose a valid local folder to export your setup manifest.");
+    };
+    let mut anc = parent;
+    while std::fs::symlink_metadata(anc).is_err() {
+        let Some(p) = anc.parent() else {
+            return Err("That folder is not accessible. Choose a writable folder to export your setup manifest.");
+        };
+        anc = p;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(anc) else {
+        return Err("That folder is not accessible. Choose a writable folder to export your setup manifest.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Choose a real local folder to export your setup manifest.");
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_arch = "aarch64")]
+    const O_NOFOLLOW_LOCAL: i32 = 0o100000;
+    #[cfg(not(target_arch = "aarch64"))]
+    const O_NOFOLLOW_LOCAL: i32 = 0o400000;
+    let probe = anc.join(format!(".wcos-setup-probe.{}", std::process::id()));
+    let _ = std::fs::remove_file(&probe);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW_LOCAL | 0o2000000)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) if e.raw_os_error() == Some(30) => {
+            Err("That drive is read-only. Choose a writable folder to export your setup manifest.")
+        }
+        Err(_) => {
+            Err("That folder is not writable. Choose a writable folder to export your setup manifest.")
+        }
+    }
+}
+
 /// Shell-free argv to export a `wcos-compat-setup-manifest-v1` file.
 pub fn manifest_export_argv(cli_path: &str, output_path: &Path) -> Result<Vec<String>, String> {
     let cli = validate_safe_cli_path(cli_path)?;
@@ -525,5 +574,24 @@ mod tests {
         assert!(parse_setup_manifest_json("   ").is_err());
         let huge = format!("/tmp/{}", "a".repeat(MAX_SETUP_PATH_BYTES + 1));
         assert!(manifest_export_argv("/usr/bin/compat.py", Path::new(&huge)).is_err());
+    }
+
+    #[test]
+    fn setup_migration_readonly_export_and_empty_manifest_fail_closed() {
+        assert!(parse_setup_manifest_json("").is_err());
+        assert!(parse_setup_manifest_json(r#"{"schema":"#).is_err());
+
+        let tmp = std::env::temp_dir().join(format!("wcos-mig-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(check_export_output_writable(&tmp.join("setup.json")).is_ok());
+
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = check_export_output_writable(&tmp.join("setup.json")).unwrap_err();
+        assert!(err.contains("writable folder"));
+        assert!(!err.contains("wcos-mig-ro"));
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

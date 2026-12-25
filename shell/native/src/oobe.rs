@@ -423,9 +423,8 @@ pub fn mark_firstboot_completed(flag_path: &Path, outcome: &OobeOutcome) -> io::
         return Err(e);
     }
     drop(f);
-    if let Err(e) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
-        .and_then(|_| fs::rename(&tmp_path, flag_path))
-    {
+    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    if let Err(e) = fs::rename(&tmp_path, flag_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
@@ -501,9 +500,8 @@ pub fn save_privacy_atomic(path: &Path, choices: &PrivacyChoices) -> io::Result<
         return Err(e);
     }
     drop(f);
-    if let Err(e) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
-        .and_then(|_| fs::rename(&tmp_path, path))
-    {
+    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
@@ -1919,5 +1917,27 @@ mod tests {
         let huge = format!("/tmp/{}", "a".repeat(MAX_OOBE_PATH_BYTES + 1));
         assert!(read_firstboot_flag(Path::new(&huge)).is_none());
         assert!(save_privacy_atomic(Path::new(&huge), &PrivacyChoices::default()).is_err());
+    }
+
+    #[test]
+    fn oobe_readonly_state_dir_fails_closed_without_partial_files() {
+        let dir = std::env::temp_dir().join(format!("wcos-oobe-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let priv_path = dir.join("privacy.conf");
+        save_privacy_atomic(&priv_path, &PrivacyChoices::default()).unwrap();
+        let before = fs::read_to_string(&priv_path).unwrap();
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let mut updated = PrivacyChoices::default();
+        updated.oobe_completed = true;
+        let res = save_privacy_atomic(&priv_path, &updated);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&priv_path).unwrap(), before);
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "no leftover .tmp files on read-only failure");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

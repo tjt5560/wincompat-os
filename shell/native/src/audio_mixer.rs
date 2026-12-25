@@ -102,6 +102,35 @@ fn value_bool(v: &Value) -> Option<bool> {
 }
 
 impl AudioMixer {
+    /// Degraded offline state for bare-metal hosts with no ALSA/PipeWire audio hardware.
+    pub fn baremetal_unavailable() -> Self {
+        Self {
+            master_volume_pct: 0,
+            master_muted: true,
+            output_device: "No audio output detected".to_string(),
+            streams: Vec::new(),
+        }
+    }
+
+    /// Read-only check for ALSA sound cards under `sound_sysfs` (e.g. `/sys/class/sound`).
+    /// Returns `false` fail-closed when absent, empty, symlinked, or unreadable.
+    pub fn detect_output_available_in(sound_sysfs: &std::path::Path) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(sound_sysfs) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(sound_sysfs) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("card") && n[4..].bytes().all(|b| b.is_ascii_digit()) && n.len() > 4)
+        })
+    }
+
     /// Parse a bounded local PipeWire / WCOS audio snapshot JSON array into stream entries.
     /// Malformed or oversized input fails closed with an empty stream list.
     pub fn parse_streams_json(raw: &str) -> Vec<AppAudioStream> {
@@ -603,5 +632,23 @@ mod tests {
         assert!(AudioMixer::parse_streams_json("[\x07]").is_empty());
         let zero_id = r#"[{"id":0,"info":{"props":{"media.class":"Stream/Output/Audio","application.name":"Bad"},"volume_pct":80,"muted":false,"state":"running"}}]"#;
         assert!(AudioMixer::parse_streams_json(zero_id).is_empty());
+    }
+
+    #[test]
+    fn baremetal_missing_audio_hardware_degrades_cleanly() {
+        let missing = std::path::Path::new("/tmp/wcos-missing-sound-sysfs-dir");
+        assert!(!AudioMixer::detect_output_available_in(missing));
+        let deg = AudioMixer::baremetal_unavailable();
+        assert_eq!(deg.output_device, "No audio output detected");
+        assert!(deg.master_muted);
+        assert!(deg.streams.is_empty());
+
+        let tmp = std::env::temp_dir().join(format!("wcos-snd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(!AudioMixer::detect_output_available_in(&tmp));
+        std::fs::create_dir_all(tmp.join("card0")).unwrap();
+        assert!(AudioMixer::detect_output_available_in(&tmp));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
