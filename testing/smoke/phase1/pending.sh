@@ -23,6 +23,10 @@ fi
 _p1_reject_unsafe_path() {
   _label="$1"
   _p="$2"
+  if [ -z "$(printf '%s' "$_p" | tr -d '[:space:]')" ]; then
+    echo "phase1: $_label is empty or whitespace-only" >&2
+    exit 2
+  fi
   case "$_p" in
     ""|*[[:cntrl:]]*)
       echo "phase1: $_label is empty or contains control characters" >&2

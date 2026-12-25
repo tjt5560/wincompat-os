@@ -24,7 +24,7 @@
 #
 # Exit: 0 all selected jobs passed | 1 a job failed | 2 usage / environment error | 3 incomplete
 # (nothing failed but at least one job was skipped, so the result is NOT a full pass).
-set -uo pipefail
+set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
@@ -107,7 +107,7 @@ UNTESTED="$(git -C "$REPO" status --porcelain | wc -l)"
 cleanup() {
   local rc=$?
   if [ "$KEEP" -eq 0 ] && [ -e "$WT" ]; then
-    [ -L "$WT/kernel/boot/work" ] && rm -f "$WT/kernel/boot/work"   # never follow it into the shared tree
+    if [ -L "$WT/kernel/boot/work" ]; then rm -f "$WT/kernel/boot/work"; fi   # never follow it into the shared tree
     git -C "$REPO" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf --one-file-system "$WT"
     git -C "$REPO" worktree prune
   fi
@@ -142,9 +142,9 @@ job_build_test() {
     record_job $j skip 0 "missing dependencies: $m (nothing was installed; see tools/install-deps.sh)"; return; fi
   run_step $j "unit + ASan + CLI tests" 900 make test \
     || { record_job $j fail $((SECONDS - t0)) "step 'make test' failed"; return; }
-  run_step $j "compat smoke tests" 900 python3 testing/smoke/smoke.py --tags compat
-  local rc=$?
-  [ -d "$WT/testing/results" ] && cp -a "$WT/testing/results" "$OUT/smoke-results"   # the 'upload-artifact' step
+  local rc=0
+  run_step $j "compat smoke tests" 900 python3 testing/smoke/smoke.py --tags compat || rc=$?
+  if [ -d "$WT/testing/results" ]; then cp -a "$WT/testing/results" "$OUT/smoke-results"; fi   # the 'upload-artifact' step
   if [ $rc -ne 0 ]; then record_job $j fail $((SECONDS - t0)) "step 'compat smoke tests' failed"; return; fi
   record_job $j pass $((SECONDS - t0)) ""
 }
@@ -164,7 +164,8 @@ job_tsan() {
   local j=tsan t0=$SECONDS m; LOG="$OUT/tsan.log"; : > "$LOG"
   m="$(missing_cmds make bash)"
   [ -z "$m" ] || { record_job $j skip 0 "missing dependencies: $m"; return; }
-  ( cd "$WT" && testing/ci/tsan.sh --probe ) >> "$LOG" 2>&1; local rc=$?
+  local rc=0
+  ( cd "$WT" && testing/ci/tsan.sh --probe ) >> "$LOG" 2>&1 || rc=$?
   [ "$rc" -ne 77 ] || { record_job $j skip 0 "no compiler with a working -fsanitize=thread (nothing was installed; apt install clang)"; return; }
   run_step $j "ThreadSanitizer job" 900 make tsan \
     || { record_job $j fail $((SECONDS - t0)) "step 'make tsan' failed"; return; }
@@ -175,8 +176,8 @@ job_fuzz() {
   local j=fuzz t0=$SECONDS m secs="${FUZZ_SECONDS:-10}"; LOG="$OUT/fuzz.log"; : > "$LOG"
   m="$(missing_cmds make bash clang)"
   [ -z "$m" ] || { record_job $j skip 0 "missing dependencies: $m (nothing was installed; apt install clang libclang-rt-19-dev)"; return; }
-  run_step $j "libFuzzer, ${secs} s" $((secs + 300)) env FUZZ_ARTIFACT_DIR="$OUT/fuzz-artifacts" testing/ci/fuzz.sh "$secs"
-  local rc=$?
+  local rc=0
+  run_step $j "libFuzzer, ${secs} s" $((secs + 300)) env FUZZ_ARTIFACT_DIR="$OUT/fuzz-artifacts" testing/ci/fuzz.sh "$secs" || rc=$?
   [ "$rc" -ne 77 ] || { record_job $j skip 0 "clang not usable for libFuzzer"; return; }
   [ "$rc" -eq 0 ] || { record_job $j fail $((SECONDS - t0)) "step 'libFuzzer' failed (exit $rc; artifacts in $OUT/fuzz-artifacts)"; return; }
   record_job $j pass $((SECONDS - t0)) ""
