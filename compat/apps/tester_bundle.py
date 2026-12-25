@@ -72,7 +72,23 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -134,7 +150,7 @@ def _read_regular_bytes(path: pathlib.Path, label: str) -> bytes:
         raise ValueError(f"{label}: refusing non-regular file {path.name}")
     if st.st_size > MAX_BUNDLE_FILE_BYTES:
         raise ValueError(f"{label}: file exceeds {MAX_BUNDLE_FILE_BYTES} bytes")
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         raw = os.read(fd, MAX_BUNDLE_FILE_BYTES + 1)
     finally:
@@ -258,7 +274,7 @@ def stage_tester_bundle(
         }
 
     cc_bytes = _read_regular_bytes(compat_center_path, "compat_center.json")
-    cc_data = json.loads(cc_bytes.decode("utf-8"))
+    cc_data = json.loads(cc_bytes.decode("utf-8"), object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
     guide_bytes = render_tester_guide(cc_data).encode("utf-8")
     report_guide_bytes = _read_regular_bytes(DEFAULT_REPORT_GUIDE, "HOW_TO_REPORT_APP_COMPAT.md")
     dsp_mod = _load_module("demo_smoke_plan", REPO_ROOT / "compat" / "apps" / "demo_smoke_plan.py")
@@ -271,7 +287,7 @@ def stage_tester_bundle(
     preflight_bytes = _read_regular_bytes(installer_preflight_path, "installer_preflight.py")
     triage_bridge_bytes = _read_regular_bytes(triage_bridge_path, "triage_bridge.py")
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload_map = {
         "HOW_TO_REPORT_APP_COMPAT.md": report_guide_bytes,
         "QUICKSTART.md": quickstart_bytes,
@@ -431,7 +447,7 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
             continue
         if fname == "compat_center.json":
             try:
-                parsed = json.loads(raw.decode("utf-8"))
+                parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
                 if not isinstance(parsed, dict) or not isinstance(parsed.get("apps"), list):
                     errors.append("compat_center.json missing apps list")
                     continue
@@ -463,13 +479,19 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)
-    if args.cmd == "stage":
-        res = stage_tester_bundle(args.out_dir)
-    else:
-        res = verify_tester_bundle(args.bundle_dir)
+    try:
+        if args.cmd == "stage":
+            _check_safe_path_boundary(args.out_dir, "out_dir")
+            res = stage_tester_bundle(args.out_dir)
+        else:
+            _check_safe_path_boundary(args.bundle_dir, "bundle_dir")
+            res = verify_tester_bundle(args.bundle_dir)
+    except (OSError, ValueError) as exc:
+        print(f"tester-bundle: error: {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
-        print(json.dumps(res, indent=2))
+        print(json.dumps(res, indent=2, allow_nan=False))
     else:
         verdict = "PASS" if res["ok"] else "FAIL"
         print(f"TESTER-BUNDLE ({args.cmd}): {verdict} (errors={len(res['errors'])})")

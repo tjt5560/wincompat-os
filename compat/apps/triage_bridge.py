@@ -47,7 +47,19 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token}")
 
 
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise BridgeError(f"{label}: refusing empty or control-character path")
     if ".." in path.parts:
         raise BridgeError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -81,7 +93,7 @@ def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -
 
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         raw = os.read(fd, max_bytes + 1)
@@ -90,7 +102,7 @@ def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -
     if len(raw) > max_bytes:
         raise BridgeError(f"{label}: read exceeded {max_bytes} byte cap")
     try:
-        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
     except (UnicodeDecodeError, ValueError) as exc:
         raise BridgeError(f"{label}: malformed JSON: {exc}") from exc
     if not isinstance(data, dict):
@@ -292,7 +304,7 @@ def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
     _check_not_system_path(parent, "out_parent")
     if parent.is_symlink():
         raise BridgeError(f"out: refusing symlink parent {parent}")
-    parent.mkdir(parents=True, exist_ok=True)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(parent))
     try:
         os.fchmod(fd, 0o600)
@@ -328,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             compat_center_path=args.compat_center,
         )
         rendered = (
-            json.dumps(summary, indent=2, sort_keys=True) + "\n"
+            json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n"
             if args.format == "json"
             else render_bridge_markdown(summary)
         )

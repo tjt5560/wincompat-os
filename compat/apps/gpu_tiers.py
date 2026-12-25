@@ -278,7 +278,10 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{path}: refusing symlinked ancestor {anc}")
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    raw_p = os.fspath(path)
+    if not raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p):
+        raise ValueError(f"{path}: refusing empty or control-character path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(os.fspath(path), flags)
     try:
         st = os.fstat(fd)

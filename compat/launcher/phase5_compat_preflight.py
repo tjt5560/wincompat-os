@@ -17,6 +17,7 @@ import argparse
 import importlib.util
 import json
 import os
+import stat
 import pathlib
 import sys
 import tempfile
@@ -41,15 +42,38 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
-def _check_safe_output_path(path: pathlib.Path) -> None:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+def _check_safe_path_boundary(path: pathlib.Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty or control-character path")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"refusing system path: {path}")
-    if path.is_symlink():
-        raise ValueError(f"refusing symlink output path: {path}")
-    if path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
+                raise ValueError(f"{label}: refusing system path: {path}")
+    cur = pathlib.Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            ast_st = os.lstat(str(anc))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor: {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label}: refusing symlink path: {path}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise ValueError(f"{label}: refusing non-regular/non-dir path: {path}")
+
+
+def _check_safe_output_path(path: pathlib.Path) -> None:
+    _check_safe_path_boundary(path, "output")
     if path.exists() and path.is_dir():
         raise ValueError(f"output path is a directory: {path}")
 
@@ -192,8 +216,8 @@ def run_phase5_compat_preflight(
 def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -> None:
     """Atomically write evidence JSON with mode 0600 and O_NOFOLLOW."""
     _check_safe_output_path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(evidence, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = (json.dumps(evidence, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
@@ -212,15 +236,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="Print full evidence JSON to stdout")
     args = ap.parse_args(argv)
 
-    ev = run_phase5_compat_preflight(
-        windows_profile_dir=args.windows_profile,
-        bundle_out_dir=args.bundle_dir,
-    )
-    if args.out is not None:
-        write_preflight_evidence(ev, args.out)
+    try:
+        if args.windows_profile is not None:
+            _check_safe_path_boundary(args.windows_profile, "windows_profile")
+        if args.bundle_dir is not None:
+            _check_safe_path_boundary(args.bundle_dir, "bundle_dir")
+        if args.out is not None:
+            _check_safe_output_path(args.out)
+        ev = run_phase5_compat_preflight(
+            windows_profile_dir=args.windows_profile,
+            bundle_out_dir=args.bundle_dir,
+        )
+        if args.out is not None:
+            write_preflight_evidence(ev, args.out)
+    except (OSError, ValueError) as exc:
+        print(f"phase5-compat-preflight: error: {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
-        print(json.dumps(ev, indent=2, sort_keys=True))
+        print(json.dumps(ev, indent=2, sort_keys=True, allow_nan=False))
     else:
         verdict = "PASS" if ev["ok"] else "FAIL"
         c = ev["checks"]
