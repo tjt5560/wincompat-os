@@ -24,6 +24,48 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  printf '%s' "$1" | sed -E 's#(/(home|run/media|media)/)[^/[:space:]'\''"\\,;]+#\1[REDACTED]#g'
+}
+
+_reject_readonly_dir() {
+  local label="$1" dir="$2"
+  local probe="$dir"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  if [ -d "$probe" ]; then
+    local ro_flag
+    ro_flag="$(python3 - "$probe" <<'PYRO'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    sv = os.statvfs(p)
+    if bool(sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+try:
+    st = os.stat(p)
+    if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+if os.geteuid() != 0 and not os.access(p, os.W_OK):
+    print("ro")
+else:
+    print("rw")
+PYRO
+    )"
+    if [ "$ro_flag" = "ro" ]; then
+      echo "error: refusing read-only directory for ${label}: $(_scrub_path "$dir")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
@@ -41,7 +83,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -50,16 +92,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -69,7 +111,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -81,7 +123,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -142,16 +184,18 @@ fi
 if [ -n "$PERSIST_DIR" ]; then
   _reject_unsafe_path "--persist" "$PERSIST_DIR"
   if [ -e "$PERSIST_DIR" ] && [ ! -d "$PERSIST_DIR" ]; then
-    echo "error: --persist target exists and is not a directory: $PERSIST_DIR" >&2
+    echo "error: --persist target exists and is not a directory: $(_scrub_path "$PERSIST_DIR")" >&2
     exit 2
   fi
+  _reject_readonly_dir "--persist" "$PERSIST_DIR"
 fi
 if [ -n "$SERIAL_LOG" ]; then
   _reject_unsafe_path "--serial-log" "$SERIAL_LOG"
   if [ -d "$SERIAL_LOG" ] || [ -p "$SERIAL_LOG" ]; then
-    echo "error: refusing non-regular --serial-log target: $SERIAL_LOG" >&2
+    echo "error: refusing non-regular --serial-log target: $(_scrub_path "$SERIAL_LOG")" >&2
     exit 2
   fi
+  _reject_readonly_dir "--serial-log" "$(dirname -- "$SERIAL_LOG")"
 fi
 if [ -n "$IMG" ]; then
   _reject_unsafe_path "image" "$IMG"
@@ -192,10 +236,18 @@ if [ -z "$MEM" ]; then
 fi
 
 # Verify SHA256SUMS if present next to this script
-if [ "$SKIP_VERIFY" = 0 ] && [ -f "$HERE/SHA256SUMS" ]; then
+if [ "$SKIP_VERIFY" = 0 ] && [ -e "$HERE/SHA256SUMS" ]; then
+  if [ -L "$HERE/SHA256SUMS" ] || [ -p "$HERE/SHA256SUMS" ] || [ ! -f "$HERE/SHA256SUMS" ]; then
+    echo "error: refusing non-regular SHA256SUMS in $(_scrub_path "$HERE")" >&2
+    exit 2
+  fi
+  if [ "$(stat -c %s "$HERE/SHA256SUMS")" -gt 1048576 ]; then
+    echo "error: SHA256SUMS exceeds 1 MiB cap in $(_scrub_path "$HERE")" >&2
+    exit 2
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     (cd "$HERE" && sha256sum -c --quiet SHA256SUMS) || {
-      echo "error: SHA256SUMS verification failed in $HERE" >&2
+      echo "error: SHA256SUMS verification failed in $(_scrub_path "$HERE")" >&2
       exit 1
     }
   fi

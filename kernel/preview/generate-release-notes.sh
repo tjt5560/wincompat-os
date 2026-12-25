@@ -7,6 +7,48 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  printf '%s' "$1" | sed -E 's#(/(home|run/media|media)/)[^/[:space:]'\''"\\,;]+#\1[REDACTED]#g'
+}
+
+_reject_readonly_dir() {
+  local label="$1" dir="$2"
+  local probe="$dir"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  if [ -d "$probe" ]; then
+    local ro_flag
+    ro_flag="$(python3 - "$probe" <<'PYRO'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    sv = os.statvfs(p)
+    if bool(sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+try:
+    st = os.stat(p)
+    if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+if os.geteuid() != 0 and not os.access(p, os.W_OK):
+    print("ro")
+else:
+    print("rw")
+PYRO
+    )"
+    if [ "$ro_flag" = "ro" ]; then
+      echo "error: refusing read-only directory for ${label}: $(_scrub_path "$dir")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
@@ -24,7 +66,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -33,16 +75,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -52,7 +94,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -64,7 +106,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -104,15 +146,17 @@ fi
 if [ -n "$OUTPUT" ]; then
   _reject_unsafe_path "--output" "$OUTPUT"
   if [ -d "$OUTPUT" ] || [ -L "$OUTPUT" ] || [ -p "$OUTPUT" ]; then
-    echo "generate-release-notes: refusing non-regular --output target: $OUTPUT" >&2
+    echo "generate-release-notes: refusing non-regular --output target: $(_scrub_path "$OUTPUT")" >&2
     exit 2
   fi
+  _reject_readonly_dir "--output" "$(dirname -- "$OUTPUT")"
 fi
 
 if [ -n "${TMPDIR+x}" ]; then _reject_unsafe_path "TMPDIR" "$TMPDIR"; fi
+OUT_TMP=""
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/wcos-relnotes.XXXXXX")"
 chmod 700 "$TMP_ROOT"
-trap 'rm -rf "$TMP_ROOT"' EXIT INT TERM
+trap 'rm -rf "$TMP_ROOT"; [ -n "$OUT_TMP" ] && rm -f "$OUT_TMP" || true' EXIT INT TERM
 
 META_JSON="$TMP_ROOT/records.jsonl"
 : > "$META_JSON"
@@ -126,7 +170,11 @@ for archive in "${ARCHIVES[@]}"; do
   sidecar="${archive}.sha256"
   _reject_unsafe_path "sidecar" "$sidecar"
   if [ -L "$sidecar" ] || [ -p "$sidecar" ] || [ ! -f "$sidecar" ]; then
-    echo "generate-release-notes: missing or non-regular .sha256 sidecar: $sidecar" >&2
+    echo "generate-release-notes: missing or non-regular .sha256 sidecar: $(_scrub_path "$sidecar")" >&2
+    exit 1
+  fi
+  if [ "$(stat -c %s "$sidecar")" -gt 65536 ]; then
+    echo "generate-release-notes: .sha256 sidecar exceeds 64 KiB cap: $(_scrub_path "$sidecar")" >&2
     exit 1
   fi
   adir="$(dirname "$archive")"
@@ -335,11 +383,13 @@ PY
 
 if [ -n "$OUTPUT" ]; then
   out_dir="$(dirname -- "$OUTPUT")"
+  _reject_readonly_dir "--output" "$out_dir"
   mkdir -p "$out_dir"
-  out_tmp="$(mktemp "$out_dir/.wcos-relnotes-out.XXXXXX")"
-  chmod 600 "$out_tmp"
-  printf '%s\n' "$MD" > "$out_tmp"
-  mv -f "$out_tmp" "$OUTPUT"
+  OUT_TMP="$(mktemp "$out_dir/.wcos-relnotes-out.XXXXXX")"
+  chmod 600 "$OUT_TMP"
+  printf '%s\n' "$MD" > "$OUT_TMP"
+  mv -f "$OUT_TMP" "$OUTPUT"
+  OUT_TMP=""
 else
   printf '%s\n' "$MD"
 fi

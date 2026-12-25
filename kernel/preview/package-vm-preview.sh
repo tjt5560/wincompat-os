@@ -36,6 +36,48 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  printf '%s' "$1" | sed -E 's#(/(home|run/media|media)/)[^/[:space:]'\''"\\,;]+#\1[REDACTED]#g'
+}
+
+_reject_readonly_dir() {
+  local label="$1" dir="$2"
+  local probe="$dir"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  if [ -d "$probe" ]; then
+    local ro_flag
+    ro_flag="$(python3 - "$probe" <<'PYRO'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    sv = os.statvfs(p)
+    if bool(sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+try:
+    st = os.stat(p)
+    if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+if os.geteuid() != 0 and not os.access(p, os.W_OK):
+    print("ro")
+else:
+    print("rw")
+PYRO
+    )"
+    if [ "$ro_flag" = "ro" ]; then
+      echo "error: refusing read-only directory for ${label}: $(_scrub_path "$dir")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
@@ -53,7 +95,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -62,16 +104,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -81,7 +123,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -93,7 +135,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -251,6 +293,10 @@ case "$VARIANT" in
   systemd|wine) ;;
   *) echo "error: --variant must be systemd or wine (got '$VARIANT')" >&2; exit 2 ;;
 esac
+if [ -z "$VERSION" ] || [[ "$VERSION" == */* ]] || [[ "$VERSION" == *".."* ]] || [[ "$VERSION" =~ [[:space:][:cntrl:]] ]]; then
+  echo "error: unsafe --version value" >&2
+  exit 2
+fi
 
 if [ -z "$SRC_IMG" ]; then
   if [ "$VARIANT" = "systemd" ]; then
@@ -260,9 +306,11 @@ if [ -z "$SRC_IMG" ]; then
   fi
 fi
 if [ "$DRY_RUN" = 0 ]; then
-  [ ! -L "$SRC_IMG" ] && [ ! -p "$SRC_IMG" ] && [ -f "$SRC_IMG" ] && [ -r "$SRC_IMG" ] || { echo "error: source image not a readable regular file: $SRC_IMG" >&2; exit 1; }
+  [ ! -L "$SRC_IMG" ] && [ ! -p "$SRC_IMG" ] && [ -f "$SRC_IMG" ] && [ -r "$SRC_IMG" ] || { echo "error: source image not a readable regular file: $(_scrub_path "$SRC_IMG")" >&2; exit 1; }
+  _reject_readonly_dir "--out-dir" "$OUT_DIR"
   SRC_IMG="$(realpath "$SRC_IMG")"
   mkdir -p "$OUT_DIR"
+  _reject_readonly_dir "--out-dir" "$OUT_DIR"
   OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 else
   if [ -e "$SRC_IMG" ]; then
@@ -331,7 +379,13 @@ if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     GIT_DIRTY="true"
   fi
 fi
-KVER="$(cat "$ORIG_ROOT/kernel/boot/work/VERSION" 2>/dev/null || cat "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo "7.3.9")"
+KVER="7.3.9"
+for _vf in "$ORIG_ROOT/kernel/boot/work/VERSION" "$ROOT/kernel/boot/work/VERSION"; do
+  if [ ! -L "$_vf" ] && [ ! -p "$_vf" ] && [ -f "$_vf" ] && [ -r "$_vf" ]; then
+    _vraw="$(head -c 128 "$_vf" | tr -d '\r\n')"
+    [ -n "$_vraw" ] && { KVER="$_vraw"; break; }
+  fi
+done
 
 BUNDLE_NAME="wcos-vm-preview-${VARIANT}-${VERSION}"
 BUNDLE_DIR="$OUT_DIR/$BUNDLE_NAME"

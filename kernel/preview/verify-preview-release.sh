@@ -7,6 +7,48 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  printf '%s' "$1" | sed -E 's#(/(home|run/media|media)/)[^/[:space:]'\''"\\,;]+#\1[REDACTED]#g'
+}
+
+_reject_readonly_dir() {
+  local label="$1" dir="$2"
+  local probe="$dir"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  if [ -d "$probe" ]; then
+    local ro_flag
+    ro_flag="$(python3 - "$probe" <<'PYRO'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    sv = os.statvfs(p)
+    if bool(sv.f_flag & getattr(os, "ST_RDONLY", 1)):
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+try:
+    st = os.stat(p)
+    if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        print("ro")
+        raise SystemExit(0)
+except OSError:
+    pass
+if os.geteuid() != 0 and not os.access(p, os.W_OK):
+    print("ro")
+else:
+    print("rw")
+PYRO
+    )"
+    if [ "$ro_flag" = "ro" ]; then
+      echo "error: refusing read-only directory for ${label}: $(_scrub_path "$dir")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
   if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
@@ -24,7 +66,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $(_scrub_path "$p")" >&2
           exit 2
         fi
       done
@@ -33,16 +75,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $(_scrub_path "$p")" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $(_scrub_path "$p")" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -52,7 +94,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -64,7 +106,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -243,10 +285,12 @@ img_path = os.path.join(bdir, img_name)
 assert os.path.isfile(img_path), f"missing packaged image: {img_name}"
 assert os.path.getsize(img_path) == pkg.get("bytes"), "packaged_image.bytes mismatch"
 
-# Parse SHA256SUMS
+# Parse SHA256SUMS (bounded 1 MiB, non-symlink regular file)
+assert not os.path.islink(sums_path) and os.path.isfile(sums_path), "SHA256SUMS must be a regular file"
+assert os.path.getsize(sums_path) <= 1024 * 1024, "SHA256SUMS exceeds 1 MiB cap"
 sums = {}
 with open(sums_path, encoding="utf-8") as f:
-    for line in f:
+    for line in f.read(1024 * 1024 + 1).splitlines():
         line = line.strip()
         if not line:
             continue
@@ -324,8 +368,11 @@ PY
   # 3b. Opt-in GPU systemd-sysext .raw deep verification (kernel/ABI lockstep + ext4 contents)
   local sysext_info=""
   sysext_info="$(python3 - "$dir/MANIFEST.json" <<'PYINFO' 2>/dev/null || true
-import json, sys
-m = json.load(open(sys.argv[1], encoding="utf-8"))
+import json, os, sys
+if os.path.islink(sys.argv[1]) or not os.path.isfile(sys.argv[1]) or os.path.getsize(sys.argv[1]) > 4 * 1024 * 1024:
+    raise SystemExit(1)
+with open(sys.argv[1], encoding="utf-8") as _mf:
+    m = json.loads(_mf.read(4 * 1024 * 1024 + 1))
 g = m.get("gpu_sysext")
 if isinstance(g, dict) and g.get("name"):
     print(g["name"])
@@ -407,6 +454,10 @@ verify_archive() {
     fail "$base: refusing symlink or FIFO .sha256 sidecar ($sidecar)"
     return
   elif [ -f "$sidecar" ]; then
+    if [ "$(stat -c %s "$sidecar")" -gt 65536 ]; then
+      fail "$base: .sha256 sidecar exceeds 64 KiB cap"
+      return
+    fi
     if (cd "$dir" && sha256sum -c "$(basename "$sidecar")" >/dev/null 2>&1); then
       ok "$base: .sha256 sidecar verified"
     else
@@ -419,10 +470,14 @@ verify_archive() {
   # 2. Safe tar member listing check (no absolute paths, no .., single top-level dir)
   local list_file="$TMP_ROOT/${base}.list"
   case "$archive" in
-    *.tar.zst) zstd -dc "$archive" | tar -tf - > "$list_file" ;;
-    *.tar.gz|*.tgz) tar -tzf "$archive" > "$list_file" ;;
+    *.tar.zst) zstd -dc "$archive" | tar -tf - | head -c 1048577 > "$list_file" ;;
+    *.tar.gz|*.tgz) tar -tzf "$archive" | head -c 1048577 > "$list_file" ;;
     *) fail "$base: unsupported archive extension"; return ;;
   esac
+  if [ "$(stat -c %s "$list_file")" -gt 1048576 ]; then
+    fail "$base: tar member listing exceeds 1 MiB cap"
+    return
+  fi
 
   local top_dir=""
   if top_dir="$(python3 - "$list_file" <<'PY'
@@ -452,8 +507,8 @@ PY
   extract_dir="$(mktemp -d "$TMP_ROOT/extract.XXXXXX")"
   chmod 700 "$extract_dir"
   case "$archive" in
-    *.tar.zst) zstd -dc "$archive" | tar -xf - -C "$extract_dir" ;;
-    *.tar.gz|*.tgz) tar -xzf "$archive" -C "$extract_dir" ;;
+    *.tar.zst) zstd -dc "$archive" | tar --no-same-owner --no-same-permissions -xf - -C "$extract_dir" ;;
+    *.tar.gz|*.tgz) tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$extract_dir" ;;
   esac
 
   verify_bundle_dir "$extract_dir/$top_dir" "$base"
