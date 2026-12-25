@@ -5,15 +5,23 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="$1"
+  s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  printf '%s' "$s"
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -24,7 +32,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -33,16 +41,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -52,7 +60,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -64,30 +72,83 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
   fi
 }
+
+_reject_readonly_dir() {
+  local label="$1" d="$2"
+  local probe="$d"
+  while [ ! -e "$probe" ]; do
+    local next_p
+    next_p="$(dirname -- "$probe")"
+    [ "$next_p" = "$probe" ] && break
+    probe="$next_p"
+  done
+  if [ -d "$probe" ]; then
+    if ! python3 -c '
+import os, stat, sys
+p = sys.argv[1]
+st = os.stat(p)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    vfs = os.statvfs(p)
+    if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+' "$probe" 2>/dev/null; then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$probe")" >&2
+      exit 2
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -e "$p" ]; then
+    if [ ! -r "$p" ] || ! python3 -c '
+import os, stat, sys
+st = os.stat(sys.argv[1])
+if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+' "$p" 2>/dev/null; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 if [ "$#" -gt 1 ]; then
   echo "usage: boot-test.sh [KERNEL]" >&2
   exit 2
 fi
 SMP_VAL="${QEMU_SMP:-4}"
 if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
-  echo "error: QEMU_SMP must be an integer 1..128 (got '$SMP_VAL')" >&2
+  echo "error: QEMU_SMP must be an integer 1..128 (got '$(_scrub_path "$SMP_VAL")')" >&2
   exit 2
 fi
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+_reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then
+  echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2
+  exit 2
+fi
+_reject_readonly_dir "WORK" "$WORK"
+
 K=""
 if [ "$#" -eq 1 ]; then
   K="$1"
   _reject_unsafe_path "kernel" "$K"
   if [ -L "$K" ] || [ -p "$K" ] || [ -d "$K" ] || [ ! -f "$K" ]; then
-    echo "error: kernel must be an existing regular file: $K" >&2
+    echo "error: kernel must be an existing regular file: $(_scrub_path "$K")" >&2
     exit 2
   fi
+  _reject_unreadable_file "kernel" "$K"
 fi
 "$HERE/build-initramfs.sh" || exit 1
 if [ -z "$K" ]; then
@@ -95,9 +156,14 @@ if [ -z "$K" ]; then
     [ -e "$WORK/vmlinuz-distro" ] || "$HERE/fetch-distro-kernel.sh" || exit 1
     K="$WORK/vmlinuz-distro"; fi
 fi
+_reject_unreadable_file "kernel" "$K"
 mkdir -p "$WORK"
 LOG="$WORK/boot-$(basename "$K").log"
 _reject_unsafe_path "LOG" "$LOG"
+if [ -d "$LOG" ]; then
+  echo "error: refusing directory as LOG: $(_scrub_path "$LOG")" >&2
+  exit 2
+fi
 CLEAN="$(mktemp "$WORK/boot-test.clean.XXXXXX")"
 chmod 600 "$CLEAN"
 trap 'rm -f "$CLEAN"' EXIT INT TERM
@@ -107,7 +173,7 @@ echo "boot finished in $(( $(date +%s) - start ))s, log: $LOG"
 head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 grep -a "^initrd .* sha256 " "$CLEAN" || echo "initrd: (no initrd line in log)"   # from run-qemu.sh stderr; smoke.py records it
 pass=0; fail=0
-expect() { if grep -q "$1" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
+expect() { if grep -q -- "$1" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "WCOS-INIT: started on kernel"
 expect "cpus ${QEMU_SMP:-4}[[:space:]]*\$"   # SMP: every vCPU came online
 expect "Hello from a Windows PE executable"

@@ -170,7 +170,7 @@ rm -f -- "$WORK/initramfs-distro.cpio.gz"
 if [ ! -L "$WORK/binfmt_misc.ko" ] && [ ! -p "$WORK/binfmt_misc.ko" ] && [ -f "$WORK/binfmt_misc.ko" ] && [ ! -L "$WORK/vmlinuz-distro" ] && [ ! -p "$WORK/vmlinuz-distro" ] && [ -f "$WORK/vmlinuz-distro" ]; then
   _reject_unreadable_file "binfmt_misc.ko" "$WORK/binfmt_misc.ko"
   _reject_unreadable_file "vmlinuz-distro" "$WORK/vmlinuz-distro"
-  MV="$(head -c 4194304 -- "$WORK/binfmt_misc.ko" | strings | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -1)"
+  MV="$(head -c 4194304 "$WORK/binfmt_misc.ko" | strings | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -1)"
   KV="$(file -bL -- "$WORK/vmlinuz-distro" | sed -n 's/.*, version \([^ ]*\) .*/\1/p')"
   if [ -n "$MV" ] && [ "$MV" = "$KV" ]; then
     mkdir -p "$STAGE/lib/modules/$KV"; cp -- "$WORK/binfmt_misc.ko" "$STAGE/lib/modules/$KV/"

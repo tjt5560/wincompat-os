@@ -6,15 +6,23 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="$1"
+  s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  printf '%s' "$s"
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -25,7 +33,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -34,16 +42,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -53,7 +61,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -65,12 +73,28 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
   fi
 }
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -e "$p" ]; then
+    if [ ! -r "$p" ] || ! python3 -c '
+import os, stat, sys
+st = os.stat(sys.argv[1])
+if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+' "$p" 2>/dev/null; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FRAG="$(cd "$HERE/.." && pwd)/config/wcos.config"
 if [ "$#" -ne 1 ]; then
@@ -81,22 +105,24 @@ CFG="$1"
 _reject_unsafe_path "config" "$CFG"
 _reject_unsafe_path "fragment" "$FRAG"
 if [ -L "$CFG" ] || [ -p "$CFG" ] || [ ! -f "$CFG" ]; then
-  echo "verify-config: config is missing or not a regular file: $CFG" >&2
+  echo "verify-config: config is missing or not a regular file: $(_scrub_path "$CFG")" >&2
   exit 2
 fi
 if [ -L "$FRAG" ] || [ -p "$FRAG" ] || [ ! -f "$FRAG" ]; then
-  echo "verify-config: fragment is missing or not a regular file: $FRAG" >&2
+  echo "verify-config: fragment is missing or not a regular file: $(_scrub_path "$FRAG")" >&2
   exit 2
 fi
+_reject_unreadable_file "config" "$CFG"
+_reject_unreadable_file "fragment" "$FRAG"
 if [ "$(stat -c %s "$CFG")" -gt 8388608 ] || [ "$(stat -c %s "$FRAG")" -gt 8388608 ]; then
   echo "verify-config: config or fragment exceeds 8 MiB size cap" >&2
   exit 2
 fi
 miss=0
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in CONFIG_*) ;; *) continue;; esac
-  if ! grep -qxF "$line" "$CFG"; then
-    echo "MISSING: $line (got: $(grep -E "^(# )?${line%%=*}[= ]" "$CFG" || echo unset))"; miss=$((miss+1))
+  if ! grep -qxF -- "$line" "$CFG"; then
+    echo "MISSING: $line (got: $(grep -E -- "^(# )?${line%%=*}[= ]" "$CFG" || echo unset))"; miss=$((miss+1))
   fi
 done < "$FRAG"
 echo "verify-config: $miss missing"
@@ -142,7 +168,7 @@ else
     elif grep -qx "CONFIG_$opt=y" "$CFG"; then
       echo "LSM-CHECK: $n ok (CONFIG_$opt=y)"
     else
-      echo "LSM-CHECK: FAIL: '$n' is listed in CONFIG_LSM but CONFIG_$opt is not =y in the built .config (got: $(grep -E "^(# )?CONFIG_${opt}[= ]" "$CFG" || echo unset)); the kernel would silently drop it"
+      echo "LSM-CHECK: FAIL: '$n' is listed in CONFIG_LSM but CONFIG_$opt is not =y in the built .config (got: $(grep -E -- "^(# )?CONFIG_${opt}[= ]" "$CFG" || echo unset)); the kernel would silently drop it"
       lsm_bad=$((lsm_bad+1))
     fi
   done

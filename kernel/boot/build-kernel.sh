@@ -17,15 +17,23 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="$1"
+  s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  printf '%s' "$s"
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -36,7 +44,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -45,16 +53,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -64,7 +72,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -76,15 +84,66 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
   fi
 }
 
+_reject_readonly_dir() {
+  local label="$1" d="$2"
+  local probe="$d"
+  while [ ! -e "$probe" ]; do
+    local next_p
+    next_p="$(dirname -- "$probe")"
+    [ "$next_p" = "$probe" ] && break
+    probe="$next_p"
+  done
+  if [ -d "$probe" ]; then
+    if ! python3 -c '
+import os, stat, sys
+p = sys.argv[1]
+st = os.stat(p)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    vfs = os.statvfs(p)
+    if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+        sys.exit(1)
+except OSError:
+    sys.exit(1)
+' "$probe" 2>/dev/null; then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$probe")" >&2
+      exit 2
+    fi
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -e "$p" ]; then
+    if [ ! -r "$p" ] || ! python3 -c '
+import os, stat, sys
+st = os.stat(sys.argv[1])
+if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+' "$p" 2>/dev/null; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 BUILD_TMP=""
-_cleanup_build_tmp() { [ -z "$BUILD_TMP" ] || rm -rf "$BUILD_TMP"; }
+TMP_FILES=()
+_cleanup_build_tmp() {
+  [ -z "$BUILD_TMP" ] || rm -rf "$BUILD_TMP"
+  local tf
+  for tf in "${TMP_FILES[@]:-}"; do
+    [ -z "$tf" ] || rm -f "$tf"
+  done
+}
 trap _cleanup_build_tmp EXIT INT TERM
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -106,30 +165,37 @@ resolve_fragment() {
   local p="$1"
   _reject_unsafe_path "--config-fragment" "$p"
   if [ -L "$p" ] || [ -p "$p" ] || [ -d "$p" ]; then
-    echo "error: refusing non-regular config fragment: $p" >&2
+    echo "error: refusing non-regular config fragment: $(_scrub_path "$p")" >&2
     exit 2
   fi
+  local resolved=""
   if [ -f "$p" ]; then
-    (cd "$(dirname "$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$p")")
+    resolved="$(cd "$(dirname "$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$p")")"
   elif [ -f "$ROOT/$p" ] && [ ! -L "$ROOT/$p" ] && [ ! -p "$ROOT/$p" ]; then
     _reject_unsafe_path "--config-fragment" "$ROOT/$p"
-    (cd "$(dirname "$ROOT/$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$ROOT/$p")")
+    resolved="$(cd "$(dirname "$ROOT/$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$ROOT/$p")")"
   else
     return 1
   fi
+  _reject_unreadable_file "--config-fragment" "$resolved"
+  if [ "$(stat -c %s "$resolved")" -gt 8388608 ]; then
+    echo "error: config fragment exceeds 8 MiB cap: $(_scrub_path "$resolved")" >&2
+    exit 2
+  fi
+  printf '%s\n' "$resolved"
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config-fragment)
       [ "$#" -ge 2 ] || { echo "error: --config-fragment requires a path" >&2; exit 2; }
-      frag="$(resolve_fragment "$2")" || { echo "error: config fragment not found: $2" >&2; exit 2; }
+      frag="$(resolve_fragment "$2")" || { echo "error: config fragment not found: $(_scrub_path "$2")" >&2; exit 2; }
       EXTRA_FRAGMENTS+=("$frag")
       shift 2
       ;;
     --config-fragment=*)
       val="${1#*=}"
-      frag="$(resolve_fragment "$val")" || { echo "error: config fragment not found: $val" >&2; exit 2; }
+      frag="$(resolve_fragment "$val")" || { echo "error: config fragment not found: $(_scrub_path "$val")" >&2; exit 2; }
       EXTRA_FRAGMENTS+=("$frag")
       shift
       ;;
@@ -160,17 +226,17 @@ while [ "$#" -gt 0 ]; do
       exit 0
       ;;
     -*)
-      echo "error: unknown option: $1" >&2
+      echo "error: unknown option: $(_scrub_path "$1")" >&2
       exit 2
       ;;
     *)
       if [ -n "$VER" ]; then
-        echo "error: unexpected extra positional argument: $1" >&2
+        echo "error: unexpected extra positional argument: $(_scrub_path "$1")" >&2
         exit 2
       fi
       VER="$1"
       if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z._-]+)?$ ]]; then
-        echo "error: invalid kernel version: $VER" >&2
+        echo "error: invalid kernel version: $(_scrub_path "$VER")" >&2
         exit 2
       fi
       shift
@@ -180,7 +246,7 @@ done
 
 _reject_unsafe_path "--modules-out" "$MODULES_OUT"
 if [ -L "$MODULES_OUT" ] || [ -p "$MODULES_OUT" ] || { [ -e "$MODULES_OUT" ] && [ ! -d "$MODULES_OUT" ]; }; then
-  echo "error: --modules-out must be a regular directory path: $MODULES_OUT" >&2
+  echo "error: --modules-out must be a regular directory path: $(_scrub_path "$MODULES_OUT")" >&2
   exit 2
 fi
 
@@ -198,20 +264,24 @@ if command -v gcc >/dev/null 2>&1; then
   done
 fi
 if [ "$DRY_RUN" = 0 ] && [ "${#MISSING[@]}" -gt 0 ]; then
-  echo "error: missing build tools or headers: ${MISSING[*]}" >&2
+  echo "error: missing build tools or headers: $(IFS=' '; echo "${MISSING[*]}")" >&2
   echo "hint (Debian): apt-get install make gcc binutils flex bison bc perl python3 tar xz-utils curl kmod zstd libelf-dev libssl-dev" >&2
   exit 1
 fi
 
 BASE_CFG="$ROOT/kernel/config/wcos.config"
-[ -f "$BASE_CFG" ] || { echo "error: missing base config: $BASE_CFG" >&2; exit 1; }
+_reject_unsafe_path "base config" "$BASE_CFG"
+[ -f "$BASE_CFG" ] || { echo "error: missing base config: $(_scrub_path "$BASE_CFG")" >&2; exit 1; }
+_reject_unreadable_file "base config" "$BASE_CFG"
 
 HW_MERGE="$ROOT/kernel/config/merge_hardware_config.py"
 HW_DIR="$ROOT/kernel/config/hardware"
 HW_MERGED_CFG="$WORK/wcos-hardware.config"
 if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
-  [ -f "$HW_MERGE" ] || { echo "error: missing hardware merge tool: $HW_MERGE" >&2; exit 1; }
-  [ -d "$HW_DIR" ] || { echo "error: missing hardware fragments dir: $HW_DIR" >&2; exit 1; }
+  _reject_unsafe_path "hardware merge tool" "$HW_MERGE"
+  [ -f "$HW_MERGE" ] || { echo "error: missing hardware merge tool: $(_scrub_path "$HW_MERGE")" >&2; exit 1; }
+  _reject_unreadable_file "hardware merge tool" "$HW_MERGE"
+  [ -d "$HW_DIR" ] || { echo "error: missing hardware fragments dir: $(_scrub_path "$HW_DIR")" >&2; exit 1; }
   python3 "$HW_MERGE" --check --base "$BASE_CFG" --hardware-dir "$HW_DIR" >/dev/null
   while IFS= read -r hw_frag; do
     [ -n "$hw_frag" ] && EXTRA_FRAGMENTS+=("$HW_DIR/$hw_frag")
@@ -225,13 +295,14 @@ python3 "$VERITY_CHECK" "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}"
 if [ "$DRY_RUN" = 1 ]; then
   if [ -z "$VER" ]; then
     if [ ! -L "$WORK/VERSION" ] && [ ! -p "$WORK/VERSION" ] && [ -f "$WORK/VERSION" ]; then
+      _reject_unreadable_file "VERSION" "$WORK/VERSION"
       VER="$(head -c 256 "$WORK/VERSION")"
     else
       VER="<latest-stable>"
     fi
   fi
   echo "DRY-RUN: version=$VER"
-  echo "DRY-RUN: missing_tools=${MISSING[*]:-none}"
+  echo "DRY-RUN: missing_tools=$(IFS=' '; echo "${MISSING[*]:-none}")"
   echo "DRY-RUN: base_config=$BASE_CFG"
   echo "DRY-RUN: extra_fragments=${#EXTRA_FRAGMENTS[@]}"
   for f in "${EXTRA_FRAGMENTS[@]}"; do
@@ -244,8 +315,8 @@ if [ "$DRY_RUN" = 1 ]; then
     echo "DRY-RUN: hardware_merge_tool=$HW_MERGE"
     echo "DRY-RUN: cmd_hardware_merge=python3 $HW_MERGE --merge --base $BASE_CFG --hardware-dir $HW_DIR --out $HW_MERGED_CFG"
   fi
-  echo "DRY-RUN: cmd_merge=./scripts/kconfig/merge_config.sh -m .config $BASE_CFG${EXTRA_FRAGMENTS:+ ${EXTRA_FRAGMENTS[*]}}"
-  echo "DRY-RUN: cmd_verity_check=$VERITY_CHECK --kconfig drivers/md/Kconfig --resolved .config $BASE_CFG${EXTRA_FRAGMENTS:+ ${EXTRA_FRAGMENTS[*]}}"
+  echo "DRY-RUN: cmd_merge=./scripts/kconfig/merge_config.sh -m .config $BASE_CFG${EXTRA_FRAGMENTS:+ $(IFS=' '; echo "${EXTRA_FRAGMENTS[*]}")}"
+  echo "DRY-RUN: cmd_verity_check=$VERITY_CHECK --kconfig drivers/md/Kconfig --resolved .config $BASE_CFG${EXTRA_FRAGMENTS:+ $(IFS=' '; echo "${EXTRA_FRAGMENTS[*]}")}"
   echo "DRY-RUN: cmd_build=make -s -j\$(nproc) bzImage"
   if [ "$WITH_MODULES" = 1 ]; then
     echo "DRY-RUN: cmd_modules=make -s -j\$(nproc) modules"
@@ -258,16 +329,38 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
+_reject_unsafe_path "WORK" "$WORK"
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then
+  echo "error: refusing non-directory WORK: $(_scrub_path "$WORK")" >&2
+  exit 2
+fi
+_reject_readonly_dir "WORK" "$WORK"
+if [ "$WITH_MODULES" = 1 ]; then
+  _reject_readonly_dir "--modules-out" "$MODULES_OUT"
+fi
+for out_f in "$HW_MERGED_CFG" "$WORK/VERSION" "$WORK/MODULES_ABI.sha256"; do
+  _reject_unsafe_path "output" "$out_f"
+  if [ -d "$out_f" ]; then
+    echo "error: refusing directory as output: $(_scrub_path "$out_f")" >&2
+    exit 2
+  fi
+done
+
 mkdir -p "$WORK"; cd "$WORK"
 if [ "$WITH_HARDWARE_MODULES" = 1 ]; then
   python3 "$HW_MERGE" --merge --base "$BASE_CFG" --hardware-dir "$HW_DIR" --out "$HW_MERGED_CFG" >/dev/null
 fi
 if [ -z "$VER" ]; then
-  VER="$(curl -fsSL https://www.kernel.org/releases.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["latest_stable"]["version"])')"
+  VER="$(curl --connect-timeout 30 --max-time 60 -fsSL https://www.kernel.org/releases.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["latest_stable"]["version"])')"
 fi
 MAJOR="${VER%%.*}"
 TARBALL="linux-$VER.tar.xz"
-[ -f "$TARBALL" ] || curl -fL -o "$TARBALL" "https://cdn.kernel.org/pub/linux/kernel/v$MAJOR.x/$TARBALL"
+if [ ! -f "$TARBALL" ]; then
+  TAR_TMP="$(mktemp "$WORK/.tarball.XXXXXX")"
+  TMP_FILES+=("$TAR_TMP")
+  curl --connect-timeout 30 --max-time 600 -fL -o "$TAR_TMP" "https://cdn.kernel.org/pub/linux/kernel/v$MAJOR.x/$TARBALL"
+  mv -f "$TAR_TMP" "$TARBALL"
+fi
 [ -d "linux-$VER" ] || tar xf "$TARBALL"
 cd "linux-$VER"
 make -s x86_64_defconfig
@@ -287,18 +380,24 @@ if [ "$WITH_MODULES" = 1 ]; then
     depmod -b "$MODULES_OUT" "$KREL"
   fi
   if [ -f Module.symvers ]; then
-    sha256sum Module.symvers > "$WORK/MODULES_ABI.sha256"
+    ABI_TMP="$(mktemp "$WORK/.abi.XXXXXX")"
+    TMP_FILES+=("$ABI_TMP")
+    sha256sum Module.symvers > "$ABI_TMP"
+    mv -f "$ABI_TMP" "$WORK/MODULES_ABI.sha256"
   fi
 fi
 echo "build seconds: $(( $(date +%s) - start ))"
 ln -sfn "$WORK/linux-$VER/arch/x86/boot/bzImage" "$WORK/bzImage-wcos"
-echo "$VER" > "$WORK/VERSION"
+VER_TMP="$(mktemp "$WORK/.ver.XXXXXX")"
+TMP_FILES+=("$VER_TMP")
+printf '%s\n' "$VER" > "$VER_TMP"
+mv -f "$VER_TMP" "$WORK/VERSION"
 "$HERE/verify-config.sh" "$WORK/linux-$VER/.config" || true
 for f in "${EXTRA_FRAGMENTS[@]}"; do
   miss=0
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in CONFIG_*) ;; *) continue;; esac
-    if ! grep -qxF "$line" "$WORK/linux-$VER/.config"; then
+    if ! grep -qxF -- "$line" "$WORK/linux-$VER/.config"; then
       echo "MISSING ($f): $line"
       miss=$((miss+1))
     fi

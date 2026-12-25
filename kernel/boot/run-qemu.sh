@@ -10,15 +10,23 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="$1"
+  s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  printf '%s' "$s"
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -29,7 +37,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -38,16 +46,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -57,7 +65,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -69,12 +77,28 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
   fi
 }
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  if [ -e "$p" ]; then
+    if [ ! -r "$p" ] || ! python3 -c '
+import os, stat, sys
+st = os.stat(sys.argv[1])
+if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+' "$p" 2>/dev/null; then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 if [ "$#" -gt 1 ]; then
   echo "usage: run-qemu.sh [kernel-image]" >&2
   exit 2
@@ -86,7 +110,7 @@ if [ "$#" -eq 1 ]; then
   K_EXPLICIT=1
   _reject_unsafe_path "kernel-image" "$K"
   if [ -L "$K" ] || [ -p "$K" ] || [ -d "$K" ]; then
-    echo "run-qemu: refusing non-regular kernel image: $K" >&2
+    echo "run-qemu: refusing non-regular kernel image: $(_scrub_path "$K")" >&2
     exit 2
   fi
 else
@@ -95,7 +119,7 @@ fi
 if [ -n "${QEMU_ACCEL:-}" ]; then
   case "$QEMU_ACCEL" in
     kvm|tcg) ACCEL="$QEMU_ACCEL" ;;
-    *) echo "run-qemu: QEMU_ACCEL must be kvm or tcg (got '$QEMU_ACCEL')" >&2; exit 2 ;;
+    *) echo "run-qemu: QEMU_ACCEL must be kvm or tcg (got '$(_scrub_path "$QEMU_ACCEL")')" >&2; exit 2 ;;
   esac
 else
   ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"
@@ -104,34 +128,39 @@ SMP_VAL="${QEMU_SMP:-4}"
 TIMEOUT_VAL="${QEMU_TIMEOUT:-300}"
 MEM_VAL="${QEMU_MEM:-512M}"
 if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
-  echo "run-qemu: QEMU_SMP must be an integer 1..128 (got '$SMP_VAL')" >&2
+  echo "run-qemu: QEMU_SMP must be an integer 1..128 (got '$(_scrub_path "$SMP_VAL")')" >&2
   exit 2
 fi
-if ! [[ "$TIMEOUT_VAL" =~ ^[1-9][0-9]*$ ]]; then
-  echo "run-qemu: QEMU_TIMEOUT must be a positive integer (got '$TIMEOUT_VAL')" >&2
+if ! [[ "$TIMEOUT_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$TIMEOUT_VAL" -gt 86400 ]; then
+  echo "run-qemu: QEMU_TIMEOUT must be an integer 1..86400 (got '$(_scrub_path "$TIMEOUT_VAL")')" >&2
   exit 2
 fi
 if ! [[ "$MEM_VAL" =~ ^[1-9][0-9]*[MmGg]?$ ]]; then
-  echo "run-qemu: QEMU_MEM must be a positive size like 512M or 2G (got '$MEM_VAL')" >&2
+  echo "run-qemu: QEMU_MEM must be a positive size like 512M or 2G (got '$(_scrub_path "$MEM_VAL")')" >&2
   exit 2
 fi
 [ -f "$K" ] && [ ! -p "$K" ] || { echo "no kernel image (run build-kernel.sh or fetch-distro-kernel.sh)" >&2; exit 1; }
 if [ "$K_EXPLICIT" -eq 0 ]; then
   KREAL="$(readlink -f "$K")"
   _reject_unsafe_path "kernel-image" "$KREAL"
+  _reject_unreadable_file "kernel-image" "$KREAL"
+else
+  _reject_unreadable_file "kernel-image" "$K"
 fi
 # initrd: INITRD overrides; the Debian test kernel gets its own image (with its matched binfmt_misc.ko)
 if [ -n "${INITRD:-}" ]; then
   _reject_unsafe_path "INITRD" "$INITRD"
   if [ -L "$INITRD" ] || [ -p "$INITRD" ] || [ -d "$INITRD" ]; then
-    echo "run-qemu: refusing non-regular INITRD: $INITRD" >&2
+    echo "run-qemu: refusing non-regular INITRD: $(_scrub_path "$INITRD")" >&2
     exit 2
   fi
 else
   INITRD="$WORK/initramfs.cpio.gz"
   [ "$(basename "$K")" = vmlinuz-distro ] && INITRD="$WORK/initramfs-distro.cpio.gz"
+  _reject_unsafe_path "INITRD" "$INITRD"
 fi
-[ ! -L "$INITRD" ] && [ ! -p "$INITRD" ] && [ -f "$INITRD" ] || { echo "no initramfs $INITRD (run build-initramfs.sh)" >&2; exit 1; }
+[ ! -L "$INITRD" ] && [ ! -p "$INITRD" ] && [ -f "$INITRD" ] || { echo "no initramfs $(_scrub_path "$INITRD") (run build-initramfs.sh)" >&2; exit 1; }
+_reject_unreadable_file "INITRD" "$INITRD"
 echo "initrd $INITRD sha256 $(sha256sum "$INITRD" | cut -d' ' -f1)" >&2
 echo "booting $K with accel=$ACCEL" >&2
 exec timeout "${QEMU_TIMEOUT:-300}" qemu-system-x86_64 -machine q35,accel="$ACCEL" -cpu max -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-512M}" \
