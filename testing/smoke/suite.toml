@@ -5408,3 +5408,72 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+[[test]]
+name = "compat.compat-c-helpers-strict-parity-contract-unit"
+description = "Compat C helpers (child, childstart, parent, wcos-hung, wcos-wintext) strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_c_helpers_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "compat.peloader-c-strict-parity-contract-unit"
+description = "Compat peloader C sources (main, pe, loader, win32) strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_peloader_c_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.display-history-persistence-and-system-check-strict-parity-contract-unit"
+description = "Kernel display_caps, file_history, live_persistence, and system_check strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_display_history_persistence_and_system_check_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.firewall-amsi-and-app-permissions-strict-parity-contract-unit"
+description = "Security fw_policy, wcos_fw, amsi_stub, and app_permissions strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_firewall_amsi_and_app_permissions_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.security-panel-migration-snippets-and-system-check-boundary-contract-unit"
+description = "Shell security_panel, setup_migration, snippets_cheatsheet, and system_check boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_security_panel_migration_snippets_and_system_check_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.wallpaper-main-and-lib-boundary-contract-unit"
+description = "Shell wallpaper, main, and lib boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_wallpaper_main_and_lib_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.corpus-data-partition-and-desktop-smoke-strict-parity-contract-unit"
+description = "Testing corpus_signoff, data_partition_guest, data_partition_layout, desktop_screenshot, and desktop_window strict boundary-parity contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_corpus_data_partition_and_desktop_smoke_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30

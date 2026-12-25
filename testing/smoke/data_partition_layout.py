@@ -48,10 +48,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty or control-character path refused")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
@@ -77,6 +81,7 @@ def _open_regular_ro(path, label: str = "image"):
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(p), flags)
@@ -264,7 +269,7 @@ def check_layout(path, data_uuid=DATA_UUID, min_free_mib=DEFAULT_MIN_FREE_MIB):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="DN-0006 host layout check for WCOS_DATA=1 images.")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DATA_IMAGE"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DATA_IMAGE"))
     ap.add_argument("--data-uuid", default=os.environ.get("WCOS_DATA_PARTUUID", DATA_UUID),
                     help="expected fixed PARTUUID for the app-data partition")
     ap.add_argument("--min-free-mib", type=float, default=DEFAULT_MIN_FREE_MIB)
@@ -272,7 +277,10 @@ def main(argv=None):
     try:
         if not math.isfinite(args.min_free_mib) or args.min_free_mib < 0:
             raise ValueError(f"--min-free-mib must be a finite number >= 0 (got {args.min_free_mib!r})")
-        if not args.image:
+        if not isinstance(args.data_uuid, str) or _has_control_chars(args.data_uuid):
+            raise ValueError(f"--data-uuid: invalid UUID ({args.data_uuid!r})")
+        uuid.UUID(args.data_uuid)
+        if args.image is None:
             print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
             return 77
         img = _assert_safe_path(args.image, label="image")

@@ -405,16 +405,17 @@ def verdict(out):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Notepad++ moved, minimised and closed on the desktop (Phase 3 exit 2).")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--timeout", type=int, default=900, help="seconds allowed for each stage (default 900)")
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--verdict-only", type=str, default=None, metavar="DIR")
     args = ap.parse_args(argv)
     try:
         if args.timeout < 1 or args.timeout > shot.MAX_TIMEOUT_SEC:
             raise ValueError(f"--timeout must be between 1 and {shot.MAX_TIMEOUT_SEC}")
         if args.verdict_only is not None:
-            return verdict(args.verdict_only)
-        if not args.image:
+            vdir = shot._assert_safe_path(args.verdict_only, label="verdict-only")
+            return verdict(vdir)
+        if args.image is None:
             print("SKIP: no image with a desktop session was given, so Phase 3 exit 2 is not shown")
             return 77
         img = shot._assert_safe_path(args.image, label="image")

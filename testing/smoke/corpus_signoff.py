@@ -63,10 +63,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
 def _assert_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty or control-character path")
     path = pathlib.Path(raw)
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
@@ -107,6 +111,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -132,8 +137,12 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
 
 def _write_json_atomic_0600(path: pathlib.Path, payload: dict) -> None:
     path = _assert_safe_path(path, label="run.json")
-    if path.exists() and path.is_dir():
-        raise ValueError(f"run.json: refusing directory target {path}")
+    try:
+        st = os.lstat(str(path))
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"run.json: refusing non-regular target {path}")
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _assert_safe_path(parent, label="run.json parent")
@@ -161,6 +170,7 @@ def sha256(path):
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(p), flags)
     try:
@@ -322,23 +332,27 @@ def boot(image, corpus, out):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Run the full app corpus inside the systemd Wine image.")
-    ap.add_argument("--image", type=pathlib.Path, default=pathlib.Path(os.environ.get("WCOS_CORPUS_IMAGE") or IMAGE))
+    ap.add_argument("--image", type=str, default=str(os.environ.get("WCOS_CORPUS_IMAGE") or IMAGE))
     ap.add_argument("--image-sha256", default=os.environ.get("WCOS_CORPUS_IMAGE_SHA256"))
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="LOG")
+    ap.add_argument("--verdict-only", type=str, default=None, metavar="LOG")
     ap.add_argument("--criterion2", nargs="+", metavar="DIR")
     args = ap.parse_args(argv)
     try:
         corpus = tomllib.loads(_read_regular_text(ROOT / "compat/apps/corpus.toml", MAX_TOML_BYTES, label="corpus.toml"))
-        if args.verdict_only:
-            log_text = _read_regular_text(args.verdict_only, MAX_LOG_BYTES, errors="replace", label="--verdict-only")
+        if args.verdict_only is not None:
+            vpath = _assert_safe_path(args.verdict_only, label="--verdict-only")
+            log_text = _read_regular_text(vpath, MAX_LOG_BYTES, errors="replace", label="--verdict-only")
             return report(*judge(corpus, log_text))
-        if args.criterion2:
-            problems = criterion2(corpus, wanted_apps(), args.criterion2)
+        if args.criterion2 is not None:
+            c2_dirs = [_assert_safe_path(d, label="--criterion2") for d in args.criterion2]
+            problems = criterion2(corpus, wanted_apps(), c2_dirs)
             for p in problems:
                 print(f"  problem: {p}")
             print(f"CORPUS-CRITERION2: {'FAIL' if problems else 'PASS'}")
             return 1 if problems else 0
-        _assert_safe_path(args.image, label="--image")
+        if args.image_sha256 is not None and (_has_control_chars(args.image_sha256) or not re.fullmatch(r"[0-9a-fA-F]{64}", args.image_sha256)):
+            raise ValueError("--image-sha256 must be a 64-character hex SHA-256 digest")
+        args.image = _assert_safe_path(args.image, label="--image")
     except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
         print(f"CORPUS-SIGNOFF: ERROR {e}", file=sys.stderr)
         return 2

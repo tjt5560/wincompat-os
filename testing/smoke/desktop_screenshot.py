@@ -62,10 +62,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty or control-character path refused")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
@@ -91,6 +95,7 @@ def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | No
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(p), flags)
@@ -125,8 +130,12 @@ def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | No
 
 def _write_bytes_atomic_0600(path, data: bytes, label: str = "output") -> None:
     p = _assert_safe_path(path, label=label)
-    if p.exists() and p.is_dir():
-        raise ValueError(f"{label}: refusing directory target ({p})")
+    try:
+        st = os.lstat(str(p))
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{label}: refusing non-regular target ({p})")
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
     try:
@@ -444,18 +453,19 @@ def verdict(out, placeholder=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Desktop image boot and screenshot test (Phase 3 exit 1).")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--timeout", type=int, default=600,
                     help="seconds to wait for the desktop, and again for the checks inside the guest (default 600)")
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--verdict-only", type=str, default=None, metavar="DIR")
     ap.add_argument("--placeholder", action="store_true", help="the image has the four-colour stand-in")
     args = ap.parse_args(argv)
     try:
         if args.timeout < 1 or args.timeout > MAX_TIMEOUT_SEC:
             raise ValueError(f"--timeout must be between 1 and {MAX_TIMEOUT_SEC}")
         if args.verdict_only is not None:
-            return verdict(args.verdict_only, args.placeholder)
-        if not args.image:
+            vdir = _assert_safe_path(args.verdict_only, label="verdict-only")
+            return verdict(vdir, args.placeholder)
+        if args.image is None:
             print("SKIP: no image with a desktop session was given, so Phase 3 exit 1 is not shown")
             return 77
         img = _assert_safe_path(args.image, label="image")

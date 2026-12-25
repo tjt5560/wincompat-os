@@ -387,12 +387,12 @@ def run_case(image, case_name, results_dir, timeout=300):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="DN-0006 guest test driver and verdict judge for WCOS_DATA=1 images.")
     ap.add_argument("--list", action="store_true", help="list required and optional guest test cases")
-    ap.add_argument("--stage-only", type=pathlib.Path, metavar="DIR", help="stage --extra-units tree into DIR and exit")
+    ap.add_argument("--stage-only", type=str, default=None, metavar="DIR", help="stage --extra-units tree into DIR and exit")
     ap.add_argument("--case", default="mounts", help=f"case to stage/run ({', '.join(sorted(STAGEABLE_CASES))})")
-    ap.add_argument("--image", type=pathlib.Path, default=os.environ.get("WCOS_DATA_IMAGE"))
-    ap.add_argument("--results-dir", type=pathlib.Path, default=pathlib.Path("testing/results/data-partition-guest"))
+    ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DATA_IMAGE"))
+    ap.add_argument("--results-dir", type=str, default="testing/results/data-partition-guest")
     ap.add_argument("--timeout", type=int, default=300)
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--verdict-only", type=str, default=None, metavar="DIR")
     ap.add_argument("--require-gate", action="store_true")
     args = ap.parse_args(argv)
     try:
@@ -410,8 +410,9 @@ def main(argv=None):
             print(f"STAGED: {args.case} -> {stage_dir}")
             return 0
         if args.verdict_only is not None:
-            return verdict(args.verdict_only, require_gate=args.require_gate)
-        if not args.image:
+            vdir = shot._assert_safe_path(args.verdict_only, label="verdict-only")
+            return verdict(vdir, require_gate=args.require_gate)
+        if args.image is None:
             print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
             return 77
         img = shot._assert_safe_path(args.image, label="image")
