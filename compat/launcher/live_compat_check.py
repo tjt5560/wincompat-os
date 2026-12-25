@@ -78,6 +78,8 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str) -> pathlib.P
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -86,6 +88,8 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str) -> pathlib.P
         st = os.lstat(raw)
     except FileNotFoundError:
         return p_obj
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor in {raw}") from exc
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {raw}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):

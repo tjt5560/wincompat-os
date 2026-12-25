@@ -344,15 +344,35 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
 
     gpus = doc["gpus"]
     best = tier_info(gpus.get("best_tier"))
-    devices = gpus.get("devices") if isinstance(gpus.get("devices"), list) else []
+    devices = [d for d in (gpus.get("devices") or []) if isinstance(d, dict)] if isinstance(gpus.get("devices"), list) else []
+    matching = [d for d in devices if d.get("tier") == best["tier"]]
     primary = None
-    for dev in devices:
-        if isinstance(dev, dict) and dev.get("tier") == best["tier"]:
+    for dev in matching:
+        drv = str(dev.get("driver_active") or dev.get("driver_default") or "").strip().lower()
+        opt = dev.get("optional_package")
+        # On hybrid iGPU+dGPU systems (e.g. Intel/AMD Full iGPU + NVIDIA nouveau dGPU),
+        # prefer a Full-tier device that already has working Vulkan/DXVK without opt-in.
+        if not (best["tier"] == "Full" and drv == "nouveau" and bool(opt)):
             primary = dev
             break
+    if primary is None and matching:
+        primary = matching[0]
+    vendors = {
+        str(d.get("vendor") or "").strip().lower()
+        for d in devices
+        if str(d.get("vendor") or "").strip()
+    }
+    drivers = {
+        str(d.get("driver_active") or d.get("driver_default") or "").strip().lower()
+        for d in devices
+        if str(d.get("driver_active") or d.get("driver_default") or "").strip()
+    }
+    hybrid_gpu = len(devices) >= 2 and (len(vendors) >= 2 or len(drivers) >= 2)
     return {
         "best_tier": best["tier"],
         "tier_info": best,
         "active_driver": (primary.get("driver_active") or primary.get("driver_default")) if primary else None,
         "optional_package": primary.get("optional_package") if primary else None,
+        "gpu_count": len(devices),
+        "hybrid_gpu": hybrid_gpu,
     }

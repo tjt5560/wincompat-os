@@ -200,10 +200,14 @@ def _redact_path(path: str | os.PathLike[str] | None) -> str | None:
     home = os.environ.get("HOME", "")
     if home and (s == home or s.startswith(home.rstrip("/") + "/")):
         return "~" + s[len(home.rstrip("/")) :]
-    # Also redact any /home/<user>/ prefix even if HOME differs
+    # Also redact /home/<user>/, /run/media/<user>/, and /media/<user>/ prefixes
     parts = pathlib.Path(s).parts
     if len(parts) >= 3 and parts[0] == "/" and parts[1] == "home":
         return str(pathlib.Path("~", *parts[3:]))
+    if len(parts) >= 4 and parts[0] == "/" and parts[1] == "run" and parts[2] == "media":
+        return str(pathlib.Path("/run/media/<user>", *parts[4:]))
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "media":
+        return str(pathlib.Path("/media/<user>", *parts[3:]))
     return s
 
 
@@ -544,9 +548,14 @@ def _check_gpu_tier(*, hwcheck_report: str | None = None) -> dict[str, Any]:
     tier = str(rep.get("tier") or "Unsupported")
     err = rep.get("error")
     nouveau = bool(d3d.is_nvidia_nouveau_only(rep))
+    gpus_list = [g for g in (rep.get("gpus") or []) if isinstance(g, dict)]
+    vendors = {str(g.get("vendor") or "").strip().lower() for g in gpus_list if str(g.get("vendor") or "").strip()}
+    drivers = {str(g.get("driver") or "").strip().lower() for g in gpus_list if str(g.get("driver") or "").strip()}
     details["report_present"] = True
     details["tier"] = tier
     details["nouveau_only"] = nouveau
+    details["gpu_count"] = len(gpus_list)
+    details["hybrid_gpu"] = len(gpus_list) >= 2 and (len(vendors) >= 2 or len(drivers) >= 2)
     if err:
         details["error"] = str(err)
         return {

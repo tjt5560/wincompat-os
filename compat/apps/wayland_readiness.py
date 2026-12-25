@@ -120,6 +120,8 @@ def _assert_safe_host_path(path: Path | str, label: str = "path") -> Path:
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -128,6 +130,8 @@ def _assert_safe_host_path(path: Path | str, label: str = "path") -> Path:
         st = os.lstat(raw)
     except FileNotFoundError:
         return p_obj
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor in {raw}") from exc
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {raw}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
@@ -339,6 +343,16 @@ def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     if not launcher["ok"]:
         gaps.append({"severity": "P0", "item": "compat/launcher app display", "detail": "the launcher forwards the caller's display variables or doesn't set the app's own (DN-0003)"})
 
+    sw_dri_names = {"swrast_dri.so", "kms_swrast_dri.so", "libgallium_dri.so"}
+    sw_dri_amd64 = any(name in sw_dri_names for name in dri["amd64"])
+    sw_vulkan_icds = [n for n in vulkan_icds if "lvp_icd" in n.lower()]
+    hw_vulkan_icds = [n for n in vulkan_icds if "lvp_icd" not in n.lower()]
+    bare_metal_fallback = {
+        "software_dri_amd64": sw_dri_amd64,
+        "software_vulkan_icd": bool(sw_vulkan_icds),
+        "hardware_vulkan_icd_count": len(hw_vulkan_icds),
+    }
+
     p0_gaps = [g for g in gaps if g["severity"] == "P0"]
     return {
         "schema": "wcos-wayland-readiness-v1",
@@ -346,6 +360,7 @@ def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         "target_kind": "ext4-image" if insp.is_image else "directory",
         "ready_for_wayland_p0": len(p0_gaps) == 0,
         "ready_for_wayland_full": len(gaps) == 0,
+        "bare_metal_fallback": bare_metal_fallback,
         "wine_drivers": wine_drivers,
         "wayland_libs": wayland_libs,
         "graphics_libs": graphics_libs,
