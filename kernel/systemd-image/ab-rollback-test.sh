@@ -17,14 +17,90 @@
 #        Same expectation: 3 failed tries on A, then B boots and is blessed.
 # Prints "ab-rollback-test: N passed, M failed". Log: work/ab-rollback-<mode>.log
 set -uo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; WORK="$HERE/work"
+if [ "$#" -gt 0 ]; then
+  echo "usage: MODE=bootcheck|watchdog $0" >&2
+  exit 2
+fi
 MODE="${MODE:-bootcheck}"
-case "$MODE" in bootcheck|watchdog) ;; *) echo "MODE must be bootcheck or watchdog"; exit 2;; esac
+case "$MODE" in bootcheck|watchdog) ;; *) echo "MODE must be bootcheck or watchdog" >&2; exit 2;; esac
+case "${AB_REBUILD:-0}" in 0|1) ;; *) echo "AB_REBUILD must be 0 or 1" >&2; exit 2;; esac
+if ! [[ "${QEMU_TIMEOUT:-1800}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "QEMU_TIMEOUT must be a positive integer" >&2; exit 2
+fi
+if ! [[ "${QEMU_STALL_SECS:-120}" =~ ^[0-9]+$ ]]; then
+  echo "QEMU_STALL_SECS must be a non-negative integer" >&2; exit 2
+fi
 skip() { echo "SKIP: $1"; exit 77; }
-KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
+if [ -n "${KERNEL:-}" ]; then
+  _reject_unsafe_path "KERNEL" "$KERNEL"
+  if [ -p "$KERNEL" ] || [ -d "$KERNEL" ]; then echo "refusing non-regular KERNEL: $KERNEL" >&2; exit 2; fi
+else
+  KERNEL="$ROOT/kernel/boot/work/bzImage-wcos"
+fi
 OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
 OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
+_reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"
+_reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"
 IMG="${ABTEST_IMG:-$WORK/wcos-systemd-abtest-$MODE.img}"
+_reject_unsafe_path "ABTEST_IMG" "$IMG"
+if [ -p "$IMG" ] || [ -d "$IMG" ]; then echo "refusing non-regular ABTEST_IMG: $IMG" >&2; exit 2; fi
 if ! [ -r "$OVMF_CODE" ] || ! [ -r "$OVMF_VARS" ]; then skip "OVMF firmware missing ($OVMF_CODE, $OVMF_VARS)"; fi
 for tool in qemu-system-x86_64 qemu-img; do
   command -v "$tool" >/dev/null 2>&1 || skip "missing host tool: $tool"
@@ -44,7 +120,10 @@ LOG="$WORK/ab-rollback-$MODE.log"
 start=$(date +%s)
 QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_STALL_SECS="${QEMU_STALL_SECS:-120}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$IMG"; rc=$?
 echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
-CLEAN="$WORK/ab-rollback-$MODE.clean.log"; tr -d '\r' < "$LOG" > "$CLEAN"
+CLEAN="$(mktemp "$WORK/ab-rollback-$MODE.clean.XXXXXX")"
+chmod 600 "$CLEAN"
+trap 'rm -f "$CLEAN"' EXIT INT TERM
+tr -d '\r' < "$LOG" > "$CLEAN"
 # A rare TCG boot stall after a reset was seen once (log kept as ab-rollback-watchdog.hung-1.log); the
 # harness then dumps the CPU state to "$LOG.stall" and sends system_reset. Say so, never hide it.
 [ ! -s "$LOG.stall" ] || echo "  NOTE harness sent $(grep -c '^stall ' "$LOG.stall") system_reset after a serial stall, see $LOG.stall"

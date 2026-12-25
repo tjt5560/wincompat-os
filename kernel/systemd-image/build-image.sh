@@ -25,6 +25,65 @@
 #      WCOS_WINE_TEMPLATE=0 skips building /usr/share/wcos/wine-prefix-template (default: 1 when WCOS_WINE=1).
 #      IMG_OUT=<path> writes the image somewhere else (the Wine variant refuses the base/abtest names).
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing unsafe virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing unsafe resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+BUILD_TMP=""
+_cleanup_build_tmp() { [ -z "$BUILD_TMP" ] || rm -rf "$BUILD_TMP"; }
+trap _cleanup_build_tmp EXIT INT TERM
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 usage() {
@@ -147,6 +206,17 @@ while [ $# -gt 0 ]; do
       echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+if [ -n "$GPU_SYSEXT_ABI_SHA256" ] && ! [[ "$GPU_SYSEXT_ABI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo "error: --gpu-sysext-abi-sha256 must be 64 hex chars" >&2
+  exit 2
+fi
+for _pair in   "--with-gpu-sysext:$GPU_SYSEXT"   "--gpu-sysext-abi-file:$GPU_SYSEXT_ABI_FILE"   "--stage-sysext-only:$STAGE_SYSEXT_ONLY"   "--with-hardware-modules-dir:$HARDWARE_MODULES_DIR"   "--stage-hardware-modules-only:$STAGE_HARDWARE_MODULES_ONLY"   "--with-firmware-dir:$FIRMWARE_DIR"   "--stage-firmware-only:$STAGE_FIRMWARE_ONLY"   "--stage-hw-report-only:$STAGE_HW_REPORT_ONLY"   "--stage-system-check-only:$STAGE_SYSTEM_CHECK_ONLY"   "IMG_OUT:${IMG_OUT:-}"; do
+  _lbl="${_pair%%:*}"
+  _val="${_pair#*:}"
+  if [ -n "$_val" ]; then
+    _reject_unsafe_path "$_lbl" "$_val"
+  fi
+done
 WORK="$HERE/work"; DIR="$WORK/rootfs"; CACHE="$WORK/apt-cache"; IMG="$WORK/wcos-systemd.img"
 AB_TEST="${AB_TEST:-}"
 case "$AB_TEST" in ""|bootcheck|watchdog) ;; *) echo "AB_TEST must be bootcheck or watchdog"; exit 1;; esac
@@ -189,6 +259,12 @@ fi
 KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
 SUITE="${DEBIAN_SUITE:-trixie}"; MIRROR="${MIRROR:-http://deb.debian.org/debian}"
 ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-$DEF_ROOT_MB}"; DATA_MB="${DATA_MB:-896}"
+for _mb_pair in "ESP_MB:$ESP_MB" "ROOT_MB:$ROOT_MB" "DATA_MB:$DATA_MB"; do
+  _ml="${_mb_pair%%:*}"; _mv="${_mb_pair#*:}"
+  if ! [[ "$_mv" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: $_ml must be a positive integer (got '$_mv')" >&2; exit 2
+  fi
+done
 # Fixed GPT partition UUIDs: the loader entry uses root=PARTUUID=, fstab uses both, DN-0006 uses DATA_UUID.
 ESP_UUID="c12a7328-0000-4000-8000-00000000e5b0"
 ROOT_UUID="4f68bce3-0000-4000-8000-0000000000a1"
@@ -232,13 +308,13 @@ if [ "$WCOS_WINE" = 1 ]; then
   fi
 fi
 
-KVER="$(cat "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo 7.3.9)"
+KVER="$([ ! -L "$ROOT/kernel/boot/work/VERSION" ] && [ -f "$ROOT/kernel/boot/work/VERSION" ] && head -c 256 "$ROOT/kernel/boot/work/VERSION" 2>/dev/null || echo 7.3.9)"
 GPU_SYSEXT_KRELEASE="${GPU_SYSEXT_KRELEASE:-$KVER}"
 SYSEXT_VERIFIER="$ROOT/kernel/sysext/verify-gpu-sysext.py"
 
 verify_gpu_sysext() {
   local raw="$1"
-  [ -f "$raw" ] || { echo "error: GPU sysext not found: $raw" >&2; exit 2; }
+  [ ! -L "$raw" ] && [ ! -p "$raw" ] && [ -f "$raw" ] || { echo "error: GPU sysext not found or non-regular: $raw" >&2; exit 2; }
   case "$raw" in
     *.raw) ;;
     *) echo "error: GPU sysext must be a .raw image: $raw" >&2; exit 2 ;;
@@ -253,10 +329,10 @@ verify_gpu_sysext() {
       abi_f="$ROOT/kernel/boot/work/MODULES_ABI.sha256"
     fi
     if [ -n "$abi_f" ]; then
-      [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found: $abi_f" >&2; exit 2; }
+      [ ! -L "$abi_f" ] && [ ! -p "$abi_f" ] && [ -f "$abi_f" ] || { echo "error: GPU sysext ABI file not found or non-regular: $abi_f" >&2; exit 2; }
       local fsize first_tok
-      fsize=$(wc -c < "$abi_f")
-      first_tok=$(awk 'NR==1 {print $1; exit}' "$abi_f")
+      fsize=$(stat -c %s "$abi_f")
+      first_tok=$(head -c 256 "$abi_f" | awk 'NR==1 {print $1; exit}')
       if [ "$fsize" -le 128 ] && [[ "$first_tok" =~ ^[0-9a-fA-F]{64}$ ]]; then
         vargs+=(--expected-abi-sha256 "$first_tok")
       else

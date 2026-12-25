@@ -17,25 +17,130 @@
 #      QEMU_STALL_MAX times, default 3). Added after one rare post-watchdog-reset boot stall under TCG.
 # Every run also writes "$QEMU_LOG.host" if the host paused, or the serial log was quiet for 15 s (host-watch.py).
 set -euo pipefail
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
 HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 EXTRA_UNITS="${WCOS_EXTRA_UNITS:-}"
 if [ "${1:-}" = --extra-units ]; then
   [ $# -ge 2 ] || { echo "--extra-units needs a directory"; exit 2; }
   EXTRA_UNITS="$2"; shift 2
 fi
-IMG="$(realpath "${1:-$WORK/wcos-systemd.img}")"
-[ -e "$IMG" ] || { echo "no image at $IMG (run build-image.sh)"; exit 1; }
+if [ "$#" -gt 1 ]; then
+  echo "usage: run-uefi-qemu.sh [--extra-units DIR] [image]" >&2
+  exit 2
+fi
+ACCEL_VAL="${QEMU_ACCEL:-tcg}"
+case "$ACCEL_VAL" in
+  kvm|tcg) ;;
+  *) echo "error: QEMU_ACCEL must be kvm or tcg (got '$ACCEL_VAL')" >&2; exit 2 ;;
+esac
+SMP_VAL="${QEMU_SMP:-4}"
+TIMEOUT_VAL="${QEMU_TIMEOUT:-900}"
+MEM_VAL="${QEMU_MEM:-2G}"
+STALL_VAL="${QEMU_STALL_SECS:-0}"
+STALL_MAX_VAL="${QEMU_STALL_MAX:-3}"
+REBOOT_VAL="${QEMU_REBOOT:-0}"
+if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
+  echo "error: QEMU_SMP must be an integer 1..128 (got '$SMP_VAL')" >&2; exit 2
+fi
+if ! [[ "$TIMEOUT_VAL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: QEMU_TIMEOUT must be a positive integer (got '$TIMEOUT_VAL')" >&2; exit 2
+fi
+if ! [[ "$MEM_VAL" =~ ^[1-9][0-9]*[MmGg]?$ ]]; then
+  echo "error: QEMU_MEM must be a positive size like 2G or 2048M (got '$MEM_VAL')" >&2; exit 2
+fi
+if ! [[ "$STALL_VAL" =~ ^[0-9]+$ ]]; then
+  echo "error: QEMU_STALL_SECS must be a non-negative integer (got '$STALL_VAL')" >&2; exit 2
+fi
+if ! [[ "$STALL_MAX_VAL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: QEMU_STALL_MAX must be a positive integer (got '$STALL_MAX_VAL')" >&2; exit 2
+fi
+case "$REBOOT_VAL" in
+  0|1) ;;
+  *) echo "error: QEMU_REBOOT must be 0 or 1 (got '$REBOOT_VAL')" >&2; exit 2 ;;
+esac
+if [ -n "$EXTRA_UNITS" ]; then
+  _reject_unsafe_path "--extra-units" "$EXTRA_UNITS"
+  [ ! -L "$EXTRA_UNITS" ] && [ -d "$EXTRA_UNITS" ] || { echo "--extra-units: not a regular directory: $EXTRA_UNITS" >&2; exit 2; }
+fi
+RAW_IMG="${1:-$WORK/wcos-systemd.img}"
+_reject_unsafe_path "image" "$RAW_IMG"
+if [ -L "$RAW_IMG" ] || [ -p "$RAW_IMG" ] || [ -d "$RAW_IMG" ]; then
+  echo "error: refusing non-regular image: $RAW_IMG" >&2; exit 2
+fi
+[ -f "$RAW_IMG" ] || { echo "no image at $RAW_IMG (run build-image.sh)" >&2; exit 1; }
+IMG="$(realpath "$RAW_IMG")"
 LOG="${QEMU_LOG:-$WORK/serial.log}"
+_reject_unsafe_path "QEMU_LOG" "$LOG"
+if [ -d "$LOG" ] || [ -p "$LOG" ]; then
+  echo "error: refusing non-regular QEMU_LOG target: $LOG" >&2; exit 2
+fi
 mkdir -p "$(dirname "$LOG")"
 if [ "${WCOS_LOG_LOCKED:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
   exec 9>"$LOG.lock"
   flock -n 9 || { echo "waiting for lock on $LOG.lock..." >&2; flock 9; }
 fi
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd; VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
-RUN="$WORK/run-$(date +%Y%m%d-%H%M%S)-$$"; mkdir -p "$RUN"
+mkdir -p "$WORK"
+RUN="$(mktemp -d "$WORK/run-$(date +%Y%m%d-%H%M%S).XXXXXX")"
+chmod 700 "$RUN"
 WATCHER=""; HOSTWATCH=""
 cleanup() { [ -z "$WATCHER" ] || kill "$WATCHER" 2>/dev/null || true; [ -z "$HOSTWATCH" ] || kill "$HOSTWATCH" 2>/dev/null || true; [ "${KEEP_RUN:-0}" = 1 ] || rm -rf "$RUN"; }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 cp "$VARS" "$RUN/OVMF_VARS_4M.fd"
 qemu-img create -q -f qcow2 -b "$IMG" -F raw "$RUN/overlay.qcow2"
 EXTRADRIVE=""
