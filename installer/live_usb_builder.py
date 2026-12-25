@@ -25,6 +25,7 @@ Exit codes (per docs/ARCHITECTURE.md):
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -78,6 +79,39 @@ def _sha256_file_range(path: Path, offset: int, length: int) -> str:
     return h.hexdigest()
 
 
+WCOS_PERSIST_PARTUUID = "0fc63daf-0000-4000-8000-000000009e51"
+WCOS_DATA_PARTUUID = "0fc63daf-0000-4000-8000-00000000da7a"
+
+
+def build_live_usb_dry_run_plan(
+    *,
+    output_image: Path,
+    manifest_out: Optional[Path] = None,
+    usb_size_bytes: int = rcv.DEFAULT_LIVE_USB_BYTES,
+) -> Dict[str, Any]:
+    """Validate target safety and return a deterministic Live-USB dry-run plan with zero writes."""
+    rv.assert_safe_temp_image_path(output_image)
+    if output_image.is_symlink():
+        raise rv.UnsafeTargetError("output_image must not be a symlink")
+    if manifest_out is not None:
+        rv.assert_safe_temp_image_path(manifest_out)
+        if manifest_out.is_symlink():
+            raise rv.UnsafeTargetError("manifest_out must not be a symlink")
+
+    plan = rcv.plan_live_usb_layout(usb_size_bytes)
+    return {
+        "schema": "wcos-live-usb-build-v1",
+        "ok": True,
+        "dry_run": True,
+        "usb_size_bytes": usb_size_bytes,
+        "pinned_partuuids": {
+            "wcos-data": WCOS_DATA_PARTUUID,
+            "wcos-persist": WCOS_PERSIST_PARTUUID,
+        },
+        "partitions": [dataclasses.asdict(part) for part in plan.partitions],
+    }
+
+
 def verify_and_build_live_usb(
     *,
     usb_tree_dir: Path,
@@ -88,8 +122,12 @@ def verify_and_build_live_usb(
 ) -> Dict[str, Any]:
     """Verify signed Live-USB tree fail-closed, then materialize & verify sparse UEFI GPT USB image."""
     rv.assert_safe_temp_image_path(output_image)
+    if output_image.is_symlink():
+        raise rv.UnsafeTargetError("output_image must not be a symlink")
     if manifest_out is not None:
         rv.assert_safe_temp_image_path(manifest_out)
+        if manifest_out.is_symlink():
+            raise rv.UnsafeTargetError("manifest_out must not be a symlink")
 
     trust_doc = lut.verify_live_usb_tree(
         str(usb_tree_dir),
@@ -335,10 +373,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     b = sub.add_parser("build-usb", help="Verify signed Live-USB tree and materialize sparse GPT USB image")
-    b.add_argument("--usb-tree", type=Path, required=True)
-    b.add_argument("--keys-dir", type=Path, required=True)
+    b.add_argument("--usb-tree", type=Path, default=None)
+    b.add_argument("--keys-dir", type=Path, default=None)
     b.add_argument("--output-image", type=Path, required=True)
     b.add_argument("--manifest-out", type=Path, default=None)
+    b.add_argument("--size-mib", type=int, default=4096)
+    b.add_argument("--dry-run", action="store_true")
     b.add_argument("--json", action="store_true", dest="as_json")
 
     u = sub.add_parser("unattended-install", help="Run verified offline unattended install with timed budget")
@@ -366,12 +406,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "build-usb":
-            res = verify_and_build_live_usb(
-                usb_tree_dir=args.usb_tree,
-                keys_dir=args.keys_dir,
-                output_image=args.output_image,
-                manifest_out=args.manifest_out,
-            )
+            size_bytes = args.size_mib * 1024 * 1024
+            if args.dry_run:
+                res = build_live_usb_dry_run_plan(
+                    output_image=args.output_image,
+                    manifest_out=args.manifest_out,
+                    usb_size_bytes=size_bytes,
+                )
+            else:
+                if args.usb_tree is None or args.keys_dir is None:
+                    raise ValueError("--usb-tree and --keys-dir are required unless --dry-run is set")
+                res = verify_and_build_live_usb(
+                    usb_tree_dir=args.usb_tree,
+                    keys_dir=args.keys_dir,
+                    output_image=args.output_image,
+                    manifest_out=args.manifest_out,
+                    usb_size_bytes=size_bytes,
+                )
         elif args.cmd == "unattended-install":
             fixture = ip.load_disk_fixture_json(args.fixture)
             pkgs = af.extract_build_image_packages(
