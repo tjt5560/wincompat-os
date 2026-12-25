@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS boot health check (Phase 1 exit 5). Required by boot-complete.target: if this exits non-zero,
 # boot-complete.target fails, systemd-bless-boot does not mark the loader entry good, and
 # systemd-boot keeps counting the entry's tries down until it falls back to the other A/B slot.

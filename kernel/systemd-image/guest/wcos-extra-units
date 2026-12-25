@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS test-only guest-unit injection (one boot only). Does nothing unless QEMU attached a virtio
 # disk with serial "wcosextra" (kernel/systemd-image/run-uefi-qemu.sh --extra-units DIR, or
 # WCOS_EXTRA_UNITS=DIR). That disk is an ext4 image of DIR laid out like the guest root, e.g.

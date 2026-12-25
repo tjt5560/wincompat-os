@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Boot-time hardware preflight runner for WCOS (called by wcos-hwcheck.service).
 # Writes /run/wcos/hwcheck.json atomically and logs one summary line to journal+console.
 # Always exits 0 if wcos-hwcheck produces valid JSON so low-spec hardware records its

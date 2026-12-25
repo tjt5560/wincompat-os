@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Makes sure /efi is mounted just before systemd-bless-boot marks a healthy boot good (it renames a file there).
 # /efi is "nofail", so a slow start can go on without it. This asks for the mount again and waits, instead of
 # letting a healthy slot use up its tries. It never changes the health check, which has already passed by now.

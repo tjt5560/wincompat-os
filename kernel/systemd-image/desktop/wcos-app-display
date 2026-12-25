@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Give Windows apps a restricted connection to the desktop (docs/design-notes/DN-0003-app-isolation.md).
 
 Runs in the desktop session as wcos-user, before the shell. It makes one socket and asks the compositor,

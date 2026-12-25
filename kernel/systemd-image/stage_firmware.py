@@ -48,6 +48,12 @@ def _is_readonly_fs(path: Path) -> bool:
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     try:
+        st_mode = os.stat(probe).st_mode
+        if stat.S_ISDIR(st_mode) and (stat.S_IMODE(st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    try:
         st = os.statvfs(probe)
     except OSError:
         return False

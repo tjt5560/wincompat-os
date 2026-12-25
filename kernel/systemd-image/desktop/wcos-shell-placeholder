@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Stands in for wcos-shell in the testing-only desktop image until the real one may go in.
 
 It is not a shell: it fills the screen with four colours, so a screenshot shows that the session, labwc and

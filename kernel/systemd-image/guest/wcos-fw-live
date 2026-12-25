@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Shared live check of the WCOS firewall (used by wcos-boot-check, wcos-firewall-boot stop-post and
 # wcos-selftest). Prints one status word and exits 0 only when the firewall is loaded and usable:
 #   ok               wcos-firewall.service active, state in policy|fallback|kept|last-resort, and the

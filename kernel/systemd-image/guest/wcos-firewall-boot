@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS boot firewall loader, run by wcos-firewall.service.
 #   wcos-firewall-boot start       load the policy; on any failure keep inbound denied
 #   wcos-firewall-boot stop-post   after a failed/killed start: make sure inbound is denied

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # WCOS systemd guest self-test (runs as wcos-selftest.service after multi-user.target).
 # Prints parseable "WCOS-SELFTEST: ..." lines on the console, then WCOS-SYSTEMD-OK or
 # WCOS-SYSTEMD-FAIL, and powers the guest off.
