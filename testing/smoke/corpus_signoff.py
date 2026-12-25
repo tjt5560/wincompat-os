@@ -69,8 +69,8 @@ def _has_control_chars(raw: str) -> bool:
 
 def _assert_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or _has_control_chars(raw):
-        raise ValueError(f"{label}: empty or control-character path")
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path")
     path = pathlib.Path(raw)
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
@@ -78,11 +78,31 @@ def _assert_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.
     if _is_forbidden_sys_path(raw) or _is_forbidden_sys_path(abs_norm):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
     for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: refusing symlink or non-directory ancestor {anc}")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor {cur}") from exc
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {cur}")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"{label}: refusing special file {cur}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -331,6 +351,7 @@ def boot(image, corpus, out):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Run the full app corpus inside the systemd Wine image.")
     ap.add_argument("--image", type=str, default=str(os.environ.get("WCOS_CORPUS_IMAGE") or IMAGE))
     ap.add_argument("--image-sha256", default=os.environ.get("WCOS_CORPUS_IMAGE_SHA256"))

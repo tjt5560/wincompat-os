@@ -454,6 +454,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "testing.smoke-guest-and-shell-helpers-strict-parity-contract",
     "testing.appdb-and-ci-gates-strict-parity-contract",
     "testing.generate-phase7-signoff-strict-parity-contract",
+    "testing.smoke-corpus-data-and-desktop-window-strict-parity-contract",
+    "kernel.baseline-verity-and-preview-cli-umask-strict-parity-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",
     "security.installer-license-live-usb-nearby-strict-parity-contract",

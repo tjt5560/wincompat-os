@@ -18,6 +18,7 @@ It needs the real taskbar: the four-colour placeholder has no window buttons. Ex
 """
 import argparse
 import os
+import stat
 import pathlib
 import re
 import shutil
@@ -403,7 +404,42 @@ def verdict(out):
     return 1 if problems else 0
 
 
+
+def _assert_safe_cli_path(raw: str, label: str) -> pathlib.Path:
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path refused")
+    p = shot._assert_safe_path(raw, label=label)
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor refused ({anc})") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: symlink or non-directory ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor refused ({cur})") from exc
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: symlink refused ({cur})")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"{label}: special file refused ({cur})")
+    return p
+
+
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Notepad++ moved, minimised and closed on the desktop (Phase 3 exit 2).")
     ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DESKTOP_IMAGE"))
     ap.add_argument("--timeout", type=int, default=900, help="seconds allowed for each stage (default 900)")
@@ -413,12 +449,12 @@ def main(argv=None):
         if args.timeout < 1 or args.timeout > shot.MAX_TIMEOUT_SEC:
             raise ValueError(f"--timeout must be between 1 and {shot.MAX_TIMEOUT_SEC}")
         if args.verdict_only is not None:
-            vdir = shot._assert_safe_path(args.verdict_only, label="verdict-only")
+            vdir = _assert_safe_cli_path(args.verdict_only, label="verdict-only")
             return verdict(vdir)
         if args.image is None:
             print("SKIP: no image with a desktop session was given, so Phase 3 exit 2 is not shown")
             return 77
-        img = shot._assert_safe_path(args.image, label="image")
+        img = _assert_safe_cli_path(args.image, label="image")
         missing = [str(p) for p in (img, npp.APPDIR / "notepad++.exe", npp.WINTEXT) if not p.is_file()]
         if missing or not shutil.which("qemu-system-x86_64"):
             print(f"  problem: missing {', '.join(missing) or 'qemu-system-x86_64'}\nDESKTOP-WINDOW: FAIL")

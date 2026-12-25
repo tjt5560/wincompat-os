@@ -54,8 +54,8 @@ def _has_control_chars(raw: str) -> bool:
 
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or _has_control_chars(raw):
-        raise ValueError(f"{label}: empty or control-character path refused")
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path refused")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
@@ -65,12 +65,34 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         if _is_forbidden_sys_path(cand):
             raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: symlink refused ({raw!r})")
     _USR_MERGE_LINKS = (pathlib.Path("/bin"), pathlib.Path("/sbin"), pathlib.Path("/lib"), pathlib.Path("/lib64"))
     for anc in cur.parents:
-        if anc.is_symlink() and anc not in _USR_MERGE_LINKS:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor refused ({anc})") from exc
+        if stat.S_ISLNK(ast.st_mode) and anc not in _USR_MERGE_LINKS:
             raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+        if not stat.S_ISLNK(ast.st_mode) and not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: non-directory ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor refused ({cur})") from exc
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: symlink refused ({raw!r})")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"{label}: special file refused ({raw!r})")
     return p
 
 
@@ -268,6 +290,7 @@ def check_layout(path, data_uuid=DATA_UUID, min_free_mib=DEFAULT_MIN_FREE_MIB):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="DN-0006 host layout check for WCOS_DATA=1 images.")
     ap.add_argument("--image", type=str, default=os.environ.get("WCOS_DATA_IMAGE"))
     ap.add_argument("--data-uuid", default=os.environ.get("WCOS_DATA_PARTUUID", DATA_UUID),

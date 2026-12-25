@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 import pathlib
 import re
 import shutil
@@ -384,7 +385,42 @@ def run_case(image, case_name, results_dir, timeout=300):
         return 0 if ok else 1
 
 
+
+def _assert_safe_cli_path(raw: str, label: str) -> pathlib.Path:
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, NUL, or control-character path refused")
+    p = shot._assert_safe_path(raw, label=label)
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: non-directory ancestor refused ({anc})") from exc
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: symlink or non-directory ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: non-directory ancestor refused ({cur})") from exc
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: symlink refused ({cur})")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"{label}: special file refused ({cur})")
+    return p
+
+
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="DN-0006 guest test driver and verdict judge for WCOS_DATA=1 images.")
     ap.add_argument("--list", action="store_true", help="list required and optional guest test cases")
     ap.add_argument("--stage-only", type=str, default=None, metavar="DIR", help="stage --extra-units tree into DIR and exit")
@@ -405,18 +441,18 @@ def main(argv=None):
                 print(f"optional-gate: {name}")
             return 0
         if args.stage_only is not None:
-            stage_dir = shot._assert_safe_path(args.stage_only, label="stage-only")
+            stage_dir = _assert_safe_cli_path(args.stage_only, label="stage-only")
             stage_guest_unit(stage_dir, args.case)
             print(f"STAGED: {args.case} -> {stage_dir}")
             return 0
         if args.verdict_only is not None:
-            vdir = shot._assert_safe_path(args.verdict_only, label="verdict-only")
+            vdir = _assert_safe_cli_path(args.verdict_only, label="verdict-only")
             return verdict(vdir, require_gate=args.require_gate)
         if args.image is None:
             print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
             return 77
-        img = shot._assert_safe_path(args.image, label="image")
-        rdir = shot._assert_safe_path(args.results_dir, label="results-dir")
+        img = _assert_safe_cli_path(args.image, label="image")
+        rdir = _assert_safe_cli_path(args.results_dir, label="results-dir")
         return run_case(img, args.case, rdir, timeout=args.timeout)
     except ValueError as exc:
         print(f"data_partition_guest: {exc}", file=sys.stderr)
