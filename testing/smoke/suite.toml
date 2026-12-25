@@ -4385,3 +4385,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3", "git"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only shader-cache, Wayland-readiness & launcher preflight boundary contract tests (compat/apps/tests/test_shader_cache_wayland_and_launcher_preflight_boundary_contract.py).
+[[test]]
+name = "compat.shader-cache-wayland-and-launcher-preflight-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_shader_cache_wayland_and_launcher_preflight_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only LAN drop, optional phone link & backup/snapshot UI consent & fail-closed parity contract tests (shell/native/tests/test_lan_drop_phone_link_and_backup_consent_parity_contract.py).
+[[test]]
+name = "shell.native.lan-drop-phone-link-and-backup-consent-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_lan_drop_phone_link_and_backup_consent_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only archive-scan hook, app-receipts & security-center/privacy status fail-closed boundary contract tests (security/scanner-proto/tests/test_archive_hook_receipts_and_status_boundary_contract.py).
+[[test]]
+name = "security.archive-hook-receipts-and-status-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_archive_hook_receipts_and_status_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only display caps, file-history snapshot & live-persistence fail-closed boundary contract tests (kernel/systemd-image/tests/test_display_caps_file_history_and_live_persistence_boundary_contract.py).
+[[test]]
+name = "kernel.systemd-image.display-caps-file-history-and-live-persistence-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_display_caps_file_history_and_live_persistence_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only shell-script & Makefile hygiene contract tests (testing/ci/test_shell_script_and_makefile_hygiene_contract.py).
+[[test]]
+name = "testing.ci.shell-script-and-makefile-hygiene-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_shell_script_and_makefile_hygiene_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3", "git", "bash"]
+tags = ["fast", "testing"]
+timeout = 30
