@@ -42,8 +42,8 @@ def _is_virtual_fs(path_str: str) -> bool:
 
 def _assert_safe_path(raw, label="path"):
     s = os.fspath(raw)
-    if not isinstance(s, str) or not s or "\x00" in s or _has_control_chars(s):
-        raise ValueError(f"{label} must be a non-empty path without NUL or control characters")
+    if not isinstance(s, str) or not s or not s.strip() or "\x00" in s or _has_control_chars(s):
+        raise ValueError(f"{label} must be a non-empty path without whitespace-only, NUL, or control characters")
     p = pathlib.Path(s)
     if ".." in p.parts:
         raise ValueError(f"{label} must not contain '..' traversal: {s!r}")
@@ -54,23 +54,36 @@ def _assert_safe_path(raw, label="path"):
     if _is_virtual_fs(resolved):
         raise ValueError(f"{label} resolves into /dev, /proc, or /sys: {resolved!r}")
     cur = pathlib.Path(abs_norm)
-    while True:
-        cur_s = str(cur)
-        if cur_s in ("", "/", "."):
-            break
-        if os.path.islink(cur_s) and cur_s not in _USR_MERGE_DIRS:
-            raise ValueError(f"{label} must not be or traverse a symlink: {cur_s!r}")
+    for anc in cur.parents:
+        anc_s = str(anc)
+        if anc_s in ("", "/", "."):
+            continue
         try:
-            st = os.lstat(cur_s)
+            ast = os.lstat(anc_s)
         except FileNotFoundError:
-            pass
-        else:
-            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-                raise ValueError(f"{label} must not be or traverse a special file: {cur_s!r}")
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
+            continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label} has non-directory ancestor: {anc_s!r}") from exc
+        if stat.S_ISLNK(ast.st_mode) and anc_s not in _USR_MERGE_DIRS:
+            raise ValueError(f"{label} must not traverse a symlink: {anc_s!r}")
+        if not stat.S_ISLNK(ast.st_mode) and not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label} has non-directory ancestor: {anc_s!r}")
+    try:
+        st = os.lstat(str(cur))
+    except FileNotFoundError:
+        st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label} has non-directory ancestor: {cur}") from exc
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode) and str(cur) not in _USR_MERGE_DIRS:
+            raise ValueError(f"{label} must not be a symlink: {cur}")
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise ValueError(f"{label} must not be a special file: {cur}")
     return p
 
 
@@ -433,6 +446,7 @@ def report(name, problems, detail="as expected"):
 
 
 def main(argv=None):
+    os.umask(0o077)
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         print(

@@ -458,6 +458,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "kernel.baseline-verity-and-preview-cli-umask-strict-parity-contract",
     "compat.apps-cli-umask-and-path-strict-parity-contract",
     "shell.native-scroll-search-security-panel-status-settings-strict-parity-contract",
+    "security.offline-phase5-phone-precompiled-privacy-strict-parity-contract",
+    "testing.smoke-desktop-guest-and-screenshot-strict-parity-contract",
     "compat.notready-broker-peloader-compat-list-strict-parity-contract",
     "kernel.hardware-driver-matrix-firmware-drift-audit-contract",
     "security.installer-license-live-usb-nearby-strict-parity-contract",
