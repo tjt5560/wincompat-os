@@ -9,6 +9,7 @@ invariants stay intact. Host-only, zero network.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import pathlib
@@ -59,6 +60,32 @@ def default_paths() -> tuple[pathlib.Path, pathlib.Path]:
 
 FORBIDDEN_PREFIXES: tuple[str, ...] = ("/dev", "/proc", "/sys")
 MAX_FRAGMENT_BYTES: int = 8 * 1024 * 1024
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _is_readonly_fs(path: pathlib.Path) -> bool:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        st = os.statvfs(probe)
+    except OSError:
+        return False
+    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
@@ -247,6 +274,8 @@ def write_atomic(out_path: pathlib.Path, content: str) -> None:
     _assert_safe_path(out_path, "out_path")
     if out_path.exists() and out_path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {out_path}")
+    if _is_readonly_fs(out_path.parent):
+        raise ValueError(f"output directory is on a read-only filesystem: {out_path.parent}")
     out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_name = str(out_path.parent / f".wcos-hwcfg-{os.getpid()}-{secrets.token_hex(6)}.tmp")
     flags = (
@@ -259,7 +288,7 @@ def write_atomic(out_path: pathlib.Path, content: str) -> None:
     )
     fd = os.open(tmp_name, flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        _best_effort_fchmod(fd, 0o600)
         raw = content.encode("utf-8")
         view = memoryview(raw)
         written = 0
@@ -308,11 +337,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.out is not None:
             _assert_safe_path(args.out, "out")
         frags = list_fragments(args.hardware_dir, args.fragments)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
+        msg = _redact_user_path(str(exc))
         if args.json:
-            print(json.dumps({"ok": False, "errors": [str(exc)]}, indent=2, allow_nan=False))
+            print(json.dumps({"ok": False, "errors": [msg]}, indent=2, allow_nan=False))
         else:
-            print(f"HARDWARE-CONFIG: ERROR - {exc}", file=sys.stderr)
+            print(f"HARDWARE-CONFIG: ERROR - {msg}", file=sys.stderr)
         return 2
 
     if args.list:
@@ -345,7 +375,11 @@ def main(argv: list[str] | None = None) -> int:
         try:
             write_atomic(args.out, render_merged_config(args.base, frags, merged))
         except (OSError, ValueError) as exc:
-            print(f"HARDWARE-CONFIG: ERROR - {exc}", file=sys.stderr)
+            msg = _redact_user_path(str(exc))
+            if args.json:
+                print(json.dumps({"ok": False, "errors": [msg]}, indent=2, allow_nan=False))
+            else:
+                print(f"HARDWARE-CONFIG: ERROR - {msg}", file=sys.stderr)
             return 2
 
     payload = {

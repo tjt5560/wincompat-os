@@ -30,6 +30,13 @@ FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
 
 
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
     if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):
@@ -118,7 +125,7 @@ def check(want: dict[str, str], kconfig: str | None, got: dict[str, str] | None)
     return errors, warnings
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     ap = argparse.ArgumentParser(description="Check that forced dm-verity signatures would take effect")
     def _cli_path(raw: str) -> Path:
@@ -128,13 +135,13 @@ def main() -> int:
     ap.add_argument("fragments", nargs="+", type=_cli_path)
     ap.add_argument("--kconfig", type=_cli_path)
     ap.add_argument("--resolved", type=_cli_path)
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     try:
         want = parse(a.fragments)
         kconfig = _read_bounded_text(a.kconfig, "kconfig") if a.kconfig else None
         got = parse([a.resolved]) if a.resolved else None
     except (OSError, UnicodeDecodeError, ValueError) as e:
-        print(f"verity-sig-check: ERROR: {e}", file=sys.stderr)
+        print(f"verity-sig-check: ERROR: {_redact_user_path(str(e))}", file=sys.stderr)
         return 2
     if want.get(FORCE) != "y":
         print("verity-sig-check: not requested")

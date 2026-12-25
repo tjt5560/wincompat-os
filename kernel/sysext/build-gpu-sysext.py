@@ -16,6 +16,7 @@ Zero-sudo:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -58,6 +59,32 @@ SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_HASH_BYTES = 1024 * 1024 * 1024
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _is_readonly_fs(path: Path) -> bool:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        st = os.statvfs(probe)
+    except OSError:
+        return False
+    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
@@ -103,7 +130,7 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     )
     fd = os.open(tmp_name, flags, mode)
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         raw = text.encode("utf-8")
         view = memoryview(raw)
         written = 0
@@ -242,7 +269,7 @@ def copy_userspace_tree(src_root: Path, dst_usr: Path) -> list[str]:
                 raise ValueError(f"refusing non-regular file in userspace tree: {src_file}")
             dst_file = dst_usr / target_rel_dir / fname
             dst_file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_file, dst_file)
+            shutil.copyfile(src_file, dst_file)
             copied.append(str(Path("usr") / target_rel_dir / fname))
     return copied
 
@@ -295,7 +322,7 @@ def stage_sysext_tree(
     for stem in sorted(modules.keys()):
         src = modules[stem]
         dst = mod_dst_dir / src.name
-        shutil.copy2(src, dst)
+        shutil.copyfile(src, dst)
         packaged_modules.append(
             f"usr/lib/modules/{kernel_release}/updates/wcos-gpu/{src.name}"
         )
@@ -367,47 +394,61 @@ def build_ext4_raw(stage_dir: Path, raw_path: Path) -> None:
     )
     # Minimum 8 MiB ext4 image with headroom for inodes/metadata
     size_mib = max(8, (total_bytes // (1024 * 1024)) + 8)
-    if raw_path.exists():
-        raw_path.unlink()
-    with raw_path.open("wb") as f:
-        f.truncate(size_mib * 1024 * 1024)
+    tmp_raw = raw_path.parent / f".wcos-sysext-{os.getpid()}-{secrets.token_hex(6)}.raw.tmp"
+    try:
+        with tmp_raw.open("wb") as f:
+            f.truncate(size_mib * 1024 * 1024)
 
-    cmd = [
-        mke2fs,
-        "-q",
-        "-t",
-        "ext4",
-        "-d",
-        str(stage_dir),
-        "-L",
-        "wcos-sysext",
-        "-O",
-        "^has_journal",
-        str(raw_path),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"mke2fs failed ({res.returncode}): {res.stderr.strip()}")
+        cmd = [
+            mke2fs,
+            "-q",
+            "-t",
+            "ext4",
+            "-d",
+            str(stage_dir),
+            "-L",
+            "wcos-sysext",
+            "-O",
+            "^has_journal",
+            str(tmp_raw),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"mke2fs failed ({res.returncode}): {res.stderr.strip()}")
+        os.replace(tmp_raw, raw_path)
+    except Exception:
+        try:
+            tmp_raw.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def build_squashfs_raw(stage_dir: Path, raw_path: Path) -> None:
     mksquashfs = find_tool("mksquashfs")
     if not mksquashfs:
         raise RuntimeError("mksquashfs not found; use --format ext4 or --format dir")
-    if raw_path.exists():
-        raw_path.unlink()
-    cmd = [
-        mksquashfs,
-        str(stage_dir),
-        str(raw_path),
-        "-noappend",
-        "-comp",
-        "zstd",
-        "-all-root",
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"mksquashfs failed ({res.returncode}): {res.stderr.strip()}")
+    tmp_raw = raw_path.parent / f".wcos-sysext-{os.getpid()}-{secrets.token_hex(6)}.raw.tmp"
+    try:
+        cmd = [
+            mksquashfs,
+            str(stage_dir),
+            str(tmp_raw),
+            "-noappend",
+            "-comp",
+            "zstd",
+            "-all-root",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"mksquashfs failed ({res.returncode}): {res.stderr.strip()}")
+        os.replace(tmp_raw, raw_path)
+    except Exception:
+        try:
+            tmp_raw.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -474,92 +515,103 @@ def main(argv: list[str] | None = None) -> int:
             if not args.abi_file.is_file() or not stat.S_ISREG(args.abi_file.lstat().st_mode):
                 raise ValueError(f"abi-file must be a regular file: {args.abi_file}")
         modules = discover_modules(args.modules_dir)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        print(f"error: {_redact_user_path(str(exc))}", file=sys.stderr)
         return 2
 
-    args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    ext_name = extension_name(args.branch, drv_ver, kver)
+    try:
+        if _is_readonly_fs(args.output_dir):
+            raise ValueError(f"output-dir is on a read-only filesystem: {args.output_dir}")
+        args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ext_name = extension_name(args.branch, drv_ver, kver)
 
-    if args.format == "dir":
-        stage_dir = args.output_dir / ext_name
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir)
-        stage_dir.mkdir(parents=True, exist_ok=True)
-        _, manifest = stage_sysext_tree(
-            stage_dir,
-            branch=args.branch,
-            driver_version=drv_ver,
-            kernel_release=kver,
-            modules=modules,
-            userspace_dir=args.userspace_dir,
-            abi_file=args.abi_file,
-            os_id=os_id,
-            os_version=os_ver,
-            arch=arch,
-        )
-        manifest_sidecar = args.output_dir / f"{ext_name}.manifest.json"
-        _atomic_write_text(
-            manifest_sidecar,
-            json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
-            mode=0o600,
-        )
-        result = {
-            "status": "ok",
-            "format": "dir",
-            "extension_name": ext_name,
-            "artifact_path": str(stage_dir),
-            "manifest_path": str(manifest_sidecar),
-            "kernel_release": kver,
-            "kernel_abi_sha256": manifest["kernel_abi_sha256"],
-        }
-    else:
-        with tempfile.TemporaryDirectory(prefix="wcos-sysext-") as tmp:
-            stage_dir = Path(tmp) / ext_name
-            stage_dir.mkdir()
-            _, manifest = stage_sysext_tree(
-                stage_dir,
-                branch=args.branch,
-                driver_version=drv_ver,
-                kernel_release=kver,
-                modules=modules,
-                userspace_dir=args.userspace_dir,
-                abi_file=args.abi_file,
-                os_id=os_id,
-                os_version=os_ver,
-                arch=arch,
-            )
-            raw_path = args.output_dir / f"{ext_name}.raw"
+        if args.format == "dir":
+            stage_dir = args.output_dir / ext_name
+            tmp_stage = args.output_dir / f".wcos-sysext-stage-{os.getpid()}-{secrets.token_hex(6)}"
+            tmp_stage.mkdir(mode=0o700, parents=False, exist_ok=False)
             try:
+                _, manifest = stage_sysext_tree(
+                    tmp_stage,
+                    branch=args.branch,
+                    driver_version=drv_ver,
+                    kernel_release=kver,
+                    modules=modules,
+                    userspace_dir=args.userspace_dir,
+                    abi_file=args.abi_file,
+                    os_id=os_id,
+                    os_version=os_ver,
+                    arch=arch,
+                )
+                manifest_sidecar = args.output_dir / f"{ext_name}.manifest.json"
+                _atomic_write_text(
+                    manifest_sidecar,
+                    json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
+                    mode=0o600,
+                )
+                if stage_dir.exists():
+                    shutil.rmtree(stage_dir)
+                os.replace(tmp_stage, stage_dir)
+            except Exception:
+                shutil.rmtree(tmp_stage, ignore_errors=True)
+                raise
+            result = {
+                "status": "ok",
+                "format": "dir",
+                "extension_name": ext_name,
+                "artifact_path": str(stage_dir),
+                "manifest_path": str(manifest_sidecar),
+                "kernel_release": kver,
+                "kernel_abi_sha256": manifest["kernel_abi_sha256"],
+            }
+        else:
+            with tempfile.TemporaryDirectory(prefix="wcos-sysext-") as tmp:
+                stage_dir = Path(tmp) / ext_name
+                stage_dir.mkdir()
+                _, manifest = stage_sysext_tree(
+                    stage_dir,
+                    branch=args.branch,
+                    driver_version=drv_ver,
+                    kernel_release=kver,
+                    modules=modules,
+                    userspace_dir=args.userspace_dir,
+                    abi_file=args.abi_file,
+                    os_id=os_id,
+                    os_version=os_ver,
+                    arch=arch,
+                )
+                raw_path = args.output_dir / f"{ext_name}.raw"
                 if args.format == "ext4":
                     build_ext4_raw(stage_dir, raw_path)
                 else:
                     build_squashfs_raw(stage_dir, raw_path)
-            except RuntimeError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return 1
 
-        raw_sha = sha256_file(raw_path)
-        sha_path = args.output_dir / f"{ext_name}.raw.sha256"
-        _atomic_write_text(sha_path, f"{raw_sha}  {raw_path.name}\n", mode=0o600)
+            raw_sha = sha256_file(raw_path)
+            sha_path = args.output_dir / f"{ext_name}.raw.sha256"
+            _atomic_write_text(sha_path, f"{raw_sha}  {raw_path.name}\n", mode=0o600)
 
-        manifest_sidecar = args.output_dir / f"{ext_name}.manifest.json"
-        _atomic_write_text(
-            manifest_sidecar,
-            json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
-            mode=0o600,
-        )
-        result = {
-            "status": "ok",
-            "format": args.format,
-            "extension_name": ext_name,
-            "artifact_path": str(raw_path),
-            "sha256": raw_sha,
-            "sha256_path": str(sha_path),
-            "manifest_path": str(manifest_sidecar),
-            "kernel_release": kver,
-            "kernel_abi_sha256": manifest["kernel_abi_sha256"],
-        }
+            manifest_sidecar = args.output_dir / f"{ext_name}.manifest.json"
+            _atomic_write_text(
+                manifest_sidecar,
+                json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
+                mode=0o600,
+            )
+            result = {
+                "status": "ok",
+                "format": args.format,
+                "extension_name": ext_name,
+                "artifact_path": str(raw_path),
+                "sha256": raw_sha,
+                "sha256_path": str(sha_path),
+                "manifest_path": str(manifest_sidecar),
+                "kernel_release": kver,
+                "kernel_abi_sha256": manifest["kernel_abi_sha256"],
+            }
+    except RuntimeError as exc:
+        print(f"error: {_redact_user_path(str(exc))}", file=sys.stderr)
+        return 1
+    except (ValueError, OSError) as exc:
+        print(f"error: {_redact_user_path(str(exc))}", file=sys.stderr)
+        return 2
 
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))

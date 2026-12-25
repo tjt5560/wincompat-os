@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -41,6 +42,13 @@ def sha256_bytes(data: bytes) -> str:
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_METADATA_BYTES = 16 * 1024 * 1024
 MAX_HASH_BYTES = 1024 * 1024 * 1024
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
@@ -176,9 +184,12 @@ class SysextReader:
             return []
         if self.is_dir:
             target = self.artifact / clean
-            if not target.is_dir():
+            try:
+                if not target.is_dir():
+                    return []
+                return sorted(p.name for p in target.iterdir())
+            except OSError:
                 return []
-            return sorted(p.name for p in target.iterdir())
         assert self.debugfs is not None
         res = subprocess.run(
             [self.debugfs, "-R", f"ls -p /{clean}", str(self.artifact)],
@@ -267,7 +278,17 @@ def verify_artifact(
                 record("raw_sha256", False, f"unsafe or unreadable sha256 file: {exc}")
 
     ext_name = artifact.name[:-4] if artifact.name.endswith(".raw") else artifact.name
-    reader = SysextReader(artifact)
+    try:
+        reader = SysextReader(artifact)
+    except (RuntimeError, OSError) as exc:
+        record("artifact_reader", False, _redact_user_path(str(exc)))
+        return {
+            "status": "fail",
+            "artifact": _redact_user_path(str(artifact)),
+            "extension_name": ext_name,
+            "checks": checks,
+            "errors": errors,
+        }
 
     # 1. extension-release.<ext_name>
     ext_rel_path = f"usr/lib/extension-release.d/extension-release.{ext_name}"
@@ -428,15 +449,15 @@ def main(argv: list[str] | None = None) -> int:
             _h = args.expected_abi_sha256.strip()
             if len(_h) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in _h):
                 raise ValueError("expected-abi-sha256: must be 64 hex chars")
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        print(f"error: {_redact_user_path(str(exc))}", file=sys.stderr)
         return 2
     abi_sha = args.expected_abi_sha256
     if args.abi_file is not None:
         try:
             abi_sha = sha256_file(args.abi_file)
         except (OSError, ValueError) as exc:
-            print(f"error: unsafe or unreadable abi-file: {exc}", file=sys.stderr)
+            print(f"error: unsafe or unreadable abi-file: {_redact_user_path(str(exc))}", file=sys.stderr)
             return 2
 
     report = verify_artifact(
