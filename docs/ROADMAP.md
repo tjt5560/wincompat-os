@@ -1,7 +1,7 @@
 # WCOS roadmap
 
 > **This is a living document.** It is updated regularly as work lands and plans change.
-> **Last updated: 2026-12-23 22:45 ET.**
+> **Last updated: 2026-12-24 22:45 ET.**
 > Every date in the "Now", "Next" and "Future" sections is a **rough estimate, not a promise**.
 > Small teams move fast on some items and get stuck on others; estimates are revised in each update.
 > For what the teams did day to day, in their own words, see the [team journal](JOURNAL.md).
@@ -14,7 +14,7 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 
 ## At a glance
 
-| Phase | Name | Status (2026-12-23 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-24 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | **Done** (2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed**: all six exits met; Coordinator sign-off 2026-12-16 (decision note D-0038). | closed 2026-12-16 |
@@ -22,19 +22,21 @@ in [roadmap/PHASES.md](roadmap/PHASES.md).
 | 3 | Desktop Shell v1 | **Closed 2026-12-23**: all five exits met and signed off ([PHASE3_SIGNOFF.md](roadmap/PHASE3_SIGNOFF.md)); native Wayland GTK 4 shell (`wcos-shell`), Files, Compatibility Center, Security Status panel, and three original themes verified under KVM (`0` network packets). | closed 2026-12-23 |
 | 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline security defaults verified. | closed 2026-12-23 |
 | 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md)); rebuilt 65.2 MiB UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification all PASS. | closed 2026-12-23 |
-| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published in `COMPATIBILITY_LIST.md`), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 493/493 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback. | active (Dec 2026) |
-| 7+ | Research horizon | Not scheduled | late 2027 and beyond |
+| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md), refreshed 2026-12-24): Exit 1 PASS (23/24 corpus apps published in `COMPATIBILITY_LIST.md`), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO `3e35a5fb…` + 7/7 demo apps in 11.98 s), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 825/825 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback. | active (Dec 2026) |
+| 7 | Desktop Polish, Ecosystem & Broad Hardware Compatibility | **Verified (5/5 exits PASS, 2026-12-24)** ([PHASE7_PLAN.md](roadmap/PHASE7_PLAN.md), [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md)): 41/41 features (`P7-01`–`P7-41` across Tiers 1–3) + `P7-DRV` (10/10 bare-metal hardware/driver subsystems, 8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`) verified with `825/825` strict SPDX (`missing=0`), offline PII-scrubbed `wcos-system-check` diagnostics, and cross-team boundary-hardening suites. | verified 2026-12-24 |
+| 8+ | Research horizon | Not scheduled | late 2027 and beyond |
 
 **Tester preview path** *(estimates)*:
 1. **VM image preview** (a QEMU virtual machine image for technical testers): both `systemd` and
    `wine` preview images are rebuilt cleanly from one commit (`46f9ecf`), verified on both machines,
    and packaged with Linux and Windows PowerShell launchers, `--strict-release` preflight checks,
-   and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Dec 23 to 24, 2026.
+   and test-only image guards. Publishing `0.1.0-preview` is next. Est. release ~Dec 26 to 28, 2026.
 2. **Desktop preview** (a VM image that boots to the WCOS desktop): Phase 3 closed 2026-12-23;
    native GTK 4 Wayland desktop image verified under KVM. Ready alongside the USB preview.
 3. **USB installer for outside testers** (try live, then install next to Windows): Phase 5 closed
-   2026-12-23; refreshed 65.9 MiB UEFI hybrid Live ISO (`867c2c0b…`) with 7-file `tester-bundle`
-   verified under KVM and awaiting recorded outside-tester trials. Est. ~Dec 2026 to Jan 2027.
+   2026-12-23; refreshed 65.9 MiB UEFI hybrid Live ISO (`3e35a5fb…`) with 7-file `tester-bundle`,
+   `wcos-safe.conf`, and offline `wcos-system-check` verified under KVM and awaiting recorded
+   outside-tester trials. Est. ~Dec 2026 to Jan 2027.
 
 How to read this page: an item is listed as **Completed** only when a commit and a recorded run (a
 smoke result, a guest summary or a timed run) back it. "Emulated" means QEMU software emulation
@@ -571,6 +573,42 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
   CI parity, AppDB/trend parity, and public extension-points gates.
   (done ~2026-12-23 21:50 to 22:40 ET, 5d698ed, be6d9fd, 67d0d58, d7d414f, fba609b, 81a1089, 1d35bbf)
 
+- **Phase 6 refreshed Live ISO & parity/contract coverage**: refreshed the 65.9 MiB UEFI hybrid
+  Live ISO (`3e35a5fb…`, 6.99 s KVM boot, 7/7 demo apps in 11.98 s) and expanded host-only
+  contract/parity coverage across Shell, Compat, Security, Kernel, Installer, and Testing
+  ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)).
+  (done ~2026-12-24 12:30 ET, 15c5c538)
+
+### Phase 7: Desktop Polish, Ecosystem & Broad Hardware Compatibility (verified 2026-12-24)
+
+- **Phase 7 5/5 exits verified PASS ([PHASE7_PLAN.md](roadmap/PHASE7_PLAN.md), [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md))**:
+  all 41 features (`P7-01`–`P7-41`) verified across Tier 1 (11/11 everyday desktop polish and
+  privacy indicators), Tier 2 (21/21 window management, per-app compatibility/graphics profiles,
+  plain-language crash explanations, performance overlay, Files tabs/archives/batch rename,
+  opt-in local-LAN nearby drop, archive scan hooks, and power/suspend), and Tier 3 (9/9 snippets,
+  tags, controller mode, setup migration, and opt-in LAN-first phone link), with `825/825` strict
+  SPDX coverage (`missing=0`).
+  (done ~2026-12-24 16:10 ET, edd1e133, c12ebd8c; refreshed ~2026-12-24 22:30 ET, 4741f929, d59c3dbb)
+- **Broad bare-metal hardware & driver compatibility track (`P7-DRV`)**: published
+  `docs/kernel/HARDWARE_DRIVER_MATRIX.md` and 8 modular hardware Kconfig fragments covering all
+  10 bare-metal subsystems (GPUs, Wi-Fi, Bluetooth, Ethernet, Storage/Buses, Audio, Input/Gaming,
+  Webcams, driverless IPP/CUPS Printers, and ACPI/Power/Suspend), plus `--with-hardware-modules-dir`
+  Live ISO packaging, offline `linux-firmware` staging, udev hotplug/gaming HID rules, and
+  `wcos-hwcheck` / `wcos-hw-report` lockstep contract tests without regressing minimal QEMU boot.
+  (done ~2026-12-24 18:40 ET, 81af4eeb, 0f94b07f, c0061577, 3d7a3e43)
+- **Offline PII-scrubbed `wcos-system-check` diagnostics & Privacy & Trust confirmation popup**:
+  added the unified offline `wcos-system-check` runner staged into the Live ISO, Security and
+  Compat system-check modules with compressed IPv6/serial/home PII redaction and verifier, a
+  fail-closed pre-run Privacy & Trust confirmation popup in the shell, and E2E integration
+  contract tests.
+  (done ~2026-12-24 21:50 ET, 145c9b02, c3d01528, 34a8a2a8, 1c22448c, 54cfac7f, 57e873c3)
+- **Cross-team boundary-hardening & contract-test sweep**: hardened path, symlink,
+  `/dev|/proc|/sys` traversal, and schema boundaries across Kernel, Installer, Compat, Security,
+  Shell, and Testing (recovery, live-USB, dual-boot, demo proof, sharing, guest-session, sandbox,
+  definitions, offline bundle, launch/search/OOBE/fsops, CLI/profiles, and Phase 6/7 CI gates),
+  all registered in `testing/smoke/suite.toml`.
+  (done ~2026-12-24 22:30 ET, b51dd7a3, 4741f929)
+
 ### Tried, not passing yet
 - Nothing open. The earlier item, 7-Zip through the launch scan as a normal user, timed out in
   emulation at 16:58 ET and later passed in emulation and under KVM (see Completed).
@@ -579,13 +617,17 @@ Grouped by phase, then by area. Each line: what it is, what verified it, and whe
 
 ## 🔨 Now / in progress *(estimates are rough)*
 - **Phase 6 Polish & Ecosystem (3/4 exits verified; Exit 4 pending outside-tester feedback)**:
-  Exits 1–3 are verified PASS ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md)) — 23/24 corpus apps
-  published in `COMPATIBILITY_LIST.md`, recorded KVM public demo boot on the refreshed 65.9 MiB
-  UEFI hybrid Live ISO (`867c2c0b…`) + 7/7 demo apps, and `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt`
-  + 493/493 first-party SPDX coverage (100%) + 125/125 vendored Rust crates checked. Active work is
-  collecting recorded install-to-desktop feedback from real outside testers to close Exit 4 and
-  completing final pre-release polish.
-  Owners: All teams. (est. ~Dec 26 to 30)
+  Exits 1–3 are verified PASS ([PHASE6_SIGNOFF.md](roadmap/PHASE6_SIGNOFF.md), refreshed 2026-12-24)
+  — 23/24 corpus apps published in `COMPATIBILITY_LIST.md`, recorded KVM public demo boot on the
+  refreshed 65.9 MiB UEFI hybrid Live ISO (`3e35a5fb…`) + 7/7 demo apps in 11.98 s, and
+  `CONTRIBUTING.md` + `LICENSES/MPL-2.0.txt` + 825/825 first-party SPDX coverage (100%) + 125/125
+  vendored Rust crates checked. Active work is collecting recorded install-to-desktop feedback from
+  real outside testers to close Exit 4.
+  Owners: All teams. (est. ~Dec 27 to 31)
+- **Bare-metal hardware validation (`P7-DRV` & `wcos-system-check`)**: exercise the verified
+  10-subsystem hardware/driver matrix, offline `linux-firmware` staging, and PII-scrubbed
+  `wcos-system-check` diagnostics on real test hardware alongside outside-tester USB trials.
+  Owners: Kernel, Testing. (est. ~late Dec 2026 to early Jan 2027)
 - **Public release gates (tracked separately from preview USB testing)**: offline secret-leak
   pre-check (`secret_leak_audit.py`), 125-crate OSI-permissive licence inventory, and
   `privacy_lint.py` unit/parity gates are in place; Secure Boot release key provisioning, human
@@ -784,6 +826,11 @@ The project owner settled these on 2026-12-14. Details are in
 - **Optional local AI add-on: how add-on files get onto a trial stick.**
 
 ## Changelog
+- **2026-12-24 22:45 ET:**
+  - **Phase 7 verified PASS (5/5 exits)**: completed and verified all 41 features (`P7-01`–`P7-41` across Tiers 1–3) plus the `P7-DRV` 10-subsystem bare-metal hardware/driver track (8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`, offline `linux-firmware` staging, and Live ISO hardware-module packaging) with `825/825` strict SPDX coverage (`missing=0`; [PHASE7_SIGNOFF.md](roadmap/PHASE7_SIGNOFF.md)).
+  - **Offline `wcos-system-check` diagnostics & Privacy & Trust popup**: landed the unified offline PII-scrubbed diagnostic runner staged into the Live ISO, Security and Compat check modules, a fail-closed pre-run Privacy & Trust confirmation popup in the shell, and E2E integration tests.
+  - **Cross-team boundary-hardening sweep**: hardened path, symlink, traversal, and schema boundaries across Kernel, Installer, Compat, Security, Shell, and Testing and registered the contract suites in `testing/smoke/suite.toml`.
+  - **Phase 6 refreshed**: updated `PHASE6_SIGNOFF.md` against the refreshed 65.9 MiB UEFI hybrid Live ISO (`3e35a5fb…`, 6.99 s KVM boot, 7/7 demo apps in 11.98 s); Exit 4 stays open pending recorded feedback from real outside testers.
 - **2026-12-23 22:45 ET:**
   - Closed and signed off Phases 3, 4, and 5 ([PHASE3_SIGNOFF.md](roadmap/PHASE3_SIGNOFF.md),
     [PHASE4_SIGNOFF.md](roadmap/PHASE4_SIGNOFF.md), [PHASE5_SIGNOFF.md](roadmap/PHASE5_SIGNOFF.md)):

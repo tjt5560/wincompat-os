@@ -193,7 +193,7 @@ Started early (Phase 2 work):
 
 ## Overview
 
-| Phase | Name | Status (2026-12-23 22:45 ET) | Rough time range *(estimate)* |
+| Phase | Name | Status (2026-12-24 22:45 ET) | Rough time range *(estimate)* |
 |---|---|---|---|
 | 0 | Foundations | Done (exit criteria met, 2026-12-14) | done |
 | 1 | Reliable Guest Environment | **Closed** 2026-12-16: all six exits met, Coordinator sign-off recorded | closed 2026-12-16 |
@@ -201,7 +201,8 @@ Started early (Phase 2 work):
 | 3 | Desktop Shell v1 | **Closed 2026-12-23**: all five exits met and signed off ([PHASE3_SIGNOFF.md](PHASE3_SIGNOFF.md)); native Wayland GTK 4 shell (`wcos-shell`), Files, Compatibility Center, Security Status panel, and three themes verified under KVM (`0` network packets) | closed 2026-12-23 |
 | 4 | Security & Updates Hardening | **Closed 2026-12-23**: all seven exits met and signed off ([PHASE4_SIGNOFF.md](PHASE4_SIGNOFF.md)); scanner, quarantine, nftables firewall, verified boot/A/B rollback, and offline defaults verified | closed 2026-12-23 |
 | 5 | Installer & Dual-Boot Excellence | **Closed 2026-12-23**: all six exits met and signed off ([PHASE5_SIGNOFF.md](PHASE5_SIGNOFF.md)); rebuilt UEFI hybrid Live ISO (`1d667e69bab20895…`), 3/3 KVM dual-boot + power-loss proofs, offline OOBE/install handoff, and Live-ISO security verification PASS | closed 2026-12-23 |
-| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](PHASE6_SIGNOFF.md)): Exit 1 PASS (23/24 corpus apps published), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO + 7/7 demo apps), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 493/493 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback | active (Dec 2026) |
+| 6 | Polish & Ecosystem | **Current** (3/4 exits verified, [PHASE6_SIGNOFF.md](PHASE6_SIGNOFF.md), refreshed 2026-12-24): Exit 1 PASS (23/24 corpus apps published), Exit 2 PASS (recorded KVM public demo boot on refreshed 65.9 MiB Live ISO `3e35a5fb…` + 7/7 demo apps in 11.98 s), Exit 3 PASS (`CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, 825/825 first-party SPDX = 100%, 125/125 vendored Rust crates checked); Exit 4 pending real outside-tester feedback | active (Dec 2026) |
+| 7 | Desktop Polish, Ecosystem & Broad Hardware Compatibility | **Verified (5/5 exits PASS, 2026-12-24)** ([PHASE7_PLAN.md](PHASE7_PLAN.md), [PHASE7_SIGNOFF.md](PHASE7_SIGNOFF.md)): 41/41 features (`P7-01`–`P7-41` across Tiers 1–3) + `P7-DRV` (10/10 bare-metal hardware/driver subsystems, 8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`) verified with `825/825` strict SPDX (`missing=0`), offline PII-scrubbed `wcos-system-check` diagnostics, and cross-team boundary-hardening suites | verified 2026-12-24 |
 
 Time ranges are rough estimates, not commitments; they are revised with each roadmap update.
 Status for 2026-12-14 (late evening ET) was: Phase 0 done, Phase 1 in progress, Phase 2 started
@@ -473,7 +474,22 @@ groundwork).
 
 ---
 
-## Phase 7+: Research horizon (not scheduled)
+## Phase 7: Desktop Polish, Ecosystem & Broad Hardware Compatibility (verified 2026-12-24)
+
+**Goal:** deliver everyday desktop polish, gaming/productivity ergonomics, opt-in LAN-first ecosystem
+features, broad bare-metal hardware and driver compatibility (`P7-DRV`), and offline PII-scrubbed
+diagnostics without regressing minimal QEMU boot or zero-telemetry defaults.
+
+**Plan & sign-off:** [PHASE7_PLAN.md](PHASE7_PLAN.md) and [PHASE7_SIGNOFF.md](PHASE7_SIGNOFF.md).
+
+**Status (2026-12-24 22:45 ET):** **VERIFIED (5/5 exits PASS, strict SPDX, live mode)** — 41/41
+features (`P7-01`–`P7-41` across Tiers 1–3: 11/11, 21/21, 9/9) + `P7-DRV` (10/10 bare-metal
+subsystems, 8 modular Kconfig fragments, `HARDWARE_DRIVER_MATRIX.md`, `825/825` strict SPDX,
+`missing=0`), plus offline `wcos-system-check` diagnostics and cross-team boundary-hardening suites.
+
+---
+
+## Phase 8+: Research horizon (not scheduled)
 
 **Goal:** keep refining the structure of the system after WCOS is ready for broader testing:
 seamless navigation, strong recovery, consistency and long-term maintainability.
@@ -493,6 +509,7 @@ starting point.
 ---
 
 ## Changelog
+- **2026-12-24 22:45 ET:** Phase 7 verified PASS (5/5 exits, 41/41 features + `P7-DRV` 10/10 bare-metal subsystems, 825/825 strict SPDX; see [PHASE7_SIGNOFF.md](PHASE7_SIGNOFF.md)); Phase 6 overview refreshed against Live ISO `3e35a5fb…` (Exit 4 still pending outside-tester feedback); research horizon moved to Phase 8+.
 - **2026-12-16 20:45 EST:** Phase 1 closed with the Coordinator's sign-off (decision note D-0038);
   action 0.1 sign-off recorded; Phase 2 marked as the current phase; Current Status and overview
   table updated.
