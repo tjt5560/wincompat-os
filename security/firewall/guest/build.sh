@@ -6,6 +6,7 @@
 # (needs bin/busybox and usr/sbin/nft, plus lib/ and lib64/ with nft's libraries).
 # Exit 77 (skip) if busybox, nft, cpio or a static gcc is not available; any other nonzero exit is a real failure.
 set -euo pipefail
+IFS=$'\n\t'
 umask 077
 if [ "$#" -ne 0 ]; then
   echo "build.sh: unexpected arguments" >&2
@@ -39,7 +40,7 @@ chmod 700 "$STAGE"
 
 copy_with_libs() {   # copy_with_libs <binary> <dest-inside-stage>; also copies the ldd-resolved libraries at their own paths
   local bin=$1 dest=$2 l
-  [ -f "$bin" ] && [ ! -p "$bin" ] || { echo "build.sh: unsafe binary: $bin" >&2; exit 2; }
+  [ -f "$bin" ] && [ ! -p "$bin" ] && [ ! -S "$bin" ] && [ ! -b "$bin" ] && [ ! -c "$bin" ] || { echo "build.sh: unsafe binary: $bin" >&2; exit 2; }
   cp -L -- "$bin" "$STAGE/$dest"
   { ldd "$bin" 2>/dev/null || true; } | awk '$2 == "=>" && $3 ~ /^\// { print $3; next } $1 ~ /^\// { print $1 }' | while read -r l; do
     [ -f "$l" ] && [ ! -p "$l" ] && cp -L --parents -- "$l" "$STAGE"
@@ -70,7 +71,7 @@ else
 fi
 chmod +x "$STAGE/bin/busybox" "$STAGE/usr/sbin/nft"
 
-if ! gcc -static -O2 -Wall -Wextra -o "$WORK/fwprobe" "$HERE/fwprobe.c" 2>"$WORK/gcc.err"; then
+if ! gcc -static -std=c11 -O2 -Wall -Wextra -Werror -o "$WORK/fwprobe" "$HERE/fwprobe.c" 2>"$WORK/gcc.err"; then
   sed 's/^/  gcc: /' "$WORK/gcc.err" | head -n 5 >&2
   skip "gcc -static failed (static libc missing?)"
 fi

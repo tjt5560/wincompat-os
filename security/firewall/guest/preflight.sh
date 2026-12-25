@@ -4,7 +4,9 @@
 # 3 = a qemu-system process is running (refuse), 77 = cannot run here (no kernel
 # image, no qemu, no pgrep/python3). Kept separate from boot.sh so the exit codes
 # can be tested without ever starting QEMU (tests/test_guest_build.sh).
-set -u
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 if [ "$#" -ne 0 ]; then
   echo "preflight: unexpected arguments" >&2
   exit 2
@@ -13,10 +15,13 @@ fi
 
 _reject_unsafe_path() {
   local p="$1" label="$2" cur="" part="" realp=""
-  if [ -z "$p" ]; then
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "preflight: empty $label path" >&2
     return 1
   fi
+  case "$p" in
+    *[[:cntrl:]]*) echo "preflight: control character in $label path" >&2; return 1 ;;
+  esac
   case "/$p/" in
     */../*) echo "preflight: refusing '..' traversal in $label: $p" >&2; return 1 ;;
   esac
@@ -27,8 +32,8 @@ _reject_unsafe_path() {
   if [ -L "$p" ]; then
     echo "preflight: refusing symlink in $label: $p" >&2; return 1
   fi
-  if [ -p "$p" ]; then
-    echo "preflight: refusing FIFO in $label: $p" >&2; return 1
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "preflight: refusing special file in $label: $p" >&2; return 1
   fi
   # Check ancestor components for symlinks.
   if [[ "$p" == /* ]]; then

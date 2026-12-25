@@ -40,10 +40,16 @@ static int valid_ip_arg(const char *ip) {
   return 1;
 }
 
+static int set_cloexec(int fd) {
+  int flags = fcntl(fd, F_GETFD, 0);
+  if (flags < 0) return -1;
+  return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}
+
 static int parse_bounded_int(const char *s, int lo, int hi, int *out) {
   char *end = NULL;
   long val;
-  if (!s || s[0] == '\0') return 0;
+  if (!s || s[0] < '0' || s[0] > '9') return 0;
   errno = 0;
   val = strtol(s, &end, 10);
   if (errno != 0 || end == s || *end != '\0' || val < lo || val > hi) return 0;
@@ -54,7 +60,7 @@ static int parse_bounded_int(const char *s, int lo, int hi, int *out) {
 static int parse_bounded_secs(const char *s, double *out) {
   char *end = NULL;
   double val;
-  if (!s || s[0] == '\0') return 0;
+  if (!s || s[0] < '0' || s[0] > '9') return 0;
   errno = 0;
   val = strtod(s, &end);
   if (errno != 0 || end == s || *end != '\0' || !isfinite(val) || val <= 0.0 || val > (double)FWPROBE_MAX_SECS) {
@@ -78,6 +84,7 @@ static int udpsend(const char *ip, int port) {
     return 2;
   }
   int s = socket(AF_INET, SOCK_DGRAM, 0);
+  if (s >= 0 && set_cloexec(s) < 0) { close(s); s = -1; }
   if (s < 0) {
     printf("udpsend: socket errno=%d (%s)\n", errno, strerror(errno));
     return 2;
@@ -97,6 +104,7 @@ static int udprecv(int port, int secs) {
   int s = socket(AF_INET, SOCK_DGRAM, 0);
   struct sockaddr_in a;
   memset(&a, 0, sizeof a);
+  if (s >= 0 && set_cloexec(s) < 0) { close(s); s = -1; }
   if (s < 0) {
     fprintf(stderr, "udprecv: socket errno=%d (%s)\n", errno, strerror(errno));
     return 2;
@@ -155,6 +163,7 @@ static int tcpconnect(const char *ip, int port, double secs) {
     return 2;
   }
   int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s >= 0 && set_cloexec(s) < 0) { close(s); s = -1; }
   if (s < 0) {
     printf("tcpconnect: socket errno=%d (%s)\n", errno, strerror(errno));
     return 2;
@@ -209,9 +218,14 @@ int main(int c, char **v) {
   int port = 0;
   int secs_i = 0;
   double secs_d = 0.0;
+  int i;
+  if (c < 1 || !v) return 2;
+  for (i = 0; i < c; i++) {
+    if (!v[i]) return 2;
+  }
   if (c == 4 && !strcmp(v[1], "udpsend")) {
     if (!parse_bounded_int(v[3], 1, 65535, &port)) {
-      fprintf(stderr, "fwprobe: invalid port: %s\n", v[3]);
+      fprintf(stderr, "fwprobe: invalid port\n");
       return 2;
     }
     return udpsend(v[2], port);

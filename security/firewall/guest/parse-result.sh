@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # parse-result.sh <qemu log>: exit 0 iff FWCHECK-DONE was printed and the summary is "N passed, 0 failed".
 # Exit 1 if FWCHECK-DONE or the summary is missing, unsafe input, or the summary reports failures. Prints the verdict.
-set -u
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 if [ "$#" -ne 1 ]; then
   echo "usage: parse-result.sh <log>" >&2
   exit 1
@@ -13,10 +15,13 @@ MAX_LOG_BYTES=8388608
 
 _reject_unsafe_path() {
   local p="$1" cur="" part="" realp=""
-  if [ -z "$p" ]; then
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "parse-result: empty log path" >&2
     return 1
   fi
+  case "$p" in
+    *[[:cntrl:]]*) echo "parse-result: control character in log path" >&2; return 1 ;;
+  esac
   case "/$p/" in
     */../*) echo "parse-result: refusing '..' traversal: $p" >&2; return 1 ;;
   esac
@@ -27,8 +32,8 @@ _reject_unsafe_path() {
   if [ -L "$p" ]; then
     echo "parse-result: refusing symlink log: $p" >&2; return 1
   fi
-  if [ -p "$p" ]; then
-    echo "parse-result: refusing FIFO log: $p" >&2; return 1
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "parse-result: refusing special file log: $p" >&2; return 1
   fi
   if [[ "$p" == /* ]]; then
     cur=""
@@ -59,7 +64,7 @@ if ! [[ "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -gt "$MAX_LOG_BYTES" ]; then
 fi
 txt=$(tr -d '\r' < "$log")
 if ! printf '%s\n' "$txt" | grep -aqx 'FWCHECK-DONE'; then echo "FWCHECK-DONE missing: the guest did not finish (kernel panic, timeout or crash)"; exit 1; fi
-sum=$(printf '%s\n' "$txt" | grep -a '^FWCHECK summary: ' | tail -n 1)
+sum=$(printf '%s\n' "$txt" | { grep -a '^FWCHECK summary: ' || true; } | tail -n 1)
 [ -n "$sum" ] || { echo "FWCHECK summary line missing"; exit 1; }
 if [[ "$sum" =~ ^FWCHECK\ summary:\ ([0-9]+)\ passed,\ ([0-9]+)\ failed ]]; then
   p=${BASH_REMATCH[1]}; f=${BASH_REMATCH[2]}

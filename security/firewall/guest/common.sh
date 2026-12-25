@@ -13,12 +13,12 @@ EXPECTED_PASSED=53
 
 _fw_reject_unsafe_path() {
   local p=$1 label=${2:-path} allow_final_link=${3:-0}
-  if [ -z "$p" ]; then
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "firewall-guest: empty $label" >&2
     exit 2
   fi
   case "$p" in
-    *$'\n'*|*$'\r'*|*$'\t'*)
+    *[[:cntrl:]]*)
       echo "firewall-guest: control character in $label" >&2
       exit 2
       ;;
@@ -29,7 +29,7 @@ _fw_reject_unsafe_path() {
       exit 2
       ;;
   esac
-  local cand resolved
+  local cand
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
@@ -38,8 +38,8 @@ _fw_reject_unsafe_path() {
         ;;
     esac
   done
-  if [ -p "$p" ] || { [ "$allow_final_link" != "1" ] && [ -L "$p" ]; }; then
-    echo "firewall-guest: refusing symlink or FIFO in $label: $p" >&2
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || { [ "$allow_final_link" != "1" ] && [ -L "$p" ]; }; then
+    echo "firewall-guest: refusing symlink or special file in $label: $p" >&2
     exit 2
   fi
   local cur="$p"

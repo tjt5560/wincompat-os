@@ -3,6 +3,7 @@
 # Host side: generate the rulesets the guest applies from policies/*.toml with the repo's own wcos_fw / fw_policy.
 # Pure generation: needs python3 only (no nft, no root). Output: $WORK/rules/*.nft (git-ignored).
 set -euo pipefail
+IFS=$'\n\t'
 umask 077
 if [ "$#" -ne 0 ]; then
   echo "gen.sh: unexpected arguments" >&2
@@ -46,13 +47,14 @@ _fw_reject_unsafe_path "$RULES_DIR/wstest.nft" "ruleset output"
 TMP_NFT=$(mktemp "$RULES_DIR/.tmp.XXXXXX")
 chmod 600 "$TMP_NFT"
 python3 - "$FWDIR" "$HERE/policies/wstest.toml" "$TMP_NFT" <<'PY'
-import sys
+import os, sys
 fwdir, policy, outp = sys.argv[1:4]
 sys.path.insert(0, fwdir)
 import fw_policy as fp, wcos_fw as fw
 p = fp.load_policy(policy)
 s, _ = fw.generate(p, None, ["wcos.slice/wineserver.scope", "wcos.slice/wineserver-1000.scope"], True)
-with open(outp, "w", encoding="utf-8") as fh:
+flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+with os.fdopen(os.open(outp, flags), "w", encoding="utf-8") as fh:
     fh.write(s)
 PY
 mv -f -- "$TMP_NFT" "$RULES_DIR/wstest.nft"
