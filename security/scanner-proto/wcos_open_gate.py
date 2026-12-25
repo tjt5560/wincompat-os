@@ -126,6 +126,31 @@ def _libc():
 
 
 # ----------------------------------------------------------------------------- config
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    check_parts = parts if check_final_symlink else parts[:-1]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in check_parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return absp
 @dataclasses.dataclass
 class GateConfig:
     enabled: bool = False                  # OFF by default (DN-0005 ruling)
@@ -198,17 +223,32 @@ class GateConfig:
             elif want is list:
                 if not isinstance(v, list) or not all(isinstance(x, str) and x.startswith("/") and "\x00" not in x for x in v):
                     raise ValueError(f"gate config key {k!r} must be a list of absolute paths")
+                for x in v:
+                    if ".." in x.replace("\\", "/").split("/"):
+                        raise ValueError(f"gate config key {k!r} refuses '..' traversal: {x}")
+                    for root in ("/proc", "/sys"):
+                        if x == root or x.startswith(root + "/"):
+                            raise ValueError(f"gate config key {k!r} refuses virtual fs path: {x}")
                 v = tuple(v)
             elif want is str:
                 if not isinstance(v, str) or "\x00" in v:
                     raise ValueError(f"gate config key {k!r} must be a string without NUL")
+                if k in ("broker_socket", "pending_file", "deny_log") and v:
+                    _check_safe_path(v, k)
             kw[k] = v
         return cls(**kw)
 
     @classmethod
     def load(cls, path: str) -> "GateConfig":
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-        fd = os.open(path, flags)
+        safe = _check_safe_path(path, "gate_config", check_final_symlink=True)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        fd = os.open(safe, flags)
         with os.fdopen(fd, "rb") as f:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode):
@@ -482,7 +522,7 @@ class PendingStore:
     def _flush(self) -> None:
         if self._fd < 0:
             return
-        payload = json.dumps(sorted(self._fds)).encode("utf-8")
+        payload = json.dumps(sorted(self._fds), allow_nan=False).encode("utf-8")
         try:
             os.ftruncate(self._fd, 0)
             os.pwrite(self._fd, payload, 0)
@@ -679,7 +719,7 @@ class OpenGate:
         self.denied_events.append(rec)
         if len(self.denied_events) > 512:
             del self.denied_events[:-512]
-        line = json.dumps(rec, separators=(",", ":"))
+        line = json.dumps(rec, separators=(",", ":"), allow_nan=False)
         print(f"WCOS-GATE {line}", file=sys.stderr, flush=True)
         if self._deny_log_fd >= 0:
             try:
@@ -713,7 +753,7 @@ class OpenGate:
         if len(self.slow_events) > 512:
             del self.slow_events[:-512]
         self.stats["slow_scans"] += 1
-        line = json.dumps(rec, separators=(",", ":"))
+        line = json.dumps(rec, separators=(",", ":"), allow_nan=False)
         print(f"WCOS-GATE {line}", file=sys.stderr, flush=True)
 
     def deny_leftover_pending(self) -> int:
@@ -1056,7 +1096,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_arg_parser().parse_args(argv)
-    cfg = GateConfig.load(args.config) if args.config else GateConfig()
+    try:
+        cfg = GateConfig.load(args.config) if args.config else GateConfig()
+    except (OSError, ValueError) as exc:
+        print(f"WCOS-GATE error: bad config: {exc}", file=sys.stderr)
+        return 2
     if args.enable:
         cfg.enabled = True
     if args.deadline is not None:

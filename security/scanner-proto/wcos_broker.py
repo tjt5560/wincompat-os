@@ -47,6 +47,31 @@ HEX = re.compile(r"^[0-9a-f]{64}$")
 REQUIRED_SANDBOX = ("rlimits", "no_new_privs", "seccomp")
 STDERR_LINES_LOGGED = 50        # per engine process: a worker that spews cannot flood the journal
 STDERR_LINE_MAX = 300
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise BrokerError(f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise BrokerError(f"refusing '..' traversal in {label}: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise BrokerError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    check_parts = parts if check_final_symlink else parts[:-1]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in check_parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise BrokerError(f"refusing symlink component in {label}: {cur}")
+    return absp
 
 
 def log(msg: str) -> None:
@@ -532,8 +557,9 @@ def serve(broker: Broker, sock_path: str, allowed_uids, stop=None, accept_timeou
 
 def client_request(sock_path: str, op: str, fd=None, timeout=30, **fields) -> dict:
     """Tiny client used by tests and by the future UI."""
-    if os.path.islink(sock_path) or os.path.islink(os.path.dirname(os.path.abspath(sock_path))):
-        raise BrokerError(f"socket path must not be a symlink: {sock_path}")
+    sock_path = _check_safe_path(sock_path, "socket", check_final_symlink=True)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise BrokerError(f"invalid client timeout: {timeout!r}")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -589,6 +615,19 @@ def main(argv=None) -> int:
             p.add_argument("--socket", required=True)
             p.add_argument("--allow-uid", type=int, action="append", default=[])
     a = ap.parse_args(argv)
+    try:
+        _check_safe_path(a.store, "--store")
+        if a.hashes is not None:
+            _check_safe_path(a.hashes, "--hashes", check_final_symlink=True)
+        for rp in (a.rules or ()):
+            _check_safe_path(rp, "--rules", check_final_symlink=True)
+        if a.cmd == "serve":
+            _check_safe_path(a.socket, "--socket", check_final_symlink=True)
+            if any(u < 0 for u in a.allow_uid):
+                raise BrokerError("--allow-uid must be non-negative")
+    except BrokerError as e:
+        print(f"wcos-broker: {e}", file=sys.stderr)
+        return 2
     eng = Engine(rules=a.rules, hashes=a.hashes, strict=not a.allow_unsandboxed)
     broker = Broker(eng, a.store)
     try:
@@ -596,7 +635,7 @@ def main(argv=None) -> int:
             log_startup_caps()
         if a.cmd == "status":
             eng.start()
-            print(json.dumps(eng.status, indent=2))
+            print(json.dumps(eng.status, indent=2, allow_nan=False))
             return 0
         if a.cmd == "serve":
             eng.start()
@@ -614,7 +653,7 @@ def main(argv=None) -> int:
         if a.json:
             print(json.dumps({"schema_version": 1, "summary": {"files_scanned": len(results), "detected": det,
                                                               "unscannable": uns, "engine": eng.status},
-                              "results": results}, indent=2))
+                              "results": results}, indent=2, allow_nan=False))
         else:
             for r in results:
                 if r["verdict"] == "malicious":

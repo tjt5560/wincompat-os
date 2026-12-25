@@ -58,6 +58,8 @@ def _validate_worker_path(path: str, label: str = "path") -> str:
 
 def read_fd(fd: int, max_bytes: int):
     """-> (data, None) or (None, reason). Never trusts st_size alone."""
+    if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0:
+        return None, "invalid file descriptor"
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
         return None, "invalid size limit"
     st = os.fstat(fd)
@@ -184,14 +186,18 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.fd < 0 or a.max_file_mb < 1 or a.max_file_mb > 4096 or a.as_mb < 64 or a.as_mb > 65536:
         raise SystemExit(2)
-    if a.compiled_fd is not None and a.compiled_fd < 0:
+    if a.compiled_fd is not None and (a.compiled_fd < 0 or a.compiled_fd == a.fd):
         raise SystemExit(2)
     if a.expected_rule_count is not None and a.expected_rule_count < 0:
         raise SystemExit(2)
-    if a.hashes:
-        _validate_worker_path(a.hashes, "hashes")
-    for rp in (a.rules or ()):
-        _validate_worker_path(rp, "rules")
+    try:
+        if a.hashes:
+            _validate_worker_path(a.hashes, "hashes")
+        for rp in (a.rules or ()):
+            _validate_worker_path(rp, "rules")
+    except ValueError as exc:
+        print(f"engine-worker: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
     sock = socket.socket(fileno=a.fd)
     try:
         return _run_worker(a, sock)

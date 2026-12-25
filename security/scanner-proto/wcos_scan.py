@@ -58,20 +58,87 @@ HEX64 = set("0123456789abcdef")
 # Firm cap on the hash list file, about 300,000 entries. It leaves 8 MiB for rules inside the 32 MiB that
 # offline_bundle.py unpacks. A larger list is refused, never cut short.
 MAX_HASH_LIST_BYTES = 24 * 1024 * 1024
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _no_dup_keys(pairs: list) -> dict:
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise RuleError(f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise RuleError(f"refusing '..' traversal in {label}: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise RuleError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    check_parts = parts if check_final_symlink else parts[:-1]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in check_parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise RuleError(f"refusing symlink component in {label}: {cur}")
+    return absp
 
 
 def load_hashes(path: str, required: bool = False) -> dict:
     """Strict loader for the SHA-256 block list. Returns {sha256: name}; raises RuleError."""
-    if not path or not os.path.isfile(path):
+    if not path:
         if required:
             raise RuleError(f"hash list not found: {path}")
         return {}
+    safe = _check_safe_path(path, "hash list", check_final_symlink=True)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
-        with open(path, "rb") as f:
+        fd = os.open(safe, flags)
+    except FileNotFoundError:
+        if required:
+            raise RuleError(f"hash list not found: {path}") from None
+        return {}
+    except OSError as e:
+        raise RuleError(f"cannot read hash list {path}: {e}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuleError(f"hash list is not a regular file: {path}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
             raw = f.read(MAX_HASH_LIST_BYTES + 1)
+    except RuleError:
+        if fd >= 0:
+            os.close(fd)
+        raise
+    except OSError as e:
+        if fd >= 0:
+            os.close(fd)
+        raise RuleError(f"cannot read hash list {path}: {e}") from None
+    try:
         if len(raw) > MAX_HASH_LIST_BYTES:
             raise RuleError(f"hash list too large: {path} (limit {MAX_HASH_LIST_BYTES >> 20} MiB)")
-        doc = json.loads(raw.decode("utf-8"))
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dup_keys, parse_constant=_reject_constant)
     except (OSError, ValueError) as e:  # ValueError covers JSONDecodeError and UnicodeDecodeError
         raise RuleError(f"cannot read hash list {path}: {e}") from None
     except RecursionError:
@@ -92,14 +159,18 @@ def compile_rules(paths: list, explicit: bool = False):
     asked for: a missing path, a directory without rule files, or explicit --rules without YARA."""
     files = {}
     for p in paths:
-        if os.path.isdir(p):
-            found = [n for n in sorted(os.listdir(p)) if n.endswith((".yar", ".yara"))]
+        safe = _check_safe_path(p, "rules", check_final_symlink=True)
+        if os.path.isdir(safe):
+            found = [n for n in sorted(os.listdir(safe)) if n.endswith((".yar", ".yara"))]
             if not found:
                 raise RuleError(f"no .yar/.yara rule files in {p}")
             for n in found:
-                files[n] = os.path.join(p, n)
-        elif os.path.isfile(p):
-            files[os.path.basename(p)] = p
+                fp = _check_safe_path(os.path.join(safe, n), "rule file", check_final_symlink=True)
+                if not os.path.isfile(fp):
+                    raise RuleError(f"rule entry is not a regular file: {fp}")
+                files[n] = fp
+        elif os.path.isfile(safe):
+            files[os.path.basename(safe)] = safe
         else:
             raise RuleError(f"rule file or directory not found: {p}")
     if yara is None:
@@ -377,7 +448,7 @@ def cmd_scan(a) -> int:
                "engines": engines,
                "yara_available": yara is not None, "seconds": round(time.monotonic() - t0, 3)}
     if a.json:
-        print(json.dumps({"schema_version": 1, "summary": summary, "results": results}, indent=2))
+        print(json.dumps({"schema_version": 1, "summary": summary, "results": results}, indent=2, allow_nan=False))
     else:
         print(f"wcos-scan prototype: engines={'+'.join(engines)}")
         for r in results:
@@ -414,7 +485,7 @@ def cmd_quarantine(a) -> int:
         if a.action == "list":
             items = qmod.list_quarantine(a.store)
             if a.json:
-                print(json.dumps(items, indent=2))
+                print(json.dumps(items, indent=2, allow_nan=False))
             else:
                 for m in items:
                     names = ", ".join(str(d.get("name", "?")) for d in m["detections"])

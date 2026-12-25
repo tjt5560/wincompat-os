@@ -221,7 +221,7 @@ class Config:
             if v:
                 if not v.startswith("/") or "\x00" in v:
                     raise ValueError("config key 'gate_socket' must be empty or an absolute path")
-                _check_safe_path(v, "gate_socket")
+                _check_safe_path(v, "gate_socket", check_symlinks=False)
         elif k == "compiled_pack_dir":
             if v:
                 if not v.startswith("/") or "\x00" in v:
@@ -267,7 +267,9 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 _DEFS_HASH_FILE_CAP = 32 << 20
 
 
-def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
+def _check_safe_path(
+    path: str, label: str = "path", *, check_final_symlink: bool = False, check_symlinks: bool = True
+) -> str:
     if not isinstance(path, str) or not path or "\x00" in path:
         raise ValueError(f"invalid {label}: empty or NUL byte")
     if ".." in path.replace("\\", "/").split("/"):
@@ -277,6 +279,8 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
         for root in _FORBIDDEN_ROOTS:
             if cand == root or cand.startswith(root + os.sep):
                 raise ValueError(f"refusing system path in {label}: {cand}")
+    if not check_symlinks:
+        return absp
     parts = [p for p in absp.split(os.sep) if p]
     check_parts = parts if check_final_symlink else parts[:-1]
     cur = os.sep if absp.startswith(os.sep) else ""
