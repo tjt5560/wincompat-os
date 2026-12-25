@@ -129,9 +129,20 @@ def validate_privacy_defaults(privacy: Any) -> dict[str, Any]:
     return dict(privacy)
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _reject_forbidden_system_path(path: str) -> None:
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise InstallerTrustError("io", f"refusing to access system path: {path}")
+
+
 def _open_dir_nofollow(path: str) -> int:
     if not path or "\x00" in path:
         raise InstallerTrustError("io", "invalid directory path")
+    _reject_forbidden_system_path(path)
     if os.path.islink(path):
         raise InstallerTrustError("io", f"directory must not be a symlink: {path}")
     try:

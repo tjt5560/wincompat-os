@@ -43,7 +43,24 @@ def _sanitize_reason(reason: str) -> str:
     return (cleaned[:MAX_REASON_LEN] or "engine_crash")
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_system_path(path: str) -> bool:
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                return True
+    return False
+
+
+def _reject_constant(tok: str):
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
 def _read_json_nofollow(path: str) -> dict[str, Any] | None:
+    if _is_forbidden_system_path(path):
+        return None
     parent = os.path.dirname(os.path.abspath(path))
     if os.path.islink(parent):
         return None
@@ -74,7 +91,7 @@ def _read_json_nofollow(path: str) -> dict[str, Any] | None:
             if total > MAX_STATE_BYTES:
                 return None
             chunks.append(part)
-        obj = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=defs._no_dups)
+        obj = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
         return obj if isinstance(obj, dict) else None
     except (OSError, UnicodeDecodeError, ValueError, defs.DefinitionsError):
         return None
@@ -83,13 +100,15 @@ def _read_json_nofollow(path: str) -> dict[str, Any] | None:
 
 
 def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
+    if _is_forbidden_system_path(path):
+        raise OSError(errno.EPERM, "refusing to write system path", path)
     abs_path = os.path.abspath(path)
     parent = os.path.dirname(abs_path)
     if os.path.islink(parent):
         raise OSError(errno.ELOOP, "state directory must not be a symlink", parent)
     if os.path.islink(abs_path):
         raise OSError(errno.ELOOP, "state file must not be a symlink", abs_path)
-    os.makedirs(parent, mode=0o755, exist_ok=True)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     dflags = (
         os.O_RDONLY
         | getattr(os, "O_DIRECTORY", 0)

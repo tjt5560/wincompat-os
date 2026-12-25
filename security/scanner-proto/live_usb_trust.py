@@ -145,10 +145,10 @@ class LiveUsbTrustError(RuntimeError):
 def _reject_forbidden_system_path(path: str) -> None:
     if not path or "\x00" in path:
         raise LiveUsbTrustError("io", "invalid path")
-    norm = os.path.normpath(os.path.abspath(path))
-    for root in _FORBIDDEN_ROOTS:
-        if norm == root or norm.startswith(root + "/"):
-            raise LiveUsbTrustError("io", f"refusing to access system path: {path}")
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + "/"):
+                raise LiveUsbTrustError("io", f"refusing to access system path: {path}")
 
 
 def _validate_rel_path(rel_path: Any) -> str:

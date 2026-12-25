@@ -181,13 +181,13 @@ def _is_plain_int(val: Any) -> bool:
 
 
 def _reject_forbidden_system_path(path: str) -> None:
-    norm = os.path.normpath(os.path.abspath(path))
-    for root in _FORBIDDEN_ROOTS:
-        if norm == root or norm.startswith(root + os.sep):
-            raise InstallerSecurityGateError(
-                "forbidden_path",
-                f"refusing to access system path: {path}",
-            )
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise InstallerSecurityGateError(
+                    "forbidden_path",
+                    f"refusing to access system path: {path}",
+                )
 
 
 def _open_dir_nofollow(path: str) -> int:
