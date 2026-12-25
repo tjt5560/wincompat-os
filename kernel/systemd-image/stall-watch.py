@@ -16,8 +16,8 @@ MAX_HMP_BYTES = 1024 * 1024
 
 def _assert_safe_path(raw_path, label="path"):
     s = str(raw_path)
-    if not s.strip() or "\x00" in s:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not s.strip() or "\x00" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
+        raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     p = Path(s)
     if ".." in p.parts:
         raise ValueError(f"{label}: path traversal refused: {s}")
@@ -28,21 +28,29 @@ def _assert_safe_path(raw_path, label="path"):
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
-    for candidate in (s, str(p.resolve(strict=False))):
+    for candidate in (s, os.path.normpath(s), str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
                 raise ValueError(f"{label}: system path refused: {s}")
+    if os.path.lexists(s):
+        st = os.lstat(s)
+        allowed = stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or (label == "sock" and stat.S_ISSOCK(st.st_mode))
+        if not allowed:
+            raise ValueError(f"{label}: special file refused: {s}")
     return p
 
 
 def _append_safe_text(out_path, text):
     dest = _assert_safe_path(out_path, "out")
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     flags = (
         os.O_WRONLY
         | os.O_CREAT
         | os.O_APPEND
         | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(dest), flags, 0o600)
     try:

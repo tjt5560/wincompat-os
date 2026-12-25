@@ -38,8 +38,8 @@ MAX_READ_BYTES = 8 * 1024 * 1024
 
 def _assert_safe_path(raw_path, label="path"):
     s = str(raw_path)
-    if not s.strip() or "\x00" in s:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not s.strip() or "\x00" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
+        raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     p = Path(s)
     if ".." in p.parts:
         raise ValueError(f"{label}: path traversal refused: {s}")
@@ -50,16 +50,20 @@ def _assert_safe_path(raw_path, label="path"):
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
-    for candidate in (s, str(p.resolve(strict=False))):
+    for candidate in (s, os.path.normpath(s), str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
                 raise ValueError(f"{label}: system path refused: {s}")
+    if os.path.lexists(s):
+        st = os.lstat(s)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"{label}: special file refused: {s}")
     return p
 
 
 def _read_safe_text(raw_path, label="input", max_bytes=MAX_READ_BYTES):
     p = _assert_safe_path(raw_path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(p), flags)
     try:
         st = os.fstat(fd)
@@ -97,7 +101,7 @@ def _atomic_write_text(raw_path, text, mode=0o600):
     dest = _assert_safe_path(raw_path, "out")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"out: refusing to overwrite directory: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-cmp-", suffix=".tmp", dir=str(dest.parent))
     try:
         os.fchmod(fd, mode)
@@ -275,6 +279,16 @@ def main(argv=None):
     ap.add_argument("--out", help="Write Markdown report to this path")
     ap.add_argument("--check", help="Check that PATH matches the generated report; exit 1 with diff if stale")
     ap.add_argument("--title", default="WCOS Hardware Baseline Report", help="Report title")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    for idx, tok in enumerate(raw_argv):
+        if tok in {"--out", "--check"} and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            sys.stderr.write(f"compare-baselines: empty path argument refused for {tok}\n")
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in {"--out", "--check"} and not val.strip():
+                sys.stderr.write(f"compare-baselines: empty path argument refused for {flag}\n")
+                return 2
     args = ap.parse_args(argv)
 
     try:

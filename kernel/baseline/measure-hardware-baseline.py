@@ -159,8 +159,8 @@ MAX_LOG_BYTES = 32 * 1024 * 1024
 
 def _assert_safe_path(path: Path, label: str = "path") -> Path:
     s = str(path)
-    if not s.strip() or "\x00" in s:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not s.strip() or "\x00" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
+        raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {s}")
     if path.is_symlink():
@@ -170,16 +170,20 @@ def _assert_safe_path(path: Path, label: str = "path") -> Path:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
-    for candidate in (s, str(path.resolve(strict=False))):
+    for candidate in (s, os.path.normpath(s), str(path.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
                 raise ValueError(f"{label}: system path refused: {s}")
+    if os.path.lexists(s):
+        st = os.lstat(s)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"{label}: special file refused: {s}")
     return path
 
 
 def _read_safe_text(path: Path, label: str = "log", max_bytes: int = MAX_LOG_BYTES) -> str:
     _assert_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -217,7 +221,7 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(dest, "output")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"output: refusing to overwrite directory: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-mhb-", suffix=".tmp", dir=str(dest.parent))
     try:
         os.fchmod(fd, mode)
@@ -637,6 +641,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json-out", type=Path, help="Write structured JSON report to this path")
     p.add_argument("--summary-out", type=Path, help="Write text summary to this path")
     p.add_argument("--serial-log-out", type=Path, help="Save captured serial log (live mode)")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {"--bundle", "--image", "--from-log", "--disk-image", "--launcher", "--json-out", "--summary-out", "--serial-log-out"}
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            sys.stderr.write(f"error: empty path argument refused for {tok}\n")
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                sys.stderr.write(f"error: empty path argument refused for {flag}\n")
+                return 2
     args = p.parse_args(argv)
 
     try:
@@ -697,7 +712,7 @@ def main(argv: list[str] | None = None) -> int:
 
         with tempfile.TemporaryDirectory(prefix="wcos-baseline-") as td:
             serial_path = args.serial_log_out or (Path(td) / "serial.log")
-            serial_path.parent.mkdir(parents=True, exist_ok=True)
+            serial_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             live_stats = run_live_vm(
                 launcher=launcher,
                 bundle_dir=bundle_dir,
@@ -709,7 +724,7 @@ def main(argv: list[str] | None = None) -> int:
                 serial_log_path=serial_path,
             )
             log_text = (
-                serial_path.read_text(encoding="utf-8", errors="replace")
+                _read_safe_text(serial_path, "serial-log")
                 if serial_path.is_file()
                 else ""
             )
