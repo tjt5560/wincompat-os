@@ -54,6 +54,7 @@ IPV6_RE = re.compile(r"(?<![0-9a-fA-F:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
 LINUX_HOME_RE = re.compile(r"/home/[^/\s\"']+")
+MEDIA_USER_RE = re.compile(r"/(?:run/)?media/[^/\s\"']+")
 MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
 WIN_HOME_RE = re.compile(r"(?i)([A-Z]:\\+Users\\+)[^\\\s\"']+")
 SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux"})
@@ -88,6 +89,7 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = IPV6_RE.sub("<ip>", out)
     out = SERIAL_KV_RE.sub(r"\1\2<redacted>", out)
     out = LINUX_HOME_RE.sub("/home/<user>", out)
+    out = MEDIA_USER_RE.sub("/media/<user>", out)
     out = MACOS_HOME_RE.sub("/Users/<user>", out)
     out = WIN_HOME_RE.sub(r"\1<user>", out)
     for tok in extra_tokens:

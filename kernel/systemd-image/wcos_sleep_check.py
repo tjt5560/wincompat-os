@@ -123,6 +123,16 @@ def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> di
     mem_modes, active_mem_sleep = _parse_mem_sleep(_read_text(sysfs_root / "power" / "mem_sleep"))
     pm_code = _read_text(sysfs_root / "firmware" / "acpi" / "pm_profile")
     pm_profile = PM_PROFILES.get(pm_code or "", "unknown")
+    has_battery = False
+    ps_dir = sysfs_root / "class" / "power_supply"
+    if ps_dir.is_dir():
+        try:
+            for entry in sorted(ps_dir.iterdir(), key=lambda p: p.name):
+                if (_read_text(entry / "type") or "").strip().lower() == "battery":
+                    has_battery = True
+                    break
+        except OSError:
+            pass
 
     stats_dir = sysfs_root / "power" / "suspend_stats"
     suspend_stats = {
@@ -180,6 +190,7 @@ def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> di
         "telemetry_enabled": False,
         "status": status,
         "pm_profile": pm_profile,
+        "has_battery": has_battery,
         "power_states": power_states,
         "mem_sleep_modes": mem_modes,
         "active_mem_sleep": active_mem_sleep,

@@ -406,11 +406,16 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
             )
 
     drm_cards: list[str] = []
+    render_nodes: list[str] = []
     drm_dir = sysfs_dir / "class" / "drm"
     if drm_dir.is_dir():
-        for entry in sorted(drm_dir.iterdir()):
+        for entry in drm_dir.iterdir():
             if re.fullmatch(r"card\d+", entry.name):
                 drm_cards.append(entry.name)
+            elif re.fullmatch(r"renderD\d+", entry.name):
+                render_nodes.append(entry.name)
+    drm_cards.sort(key=lambda name: int(name[4:]))
+    render_nodes.sort(key=lambda name: int(name[7:]))
 
     if not gpus:
         best_tier = "none"
@@ -423,6 +428,9 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
     return {
         "count": len(gpus),
         "drm_cards": drm_cards,
+        "render_nodes": render_nodes,
+        "hybrid_gpu": len(gpus) >= 2,
+        "simpledrm_fallback": bool(drm_cards) and not render_nodes,
         "best_tier": best_tier,
         "devices": gpus,
         "status": status,
