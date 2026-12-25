@@ -23,11 +23,13 @@ import gzip
 import json
 import math
 import os
+import re
 import stat
 import statistics
 import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -69,6 +71,13 @@ MAX_FRAMES = 10_000
 MAX_TARGET_FPS = 10_000.0
 MAX_CLOCKSOURCE_BYTES = 4096
 MAX_CONFIG_GZ_LINES = 50_000
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
 
 
 def _validate_no_traversal_or_symlink(path_str: str, label: str) -> Path:
@@ -331,7 +340,7 @@ def probe_timer_readiness(
             result["hrtimer"] = "y" if found else "n"
             if not found:
                 reasons.append("hrtimer=n")
-        except OSError:
+        except (OSError, EOFError, zlib.error):
             result["hrtimer"] = "unreadable"
             reasons.append("hrtimer=unreadable")
     else:
@@ -568,8 +577,8 @@ def main(argv: list[str] | None = None) -> int:
             strict_60fps=args.strict_60fps,
             require_hw_vblank=args.require_hw_vblank,
         )
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (ValueError, OSError) as exc:
+        print(f"error: {_redact_user_path(str(exc))}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))

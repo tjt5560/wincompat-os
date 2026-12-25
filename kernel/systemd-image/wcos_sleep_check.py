@@ -17,6 +17,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import stat
 import sys
 
@@ -38,6 +39,13 @@ PM_PROFILES = {
 
 
 MAX_SYSFS_BYTES = 256 * 1024
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
 
 
 def _read_text(path: pathlib.Path) -> str | None:
@@ -125,7 +133,11 @@ def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> di
     pm_profile = PM_PROFILES.get(pm_code or "", "unknown")
     has_battery = False
     ps_dir = sysfs_root / "class" / "power_supply"
-    if ps_dir.is_dir() and not ps_dir.is_symlink():
+    try:
+        ps_ok = ps_dir.is_dir() and not ps_dir.is_symlink()
+    except OSError:
+        ps_ok = False
+    if ps_ok:
         try:
             for entry in sorted(ps_dir.iterdir(), key=lambda p: p.name):
                 if (_read_text(entry / "type") or "").strip().lower() == "battery":
@@ -135,12 +147,14 @@ def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> di
             pass
 
     stats_dir = sysfs_root / "power" / "suspend_stats"
+    raw_last_dev = _read_text(stats_dir / "last_failed_dev") or ""
+    clean_last_dev = _redact_user_path("".join(ch for ch in raw_last_dev if 0x20 <= ord(ch) != 0x7F)).strip()
     suspend_stats = {
-        "success": _read_int(stats_dir / "success") or 0,
-        "fail": _read_int(stats_dir / "fail") or 0,
-        "failed_suspend": _read_int(stats_dir / "failed_suspend") or 0,
-        "failed_resume": _read_int(stats_dir / "failed_resume") or 0,
-        "last_failed_dev": _read_text(stats_dir / "last_failed_dev") or "",
+        "success": max(0, _read_int(stats_dir / "success") or 0),
+        "fail": max(0, _read_int(stats_dir / "fail") or 0),
+        "failed_suspend": max(0, _read_int(stats_dir / "failed_suspend") or 0),
+        "failed_resume": max(0, _read_int(stats_dir / "failed_resume") or 0),
+        "last_failed_dev": clean_last_dev,
     }
 
     s0ix_residency_us = _read_int(
@@ -316,11 +330,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             return 2
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
+        msg = _redact_user_path(str(exc))
         if args.json:
-            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2, allow_nan=False))
+            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": msg}, indent=2, allow_nan=False))
         else:
-            print(f"SLEEP-CHECK: ERROR - {exc}", file=sys.stderr)
+            print(f"SLEEP-CHECK: ERROR - {msg}", file=sys.stderr)
         return 2
 
     if args.json:

@@ -11,6 +11,7 @@ host-specific paths.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -38,6 +39,21 @@ COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("wcos-run-helper", "/usr/libexec/wcos/wcos-run-helper", True),
     ("wcos-shell", "/usr/libexec/wcos/wcos-shell", True),
 )
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 class ManifestError(RuntimeError):
@@ -439,6 +455,8 @@ def write_manifest_atomic(output: pathlib.Path, manifest: dict[str, Any]) -> Non
     if output.is_symlink():
         raise ManifestError(f"refusing to overwrite symlinked output: {output}")
     _assert_safe_host_path(output, "manifest output")
+    if output.exists() and output.is_dir():
+        raise ManifestError(f"refusing to overwrite directory: {output}")
     parent = output.parent
     if not parent.is_dir():
         raise ManifestError(f"output parent must be a real directory: {parent}")
@@ -446,14 +464,23 @@ def write_manifest_atomic(output: pathlib.Path, manifest: dict[str, Any]) -> Non
     payload = serialize_manifest(manifest).encode("utf-8")
     tmp_path = parent / f".manifest.{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = os.open(tmp_path, flags, 0o644)
+    try:
+        fd = os.open(tmp_path, flags, 0o644)
+    except OSError as exc:
+        raise ManifestError(f"cannot create manifest temp file in {parent}: {exc}") from exc
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
             fh.flush()
-            os.fchmod(fh.fileno(), 0o644)
+            _best_effort_fchmod(fh.fileno(), 0o644)
             os.fsync(fh.fileno())
         os.replace(tmp_path, output)
+    except OSError as exc:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ManifestError(f"cannot write manifest {output}: {exc}") from exc
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -677,8 +704,8 @@ def main(argv: list[str] | None = None) -> int:
         write_manifest_atomic(args.output, manifest)
         print(f"build-manifest: wrote {args.output}")
         return 0
-    except ManifestError as exc:
-        print(f"build-manifest: error: {exc}", file=sys.stderr)
+    except (ManifestError, OSError) as exc:
+        print(f"build-manifest: error: {_redact_user_path(str(exc))}", file=sys.stderr)
         return 1
 
 

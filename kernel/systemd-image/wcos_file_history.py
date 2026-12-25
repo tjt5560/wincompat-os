@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import stat
@@ -47,6 +49,43 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
     "/usr",
     "/var",
 })
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _is_readonly_fs(path: pathlib.Path) -> bool:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        st = os.statvfs(probe)
+    except OSError:
+        return False
+    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+
+
+def _best_effort_chmod(target: pathlib.Path | int, mode: int) -> None:
+    try:
+        if isinstance(target, int):
+            os.fchmod(target, mode)
+        else:
+            os.chmod(target, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
+
+
+def _best_effort_copystat(src: pathlib.Path, dst: pathlib.Path) -> None:
+    try:
+        shutil.copystat(src, dst, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
@@ -141,7 +180,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
             fh.flush()
-            os.fchmod(fh.fileno(), mode)
+            _best_effort_chmod(fh.fileno(), mode)
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
     except Exception:
@@ -238,13 +277,15 @@ def create_snapshot(
     if isinstance(max_snapshots, bool) or max_snapshots < 1 or max_snapshots > MAX_SNAPSHOTS:
         raise ValueError(f"max_snapshots must be between 1 and {MAX_SNAPSHOTS}")
 
+    if _is_readonly_fs(b_res):
+        raise ValueError("backup_root is on a read-only filesystem")
     b_res.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(b_res, 0o700)
+    _best_effort_chmod(b_res, 0o700)
     snaps_dir = b_res / "snapshots"
     if snaps_dir.is_symlink():
         raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
     snaps_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(snaps_dir, 0o700)
+    _best_effort_chmod(snaps_dir, 0o700)
 
     existing = _list_snapshot_dirs(b_res)
     prev_dir = existing[-1] if existing else None
@@ -262,74 +303,82 @@ def create_snapshot(
     snap_dir = snaps_dir / snap_id
     files_dir = snap_dir / "files"
     snap_dir.mkdir(parents=False, exist_ok=False)
-    os.chmod(snap_dir, 0o700)
-    files_dir.mkdir(parents=False, exist_ok=False)
-    os.chmod(files_dir, 0o700)
+    try:
+        _best_effort_chmod(snap_dir, 0o700)
+        files_dir.mkdir(parents=False, exist_ok=False)
+        _best_effort_chmod(files_dir, 0o700)
 
-    manifest_files: dict[str, dict] = {}
-    dedup_count = 0
-    copied_count = 0
-    skipped_symlinks = 0
-    total_bytes = 0
+        manifest_files: dict[str, dict] = {}
+        dedup_count = 0
+        copied_count = 0
+        skipped_symlinks = 0
+        total_bytes = 0
 
-    for cur_dir, dirnames, filenames in os.walk(d_res, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if not (pathlib.Path(cur_dir) / d).is_symlink())
-        for fname in sorted(filenames):
-            src = pathlib.Path(cur_dir) / fname
-            if src.is_symlink() or not src.is_file():
-                skipped_symlinks += 1
-                continue
-            st = src.stat()
-            if st.st_size > MAX_FILE_BYTES:
-                raise ValueError(f"file exceeds safety limit ({MAX_FILE_BYTES} bytes): {src.name}")
-            rel = src.relative_to(d_res).as_posix()
-            digest = _sha256_file(src)
-            dst = files_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        def _on_walk_err(exc: OSError) -> None:
+            raise ValueError(f"cannot traverse data_root: {exc}") from exc
 
-            linked = False
-            if prev_dir is not None and rel in prev_files:
-                pf = prev_files[rel]
-                prev_src = prev_dir / "files" / rel
-                if (
-                    pf.get("sha256") == digest
-                    and pf.get("size") == st.st_size
-                    and prev_src.is_file()
-                    and not prev_src.is_symlink()
-                ):
-                    try:
-                        os.link(prev_src, dst)
-                        linked = True
-                        dedup_count += 1
-                    except OSError:
-                        linked = False
-            if not linked:
-                shutil.copy2(src, dst)
-                copied_count += 1
+        for cur_dir, dirnames, filenames in os.walk(d_res, followlinks=False, onerror=_on_walk_err):
+            dirnames[:] = sorted(d for d in dirnames if not (pathlib.Path(cur_dir) / d).is_symlink())
+            for fname in sorted(filenames):
+                src = pathlib.Path(cur_dir) / fname
+                if src.is_symlink() or not src.is_file():
+                    skipped_symlinks += 1
+                    continue
+                st = src.stat()
+                if st.st_size > MAX_FILE_BYTES:
+                    raise ValueError(f"file exceeds safety limit ({MAX_FILE_BYTES} bytes): {src.name}")
+                rel = src.relative_to(d_res).as_posix()
+                digest = _sha256_file(src)
+                dst = files_dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-            total_bytes += st.st_size
-            manifest_files[rel] = {
-                "size": st.st_size,
-                "mtime_ns": st.st_mtime_ns,
-                "sha256": digest,
-                "deduplicated": linked,
-            }
+                linked = False
+                if prev_dir is not None and rel in prev_files:
+                    pf = prev_files[rel]
+                    prev_src = prev_dir / "files" / rel
+                    if (
+                        pf.get("sha256") == digest
+                        and pf.get("size") == st.st_size
+                        and prev_src.is_file()
+                        and not prev_src.is_symlink()
+                    ):
+                        try:
+                            os.link(prev_src, dst)
+                            linked = True
+                            dedup_count += 1
+                        except OSError:
+                            linked = False
+                if not linked:
+                    shutil.copyfile(src, dst)
+                    _best_effort_copystat(src, dst)
+                    copied_count += 1
 
-    manifest = {
-        "schema": MANIFEST_SCHEMA,
-        "snapshot_id": snap_id,
-        "created_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "label": label[:64],
-        "telemetry_enabled": False,
-        "local_only": True,
-        "file_count": len(manifest_files),
-        "total_bytes": total_bytes,
-        "copied_files": copied_count,
-        "deduplicated_files": dedup_count,
-        "skipped_symlinks": skipped_symlinks,
-        "files": manifest_files,
-    }
-    _write_atomic(snap_dir / "MANIFEST.json", json.dumps(manifest, indent=2, allow_nan=False) + "\n", mode=0o600)
+                total_bytes += st.st_size
+                manifest_files[rel] = {
+                    "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns,
+                    "sha256": digest,
+                    "deduplicated": linked,
+                }
+
+        manifest = {
+            "schema": MANIFEST_SCHEMA,
+            "snapshot_id": snap_id,
+            "created_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "label": label[:64],
+            "telemetry_enabled": False,
+            "local_only": True,
+            "file_count": len(manifest_files),
+            "total_bytes": total_bytes,
+            "copied_files": copied_count,
+            "deduplicated_files": dedup_count,
+            "skipped_symlinks": skipped_symlinks,
+            "files": manifest_files,
+        }
+        _write_atomic(snap_dir / "MANIFEST.json", json.dumps(manifest, indent=2, allow_nan=False) + "\n", mode=0o600)
+    except Exception:
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        raise
 
     pruned = prune_snapshots(b_res, keep=max_snapshots)
     return {
@@ -452,6 +501,8 @@ def restore_path(
 
     restored: list[str] = []
     if not dry_run:
+        if _is_readonly_fs(target_root):
+            raise ValueError("restore destination is on a read-only filesystem")
         for item_rel, src, _sha in verified:
             # Refuse any symlinked intermediate directory inside target_root
             cur = target_root
@@ -476,7 +527,7 @@ def restore_path(
                     shutil.copyfileobj(in_fh, out_fh, length=65536)
                     out_fh.flush()
                     os.fsync(out_fh.fileno())
-                shutil.copystat(src, tmp_path, follow_symlinks=False)
+                _best_effort_copystat(src, tmp_path)
                 os.replace(tmp_path, dst)
             except Exception:
                 try:
@@ -563,12 +614,13 @@ def main(argv: list[str] | None = None) -> int:
             out = prune_snapshots(args.backup_root, keep=args.keep)
         else:
             return 2
-    except ValueError as exc:
-        err = {"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}
+    except (ValueError, OSError) as exc:
+        msg = _redact_user_path(str(exc))
+        err = {"schema": SCHEMA_VERSION, "ok": False, "error": msg}
         if args.json:
             print(json.dumps(err, indent=2, allow_nan=False))
         else:
-            print(f"FILE-HISTORY: ERROR - {exc}", file=sys.stderr)
+            print(f"FILE-HISTORY: ERROR - {msg}", file=sys.stderr)
         return 1
 
     if args.json:
