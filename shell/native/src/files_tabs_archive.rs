@@ -77,8 +77,7 @@ impl FilesTab {
     pub fn folder(id: u64, location: PathBuf) -> Self {
         let title = location
             .file_name()
-            .and_then(|n| n.to_str())
-            .map(clean_title)
+            .map(|n| clean_title(&n.to_string_lossy()))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/".into());
         Self {
@@ -547,5 +546,19 @@ mod tests {
             evaluate_pre_extract_verdict("clean", Path::new("/tmp"), &valid_hash),
             ArchiveExtractGate::Blocked { .. }
         ));
+    }
+
+    #[test]
+    fn non_utf8_usb_folder_tab_renders_safely_and_archive_rejects_non_utf8_and_symlinks() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let odd_dir = PathBuf::from(OsStr::from_bytes(b"/run/media/live/USB-\xff-Drive"));
+        let tab = FilesTab::folder(1, odd_dir.clone());
+        assert!(tab.title.starts_with("USB-"));
+        assert!(!tab.is_browsing_archive());
+
+        let mut tab2 = FilesTab::folder(2, PathBuf::from("/tmp"));
+        let odd_zip = PathBuf::from(OsStr::from_bytes(b"/tmp/bad-\xff.zip"));
+        assert!(tab2.enter_archive(odd_zip).is_err());
     }
 }

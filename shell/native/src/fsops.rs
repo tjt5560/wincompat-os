@@ -1579,16 +1579,27 @@ impl Trash {
         Trash { root: root.into() }
     }
 
-    /// $XDG_DATA_HOME/Trash, or ~/.local/share/Trash.
-    pub fn home() -> Option<Trash> {
-        if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
-            let p = PathBuf::from(&x);
+    /// Resolve Trash from explicit XDG_DATA_HOME / HOME values, requiring absolute paths.
+    pub fn home_from_env(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<Trash> {
+        if let Some(x) = xdg_data_home {
+            let p = PathBuf::from(x);
             if p.is_absolute() {
                 return Some(Trash::at(p.join("Trash")));
             }
         }
-        let home = std::env::var_os("HOME")?;
-        Some(Trash::at(PathBuf::from(home).join(".local/share/Trash")))
+        let h = PathBuf::from(home?);
+        if !h.is_absolute() {
+            return None;
+        }
+        Some(Trash::at(h.join(".local/share/Trash")))
+    }
+
+    /// $XDG_DATA_HOME/Trash, or ~/.local/share/Trash.
+    pub fn home() -> Option<Trash> {
+        Self::home_from_env(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
     }
 
     pub fn root(&self) -> &Path {
@@ -3131,5 +3142,16 @@ mod tests {
         assert_eq!(display_name(&spaced), "Résumé 2026 (v2).txt");
         run(Conflict::Ask, |c| copy(&[spaced.clone()], &dst_dir, c)).expect("copy spaced non-ASCII");
         assert_eq!(read(&dst_dir.join("Résumé 2026 (v2).txt")), "offline live usb data");
+    }
+
+    #[test]
+    fn trash_home_from_env_rejects_missing_empty_or_relative_home() {
+        assert!(Trash::home_from_env(None, None).is_none());
+        assert!(Trash::home_from_env(Some(OsStr::new("")), Some(OsStr::new(""))).is_none());
+        assert!(Trash::home_from_env(Some(OsStr::new("rel/data")), Some(OsStr::new("rel/home"))).is_none());
+        let ok = Trash::home_from_env(None, Some(OsStr::new("/home/live"))).unwrap();
+        assert_eq!(ok.root(), Path::new("/home/live/.local/share/Trash"));
+        let xdg = Trash::home_from_env(Some(OsStr::new("/tmp/xdg-data")), Some(OsStr::new("/home/live"))).unwrap();
+        assert_eq!(xdg.root(), Path::new("/tmp/xdg-data/Trash"));
     }
 }

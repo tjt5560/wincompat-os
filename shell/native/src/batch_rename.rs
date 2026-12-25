@@ -397,7 +397,12 @@ pub fn apply_batch_rename(
         }
     }
 
-    two_phase_rename(dir, &changes)?;
+    if let Err(e) = two_phase_rename(dir, &changes) {
+        if e.contains("Read-only file system") || e.contains("Permission denied") {
+            return Err("That folder is read-only. Batch rename needs a writable folder.".into());
+        }
+        return Err(e);
+    }
     Ok(BatchRenameUndoRecord {
         dir: dir.to_path_buf(),
         pairs: changes,
@@ -575,5 +580,34 @@ mod tests {
         assert!(validate_filename("   ").is_some());
         assert!(validate_filename(".wcos-batch-rename-tmp-0").is_some());
         assert!(validate_date_stamp("2026-12-25\0").is_none());
+    }
+
+    #[test]
+    fn batch_rename_readonly_usb_dir_fails_closed_without_partial_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wcos-br-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("photo_1.jpg"), b"a").unwrap();
+        fs::write(dir.join("photo_2.jpg"), b"b").unwrap();
+
+        let names = vec!["photo_1.jpg".to_string(), "photo_2.jpg".to_string()];
+        let rule = BatchRenameRule {
+            find: "photo_".into(),
+            replace: "trip_".into(),
+            ..BatchRenameRule::default()
+        };
+        let plan = build_rename_preview(&names, &rule);
+        assert!(!plan.has_conflicts());
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let err = apply_batch_rename(&dir, &plan).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(err.contains("read-only"));
+        assert!(dir.join("photo_1.jpg").exists());
+        assert!(dir.join("photo_2.jpg").exists());
+        assert!(!dir.join("trip_1.jpg").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

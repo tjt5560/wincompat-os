@@ -2669,6 +2669,23 @@ fn permanent_delete_prompt(err: &Error) -> Option<(&'static str, &'static str)> 
     }
 }
 
+/// Resolve a safe starting folder when `$HOME` or a requested path is missing on a bare-metal Live USB boot.
+#[allow(dead_code)]
+fn safe_initial_dir(candidate: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    for opt in [candidate, home] {
+        if let Some(p) = opt {
+            if p.is_absolute() {
+                if let Ok(meta) = std::fs::metadata(p) {
+                    if meta.is_dir() {
+                        return p.to_path_buf();
+                    }
+                }
+            }
+        }
+    }
+    PathBuf::from("/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3053,5 +3070,16 @@ MimeType=text/plain;application/json;
         assert_eq!(drives.len(), 2);
         assert_eq!(drives[0].1, PathBuf::from("/"));
         assert_eq!(drives[1].1, PathBuf::from("/media/USB1"));
+    }
+
+    #[test]
+    fn explorer_safe_initial_dir_falls_back_when_home_or_candidate_missing() {
+        assert_eq!(safe_initial_dir(None, None), PathBuf::from("/"));
+        assert_eq!(
+            safe_initial_dir(Some(Path::new("/nonexistent-wcos-usb-dir")), Some(Path::new("relative/home"))),
+            PathBuf::from("/")
+        );
+        let tmp = std::env::temp_dir();
+        assert_eq!(safe_initial_dir(None, Some(&tmp)), tmp);
     }
 }
