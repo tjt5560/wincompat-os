@@ -123,6 +123,8 @@ def _invalid(code: str, message: str, path: str) -> dict[str, Any]:
 
 
 def _has_unsafe_path_boundary(path: str) -> str | None:
+    if not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return "Refusing empty or control-character target path."
     p = pathlib.Path(path)
     if ".." in p.parts:
         return "Refusing parent traversal in target path."
@@ -165,7 +167,7 @@ def classify_installer(path: str) -> dict[str, Any]:
         return _invalid("empty", f"Target file is empty or truncated: {os.path.basename(path)}", path)
 
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as exc:
         return _invalid("unreadable", f"Cannot open target: {exc.strerror or exc}", path)
 
@@ -621,7 +623,7 @@ def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
         return _fail("truncated", "File is too small to contain a valid Windows PE header.")
 
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError:
         return _fail("unreadable", "Target file could not be opened for PE import inspection.")
 
@@ -1039,7 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     res = classify_installer(args.target)
     if args.json:
-        print(json.dumps(res, indent=2))
+        print(json.dumps(res, indent=2, allow_nan=False))
     else:
         print(f"{res['file']}: kind={res['installer_kind']} arch={res['arch']} code={res['code']} try_anyway={res['can_try_anyway']}")
     return 0 if res["ok"] else 2

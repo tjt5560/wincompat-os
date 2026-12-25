@@ -59,8 +59,8 @@ def _strict_json_loads(raw_text: str) -> Any:
 
 def _assert_safe_path(path: Path) -> Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise BridgeError("refusing empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise BridgeError("refusing empty or control-character path")
     p_obj = Path(raw)
     if ".." in p_obj.parts:
         raise BridgeError(f"refusing parent traversal path: {path}")
@@ -83,7 +83,7 @@ def read_hwcheck_tier(hwcheck_path: Path = DEFAULT_HWCHECK_PATH, fallback: str =
     _assert_safe_path(hwcheck_path)
     if not hwcheck_path.exists():
         return fallback
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(str(hwcheck_path), flags)
     except OSError:

@@ -132,8 +132,8 @@ def _strict_json_loads(raw_text: str) -> Any:
 
 def _check_safe_path(path: str | os.PathLike[str]) -> Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing empty or control-character path")
     p_obj = Path(raw)
     if ".." in p_obj.parts:
         raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing parent traversal path")
@@ -154,7 +154,7 @@ def _check_safe_path(path: str | os.PathLike[str]) -> Path:
 def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX_REPORT_BYTES) -> bytes:
     """Open a regular file without following symlinks or blocking on FIFOs."""
     _check_safe_path(path)
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(os.fspath(path), flags)
     except OSError as exc:
@@ -304,7 +304,7 @@ def _sha256_regular_file(path: str | os.PathLike[str]) -> str | None:
         _check_safe_path(path)
     except _HwcheckReadError:
         return None
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(os.fspath(path), flags)
     except OSError:

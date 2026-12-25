@@ -293,8 +293,8 @@ class TestGuestUnitsAndFirstbootMigrateContract(unittest.TestCase):
         self.assertIn("CreateProcessW", parent_c)
         self.assertIn("childstart.dll", parent_c)
         self.assertIn("CHILDSTART OK", parent_c)
-        self.assertIn("return 7", child_c)
-        self.assertIn("return 42", dll_c)
+        self.assertTrue("return 7" in child_c or ("CHILDSTART_EXIT_CODE 7" in child_c and "return CHILDSTART_EXIT_CODE" in child_c))
+        self.assertTrue("return 42" in dll_c or ("CHILDSTART_EXPORT_VALUE 42" in dll_c and "return CHILDSTART_EXPORT_VALUE" in dll_c))
 
         # watch_opens.py syntax & notify-only fanotify invariant (no blocking *_PERM mark)
         self.assertTrue(CHILD_START_WATCH.is_file())
