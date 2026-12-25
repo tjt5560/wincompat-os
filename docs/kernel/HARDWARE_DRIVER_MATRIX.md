@@ -85,7 +85,7 @@ Building directly on `kernel/config/gpu-hardware.config` and
 
 - Only upstream redistributable firmware packages (`linux-firmware`,
   `firmware-sof-signed`, `wireless-regdb`) with their upstream `WHENCE` and
-  `LICENCE.*` files preserved under `/usr/share/doc/wcos-firmware/` are
+  `LICENCE.*` files preserved under `/usr/share/licenses/wcos-firmware/` are
   bundled.
 - All blobs are zstd-compressed at image build time (`CONFIG_FW_LOADER_COMPRESS_ZSTD=y`)
   to keep Live-USB and A/B slot rootfs footprints compact.

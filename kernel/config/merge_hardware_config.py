@@ -79,6 +79,8 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (raw, str(path.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -136,8 +138,11 @@ def parse_config_fragment(path: pathlib.Path) -> tuple[dict[str, str], list[str]
             errors.append(f"{path.name}:{lineno}: invalid kconfig line: {line!r}")
             continue
         key, val = m_set.group(1), m_set.group(2)
-        if key in opts and opts[key] != val:
-            errors.append(f"{path.name}:{lineno}: duplicate conflicting key {key} ({opts[key]} vs {val})")
+        if key in opts:
+            if opts[key] != val:
+                errors.append(f"{path.name}:{lineno}: duplicate conflicting key {key} ({opts[key]} vs {val})")
+            else:
+                errors.append(f"{path.name}:{lineno}: duplicate key {key}={val}")
         opts[key] = val
     return opts, errors
 

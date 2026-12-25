@@ -27,6 +27,8 @@ from typing import Any
 SCHEMA_VERSION = "wcos-firmware-bundle-v1"
 MANIFEST_NAME = "FIRMWARE_MANIFEST.json"
 REQUIRED_CATEGORIES = ("gpu", "wifi", "bluetooth", "sof_audio")
+OPTIONAL_CATEGORIES = ("ethernet",)
+ALLOWED_CATEGORIES = REQUIRED_CATEGORIES + OPTIONAL_CATEGORIES
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UNSAFE_ROOT_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
@@ -53,9 +55,20 @@ def _check_safe_root(path: Path, label: str) -> Path:
     while True:
         if cur.is_symlink():
             raise FirmwareContractError(f"symlink parent in {label} refused: {cur}")
+        if cur.exists() and not cur.is_dir():
+            raise FirmwareContractError(f"non-directory ancestor in {label} refused: {cur}")
         if cur == cur.parent:
             break
         cur = cur.parent
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if (
+            stat.S_ISFIFO(st.st_mode)
+            or stat.S_ISSOCK(st.st_mode)
+            or stat.S_ISBLK(st.st_mode)
+            or stat.S_ISCHR(st.st_mode)
+        ):
+            raise FirmwareContractError(f"special file {label} refused: {raw}")
     if not path.is_dir():
         raise FirmwareContractError(f"{label} directory not found: {raw}")
     return path.resolve()
@@ -105,7 +118,7 @@ def _copy_file_atomic(src: Path, dst: Path, mode: int = 0o644) -> None:
         raise FirmwareContractError(f"refusing to overwrite symlink: {dst}")
     in_fd = _open_regular_ro(src, str(src.name))
     tmp_path = dst.parent / f".wcos-fw-{secrets.token_hex(8)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     try:
         fd = os.open(tmp_path, flags, mode)
     except Exception:
@@ -271,7 +284,7 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
     if not isinstance(categories, dict):
         raise FirmwareContractError("manifest categories must be a JSON object")
 
-    unknown_cats = set(categories.keys()) - set(REQUIRED_CATEGORIES)
+    unknown_cats = set(categories.keys()) - set(ALLOWED_CATEGORIES)
     if unknown_cats:
         raise FirmwareContractError(f"unknown firmware categories: {sorted(unknown_cats)}")
 
@@ -280,10 +293,14 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
     license_files: set[Path] = set()
     category_counts: dict[str, int] = {}
 
-    for cat in REQUIRED_CATEGORIES:
+    cats_to_verify = list(REQUIRED_CATEGORIES) + [
+        c for c in OPTIONAL_CATEGORIES if c in categories
+    ]
+    for cat in cats_to_verify:
         entries = categories.get(cat)
         if not isinstance(entries, list) or len(entries) == 0:
-            raise FirmwareContractError(f"required firmware category {cat!r} must be a non-empty list")
+            kind = "required" if cat in REQUIRED_CATEGORIES else "optional"
+            raise FirmwareContractError(f"{kind} firmware category {cat!r} must be a non-empty list")
         category_counts[cat] = len(entries)
 
         for idx, entry in enumerate(entries):
@@ -377,23 +394,31 @@ def stage_firmware_bundle(fw_dir: Path, rootfs_dir: Path) -> dict[str, Any]:
     return summary
 
 
+def _parse_cli_dir(raw: str, label: str) -> Path:
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise FirmwareContractError(f"empty, NUL, or control-character path in {label}: {raw!r}")
+    return Path(raw)
+
+
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Verify or stage an offline P7-DRV linux-firmware bundle.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_ver = sub.add_parser("verify", help="Verify firmware bundle manifest, licenses, and SHA-256 digests.")
-    p_ver.add_argument("--firmware-dir", type=Path, required=True)
+    p_ver.add_argument("--firmware-dir", type=str, required=True)
     p_ver.add_argument("--json", action="store_true")
 
     p_stg = sub.add_parser("stage", help="Verify and stage firmware blobs and licenses into a rootfs.")
-    p_stg.add_argument("--firmware-dir", type=Path, required=True)
-    p_stg.add_argument("--rootfs", type=Path, required=True)
+    p_stg.add_argument("--firmware-dir", type=str, required=True)
+    p_stg.add_argument("--rootfs", type=str, required=True)
     p_stg.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)
     try:
+        fw_dir = _parse_cli_dir(args.firmware_dir, "--firmware-dir")
         if args.cmd == "verify":
-            summary = verify_firmware_bundle(args.firmware_dir)
+            summary = verify_firmware_bundle(fw_dir)
             if args.json:
                 print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
             else:
@@ -405,7 +430,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0
 
-        summary = stage_firmware_bundle(args.firmware_dir, args.rootfs)
+        rootfs_dir = _parse_cli_dir(args.rootfs, "--rootfs")
+        summary = stage_firmware_bundle(fw_dir, rootfs_dir)
         if args.json:
             print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
         else:
