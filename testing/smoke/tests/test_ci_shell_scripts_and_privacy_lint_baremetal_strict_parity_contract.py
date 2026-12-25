@@ -13,7 +13,9 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import os
 import subprocess
 import tempfile
@@ -125,7 +127,10 @@ class CiShellScriptsAndPrivacyLintBaremetalStrictParityContractTest(unittest.Tes
             cfg.write_text("title = 'test'\n", encoding="utf-8")
             os.chmod(cfg, 0o000)
             try:
-                self.assertFalse(mod.gitleaks_scan(Path(td), "/bin/true", None))
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertFalse(mod.gitleaks_scan(Path(td), "/bin/true", None))
+                self.assertIn("unreadable", buf.getvalue())
             finally:
                 os.chmod(cfg, 0o600)
 
