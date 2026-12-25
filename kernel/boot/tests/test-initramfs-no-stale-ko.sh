@@ -6,8 +6,52 @@
 # needs that module, so it ships only in initramfs-distro.cpio.gz (see test-initramfs-distro-module.sh);
 # the WCOS initramfs carries none, and init may load modules only from /lib/modules/$(uname -r)/.
 # Usage: test-initramfs-no-stale-ko.sh [initramfs.cpio.gz]   (default: kernel/boot/work/initramfs.cpio.gz)
-# Exit: 0 pass, 1 fail, 77 skipped (initramfs not built).
-set -uo pipefail
+# Exit: 0 pass, 1 fail, 2 bad CLI/env, 77 skipped (initramfs not built).
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]]; then
+    echo "error: ${label} must not be empty or whitespace" >&2; exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control character in ${label}" >&2; exit 2
+  fi
+  if [[ "$p" == *".."* ]]; then
+    echo "error: refusing parent traversal in ${label}: $p" >&2; exit 2
+  fi
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing pseudo-filesystem path in ${label}: $p" >&2; exit 2 ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2; exit 2
+  fi
+  if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2; exit 2
+  fi
+  local cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    cur="$(dirname "$cur")"
+    if [ -L "$cur" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $cur" >&2; exit 2
+    fi
+  done
+}
+
+if [ "$#" -gt 1 ]; then
+  echo "error: expected at most 1 argument ([initramfs.cpio.gz])" >&2
+  exit 2
+fi
+if [ -n "${TMPDIR+x}" ]; then
+  _reject_unsafe_path "TMPDIR" "$TMPDIR"
+fi
+if [ "$#" -ge 1 ]; then
+  _reject_unsafe_path "initramfs" "$1"
+fi
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 INIT="$HERE/../init"
 CPIO="${1:-$HERE/../work/initramfs.cpio.gz}"
@@ -32,7 +76,8 @@ stale_kos() {
   local d; d="$(mktemp -d)"
   (cd "$d" && gzip -dc "$1" 2>/dev/null | cpio -id --quiet 2>/dev/null)
   find "$d" -name '*.ko*' | while read -r k; do
-    rel="${k#"$d"/}"; v="$(strings "$k" 2>/dev/null | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -1)"
+    rel="${k#"$d"/}"
+    v="$({ strings "$k" 2>/dev/null || true; } | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -1)"
     case "$rel" in "lib/modules/$v/"*) [ -n "$v" ] || echo "$rel" ;; *) echo "$rel (vermagic ${v:-none})" ;; esac
   done
   rm -rf "$d"
@@ -43,18 +88,20 @@ if ! command -v cpio >/dev/null 2>&1; then
   [ "$failn" -eq 0 ] && exit 77 || exit 1
 fi
 # negative control: the old layout (flat lib/modules/binfmt_misc.ko) must be flagged
-N="$(mktemp -d)"; trap 'rm -rf "$N"' EXIT
+N="$(mktemp -d)"
+trap 'rm -rf "$N"' EXIT INT TERM
 mkdir -p "$N/root/lib/modules"; printf 'vermagic=6.12.121+deb13-amd64 SMP\0' > "$N/root/lib/modules/binfmt_misc.ko"
 (cd "$N/root" && find . | cpio -o -H newc --quiet | gzip) > "$N/bad.cpio.gz"
-if [ -n "$(stale_kos "$N/bad.cpio.gz")" ]; then ok "detector flags the old flat lib/modules/binfmt_misc.ko layout"; else bad "detector missed the flat .ko"; fi
+NEG="$(stale_kos "$N/bad.cpio.gz" || true)"
+if [ -n "$NEG" ]; then ok "detector flags the old flat lib/modules/binfmt_misc.ko layout"; else bad "detector missed the flat .ko"; fi
 
 if [ ! -f "$CPIO" ]; then
   echo "SKIP: $CPIO not built (run kernel/boot/build-initramfs.sh)"
   echo "test-initramfs-no-stale-ko: $pass passed, $failn failed (initramfs not checked)"
   [ "$failn" -eq 0 ] && exit 77 || exit 1
 fi
-KOS="$(gzip -dc "$CPIO" | cpio -t 2>/dev/null | grep -E '\.ko(\.[a-z0-9]+)?$' || true)"
+KOS="$({ gzip -dc "$CPIO" | cpio -t 2>/dev/null || true; } | grep -E '\.ko(\.[a-z0-9]+)?$' || true)"
 if [ -z "$KOS" ]; then ok "WCOS initramfs ($(basename "$CPIO")) contains no *.ko"; else bad "WCOS initramfs contains: $KOS"; fi
-if gzip -dc "$CPIO" | cpio -t 2>/dev/null | grep -q '^init$'; then ok "initramfs has /init"; else bad "initramfs has no /init"; fi
+if { gzip -dc "$CPIO" | cpio -t 2>/dev/null || true; } | grep -q '^init$'; then ok "initramfs has /init"; else bad "initramfs has no /init"; fi
 echo "test-initramfs-no-stale-ko: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]

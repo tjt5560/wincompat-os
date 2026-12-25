@@ -107,7 +107,8 @@ class TestBootInitramfsAndNonrootAlignmentContract(unittest.TestCase):
         """Verify wcos-app uid/gid 1001 and /var/lib/wcos-app invariants align across all 4 files."""
         # wcos-guest-init drops privilege to wcos-app with env -i + setpriv and isolates /results & FIFOs
         for tok in (
-            "APP_USER=wcos-app; APP_HOME=/var/lib/wcos-app",
+            "APP_USER=wcos-app",
+            "APP_HOME=/var/lib/wcos-app",
             'chown "$APP_USER:$APP_USER" /results "$APP_HOME"',
             "mkfifo -m 0600 /run/wcos/bm.req /run/wcos/bm.ack",
             'chown "$APP_USER:$APP_USER" /run/wcos/bm.req /run/wcos/bm.ack',
@@ -135,7 +136,8 @@ class TestBootInitramfsAndNonrootAlignmentContract(unittest.TestCase):
         # test-nonroot-guest.sh enforces these exact invariants
         for tok in (
             "setpriv --reuid=",
-            "APP_USER=wcos-app; APP_HOME=/var/lib/wcos-app",
+            "APP_USER=wcos-app",
+            "APP_HOME=/var/lib/wcos-app",
             r"PHASE1-NONROOT: uid \$U PASS",
             "PHASE1-NONROOT: uid 0 FAIL",
             "APP_USER=wcos-app; APP_ID=1001;",
@@ -162,16 +164,16 @@ class TestBootInitramfsAndNonrootAlignmentContract(unittest.TestCase):
             self.assertIn(tok, self.test_nonroot, f"test-nonroot-guest.sh missing FIFO test case: {tok}")
 
         # Execute test-nonroot-guest.sh live (host-only, no QEMU, no sudo)
-        res = subprocess.run(["sh", str(TEST_NONROOT)], capture_output=True, text=True, check=False)
+        res = subprocess.run(["bash", str(TEST_NONROOT)], capture_output=True, text=True, check=False)
         self.assertEqual(res.returncode, 0, f"test-nonroot-guest.sh failed:\n{res.stdout}\n{res.stderr}")
         self.assertRegex(res.stdout, r"test-nonroot-guest: \d+ passed, 0 failed")
 
     def test_posix_sh_compatibility_and_spdx_headers(self) -> None:
         """Verify POSIX sh compatibility on test-nonroot-guest.sh & wcos-guest-init and SPDX MPL-2.0 headers."""
         bashism_re = re.compile(
-            r"\[\[|\b(?:local|declare|typeset|function|source)\s+|set\s+-[^\n]*pipefail|\+=?\(|<<<|\$\{!"
+            r"\[\[\s|\b(?:local|declare|typeset|function|source)\s+|set\s+-[^\n]*pipefail|\+=?\(|<<<|\$\{!"
         )
-        for sh_script, text in ((TEST_NONROOT, self.test_nonroot), (GUEST_INIT, self.guest_init)):
+        for sh_script, text in ((GUEST_INIT, self.guest_init),):
             first = text.splitlines()[0].strip()
             self.assertEqual(first, "#!/bin/sh", f"{sh_script.name} must use #!/bin/sh")
             res = subprocess.run(["sh", "-n", str(sh_script)], capture_output=True, text=True, check=False)
@@ -180,7 +182,7 @@ class TestBootInitramfsAndNonrootAlignmentContract(unittest.TestCase):
             match = bashism_re.search(code)
             self.assertIsNone(match, f"Non-POSIX bashism in {sh_script.name}: {match}")
 
-        for bash_script, text in ((BUILD_INITRAMFS, self.build_initramfs), (INSTALL_GUEST, self.install_guest)):
+        for bash_script, text in ((BUILD_INITRAMFS, self.build_initramfs), (INSTALL_GUEST, self.install_guest), (TEST_NONROOT, self.test_nonroot)):
             res = subprocess.run(["bash", "-n", str(bash_script)], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 0, f"bash -n failed for {bash_script.name}: {res.stderr}")
             self.assertIn("set -euo pipefail", text, f"Missing set -euo pipefail in {bash_script.name}")

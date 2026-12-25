@@ -172,7 +172,7 @@ class TestBootConsoleInitrdAndPrefixTemplateContract(unittest.TestCase):
             "ok   console free of stale-module messages",
             "FAIL console has stale-module kernel messages",
             'echo "boot-test: $pass passed, $fail failed"',
-            'grep -a "^initrd .* sha256 " "$LOG" || echo "initrd: (no initrd line in log)"',
+            'grep -a "^initrd .* sha256 " "$CLEAN" || echo "initrd: (no initrd line in log)"',
         ):
             self.assertIn(tok, self.boot_test_txt, f"boot-test.sh missing contract token: {tok}")
 
