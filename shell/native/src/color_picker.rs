@@ -265,6 +265,175 @@ pub fn pixel_capture_argv(x: i32, y: i32, output_path: &Path) -> Result<Vec<Stri
     ])
 }
 
+/// Reject unsettled monitor dimensions (`<= 0` or `> MAX_CAPTURE_COORD`) and out-of-bounds
+/// capture coordinates before invoking single-pixel capture.
+#[allow(dead_code)]
+pub fn sanitize_capture_point(
+    x: i32,
+    y: i32,
+    monitor_w: i32,
+    monitor_h: i32,
+) -> Option<(i32, i32)> {
+    if monitor_w <= 0
+        || monitor_h <= 0
+        || monitor_w > MAX_CAPTURE_COORD
+        || monitor_h > MAX_CAPTURE_COORD
+        || x < 0
+        || y < 0
+        || x >= monitor_w
+        || y >= monitor_h
+    {
+        None
+    } else {
+        Some((x, y))
+    }
+}
+
+/// TOCTOU-safe read of local color-picker history (`#RRGGBB` lines).
+/// Falls back cleanly to an empty history on missing, symlinked, oversized, or corrupt files.
+#[allow(dead_code)]
+pub fn load_color_history_from_file(path: &Path) -> Vec<RgbColor> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_HISTORY_BYTES: u64 = 4096;
+    let Some(raw) = path.to_str() else {
+        return Vec::new();
+    };
+    if !path.is_absolute()
+        || raw.len() > MAX_CAPTURE_PATH_BYTES
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Vec::new();
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Vec::new();
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_HISTORY_BYTES {
+        return Vec::new();
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return Vec::new();
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_HISTORY_BYTES {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_HISTORY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || (buf.len() as u64) > MAX_HISTORY_BYTES
+    {
+        return Vec::new();
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|ln| RgbColor::parse_hex(ln.trim()))
+        .take(MAX_COLOR_HISTORY)
+        .collect()
+}
+
+/// TOCTOU-safe atomic save of color-picker history; fails closed on read-only Live USB dirs
+/// with zero partial `.tmp` files and clean offline copy (no raw user paths).
+#[allow(dead_code)]
+pub fn save_color_history_atomic(path: &Path, colors: &[RgbColor]) -> Result<(), &'static str> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let Some(raw) = path.to_str() else {
+        return Err("Color history path is invalid.");
+    };
+    if !path.is_absolute()
+        || raw.len() > MAX_CAPTURE_PATH_BYTES
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Color history path is invalid.");
+    }
+    let Some(parent) = path.parent() else {
+        return Err("Color history folder is unavailable.");
+    };
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err("Color history folder is not a safe local directory.");
+            }
+        }
+    }
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if m.file_type().is_symlink() || !m.is_file() {
+            return Err("Color history file is not a regular local file.");
+        }
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let tmp = parent.join(format!(".wcos-colors.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&tmp)
+    {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(30) => {
+            return Err("Storage is read-only. Picked colors stay active for this session only.");
+        }
+        Err(_) => {
+            return Err("Could not save color history. Picked colors stay active for this session only.");
+        }
+    };
+    let payload: String = colors
+        .iter()
+        .take(MAX_COLOR_HISTORY)
+        .map(|c| c.format(ColorFormat::Hex))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if f.write_all(payload.as_bytes()).is_err() || f.sync_all().is_err() {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save color history. Picked colors stay active for this session only.");
+    }
+    drop(f);
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save color history. Picked colors stay active for this session only.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +493,33 @@ mod tests {
         let hovered = picker.hovered.unwrap();
         assert_eq!(hovered.center_x, 0);
         assert_eq!(hovered.center_y, MAX_CAPTURE_COORD);
+    }
+
+    #[test]
+    fn baremetal_color_picker_unsettled_geometry_and_readonly_history_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(sanitize_capture_point(0, 0, 0, 720).is_none());
+        assert!(sanitize_capture_point(0, 0, 1280, -1).is_none());
+        assert!(sanitize_capture_point(1280, 0, 1280, 720).is_none());
+        assert_eq!(sanitize_capture_point(10, 20, 1280, 720), Some((10, 20)));
+
+        let dir = std::env::temp_dir().join(format!("wcos-cp-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("colors.txt");
+        let teal = RgbColor::new(0x14, 0xB8, 0xA6);
+        save_color_history_atomic(&f, &[teal]).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(load_color_history_from_file(&f), vec![teal]);
+        let err = save_color_history_atomic(&dir.join("out.txt"), &[teal]).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("this session only"));
+        assert!(!err.contains("wcos-cp-ro"));
+
+        let link = dir.join("link.txt");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert!(load_color_history_from_file(&link).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -904,6 +904,72 @@ impl Center {
     }
 }
 
+/// Clamp Compatibility Center window size to active DRM/Wayland monitor geometry.
+/// Returns safe fallback `(920, 640)` when monitor dimensions are unsettled (`<= 0` or `> 32_768`).
+#[allow(dead_code)]
+pub fn clamp_center_window_size(monitor_w: i32, monitor_h: i32) -> (i32, i32) {
+    if monitor_w <= 0 || monitor_h <= 0 || monitor_w > 32_768 || monitor_h > 32_768 {
+        return (920, 640);
+    }
+    let w = 960.min((monitor_w - 48).max(320).min(monitor_w));
+    let h = 680.min((monitor_h - 48).max(240).min(monitor_h));
+    (w, h)
+}
+
+/// Probe whether a Compatibility Center report export folder is writable on bare-metal Live USB boots,
+/// leaving zero partial files and returning clean offline copy with no raw user paths.
+#[allow(dead_code)]
+pub fn check_center_report_dir_writable(dir: &std::path::Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = dir.to_str() else {
+        return Err("Report folder is invalid. Choose another writable folder.");
+    };
+    if !dir.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || dir.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Report folder is invalid. Choose another writable folder.");
+    }
+    for anc in dir.ancestors() {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        let Ok(m) = std::fs::symlink_metadata(anc) else {
+            return Err("Report folder is unavailable. Choose another writable folder.");
+        };
+        if m.file_type().is_symlink() || !m.is_dir() {
+            return Err("Report folder is not a safe local directory.");
+        }
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let probe = dir.join(format!(".wcos-center-probe.{}", std::process::id()));
+    let _ = std::fs::remove_file(&probe);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) if e.raw_os_error() == Some(30) => {
+            Err("Storage is read-only. Save the compatibility report to Desktop or another writable drive.")
+        }
+        Err(_) => {
+            Err("Report folder is not writable. Save the compatibility report to Desktop or another writable drive.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -937,5 +1003,26 @@ mod tests {
         assert_eq!(sanitize_report_app_id("\x00\x07///"), "unknown-app");
         assert_eq!(extract_version(Some("Version 1.2\x07\n, tested")), "1.2");
         assert_eq!(extract_version(Some("Version \x07\x1b, tested")), "unknown");
+    }
+
+    #[test]
+    fn baremetal_center_unsettled_geometry_and_readonly_report_dir_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(clamp_center_window_size(0, 720), (920, 640));
+        assert_eq!(clamp_center_window_size(1280, -1), (920, 640));
+        assert_eq!(clamp_center_window_size(99_999, 720), (920, 640));
+        let (w, h) = clamp_center_window_size(640, 480);
+        assert!(w > 0 && w <= 640 && h > 0 && h <= 480);
+
+        let dir = std::env::temp_dir().join(format!("wcos-center-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = check_center_report_dir_writable(&dir).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("writable drive"));
+        assert!(!err.contains("wcos-center-ro"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

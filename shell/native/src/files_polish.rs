@@ -330,6 +330,94 @@ pub fn decode_uri_list(payload: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Probe whether a Files thumbnail cache directory is writable on bare-metal Live USB boots,
+/// leaving zero partial files and returning clean offline copy with no raw user paths.
+#[allow(dead_code)]
+pub fn check_thumbnail_cache_dir_writable(dir: &Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let Some(raw) = dir.to_str() else {
+        return Err("Thumbnail cache folder is invalid. Using file icons instead.");
+    };
+    if !dir.is_absolute()
+        || raw.len() > MAX_THUMB_PATH_BYTES
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || has_symlink_ancestor(dir)
+    {
+        return Err("Thumbnail cache folder is not a safe local directory. Using file icons instead.");
+    }
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return Err("Thumbnail cache folder is unavailable. Using file icons instead.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Thumbnail cache folder is not a safe local directory. Using file icons instead.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let probe = dir.join(format!(".wcos-thumbcache-probe.{}", std::process::id()));
+    let _ = std::fs::remove_file(&probe);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err("Thumbnail cache is read-only. Using file icons instead."),
+    }
+}
+
+/// TOCTOU-safe open of a local thumbnailable source file
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta.is_file()` + 64 MiB cap).
+#[allow(dead_code)]
+pub fn open_thumbnailable_source(path: &Path) -> Result<std::fs::File, &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_THUMB_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+    let Some(raw) = path.to_str() else {
+        return Err("Source file path is invalid.");
+    };
+    if !is_thumbnailable(path)
+        || !path.is_absolute()
+        || raw.len() > MAX_THUMB_PATH_BYTES
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || has_symlink_ancestor(path)
+    {
+        return Err("Source file is not eligible for thumbnailing.");
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Err("Source file is unavailable.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_THUMB_SOURCE_BYTES {
+        return Err("Source file is not a regular local file within size limits.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+        .map_err(|_| "Source file could not be opened.")?;
+    let fmeta = file
+        .metadata()
+        .map_err(|_| "Source file could not be inspected.")?;
+    if !fmeta.is_file() || fmeta.len() > MAX_THUMB_SOURCE_BYTES {
+        return Err("Source file is not a regular local file within size limits.");
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,5 +513,30 @@ mod tests {
         .is_none());
         assert!(encode_uri_list(&[PathBuf::from("/proc/self/environ")]).is_none());
         assert!(encode_gnome_copied_files(FileClipboardOp::Copy, &[PathBuf::from("/tmp/../etc/passwd")]).is_none());
+    }
+
+    #[test]
+    fn baremetal_files_polish_toctou_source_and_readonly_cache_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(open_thumbnailable_source(Path::new("/tmp/bad\0img.png")).is_err());
+
+        let dir = std::env::temp_dir().join(format!("wcos-fp-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("sample.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        assert!(open_thumbnailable_source(&img).is_ok());
+        let err = check_thumbnail_cache_dir_writable(&dir).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("file icons instead"));
+        assert!(!err.contains("wcos-fp-ro"));
+
+        let link = dir.join("link.png");
+        let _ = std::os::unix::fs::symlink(&img, &link);
+        assert!(open_thumbnailable_source(&link).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

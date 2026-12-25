@@ -414,6 +414,87 @@ impl FullScreenLauncherState {
     }
 }
 
+/// Compute bounded controller launcher grid columns for an active DRM/Wayland monitor.
+/// Returns safe fallback `3` when monitor geometry is unsettled (`<= 0` or `> 32_768`).
+#[allow(dead_code)]
+pub fn launcher_columns_for_monitor(monitor_w: i32, monitor_h: i32) -> usize {
+    if monitor_w <= 0 || monitor_h <= 0 || monitor_w > 32_768 || monitor_h > 32_768 {
+        return 3;
+    }
+    ((monitor_w / 320).max(1) as usize).min(MAX_LAUNCHER_COLUMNS)
+}
+
+/// TOCTOU-safe read of a local `wcos-controller-launch-v1` catalog JSON file
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Returns clean offline copy without raw user paths on any failure.
+#[allow(dead_code)]
+pub fn load_catalog_from_file(path: &std::path::Path) -> Result<ControllerCatalog, &'static str> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = path.to_str() else {
+        return Err("Controller catalog path is invalid.");
+    };
+    if !path.is_absolute()
+        || raw.len() > MAX_CLI_PATH_BYTES
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Controller catalog path is invalid.");
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err("Controller catalog folder is not a safe local directory.");
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Err("Controller catalog is unavailable.");
+    };
+    if meta.file_type().is_symlink()
+        || !meta.is_file()
+        || meta.len() as usize > MAX_CATALOG_JSON_BYTES
+    {
+        return Err("Controller catalog is not a valid local file.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return Err("Controller catalog could not be opened.");
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return Err("Controller catalog could not be inspected.");
+    };
+    if !fmeta.is_file() || fmeta.len() as usize > MAX_CATALOG_JSON_BYTES {
+        return Err("Controller catalog is not a valid local file.");
+    }
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_CATALOG_JSON_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_CATALOG_JSON_BYTES
+    {
+        return Err("Controller catalog exceeds size limit.");
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return Err("Controller catalog is not valid UTF-8.");
+    };
+    parse_controller_catalog_json(&text).map_err(|_| "Controller catalog is invalid.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,5 +578,33 @@ mod tests {
         assert!(controller_catalog_argv(&format!("/{}", "a".repeat(MAX_CLI_PATH_BYTES + 1)), true).is_err());
         let bad_empty_arg = r#"{"schema":"wcos-controller-launch-v1","offline_only":true,"telemetry_enabled":false,"items":[{"launch_via":"/usr/bin/wcos-open","scanner_enforced":true,"launch_argv":["/usr/bin/wcos-open","   "]}]}"#;
         assert!(parse_controller_catalog_json(bad_empty_arg).is_err());
+    }
+
+    #[test]
+    fn baremetal_controller_launcher_unsettled_geometry_and_toctou_catalog_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(launcher_columns_for_monitor(0, 1080), 3);
+        assert_eq!(launcher_columns_for_monitor(1920, -1), 3);
+        assert_eq!(launcher_columns_for_monitor(99_999, 1080), 3);
+        assert_eq!(launcher_columns_for_monitor(1920, 1080), 6);
+
+        let err_nul = load_catalog_from_file(std::path::Path::new("/tmp/bad\0cat.json")).unwrap_err();
+        assert!(!err_nul.contains("/tmp/bad"));
+
+        let dir = std::env::temp_dir().join(format!("wcos-cl-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cat.json");
+        std::fs::write(&f, "{bad json").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = load_catalog_from_file(&f).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!err.contains("wcos-cl-ro"));
+
+        let link = dir.join("link.json");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert!(load_catalog_from_file(&link).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
