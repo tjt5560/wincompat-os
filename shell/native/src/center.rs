@@ -33,6 +33,10 @@ pub const MAX_CENTER_ROWS: usize = 2048;
 pub const MAX_CENTER_GPU_TIERS: usize = 16;
 /// Maximum byte length accepted for a Compatibility Center search query.
 pub const MAX_CENTER_QUERY_BYTES: usize = 128;
+/// Maximum byte length accepted for a Compatibility Center report comment.
+pub const MAX_REPORT_COMMENT_BYTES: i32 = 500;
+/// Maximum byte length accepted for a Compat app identifier.
+pub const MAX_COMPAT_ID_BYTES: usize = 64;
 
 /// Strip control chars / NUL and cap length for Compatibility Center search display.
 pub fn sanitize_center_query(raw: &str) -> String {
@@ -100,12 +104,44 @@ fn wrapped(class: &str, text: &str) -> gtk::Label {
     l
 }
 
+/// Validate a Compat ID token (ASCII alphanumerics, `-`, `_`, `.`; no `..` or control chars).
+pub fn is_valid_compat_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_COMPAT_ID_BYTES
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Sanitize an app identifier before constructing an offline report filename.
+pub fn sanitize_report_app_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_COMPAT_ID_BYTES));
+    for ch in raw.chars() {
+        if out.len() >= MAX_COMPAT_ID_BYTES {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+        } else if ch == ' ' && !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "unknown-app".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn extract_version(tested: Option<&str>) -> String {
     if let Some(t) = tested {
         if let Some(rest) = t.strip_prefix("Version ") {
-            let v = rest.split(',').next().unwrap_or("").trim();
-            if !v.is_empty() {
-                return v.to_string();
+            let raw_v = rest.split(',').next().unwrap_or("").trim();
+            let cleaned = crate::text::clean(raw_v, 64);
+            if !cleaned.is_empty() {
+                return cleaned;
             }
         }
     }
@@ -113,7 +149,9 @@ fn extract_version(tested: Option<&str>) -> String {
 }
 
 fn extract_gpu_tier(gpu_note: Option<&str>) -> String {
-    if let Some(n) = gpu_note {
+    if let Some(raw_n) = gpu_note {
+        let cleaned = crate::text::clean(raw_n, 256);
+        let n = cleaned.as_str();
         if n.contains("Full GPU tier") {
             return "Full".to_string();
         }
@@ -144,10 +182,7 @@ fn default_status_key(status: Status) -> &'static str {
 }
 
 fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
-    let app_id = r
-        .compat_id
-        .clone()
-        .unwrap_or_else(|| r.name.to_ascii_lowercase().replace(' ', "-"));
+    let app_id = sanitize_report_app_id(r.compat_id.as_deref().unwrap_or(&r.name));
     let app_version = extract_version(r.tested.as_deref());
     let gpu_tier = extract_gpu_tier(r.gpu_note.as_deref());
     let alt_installed = r.alternative_installed.is_some();
@@ -198,6 +233,7 @@ fn show_report_preview_window(app: &gtk::Application, r: &CenterRow) {
     body.append(&status_row);
 
     let comment_entry = gtk::Entry::new();
+    comment_entry.set_max_length(MAX_REPORT_COMMENT_BYTES);
     comment_entry.set_placeholder_text(Some(
         "Optional note (emails, paths, IPs, and tokens are automatically redacted)",
     ));
@@ -493,7 +529,7 @@ impl Center {
         {
             let (rows, search, filter) = (rows.clone(), search.clone(), filter.clone());
             list.set_filter_func(move |row| {
-                let query = search.text();
+                let query = sanitize_center_query(&search.text());
                 rows.borrow()
                     .get(row.index() as usize)
                     .is_some_and(|r| matches_center_row(r, filter.get(), &query))
@@ -590,7 +626,7 @@ impl Center {
 
     fn apply_filter(&self) {
         self.list.invalidate_filter();
-        let query = self.search.text();
+        let query = sanitize_center_query(&self.search.text());
         let tab = self.filter.get();
         let rows = self.rows.borrow();
         let shown = rows
@@ -852,7 +888,7 @@ impl Center {
             self.win.set_default_size(w, h);
         }
         self.win.present();
-        let at = id.and_then(|id| {
+        let at = id.filter(|s| is_valid_compat_id(s)).and_then(|id| {
             let rows = self.rows.borrow();
             rows.iter().position(|r| r.compat_id.as_deref() == Some(id))
         });
@@ -894,5 +930,12 @@ mod tests {
         let cleaned = sanitize_center_query(&long_q);
         assert!(cleaned.len() <= 60);
         assert!(!cleaned.is_empty());
+        assert!(is_valid_compat_id("7-zip_24.09"));
+        assert!(!is_valid_compat_id("../etc/passwd"));
+        assert!(!is_valid_compat_id("app\x07id"));
+        assert_eq!(sanitize_report_app_id("../../Evil\x07 App!"), "evil-app");
+        assert_eq!(sanitize_report_app_id("\x00\x07///"), "unknown-app");
+        assert_eq!(extract_version(Some("Version 1.2\x07\n, tested")), "1.2");
+        assert_eq!(extract_version(Some("Version \x07\x1b, tested")), "unknown");
     }
 }

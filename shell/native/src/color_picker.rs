@@ -4,7 +4,7 @@
 //!
 //! Pure Rust, no GTK, no network, safe Rust only.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// Maximum picked colors kept in local history.
 pub const MAX_COLOR_HISTORY: usize = 24;
@@ -14,6 +14,8 @@ pub const LOUPE_GRID_SIZE: usize = 9;
 pub const MAX_COLOR_INPUT_LEN: usize = 32;
 /// Maximum accepted pixel coordinate for single-pixel capture.
 pub const MAX_CAPTURE_COORD: i32 = 32_768;
+/// Maximum accepted byte length for a pixel-capture output path.
+pub const MAX_CAPTURE_PATH_BYTES: usize = 4096;
 
 /// Output format copied to the clipboard when a color is picked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,8 +168,8 @@ impl ColorPickerState {
 
     pub fn update_hover(&mut self, x: i32, y: i32, color: RgbColor) {
         self.hovered = Some(LoupeSample {
-            center_x: x,
-            center_y: y,
+            center_x: x.clamp(0, MAX_CAPTURE_COORD),
+            center_y: y.clamp(0, MAX_CAPTURE_COORD),
             grid_size: LOUPE_GRID_SIZE,
             center_color: color,
         });
@@ -207,6 +209,19 @@ fn is_forbidden_capture_path(s: &str) -> bool {
         || s.starts_with("/sys/")
 }
 
+fn has_symlink_ancestor(path: &Path) -> bool {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn pixel_capture_argv(x: i32, y: i32, output_path: &Path) -> Result<Vec<String>, String> {
     if x < 0 || y < 0 || x > MAX_CAPTURE_COORD || y > MAX_CAPTURE_COORD {
         return Err("pixel coordinates out of bounds".into());
@@ -223,6 +238,9 @@ pub fn pixel_capture_argv(x: i32, y: i32, output_path: &Path) -> Result<Vec<Stri
     let s = output_path
         .to_str()
         .ok_or_else(|| "capture output path must be valid UTF-8".to_string())?;
+    if s.trim().is_empty() || s.len() > MAX_CAPTURE_PATH_BYTES {
+        return Err("capture output path is empty or exceeds length cap".into());
+    }
     if s.contains("..") || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return Err("capture output path must not contain traversal, NUL, or control chars".into());
     }
@@ -230,9 +248,12 @@ pub fn pixel_capture_argv(x: i32, y: i32, output_path: &Path) -> Result<Vec<Stri
         return Err("capture output path must not target /dev, /proc, or /sys".into());
     }
     if let Ok(meta) = std::fs::symlink_metadata(output_path) {
-        if meta.file_type().is_symlink() {
-            return Err("capture output path must not be a symlink".into());
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("capture output path must not be a symlink or non-regular file".into());
         }
+    }
+    if has_symlink_ancestor(output_path) {
+        return Err("capture output path must not traverse a symlinked ancestor".into());
     }
     Ok(vec![
         "grim".into(),
@@ -297,5 +318,11 @@ mod tests {
         assert!(pixel_capture_argv(10, 20, Path::new("/dev/null")).is_err());
         assert!(pixel_capture_argv(10, 20, Path::new("/proc/self/mem")).is_err());
         assert!(pixel_capture_argv(10, 20, Path::new("/tmp/p\n.ppm")).is_err());
+        assert!(pixel_capture_argv(10, 20, Path::new("/tmp")).is_err());
+        let mut picker = ColorPickerState::default();
+        picker.update_hover(-50, MAX_CAPTURE_COORD + 500, RgbColor::new(1, 2, 3));
+        let hovered = picker.hovered.unwrap();
+        assert_eq!(hovered.center_x, 0);
+        assert_eq!(hovered.center_y, MAX_CAPTURE_COORD);
     }
 }

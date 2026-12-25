@@ -28,6 +28,12 @@ pub const MAX_RECORDING_SECS: u16 = 300;
 /// Allowed recording frame rates.
 pub const MIN_RECORDING_FPS: u8 = 15;
 pub const MAX_RECORDING_FPS: u8 = 60;
+/// Maximum accepted byte length for a capture/OCR local path.
+pub const MAX_CAPTURE_PATH_BYTES: usize = 4096;
+/// Maximum accepted pixel width/height for screen capture regions and annotations.
+pub const MAX_CAPTURE_DIM: u32 = 32_768;
+/// Maximum accepted absolute coordinate for screen capture regions.
+pub const MAX_CAPTURE_COORD: i32 = 32_768;
 
 /// Screen capture region mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +118,7 @@ pub struct AnnotationStack {
 
 impl AnnotationStack {
     pub fn push(&mut self, ann: Annotation) -> bool {
-        if self.items.len() >= MAX_ANNOTATIONS {
+        if self.items.len() >= MAX_ANNOTATIONS || !is_valid_annotation(ann) {
             return false;
         }
         self.items.push(ann);
@@ -132,9 +138,63 @@ impl AnnotationStack {
     }
 }
 
+fn is_valid_annotation(ann: Annotation) -> bool {
+    match ann {
+        Annotation::Crop { x, y, width, height }
+        | Annotation::Highlight { x, y, width, height }
+        | Annotation::BlurRedact { x, y, width, height } => {
+            width > 0
+                && height > 0
+                && x <= MAX_CAPTURE_DIM
+                && y <= MAX_CAPTURE_DIM
+                && width <= MAX_CAPTURE_DIM
+                && height <= MAX_CAPTURE_DIM
+        }
+        Annotation::Arrow { x1, y1, x2, y2 } => {
+            x1 <= MAX_CAPTURE_DIM
+                && y1 <= MAX_CAPTURE_DIM
+                && x2 <= MAX_CAPTURE_DIM
+                && y2 <= MAX_CAPTURE_DIM
+        }
+    }
+}
+
+fn is_valid_capture_mode(mode: &CaptureMode) -> bool {
+    match mode {
+        CaptureMode::Region {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            *width > 0
+                && *height > 0
+                && *width <= MAX_CAPTURE_DIM
+                && *height <= MAX_CAPTURE_DIM
+                && x.saturating_abs() <= MAX_CAPTURE_COORD
+                && y.saturating_abs() <= MAX_CAPTURE_COORD
+        }
+        CaptureMode::FullScreen { width, height } => {
+            *width > 0
+                && *height > 0
+                && *width <= MAX_CAPTURE_DIM
+                && *height <= MAX_CAPTURE_DIM
+        }
+        CaptureMode::Window { title } => {
+            title.len() <= 512 && !title.contains('\0') && !title.chars().any(|c| c.is_control())
+        }
+    }
+}
+
 fn is_safe_local_path(p: &Path) -> Option<String> {
     let s = p.to_str()?;
-    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) || s.starts_with('-') {
+    if s.is_empty()
+        || s.trim().is_empty()
+        || s.len() > MAX_CAPTURE_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || s.starts_with('-')
+    {
         return None;
     }
     if p.components()
@@ -148,7 +208,7 @@ fn is_safe_local_path(p: &Path) -> Option<String> {
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return None;
         }
     }
@@ -165,6 +225,9 @@ pub fn clean_window_title(raw: &str) -> String {
 
 /// Build a shell-free `grim` argv for screenshot capture.
 pub fn grim_screenshot_argv(mode: &CaptureMode, out_path: &Path) -> Option<Vec<String>> {
+    if !is_valid_capture_mode(mode) {
+        return None;
+    }
     let out = is_safe_local_path(out_path)?;
     let mut argv = vec!["grim".to_string()];
     match mode {
@@ -192,6 +255,9 @@ pub fn wf_recorder_argv(
     cfg: RecordingConfig,
     out_path: &Path,
 ) -> Option<Vec<String>> {
+    if !is_valid_capture_mode(mode) {
+        return None;
+    }
     let out = is_safe_local_path(out_path)?;
     let c = cfg.clamped();
     let mut argv = vec![
@@ -388,5 +454,10 @@ mod tests {
         assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "+eng").is_none());
         assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "eng++fra").is_none());
         assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "eng+").is_none());
+        assert!(grim_screenshot_argv(&region, Path::new("   ")).is_none());
+        assert!(grim_screenshot_argv(&region, Path::new("/tmp")).is_none());
+        assert!(grim_screenshot_argv(&CaptureMode::FullScreen { width: 0, height: 720 }, Path::new("/tmp/s.png")).is_none());
+        let mut stack = AnnotationStack::default();
+        assert!(!stack.push(Annotation::Crop { x: 0, y: 0, width: 0, height: 10 }));
     }
 }

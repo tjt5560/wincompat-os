@@ -22,6 +22,10 @@ pub const MAX_PREVIEW_CHARS: usize = 120;
 pub const MAX_RETENTION_SETTING_BYTES: usize = 32;
 /// Maximum byte length accepted by `ClipboardHistory::search`.
 pub const MAX_SEARCH_QUERY_BYTES: usize = 256;
+/// Maximum advertised MIME hint entries inspected before failing closed as secret.
+pub const MAX_MIME_HINTS: usize = 64;
+/// Maximum pixel width or height accepted in clipboard image metadata.
+pub const MAX_IMAGE_DIM: u32 = 32_768;
 
 /// Retention window for unpinned clipboard items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +127,7 @@ pub fn strip_markup_to_plain_text(input: &str) -> String {
     let mut prev_cr = false;
 
     for ch in input.chars() {
-        if out.len() >= MAX_ENTRY_BYTES {
+        if out.len() + ch.len_utf8() > MAX_ENTRY_BYTES {
             break;
         }
         match ch {
@@ -172,7 +176,13 @@ pub fn strip_markup_to_plain_text(input: &str) -> String {
 /// Returns `true` when any advertised MIME type marks the selection as a secret
 /// (standard password-manager hints across Wayland/X11 desktops).
 pub fn has_secret_mime_hint(mime_types: &[&str]) -> bool {
+    if mime_types.len() > MAX_MIME_HINTS {
+        return true;
+    }
     mime_types.iter().any(|m| {
+        if m.contains('\0') || m.chars().any(|c| c.is_control() && !c.is_ascii_whitespace()) {
+            return true;
+        }
         let lower = m.trim().to_ascii_lowercase();
         lower.contains("passwordmanagerhint")
             || lower.contains("x-kde-password")
@@ -253,7 +263,7 @@ impl ClipboardHistory {
             self.skipped_secret_count = self.skipped_secret_count.saturating_add(1);
             return RecordOutcome::SkippedSecret;
         }
-        if raw.is_empty() || raw.len() > MAX_ENTRY_BYTES {
+        if raw.is_empty() || raw.len() > MAX_ENTRY_BYTES || raw.contains('\0') {
             return RecordOutcome::SkippedEmptyOrOversized;
         }
 
@@ -299,6 +309,8 @@ impl ClipboardHistory {
         }
         if width == 0
             || height == 0
+            || width > MAX_IMAGE_DIM
+            || height > MAX_IMAGE_DIM
             || byte_len == 0
             || byte_len > MAX_IMAGE_META_BYTES
             || mime.contains('\0')
@@ -307,7 +319,10 @@ impl ClipboardHistory {
             return RecordOutcome::SkippedEmptyOrOversized;
         }
         let clean_mime = text::clean(mime, 48);
-        if clean_mime.is_empty() {
+        if !clean_mime.starts_with("image/")
+            || clean_mime.len() <= "image/".len()
+            || clean_mime.chars().any(|c| c.is_whitespace())
+        {
             return RecordOutcome::SkippedEmptyOrOversized;
         }
         let preview = format!("Image ({width}x{height}, {clean_mime})");
@@ -377,6 +392,9 @@ impl ClipboardHistory {
     /// Toggle pin on an entry. Returns `Some(new_pinned_state)` or `None` if not found
     /// or if pinning would exceed `MAX_PINS`.
     pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
+        if id == 0 {
+            return None;
+        }
         let pinned_count = self.entries.iter().filter(|e| e.pinned).count();
         let entry = self.entries.iter_mut().find(|e| e.id == id)?;
         if !entry.pinned && pinned_count >= MAX_PINS {
@@ -508,8 +526,12 @@ impl ClipboardNavState {
                 None
             }
             ClipboardNavKey::Up => {
-                if self.entry_count > 0 && self.selected_index > 0 {
-                    self.selected_index -= 1;
+                if self.entry_count > 0 {
+                    if self.selected_index >= self.entry_count {
+                        self.selected_index = self.entry_count - 1;
+                    } else if self.selected_index > 0 {
+                        self.selected_index -= 1;
+                    }
                 }
                 None
             }
@@ -757,5 +779,21 @@ mod tests {
         let mut nav = ClipboardNavState { open: true, selected_index: usize::MAX, entry_count: 5 };
         nav.handle_key(ClipboardNavKey::Down);
         assert_eq!(nav.selected_index, usize::MAX);
+        nav.handle_key(ClipboardNavKey::Up);
+        assert_eq!(nav.selected_index, 4);
+        assert_eq!(
+            h.record_text("bad\0text", false, &[], false, "app", 2),
+            RecordOutcome::SkippedEmptyOrOversized
+        );
+        assert_eq!(
+            h.record_image_meta("text/plain", 10, 10, 100, &[], false, "app", 3),
+            RecordOutcome::SkippedEmptyOrOversized
+        );
+        assert_eq!(
+            h.record_image_meta("image/png", MAX_IMAGE_DIM + 1, 10, 100, &[], false, "app", 4),
+            RecordOutcome::SkippedEmptyOrOversized
+        );
+        assert!(has_secret_mime_hint(&["text/plain\x07"]));
+        assert_eq!(h.toggle_pin(0), None);
     }
 }

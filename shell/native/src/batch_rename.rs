@@ -12,6 +12,10 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_BATCH_RENAME_ITEMS: usize = 1000;
 /// Maximum single filename length in bytes (POSIX NAME_MAX).
 pub const MAX_FILENAME_BYTES: usize = 255;
+/// Maximum byte length accepted for a batch rename directory path.
+pub const MAX_BATCH_DIR_BYTES: usize = 4096;
+/// Maximum byte length accepted for a date-stamp input.
+pub const MAX_DATE_STAMP_BYTES: usize = 32;
 /// Hidden temporary prefix used during two-phase rename so cycles never clobber files.
 const BATCH_TMP_PREFIX: &str = ".wcos-batch-rename-tmp-";
 
@@ -131,30 +135,51 @@ fn replace_all(haystack: &str, needle: &str, replacement: &str, case_sensitive: 
     if needle.is_empty() {
         return haystack.to_string();
     }
+    // Cap expanded output slightly above MAX_FILENAME_BYTES so pathological
+    // find/replace rules cannot allocate unbounded memory before validation.
+    let cap = MAX_FILENAME_BYTES + 16;
     if case_sensitive {
-        return haystack.replace(needle, replacement);
+        let mut out = String::with_capacity(haystack.len().min(cap));
+        let mut pos = 0usize;
+        while let Some(rel) = haystack[pos..].find(needle) {
+            let abs = pos + rel;
+            out.push_str(&haystack[pos..abs]);
+            out.push_str(replacement);
+            pos = abs + needle.len();
+            if out.len() >= cap {
+                return out;
+            }
+        }
+        out.push_str(&haystack[pos..]);
+        return out;
     }
     // ASCII case-insensitive replacement without regex dependencies.
     let hay_lower = haystack.to_ascii_lowercase();
     let needle_lower = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(haystack.len());
+    let mut out = String::with_capacity(haystack.len().min(cap));
     let mut pos = 0usize;
     while let Some(rel) = hay_lower[pos..].find(&needle_lower) {
         let abs = pos + rel;
         out.push_str(&haystack[pos..abs]);
         out.push_str(replacement);
         pos = abs + needle_lower.len();
+        if out.len() >= cap {
+            return out;
+        }
     }
     out.push_str(&haystack[pos..]);
     out
 }
 
 fn validate_filename(name: &str) -> Option<String> {
-    if name.is_empty() || name == "." || name == ".." {
+    if name.is_empty() || name == "." || name == ".." || name.trim().is_empty() {
         return Some("resulting name is empty or reserved".into());
     }
     if name.len() > MAX_FILENAME_BYTES {
         return Some("resulting name exceeds maximum filename length".into());
+    }
+    if name.starts_with(BATCH_TMP_PREFIX) {
+        return Some("resulting name uses reserved temporary rename prefix".into());
     }
     if name.contains('/') || name.contains('\\') || name.contains('\0') || name.chars().any(|c| c.is_control()) {
         return Some("resulting name contains invalid path separator or control character".into());
@@ -167,6 +192,9 @@ pub fn is_safe_batch_dir(dir: &Path) -> bool {
         return false;
     };
     if s.is_empty()
+        || s.trim().is_empty()
+        || s.len() > MAX_BATCH_DIR_BYTES
+        || s.starts_with('-')
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || dir.components().any(|c| matches!(c, Component::ParentDir))
@@ -189,10 +217,18 @@ pub fn is_safe_batch_dir(dir: &Path) -> bool {
             }
         }
     }
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if !meta.file_type().is_dir() {
+            return false;
+        }
+    }
     true
 }
 
 fn validate_date_stamp(raw: &str) -> Option<String> {
+    if raw.len() > MAX_DATE_STAMP_BYTES || raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+        return None;
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -321,7 +357,15 @@ pub fn apply_batch_rename(
         });
     }
 
+    let dir_meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("batch rename directory unavailable: {e}"))?;
+    if !dir_meta.file_type().is_dir() {
+        return Err("refusing batch rename on non-directory target".into());
+    }
+
     let source_set: HashSet<&str> = changes.iter().map(|(o, _)| o.as_str()).collect();
+    let mut seen_sources: HashSet<String> = HashSet::with_capacity(changes.len());
+    let mut seen_targets: HashSet<String> = HashSet::with_capacity(changes.len());
     for (old_name, new_name) in &changes {
         if let Some(reason) = validate_filename(old_name) {
             return Err(format!("invalid source name ({old_name}): {reason}"));
@@ -329,11 +373,21 @@ pub fn apply_batch_rename(
         if let Some(reason) = validate_filename(new_name) {
             return Err(format!("invalid target name ({new_name}): {reason}"));
         }
+        if !seen_sources.insert(old_name.to_ascii_lowercase()) {
+            return Err(format!("duplicate source filename in plan: {old_name}"));
+        }
+        if !seen_targets.insert(new_name.to_ascii_lowercase()) {
+            return Err(format!("duplicate target filename in plan: {new_name}"));
+        }
         let src = dir.join(old_name);
         let meta = fs::symlink_metadata(&src)
             .map_err(|e| format!("source missing ({old_name}): {e}"))?;
-        if meta.file_type().is_symlink() {
+        let ft = meta.file_type();
+        if ft.is_symlink() {
             return Err(format!("refusing to batch-rename symlink: {old_name}"));
+        }
+        if !ft.is_file() && !ft.is_dir() {
+            return Err(format!("refusing to batch-rename special file: {old_name}"));
         }
         if !source_set.contains(new_name.as_str()) {
             let dst = dir.join(new_name);
@@ -375,9 +429,11 @@ pub fn undo_batch_rename(record: &BatchRenameUndoRecord) -> Result<usize, String
         }
         let cur = record.dir.join(cur_name);
         match fs::symlink_metadata(&cur) {
-            Ok(meta) if !meta.file_type().is_symlink() => {}
+            Ok(meta)
+                if !meta.file_type().is_symlink()
+                    && (meta.file_type().is_file() || meta.file_type().is_dir()) => {}
             _ => {
-                return Err(format!("undo refused: renamed file changed, symlinked, or missing ({cur_name})"));
+                return Err(format!("undo refused: renamed file changed, symlinked, special, or missing ({cur_name})"));
             }
         }
         if !current_set.contains(orig_name.as_str()) {
@@ -395,11 +451,15 @@ pub fn undo_batch_rename(record: &BatchRenameUndoRecord) -> Result<usize, String
 }
 
 fn two_phase_rename(dir: &Path, pairs: &[(String, String)]) -> Result<(), String> {
+    let pid = std::process::id();
     let mut temps: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(pairs.len());
     for (idx, (src_name, dst_name)) in pairs.iter().enumerate() {
-        let tmp_name = format!("{BATCH_TMP_PREFIX}{idx}-{src_name}");
+        let tmp_name = format!("{BATCH_TMP_PREFIX}{pid}-{idx}");
         let src = dir.join(src_name);
         let tmp = dir.join(&tmp_name);
+        if fs::symlink_metadata(&tmp).is_ok() {
+            return Err(format!("stage target already exists ({tmp_name})"));
+        }
         let dst = dir.join(dst_name);
         fs::rename(&src, &tmp).map_err(|e| format!("stage rename failed ({src_name}): {e}"))?;
         temps.push((tmp, dst));
@@ -510,5 +570,10 @@ mod tests {
         );
         assert!(plan.has_conflicts());
         assert!(apply_batch_rename(Path::new("/proc"), &BatchRenamePlan { rows: vec![] }).is_err());
+        assert!(!is_safe_batch_dir(Path::new("   ")));
+        assert!(!is_safe_batch_dir(Path::new("-leading-dash")));
+        assert!(validate_filename("   ").is_some());
+        assert!(validate_filename(".wcos-batch-rename-tmp-0").is_some());
+        assert!(validate_date_stamp("2026-12-25\0").is_none());
     }
 }
