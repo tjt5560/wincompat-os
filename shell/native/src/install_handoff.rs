@@ -244,8 +244,24 @@ fn is_forbidden_system_path(path: &Path) -> bool {
 /// Atomically write `install_answer.json` with mode `0600`, refusing symlinks and
 /// `/dev`, `/proc`, `/sys` destinations.
 pub fn save_answer_atomic(path: &Path, answer: &InstallAnswer) -> Result<(), String> {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("refusing '..' traversal in answer file path".to_string());
+    }
     if is_forbidden_system_path(path) {
         return Err("refusing to write answer file to system pseudo-filesystem".to_string());
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return Err("refusing symlinked ancestor directory for answer file".to_string());
+            }
+        }
     }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() || !meta.is_file() {

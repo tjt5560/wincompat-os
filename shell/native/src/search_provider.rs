@@ -258,11 +258,23 @@ impl SearchProvider {
 /// Hand off a validated HTTPS search URL to the system's default browser.
 /// Called only on explicit user activation (Enter or click on the web row) — never automatically.
 #[allow(dead_code)]
-pub fn open_web_url(url: &str) -> bool {
+pub const MAX_WEB_URL_BYTES: usize = 2048;
+
+pub fn validate_web_url(url: &str) -> bool {
+    if url.len() > MAX_WEB_URL_BYTES
+        || url.starts_with('-')
+        || url.bytes().any(|b| b < 0x21 || b == 0x7f)
+    {
+        return false;
+    }
     let Some((scheme, rest)) = url.split_once(SCHEME_SEP) else {
         return false;
     };
-    if !scheme.eq_ignore_ascii_case(HTTPS_SCHEME) || rest.is_empty() {
+    scheme.eq_ignore_ascii_case(HTTPS_SCHEME) && !rest.is_empty()
+}
+
+pub fn open_web_url(url: &str) -> bool {
+    if !validate_web_url(url) {
         return false;
     }
     if gtk4::gio::AppInfo::launch_default_for_uri(url, gtk4::gio::AppLaunchContext::NONE).is_ok() {

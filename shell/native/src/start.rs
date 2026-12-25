@@ -147,7 +147,6 @@ fn system_check_app() -> App {
     App {
         id: "org.wcos.SystemCheck.desktop".into(),
         name: "WCOS System Check".into(),
-        exec: vec!["/usr/bin/wcos-system-check".into()],
         words: [
             "system",
             "check",

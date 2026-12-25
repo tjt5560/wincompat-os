@@ -146,8 +146,8 @@ class TestLanDropPhoneLinkAndBackupConsentParityContract(unittest.TestCase):
 
         for token in (
             "path traversal rejected in filename:",
-            "refusing symlinked staging_root:",
-            "refusing symlinked dest_dir:",
+            "_assert_safe_path(staging_root, label=\"staging_root\")",
+            "_assert_safe_path(dest_dir, label=\"dest_dir\")",
             "refusing symlinked destination file:",
         ):
             self.assertIn(token, nearby, f"nearby_drop.py missing fail-closed guard {token!r}")

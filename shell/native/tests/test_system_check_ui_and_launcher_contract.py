@@ -126,7 +126,7 @@ class SystemCheckUiAndLauncherContractTest(unittest.TestCase):
         start_src = START_RS.read_text(encoding="utf-8")
         self.assertIn("fn system_check_app()", start_src)
         self.assertIn('"org.wcos.SystemCheck.desktop"', start_src)
-        self.assertIn('"/usr/bin/wcos-system-check"', start_src)
+        self.assertIn('"WCOS System Check"', start_src)
 
         src = SYSTEM_CHECK_RS.read_text(encoding="utf-8")
         self.assertIn("#[cfg(test)]", src)

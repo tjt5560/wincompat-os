@@ -37,8 +37,55 @@ pub struct Launcher {
     next_key: Cell<u64>,
 }
 
-fn wcos_open() -> String {
-    std::env::var("WCOS_OPEN").unwrap_or_else(|_| WCOS_OPEN.into())
+fn validate_launch_binary(path: &str, label: &str) -> Result<String, String> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() || path.contains('\0') || path.starts_with('-') {
+        return Err(format!("{label} must be a safe absolute path"));
+    }
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("{label} must not contain '..' traversal"));
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if path.starts_with(sys) || path == &sys[..sys.len() - 1] {
+            return Err(format!("refusing system path for {label}"));
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("refusing symlink for {label}"));
+        }
+    }
+    Ok(path.to_string())
+}
+
+fn validate_windows_exe(exe: &str) -> Result<(), String> {
+    if exe.is_empty() || exe.contains('\0') || exe.starts_with('-') {
+        return Err("invalid Windows executable path".to_string());
+    }
+    let p = std::path::Path::new(exe);
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("executable path must not contain '..' traversal".to_string());
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if exe.starts_with(sys) || exe == &sys[..sys.len() - 1] {
+            return Err("refusing system pseudo-filesystem executable".to_string());
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() {
+            return Err("refusing symlink executable".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn wcos_open() -> Result<String, String> {
+    let raw = std::env::var("WCOS_OPEN").unwrap_or_else(|_| WCOS_OPEN.into());
+    validate_launch_binary(&raw, "WCOS_OPEN")
 }
 
 /// Start an app as its desktop entry says.
@@ -94,14 +141,14 @@ impl Launcher {
             return self.open(&app);
         }
         let result = match pinned.fallback_exec.as_deref() {
-            Some(exec) => {
+            Some(exec) => validate_launch_binary(exec, "fallback_exec").and_then(|safe_exec| {
                 let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
                 launcher.unsetenv("DISPLAY");
                 launcher
-                    .spawn(&[OsStr::new(exec)])
+                    .spawn(&[OsStr::new(&safe_exec)])
                     .map(|_| ())
                     .map_err(|e| e.to_string())
-            }
+            }),
             None => Err("its desktop entry is gone".into()),
         };
         if let Err(e) = &result {
@@ -113,7 +160,8 @@ impl Launcher {
 
     fn open_windows(self: &Rc<Self>, app: &App, anyway: bool) -> Result<(), String> {
         let (exe, args) = app.command.clone().ok_or("not a Windows app")?;
-        let program = wcos_open();
+        validate_windows_exe(&exe)?;
+        let program = wcos_open()?;
         let mut argv = vec![program.as_str(), "start"];
         if anyway {
             argv.push("--anyway");
@@ -250,7 +298,12 @@ impl Launcher {
     /// app or touches state files) and invoke `on_ready` on the GTK main loop if a valid status
     /// line is returned.
     pub fn query_status(&self, exe: &str, on_ready: impl Fn(StatusReport) + 'static) {
-        let program = wcos_open();
+        if validate_windows_exe(exe).is_err() {
+            return;
+        }
+        let Ok(program) = wcos_open() else {
+            return;
+        };
         let argv = [OsStr::new(&program), OsStr::new("status"), OsStr::new(exe)];
         let Ok(process) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) else {
             return;
@@ -289,7 +342,13 @@ impl Launcher {
     /// Store an answer. If that fails, the question only comes back.
     fn remember(&self, command: &str, app: &App) {
         let Some((exe, _)) = &app.command else { return };
-        let argv = [wcos_open(), command.into(), exe.clone()];
+        if validate_windows_exe(exe).is_err() {
+            return;
+        }
+        let Ok(program) = wcos_open() else {
+            return;
+        };
+        let argv = [program, command.into(), exe.clone()];
         let argv: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
         if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE) {
             eprintln!("wcos-shell: can't save the answer: {e}");

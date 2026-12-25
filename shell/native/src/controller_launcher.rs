@@ -37,6 +37,8 @@ fn val_i64(val: &Value) -> Option<i64> {
 
 pub const CONTROLLER_LAUNCH_SCHEMA: &str = "wcos-controller-launch-v1";
 pub const REQUIRED_LAUNCH_VIA: &str = "/usr/bin/wcos-open";
+pub const MAX_CATALOG_JSON_BYTES: usize = 512 * 1024;
+pub const MAX_CATALOG_ITEMS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerAppTile {
@@ -155,8 +157,24 @@ impl FullScreenLauncherState {
 
 /// Shell-free argv to fetch the `wcos-controller-launch-v1` catalog from `compat_cli.py`.
 pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec<String>, String> {
-    if !cli_path.starts_with('/') || cli_path.contains('\0') {
+    let p = std::path::Path::new(cli_path);
+    if !p.is_absolute() || cli_path.contains('\0') || cli_path.starts_with('-') {
         return Err("compat_cli.py path must be absolute".to_string());
+    }
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("compat_cli.py path must not contain '..' traversal".to_string());
+    }
+    for sys in ["/dev/", "/proc/", "/sys/"] {
+        if cli_path.starts_with(sys) || cli_path == &sys[..sys.len() - 1] {
+            return Err("refusing system pseudo-filesystem compat_cli.py path".to_string());
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() {
+            return Err("refusing symlink compat_cli.py path".to_string());
+        }
     }
     let mut argv = vec![
         "python3".to_string(),
@@ -172,6 +190,9 @@ pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec
 
 /// Strictly parse Compat's `wcos-controller-launch-v1` catalog JSON (fail-closed).
 pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, String> {
+    if raw.len() > MAX_CATALOG_JSON_BYTES {
+        return Err("controller catalog JSON exceeds size limit".to_string());
+    }
     let val = json::parse(raw).map_err(|_| "invalid controller catalog JSON".to_string())?;
     let schema = obj_get(&val, "schema")
         .and_then(val_str)
@@ -219,6 +240,9 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
     let raw_items = obj_get(&val, "items")
         .and_then(val_arr)
         .ok_or_else(|| "missing items array".to_string())?;
+    if raw_items.len() > MAX_CATALOG_ITEMS {
+        return Err(format!("controller catalog exceeds max items ({MAX_CATALOG_ITEMS})"));
+    }
     let mut items = Vec::with_capacity(raw_items.len());
     for item in raw_items {
         let launch_via = obj_get(item, "launch_via")
@@ -240,6 +264,9 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
             .collect();
         if launch_argv.first().map(String::as_str) != Some(REQUIRED_LAUNCH_VIA) {
             return Err("launch_argv must start with /usr/bin/wcos-open".to_string());
+        }
+        if launch_argv.iter().any(|a| a.contains('\0') || a == "sh" || a == "-c") {
+            return Err("launch_argv contains forbidden shell or NUL argument".to_string());
         }
         items.push(ControllerAppTile {
             app_id: text::clean(obj_get(item, "app_id").and_then(val_str).unwrap_or(""), 64),
