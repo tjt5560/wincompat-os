@@ -12,6 +12,7 @@ Host-testable, offline, zero network.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import pathlib
@@ -24,9 +25,54 @@ CAPS_SCHEMA = "wcos-display-caps-v1"
 PROFILE_SCHEMA = "wcos-display-profile-v1"
 MAX_PROFILE_BYTES = 1024 * 1024  # 1 MiB safety cap
 
-CONNECTOR_RE = re.compile(r"^card\d+-([A-Za-z0-9_-]+)$")
+CONNECTOR_RE = re.compile(r"^card(\d+)-([A-Za-z0-9_-]+)$")
+MODE_RE = re.compile(r"^\d{3,5}x\d{3,5}[ip]?(?:@\d+(?:\.\d+)?)?$")
+EDID_HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
 VIRTUAL_PREFIXES = ("Virtual", "Unknown", "Writeback")
 FORBIDDEN_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
+
+
+def _probe_edid_status(path: pathlib.Path, max_bytes: int = 512) -> str:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return "missing"
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes)
+    except OSError:
+        return "missing"
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if not raw:
+        return "missing"
+    if len(raw) < 128 or not raw.startswith(EDID_HEADER) or (sum(raw[:128]) % 256) != 0:
+        return "malformed"
+    return "valid"
 
 
 def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
@@ -128,7 +174,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
             fh.flush()
-            os.fchmod(fh.fileno(), mode)
+            _best_effort_fchmod(fh.fileno(), mode)
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
     except Exception:
@@ -142,22 +188,37 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
 def probe_displays(drm_root: pathlib.Path = pathlib.Path("/sys/class/drm")) -> dict:
     outputs: list[dict] = []
     if drm_root.is_dir():
-        for entry in sorted(drm_root.iterdir()):
-            if not entry.is_dir():
+        try:
+            raw_entries = list(drm_root.iterdir())
+        except OSError:
+            raw_entries = []
+        matched: list[tuple[int, str, pathlib.Path]] = []
+        for entry in raw_entries:
+            try:
+                if not entry.is_dir():
+                    continue
+            except OSError:
                 continue
             m = CONNECTOR_RE.match(entry.name)
             if not m:
                 continue
-            output_name = m.group(1)
+            matched.append((int(m.group(1)), m.group(2), entry))
+        for _card_idx, output_name, entry in sorted(matched, key=lambda item: (item[0], item[1])):
             conn_status = _read_text(entry / "status") or "unknown"
             if conn_status != "connected":
                 continue
 
             is_virtual = output_name.startswith(VIRTUAL_PREFIXES)
             modes_raw = _read_text(entry / "modes") or ""
-            modes = [ln.strip() for ln in modes_raw.splitlines() if ln.strip()]
+            modes = [
+                ln.strip()
+                for ln in modes_raw.splitlines()
+                if ln.strip() and MODE_RE.fullmatch(ln.strip())
+            ]
+            edid_status = _probe_edid_status(entry / "edid")
             vrr_raw = _read_int(entry / "vrr_capable")
-            max_bpc = _read_int(entry / "max_bpc") or 8
+            raw_bpc = _read_int(entry / "max_bpc")
+            max_bpc = raw_bpc if (raw_bpc is not None and 6 <= raw_bpc <= 16) else 8
             hdr_meta = _read_text(entry / "hdr_output_metadata")
             hdr_flag = _read_int(entry / "hdr_capable")
 
@@ -165,11 +226,20 @@ def probe_displays(drm_root: pathlib.Path = pathlib.Path("/sys/class/drm")) -> d
             hdr_capable = (not is_virtual) and (
                 hdr_flag == 1 or (max_bpc >= 10 and hdr_meta is not None)
             )
+            if is_virtual:
+                fallback_reason: str | None = "virtual-or-basic-display"
+            elif edid_status == "malformed":
+                fallback_reason = "malformed-edid"
+            elif not modes:
+                fallback_reason = "no-valid-modes"
+            else:
+                fallback_reason = None
             outputs.append({
                 "connector": entry.name,
                 "output": output_name,
                 "status": conn_status,
                 "virtual_display": is_virtual,
+                "edid_status": edid_status,
                 "preferred_mode": modes[0] if modes else "unknown",
                 "mode_count": len(modes),
                 "max_bpc": max_bpc,
@@ -177,7 +247,7 @@ def probe_displays(drm_root: pathlib.Path = pathlib.Path("/sys/class/drm")) -> d
                 "hdr_capable": hdr_capable,
                 "recommended_vrr": "auto" if vrr_capable else "off",
                 "recommended_hdr": "off",  # SDR default until user opts in
-                "fallback_reason": "virtual-or-basic-display" if is_virtual else None,
+                "fallback_reason": fallback_reason,
             })
 
     return {
@@ -235,10 +305,13 @@ def set_monitor_profile(
         raise ValueError(f"invalid hdr mode: {hdr!r}")
 
     caps = probe_displays(drm_root)
-    by_name = {o["output"]: o for o in caps["outputs"]}
-    if output_name not in by_name:
+    by_connector = {o["connector"]: o for o in caps["outputs"]}
+    by_name: dict[str, dict] = {}
+    for o in caps["outputs"]:
+        by_name.setdefault(o["output"], o)
+    info = by_connector.get(output_name) or by_name.get(output_name)
+    if info is None:
         raise ValueError(f"connected output not found: {output_name}")
-    info = by_name[output_name]
 
     if vrr in ("auto", "on") and not info["vrr_capable"]:
         raise ValueError(f"output {output_name} does not support VRR")
@@ -308,12 +381,13 @@ def main(argv: list[str] | None = None) -> int:
             out = load_profile(args.profile_file)
         else:
             return 2
-    except ValueError as exc:
-        err = {"schema": CAPS_SCHEMA, "ok": False, "error": str(exc)}
+    except (ValueError, OSError) as exc:
+        msg = _redact_user_path(str(exc))
+        err = {"schema": CAPS_SCHEMA, "ok": False, "error": msg}
         if args.json:
             print(json.dumps(err, indent=2, allow_nan=False))
         else:
-            print(f"DISPLAY-CAPS: ERROR - {exc}", file=sys.stderr)
+            print(f"DISPLAY-CAPS: ERROR - {msg}", file=sys.stderr)
         return 1
 
     if args.json:

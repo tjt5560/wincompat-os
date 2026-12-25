@@ -13,6 +13,7 @@ Zero network, zero QEMU.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -33,6 +34,32 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UNSAFE_ROOT_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_BLOB_BYTES = 256 * 1024 * 1024
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _is_readonly_fs(path: Path) -> bool:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        st = os.statvfs(probe)
+    except OSError:
+        return False
+    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 class FirmwareContractError(ValueError):
@@ -129,7 +156,7 @@ def _copy_file_atomic(src: Path, dst: Path, mode: int = 0o644) -> None:
             in_fd = -1
             shutil.copyfileobj(in_fh, out_fh, length=65536)
             out_fh.flush()
-            os.fchmod(out_fh.fileno(), mode)
+            _best_effort_fchmod(out_fh.fileno(), mode)
             os.fsync(out_fh.fileno())
         os.replace(tmp_path, dst)
     except Exception:
@@ -187,7 +214,10 @@ def _sha256_file(path: Path) -> str:
 
 def _scan_no_symlinks_and_collect_blobs(fw_root: Path) -> set[Path]:
     """Reject any symlink anywhere under fw_root and return all relative paths under lib/firmware."""
-    for dirpath, dirnames, filenames in os.walk(fw_root, followlinks=False):
+    def _on_walk_err(exc: OSError) -> None:
+        raise FirmwareContractError(f"cannot traverse firmware bundle directory: {exc}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(fw_root, followlinks=False, onerror=_on_walk_err):
         dp = Path(dirpath)
         for name in dirnames:
             cand = dp / name
@@ -203,7 +233,7 @@ def _scan_no_symlinks_and_collect_blobs(fw_root: Path) -> set[Path]:
         raise FirmwareContractError(f"missing lib/firmware directory under {fw_root}")
 
     found: set[Path] = set()
-    for dirpath, _dirnames, filenames in os.walk(lib_fw, followlinks=False):
+    for dirpath, _dirnames, filenames in os.walk(lib_fw, followlinks=False, onerror=_on_walk_err):
         dp = Path(dirpath)
         for name in filenames:
             cand = dp / name
@@ -370,12 +400,20 @@ def stage_firmware_bundle(fw_dir: Path, rootfs_dir: Path) -> dict[str, Any]:
     dest_fw = rootfs_root / "usr" / "lib" / "firmware"
     dest_lic = rootfs_root / "usr" / "share" / "licenses" / "wcos-firmware"
 
+    if _is_readonly_fs(rootfs_root):
+        raise FirmwareContractError(f"stage rootfs is on a read-only filesystem: {rootfs_root}")
+
     for base in (rootfs_root / "usr", rootfs_root / "usr/lib", dest_fw, rootfs_root / "usr/share", rootfs_root / "usr/share/licenses", dest_lic):
         if base.is_symlink():
             raise FirmwareContractError(f"symlink destination refused in rootfs: {base}")
+        if base.exists() and not base.is_dir():
+            raise FirmwareContractError(f"non-directory destination refused in rootfs: {base}")
 
     dest_fw.mkdir(parents=True, exist_ok=True, mode=0o755)
     dest_lic.mkdir(parents=True, exist_ok=True, mode=0o755)
+    for writable_dir in (dest_fw, dest_lic):
+        if not os.access(writable_dir, os.W_OK | os.X_OK):
+            raise FirmwareContractError(f"staging destination is not writable: {writable_dir}")
 
     for rel_str in summary["blobs"]:
         rel = Path(rel_str)
@@ -443,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
     except (FirmwareContractError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {_redact_user_path(str(exc))}", file=sys.stderr)
         return 2
 
 

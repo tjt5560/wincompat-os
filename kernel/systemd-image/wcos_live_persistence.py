@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import errno
 import json
 import os
 import pathlib
@@ -50,6 +51,36 @@ FORBIDDEN_SYSTEM_ROOTS: frozenset[str] = frozenset({
     "/usr",
     "/var",
 })
+
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _is_readonly_fs(path: pathlib.Path) -> bool:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        st = os.statvfs(probe)
+    except OSError:
+        return False
+    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+
+
+def _best_effort_chmod(target: pathlib.Path | int, mode: int) -> None:
+    try:
+        if isinstance(target, int):
+            os.fchmod(target, mode)
+        else:
+            os.chmod(target, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
@@ -95,7 +126,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
             fh.flush()
-            os.fchmod(fh.fileno(), mode)
+            _best_effort_chmod(fh.fileno(), mode)
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
     except Exception:
@@ -144,14 +175,16 @@ def init_persistence(
     if isinstance(size_mib, bool) or size_mib < MIN_SIZE_MIB or size_mib > MAX_SIZE_MIB:
         raise ValueError(f"size_mib must be between {MIN_SIZE_MIB} and {MAX_SIZE_MIB}")
 
+    if _is_readonly_fs(root):
+        raise ValueError("persistence root is on a read-only filesystem; boot with wcos.persist=0 for an ephemeral Live session")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(root, 0o700)
+    _best_effort_chmod(root, 0o700)
     for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
         if d.is_symlink():
             raise ValueError(f"refusing symlink inside persistence root: {sub}")
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(d, 0o700)
+        _best_effort_chmod(d, 0o700)
 
     meta = {
         "schema": SCHEMA_VERSION,
@@ -199,7 +232,7 @@ def get_status(persist_root: pathlib.Path) -> dict:
             "ok": False,
             "telemetry_enabled": False,
             "status": "corrupted",
-            "error": f"cannot open PERSISTENCE.json: {exc}",
+            "error": f"cannot open PERSISTENCE.json: {_redact_user_path(str(exc))}",
         }
     fd_owned = True
     try:
@@ -265,6 +298,8 @@ def reset_persistence(persist_root: pathlib.Path, confirm: bool) -> dict:
     if not confirm:
         raise ValueError("reset requires --confirm")
     root = _validate_persist_root(persist_root)
+    if _is_readonly_fs(root):
+        raise ValueError("persistence root is on a read-only filesystem; boot with wcos.persist=0 for an ephemeral Live session")
     st = get_status(root)
     if st["status"] == "uninitialized":
         raise ValueError("persistence root is not initialized")
@@ -278,7 +313,7 @@ def reset_persistence(persist_root: pathlib.Path, confirm: bool) -> dict:
     for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(d, 0o700)
+        _best_effort_chmod(d, 0o700)
 
     meta = st.get("metadata") or {
         "schema": SCHEMA_VERSION,
@@ -360,12 +395,19 @@ def main(argv: list[str] | None = None) -> int:
             out = boot_cmdline(args.persist_root, ephemeral=args.ephemeral)
         else:
             return 2
-    except ValueError as exc:
-        err = {"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}
+    except (ValueError, OSError) as exc:
+        msg = _redact_user_path(str(exc))
+        err = {
+            "schema": SCHEMA_VERSION,
+            "ok": False,
+            "fallback": "ephemeral",
+            "cmdline": "wcos.persist=0",
+            "error": msg,
+        }
         if args.json:
             print(json.dumps(err, indent=2, allow_nan=False))
         else:
-            print(f"LIVE-PERSISTENCE: ERROR - {exc}", file=sys.stderr)
+            print(f"LIVE-PERSISTENCE: ERROR - {msg}", file=sys.stderr)
         return 1
 
     if args.json:

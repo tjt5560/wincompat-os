@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import errno
 import json
 import os
 import pathlib
@@ -61,6 +62,32 @@ class SlotInfo:
 FORBIDDEN_PATH_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_STATE_BYTES = 1 * 1024 * 1024
 MAX_CONF_BYTES = 256 * 1024
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: str) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", text)
+
+
+def _is_readonly_fs(path: pathlib.Path) -> bool:
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        st = os.statvfs(probe)
+    except OSError:
+        return False
+    return bool(st.f_flag & getattr(os, "ST_RDONLY", 1))
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
@@ -152,7 +179,7 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
     if fd < 0 or tmp_path is None:
         raise OSError(f"unable to create atomic temp file in {path.parent}")
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fd = -1
             fh.write(content)
@@ -163,7 +190,10 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o644) -> None:
         if fd >= 0:
             os.close(fd)
         if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink()
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
         raise
 
 
@@ -199,7 +229,7 @@ def _set_loader_default(esp_dir: pathlib.Path, default_value: str) -> None:
     lines: list[str] = []
     replaced = False
     if loader_conf.is_file():
-        for raw in loader_conf.read_text(encoding="utf-8").splitlines():
+        for raw in _read_regular_text(loader_conf, "loader.conf", MAX_CONF_BYTES).splitlines():
             if raw.strip().startswith("default "):
                 lines.append(f"default {default_value}")
                 replaced = True
@@ -415,7 +445,7 @@ def build_status(
 def _update_entry_title(entry_path: pathlib.Path, new_title: str) -> None:
     if entry_path.is_symlink():
         raise ValueError(f"refusing to edit symlinked entry: {entry_path}")
-    lines = entry_path.read_text(encoding="utf-8").splitlines()
+    lines = _read_regular_text(entry_path, "bls_entry", MAX_CONF_BYTES).splitlines()
     out: list[str] = []
     replaced = False
     for raw in lines:
@@ -488,6 +518,10 @@ def arm_rollback(
         "dry_run": dry_run,
     }
     if not dry_run:
+        if _is_readonly_fs(esp_dir):
+            raise OSError(errno.EROFS, "EFI system partition is mounted read-only")
+        if _is_readonly_fs(state_file.parent):
+            raise OSError(errno.EROFS, "rollback state directory is mounted read-only")
         ensure_boot_menu_labels(esp_dir, cmdline=cmdline, explicit_slot=explicit_slot)
         _set_loader_default(esp_dir, prev_slot["entry_file"])
         _write_atomic(state_file, json.dumps(receipt, indent=2, allow_nan=False) + "\n", mode=0o600)
@@ -553,12 +587,15 @@ def main(argv: list[str] | None = None) -> int:
     if cmdline is None:
         proc_cmdline = pathlib.Path("/proc/cmdline")
         if proc_cmdline.is_file():
-            cmdline = proc_cmdline.read_text(encoding="utf-8").strip()
+            try:
+                cmdline = proc_cmdline.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                cmdline = ""
 
     try:
         return _dispatch(args, cmdline)
     except (ValueError, OSError) as exc:
-        print(f"AB-ROLLBACK: ERROR - {exc}", file=sys.stderr)
+        print(f"AB-ROLLBACK: ERROR - {_redact_user_path(str(exc))}", file=sys.stderr)
         return 2
 
 
