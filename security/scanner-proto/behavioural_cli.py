@@ -14,6 +14,7 @@ import collections
 import json
 import math
 import os
+import stat
 import sys
 from typing import BinaryIO, Iterator
 
@@ -38,6 +39,42 @@ class LineTooLongError(ValueError):
     """Raised when a single JSONL line exceeds max_line_bytes."""
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _assert_safe_path(path: str, *, label: str = "path") -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {path}")
+    abs_p = os.path.abspath(path)
+    drive, rest = os.path.splitdrive(abs_p)
+    parts = [p for p in rest.split(os.sep) if p]
+    cur = (drive + os.sep) if abs_p.startswith(os.sep) else drive
+    for part in parts:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return abs_p
+
+
+def _no_dups(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _reject_json_constant(token: str):
     raise ValueError(f"non-standard JSON constant {token!r} not allowed")
 
@@ -52,7 +89,7 @@ def _loads_strict_object(raw: bytes, max_line_bytes: int = MAX_LINE_BYTES) -> di
     if "\x00" in text:
         raise ValueError("NUL byte not allowed in JSONL line")
     try:
-        obj = json.loads(text, parse_constant=_reject_json_constant)
+        obj = json.loads(text, object_pairs_hook=_no_dups, parse_constant=_reject_json_constant)
     except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"invalid JSON: {exc}") from exc
     if not isinstance(obj, dict):
@@ -148,6 +185,10 @@ def iter_bounded_lines(
     chunks without buffering it in memory, and yields (line_no, None, "line exceeds ...").
     Blank/whitespace-only lines are skipped.
     """
+    if isinstance(max_line_bytes, bool) or not isinstance(max_line_bytes, int) or max_line_bytes < 1:
+        raise ValueError("max_line_bytes must be >= 1")
+    if isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 1:
+        raise ValueError("max_lines must be >= 1")
     line_no = 0
     while line_no < max_lines:
         chunk = stream.readline(max_line_bytes + 1)
@@ -171,11 +212,35 @@ def iter_bounded_lines(
         yield (line_no, stripped, None)
 
 
+def _open_input_nosymlink(path: str):
+    abs_p = _assert_safe_path(path, label="input")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(abs_p, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"input is not a regular file: {path}")
+    except Exception:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "rb")
+
+
 def _open_output_nosymlink(path: str):
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags, 0o600)
+    abs_p = _assert_safe_path(path, label="output")
+    parent = os.path.dirname(abs_p)
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(abs_p, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"output is not a regular file: {path}")
+        os.fchmod(fd, 0o600)
+    except Exception:
+        os.close(fd)
+        raise
     return os.fdopen(fd, "w", encoding="utf-8")
 
 
@@ -296,7 +361,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             max_lines=args.max_lines,
         )
     else:
-        with open(args.input, "rb") as fh:
+        with _open_input_nosymlink(args.input) as fh:
             summary, _ = replay_stream(
                 fh,
                 cfg=cfg,
@@ -330,7 +395,7 @@ def _cmd_alerts(args: argparse.Namespace) -> int:
             max_lines=args.max_lines,
         )
     else:
-        with open(args.input, "rb") as fh:
+        with _open_input_nosymlink(args.input) as fh:
             report = read_alert_log(
                 fh,
                 rule_id=args.rule,

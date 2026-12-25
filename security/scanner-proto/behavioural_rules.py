@@ -96,6 +96,14 @@ class ProcessEvent:
             raise ValueError(f"unknown event kind {self.kind!r}")
         if isinstance(self.pid, bool) or not isinstance(self.pid, int) or self.pid <= 0:
             raise ValueError(f"invalid pid {self.pid!r}")
+        for fname in ("ppid", "uid", "bytes_written"):
+            v = getattr(self, fname)
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise ValueError(f"invalid {fname} {v!r}")
+        for fname in ("app_id", "exe", "path", "dst_path"):
+            v = getattr(self, fname)
+            if not isinstance(v, str):
+                raise ValueError(f"invalid {fname}: must be string")
 
 
 @dataclasses.dataclass(frozen=True)

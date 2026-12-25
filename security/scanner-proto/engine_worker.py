@@ -30,8 +30,36 @@ import sandbox  # noqa: E402
 import wcos_scan as ws  # noqa: E402
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _validate_worker_path(path: str, label: str = "path") -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+    for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {path}")
+    abs_p = os.path.abspath(path)
+    parts = [p for p in abs_p.split(os.sep) if p]
+    cur = os.sep if abs_p.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return abs_p
+
+
 def read_fd(fd: int, max_bytes: int):
     """-> (data, None) or (None, reason). Never trusts st_size alone."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+        return None, "invalid size limit"
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
         return None, "not a regular file"
@@ -154,6 +182,16 @@ def main(argv=None) -> int:
                     help="fail (exit 4) unless the worker can drop to an unprivileged uid; set by the broker when it runs as the system service")
     ap.add_argument("--no-sandbox", action="store_true", help="tests only; the broker never passes this by default")
     a = ap.parse_args(argv)
+    if a.fd < 0 or a.max_file_mb < 1 or a.max_file_mb > 4096 or a.as_mb < 64 or a.as_mb > 65536:
+        raise SystemExit(2)
+    if a.compiled_fd is not None and a.compiled_fd < 0:
+        raise SystemExit(2)
+    if a.expected_rule_count is not None and a.expected_rule_count < 0:
+        raise SystemExit(2)
+    if a.hashes:
+        _validate_worker_path(a.hashes, "hashes")
+    for rp in (a.rules or ()):
+        _validate_worker_path(rp, "rules")
     sock = socket.socket(fileno=a.fd)
     try:
         return _run_worker(a, sock)

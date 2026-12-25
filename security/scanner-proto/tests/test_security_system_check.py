@@ -232,5 +232,29 @@ class SecuritySystemCheckTests(unittest.TestCase):
             self.assertEqual(bad, set(), f"unexpected network/socket imports in {path}: {sorted(bad)}")
 
 
+    def test_compressed_ipv6_and_wcos_system_check_placeholders(self) -> None:
+        # Compressed multi-group IPv6 must be scrubbed and flagged if unredacted.
+        dirty_dir = self.tmp / "dirty-ipv6"
+        dirty_dir.mkdir(mode=0o700)
+        (dirty_dir / "report.txt").write_text("peer addr 2001:db8::cafe:1 connected\n", encoding="utf-8")
+        res_dirty = ssc.verify_bundle_pii_scrubbed(dirty_dir)
+        self.assertEqual(res_dirty["status"], "fail")
+        self.assertGreater(len(res_dirty["details"]["findings"]), 0)
+
+        scrubbed, counts = ssc.scrub_pii_text("peer addr 2001:db8::cafe:1 connected\n")
+        self.assertNotIn("2001:db8::cafe:1", scrubbed)
+        self.assertEqual(counts.get("ipv6"), 1)
+        clean_dir = self.tmp / "clean-ipv6"
+        clean_dir.mkdir(mode=0o700)
+        (clean_dir / "report.txt").write_text(scrubbed, encoding="utf-8")
+        self.assertEqual(ssc.verify_bundle_pii_scrubbed(clean_dir)["status"], "pass")
+
+        # wcos_system_check.py placeholders (serial=<redacted>, /home/<user>) must pass verification.
+        compat_dir = self.tmp / "wcos-compat"
+        compat_dir.mkdir(mode=0o700)
+        (compat_dir / "report.txt").write_text("usb serial=<redacted> path=/home/<user>/Desktop pci=0000:00:02.0\n", encoding="utf-8")
+        self.assertEqual(ssc.verify_bundle_pii_scrubbed(compat_dir)["status"], "pass")
+
+
 if __name__ == "__main__":
     unittest.main()

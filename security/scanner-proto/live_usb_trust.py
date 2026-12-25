@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import ipaddress
 import hmac
 import json
 import os
@@ -123,7 +124,7 @@ _MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
 _IPV4_RE = re.compile(
     r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"
 )
-_IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9:])")
+_IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4})(?![A-Za-z0-9:])")
 _UNIX_HOME_RE = re.compile(r"(/(?:home|Users)/)([A-Za-z0-9._-]+)")
 _WIN_HOME_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\\s\"']+)")
 _SERIAL_KV_RE = re.compile(
@@ -609,8 +610,11 @@ def redact_usb_log_text(
 
     def _ipv6_repl(m: re.Match[str]) -> str:
         val = m.group(0)
-        # Skip plain time strings like 12:34:56 or already-redacted markers
-        if re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", val):
+        if re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", val) or val in ("::1", "::"):
+            return val
+        try:
+            ipaddress.IPv6Address(val)
+        except ValueError:
             return val
         counts["ipv6"] = counts.get("ipv6", 0) + 1
         return "[REDACTED:IP]"
@@ -660,16 +664,26 @@ def audit_redacted_log(
         if m.group(0) not in _SAFE_IPV4:
             findings.append("ipv4")
             break
+    for m in _IPV6_RE.finditer(text):
+        val = m.group(0)
+        if re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", val) or val in ("::1", "::"):
+            continue
+        try:
+            ipaddress.IPv6Address(val)
+        except ValueError:
+            continue
+        findings.append("ipv6")
+        break
     for m in _UNIX_HOME_RE.finditer(text):
-        if m.group(2) != "[REDACTED:USER]":
+        if m.group(2) not in ("[REDACTED:USER]", "<user>", "<redacted>"):
             findings.append("unix_home")
             break
     for m in _WIN_HOME_RE.finditer(text):
-        if m.group(2) != "[REDACTED:USER]":
+        if m.group(2) not in ("[REDACTED:USER]", "<user>", "<redacted>"):
             findings.append("win_home")
             break
     for m in _SERIAL_KV_RE.finditer(text):
-        if m.group(3) != "[REDACTED:ID]":
+        if m.group(3) not in ("[REDACTED:ID]", "<redacted>"):
             findings.append("serial_kv")
             break
     for lit in extra_redact_literals:

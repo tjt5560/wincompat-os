@@ -54,8 +54,8 @@ class WineProcessMap:
     """LRU-bounded process map attributing Wine PIDs to prefix, wineserver, and PE path."""
 
     def __init__(self, max_entries: int = 1024):
-        if max_entries < 1:
-            raise ValueError("max_entries must be >= 1")
+        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1 or max_entries > 65536:
+            raise ValueError("max_entries must be between 1 and 65536")
         self.max_entries = max_entries
         self._entries: collections.OrderedDict[int, WineProcessInfo] = collections.OrderedDict()
         self.evictions = 0
