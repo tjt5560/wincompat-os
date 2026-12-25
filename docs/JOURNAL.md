@@ -1837,3 +1837,13 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - Added executable host-only `MPL-2.0` contract test `shell/native/tests/test_native_text_theme_timing_toplevels_tray_strict_parity_contract.py`.
 - Verified offline: `cargo check -j2` OK; `cargo test --offline -j2 --lib` 258/258 OK; `cargo test --offline -j2 --bin wcos-shell` 303/303 OK; `py_compile` clean; `-W error::ResourceWarning` `shell/native/tests/` 446/446 OK; `shell_quiet.py --scan-only` PASS (6807 strings in 60 files); `testing/docs/` 17/17 OK; `check_phase7_exits.py --dry-run --strict-spdx` 5/5 PASS (972/972).
 - 9:12 AM ET · Testing — Added testing/ci/test_testing_cli_strict_parity_inventory_contract.py enforcing 100% os.umask(0o077), SPDX, and zero-network AST hygiene across all 34 tracked non-test testing/ CLI modules, registered it plus 3 newly landed wave suites (compat, kernel, shell; suite-lint 606 entries; 4/4 smoke.py PASS), and refreshed docs/roadmap/PHASE7_SIGNOFF.md (b887c4ce; Phase 7 live & dry-run 5/5 PASS, spdx=973/973).
+### 2026-12-25 09:14 ET — Shell — Final 5 `shell/native/src/*.rs` modules hardened to strict boundary parity (100% coverage)
+- Commit: `45b39408` (host-only, offline, zero QEMU, `installer/` untouched, strict `MPL-2.0` SPDX).
+- Hardened the final 5 native shell modules:
+  - `shell/native/src/tray_flyout.rs`: added `MAX_FLYOUT_INPUT_BYTES` (`4096`) char-boundary scan ceiling before NUL stripping/cleaning.
+  - `shell/native/src/virtual_desktops.rs`: rejected NUL-containing desktop names to default fallback in `sanitize_desktop_name()` and enforced `MAX_WINDOWS_PER_DESKTOP` during `remove_desktop()` window migration.
+  - `shell/native/src/wallpaper.rs`: enforced `raw.len() > MAX_PATH_LEN` before `.trim()` in `parse_path_syntax()` and added `O_NOCTTY` to `validate_custom_path()`'s `OpenOptions` flags (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`).
+  - `shell/native/src/window_overview.rs`: added `MAX_THUMBNAIL_PATH_BYTES` (`4096`), whitespace-only refusal, symlink/non-directory ancestor checks, and non-regular leaf refusal in `compositor_thumbnail_argv()`.
+  - `shell/native/src/windows.rs`: added `MAX_TASKBAR_BUTTONS` (`MAX_WINDOWS`) slice cap in `group_for_taskbar()`.
+- Added executable host-only `MPL-2.0` contract test `shell/native/tests/test_native_tray_flyout_vdesktops_wallpaper_overview_windows_strict_parity_contract.py`.
+- Verified offline: `cargo check -j2` OK; `cargo test --lib` 258/258; `cargo test --bin wcos-shell` 303/303; `shell/native/tests/` 451/451 OK; `shell_quiet.py --scan-only` PASS (`6819` strings in `60` files); `testing/docs/` 17/17 OK; `check_phase7_exits.py --dry-run --strict-spdx` 5/5 PASS (`spdx=974/974`).
