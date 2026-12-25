@@ -4133,7 +4133,7 @@ cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_recove
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
-tags = ["fast", "installer"]
+tags = ["fast", "kernel"]
 timeout = 30
 
 # Host-only Compatibility Center wcos-compat-report-v1 export preview contract tests (shell/native/tests/test_compat_report_export_preview_contract.py).
@@ -4153,7 +4153,7 @@ cmd = "python3 -W error::ResourceWarning -m unittest testing/phase6/tests/test_o
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
-tags = ["fast", "testing", "phase6"]
+tags = ["fast", "testing"]
 timeout = 60
 
 # Host-only staged outside-tester bundle out-of-tree triage-bundle tests (compat/apps/tests/test_tester_bundle_out_of_tree_triage.py).
@@ -4213,7 +4213,7 @@ cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_live_u
 expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
-tags = ["fast", "installer"]
+tags = ["fast", "kernel"]
 timeout = 30
 
 # Host-only multi-tester feedback batch & deduplication contract tests (compat/apps/tests/test_multi_tester_feedback_batch_contract.py).
@@ -4284,4 +4284,24 @@ expect_stdout = ["OK"]
 forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only window-management, auto-tiling & virtual-desktops state/a11y parity contract tests (shell/native/tests/test_window_mgmt_tiling_and_virtual_desktops_parity_contract.py).
+[[test]]
+name = "shell.native.window-mgmt-tiling-and-virtual-desktops-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_window_mgmt_tiling_and_virtual_desktops_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only app-installer, prefix-undo & compat-profile resilience contract tests (compat/apps/tests/test_app_installer_prefix_undo_and_profile_resilience_contract.py).
+[[test]]
+name = "compat.app-installer-prefix-undo-and-profile-resilience-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_app_installer_prefix_undo_and_profile_resilience_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
 timeout = 30

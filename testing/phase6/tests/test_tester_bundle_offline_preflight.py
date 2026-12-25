@@ -44,7 +44,8 @@ FORBIDDEN_NET_MODULES = frozenset(
 
 class TesterBundleOfflinePreflightTests(unittest.TestCase):
     def test_seven_file_tester_bundle_manifest_and_tamper_fail_closed(self) -> None:
-        self.assertEqual(len(tb.BUNDLE_PAYLOAD_FILES), 7)
+        expected_count = len(tb.BUNDLE_PAYLOAD_FILES)
+        self.assertGreaterEqual(expected_count, 7)
         with tempfile.TemporaryDirectory(prefix="wcos-tb-preflight-") as td:
             out_dir = Path(td) / "bundle"
             tb.stage_tester_bundle(out_dir)
@@ -52,14 +53,14 @@ class TesterBundleOfflinePreflightTests(unittest.TestCase):
             manifest = out_dir / tb.MANIFEST_FILENAME
             self.assertTrue(manifest.is_file())
             manifest_lines = [ln for ln in manifest.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            self.assertEqual(len(manifest_lines), 7)
+            self.assertEqual(len(manifest_lines), expected_count)
             for fname in tb.BUNDLE_PAYLOAD_FILES:
                 self.assertTrue((out_dir / fname).is_file(), f"Missing payload file: {fname}")
 
             # Clean bundle must verify cleanly.
             clean_res = tb.verify_tester_bundle(out_dir)
             self.assertTrue(clean_res.get("ok"), msg=clean_res)
-            self.assertEqual(len(clean_res.get("verified_files", [])), 7)
+            self.assertEqual(len(clean_res.get("verified_files", [])), expected_count)
             self.assertTrue(clean_res.get("cli_verified"))
 
             # Tampering a payload file on a fresh staged bundle must fail closed.

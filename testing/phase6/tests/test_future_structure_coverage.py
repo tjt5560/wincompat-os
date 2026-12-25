@@ -297,6 +297,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.ci.container-and-suite-parity-contract-unit",
         "testing.ci.privacy-lint-and-spdx-fail-closed-contract-unit",
         "shell.native.file-ops-and-local-state-recovery-banner-contract-unit",
+        "compat.app-installer-prefix-undo-and-profile-resilience-contract-unit",
+        "shell.native.window-mgmt-tiling-and-virtual-desktops-parity-contract-unit",
         "compat.compat-lifecycle-and-crash-explainer-parity-contract-unit",
         "security.sandbox-guest-and-app-permissions-isolation-contract-unit",
         "testing.ci.phase6-parity-unit",
