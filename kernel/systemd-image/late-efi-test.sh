@@ -12,15 +12,87 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
+        sys.exit(1)
+except OSError:
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  elif [ ! -w "$probe" ]; then
+    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  [ -e "$p" ] || return 0
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -31,7 +103,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -40,16 +112,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -59,7 +131,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -71,7 +143,7 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
@@ -81,7 +153,7 @@ if [ "$#" -gt 1 ]; then
   echo "usage: late-efi-test.sh [IMAGE]" >&2
   exit 2
 fi
-HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="${WORK:-$HERE/work}"
 if [ "$#" -eq 1 ]; then
   IMG="$1"
 else
@@ -89,18 +161,21 @@ else
 fi
 _reject_unsafe_path "image" "$IMG"
 if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
-  echo "error: refusing non-regular image: $IMG" >&2
+  echo "error: refusing non-regular image: $(_scrub_path "$IMG")" >&2
   exit 2
 fi
-if ! [[ "${QEMU_TIMEOUT:-1200}" =~ ^[1-9][0-9]*$ ]]; then
-  echo "error: QEMU_TIMEOUT must be a positive integer (got '${QEMU_TIMEOUT:-}')" >&2
+_reject_unreadable_file "image" "$IMG"
+_reject_unsafe_path "WORK" "$WORK"
+_reject_readonly_dir "WORK" "$WORK"
+if ! [[ "${QEMU_TIMEOUT:-1200}" =~ ^[1-9][0-9]*$ ]] || [ "${QEMU_TIMEOUT:-1200}" -gt 86400 ]; then
+  echo "error: QEMU_TIMEOUT must be an integer 1..86400 (got '$(_scrub_path "${QEMU_TIMEOUT:-}")')" >&2
   exit 2
 fi
 IFS=' ' read -r -a _modes <<< "${MODES:-late never freeze}"
 for _m in "${_modes[@]}"; do
   case "$_m" in
     late|never|freeze) ;;
-    *) echo "error: invalid mode in MODES: '$_m' (allowed: late, never, freeze)" >&2; exit 2 ;;
+    *) echo "error: invalid mode in MODES: '$(_scrub_path "$_m")' (allowed: late, never, freeze)" >&2; exit 2 ;;
   esac
 done
 ESP=c12a7328-0000-4000-8000-00000000e5b0
@@ -149,9 +224,9 @@ for mode in "${_modes[@]}"; do
       fi; } > "$T/cmds"
     debugfs -w -f "$T/cmds" "$D?offset=$OFFSET" > "$T/debugfs.log" 2>&1
     debugfs -R "stat /etc/udev/rules.d/99-zz-wcos-late-efi.rules" "$D?offset=$OFFSET" 2>/dev/null | grep -q 'Type: regular' ||
-      { echo "couldn't write into the image copy:"; cat "$T/debugfs.log"; exit 1; }
+      { echo "couldn't write into the image copy:"; head -c 65536 "$T/debugfs.log"; exit 1; }
   fi
-  LOG="$WORK/late-efi-$mode.log"; CLEAN="$T/clean.log"
+  LOG="$WORK/late-efi-$mode.log"; CLEAN="$T/clean.log"; _reject_unsafe_path "late-efi log" "$LOG"; _reject_unsafe_path "late-efi host log" "$LOG.host"
   rm -f "$LOG" "$T/froze"; FREEZER=""
   if [ "$mode" = freeze ]; then freeze & FREEZER=$!; fi
   QEMU_LOG="$LOG" QEMU_TIMEOUT="${QEMU_TIMEOUT:-1200}" "$HERE/run-uefi-qemu.sh" "$D"

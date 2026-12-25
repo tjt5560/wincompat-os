@@ -96,12 +96,12 @@ if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
 }
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-FRAG="$(cd "$HERE/.." && pwd)/config/wcos.config"
-if [ "$#" -ne 1 ]; then
-  echo "usage: verify-config.sh path/to/.config" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  echo "usage: verify-config.sh path/to/.config [path/to/fragment.config]" >&2
   exit 2
 fi
 CFG="$1"
+FRAG="${2:-$(cd "$HERE/.." && pwd)/config/wcos.config}"
 _reject_unsafe_path "config" "$CFG"
 _reject_unsafe_path "fragment" "$FRAG"
 if [ -L "$CFG" ] || [ -p "$CFG" ] || [ ! -f "$CFG" ]; then

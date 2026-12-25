@@ -20,15 +20,87 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_path() {
+  local s="${1:-}"
+  if command -v sed >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | sed -E 's#/home/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/Users/[^/[:space:]:'\''"]+#/<user-dir>#g; s#/root(/[^[:space:]:'\''"]*)?#/<user-dir>\1#g')"
+  fi
+  printf '%s' "$s"
+}
+
+_reject_readonly_dir() {
+  local label="$1" p="$2"
+  local probe="$p"
+  while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+    probe="$(dirname -- "$probe")"
+  done
+  [ -d "$probe" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$probe" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.stat(p)
+except OSError:
+    sys.exit(1)
+if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+    sys.exit(1)
+try:
+    stv = os.statvfs(p)
+    st_rdonly = getattr(os, "ST_RDONLY", 1)
+    if (stv.f_flag & st_rdonly) != 0:
+        sys.exit(1)
+except OSError:
+    pass
+sys.exit(0)
+PY
+    then
+      echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  elif [ ! -w "$probe" ]; then
+    echo "error: refusing read-only ${label} directory: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+}
+
+_reject_unreadable_file() {
+  local label="$1" p="$2"
+  [ -e "$p" ] || return 0
+  if [ ! -r "$p" ]; then
+    echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+    exit 2
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+except OSError:
+    sys.exit(1)
+if stat.S_ISREG(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+    sys.exit(1)
+sys.exit(0)
+PY
+    then
+      echo "error: refusing unreadable ${label}: $(_scrub_path "$p")" >&2
+      exit 2
+    fi
+  fi
+}
+
 _reject_unsafe_path() {
   local label="$1" p="$2"
+  local sp
+  sp="$(_scrub_path "$p")"
   if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
   case "$p" in
     *[[:cntrl:]]*)
-      echo "error: refusing control character in ${label}: $p" >&2
+      echo "error: refusing control character in ${label}: $sp" >&2
       exit 2
       ;;
   esac
@@ -39,7 +111,7 @@ _reject_unsafe_path() {
       for comp in $p; do
         if [ "$comp" = ".." ]; then
           IFS="$old_ifs"
-          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          echo "error: refusing '..' traversal in ${label}: $sp" >&2
           exit 2
         fi
       done
@@ -48,16 +120,16 @@ _reject_unsafe_path() {
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "error: refusing virtual system path in ${label}: $p" >&2
+      echo "error: refusing virtual system path in ${label}: $sp" >&2
       exit 2
       ;;
   esac
   if [ -L "$p" ]; then
-    echo "error: refusing symlink in ${label}: $p" >&2
+    echo "error: refusing symlink in ${label}: $sp" >&2
     exit 2
   fi
   if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
-    echo "error: refusing special file in ${label}: $p" >&2
+    echo "error: refusing special file in ${label}: $sp" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -67,7 +139,7 @@ _reject_unsafe_path() {
       break
     fi
     if [ -L "$parent" ]; then
-      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      echo "error: refusing symlinked ancestor in ${label}: $(_scrub_path "$parent")" >&2
       exit 2
     fi
     cur="$parent"
@@ -79,13 +151,13 @@ _reject_unsafe_path() {
     rp="$(realpath -m -- "$p" 2>/dev/null || true)"
     case "$rp" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        echo "error: refusing resolved virtual system path in ${label}: $(_scrub_path "$rp")" >&2
         exit 2
         ;;
     esac
   fi
 }
-HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; WORK="$HERE/work"
+HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; WORK="${WORK:-$HERE/work}"
 if [ "$#" -gt 0 ]; then
   echo "usage: MODE=bootcheck|watchdog $0" >&2
   exit 2
@@ -93,16 +165,17 @@ fi
 MODE="${MODE:-bootcheck}"
 case "$MODE" in bootcheck|watchdog) ;; *) echo "MODE must be bootcheck or watchdog" >&2; exit 2;; esac
 case "${AB_REBUILD:-0}" in 0|1) ;; *) echo "AB_REBUILD must be 0 or 1" >&2; exit 2;; esac
-if ! [[ "${QEMU_TIMEOUT:-1800}" =~ ^[1-9][0-9]*$ ]]; then
-  echo "QEMU_TIMEOUT must be a positive integer" >&2; exit 2
+if ! [[ "${QEMU_TIMEOUT:-1800}" =~ ^[1-9][0-9]*$ ]] || [ "${QEMU_TIMEOUT:-1800}" -gt 86400 ]; then
+  echo "QEMU_TIMEOUT must be an integer 1..86400 (got '$(_scrub_path "${QEMU_TIMEOUT:-}")')" >&2; exit 2
 fi
-if ! [[ "${QEMU_STALL_SECS:-120}" =~ ^[0-9]+$ ]]; then
-  echo "QEMU_STALL_SECS must be a non-negative integer" >&2; exit 2
+if ! [[ "${QEMU_STALL_SECS:-120}" =~ ^[0-9]+$ ]] || [ "${QEMU_STALL_SECS:-120}" -gt 86400 ]; then
+  echo "QEMU_STALL_SECS must be an integer 0..86400 (got '$(_scrub_path "${QEMU_STALL_SECS:-}")')" >&2; exit 2
 fi
 skip() { echo "SKIP: $1"; exit 77; }
 if [ "${KERNEL+set}" = "set" ]; then
   _reject_unsafe_path "KERNEL" "$KERNEL"
-  if [ -p "$KERNEL" ] || [ -d "$KERNEL" ]; then echo "refusing non-regular KERNEL: $KERNEL" >&2; exit 2; fi
+  if [ -p "$KERNEL" ] || [ -d "$KERNEL" ]; then echo "refusing non-regular KERNEL: $(_scrub_path "$KERNEL")" >&2; exit 2; fi
+  _reject_unreadable_file "KERNEL" "$KERNEL"
 else
   KERNEL="$ROOT/kernel/boot/work/bzImage-wcos"
 fi
@@ -116,7 +189,13 @@ else
   IMG="$WORK/wcos-systemd-abtest-$MODE.img"
 fi
 _reject_unsafe_path "ABTEST_IMG" "$IMG"
-if [ -p "$IMG" ] || [ -d "$IMG" ]; then echo "refusing non-regular ABTEST_IMG: $IMG" >&2; exit 2; fi
+if [ -p "$IMG" ] || [ -d "$IMG" ]; then echo "refusing non-regular ABTEST_IMG: $(_scrub_path "$IMG")" >&2; exit 2; fi
+_reject_unreadable_file "ABTEST_IMG" "$IMG"
+_reject_unsafe_path "WORK" "$WORK"
+_reject_readonly_dir "WORK" "$WORK"
+if [ "${AB_REBUILD:-0}" = 1 ]; then
+  _reject_readonly_dir "ABTEST_IMG parent" "$(dirname -- "$IMG")"
+fi
 if ! [ -r "$OVMF_CODE" ] || ! [ -r "$OVMF_VARS" ]; then skip "OVMF firmware missing ($OVMF_CODE, $OVMF_VARS)"; fi
 for tool in qemu-system-x86_64 qemu-img; do
   command -v "$tool" >/dev/null 2>&1 || skip "missing host tool: $tool"
@@ -133,6 +212,8 @@ else
   AB_TEST="$MODE" IMG_OUT="$IMG" "$HERE/build-image.sh" > "$WORK/build-abtest.log" 2>&1 || { echo "build failed, see $WORK/build-abtest.log"; exit 1; }
 fi
 LOG="$WORK/ab-rollback-$MODE.log"
+_reject_unsafe_path "ab-rollback log" "$LOG"
+_reject_unsafe_path "ab-rollback stall log" "$LOG.stall"
 start=$(date +%s)
 rc=0
 QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_STALL_SECS="${QEMU_STALL_SECS:-120}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$IMG" || rc=$?
@@ -140,7 +221,7 @@ echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
 CLEAN="$(mktemp "$WORK/ab-rollback-$MODE.clean.XXXXXX")"
 chmod 600 "$CLEAN"
 trap 'rm -f "$CLEAN"' EXIT INT TERM
-tr -d '\r' < "$LOG" > "$CLEAN"
+head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
 # A rare TCG boot stall after a reset was seen once (log kept as ab-rollback-watchdog.hung-1.log); the
 # harness then dumps the CPU state to "$LOG.stall" and sends system_reset. Say so, never hide it.
 [ ! -s "$LOG.stall" ] || echo "  NOTE harness sent $(grep -c '^stall ' "$LOG.stall") system_reset after a serial stall, see $LOG.stall"
