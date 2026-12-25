@@ -155,8 +155,27 @@ class GateConfig:
     }
 
     @classmethod
+    def _no_dups(cls, pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate gate config key {k!r}")
+            out[k] = v
+        return out
+
+    @classmethod
+    def _reject_constant(cls, token: str):
+        raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+    @classmethod
     def parse(cls, data: bytes) -> "GateConfig":
-        doc = json.loads(data.decode("utf-8"))
+        if len(data) > (1 << 20):
+            raise ValueError("gate config exceeds 1 MiB limit")
+        doc = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=cls._no_dups,
+            parse_constant=cls._reject_constant,
+        )
         if not isinstance(doc, dict):
             raise ValueError("gate config must be a JSON object")
         kw = {}
@@ -188,8 +207,16 @@ class GateConfig:
 
     @classmethod
     def load(cls, path: str) -> "GateConfig":
-        with open(path, "rb") as f:
-            return cls.parse(f.read(1 << 20))
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"gate config must be a regular file: {path}")
+            raw = f.read((1 << 20) + 1)
+        if len(raw) > (1 << 20):
+            raise ValueError(f"gate config exceeds 1 MiB limit: {path}")
+        return cls.parse(raw)
 
 
 # ----------------------------------------------------------------------------- fanotify helpers

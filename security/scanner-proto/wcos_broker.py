@@ -532,6 +532,8 @@ def serve(broker: Broker, sock_path: str, allowed_uids, stop=None, accept_timeou
 
 def client_request(sock_path: str, op: str, fd=None, timeout=30, **fields) -> dict:
     """Tiny client used by tests and by the future UI."""
+    if os.path.islink(sock_path) or os.path.islink(os.path.dirname(os.path.abspath(sock_path))):
+        raise BrokerError(f"socket path must not be a symlink: {sock_path}")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
