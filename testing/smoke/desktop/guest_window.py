@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import os
 import pathlib
+import re
 import stat
 import sys
 
@@ -15,6 +16,15 @@ MAX_NPP_BYTES = 4 * 1024 * 1024
 _VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 _npp_cache = None
+
+
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _has_control_chars(value: str) -> bool:
@@ -75,13 +85,18 @@ def _assert_safe_npp_path(raw) -> pathlib.Path:
 def _read_safe_npp_source(path) -> tuple[pathlib.Path, bytes]:
     p = _assert_safe_npp_path(path)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
-    fd = os.open(p, flags)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise OSError(exc.errno, f"npp helper unreadable: {_scrub_pii(str(p))}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"npp helper path is not a regular file: {p}")
+            raise ValueError(f"npp helper path is not a regular file: {_scrub_pii(str(p))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"npp helper has no read permission bits: {_scrub_pii(str(p))}")
         if st.st_size > MAX_NPP_BYTES:
-            raise ValueError(f"npp helper exceeds {MAX_NPP_BYTES} bytes: {p}")
+            raise ValueError(f"npp helper exceeds {MAX_NPP_BYTES} bytes: {_scrub_pii(str(p))}")
         chunks = []
         total = 0
         while True:
@@ -90,7 +105,7 @@ def _read_safe_npp_source(path) -> tuple[pathlib.Path, bytes]:
                 break
             total += len(chunk)
             if total > MAX_NPP_BYTES:
-                raise ValueError(f"npp helper exceeds {MAX_NPP_BYTES} bytes: {p}")
+                raise ValueError(f"npp helper exceeds {MAX_NPP_BYTES} bytes: {_scrub_pii(str(p))}")
             chunks.append(chunk)
         return p, b"".join(chunks)
     finally:
@@ -129,21 +144,25 @@ def main(argv=None, npp_mod=None):
         return 2
     try:
         mod = load_npp() if npp_mod is None else npp_mod
-    except (OSError, ValueError) as e:
-        print(f"NPP-GUEST: FAIL loading guest_npp helper: {e}", file=sys.stderr)
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"NPP-GUEST: FAIL loading guest_npp helper: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
-    host = mod.Host()
-    host.wait("begin")
-    ok = [mod.tried("files", mod.files)]
-    ok.append(mod.tried("clean-start", lambda: [f"already running: {p['name']}" for p in mod.app_processes()]))
-    host.wait("opened")
-    ok += [opened(mod), mod.prove()]
-    host.wait("moved")          # the same app, still on the restricted socket, after the window was moved and restored
-    ok.append(mod.tried("after-move", lambda: mod.judge_wayland(mod.app_processes())
-                        + mod.judge_compositor(mod.desktop_windows())))
-    host.wait("closed")
-    # An app that was never open is "gone" too, so that must not count.
-    ok.append(mod.gone() if all(ok) else mod.report("close", ["not judged: an earlier check failed"]))
+    try:
+        host = mod.Host()
+        host.wait("begin")
+        ok = [mod.tried("files", mod.files)]
+        ok.append(mod.tried("clean-start", lambda: [f"already running: {p['name']}" for p in mod.app_processes()]))
+        host.wait("opened")
+        ok += [opened(mod), mod.prove()]
+        host.wait("moved")          # the same app, still on the restricted socket, after the window was moved and restored
+        ok.append(mod.tried("after-move", lambda: mod.judge_wayland(mod.app_processes())
+                            + mod.judge_compositor(mod.desktop_windows())))
+        host.wait("closed")
+        # An app that was never open is "gone" too, so that must not count.
+        ok.append(mod.gone() if all(ok) else mod.report("close", ["not judged: an earlier check failed"]))
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"NPP-GUEST: FAIL runtime error: {_scrub_pii(str(e))}", file=sys.stderr)
+        return 2
     print("NPP-GUEST: done", flush=True)
     return 0 if all(ok) else 1
 

@@ -186,8 +186,8 @@ export QEMU_ACCEL=kvm
 failed=
 run() {
   name=$1; shift
-  "$@" 2>&1 | tee "$OUT/$name.log"
-  rc=${PIPESTATUS[0]}
+  rc=0
+  "$@" 2>&1 | tee "$OUT/$name.log" || rc=${PIPESTATUS[0]}
   echo "$name exit=$rc" | tee -a "$OUT/summary.txt"
   [ "$rc" = 0 ] || failed="$failed $name"
 }

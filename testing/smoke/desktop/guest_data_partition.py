@@ -10,6 +10,7 @@ import errno
 import math
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -32,12 +33,48 @@ _VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 _USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
 def _is_virtual_fs(path_str: str) -> bool:
     return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
+def _assert_writable_dir(path, label="directory"):
+    p = _assert_safe_path(path, label)
+    try:
+        st = os.lstat(p)
+    except OSError as exc:
+        raise ValueError(f"{label} is inaccessible: {_scrub_pii(str(p))}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} is not a directory: {_scrub_pii(str(p))}")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(p, os.W_OK):
+        raise PermissionError(f"{label} is read-only: {_scrub_pii(str(p))}")
+    try:
+        vfs = os.statvfs(p)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
+    except OSError:
+        pass
+    return p
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise
 
 
 def _assert_safe_path(raw, label="path"):
@@ -90,13 +127,18 @@ def _assert_safe_path(raw, label="path"):
 def _read_regular_text(path, max_bytes=MAX_SENTINEL_BYTES, label="file"):
     p = _assert_safe_path(path, label)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
-    fd = os.open(p, flags)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise OSError(exc.errno, f"{label} unreadable: {_scrub_pii(str(p))}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label} is not a regular file: {p}")
+            raise ValueError(f"{label} is not a regular file: {_scrub_pii(str(p))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label} has no read permission bits: {_scrub_pii(str(p))}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+            raise ValueError(f"{label} exceeds {max_bytes} bytes: {_scrub_pii(str(p))}")
         chunks = []
         total = 0
         while True:
@@ -105,7 +147,7 @@ def _read_regular_text(path, max_bytes=MAX_SENTINEL_BYTES, label="file"):
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
+                raise ValueError(f"{label} exceeds {max_bytes} bytes: {_scrub_pii(str(p))}")
             chunks.append(chunk)
         return b"".join(chunks).decode("utf-8", errors="replace")
     finally:
@@ -268,10 +310,23 @@ def write_persist_sentinel(path, token):
     """Write and fsync a sentinel file on the app-data partition (for reboot, rollback, and power-loss checks)."""
     p = _assert_safe_path(path, "sentinel path")
     tok = _validate_token(token)
-    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        existing = os.lstat(p)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
+        raise ValueError(f"sentinel path is not a regular file: {_scrub_pii(str(p))}")
+    if p.parent.exists():
+        _assert_writable_dir(p.parent, "sentinel parent")
+    else:
+        anc = p.parent
+        while not anc.exists() and anc != anc.parent:
+            anc = anc.parent
+        _assert_writable_dir(anc, "sentinel ancestor")
+        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sentinel.", dir=str(p.parent))
     try:
-        os.fchmod(tmp_fd, 0o600)
+        _best_effort_fchmod(tmp_fd, 0o600)
         os.write(tmp_fd, (tok + "\n").encode("utf-8"))
         os.fsync(tmp_fd)
     except BaseException:
@@ -285,7 +340,11 @@ def write_persist_sentinel(path, token):
     os.replace(tmp_name, p)
     dir_fd = os.open(p.parent, os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
-        os.fsync(dir_fd)
+        try:
+            os.fsync(dir_fd)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.EBADF, errno.EROFS):
+                raise
     finally:
         os.close(dir_fd)
 
@@ -350,7 +409,7 @@ def check_grow_noop(size_before_bytes, size_after_bytes):
 
 def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=2048, write_fn=None):
     """DN-0006 test 8 (bytes): fill data_root to ENOSPC, verify clean failure, permanently delete, verify recovery."""
-    _assert_safe_path(data_root, "data_root")
+    _assert_writable_dir(data_root, "data_root")
     if isinstance(chunk_bytes, bool) or not isinstance(chunk_bytes, int) or not (1 <= chunk_bytes <= MAX_CHUNK_BYTES):
         raise ValueError(f"chunk_bytes must be 1..{MAX_CHUNK_BYTES}")
     if isinstance(max_chunks, bool) or not isinstance(max_chunks, int) or not (1 <= max_chunks <= MAX_CHUNKS):
@@ -399,7 +458,7 @@ def check_full_by_size(data_root=DATA_ROOT, chunk_bytes=1024 * 1024, max_chunks=
 
 def check_full_by_inodes(data_root=DATA_ROOT, max_files=250000, create_fn=None):
     """DN-0006 test 8 (inodes): exhaust inodes to ENOSPC, verify clean failure, permanently delete, verify recovery."""
-    _assert_safe_path(data_root, "data_root")
+    _assert_writable_dir(data_root, "data_root")
     if isinstance(max_files, bool) or not isinstance(max_files, int) or not (1 <= max_files <= MAX_INODE_FILES):
         raise ValueError(f"max_files must be 1..{MAX_INODE_FILES}")
     problems = []
@@ -486,10 +545,10 @@ def main(argv=None):
         if cmd == "full-by-inodes" and len(args) == 1:
             bad = check_full_by_inodes(DATA_ROOT)
             return 0 if report("full-by-inodes", bad) else 1
-    except ValueError as e:
-        print(f"guest_data_partition.py: invalid argument: {e}", file=sys.stderr)
+    except (ValueError, OSError, subprocess.CalledProcessError) as e:
+        print(f"guest_data_partition.py: error: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
-    print(f"unknown subcommand or wrong argument count: {' '.join(args)}", file=sys.stderr)
+    print(f"unknown subcommand or wrong argument count: {_scrub_pii(' '.join(args))}", file=sys.stderr)
     return 2
 
 

@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: MIT
 """Guest side of testing/smoke/shell_live.py, for one test boot. Runs as root and does what the host asks over the second
 serial port: one JSON list in, one JSON answer out, a line each."""
+import errno
 import glob
 import json
 import os
 import pathlib
 import pwd
+import re
 import stat
 import subprocess
 import sys
@@ -17,14 +19,31 @@ import tty
 
 MAX_CMD_LINE_BYTES = 64 * 1024
 MAX_LOG_BYTES = 16 * 1024 * 1024
+MAX_PROC_BYTES = 256 * 1024
 MAX_THEME_LEN = 64
+_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
+_USR_MERGE_DIRS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
 
+def _is_virtual_fs(path_str: str) -> bool:
+    return any(path_str == p or path_str.startswith(p + "/") for p in _VIRTUAL_PREFIXES)
+
+
 def _strict_json_loads(raw):
+    if not isinstance(raw, str) or len(raw.encode("utf-8", errors="replace")) > MAX_CMD_LINE_BYTES:
+        raise ValueError("JSON payload invalid or exceeds size cap")
+
     def _no_dups(pairs):
         out = {}
         for k, v in pairs:
@@ -39,30 +58,74 @@ def _strict_json_loads(raw):
     return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
 
 
-def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES) -> bytes:
+def _validate_safe_path(path: pathlib.Path | str) -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
-        raise ValueError(f"unsafe path: {path!r}")
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"unsafe path: {_scrub_pii(repr(path))}")
     p_obj = pathlib.Path(raw)
     if ".." in p_obj.parts:
-        raise ValueError(f"refusing parent traversal in {p_obj}")
-    cur = p_obj if p_obj.is_absolute() else (pathlib.Path.cwd() / p_obj)
+        raise ValueError(f"refusing parent traversal in {_scrub_pii(str(p_obj))}")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    if _is_virtual_fs(raw) or _is_virtual_fs(abs_norm) or _is_virtual_fs(os.path.realpath(abs_norm)):
+        raise ValueError(f"refusing virtual filesystem path {_scrub_pii(str(p_obj))}")
+    cur = pathlib.Path(abs_norm)
     for anc in cur.parents:
+        anc_s = str(anc)
+        if anc_s in ("", "/", "."):
+            continue
         try:
             ast = os.lstat(anc)
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
-            raise ValueError(f"refusing non-directory or symlinked ancestor {anc}")
+        except NotADirectoryError as exc:
+            raise ValueError(f"refusing non-directory ancestor {_scrub_pii(anc_s)}") from exc
+        if stat.S_ISLNK(ast.st_mode) and anc_s not in _USR_MERGE_DIRS:
+            raise ValueError(f"refusing symlinked ancestor {_scrub_pii(anc_s)}")
+        if not stat.S_ISLNK(ast.st_mode) and not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"refusing non-directory ancestor {_scrub_pii(anc_s)}")
     try:
         lst = os.lstat(cur)
     except FileNotFoundError:
         lst = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"refusing non-directory ancestor for {_scrub_pii(str(p_obj))}") from exc
     if lst is not None:
         if stat.S_ISLNK(lst.st_mode):
-            raise ValueError(f"refusing symlink {p_obj}")
+            raise OSError(errno.ELOOP, f"refusing symlink {_scrub_pii(str(p_obj))}")
         if stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISBLK(lst.st_mode) or stat.S_ISCHR(lst.st_mode):
-            raise ValueError(f"refusing special file {p_obj}")
+            raise ValueError(f"refusing special file {_scrub_pii(str(p_obj))}")
+    return p_obj
+
+
+def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:
+    p = _validate_safe_path(path)
+    try:
+        st = os.lstat(p)
+    except OSError as exc:
+        raise ValueError(f"{label} is inaccessible: {_scrub_pii(str(p))}") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} is not a directory: {_scrub_pii(str(p))}")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(p, os.W_OK):
+        raise PermissionError(f"{label} is read-only: {_scrub_pii(str(p))}")
+    try:
+        vfs = os.statvfs(p)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label} is on a read-only filesystem: {_scrub_pii(str(p))}")
+    except OSError:
+        pass
+    return p
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise
+
+
+def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES) -> bytes:
+    p_obj = _validate_safe_path(path)
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -70,22 +133,52 @@ def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES) -> b
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NOCTTY", 0)
     )
-    fd = os.open(str(path), flags)
+    try:
+        fd = os.open(str(p_obj), flags)
+    except OSError as exc:
+        raise OSError(exc.errno, f"unreadable file {_scrub_pii(str(p_obj))}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"refusing non-regular file {path}")
+            raise ValueError(f"refusing non-regular file {_scrub_pii(str(p_obj))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"file has no read permission bits: {_scrub_pii(str(p_obj))}")
         if st.st_size > max_bytes:
-            raise ValueError(f"{path} exceeds {max_bytes} bytes")
+            raise ValueError(f"{_scrub_pii(str(p_obj))} exceeds {max_bytes} bytes")
         chunks = []
         total = 0
         while True:
-            chunk = os.read(fd, 65536)
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
             if not chunk:
                 break
             total += len(chunk)
             if total > max_bytes:
-                raise ValueError(f"{path} exceeds {max_bytes} bytes")
+                raise ValueError(f"{_scrub_pii(str(p_obj))} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def _read_virtual_bytes(path: pathlib.Path | str, max_bytes: int = MAX_PROC_BYTES) -> bytes:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(os.fspath(path), flags)
+    try:
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{_scrub_pii(os.fspath(path))} exceeds {max_bytes} bytes")
             chunks.append(chunk)
     finally:
         os.close(fd)
@@ -103,13 +196,20 @@ def configure(theme):
     """Replace the settings file in one step, as a careful settings page would."""
     if not isinstance(theme, str) or not theme or not theme.strip() or len(theme) > MAX_THEME_LEN or _has_control_chars(theme):
         raise ValueError(f"invalid theme name: {theme!r}")
-    path = pathlib.Path(USER.pw_dir, ".config/wcos/shell.conf")
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.is_symlink():
-        raise ValueError(f"refusing symlink settings file {path}")
+    if USER is None:
+        raise RuntimeError("wcos-user account not found")
+    path = _validate_safe_path(pathlib.Path(USER.pw_dir, ".config/wcos/shell.conf"))
+    if path.parent.exists():
+        _assert_writable_dir(path.parent, "settings parent")
+    else:
+        anc = path.parent
+        while not anc.exists() and anc != anc.parent:
+            anc = anc.parent
+        _assert_writable_dir(anc, "settings ancestor")
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp_name = tempfile.mkstemp(prefix=".shell.conf-", dir=str(path.parent))
     try:
-        os.fchmod(fd, 0o600)
+        _best_effort_fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(f"theme = {theme}\n")
             fh.flush()
@@ -137,7 +237,10 @@ def runtime():
 
 
 def pad():
-    return scroll.Touchpad(next(p for p in sorted(runtime().glob("wayland-*")) if p.suffix != ".lock"))
+    sock = next((p for p in sorted(runtime().glob("wayland-*")) if p.suffix != ".lock"), None)
+    if sock is None:
+        raise FileNotFoundError("no wayland socket found")
+    return scroll.Touchpad(sock)
 
 
 def stroke(x, y, w, h):
@@ -156,14 +259,17 @@ def renderer():
     found = {}
     for proc in glob.glob("/proc/[0-9]*"):
         try:
-            name = pathlib.Path(proc, "comm").read_text().strip()
-            env = pathlib.Path(proc, "environ").read_bytes().decode(errors="replace").split("\0")
+            name = _read_virtual_bytes(pathlib.Path(proc, "comm"), 256).decode("utf-8", errors="replace").strip()
+            env = _read_virtual_bytes(pathlib.Path(proc, "environ"), MAX_PROC_BYTES).decode("utf-8", errors="replace").split("\0")
         except OSError:
             continue
         for key, who in (("WLR_RENDERER", "labwc"), ("GSK_RENDERER", "wcos-shell")):
             if name == who:
                 found[who] = next((v.partition("=")[2] for v in env if v.startswith(key + "=")), "automatic")
-    log = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=30).stdout
+    try:
+        log = subprocess.run(["dmesg"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        log = ""
     found["virtio_gpu"] = next((ln.split("features:")[1].strip() for ln in log.splitlines()
                                 if "virgl" in ln and "features:" in ln), "unknown")
     return found
@@ -223,8 +329,17 @@ def main():
                 out = out[port.write(out):]
 
 
+def cli(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args:
+        print(f"guest_shell_live: ERROR unsupported arguments: {_scrub_pii(repr(args))}", file=sys.stderr)
+        return 2
+    try:
+        return main()
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"guest_shell_live: ERROR {_scrub_pii(str(exc))}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    if sys.argv[1:]:
-        print(f"guest_shell_live: ERROR unsupported arguments: {sys.argv[1:]!r}", file=sys.stderr)
-        sys.exit(2)
-    sys.exit(main())
+    sys.exit(cli())

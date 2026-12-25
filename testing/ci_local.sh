@@ -28,41 +28,84 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 
+_scrub_pii() {
+  printf '%s' "$1" | sed -E \
+    -e 's#/home/[^/[:space:]'\''":]+#/<user-dir>#g' \
+    -e 's#/Users/[^/[:space:]'\''":]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:\\Users\\[^\\[:space:]'\''":]+#<user-dir>#g' \
+    -e 's#[A-Za-z]:/Users/[^/[:space:]'\''":]+#<user-dir>#g'
+}
+
+_die_usage() {
+  echo "ci-local: $(_scrub_pii "$1")" >&2
+  exit 2
+}
+
 JOB=all; ALLOW_QEMU=0; REBUILD=0; KEEP=0; BASE=""; BASE_SET=0
 usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --job) [ $# -ge 2 ] || { echo "ci-local: --job needs a value" >&2; exit 2; }; JOB=$2; shift ;;
+    --job) [ $# -ge 2 ] || _die_usage "--job needs a value"; JOB=$2; shift ;;
     --job=*) JOB=${1#--job=} ;;
-    --base) [ $# -ge 2 ] || { echo "ci-local: --base needs a value" >&2; exit 2; }; BASE=$2; BASE_SET=1; shift ;;
+    --base) [ $# -ge 2 ] || _die_usage "--base needs a value"; BASE=$2; BASE_SET=1; shift ;;
     --base=*) BASE=${1#--base=}; BASE_SET=1 ;;
     --allow-qemu) ALLOW_QEMU=1 ;;
     --rebuild-kernel) REBUILD=1 ;;
     --keep-worktree) KEEP=1 ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "ci-local: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    *) echo "ci-local: unknown argument: $(_scrub_pii "$1")" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
-case "$JOB" in build-test|change-gate|tsan|fuzz|boot|all) ;; *) echo "ci-local: --job must be build-test, change-gate, tsan, fuzz, boot or all (got '$JOB')" >&2; exit 2 ;; esac
+case "$JOB" in build-test|change-gate|tsan|fuzz|boot|all) ;; *) _die_usage "--job must be build-test, change-gate, tsan, fuzz, boot or all (got '$JOB')" ;; esac
+
+_reject_readonly_dir() {
+  local label="$1" dir="$2" ro_rc=0
+  if [ ! -d "$dir" ]; then
+    _die_usage "$label directory does not exist: $dir"
+  fi
+  if [ ! -w "$dir" ]; then
+    _die_usage "$label directory is not writable (read-only): $dir"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$dir" <<'RO_PY' || ro_rc=$?
+import os, stat, sys
+d = sys.argv[1]
+try:
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode):
+        sys.exit(2)
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+        sys.exit(3)
+    vfs = os.statvfs(d)
+    if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+        sys.exit(4)
+except OSError:
+    sys.exit(5)
+RO_PY
+    if [ "$ro_rc" -ne 0 ]; then
+      _die_usage "$label directory is read-only or inaccessible: $dir"
+    fi
+  fi
+}
 
 _ci_reject_unsafe_path() {
   local label="$1" p="$2" cur=""
   if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
-    echo "ci-local: $label must not be empty" >&2; exit 2
+    _die_usage "$label must not be empty"
   fi
   case "$p" in
-    *[[:cntrl:]]*) echo "ci-local: $label contains control characters" >&2; exit 2 ;;
-    ..|../*|*/..|*/../*) echo "ci-local: $label refuses parent traversal: $p" >&2; exit 2 ;;
-    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "ci-local: $label refuses system path: $p" >&2; exit 2 ;;
+    *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
+    ..|../*|*/..|*/../*) _die_usage "$label refuses parent traversal: $p" ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) _die_usage "$label refuses system path: $p" ;;
   esac
   if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "ci-local: $label refuses symlink or special file: $p" >&2; exit 2
+    _die_usage "$label refuses symlink or special file: $p"
   fi
   cur="$p"
   while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
     if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
-      echo "ci-local: $label refuses symlinked or special ancestor: $cur" >&2; exit 2
+      _die_usage "$label refuses symlinked or special ancestor: $cur"
     fi
     cur="$(dirname "$cur")"
   done
@@ -74,7 +117,7 @@ if [ "$BASE_SET" -eq 1 ]; then
   fi
   case "$BASE" in
     -*|*[[:cntrl:]]*|*[[:space:]]*|*../*|*/..*)
-      echo "ci-local: unsafe --base ref: $BASE" >&2; exit 2 ;;
+      _die_usage "unsafe --base ref: $BASE" ;;
   esac
 fi
 
@@ -90,12 +133,23 @@ fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)" || { echo "ci-local: not inside a git repo" >&2; exit 2; }
 _ci_reject_unsafe_path "repo" "$REPO"
+if [ -n "${TMPDIR:-}" ]; then
+  _ci_reject_unsafe_path "TMPDIR" "$TMPDIR"
+  _reject_readonly_dir "TMPDIR" "$TMPDIR"
+fi
+RESULTS_BASE="${CI_LOCAL_RESULTS_DIR:-$REPO/testing/results/ci-local}"
+_ci_reject_unsafe_path "results dir" "$RESULTS_BASE"
+if [ -e "$RESULTS_BASE" ]; then
+  _reject_readonly_dir "results dir" "$RESULTS_BASE"
+else
+  _reject_readonly_dir "results parent" "$(dirname -- "$RESULTS_BASE")"
+fi
 ID="$(date +%Y%m%d-%H%M%S)-$(printf '%04x' $RANDOM)"
-OUT="$REPO/testing/results/ci-local/$ID"
+OUT="$RESULTS_BASE/$ID"
 _ci_reject_unsafe_path "out" "$OUT"
 WT="$OUT/worktree"
-mkdir -p "$REPO/testing/results/ci-local"
-mkdir "$OUT" || { echo "ci-local: cannot create $OUT" >&2; exit 2; }
+mkdir -p "$RESULTS_BASE"
+mkdir "$OUT" || _die_usage "cannot create $OUT" 
 if ! git -C "$REPO" check-ignore -q "$OUT/x"; then
   echo "ci-local: $OUT is not git-ignored; refusing to write results there" >&2; rmdir "$OUT"; exit 2
 fi
@@ -211,7 +265,7 @@ job_boot() {
   if [ "$REBUILD" -eq 1 ]; then
     # Clean worktree = cold CI cache: build in the worktree (slow, large; removed afterwards).
     mkdir -p "$WT/kernel/boot/work"
-    V=""; [ -f "$REPO/kernel/boot/work/VERSION" ] && V="$(cat "$REPO/kernel/boot/work/VERSION")"
+    V=""; [ -f "$REPO/kernel/boot/work/VERSION" ] && [ ! -L "$REPO/kernel/boot/work/VERSION" ] && [ -r "$REPO/kernel/boot/work/VERSION" ] && V="$(head -c 128 "$REPO/kernel/boot/work/VERSION")"
     [ -n "$V" ] && [ -f "$REPO/kernel/boot/work/linux-$V.tar.xz" ] && ln -s "$REPO/kernel/boot/work/linux-$V.tar.xz" "$WT/kernel/boot/work/linux-$V.tar.xz"
     run_step "$j" "build WCOS kernel" 3000 kernel/boot/build-kernel.sh ${V:+"$V"} \
       || { record_job $j fail $((SECONDS - t0)) "step 'build WCOS kernel' failed"; return; }
@@ -289,6 +343,6 @@ note = {"pass": "all selected jobs passed", "fail": "a job failed",
 print(f"ci-local: overall {overall.upper()} ({note})")
 print(f"ci-local: summary -> {(out / 'ci-local-summary.json')}")
 PY
-OVERALL="$(python3 -c "import json,os,stat,sys; fd=os.open(sys.argv[1], os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_CLOEXEC',0)|getattr(os,'O_NOCTTY',0)); st=os.fstat(fd); assert stat.S_ISREG(st.st_mode); raw=os.fdopen(fd,'r',encoding='utf-8').read(); print(json.loads(raw)['overall'])" "$OUT/ci-local-summary.json")"
+OVERALL="$(python3 -c "import json,os,stat,sys; fd=os.open(sys.argv[1], os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_CLOEXEC',0)|getattr(os,'O_NOCTTY',0)); st=os.fstat(fd); assert stat.S_ISREG(st.st_mode) and st.st_size <= 1048576; raw=os.fdopen(fd,'r',encoding='utf-8').read(1048576); print(json.loads(raw)['overall'])" "$OUT/ci-local-summary.json")"
 rm -f "$OUT/steps.tsv" "$OUT/jobs.tsv" "$OUT/fixtures.before" "$OUT/fixtures.after"
 case "$OVERALL" in pass) exit 0 ;; fail) exit 1 ;; *) exit 3 ;; esac
