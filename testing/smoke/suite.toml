@@ -4355,3 +4355,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only answer-file, repart_validate & install_plan fail-closed boundary contract tests (installer/tests/test_answer_file_repart_and_install_plan_boundary_contract.py).
+[[test]]
+name = "installer.answer-file-repart-and-install-plan-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_answer_file_repart_and_install_plan_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only broker IPC, fanotify/eBPF policy & exploit-mitigation offline fail-closed contract tests (security/scanner-proto/tests/test_broker_ipc_fanotify_ebpf_and_mitigations_contract.py).
+[[test]]
+name = "security.broker-ipc-fanotify-ebpf-and-mitigations-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_broker_ipc_fanotify_ebpf_and_mitigations_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30

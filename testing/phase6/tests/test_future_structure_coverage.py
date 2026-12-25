@@ -300,6 +300,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.app-installer-prefix-undo-and-profile-resilience-contract-unit",
         "security.update-check-install-and-defs-fail-closed-contract-unit",
         "compat.uninstaller-prefix-migration-and-compat-center-parity-contract-unit",
+        "security.broker-ipc-fanotify-ebpf-and-mitigations-contract-unit",
+        "installer.answer-file-repart-and-install-plan-boundary-contract-unit",
         "shell.native.audio-mixer-night-light-privacy-tray-and-quick-settings-parity-contract-unit",
         "shell.native.productivity-tools-privacy-and-a11y-parity-contract-unit",
         "kernel.systemd-image.ab-slot-and-rollback-state-machine-parity-contract-unit",
