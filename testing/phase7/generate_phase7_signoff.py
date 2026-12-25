@@ -14,6 +14,7 @@ import argparse
 import errno
 import json
 import os
+import re
 import stat
 import sys
 import secrets
@@ -23,6 +24,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO_ROOT / "docs" / "roadmap" / "PHASE7_SIGNOFF.md"
 MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
+_USER_PATH_PII_RE = re.compile(
+    r'''(?:/home/[^/\s'":]+|/Users/[^/\s'":]+|/run/media/[^/\s'":]+|/media/[^/\s'":]+|/mnt/[^/\s'":]+|[A-Za-z]:\\+Users\\+[^\\\s'":]+|[A-Za-z]:/Users/[^/\s'":]+)'''
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_PII_RE.sub("/<user-dir>", str(text))
 
 
 def _has_control_chars(raw: str) -> bool:
@@ -34,8 +42,8 @@ def _reject_symlink(path: Path | str, label: str) -> Path:
     if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"Refusing invalid path for {label}: {path!r}")
     p = Path(raw)
-    if ".." in p.parts:
-        raise ValueError(f"Refusing parent traversal for {label}: {path}")
+    if ".." in p.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"Refusing parent traversal for {label}: {_scrub_user_path(path)}")
     abs_norm = os.path.normpath(os.path.abspath(raw))
     real_norm = os.path.normpath(os.path.realpath(abs_norm))
     for cand in (raw, abs_norm, real_norm):
@@ -105,7 +113,9 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_EVIDENCE_BYTES) -> str:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Refusing non-regular evidence file: {path}")
+            raise ValueError(f"Refusing non-regular evidence file: {_scrub_user_path(path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"Refusing unreadable (0o000) evidence file: {_scrub_user_path(path)}")
         if st.st_size > max_bytes:
             raise ValueError(f"Evidence file exceeds {max_bytes} byte cap: {path}")
         chunks: list[bytes] = []
@@ -171,8 +181,8 @@ def render_signoff_markdown(evidence: dict, *, allow_pending: bool = False) -> s
         "",
         f"**Status:** {status_line}",
         f"**Generated (UTC):** `{evidence.get('generated_at_utc', 'unknown')}`",
-        f"**Git commit:** `{evidence.get('git_commit', 'unknown')}`",
-        f"**Plan:** `{evidence.get('plan', 'docs/roadmap/PHASE7_PLAN.md')}`",
+        f"**Git commit:** `{_scrub_user_path(evidence.get('git_commit') or 'unknown')}`",
+        f"**Plan:** `{_scrub_user_path(evidence.get('plan') or 'docs/roadmap/PHASE7_PLAN.md')}`",
         f"**Strict SPDX:** `{bool(evidence.get('strict_spdx'))}`",
         "",
         "## Exit Criteria Summary",
@@ -182,7 +192,7 @@ def render_signoff_markdown(evidence: dict, *, allow_pending: bool = False) -> s
     ]
     for ex in evidence["exits"]:
         badge = "PASS" if ex.get("passed") else "FAIL"
-        detail = str(ex.get("detail", "")).replace("|", "\\|")
+        detail = _scrub_user_path(ex.get("detail", "")).replace("|", "\\|")
         lines.append(f"| {ex.get('number')} | `{ex.get('id')}` | {badge} | {detail} |")
     lines.extend(
         [
@@ -197,6 +207,27 @@ def render_signoff_markdown(evidence: dict, *, allow_pending: bool = False) -> s
     return "\n".join(lines)
 
 
+def _assert_writable_dir(path: Path, label: str) -> None:
+    cur = Path(os.path.normpath(os.path.abspath(str(path))))
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st = os.lstat(cur)
+    except OSError as exc:
+        raise PermissionError(f"Cannot stat {label}: {_scrub_user_path(cur)}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"Refusing non-directory {label}: {_scrub_user_path(cur)}")
+    if (st.st_mode & 0o222) == 0:
+        raise PermissionError(f"Refusing read-only {label}: {_scrub_user_path(cur)}")
+    if hasattr(os, "statvfs"):
+        try:
+            vfs = os.statvfs(cur)
+            if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(f"Refusing read-only filesystem for {label}: {_scrub_user_path(cur)}")
+        except OSError:
+            pass
+
+
 def write_signoff_file(dest: Path | str, content: str) -> Path:
     dest_p = _reject_symlink(dest, "sign-off output")
     try:
@@ -205,6 +236,7 @@ def write_signoff_file(dest: Path | str, content: str) -> Path:
         st = None
     if st is not None and not stat.S_ISREG(st.st_mode):
         raise ValueError(f"Refusing non-regular target for sign-off output: {dest_p}")
+    _assert_writable_dir(dest_p.parent, "sign-off output parent")
     dest_p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _reject_symlink(dest_p.parent, "sign-off output parent")
     flags = (
@@ -219,7 +251,11 @@ def write_signoff_file(dest: Path | str, content: str) -> Path:
     tmp_name = str(dest_p.parent / f".phase7-signoff-{os.getpid()}-{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp_name, flags, 0o600)
     try:
-        os.fchmod(fd, 0o644)
+        try:
+            os.fchmod(fd, 0o644)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+                raise
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
             fh.flush()
@@ -246,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         ev_path = _reject_symlink(args.evidence, "evidence input")
         out_path = _reject_symlink(args.out, "sign-off output")
     except ValueError as exc:
-        print(f"PHASE7-SIGNOFF-ERROR: {exc}", file=sys.stderr)
+        print(f"PHASE7-SIGNOFF-ERROR: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
     try:
@@ -254,10 +290,10 @@ def main(argv: list[str] | None = None) -> int:
         md = render_signoff_markdown(ev, allow_pending=args.allow_pending)
         write_signoff_file(out_path, md)
     except Exception as exc:
-        print(f"PHASE7-SIGNOFF-ERROR: {exc}", file=sys.stderr)
+        print(f"PHASE7-SIGNOFF-ERROR: {_scrub_user_path(exc)}", file=sys.stderr)
         return 1
 
-    print(f"PHASE7-SIGNOFF: wrote {out_path}")
+    print(f"PHASE7-SIGNOFF: wrote {_scrub_user_path(out_path)}")
     return 0
 
 
