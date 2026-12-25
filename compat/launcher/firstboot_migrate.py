@@ -25,6 +25,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import secrets
 import re
 import stat
 import sys
@@ -74,25 +75,38 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _check_not_system_path(path: pathlib.Path, label: str) -> None:
+def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: empty or control-character path")
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
+    p_obj = pathlib.Path(raw)
+    if ".." in p_obj.parts:
+        raise ValueError(f"{label}: refusing parent traversal {raw}")
+    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
+                raise ValueError(f"{label}: refusing system path {raw}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
             break
         try:
-            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return p_obj
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label}: refusing symlink {raw}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise ValueError(f"{label}: refusing special file {raw}")
+    return p_obj
 
 
 def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
@@ -384,12 +398,21 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
         raise ValueError(f"refusing non-regular output path: {out_path}")
 
     out_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
+    tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     data = (json.dumps(handoff, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = os.open(
+        str(tmp),
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+        0o600,
+    )
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, data)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -409,21 +432,30 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Offline Wine prefix & read-only Windows user-data preflight.")
-    ap.add_argument("--windows-profile", type=pathlib.Path, default=None, help="Optional mounted Windows Users/<name> folder (inspected read-only)")
-    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
-    ap.add_argument("--out", type=pathlib.Path, default=None, help="Optional path to write structured JSON handoff (mode 0600)")
+    ap.add_argument("--windows-profile", type=str, default=None, help="Optional mounted Windows Users/<name> folder (inspected read-only)")
+    ap.add_argument("--compat-center", type=str, default=str(DEFAULT_COMPAT_CENTER))
+    ap.add_argument("--out", type=str, default=None, help="Optional path to write structured JSON handoff (mode 0600)")
     ap.add_argument("--json", action="store_true", help="Print JSON handoff to stdout")
     args = ap.parse_args(argv)
 
+    try:
+        win_prof = _check_not_system_path(args.windows_profile, "windows_profile") if args.windows_profile is not None else None
+        cc_path = _check_not_system_path(args.compat_center, "compat_center")
+        out_path = _check_not_system_path(args.out, "handoff_output") if args.out is not None else None
+    except ValueError as exc:
+        print(f"FIRSTBOOT-MIGRATE: FAIL ({exc})", file=sys.stderr)
+        return 2
+
     handoff = build_firstboot_handoff(
-        windows_profile_dir=args.windows_profile,
-        compat_center_path=args.compat_center,
+        windows_profile_dir=win_prof,
+        compat_center_path=cc_path,
     )
-    if args.out is not None:
+    if out_path is not None:
         try:
-            write_handoff_json(handoff, args.out)
-        except ValueError as exc:
+            write_handoff_json(handoff, out_path)
+        except (OSError, ValueError) as exc:
             print(f"FIRSTBOOT-MIGRATE: FAIL ({exc})", file=sys.stderr)
             return 2
 

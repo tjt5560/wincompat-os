@@ -59,16 +59,17 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
+def _check_safe_path_boundary(path: pathlib.Path | str, label: str) -> pathlib.Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: refusing empty or control-character path")
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
+    p_obj = pathlib.Path(raw)
+    if ".." in p_obj.parts:
+        raise ValueError(f"{label}: refusing parent traversal {raw}")
+    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
+                raise ValueError(f"{label}: refusing system path {raw}")
     cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
@@ -79,6 +80,17 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
             continue
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return p_obj
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label}: refusing symlink {raw}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise ValueError(f"{label}: refusing special file {raw}")
+    return p_obj
 
 
 def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_CONF_BYTES) -> str:
@@ -342,15 +354,16 @@ def run_all_checks(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Offline live-USB / first-boot Windows-app readiness verifier.")
-    ap.add_argument("--binfmt", type=pathlib.Path, default=DEFAULT_BINFMT_CONF)
-    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--binfmt", type=str, default=str(DEFAULT_BINFMT_CONF))
+    ap.add_argument("--compat-center", type=str, default=str(DEFAULT_COMPAT_CENTER))
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
     try:
-        _check_safe_path_boundary(args.binfmt, "binfmt")
-        _check_safe_path_boundary(args.compat_center, "compat_center")
-        res = run_all_checks(binfmt_path=args.binfmt, compat_center_path=args.compat_center)
+        binfmt_path = _check_safe_path_boundary(args.binfmt, "binfmt")
+        cc_path = _check_safe_path_boundary(args.compat_center, "compat_center")
+        res = run_all_checks(binfmt_path=binfmt_path, compat_center_path=cc_path)
     except (OSError, ValueError) as exc:
         print(f"live-compat-check: error: {exc}", file=sys.stderr)
         return 2

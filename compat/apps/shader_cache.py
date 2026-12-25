@@ -57,30 +57,40 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
+def _assert_safe_path(path: Path | str, *, allow_missing: bool = False) -> Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ShaderCacheError("empty or control-character path refused")
-    if ".." in path.parts:
-        raise ShaderCacheError(f"refusing parent traversal path: {path}")
-    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ShaderCacheError("empty, whitespace-only, or control-character path refused")
+    p_obj = Path(raw)
+    if ".." in p_obj.parts:
+        raise ShaderCacheError(f"refusing parent traversal path: {raw}")
+    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                raise ShaderCacheError(f"forbidden system path: {path}")
+                raise ShaderCacheError(f"forbidden system path: {raw}")
     cur = Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
             break
         try:
-            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                raise ShaderCacheError(f"refusing symlinked ancestor directory: {anc}")
+            ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
-    if path.is_symlink():
-        raise ShaderCacheError(f"refusing symlink path: {path}")
-    if not allow_missing and not path.exists():
-        raise ShaderCacheError(f"path does not exist: {path}")
-    return path
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ShaderCacheError(f"refusing symlinked ancestor directory: {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ShaderCacheError(f"refusing non-directory ancestor: {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        if not allow_missing:
+            raise ShaderCacheError(f"path does not exist: {raw}")
+        return p_obj
+    if stat.S_ISLNK(st.st_mode):
+        raise ShaderCacheError(f"refusing symlink path: {raw}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise ShaderCacheError(f"refusing special file path: {raw}")
+    return p_obj
 
 
 def _is_within(child: Path, root: Path) -> bool:
@@ -398,7 +408,7 @@ def check_driver_invalidation(
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="WCOS offline shader cache care CLI (P7-35)")
-    ap.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE_ROOT)
+    ap.add_argument("--cache-root", type=str, default=str(DEFAULT_CACHE_ROOT))
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_insp = sub.add_parser("inspect", help="Inspect shader cache usage for one app")
@@ -429,9 +439,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = _build_parser()
     args = ap.parse_args(argv)
     try:
+        args.cache_root = _assert_safe_path(args.cache_root, allow_missing=True)
         if args.cmd == "inspect":
             print(json.dumps(inspect_app_cache(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes), indent=2, sort_keys=True, allow_nan=False))
             return 0

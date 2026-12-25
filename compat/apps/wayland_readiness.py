@@ -101,26 +101,38 @@ def _find_debugfs() -> str | None:
 _MAX_TEXT_BYTES = 4 * 1024 * 1024
 
 
-def _assert_safe_host_path(path: Path, label: str = "path") -> Path:
+def _assert_safe_host_path(path: Path | str, label: str = "path") -> Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: empty or control-character path")
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
+    p_obj = Path(raw)
+    if ".." in p_obj.parts:
+        raise ValueError(f"{label}: refusing parent traversal {raw}")
+    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
-                raise ValueError(f"{label}: refusing system path target: {path}")
+                raise ValueError(f"{label}: refusing system path target: {raw}")
     cur = Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == Path(anc.anchor):
             break
         try:
-            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+            ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
-    return path
+        if stat.S_ISLNK(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return p_obj
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label}: refusing symlink {raw}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise ValueError(f"{label}: refusing special file {raw}")
+    return p_obj
 
 
 def _read_regular_bytes_bounded(path: Path, label: str, max_bytes: int = _MAX_TEXT_BYTES) -> bytes:
@@ -367,11 +379,12 @@ def format_text(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Audit WCOS Wine rootfs for Phase 3 Wayland readiness")
     ap.add_argument(
         "--rootfs",
-        type=Path,
-        default=REPO_ROOT / "kernel" / "boot" / "work" / "rootfs-wine.ext4",
+        type=str,
+        default=str(REPO_ROOT / "kernel" / "boot" / "work" / "rootfs-wine.ext4"),
         help="Path to staged rootfs directory or .ext4 image",
     )
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
@@ -382,7 +395,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     try:
-        report = audit_rootfs(args.rootfs)
+        rootfs_path = _assert_safe_host_path(args.rootfs, "rootfs")
+        report = audit_rootfs(rootfs_path)
     except (FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
         print(f"wayland-readiness: {exc}", file=sys.stderr)
         return 2

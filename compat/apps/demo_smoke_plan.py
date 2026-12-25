@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import pathlib
+import secrets
 import stat
 import sys
 from typing import Any
@@ -143,17 +144,18 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _check_not_system_path(path: pathlib.Path, label: str) -> None:
+def _check_not_system_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: refusing empty or control-character path")
-    if ".." in path.parts:
-        raise ValueError(f"{label}: refusing parent traversal {path}")
-    for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
+    p_obj = pathlib.Path(raw)
+    if ".." in p_obj.parts:
+        raise ValueError(f"{label}: refusing parent traversal {raw}")
+    for cand in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if cand == prefix or cand.startswith(prefix + "/"):
-                raise ValueError(f"{label}: refusing system path {path}")
-    cur = pathlib.Path(os.path.abspath(str(path)))
+                raise ValueError(f"{label}: refusing system path {raw}")
+    cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
             break
@@ -163,6 +165,17 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
             continue
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(ast_st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        return p_obj
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label}: refusing symlink {raw}")
+    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        raise ValueError(f"{label}: refusing special file {raw}")
+    return p_obj
 
 
 def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
@@ -385,11 +398,20 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
     if dest.exists() and dest.is_dir():
         raise ValueError(f"output: path is a directory {dest}")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    fd = os.open(
+        str(tmp),
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+        mode,
+    )
     try:
         os.fchmod(fd, mode)
-        os.write(fd, content.encode("utf-8"))
+        view = memoryview(content.encode("utf-8"))
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -540,32 +562,38 @@ def render_compatibility_list_markdown(
     return "\n".join(lines)
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Generate the 10-minute offline WCOS USB Tester Quickstart.")
-    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("--compat-center", type=str, default=str(DEFAULT_COMPAT_CENTER))
     ap.add_argument("--json", action="store_true", help="Print plan JSON to stdout")
     ap.add_argument("--markdown", action="store_true", help="Print Quickstart Markdown to stdout")
-    ap.add_argument("--out-json", type=pathlib.Path, default=None, help="Write deterministic JSON (0600)")
-    ap.add_argument("--out-md", type=pathlib.Path, default=None, help="Write deterministic Markdown (0600)")
-    ap.add_argument("--write-compat-list", type=pathlib.Path, default=None, help="Write public COMPATIBILITY_LIST.md (0644)")
-    ap.add_argument("--check-compat-list", type=pathlib.Path, default=None, help="Verify COMPATIBILITY_LIST.md matches compat_center.json")
+    ap.add_argument("--out-json", type=str, default=None, help="Write deterministic JSON (0600)")
+    ap.add_argument("--out-md", type=str, default=None, help="Write deterministic Markdown (0600)")
+    ap.add_argument("--write-compat-list", type=str, default=None, help="Write public COMPATIBILITY_LIST.md (0644)")
+    ap.add_argument("--check-compat-list", type=str, default=None, help="Verify COMPATIBILITY_LIST.md matches compat_center.json")
     args = ap.parse_args(argv)
 
     try:
-        plan = build_demo_smoke_plan(compat_center_path=args.compat_center)
+        cc_path = _check_not_system_path(args.compat_center, "compat_center")
+        out_json = _check_not_system_path(args.out_json, "out_json") if args.out_json is not None else None
+        out_md = _check_not_system_path(args.out_md, "out_md") if args.out_md is not None else None
+        write_cl = _check_not_system_path(args.write_compat_list, "write_compat_list") if args.write_compat_list is not None else None
+        check_cl = _check_not_system_path(args.check_compat_list, "check_compat_list") if args.check_compat_list is not None else None
+        plan = build_demo_smoke_plan(compat_center_path=cc_path)
         json_text = json.dumps(plan, indent=2, sort_keys=True, allow_nan=False) + "\n"
         md_text = render_quickstart_markdown(plan)
-        if args.out_json is not None:
-            _atomic_write_text(args.out_json, json_text, mode=0o600)
-        if args.out_md is not None:
-            _atomic_write_text(args.out_md, md_text, mode=0o600)
-        if args.write_compat_list is not None:
-            cl_text = render_compatibility_list_markdown(compat_center_path=args.compat_center)
-            _atomic_write_text(args.write_compat_list, cl_text, mode=0o644)
-        if args.check_compat_list is not None:
-            expected = render_compatibility_list_markdown(compat_center_path=args.compat_center)
-            actual = _read_regular_text_bounded(args.check_compat_list, "compat_list")
+        if out_json is not None:
+            _atomic_write_text(out_json, json_text, mode=0o600)
+        if out_md is not None:
+            _atomic_write_text(out_md, md_text, mode=0o600)
+        if write_cl is not None:
+            cl_text = render_compatibility_list_markdown(compat_center_path=cc_path)
+            _atomic_write_text(write_cl, cl_text, mode=0o644)
+        if check_cl is not None:
+            expected = render_compatibility_list_markdown(compat_center_path=cc_path)
+            actual = _read_regular_text_bounded(check_cl, "compat_list")
             if actual != expected:
-                raise ValueError(f"{args.check_compat_list} is out of sync with {args.compat_center}")
+                raise ValueError(f"{check_cl} is out of sync with {cc_path}")
     except (OSError, ValueError) as exc:
         print(f"demo-smoke-plan: error: {exc}", file=sys.stderr)
         return 2
