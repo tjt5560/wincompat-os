@@ -188,6 +188,68 @@ class PcQueueAndChangeGateBoundaryContractTests(unittest.TestCase):
                     rc, _, err = _run_change_gate(["--head", "HEAD"], root=bad_root)
                     self.assertEqual(rc, 2, err)
 
+    def test_pc_queue_fifo_dir_target_cell_prune_and_change_gate_ancestor_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            # FIFO must fail closed immediately without blocking (O_NONBLOCK + S_ISREG)
+            fifo = base / "pipe.md"
+            os.mkfifo(fifo)
+            rc, _, err = _run_pc_queue(["status", "--queue", str(fifo)])
+            self.assertEqual(rc, 2, err)
+            rc, _, err = _run_pc_queue(["record", "--manifest", str(fifo), "--status", "pass"])
+            self.assertEqual(rc, 2, err)
+            with self.assertRaises(ValueError):
+                pc_queue.sha256_file(fifo)
+
+            # Directory target refusal on _write_atomic_text
+            target_dir = base / "target_dir"
+            target_dir.mkdir()
+            with self.assertRaises(ValueError):
+                pc_queue._write_atomic_text(target_dir, "x", "test")
+
+            # Unsafe --results-dir (traversal / symlink / /proc) refused in record
+            good_m = base / "job-manifest.json"
+            good_m.write_text(
+                json.dumps({"commit": "a" * 40, "short_sha": "a" * 12, "team": "testing", "job": "smoke"}),
+                encoding="utf-8",
+            )
+            sym_res = base / "sym_res"
+            sym_res.symlink_to(target_dir)
+            for bad_rdir in (str(sym_res), str(base / "x" / ".." / "y"), "/proc/self"):
+                rc, _, err = _run_pc_queue(
+                    ["record", "--manifest", str(good_m), "--status", "pass", "--results-dir", bad_rdir]
+                )
+                self.assertEqual(rc, 2, err)
+
+            # sanitize_cell rejects NUL, control chars, and overlong values
+            for bad_cell in ("team\x00bad", "team\x07bell", "x" * (pc_queue.MAX_CELL_LEN + 1)):
+                with self.assertRaises(ValueError):
+                    pc_queue.sanitize_cell(bad_cell, "team")
+
+            # build_prune_command rejects bool days, out-of-range days, traversal, and /proc
+            with self.assertRaises(ValueError):
+                pc_queue.build_prune_command("$HOME/wcos-jobs", days=True)
+            with self.assertRaises(ValueError):
+                pc_queue.build_prune_command("$HOME/wcos-jobs", days=pc_queue.MAX_PRUNE_DAYS + 1)
+            for bad_jdir in ("", "/proc", "/dev/shm", "/tmp/../etc", "bad\x00dir"):
+                with self.assertRaises(ValueError):
+                    pc_queue.build_prune_command(bad_jdir, days=7)
+
+            # check_change_ships_test refuses symlinked ancestor root, non-directory root, and overlong/NUL refs
+            real_parent = base / "real_parent"
+            real_parent.mkdir()
+            (real_parent / "repo").mkdir()
+            sym_parent = base / "sym_parent"
+            sym_parent.symlink_to(real_parent)
+            not_a_dir = base / "plain.txt"
+            not_a_dir.write_text("hi", encoding="utf-8")
+            for bad_root in (str(sym_parent / "repo"), str(not_a_dir)):
+                rc, _, err = _run_change_gate(["--head", "HEAD"], root=bad_root)
+                self.assertEqual(rc, 2, err)
+            for bad_ref in ("a" * (change_gate.MAX_GIT_REF_LEN + 1), "HEAD\x00bad", "HEAD\x1b"):
+                rc, _, err = _run_change_gate(["--head", bad_ref], root=str(REPO_ROOT))
+                self.assertEqual(rc, 2, err)
+
     def test_spdx_py_compile_zero_network_and_zero_shell_true(self) -> None:
         for path, expected_spdx in (
             (PC_QUEUE_PY, "SPDX-License-Identifier: MPL-2.0"),

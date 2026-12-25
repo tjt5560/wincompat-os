@@ -133,8 +133,17 @@ def judge(files: list[tuple[str, str]], messages: str) -> dict:
 FORBIDDEN_SYSTEM_ROOTS = ("/dev", "/proc", "/sys")
 
 
+MAX_GIT_REF_LEN = 256
+
+
 def _validate_git_ref(ref: str, label: str) -> str:
-    if not ref or ref.startswith("-") or ".." in ref or any(ch.isspace() or ord(ch) < 32 for ch in ref):
+    if (
+        not ref
+        or len(ref) > MAX_GIT_REF_LEN
+        or ref.startswith("-")
+        or ".." in ref
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in ref)
+    ):
         raise RuntimeError(f"invalid {label} ref: {ref!r}")
     return ref
 
@@ -154,6 +163,16 @@ def _validate_root(root: str | None) -> str | None:
             raise RuntimeError(f"invalid repo root (/dev|/proc|/sys refused): {root!r}")
     if os.path.islink(root):
         raise RuntimeError(f"invalid repo root (symlink refused): {root!r}")
+    cur = os.path.abspath(root)
+    while True:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        if os.path.islink(parent):
+            raise RuntimeError(f"invalid repo root (symlinked ancestor refused): {parent!r}")
+        cur = parent
+    if not os.path.isdir(root):
+        raise RuntimeError(f"invalid repo root (not a directory): {root!r}")
     return root
 
 
@@ -206,7 +225,7 @@ def main(argv: list[str] | None = None, root: str | None = None) -> int:
     failed = [r for r in results if r["status"] == "fail"]
     if a.json:
         print(json.dumps({"base": base, "head": head, "results": results,
-                          "overall": "fail" if failed else "pass"}, indent=2))
+                          "overall": "fail" if failed else "pass"}, indent=2, allow_nan=False))
     elif not a.quiet or failed:
         for r in results:
             print(f"{r['status'].upper():<4} {r['commit']:<16} {r['subject']}  -- {r['why']}")

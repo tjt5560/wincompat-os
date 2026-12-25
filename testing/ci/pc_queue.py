@@ -34,6 +34,8 @@ HEADER_PREFIX = "| Team | Job | Est. minutes | Start (America/Toronto) |"
 SEP_PREFIX = "|---|---|---|---|"
 FORBIDDEN_SYSTEM_ROOTS = ("/dev", "/proc", "/sys")
 MAX_TEXT_BYTES = 1 << 20  # 1 MiB cap for queue and manifest files
+MAX_CELL_LEN = 256
+MAX_PRUNE_DAYS = 3650
 
 
 def _is_forbidden_system_path(raw: str) -> bool:
@@ -42,7 +44,7 @@ def _is_forbidden_system_path(raw: str) -> bool:
 
 
 def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
-    raw = str(path)
+    raw = os.fspath(path)
     if not raw or "\x00" in raw:
         raise ValueError(f"invalid {label}: empty or NUL path")
     p = pathlib.Path(raw)
@@ -66,12 +68,14 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
 
 def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MAX_TEXT_BYTES) -> str:
     p = _assert_safe_path(path, label)
-    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(str(p), flags)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise ValueError(f"invalid {label}: symlink refused ({p})") from exc
+        if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(f"invalid {label}: non-regular file or FIFO refused ({p})") from exc
         raise
     try:
         st = os.fstat(fd)
@@ -92,13 +96,15 @@ def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MA
 
 def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: int = 0o600) -> None:
     p = _assert_safe_path(path, label)
+    if p.exists() and p.is_dir():
+        raise ValueError(f"invalid {label}: target is a directory ({p})")
     fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp, mode)
         os.replace(tmp, p)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
@@ -134,8 +140,11 @@ def queue_lock(qpath):
     lock_path = pathlib.Path(tempfile.gettempdir()) / f"wcos-pc-queue-{key}.lock"
     if lock_path.is_symlink():
         raise ValueError(f"invalid queue lock: symlink refused ({lock_path})")
-    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(str(lock_path), flags, 0o600)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError(f"invalid queue lock: not a regular file ({lock_path})")
     with os.fdopen(fd, "a+") as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
@@ -195,9 +204,13 @@ def parse_queue_table(text):
 
 
 def sanitize_cell(value, field):
+    if not isinstance(value, str):
+        raise ValueError(f"invalid {field}: must be a string")
     v = value.strip()
-    if not v or "|" in v or "\n" in v or "\r" in v:
-        raise ValueError(f"invalid {field}: must be non-empty and contain no '|' or newlines")
+    if not v or "|" in v or any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+        raise ValueError(f"invalid {field}: must be non-empty and contain no '|' or control characters")
+    if len(v) > MAX_CELL_LEN:
+        raise ValueError(f"invalid {field}: exceeds {MAX_CELL_LEN} characters")
     return v
 
 
@@ -213,7 +226,7 @@ def cmd_status(args):
         "can_start": not rows,
     }
     if args.json:
-        print(json.dumps(data, indent=2))
+        print(json.dumps(data, indent=2, allow_nan=False))
     else:
         print(f"pc-queue: now={data['now_et']}")
         if not rows:
@@ -282,11 +295,29 @@ def cmd_release(args):
 
 
 def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    p = _assert_safe_path(path, "bundle")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"invalid bundle: symlink refused ({p})") from exc
+        if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(f"invalid bundle: non-regular file or FIFO refused ({p})") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"invalid bundle: not a regular file ({p})")
+        h = hashlib.sha256()
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def cmd_prepare(args):
@@ -294,7 +325,7 @@ def cmd_prepare(args):
     team = sanitize_cell(args.team, "team").lower()
     job = sanitize_cell(args.job, "job")
     now = parse_now(args.now)
-    if not args.rev or args.rev.startswith("-") or any(c.isspace() for c in args.rev):
+    if not args.rev or args.rev.startswith("-") or ".." in args.rev or any(c.isspace() or ord(c) < 32 for c in args.rev):
         print(f"pc-queue: invalid revision {args.rev!r}", file=sys.stderr)
         return 2
 
@@ -309,7 +340,7 @@ def cmd_prepare(args):
     s12 = sha[:12]
 
     out_dir = _assert_safe_path(args.out_dir, "out-dir") if args.out_dir else (repo / "testing" / "results" / "pc-jobs" / s12)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not args.out_dir:
         ig = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", str(out_dir / "x")])
         if ig.returncode != 0:
@@ -347,7 +378,7 @@ def cmd_prepare(args):
         "stage_dir": stage_dir,
     }
     manifest_path = out_dir / "job-manifest.json"
-    _write_atomic_text(manifest_path, json.dumps(manifest, indent=2) + "\n", "manifest", mode=0o600)
+    _write_atomic_text(manifest_path, json.dumps(manifest, indent=2, allow_nan=False) + "\n", "manifest", mode=0o600)
 
     print(f"pc-queue: prepared bundle {bundle} ({manifest['bundle_bytes']} bytes) for {sha}")
     print(f"pc-queue: manifest {manifest_path}")
@@ -381,9 +412,11 @@ def cmd_record(args):
     ):
         print(f"pc-queue: manifest lacks required string fields ('commit'/'short_sha'/'team'/'job'): {mpath}", file=sys.stderr)
         return 2
-    if args.results_dir and not pathlib.Path(args.results_dir).is_dir():
-        # Warning only: results are sometimes copied back after record runs, so keep exit codes unchanged.
-        print(f"pc-queue: warning: results dir not found: {args.results_dir}", file=sys.stderr)
+    if args.results_dir:
+        rdir = _assert_safe_path(args.results_dir, "results-dir")
+        if not rdir.is_dir():
+            # Warning only: results are sometimes copied back after record runs, so keep exit codes unchanged.
+            print(f"pc-queue: warning: results dir not found: {args.results_dir}", file=sys.stderr)
     commit = manifest["commit"]
     if args.commit and args.commit != commit:
         print(f"pc-queue: commit mismatch: --commit {args.commit} != manifest {commit}", file=sys.stderr)
@@ -402,14 +435,18 @@ def cmd_record(args):
         "bundle_sha256": manifest.get("bundle_sha256"),
     }
     rpath = mpath.parent / "result.json"
-    _write_atomic_text(rpath, json.dumps(rec, indent=2) + "\n", "result", mode=0o600)
+    _write_atomic_text(rpath, json.dumps(rec, indent=2, allow_nan=False) + "\n", "result", mode=0o600)
     print(f"pc-queue: recorded {args.status.upper()} for {commit} -> {rpath}")
     return 0
 
 
 def build_prune_command(jobs_dir, days=7, apply=False):
-    if days < 1:
-        raise ValueError("days must be >= 1")
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > MAX_PRUNE_DAYS:
+        raise ValueError(f"days must be an integer between 1 and {MAX_PRUNE_DAYS}")
+    if not isinstance(jobs_dir, str) or not jobs_dir.strip() or any(ord(ch) < 32 for ch in jobs_dir):
+        raise ValueError("invalid jobs_dir: empty or control characters refused")
+    if ".." in jobs_dir.replace("\\", "/").split("/") or _is_forbidden_system_path(jobs_dir):
+        raise ValueError(f"invalid jobs_dir: unsafe path refused ({jobs_dir!r})")
     base = (
         f"find {shlex.quote(jobs_dir)} -mindepth 1 -maxdepth 1 -type d "
         f"! -name 'ci-local-cache' -mtime +{days}"

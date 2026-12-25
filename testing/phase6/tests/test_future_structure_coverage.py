@@ -343,6 +343,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
             "testing.hypothesis-phase45-and-shell-quiet-boundary-contract-unit",
             "compat.fetch-overlay-watch-and-desktop-npp-boundary-contract-unit",
             "security.permissions-archive-syscheck-and-preflight-boundary-contract-unit",
+            "kernel.preview-scripts-boundary-contract-unit",
+            "shell.json-palette-shortcuts-and-start-boundary-contract-unit",
         "shell.native.audio-mixer-night-light-privacy-tray-and-quick-settings-parity-contract-unit",
         "shell.native.productivity-tools-privacy-and-a11y-parity-contract-unit",
         "kernel.systemd-image.ab-slot-and-rollback-state-machine-parity-contract-unit",

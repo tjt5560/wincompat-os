@@ -4815,3 +4815,23 @@ forbid_stdout = ["FAILED", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only Kernel preview scripts (package-vm-preview.sh, verify-preview-release.sh, generate-release-notes.sh, run-wcos-vm.sh) boundary contract tests (kernel/preview/tests/test_preview_scripts_boundary_contract.py).
+[[test]]
+name = "kernel.preview-scripts-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/preview/tests/test_preview_scripts_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Shell json.rs, palette.rs, shortcuts.rs, and start.rs boundary contract tests (shell/native/tests/test_json_palette_shortcuts_and_start_boundary_contract.py).
+[[test]]
+name = "shell.json-palette-shortcuts-and-start-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_json_palette_shortcuts_and_start_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
