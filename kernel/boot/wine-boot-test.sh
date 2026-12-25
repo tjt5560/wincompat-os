@@ -8,14 +8,22 @@
 # Usage: wine-boot-test.sh [kernel]
 # Env:   WINE_IMG (default work/rootfs-wine.ext4), QEMU_TIMEOUT (default 3000 s), QEMU_MEM (3G),
 #        QEMU_SMP (4), QEMU_ACCEL (default: kvm if /dev/kvm writable else tcg)
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -38,6 +46,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -81,7 +93,11 @@ if [ "$#" -eq 1 ]; then
 else
   K="$WORK/bzImage-wcos"
 fi
-IMG="${WINE_IMG:-$WORK/rootfs-wine.ext4}"
+if [ "${WINE_IMG+set}" = "set" ]; then
+  IMG="$WINE_IMG"
+else
+  IMG="$WORK/rootfs-wine.ext4"
+fi
 _reject_unsafe_path "WINE_IMG" "$IMG"
 if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
   echo "error: refusing non-regular WINE_IMG: $IMG" >&2
@@ -127,19 +143,19 @@ truncate -s 0 "$WORK/results.tar"; truncate -s 64M "$WORK/results.tar"
 if [ -n "${QEMU_ACCEL:-}" ]; then ACCEL="$QEMU_ACCEL"; else ACCEL="tcg"; [ -w /dev/kvm ] && ACCEL="kvm"; fi
 echo "booting $K + $IMG (accel=$ACCEL)"
 start=$(date +%s)
+rc=0
 timeout "${QEMU_TIMEOUT:-3000}" qemu-system-x86_64 -machine q35,accel="$ACCEL" -cpu "${QEMU_CPU:-max}" \
   -smp "${QEMU_SMP:-4}" -m "${QEMU_MEM:-3G}" -nographic -no-reboot -snapshot \
   -kernel "$K" \
   -drive file="$IMG",format=raw,if=virtio \
   -drive file="$WORK/results.tar",format=raw,if=virtio,snapshot=off \
   -append "console=ttyS0 root=/dev/vda rw rootfstype=ext4 init=/sbin/wcos-guest-init panic=-1 loglevel=4 ${WCOS_APPEND:-}" \
-  > "$LOG" 2>&1 < /dev/null
-rc=$?
+  > "$LOG" 2>&1 < /dev/null || rc=$?
 secs=$(( $(date +%s) - start ))
-tar -xf "$WORK/results.tar" -C "$OUT" 2>/dev/null
+tar -xf "$WORK/results.tar" -C "$OUT" 2>/dev/null || true
 echo "qemu exit=$rc after ${secs}s; log: $LOG; results: $OUT"
 head -c 16777216 "$LOG" | tr -d '\r' > "$CLEAN"
-grep -aE "WCOS-(GUEST|WINE)|PHASE1-|^  \|" "$CLEAN"
+grep -aE "WCOS-(GUEST|WINE)|PHASE1-|^  \|" "$CLEAN" || true
 pass=0; fail=0
 expect() { if grep -aq "$1" "$CLEAN"; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 expect "WCOS-GUEST: kernel 7.3.9-wcos"

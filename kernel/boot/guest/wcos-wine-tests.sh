@@ -7,13 +7,23 @@
 # Kernel command line knobs: wcos.minfree=<MB> (free space needed on /, default 1024).
 # Run as the unprivileged app account (wcos-guest-init starts this script as wcos-app, uid 1001,
 # HOME=/var/lib/wcos-app). The prefix lives in HOME and is owned by that account.
+set -u
+IFS='
+	'
+umask 077
 
 _reject_unsafe_path() {
   _rp_label="$1"; _rp_p="$2"
-  if [ -z "$_rp_p" ]; then
+  if [ -z "$(printf '%s' "$_rp_p" | tr -d '[:space:]')" ]; then
     echo "error: ${_rp_label} path must not be empty" >&2
     exit 2
   fi
+  case "$_rp_p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${_rp_label}: $_rp_p" >&2
+      exit 2
+      ;;
+  esac
   case "$_rp_p" in
     *".."*)
       _rp_old_ifs="$IFS"
@@ -36,6 +46,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$_rp_p" ]; then
     echo "error: refusing symlink in ${_rp_label}: $_rp_p" >&2
+    exit 2
+  fi
+  if [ -e "$_rp_p" ] && [ ! -f "$_rp_p" ] && [ ! -d "$_rp_p" ]; then
+    echo "error: refusing special file in ${_rp_label}: $_rp_p" >&2
     exit 2
   fi
   _rp_cur="$_rp_p"
@@ -70,7 +84,9 @@ case "${WCOS_NO_WINE_TEMPLATE:-0}" in
   0|1) ;;
   *) echo "error: WCOS_NO_WINE_TEMPLATE must be 0 or 1" >&2; exit 2 ;;
 esac
-export HOME="${HOME:-/var/lib/wcos-app}"; export WINEPREFIX="${WINEPREFIX:-$HOME/.wine}"
+if [ "${HOME+set}" != "set" ]; then HOME=/var/lib/wcos-app; fi
+if [ "${WINEPREFIX+set}" != "set" ]; then WINEPREFIX="$HOME/.wine"; fi
+export HOME WINEPREFIX
 _reject_unsafe_path "HOME" "$HOME"
 _reject_unsafe_path "WINEPREFIX" "$WINEPREFIX"
 if [ -n "${WCOS_WINE_TEMPLATE:-}" ]; then
@@ -650,7 +666,7 @@ endobj"
 endobj'
       xo=$(wc -c < "$f" | tr -d ' ')
       { printf 'xref\n0 6\n0000000000 65535 f \n'
-        for o in $offs; do printf '%010d 00000 n \n' "$o"; done
+        _old_ifs="$IFS"; IFS=' '; for o in $offs; do printf '%010d 00000 n \n' "$o"; done; IFS="$_old_ifs"
         printf 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' "$xo"; } >> "$f"
     }
     mkpdf "$SPDF"

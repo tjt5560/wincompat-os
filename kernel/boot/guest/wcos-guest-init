@@ -1,39 +1,120 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # PID 1 for the WCOS Wine guest (booted with init=/sbin/wcos-guest-init). Root does the mounts and
 # the device/results setup, then runs the Wine test script as the unprivileged app account
 # wcos-app (uid/gid 1001, home /var/lib/wcos-app, prefix /var/lib/wcos-app/.wine), copies results
 # to the second virtio disk as a tar stream and powers off.
+set -eu
+IFS='
+	'
+umask 077
+
+_reject_unsafe_path() {
+  _rp_label="$1"; _rp_p="$2"
+  if [ -z "$(printf '%s' "$_rp_p" | tr -d '[:space:]')" ]; then
+    echo "error: ${_rp_label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$_rp_p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${_rp_label}: $_rp_p" >&2
+      exit 2
+      ;;
+  esac
+  case "$_rp_p" in
+    *".."*)
+      _rp_old_ifs="$IFS"
+      IFS='/'
+      for _rp_comp in $_rp_p; do
+        if [ "$_rp_comp" = ".." ]; then
+          IFS="$_rp_old_ifs"
+          echo "error: refusing '..' traversal in ${_rp_label}: $_rp_p" >&2
+          exit 2
+        fi
+      done
+      IFS="$_rp_old_ifs"
+      ;;
+  esac
+  case "$_rp_p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${_rp_label}: $_rp_p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$_rp_p" ]; then
+    echo "error: refusing symlink in ${_rp_label}: $_rp_p" >&2
+    exit 2
+  fi
+  if [ -e "$_rp_p" ] && [ ! -f "$_rp_p" ] && [ ! -d "$_rp_p" ]; then
+    echo "error: refusing special file in ${_rp_label}: $_rp_p" >&2
+    exit 2
+  fi
+  _rp_cur="$_rp_p"
+  while :; do
+    _rp_parent="$(dirname -- "$_rp_cur")"
+    if [ "$_rp_parent" = "$_rp_cur" ] || [ "$_rp_parent" = "." ] || [ "$_rp_parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$_rp_parent" ]; then
+      echo "error: refusing symlinked ancestor in ${_rp_label}: $_rp_parent" >&2
+      exit 2
+    fi
+    _rp_cur="$_rp_parent"
+  done
+  _rp_check_dir="$(dirname -- "$_rp_p")"
+  if [ -d "$_rp_check_dir" ] && command -v realpath >/dev/null 2>&1; then
+    _rp_res="$(realpath -m -- "$_rp_p" 2>/dev/null || true)"
+    case "$_rp_res" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${_rp_label}: $_rp_res" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
+if [ "$#" -gt 0 ]; then
+  echo "usage: wcos-guest-init" >&2
+  exit 2
+fi
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-APP_USER=wcos-app; APP_HOME=/var/lib/wcos-app
-mount -t proc proc /proc
-mount -t sysfs sys /sys
-mount -t devtmpfs dev /dev 2>/dev/null
+APP_USER=wcos-app
+if [ "${WCOS_APP_HOME+set}" = "set" ]; then
+  APP_HOME="$WCOS_APP_HOME"
+else
+  APP_HOME=/var/lib/wcos-app
+fi
+_reject_unsafe_path "APP_HOME" "$APP_HOME"
+mount -t proc proc /proc || true
+mount -t sysfs sys /sys || true
+mount -t devtmpfs dev /dev 2>/dev/null || true
 mkdir -p /dev/pts /dev/shm
-mount -t devpts devpts /dev/pts
-mount -t tmpfs tmpfs /dev/shm
-mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /run
-mount -o remount,rw / 2>/dev/null
-hostname wcos
+mount -t devpts devpts /dev/pts || true
+mount -t tmpfs tmpfs /dev/shm || true
+mount -t tmpfs tmpfs /tmp || true
+mount -t tmpfs tmpfs /run || true
+mount -o remount,rw / 2>/dev/null || true
+hostname wcos || true
 echo "WCOS-GUEST: kernel $(uname -r), $(nproc) cpus, $(awk '/MemTotal/{print int($2/1024)" MB"}' /proc/meminfo)"
 [ -e /dev/ntsync ] && echo "WCOS-GUEST: /dev/ntsync present" || echo "WCOS-GUEST: /dev/ntsync absent"
-if grep -q wcos.diag=1 /proc/cmdline; then sh /opt/wcos/wcos-diag.sh 2>&1 | tee /results/diag.log; else
+if grep -q wcos.diag=1 /proc/cmdline; then
+  sh /opt/wcos/wcos-diag.sh 2>&1 | tee /results/diag.log || true
+else
   # Root-only setup for the unprivileged run: results dir, X socket dir, ntsync access, binfmt_misc.
-  chown "$APP_USER:$APP_USER" /results "$APP_HOME" 2>/dev/null
+  chown "$APP_USER:$APP_USER" /results "$APP_HOME" 2>/dev/null || true
   install -d -m 1777 /tmp/.X11-unix
-  [ -e /dev/ntsync ] && chgrp "$APP_USER" /dev/ntsync && chmod g+rw /dev/ntsync
+  [ -e /dev/ntsync ] && chgrp "$APP_USER" /dev/ntsync && chmod g+rw /dev/ntsync || true
   BMDIR=/proc/sys/fs/binfmt_misc
-  [ -e $BMDIR/register ] || mount -t binfmt_misc binfmt_misc $BMDIR 2>/dev/null
+  [ -e "$BMDIR/register" ] || mount -t binfmt_misc binfmt_misc "$BMDIR" 2>/dev/null || true
   # binfmt_misc control files are root-only. Serve the test's few registrations and toggles over a
   # FIFO pair owned by the app account; anything not on this exact list is refused (rc 1).
-  mkdir -p /run/wcos && mkfifo -m 0600 /run/wcos/bm.req /run/wcos/bm.ack
+  mkdir -p /run/wcos && chmod 0755 /run/wcos && mkfifo -m 0600 /run/wcos/bm.req /run/wcos/bm.ack
   chown "$APP_USER:$APP_USER" /run/wcos/bm.req /run/wcos/bm.ack
   (
     while :; do
       read -r f v < /run/wcos/bm.req || continue
       case "$f $v" in
-        "register :wcos-pe:M::MZ::/tmp/bin/wcos-binfmt-stub:"|"register :wine:M::MZ::/usr/bin/wine:"|\
-        "wine 0"|"wine 1"|"wcos-pe -1")
+        "register :wcos-pe:M::MZ::/tmp/bin/wcos-binfmt-stub:"|"register :wine:M::MZ::/usr/bin/wine:"|        "wine 0"|"wine 1"|"wcos-pe -1")
           if echo "$v" > "$BMDIR/$f" 2>/dev/null; then rc=0; else rc=1; fi ;;
         *) rc=1 ;;
       esac
@@ -41,16 +122,14 @@ if grep -q wcos.diag=1 /proc/cmdline; then sh /opt/wcos/wcos-diag.sh 2>&1 | tee 
     done
   ) &
   BMPID=$!
-  echo "WCOS-GUEST: running the Wine checks as $APP_USER (uid $(id -u $APP_USER))"
-  env -i PATH="$PATH" HOME="$APP_HOME" USER="$APP_USER" LOGNAME="$APP_USER" LANG=C.UTF-8 \
-    setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups \
-    sh /opt/wcos/wcos-wine-tests.sh 2>&1 | tee /results/console.log
-  kill "$BMPID" 2>/dev/null
+  echo "WCOS-GUEST: running the Wine checks as $APP_USER (uid $(id -u "$APP_USER"))"
+  env -i PATH="$PATH" HOME="$APP_HOME" USER="$APP_USER" LOGNAME="$APP_USER" LANG=C.UTF-8     setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups     sh /opt/wcos/wcos-wine-tests.sh 2>&1 | tee /results/console.log || true
+  kill "$BMPID" 2>/dev/null || true
 fi
 if [ -b /dev/vdb ]; then
-  tar -C /results -cf /dev/vdb . && echo "WCOS-GUEST: results written to /dev/vdb"
+  tar -C /results -cf /dev/vdb . && echo "WCOS-GUEST: results written to /dev/vdb" || true
 fi
 sync
 echo "WCOS-GUEST: powering off"
-poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger
+poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger || true
 sleep 30

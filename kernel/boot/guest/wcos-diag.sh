@@ -1,13 +1,23 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # Diagnostics for Wine bring-up (selected with kernel parameter wcos.diag=1).
+set -eu
+IFS='
+	'
+umask 077
 
 _reject_unsafe_path() {
   _rp_label="$1"; _rp_p="$2"
-  if [ -z "$_rp_p" ]; then
+  if [ -z "$(printf '%s' "$_rp_p" | tr -d '[:space:]')" ]; then
     echo "error: ${_rp_label} path must not be empty" >&2
     exit 2
   fi
+  case "$_rp_p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${_rp_label}: $_rp_p" >&2
+      exit 2
+      ;;
+  esac
   case "$_rp_p" in
     *".."*)
       _rp_old_ifs="$IFS"
@@ -30,6 +40,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$_rp_p" ]; then
     echo "error: refusing symlink in ${_rp_label}: $_rp_p" >&2
+    exit 2
+  fi
+  if [ -e "$_rp_p" ] && [ ! -f "$_rp_p" ] && [ ! -d "$_rp_p" ]; then
+    echo "error: refusing special file in ${_rp_label}: $_rp_p" >&2
     exit 2
   fi
   _rp_cur="$_rp_p"
@@ -68,8 +82,8 @@ _reject_unsafe_path "WINEPREFIX" "$WINEPREFIX"
 echo "WCOS-DIAG: start"
 echo "cpu flags: $(head -c 65536 /proc/cpuinfo | grep -o -w -E 'la57|lm|pku|umip' | sort | uniq -c | tr '\n' ' ')"
 echo "mmap_min_addr=$(head -c 256 /proc/sys/vm/mmap_min_addr) vsyscall32=$(head -c 256 /proc/sys/abi/vsyscall32 2>&1)"
-echo "--- wine64 --version"; /usr/lib/wine/wine64 --version 2>&1
-echo "--- wine (32-bit loader) --version"; /usr/lib/wine/wine --version 2>&1
-echo "--- 32-bit loader debug"; WINEDEBUG=+loaddll,+module,+virtual /usr/lib/wine/wine --version 2>&1 | head -40
+echo "--- wine64 --version"; /usr/lib/wine/wine64 --version 2>&1 || true
+echo "--- wine (32-bit loader) --version"; /usr/lib/wine/wine --version 2>&1 || true
+echo "--- 32-bit loader debug"; WINEDEBUG=+loaddll,+module,+virtual /usr/lib/wine/wine --version 2>&1 | head -40 || true
 echo "--- 32-bit maps of a sleeping process"; /usr/lib/wine/wine /nonexistent >/dev/null 2>&1 &
 echo "WCOS-DIAG: end"
