@@ -22,7 +22,7 @@ static int valid_exe_name(const wchar_t *s)
     for (; s[len]; len++) {
         wchar_t ch = s[len];
         if (len >= WCOS_HUNG_MAX_NAME) return 0;
-        if (ch < 0x20 || ch == 0x7f || ch == L'\\' || ch == L'/') return 0;
+        if (ch < 0x20 || ch == 0x7f || ch == L'\\' || ch == L'/' || ch == L':') return 0;
     }
     if (wcscmp(s, L".") == 0 || wcscmp(s, L"..") == 0) return 0;
     return 1;
@@ -60,7 +60,9 @@ static BOOL CALLBACK look(HWND window, LPARAM unused)
 int wmain(int argc, wchar_t **argv)
 {
     if (!argv) return 2;
-    if (argc != 2 || !valid_exe_name(argv[1])) return 2;
+    if (argc != 2 || !argv[1] || !valid_exe_name(argv[1])) return 2;
+    hung = 0;
+    fine = 0;
     wanted = argv[1];
     if (!EnumWindows(look, 0)) return 1;
     puts(hung && !fine ? "wcos-hung: hung" : fine && !hung ? "wcos-hung: responding" : "wcos-hung: unknown");

@@ -17,23 +17,34 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DEST="${WCOS_APPS_DIR:-$ROOT/kernel/boot/work/apps}"
 CACHE="${WCOS_APPS_CACHE:-$ROOT/kernel/boot/work/app-cache}"
 
+scrub_path() {
+  printf '%s' "$1" | sed -E 's#/(home|run/media|media)/[^/[:space:]]+#/<user-dir>#g'
+}
+
 check_safe_dir() {
-  local label="$1" p="$2" cur
+  local label="$1" p="$2" cur sp perm
+  sp="$(scrub_path "$p")"
   [ -n "$p" ] || { echo "fetch-apps: $label: empty path" >&2; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "fetch-apps: $label: refusing control characters" >&2; exit 2;; esac
-  case "/$p/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $p" >&2; exit 2;; esac
+  case "/$p/" in */../*) echo "fetch-apps: $label: refusing parent traversal: $sp" >&2; exit 2;; esac
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "fetch-apps: $label: refusing system path: $p" >&2; exit 2;;
+        echo "fetch-apps: $label: refusing system path: $sp" >&2; exit 2;;
     esac
   done
-  [ ! -L "$p" ] || { echo "fetch-apps: $label: refusing symlink: $p" >&2; exit 2; }
-  [ ! -e "$p" ] || [ -d "$p" ] || { echo "fetch-apps: $label: refusing non-directory path: $p" >&2; exit 2; }
+  [ ! -L "$p" ] || { echo "fetch-apps: $label: refusing symlink: $sp" >&2; exit 2; }
+  [ ! -e "$p" ] || [ -d "$p" ] || { echo "fetch-apps: $label: refusing non-directory path: $sp" >&2; exit 2; }
+  if [ -d "$p" ]; then
+    perm="$(stat -c %a -- "$p" 2>/dev/null || echo 0)"
+    if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$p" ]; then
+      echo "fetch-apps: $label: refusing read-only directory: $sp" >&2; exit 2
+    fi
+  fi
   cur="$p"
   while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
     cur="$(dirname -- "$cur")"
-    [ ! -L "$cur" ] || { echo "fetch-apps: $label: refusing symlinked ancestor: $cur" >&2; exit 2; }
+    [ ! -L "$cur" ] || { echo "fetch-apps: $label: refusing symlinked ancestor: $(scrub_path "$cur")" >&2; exit 2; }
   done
 }
 
@@ -41,7 +52,7 @@ check_safe_dir "WCOS_APPS_DIR" "$DEST"
 check_safe_dir "WCOS_APPS_CACHE" "$CACHE"
 mkdir -p "$DEST" "$CACHE"
 python3 - "$ROOT" "$DEST" "$CACHE" <<'PY'
-import hashlib, io, os, pathlib, shutil, stat, subprocess, sys, tarfile, tempfile, tomllib, zipfile
+import errno, hashlib, io, os, pathlib, shutil, stat, subprocess, sys, tarfile, tempfile, tomllib, zipfile
 
 _FORBIDDEN_SYS = ("/dev", "/proc", "/sys")
 _MAX_META_BYTES = 4 * 1024 * 1024
@@ -107,10 +118,25 @@ def _atomic_write_bytes(p: pathlib.Path, data: bytes, mode: int = 0o644) -> None
             raise SystemExit(f"BAD  output: refusing non-regular target {p}")
     except FileNotFoundError:
         pass
-    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.parent.exists():
+        try:
+            if os.statvfs(str(p.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(p.parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(p.parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(p.parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(p.parent))
+    else:
+        p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()

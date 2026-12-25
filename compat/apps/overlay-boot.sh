@@ -28,25 +28,40 @@ case "$KIND" in suite|probe) ;; *) echo "bad --kind $KIND" >&2; exit 64;; esac
 
 MAX_LOG_BYTES=$((32 * 1024 * 1024))
 
+scrub_path() {
+  printf '%s' "$1" | sed -E 's#/(home|run/media|media)/[^/[:space:]]+#/<user-dir>#g'
+}
+
 check_safe_path() {  # LABEL PATH MODE(file|newdir)
-  local label="$1" p="$2" mode="$3" cur sz
+  local label="$1" p="$2" mode="$3" cur sp par perm
+  sp="$(scrub_path "$p")"
   [ -n "$p" ] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
   case "$p" in *[[:cntrl:]]*) echo "OVERLAY-BOOT: INVALID control characters in $label"; exit 2;; esac
-  case "/$p/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $p"; exit 2;; esac
+  case "/$p/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $sp"; exit 2;; esac
   for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "OVERLAY-BOOT: INVALID system path in $label: $p"; exit 2;;
+        echo "OVERLAY-BOOT: INVALID system path in $label: $sp"; exit 2;;
     esac
   done
-  [ ! -L "$p" ] || { echo "OVERLAY-BOOT: INVALID symlink in $label: $p"; exit 2; }
+  [ ! -L "$p" ] || { echo "OVERLAY-BOOT: INVALID symlink in $label: $sp"; exit 2; }
   cur="$p"
   while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
     cur="$(dirname -- "$cur")"
-    [ ! -L "$cur" ] || { echo "OVERLAY-BOOT: INVALID symlinked ancestor in $label: $cur"; exit 2; }
+    [ ! -L "$cur" ] || { echo "OVERLAY-BOOT: INVALID symlinked ancestor in $label: $(scrub_path "$cur")"; exit 2; }
   done
   if [ "$mode" = file ]; then
-    [ -f "$p" ] && [ ! -p "$p" ] && [ ! -S "$p" ] && [ ! -c "$p" ] && [ ! -b "$p" ] && [ ! -d "$p" ] || { echo "OVERLAY-BOOT: INVALID non-regular $label: $p"; exit 2; }
+    [ -f "$p" ] && [ ! -p "$p" ] && [ ! -S "$p" ] && [ ! -c "$p" ] && [ ! -b "$p" ] && [ ! -d "$p" ] || { echo "OVERLAY-BOOT: INVALID non-regular $label: $sp"; exit 2; }
+    perm="$(stat -c %a -- "$p" 2>/dev/null || echo 0)"
+    [ $(( 8#$perm & 0444 )) -ne 0 ] && [ -r "$p" ] || { echo "OVERLAY-BOOT: INVALID unreadable $label: $sp"; exit 2; }
+  elif [ "$mode" = newdir ]; then
+    par="$(dirname -- "$p")"
+    if [ -d "$par" ]; then
+      perm="$(stat -c %a -- "$par" 2>/dev/null || echo 0)"
+      if [ $(( 8#$perm & 0222 )) -eq 0 ] || [ ! -w "$par" ]; then
+        echo "OVERLAY-BOOT: INVALID read-only parent for $label: $(scrub_path "$par")"; exit 2
+      fi
+    fi
   fi
 }
 

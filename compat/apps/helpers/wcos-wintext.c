@@ -145,6 +145,7 @@ static void put_utf8(const char *label, const wchar_t *w)
  * control bytes are escaped as \xNN. */
 static void put_bytes(const char *label, const unsigned char *s)
 {
+    if (!s) s = (const unsigned char *)"";
     printf("WINTEXT %s=", label);
     for (; *s; s++) {
         if (*s == '\r') continue;
@@ -405,11 +406,20 @@ int wmain(int argc, wchar_t **argv)
     wchar_t buf[512];
     printf("WINTEXT found=1\n");
     GetWindowThreadProcessId(g_found, &g_main_pid);
-    GetWindowTextW(g_found, buf, 512); put_utf8("title", buf);
-    GetClassNameW(g_found, buf, 512); put_utf8("class", buf);
+    buf[0] = L'\0';
+    if (GetWindowTextW(g_found, buf, 512) <= 0) buf[0] = L'\0';
+    buf[511] = L'\0';
+    put_utf8("title", buf);
+    buf[0] = L'\0';
+    if (GetClassNameW(g_found, buf, 512) <= 0) buf[0] = L'\0';
+    buf[511] = L'\0';
+    put_utf8("class", buf);
     EnumChildWindows(g_found, child_cb, 0);
     if (g_sci) {
-        GetClassNameW(g_sci, buf, 128); put_utf8("sci_class", buf);
+        buf[0] = L'\0';
+        if (GetClassNameW(g_sci, buf, 128) <= 0) buf[0] = L'\0';
+        buf[127] = L'\0';
+        put_utf8("sci_class", buf);
         printf("WINTEXT sci_count=%d sci_hwnd=%p sci_area=%lld\n", g_sci_count, (void *)g_sci, g_sci_area);
         printf("WINTEXT sci_encoding=%lld\n", (long long)SendMessageW(g_sci, 2137 /* SCI_GETCODEPAGE */, 0, 0));
         read_sci("scintilla");
