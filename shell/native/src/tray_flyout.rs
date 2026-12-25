@@ -376,7 +376,7 @@ impl TrayFlyout {
             .and_then(|s| display.monitor_at_surface(&s))
             .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>())?;
         let g = mon.geometry();
-        Some((g.width(), g.height()))
+        Some(safe_monitor_size(g.width(), g.height()))
     }
 
     pub fn rect(&self, bar: Rect) -> Option<Rect> {
@@ -386,7 +386,8 @@ impl TrayFlyout {
             .monitor_at_surface(&surface)
             .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>())?;
         let g = mon.geometry();
-        let mut place = geometry::tray_placement(self.edge.get(), g.width(), g.height());
+        let (mw, mh) = safe_monitor_size(g.width(), g.height());
+        let mut place = geometry::tray_placement(self.edge.get(), mw, mh);
         if self.win.width() > 0 && self.win.height() > 0 {
             place.width = self.win.width();
             place.height = self.win.height();
@@ -499,6 +500,15 @@ impl TrayFlyout {
     }
 }
 
+/// Guard against zero or negative DRM/monitor geometry on bare-metal boots before EDID settles.
+pub(crate) fn safe_monitor_size(w: i32, h: i32) -> (i32, i32) {
+    if w <= 0 || h <= 0 {
+        (1280, 720)
+    } else {
+        (w, h)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +525,15 @@ mod tests {
     #[test]
     fn sanitize_flyout_text_preserves_plain_text() {
         assert_eq!(sanitize_flyout_text("Aurora — Dark"), "Aurora — Dark");
+    }
+
+    #[test]
+    fn tray_flyout_safe_monitor_size_and_narrow_hidpi_clamping() {
+        assert_eq!(safe_monitor_size(0, 0), (1280, 720));
+        assert_eq!(safe_monitor_size(-10, 720), (1280, 720));
+        assert_eq!(safe_monitor_size(640, 480), (640, 480));
+        let narrow = geometry::tray_placement(Edge::Bottom, 360, 320);
+        assert!(narrow.width > 0 && narrow.width <= 360);
+        assert!(narrow.height > 0 && narrow.height <= 320);
     }
 }

@@ -1306,4 +1306,13 @@ mod tests {
         assert!(get_string_array(&ni_map, "formats").is_none());
         let _ = ni_entry;
     }
+
+    #[test]
+    fn baremetal_live_usb_unavailable_and_corrupt_reply_fail_closed() {
+        let mut tracker = StatusTracker::default();
+        tracker.on_name_vanished();
+        assert!(matches!(tracker.state(), ClientState::Unavailable));
+        let bad = glib::Variant::from("not-a-dict");
+        assert!(parse_variant(&bad).is_none());
+    }
 }

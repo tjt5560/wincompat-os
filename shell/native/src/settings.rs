@@ -421,6 +421,20 @@ pub fn save_atomic(path: &Path, settings: &Settings) -> io::Result<()> {
     Ok(())
 }
 
+/// Plain-English offline message for settings save failures without leaking raw paths.
+#[allow(dead_code)]
+pub fn friendly_save_error(err: &io::Error) -> &'static str {
+    if err.raw_os_error() == Some(30) {
+        return "Settings could not be saved because the drive is read-only. Your changes stay active for this session.";
+    }
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => {
+            "Settings could not be saved because the settings folder is not writable. Your changes stay active for this session."
+        }
+        _ => "Settings could not be saved right now. Your changes stay active for this session.",
+    }
+}
+
 /// P5 privacy switch: remove `$XDG_DATA_HOME/recently-used.xbel` if it is a regular file.
 /// Refuses symlinks so an attacker cannot redirect deletion. Returns `Ok(true)` if removed.
 #[allow(dead_code)]
@@ -764,5 +778,30 @@ taskbar = bottom
         let huge = format!("/tmp/{}", "a".repeat(MAX_SETTINGS_PATH_BYTES + 1));
         assert_eq!(load_from_path(Path::new(&huge)).status, SettingsLoadStatus::Unreadable);
         assert!(parse_checked("theme = aurora\0").1);
+    }
+
+    #[test]
+    fn save_atomic_readonly_dir_fails_closed_without_partial_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wcos-settings-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("shell.conf");
+        save_atomic(&conf, &Settings::default()).unwrap();
+        let before = fs::read_to_string(&conf).unwrap();
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let mut next = Settings::default();
+        next.reduce_motion = true;
+        let err = save_atomic(&conf, &next).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let msg = friendly_save_error(&err);
+        assert!(msg.contains("not writable") || msg.contains("read-only"));
+        assert!(!msg.contains("wcos-settings-ro"));
+        assert_eq!(fs::read_to_string(&conf).unwrap(), before);
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "zero leftover .tmp files on read-only settings dir");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

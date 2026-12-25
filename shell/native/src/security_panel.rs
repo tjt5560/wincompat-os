@@ -440,4 +440,23 @@ mod tests {
             .contains("not a safe regular file"));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn baremetal_snapshot_truncated_non_utf8_and_missing_fail_closed() {
+        let dir = std::env::temp_dir().join(format!("wcos-secpanel-bm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let trunc = dir.join("trunc.json");
+        std::fs::write(&trunc, r#"{"engine":"ready""#).unwrap();
+        let msg = inspect_snapshot_file(&trunc).expect("truncated JSON must return notice");
+        assert!(msg.contains("Fail-closed protection defaults"));
+
+        let bin = dir.join("raw.json");
+        std::fs::write(&bin, [0xffu8, 0xfe, 0x00, 0x41]).unwrap();
+        let msg2 = inspect_snapshot_file(&bin).expect("non-UTF-8 must return notice");
+        assert!(msg2.contains("Fail-closed protection defaults"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
