@@ -618,6 +618,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "testing.phases-privacy-and-preview-fresh-checkout-parity-contract",
         "compat.profile-report-syscheck-triage-and-scan-baremetal-strict-parity-contract",
         "shell.core-shell-modules-baremetal-strict-parity-contract",
+        "kernel.ab-rollback-hw-report-sleep-and-hwcheck-baremetal-strict-parity-contract",
     ),
 }
 
