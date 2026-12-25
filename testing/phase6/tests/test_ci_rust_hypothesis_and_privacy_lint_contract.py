@@ -156,7 +156,7 @@ class TestCiRustHypothesisAndPrivacyLintContract(unittest.TestCase):
         hyp_text = HYPOTHESIS_CHECK.read_text(encoding="utf-8")
         for marker in (
             "database=None",
-            "sys.exit(77)",
+            "return 77",
             "def roundtrip(",
             "def must_fail(",
             "false property caught",

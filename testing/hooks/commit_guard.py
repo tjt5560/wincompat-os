@@ -35,7 +35,7 @@ def _has_control_chars(raw: str) -> bool:
 
 def _assert_safe_path(path: Path | str, label: str = "commit message") -> Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"{label}: empty, NUL, or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
     if ".." in path.parts:
@@ -43,11 +43,15 @@ def _assert_safe_path(path: Path | str, label: str = "commit message") -> Path:
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (Path.cwd() / path)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
-    for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {node}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: refusing special file {node}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -98,11 +102,11 @@ def load_gate():
 def staged_files(root: Path) -> list[tuple[str, str]]:
     base = "HEAD"
     if subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=root,
-                      capture_output=True).returncode != 0:
+                      capture_output=True, timeout=30).returncode != 0:
         base = subprocess.run(["git", "hash-object", "-t", "tree", "/dev/null"], cwd=root,
-                              capture_output=True, text=True).stdout.strip()
+                              capture_output=True, text=True, timeout=30).stdout.strip()
     out = subprocess.run(["git", "diff", "--cached", base, "-z", "--name-status", "-M"], cwd=root,
-                         capture_output=True, check=True).stdout.split(b"\0")
+                         capture_output=True, check=True, timeout=30).stdout.split(b"\0")
     res, i = [], 0
     while i < len(out) and out[i]:
         st = out[i].decode()
@@ -119,9 +123,10 @@ def check(root: Path, message: str) -> dict:
 
 
 def main(argv: list[str]) -> int:
+    os.umask(0o077)
     try:
         root = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
-                                   text=True, check=True).stdout.strip())
+                                   text=True, check=True, timeout=30).stdout.strip())
         message = _read_regular_text(_assert_safe_path(argv[1]), MAX_MSG_BYTES) if len(argv) > 1 else ""
         v = check(root, message)
     except Exception as e:  # advisory: never break a commit

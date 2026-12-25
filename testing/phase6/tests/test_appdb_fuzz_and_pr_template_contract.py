@@ -169,7 +169,7 @@ class TestAppdbFuzzAndPrTemplateContract(unittest.TestCase):
         pyfuzz_text = PYTHON_FUZZ_SH.read_text(encoding="utf-8")
         for text, name in ((fuzz_text, "fuzz.sh"), (pyfuzz_text, "python_fuzz.sh")):
             self.assertIn("#!/usr/bin/env bash", text, name)
-            self.assertIn("set -uo pipefail", text, name)
+            self.assertIn("set -euo pipefail", text, name)
             self.assertIn("exit 77", text, name)
             self.assertIn("exit 2", text, name)
 

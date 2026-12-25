@@ -437,6 +437,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
     "compat.peloader-c-test-harnesses-strict-parity-contract",
     "kernel.minipc-and-preview-scripts-strict-parity-contract",
     "security.test-shell-harnesses-strict-parity-contract",
+    "testing.docs-hooks-and-phase-exits-strict-parity-contract",
+    "shell.native-batch-rename-capture-center-clipboard-color-picker-strict-parity-contract",
         "shell.native.audio-mixer-night-light-privacy-tray-and-quick-settings-parity-contract-unit",
         "shell.native.productivity-tools-privacy-and-a11y-parity-contract-unit",
         "kernel.systemd-image.ab-slot-and-rollback-state-machine-parity-contract-unit",

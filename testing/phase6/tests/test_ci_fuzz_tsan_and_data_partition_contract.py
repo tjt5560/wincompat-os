@@ -49,7 +49,7 @@ class TestCiFuzzTsanAndDataPartitionContract(unittest.TestCase):
         self.assertEqual(chk.returncode, 0, chk.stderr)
 
         src = script.read_text(encoding="utf-8")
-        self.assertIn("set -uo pipefail", src)
+        self.assertIn("set -euo pipefail", src)
         self.assertIn("requirements-fuzz.txt", src)
 
         reqs_txt = reqs.read_text(encoding="utf-8")
@@ -107,7 +107,7 @@ class TestCiFuzzTsanAndDataPartitionContract(unittest.TestCase):
 
         src = script.read_text(encoding="utf-8")
         for token in (
-            "set -uo pipefail",
+            "set -euo pipefail",
             'TSAN_OPTIONS="halt_on_error=1:exitcode=66:second_deadlock_stack=1"',
             "-fsanitize=thread",
             "tsan_selftest.c",

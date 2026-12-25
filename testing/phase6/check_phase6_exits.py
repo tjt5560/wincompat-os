@@ -40,7 +40,7 @@ def _has_control_chars(raw: str) -> bool:
 
 def _reject_special_or_symlink(path: Path | str) -> Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid path: {path!r}")
     path = Path(raw)
     if ".." in path.parts:
@@ -58,6 +58,8 @@ def _reject_special_or_symlink(path: Path | str) -> Path:
             continue
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink: {node}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file: {node}")
     return path
 
 
@@ -458,6 +460,7 @@ def evaluate_phase6(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Verify Phase 6 exit criteria (Exits 1-4).")
     ap.add_argument("--repo-root", type=str, default=str(REPO_ROOT), help="Repository root path")
     ap.add_argument("--dry-run", action="store_true", help="Run dry-run readiness & schema verification")

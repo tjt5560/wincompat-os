@@ -5728,3 +5728,21 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["security", "fast"]
 timeout = 30
+
+[[test]]
+name = "testing.docs-hooks-and-phase-exits-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_docs_hooks_and_phase_exits_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.native-batch-rename-capture-center-clipboard-color-picker-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_native_batch_rename_capture_center_clipboard_color_picker_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30

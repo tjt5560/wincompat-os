@@ -67,7 +67,7 @@ def _has_control_chars(raw: str) -> bool:
 
 def _reject_special_or_symlink(path: Path | str) -> Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid path: {path!r}")
     path = Path(raw)
     if ".." in path.parts:
@@ -85,7 +85,36 @@ def _reject_special_or_symlink(path: Path | str) -> Path:
             continue
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink: {node}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file: {node}")
     return path
+
+
+def _read_regular_prefix(path: Path, max_bytes: int = 4096) -> str:
+    _reject_special_or_symlink(path)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            buf = os.read(fd, remaining)
+            if not buf:
+                break
+            chunks.append(buf)
+            remaining -= len(buf)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
 
 
 def _read_regular_text(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
@@ -212,7 +241,7 @@ def check_repo_spdx(repo_root: Path) -> tuple[int, int, list[str]]:
         p = repo_root / rel
         if p.suffix not in SOURCE_EXTS or not p.is_file() or p.is_symlink():
             continue
-        head = "\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:5])
+        head = "\n".join(_read_regular_prefix(p).splitlines()[:5])
         if "SPDX-License-Identifier:" in head:
             covered += 1
         else:
@@ -440,6 +469,7 @@ def write_evidence_bundle(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Verify WCOS Phase 7 exit criteria (Exits 1-5).")
     ap.add_argument("--dry-run", action="store_true", help="Validate plan parity and exit schemas without requiring all features VERIFIED.")
     ap.add_argument("--strict-spdx", action="store_true", help="Verify 100%% SPDX header coverage on tracked first-party source files.")

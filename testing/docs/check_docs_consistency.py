@@ -55,7 +55,7 @@ def _has_control_chars(value: str) -> bool:
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid {label}: {path!r}")
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in {label}: {path}")
@@ -72,6 +72,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             continue
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink in {label}: {node}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file in {label}: {node}")
 
 
 def _read_regular_text(path: Path, max_bytes: int = MAX_DOC_BYTES) -> str:
@@ -231,12 +233,13 @@ def run(root: Path) -> list[Finding]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="advisory contradicting-docs check")
     ap.add_argument("--repo", default=None)
     ap.add_argument("--strict", action="store_true", help="exit 1 if there are findings")
     a = ap.parse_args(argv)
     if a.repo is not None:
-        if not a.repo or "\x00" in a.repo or _has_control_chars(a.repo):
+        if not a.repo or not a.repo.strip() or "\x00" in a.repo or _has_control_chars(a.repo):
             print(f"docs-consistency: error (refusing invalid repo: {a.repo!r})", file=sys.stderr)
             return 2
         root = Path(a.repo)
