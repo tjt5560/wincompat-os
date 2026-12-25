@@ -109,8 +109,8 @@ class SystemCheckError(RuntimeError):
 
 def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bool = False) -> None:
     raw = str(path)
-    if "\x00" in raw:
-        raise SystemCheckError(f"null byte in {label}: {raw!r}")
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise SystemCheckError(f"empty, NUL, or control-character path refused for {label}: {raw!r}")
     if ".." in path.parts:
         raise SystemCheckError(f"path traversal refused for {label}: {path}")
     if not allow_virtual:
@@ -127,6 +127,25 @@ def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bo
         if cur == cur.parent:
             break
         cur = cur.parent
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
+            raise SystemCheckError(f"FIFO/socket refused for {label}: {path}")
+
+
+def _strict_json_loads(raw: str) -> Any:
+    def _reject_const(val: str) -> None:
+        raise ValueError(f"non-finite JSON constant not allowed: {val}")
+
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    return json.loads(raw, parse_constant=_reject_const, object_pairs_hook=_no_dups)
 
 
 def _load_python_module(path: Path, mod_name: str) -> Any:
@@ -214,7 +233,7 @@ def _read_small_text(path: Path, max_bytes: int = 65536) -> str:
     if path.is_symlink() or not path.is_file():
         return ""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError:
         return ""
     try:
@@ -335,7 +354,7 @@ def inspect_dmesg_errors(
         _assert_no_traversal_or_symlink(dmesg_file, "dmesg file")
         if not dmesg_file.is_file():
             raise SystemCheckError(f"dmesg file not found: {dmesg_file}")
-        fd = os.open(dmesg_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(dmesg_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
@@ -449,7 +468,7 @@ def _run_optional_hook(
         }
 
     try:
-        payload = json.loads(stdout)
+        payload = _strict_json_loads(stdout)
     except json.JSONDecodeError as exc:
         return {
             "status": "fail",
@@ -498,7 +517,7 @@ def choose_output_base(
         _assert_no_traversal_or_symlink(out_dir, "out_dir")
         if out_dir.exists() and not out_dir.is_dir():
             raise SystemCheckError(f"out_dir is not a directory: {out_dir}")
-        out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         return out_dir, "explicit"
 
     for mount in usb_mounts:
@@ -509,7 +528,7 @@ def choose_output_base(
         return desktop_dir, "desktop"
 
     _assert_no_traversal_or_symlink(tmp_dir, "tmp_dir")
-    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     return tmp_dir, "tmp"
 
 
@@ -517,7 +536,7 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
     _assert_no_traversal_or_symlink(path, f"output file {path.name}")
     parent = path.parent
     tmp_path = parent / f".wcos-syscheck-{secrets.token_hex(8)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_path, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -728,7 +747,7 @@ def run_system_check(
     }
 
     scrubbed_report = scrub_obj(raw_report, extra_tokens=extra_tokens)
-    report_json = json.dumps(scrubbed_report, indent=2, sort_keys=True) + "\n"
+    report_json = json.dumps(scrubbed_report, indent=2, sort_keys=True, allow_nan=False) + "\n"
     summary_txt = scrub_text(
         render_summary_text(scrubbed_report, bundle_dir_display=bundle_dir_display),
         extra_tokens=extra_tokens,
@@ -776,6 +795,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {
+        "--out-dir", "--usb-mount", "--desktop-dir", "--tmp-dir",
+        "--sysfs-root", "--proc-root", "--dev-root", "--firmware-root",
+        "--dmesg-file", "--compat-hook", "--security-hook",
+    }
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print(f"wcos-system-check: error: empty path argument refused for {tok}", file=sys.stderr)
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                print(f"wcos-system-check: error: empty path argument refused for {flag}", file=sys.stderr)
+                return 2
     args = _build_parser().parse_args(argv)
     usb_mounts = (
         tuple(args.usb_mount)
@@ -800,13 +834,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (SystemCheckError, ValueError, OSError) as exc:
         if args.json:
-            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2, sort_keys=True))
+            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2, sort_keys=True, allow_nan=False))
         else:
             print(f"wcos-system-check: error: {exc}", file=sys.stderr)
         return 2
 
     if args.json:
-        print(json.dumps(result["report"], indent=2, sort_keys=True))
+        print(json.dumps(result["report"], indent=2, sort_keys=True, allow_nan=False))
     elif not args.quiet:
         print(render_summary_text(result["report"], bundle_dir_display=result["bundle_dir_scrubbed"]), end="")
     return 0

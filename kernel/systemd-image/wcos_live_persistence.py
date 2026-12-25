@@ -87,9 +87,9 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _validate_persist_root(path)
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-lp-{secrets.token_hex(8)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_path, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -108,8 +108,8 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
 
 def _validate_persist_root(persist_root: pathlib.Path) -> pathlib.Path:
     raw_s = str(persist_root)
-    if not raw_s.strip() or "\x00" in raw_s:
-        raise ValueError("persist_root must not be empty or contain NUL")
+    if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
+        raise ValueError("persist_root must not be empty or contain NUL/control characters")
     if ".." in persist_root.parts:
         raise ValueError(f"persist_root must not contain '..' traversal: {persist_root}")
     if _is_forbidden_virtual_path(persist_root):
@@ -126,6 +126,10 @@ def _validate_persist_root(persist_root: pathlib.Path) -> pathlib.Path:
     res = persist_root.resolve(strict=False)
     if str(res) in FORBIDDEN_SYSTEM_ROOTS or _is_forbidden_virtual_path(res):
         raise ValueError(f"refusing to operate on protected system root: {res}")
+    if os.path.lexists(raw_s):
+        st = os.lstat(raw_s)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"persist_root must not be a special file: {persist_root}")
     return res
 
 
@@ -138,13 +142,13 @@ def init_persistence(
     if isinstance(size_mib, bool) or size_mib < MIN_SIZE_MIB or size_mib > MAX_SIZE_MIB:
         raise ValueError(f"size_mib must be between {MIN_SIZE_MIB} and {MAX_SIZE_MIB}")
 
-    root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(root, 0o700)
     for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
         if d.is_symlink():
             raise ValueError(f"refusing symlink inside persistence root: {sub}")
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(d, 0o700)
 
     meta = {
@@ -160,7 +164,7 @@ def init_persistence(
         "internal_disks_untouched": True,
         "safe_mode_bypass_flag": "wcos.persist=0",
     }
-    _write_atomic(root / "PERSISTENCE.json", json.dumps(meta, indent=2) + "\n", mode=0o600)
+    _write_atomic(root / "PERSISTENCE.json", json.dumps(meta, indent=2, allow_nan=False) + "\n", mode=0o600)
     return {"schema": SCHEMA_VERSION, "ok": True, "status": "ready", "metadata": meta}
 
 
@@ -186,7 +190,7 @@ def get_status(persist_root: pathlib.Path) -> dict:
             "error": "PERSISTENCE.json is a symlink",
         }
     try:
-        fd = os.open(meta_path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+        fd = os.open(meta_path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as exc:
         return {
             "schema": SCHEMA_VERSION,
@@ -271,7 +275,7 @@ def reset_persistence(persist_root: pathlib.Path, confirm: bool) -> dict:
             shutil.rmtree(d)
     for sub in ("upper", "upper/home", "upper/apps", "work"):
         d = root / sub
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(d, 0o700)
 
     meta = st.get("metadata") or {
@@ -286,7 +290,7 @@ def reset_persistence(persist_root: pathlib.Path, confirm: bool) -> dict:
         "safe_mode_bypass_flag": "wcos.persist=0",
     }
     meta["last_reset_at_utc"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    _write_atomic(root / "PERSISTENCE.json", json.dumps(meta, indent=2) + "\n", mode=0o600)
+    _write_atomic(root / "PERSISTENCE.json", json.dumps(meta, indent=2, allow_nan=False) + "\n", mode=0o600)
     return {"schema": SCHEMA_VERSION, "ok": True, "status": "ready", "reset": True, "metadata": meta}
 
 
@@ -329,6 +333,14 @@ def main(argv: list[str] | None = None) -> int:
     p_cmd = sub.add_parser("boot-cmdline", help="Emit safe Live USB kernel cmdline flags")
     p_cmd.add_argument("--ephemeral", action="store_true")
 
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    for idx, tok in enumerate(raw_argv):
+        if tok == "--persist-root" and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print("LIVE-PERSISTENCE: ERROR - --persist-root must not be empty", file=sys.stderr)
+            return 2
+        if tok.startswith("--persist-root=") and not tok.split("=", 1)[1].strip():
+            print("LIVE-PERSISTENCE: ERROR - --persist-root must not be empty", file=sys.stderr)
+            return 2
     args = ap.parse_args(argv)
     try:
         if args.cmd == "init":
@@ -344,13 +356,13 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         err = {"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}
         if args.json:
-            print(json.dumps(err, indent=2))
+            print(json.dumps(err, indent=2, allow_nan=False))
         else:
             print(f"LIVE-PERSISTENCE: ERROR - {exc}", file=sys.stderr)
         return 1
 
     if args.json:
-        print(json.dumps(out, indent=2))
+        print(json.dumps(out, indent=2, allow_nan=False))
     else:
         print(f"LIVE-PERSISTENCE ({args.cmd.upper()}): {out.get('status', 'ok')}")
     return 0 if out.get("ok", True) else 1

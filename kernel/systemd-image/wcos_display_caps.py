@@ -44,8 +44,8 @@ def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
 
 def _assert_safe_profile_path(path: pathlib.Path) -> None:
     raw_s = str(path)
-    if not raw_s.strip() or "\x00" in raw_s:
-        raise ValueError("refusing empty or NUL profile path")
+    if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
+        raise ValueError("refusing empty, NUL, or control-character profile path")
     if ".." in path.parts:
         raise ValueError(f"refusing '..' traversal in profile path: {path}")
     if _is_forbidden_virtual_path(path):
@@ -59,6 +59,10 @@ def _assert_safe_profile_path(path: pathlib.Path) -> None:
         if cur == cur.parent:
             break
         cur = cur.parent
+    if os.path.lexists(raw_s):
+        st = os.lstat(raw_s)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"refusing special file for display profile: {path}")
 
 
 def _strict_json_loads(raw: str) -> dict:
@@ -80,7 +84,7 @@ def _strict_json_loads(raw: str) -> dict:
 
 
 def _read_text(path: pathlib.Path, max_bytes: int = 65536) -> str | None:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = -1
     try:
         fd = os.open(path, flags)
@@ -114,9 +118,9 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _assert_safe_profile_path(path)
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-disp-{secrets.token_hex(8)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_path, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -188,7 +192,7 @@ def load_profile(profile_file: pathlib.Path) -> dict:
     if not profile_file.exists():
         return {"schema": PROFILE_SCHEMA, "telemetry_enabled": False, "outputs": {}}
     try:
-        fd = os.open(profile_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+        fd = os.open(profile_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as exc:
         raise ValueError(f"cannot open display profile: {exc}") from exc
     fd_owned = True
@@ -250,7 +254,7 @@ def set_monitor_profile(
             "WLR_DRM_NO_ATOMIC": "0",
         },
     }
-    _write_atomic(profile_file, json.dumps(prof, indent=2) + "\n", mode=0o640)
+    _write_atomic(profile_file, json.dumps(prof, indent=2, allow_nan=False) + "\n", mode=0o640)
     return {"schema": PROFILE_SCHEMA, "ok": True, "output": output_name, "config": prof["outputs"][output_name]}
 
 
@@ -271,6 +275,17 @@ def main(argv: list[str] | None = None) -> int:
     p_get = sub.add_parser("get-profile", help="Read saved per-monitor display profile")
     p_get.add_argument("--profile-file", type=pathlib.Path, required=True)
 
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {"--drm-root", "--profile-file"}
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print(f"DISPLAY-CAPS: ERROR - empty path argument refused for {tok}", file=sys.stderr)
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                print(f"DISPLAY-CAPS: ERROR - empty path argument refused for {flag}", file=sys.stderr)
+                return 2
     args = ap.parse_args(argv)
     try:
         if args.cmd == "probe":
@@ -284,13 +299,13 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         err = {"schema": CAPS_SCHEMA, "ok": False, "error": str(exc)}
         if args.json:
-            print(json.dumps(err, indent=2))
+            print(json.dumps(err, indent=2, allow_nan=False))
         else:
             print(f"DISPLAY-CAPS: ERROR - {exc}", file=sys.stderr)
         return 1
 
     if args.json:
-        print(json.dumps(out, indent=2))
+        print(json.dumps(out, indent=2, allow_nan=False))
     else:
         print(f"DISPLAY-CAPS ({args.cmd.upper()}): OK")
     return 0

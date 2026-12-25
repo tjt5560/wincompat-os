@@ -64,8 +64,8 @@ def _is_forbidden_virtual_path(path: pathlib.Path) -> bool:
 
 def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
     raw_s = str(path)
-    if not raw_s.strip() or "\x00" in raw_s:
-        raise ValueError(f"{label} must not be empty or contain NUL")
+    if not raw_s.strip() or "\x00" in raw_s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_s):
+        raise ValueError(f"{label} must not be empty or contain NUL/control characters")
     if ".." in path.parts:
         raise ValueError(f"{label} must not contain '..' traversal: {path}")
     if _is_forbidden_virtual_path(path):
@@ -82,6 +82,10 @@ def _assert_safe_root(path: pathlib.Path, label: str) -> pathlib.Path:
     res = path.resolve(strict=False)
     if str(res) in FORBIDDEN_SYSTEM_ROOTS or _is_forbidden_virtual_path(res):
         raise ValueError("refusing to operate on a protected system root")
+    if os.path.lexists(raw_s):
+        st = os.lstat(raw_s)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"{label} must not be a special file: {path}")
     return res
 
 
@@ -104,7 +108,7 @@ def _strict_json_loads(raw: str) -> dict:
 
 
 def _sha256_file(path: pathlib.Path) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -127,9 +131,9 @@ def _write_atomic(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _assert_safe_root(path, "output")
     if path.exists() and path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp_path = path.parent / f".wcos-fh-{secrets.token_hex(8)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_path, flags, mode)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -155,7 +159,7 @@ def _validate_roots(data_root: pathlib.Path, backup_root: pathlib.Path) -> tuple
 
 
 def _safe_relpath(rel: str) -> pathlib.PurePosixPath:
-    if not isinstance(rel, str):
+    if not isinstance(rel, str) or "\x00" in rel or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in rel):
         raise ValueError(f"unsafe relative path: {rel!r}")
     raw = rel.strip().replace("\\", "/")
     if not raw or raw.startswith("/"):
@@ -183,7 +187,7 @@ def _load_manifest(snap_dir: pathlib.Path) -> dict:
     if mf.is_symlink() or not mf.is_file():
         raise ValueError(f"missing or symlinked manifest in {snap_dir.name}")
     try:
-        fd = os.open(mf, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+        fd = os.open(mf, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as exc:
         raise ValueError(f"cannot open manifest in {snap_dir.name}: {exc}") from exc
     fd_owned = True
@@ -232,12 +236,12 @@ def create_snapshot(
     if isinstance(max_snapshots, bool) or max_snapshots < 1 or max_snapshots > MAX_SNAPSHOTS:
         raise ValueError(f"max_snapshots must be between 1 and {MAX_SNAPSHOTS}")
 
-    b_res.mkdir(parents=True, exist_ok=True)
+    b_res.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(b_res, 0o700)
     snaps_dir = b_res / "snapshots"
     if snaps_dir.is_symlink():
         raise ValueError(f"refusing symlinked snapshots directory: {snaps_dir}")
-    snaps_dir.mkdir(parents=True, exist_ok=True)
+    snaps_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(snaps_dir, 0o700)
 
     existing = _list_snapshot_dirs(b_res)
@@ -279,7 +283,7 @@ def create_snapshot(
             rel = src.relative_to(d_res).as_posix()
             digest = _sha256_file(src)
             dst = files_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 
             linked = False
             if prev_dir is not None and rel in prev_files:
@@ -323,7 +327,7 @@ def create_snapshot(
         "skipped_symlinks": skipped_symlinks,
         "files": manifest_files,
     }
-    _write_atomic(snap_dir / "MANIFEST.json", json.dumps(manifest, indent=2) + "\n", mode=0o600)
+    _write_atomic(snap_dir / "MANIFEST.json", json.dumps(manifest, indent=2, allow_nan=False) + "\n", mode=0o600)
 
     pruned = prune_snapshots(b_res, keep=max_snapshots)
     return {
@@ -456,12 +460,12 @@ def restore_path(
             dst = target_root / item_rel
             if dst.is_symlink():
                 raise ValueError(f"refusing to overwrite symlink destination: {dst}")
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp_path = dst.parent / f".wcos-restore-{secrets.token_hex(8)}.tmp"
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
             fd = os.open(tmp_path, flags, 0o600)
             try:
-                src_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+                src_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
                 if not stat.S_ISREG(os.fstat(src_fd).st_mode):
                     os.close(src_fd)
                     os.close(fd)
@@ -515,6 +519,17 @@ def main(argv: list[str] | None = None) -> int:
     p_pr = sub.add_parser("prune", help="Prune oldest snapshots")
     p_pr.add_argument("--keep", type=int, required=True)
 
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    path_flags = {"--data-root", "--backup-root", "--dest"}
+    for idx, tok in enumerate(raw_argv):
+        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
+            print(f"FILE-HISTORY: ERROR - empty path argument refused for {tok}", file=sys.stderr)
+            return 2
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag in path_flags and not val.strip():
+                print(f"FILE-HISTORY: ERROR - empty path argument refused for {flag}", file=sys.stderr)
+                return 2
     args = ap.parse_args(argv)
     try:
         if args.cmd == "snapshot":
@@ -537,13 +552,13 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         err = {"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}
         if args.json:
-            print(json.dumps(err, indent=2))
+            print(json.dumps(err, indent=2, allow_nan=False))
         else:
             print(f"FILE-HISTORY: ERROR - {exc}", file=sys.stderr)
         return 1
 
     if args.json:
-        print(json.dumps(out, indent=2))
+        print(json.dumps(out, indent=2, allow_nan=False))
     else:
         print(f"FILE-HISTORY ({args.cmd.upper()}): OK")
     return 0
