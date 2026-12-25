@@ -128,7 +128,7 @@ _IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-
 _UNIX_HOME_RE = re.compile(r"(/(?:home|Users)/)([A-Za-z0-9._-]+)")
 _WIN_HOME_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\\s\"']+)")
 _SERIAL_KV_RE = re.compile(
-    r"(?i)\b(serial(?:_?number)?|machine[_-]?id|product[_-]?uuid|dmi[_-]?serial|ssid)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+    r"(?i)\b((?:(?:board|chassis|product|disk|nvme|system|bios|dmi|motherboard|baseboard)[_-]?)?serial(?:[_-]?number)?|machine[_-]?id|(?:product|system)[_-]?uuid|ssid)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"
 )
 
 _SAFE_IPV4 = frozenset({"127.0.0.1", "0.0.0.0"})
@@ -749,7 +749,10 @@ def save_redacted_log_to_usb(
     audit_redacted_log(final_text, extra_redact_literals=extra_redact_literals)
 
     payload = final_text.encode("utf-8")
-    fd, tmp = tempfile.mkstemp(prefix=".wcos-usb-log-", suffix=".tmp", dir=usb_dir)
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".wcos-usb-log-", suffix=".tmp", dir=usb_dir)
+    except OSError as exc:
+        raise LiveUsbTrustError("io", f"cannot create temp log in usb_dir (read-only or unwritable): {exc}") from None
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(payload)
@@ -757,6 +760,12 @@ def save_redacted_log_to_usb(
             os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
         os.replace(tmp, dest)
+    except OSError as exc:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise LiveUsbTrustError("io", f"cannot write redacted log to usb_dir: {exc}") from None
     except Exception:
         try:
             os.unlink(tmp)

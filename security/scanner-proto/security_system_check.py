@@ -415,6 +415,117 @@ def check_telemetry_off(
     )
 
 
+
+_EFI_GLOBAL_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+_DEFAULT_EFIVARS_DIR = "/sys/firmware/efi/efivars"
+_DEFAULT_TPM_DIR = "/sys/class/tpm"
+
+
+def _read_efivar_flag(efivars_root: Path, name: str) -> tuple[str, int | None]:
+    """Read a 5-byte UEFI boolean variable (4-byte attrs + 1-byte value) via O_NOFOLLOW."""
+    var_path = efivars_root / f"{name}-{_EFI_GLOBAL_GUID}"
+    try:
+        st = os.lstat(var_path)
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        return "unreadable", None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return "invalid", None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(var_path, flags)
+    except OSError:
+        return "unreadable", None
+    try:
+        data = os.read(fd, 64)
+    except OSError:
+        return "unreadable", None
+    finally:
+        os.close(fd)
+    if len(data) < 5:
+        return "invalid", None
+    return "ok", 1 if data[4] != 0 else 0
+
+
+def check_firmware_trust_posture(
+    efivars_dir: str | Path | None = None,
+    tpm_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Read-only bare-metal UEFI Secure Boot (on/off/SetupMode) and TPM2 posture check.
+
+    Gracefully reports missing efivars or absent TPM as warn/pass without failing on legacy BIOS
+    or leaking raw firmware contents/serials. Rejects symlinked or unsafe caller-supplied paths.
+    """
+    efi_path = Path(_DEFAULT_EFIVARS_DIR) if efivars_dir is None else Path(efivars_dir)
+    tpm_path = Path(_DEFAULT_TPM_DIR) if tpm_dir is None else Path(tpm_dir)
+
+    if efivars_dir is not None:
+        try:
+            efi_path = _validate_safe_path(efi_path, label="efivars_dir")
+        except SecuritySystemCheckError as exc:
+            return _make_check("firmware_trust", "fail", str(exc), {"secure_boot": "invalid", "tpm_present": False})
+    if tpm_dir is not None:
+        try:
+            tpm_path = _validate_safe_path(tpm_path, label="tpm_dir")
+        except SecuritySystemCheckError as exc:
+            return _make_check("firmware_trust", "fail", str(exc), {"secure_boot": "invalid", "tpm_present": False})
+
+    tpm_present = False
+    try:
+        if tpm_path.is_dir() and not tpm_path.is_symlink():
+            with os.scandir(tpm_path) as it:
+                tpm_present = any(e.name.startswith("tpm") for e in it)
+    except OSError:
+        tpm_present = False
+
+    if not efi_path.exists() or efi_path.is_symlink() or not efi_path.is_dir():
+        return _make_check(
+            "firmware_trust",
+            "warn",
+            f"UEFI efivars unavailable (legacy BIOS or unmounted efivarfs); TPM {'present' if tpm_present else 'absent'}",
+            {"secure_boot": "unavailable", "setup_mode": None, "tpm_present": tpm_present},
+        )
+
+    sb_state, sb_val = _read_efivar_flag(efi_path, "SecureBoot")
+    sm_state, sm_val = _read_efivar_flag(efi_path, "SetupMode")
+
+    if sb_state == "invalid" or sm_state == "invalid":
+        return _make_check(
+            "firmware_trust",
+            "fail",
+            "UEFI SecureBoot/SetupMode variable is truncated or invalid",
+            {"secure_boot": "invalid", "setup_mode": None, "tpm_present": tpm_present},
+        )
+    if sb_state != "ok":
+        return _make_check(
+            "firmware_trust",
+            "warn",
+            f"UEFI SecureBoot variable {sb_state}; TPM {'present' if tpm_present else 'absent'}",
+            {"secure_boot": "unavailable", "setup_mode": sm_val == 1 if sm_state == "ok" else None, "tpm_present": tpm_present},
+        )
+    if sm_state == "ok" and sm_val == 1:
+        return _make_check(
+            "firmware_trust",
+            "warn",
+            f"UEFI firmware is in SetupMode (Secure Boot not enforcing); TPM {'present' if tpm_present else 'absent'}",
+            {"secure_boot": "setup_mode", "setup_mode": True, "tpm_present": tpm_present},
+        )
+    if sb_val == 1:
+        return _make_check(
+            "firmware_trust",
+            "pass",
+            f"UEFI Secure Boot enabled; TPM {'present' if tpm_present else 'absent'}",
+            {"secure_boot": "enabled", "setup_mode": False, "tpm_present": tpm_present},
+        )
+    return _make_check(
+        "firmware_trust",
+        "warn",
+        f"UEFI Secure Boot disabled; TPM {'present' if tpm_present else 'absent'}",
+        {"secure_boot": "disabled", "setup_mode": False, "tpm_present": tpm_present},
+    )
+
+
 def scrub_pii_text(
     text: str,
     *,
@@ -543,6 +654,8 @@ def run_security_system_check(
     firewall_policy_path: str | Path | None = None,
     privacy_config_path: str | Path | None = None,
     bundle_dir: str | Path | None = None,
+    efivars_dir: str | Path | None = None,
+    tpm_dir: str | Path | None = None,
     extra_usernames: Iterable[str] = (),
     extra_hostnames: Iterable[str] = (),
     env: Mapping[str, str] | None = None,
@@ -554,6 +667,8 @@ def run_security_system_check(
         check_firewall_policy(firewall_policy_path),
         check_telemetry_off(privacy_config_path, env=env),
     ]
+    if efivars_dir is not None or tpm_dir is not None:
+        checks.append(check_firmware_trust_posture(efivars_dir=efivars_dir, tpm_dir=tpm_dir))
     if bundle_dir is not None:
         checks.append(
             verify_bundle_pii_scrubbed(
@@ -591,6 +706,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--quarantine-dir", default=None, help="Path to quarantine directory (0700)")
     p.add_argument("--firewall-policy", default=None, help="Path to offline firewall TOML policy")
     p.add_argument("--privacy-config", default=None, help="Path to privacy JSON config")
+    p.add_argument("--efivars-dir", default=None, help="Optional UEFI efivars directory for firmware trust posture check")
+    p.add_argument("--tpm-dir", default=None, help="Optional TPM sysfs directory for firmware trust posture check")
     p.add_argument("--verify-bundle", default=None, help="Verify PII scrubbing on a system-check bundle dir")
     return p
 
@@ -604,6 +721,8 @@ def main(argv: list[str] | None = None) -> int:
         ("--quarantine-dir", args.quarantine_dir),
         ("--firewall-policy", args.firewall_policy),
         ("--privacy-config", args.privacy_config),
+        ("--efivars-dir", args.efivars_dir),
+        ("--tpm-dir", args.tpm_dir),
         ("--verify-bundle", args.verify_bundle),
     ):
         if val is not None and (not isinstance(val, str) or not val.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in val)):
@@ -616,6 +735,8 @@ def main(argv: list[str] | None = None) -> int:
         firewall_policy_path=args.firewall_policy,
         privacy_config_path=args.privacy_config,
         bundle_dir=args.verify_bundle,
+        efivars_dir=args.efivars_dir,
+        tpm_dir=args.tpm_dir,
     )
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
