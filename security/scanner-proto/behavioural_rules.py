@@ -149,19 +149,21 @@ class RuleConfig:
     trusted_app_ids: frozenset = frozenset()
 
     def __post_init__(self):
-        if self.doc_window_s <= 0 or not math.isfinite(self.doc_window_s):
+        if isinstance(self.doc_window_s, bool) or not isinstance(self.doc_window_s, (int, float)) or self.doc_window_s <= 0 or not math.isfinite(self.doc_window_s):
             raise ValueError("doc_window_s must be positive and finite")
-        if self.doc_threshold < 2:
+        if isinstance(self.doc_threshold, bool) or not isinstance(self.doc_threshold, int) or self.doc_threshold < 2:
             raise ValueError("doc_threshold must be >= 2")
-        if self.alert_cooldown_s < 0 or not math.isfinite(self.alert_cooldown_s):
+        if isinstance(self.alert_cooldown_s, bool) or not isinstance(self.alert_cooldown_s, (int, float)) or self.alert_cooldown_s < 0 or not math.isfinite(self.alert_cooldown_s):
             raise ValueError("alert_cooldown_s must be non-negative and finite")
-        if self.max_tracked_pids < 1 or self.max_events_per_pid < 1 or self.max_alert_history < 1:
-            raise ValueError("state bounds must be >= 1")
+        for bname in ("max_tracked_pids", "max_events_per_pid", "max_alert_history"):
+            bv = getattr(self, bname)
+            if isinstance(bv, bool) or not isinstance(bv, int) or bv < 1:
+                raise ValueError("state bounds must be >= 1")
 
 
 def _norm_path(raw: str) -> str:
     """Normalize POSIX or Wine backslash paths into a bounded slash-separated string."""
-    if not raw or "\x00" in raw:
+    if not isinstance(raw, str) or not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         return ""
     s = raw[:MAX_PATH_LEN].replace("\\", "/")
     if s.startswith("/"):

@@ -233,8 +233,8 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 def _check_safe_path(path: str, label: str = "path") -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise DefinitionsError("io", f"invalid {label}: empty or NUL byte")
+    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise DefinitionsError("io", f"invalid {label}: empty or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise DefinitionsError("io", f"refusing '..' traversal in {label}: {path}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
@@ -670,7 +670,7 @@ class DefinitionStore:
             raise DefinitionsError("corrupt", "state.json must not be a symlink")
         tmp = os.path.join(self.root, f".state-{secrets.token_hex(4)}.tmp")
         try:
-            _write_file(tmp, json.dumps(s, indent=1, sort_keys=True).encode(), 0o644)
+            _write_file(tmp, json.dumps(s, indent=1, sort_keys=True, allow_nan=False).encode(), 0o644)
             if os.path.islink(self._state_path()):
                 raise DefinitionsError("corrupt", "state.json must not be a symlink")
             os.replace(tmp, self._state_path())

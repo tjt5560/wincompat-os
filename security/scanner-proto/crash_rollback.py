@@ -54,15 +54,35 @@ def _is_forbidden_system_path(path: str) -> bool:
     return False
 
 
+def _check_safe_path(path: str, label: str = "path") -> str:
+    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError(f"invalid {label}: empty or control character")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+    if _is_forbidden_system_path(path):
+        raise ValueError(f"refusing system path in {label}: {path}")
+    abs_p = os.path.abspath(path)
+    parts = [p for p in abs_p.split(os.sep) if p]
+    cur = os.sep if abs_p.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return abs_p
+
+
 def _reject_constant(tok: str):
     raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
 
 
 def _read_json_nofollow(path: str) -> dict[str, Any] | None:
-    if _is_forbidden_system_path(path):
-        return None
-    parent = os.path.dirname(os.path.abspath(path))
-    if os.path.islink(parent):
+    try:
+        _check_safe_path(path, "state path")
+    except ValueError:
         return None
     flags = (
         os.O_RDONLY
@@ -100,14 +120,11 @@ def _read_json_nofollow(path: str) -> dict[str, Any] | None:
 
 
 def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
-    if _is_forbidden_system_path(path):
-        raise OSError(errno.EPERM, "refusing to write system path", path)
-    abs_path = os.path.abspath(path)
+    try:
+        abs_path = _check_safe_path(path, "state path")
+    except ValueError as exc:
+        raise OSError(errno.ELOOP if "symlink" in str(exc) else errno.EPERM, str(exc), path) from None
     parent = os.path.dirname(abs_path)
-    if os.path.islink(parent):
-        raise OSError(errno.ELOOP, "state directory must not be a symlink", parent)
-    if os.path.islink(abs_path):
-        raise OSError(errno.ELOOP, "state file must not be a symlink", abs_path)
     os.makedirs(parent, mode=0o700, exist_ok=True)
     dflags = (
         os.O_RDONLY
@@ -119,7 +136,7 @@ def _write_json_atomic(path: str, data: dict[str, Any]) -> None:
     os.close(dfd)
 
     tmp = os.path.join(parent, f".{os.path.basename(abs_path)}.{secrets.token_hex(4)}.tmp")
-    raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    raw = (json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
     wflags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -442,20 +459,26 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--reason", default="engine_crash")
 
     args = ap.parse_args(argv)
-    keys = defs.load_keys(args.keys_dir)
-    store = defs.DefinitionStore(args.store, keys)
-    guard = CrashLoopGuard(
-        store,
-        probation_seconds=args.probation_seconds,
-        crash_threshold=args.crash_threshold,
-    )
-    if args.cmd == "record-crash":
-        res = guard.record_engine_crash(reason=args.reason)
-    elif args.cmd == "record-healthy":
-        res = guard.record_healthy_scan()
-    else:
-        res = guard.status()
-    print(json.dumps(res, sort_keys=True))
+    try:
+        _check_safe_path(args.store, "--store")
+        _check_safe_path(args.keys_dir, "--keys-dir")
+        keys = defs.load_keys(args.keys_dir)
+        store = defs.DefinitionStore(args.store, keys)
+        guard = CrashLoopGuard(
+            store,
+            probation_seconds=args.probation_seconds,
+            crash_threshold=args.crash_threshold,
+        )
+        if args.cmd == "record-crash":
+            res = guard.record_engine_crash(reason=args.reason)
+        elif args.cmd == "record-healthy":
+            res = guard.record_healthy_scan()
+        else:
+            res = guard.status()
+    except (OSError, ValueError, defs.DefinitionsError) as exc:
+        print(f"crash-rollback: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(res, sort_keys=True, allow_nan=False))
     return 0
 
 

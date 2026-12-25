@@ -43,8 +43,8 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 def _assert_safe_path(path: str, *, label: str = "path") -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if not isinstance(path, str) or not path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+        raise ValueError(f"invalid {label}: empty or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {path}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
@@ -214,7 +214,7 @@ def iter_bounded_lines(
 
 def _open_input_nosymlink(path: str):
     abs_p = _assert_safe_path(path, label="input")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(abs_p, flags)
     try:
         st = os.fstat(fd)
@@ -231,7 +231,7 @@ def _open_output_nosymlink(path: str):
     parent = os.path.dirname(abs_p)
     if parent:
         os.makedirs(parent, mode=0o700, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(abs_p, flags, 0o600)
     try:
         st = os.fstat(fd)
@@ -277,7 +277,7 @@ def replay_stream(
                 emitted.append(d)
                 by_rule[alert.rule_id] += 1
                 if out_fh is not None:
-                    out_fh.write(json.dumps(d, separators=(",", ":"), sort_keys=True) + "\n")
+                    out_fh.write(json.dumps(d, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n")
     finally:
         if out_fh is not None:
             out_fh.close()
@@ -371,7 +371,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             )
 
     if args.json:
-        print(json.dumps(summary, sort_keys=True))
+        print(json.dumps(summary, sort_keys=True, allow_nan=False))
     else:
         print(
             f"replay: valid={summary['valid_events']} malformed={summary['malformed_lines']} "
@@ -407,7 +407,7 @@ def _cmd_alerts(args: argparse.Namespace) -> int:
             )
 
     if args.json:
-        print(json.dumps(report, sort_keys=True))
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
     else:
         print(
             f"alerts: returned={report['returned']}/{report['total_matched']} "
