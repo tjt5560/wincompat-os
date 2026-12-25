@@ -17,7 +17,6 @@ import argparse
 import json
 import math
 import os
-import stat
 import re
 import stat
 import sys
@@ -43,9 +42,14 @@ INTEL_XE_PREFIXES = (0x56, 0x64, 0xE2)
 
 
 MAX_SYSFS_BYTES = 1 * 1024 * 1024
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
 
 
-def _read_text(path: Path) -> str | None:
+def _redact_user_path(text: Any) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+
+
+def _read_bytes(path: Path, max_bytes: int = MAX_SYSFS_BYTES) -> bytes | None:
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -59,15 +63,26 @@ def _read_text(path: Path) -> str | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None
+        if st.st_size > max_bytes:
+            return None
         with os.fdopen(fd, "rb") as fh:
             fd = -1
-            data = fh.read(MAX_SYSFS_BYTES)
-        return data.decode("utf-8", errors="replace").strip()
+            data = fh.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            return None
+        return data
     except OSError:
         return None
     finally:
         if fd >= 0:
             os.close(fd)
+
+
+def _read_text(path: Path, max_bytes: int = MAX_SYSFS_BYTES) -> str | None:
+    data = _read_bytes(path, max_bytes=max_bytes)
+    if data is None:
+        return None
+    return data.decode("utf-8", errors="replace").strip()
 
 
 def _parse_hex_id(raw: str | None) -> int | None:
@@ -179,13 +194,10 @@ def inspect_firmware(sysfs_dir: Path) -> dict[str, Any]:
 
     sb_state = "unknown"
     sb_var = efi_dir / "efivars" / f"SecureBoot-{EFI_GLOBAL_GUID}"
-    try:
-        data = sb_var.read_bytes()
-        # EFI efivarfs format: 4-byte attributes header + 1-byte value (0 or 1).
-        if len(data) >= 5:
-            sb_state = "enabled" if data[4] == 1 else "disabled"
-    except OSError:
-        pass
+    data = _read_bytes(sb_var, max_bytes=4096)
+    # EFI efivarfs format: 4-byte attributes header + 1-byte value (0 or 1).
+    if data is not None and len(data) >= 5:
+        sb_state = "enabled" if data[4] == 1 else "disabled"
 
     return {
         "mode": "uefi",
@@ -614,11 +626,12 @@ def main(argv: list[str] | None = None) -> int:
             disk_total_gib=args.disk_total_gib,
             disk_free_gib=args.disk_free_gib,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
+        safe_err = _redact_user_path(exc)
         if args.json:
-            print(json.dumps({"schema_version": 1, "ok": False, "error": str(exc)}, indent=2, sort_keys=True, allow_nan=False))
+            print(json.dumps({"schema_version": 1, "ok": False, "error": safe_err}, indent=2, sort_keys=True, allow_nan=False))
         else:
-            print(f"WCOS-HWCHECK: ERROR - {exc}", file=sys.stderr)
+            print(f"WCOS-HWCHECK: ERROR - {safe_err}", file=sys.stderr)
         return 2
 
     if args.json:

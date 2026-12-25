@@ -10,8 +10,10 @@ Usage: set_status_gids.py ROOTFS   (as root, after systemd-sysusers and install-
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -21,6 +23,40 @@ GROUP = "wcos-users"
 APP = "wcos-app"      # Windows apps run as this account; it must not be able to read the status
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_FILE_BYTES = 1 * 1024 * 1024
+
+
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|run/media|media)/)[^/\s'"\\,;]+""")
+
+
+def _redact_user_path(text: object) -> str:
+    return USER_PATH_PII_RE.sub(r"\1[REDACTED]", str(text))
+
+
+def _is_readonly_target(directory: Path) -> bool:
+    cur = directory
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st_vfs = os.statvfs(str(cur))
+        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(str(cur))
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
@@ -92,17 +128,20 @@ def _strict_json_loads(raw: str, label: str) -> object:
 
 def _write_atomic_text(path: Path, payload: str, mode: int = 0o644) -> None:
     _assert_safe_path(path, "broker.json")
+    if _is_readonly_target(path.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(path.parent))
     flags = (
         os.O_WRONLY
         | os.O_CREAT
         | os.O_EXCL
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     tmp_path = path.parent / f".set-status-gids.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     fd = os.open(str(tmp_path), flags, mode)
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fd = -1
             fh.write(payload)
@@ -163,7 +202,7 @@ def main(argv):
         config["status_gids"] = [gid]
         _write_atomic_text(broker_path, json.dumps(config, indent=2, allow_nan=False) + "\n", mode=0o644)
     except (OSError, ValueError, UnicodeDecodeError) as e:
-        print(f"error: can't set status_gids: {e}", file=sys.stderr)
+        print(f"error: can't set status_gids: {_redact_user_path(e)}", file=sys.stderr)
         return 1
     print(f"status_gids: {GROUP} is {gid}")
     return 0

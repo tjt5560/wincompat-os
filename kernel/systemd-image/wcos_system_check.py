@@ -252,18 +252,47 @@ def scrub_obj(obj: Any, *, extra_tokens: tuple[str, ...] = ()) -> Any:
     return obj
 
 
+def _is_readonly_target(directory: Path) -> bool:
+    cur = directory
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st_vfs = os.statvfs(str(cur))
+        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(str(cur))
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _read_small_text(path: Path, max_bytes: int = 65536) -> str:
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink():
         return ""
+    fd = -1
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
-    except OSError:
-        return ""
-    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        if st.st_size > max_bytes:
+            return ""
         with os.fdopen(fd, "rb") as fh:
-            return fh.read(max_bytes).decode("utf-8", errors="replace").strip()
+            fd = -1
+            data = fh.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            return ""
+        return data.decode("utf-8", errors="replace").strip()
     except OSError:
         return ""
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def inspect_modules_and_firmware(
@@ -814,7 +843,11 @@ def choose_output_base(
         _assert_no_traversal_or_symlink(out_dir, "out_dir")
         if out_dir.exists() and not out_dir.is_dir():
             raise SystemCheckError(f"out_dir is not a directory: {out_dir}")
+        if _is_readonly_target(out_dir):
+            raise SystemCheckError(f"out_dir is read-only: {out_dir}")
         out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if _is_readonly_target(out_dir):
+            raise SystemCheckError(f"out_dir is read-only: {out_dir}")
         return out_dir, "explicit"
 
     for mount in usb_mounts:
@@ -825,6 +858,8 @@ def choose_output_base(
         return desktop_dir, "desktop"
 
     _assert_no_traversal_or_symlink(tmp_dir, "tmp_dir")
+    if _is_readonly_target(tmp_dir):
+        raise SystemCheckError(f"tmp_dir is read-only: {tmp_dir}")
     tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     return tmp_dir, "tmp"
 
@@ -832,6 +867,8 @@ def choose_output_base(
 def _atomic_write_text(path: Path, text: str, mode: int = 0o600, *, allow_non_posix_chmod: bool = False) -> None:
     _assert_no_traversal_or_symlink(path, f"output file {path.name}")
     parent = path.parent
+    if _is_readonly_target(parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(parent))
     tmp_path = parent / f".wcos-syscheck-{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0)
     fd = os.open(tmp_path, flags, mode)
@@ -1151,10 +1188,11 @@ def main(argv: list[str] | None = None) -> int:
             security_hook=args.security_hook,
         )
     except (SystemCheckError, ValueError, OSError) as exc:
+        safe_err = scrub_text(str(exc), extra_tokens=_runtime_pii_tokens())
         if args.json:
-            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2, sort_keys=True, allow_nan=False))
+            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": safe_err}, indent=2, sort_keys=True, allow_nan=False))
         else:
-            print(f"wcos-system-check: error: {exc}", file=sys.stderr)
+            print(f"wcos-system-check: error: {safe_err}", file=sys.stderr)
         return 2
 
     if args.json:

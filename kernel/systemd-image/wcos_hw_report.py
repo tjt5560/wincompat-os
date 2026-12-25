@@ -13,6 +13,7 @@ Zero network, zero telemetry, zero QEMU.
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.util
 import json
 import os
@@ -256,9 +257,69 @@ def _check_safe_out_path(path: Path) -> None:
             raise ValueError(f"special file refused: {raw}")
 
 
+def _is_readonly_target(directory: Path) -> bool:
+    cur = directory
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    try:
+        st_vfs = os.statvfs(str(cur))
+        if bool(st_vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+            return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(str(cur))
+        if stat.S_ISDIR(st.st_mode) and (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+            raise
+
+
+def _read_cmdline_safe(cmdline_file: Path, max_bytes: int = 65536) -> str:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = -1
+    try:
+        fd = os.open(str(cmdline_file), flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        if st.st_size > max_bytes:
+            return ""
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            return ""
+        return data.decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _write_atomic_0600(path: Path, payload: str) -> None:
     _check_safe_out_path(path)
+    if _is_readonly_target(path.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(path.parent))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if _is_readonly_target(path.parent):
+        raise PermissionError(errno.EROFS, "read-only output directory", str(path.parent))
     tmp_path = path.parent / f".wcos-hw-report.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     flags = (
         os.O_WRONLY
@@ -270,13 +331,16 @@ def _write_atomic_0600(path: Path, payload: str) -> None:
     )
     fd = os.open(str(tmp_path), flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        _best_effort_fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
     except Exception:
+        if fd >= 0:
+            os.close(fd)
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
@@ -321,11 +385,7 @@ def collect_hw_report(
     effective_cmdline = cmdline
     if effective_cmdline is None:
         cmdline_file = proc_dir / "cmdline"
-        if cmdline_file.is_file():
-            try:
-                effective_cmdline = cmdline_file.read_text(encoding="utf-8", errors="replace").strip()
-            except OSError:
-                effective_cmdline = ""
+        effective_cmdline = _read_cmdline_safe(cmdline_file)
     ab_data = ab_mod.build_status(
         esp_dir=esp_dir,
         cmdline=effective_cmdline,
@@ -448,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
             print(encoded, end="")
         return 0
     except (ValueError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {scrub_text(str(exc), extra_tokens=_collect_local_identity_tokens())}", file=sys.stderr)
         return 2
 
 
