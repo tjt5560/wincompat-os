@@ -17,6 +17,8 @@ their parse status on the bundle row.
 --check compares docs/compat/PE_COVERAGE_REPORT.md (or --out) against the generated report and
 exits 1 with a unified diff if stale (returns 77 SKIP if no corpus binaries are fetched).
 """
+import errno
+import re
 import argparse, difflib, hashlib, json, os, subprocess, sys
 import pathlib
 import secrets
@@ -119,7 +121,18 @@ def _atomic_write_text(path, text, mode=0o644):
     p = _assert_safe_path(path, "output")
     if p.exists() and p.is_dir():
         raise ValueError(f"output: path is a directory {path}")
-    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if p.parent.exists():
+        try:
+            if os.statvfs(str(p.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(p.parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(p.parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(p.parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(p.parent))
+    else:
+        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_name = str(p.parent / f".{p.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
     fd = os.open(
         tmp_name,
@@ -127,7 +140,11 @@ def _atomic_write_text(path, text, mode=0o644):
         mode,
     )
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(text.encode("utf-8"))
         while view:
             written = os.write(fd, view)
@@ -439,6 +456,7 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError) as exc:
-        print(f"corpus_coverage: error: {exc}", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        print(f"corpus_coverage: error: {msg}", file=sys.stderr)
         sys.exit(2)

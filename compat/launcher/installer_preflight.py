@@ -148,6 +148,8 @@ def _has_unsafe_path_boundary(path: str) -> str | None:
             continue
         except NotADirectoryError:
             return "Refusing non-directory ancestor in target path."
+        except OSError:
+            return "Cannot inspect ancestor directory in target path."
         if stat.S_ISLNK(anc_st.st_mode):
             return "Refusing symlinked ancestor directory."
         if not stat.S_ISDIR(anc_st.st_mode):
@@ -1053,7 +1055,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("target", type=_raw_cli_path, help="Path to a Windows .exe or .msi file")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
-    res = classify_installer(args.target)
+    try:
+        res = classify_installer(args.target)
+    except (OSError, ValueError) as exc:
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        print(f"installer-preflight: error: {msg}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(res, indent=2, allow_nan=False))
     else:

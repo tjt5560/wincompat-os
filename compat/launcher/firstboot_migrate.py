@@ -21,6 +21,7 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.util
 import json
 import os
@@ -323,8 +324,14 @@ def verify_core_corpus_prefix(
         errors.append(f"missing compat_center.json at {compat_center_path}")
         return {"ok": False, "prefix_mode": res_prefix.get("mode"), "core_apps": {}, "errors": errors}
 
-    cc_text = _read_regular_text_bounded(compat_center_path, "compat_center")
-    cc = json.loads(cc_text, parse_constant=_reject_json_constant, object_pairs_hook=_strict_json_pairs)
+    try:
+        cc_text = _read_regular_text_bounded(compat_center_path, "compat_center")
+        cc = json.loads(cc_text, parse_constant=_reject_json_constant, object_pairs_hook=_strict_json_pairs)
+        if not isinstance(cc, dict) or not isinstance(cc.get("apps"), list):
+            raise ValueError("compat_center.json must be a JSON object with an apps list")
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        errors.append(f"invalid compat_center.json: {exc}")
+        return {"ok": False, "prefix_mode": res_prefix.get("mode"), "core_apps": {}, "errors": errors}
     by_id = {a["id"]: a for a in cc.get("apps", []) if isinstance(a, dict) and "id" in a}
 
     core_summary: dict[str, Any] = {}
@@ -397,7 +404,18 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
     if out_path.exists() and not out_path.is_file():
         raise ValueError(f"refusing non-regular output path: {out_path}")
 
-    out_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if out_path.parent.exists():
+        try:
+            if os.statvfs(str(out_path.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(out_path.parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(out_path.parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(out_path.parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(out_path.parent))
+    else:
+        out_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     data = (json.dumps(handoff, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd = os.open(
@@ -406,7 +424,11 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
         0o600,
     )
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(data)
         while view:
             written = os.write(fd, view)
@@ -445,7 +467,8 @@ def main(argv: list[str] | None = None) -> int:
         cc_path = _check_not_system_path(args.compat_center, "compat_center")
         out_path = _check_not_system_path(args.out, "handoff_output") if args.out is not None else None
     except ValueError as exc:
-        print(f"FIRSTBOOT-MIGRATE: FAIL ({exc})", file=sys.stderr)
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        print(f"FIRSTBOOT-MIGRATE: FAIL ({msg})", file=sys.stderr)
         return 2
 
     handoff = build_firstboot_handoff(
@@ -456,7 +479,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             write_handoff_json(handoff, out_path)
         except (OSError, ValueError) as exc:
-            print(f"FIRSTBOOT-MIGRATE: FAIL ({exc})", file=sys.stderr)
+            msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+            print(f"FIRSTBOOT-MIGRATE: FAIL ({msg})", file=sys.stderr)
             return 2
 
     if args.json:

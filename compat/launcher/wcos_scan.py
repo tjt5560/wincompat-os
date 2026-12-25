@@ -127,6 +127,8 @@ def _check_safe_exe_path(path):
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except OSError as e:
+            raise Blocked("scan failed", "cannot inspect ancestor path: %s" % (e.strerror or e))
         if stat.S_ISLNK(ast_st.st_mode):
             raise Blocked("scan failed", "refusing symlinked ancestor path: %s" % printable(str(anc)))
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -135,6 +137,8 @@ def _check_safe_exe_path(path):
         st = os.lstat(raw)
     except FileNotFoundError:
         return
+    except OSError as e:
+        raise Blocked("scan failed", "cannot inspect target path: %s" % (e.strerror or e))
     if stat.S_ISLNK(st.st_mode):
         raise Blocked("scan failed", "refusing symlink path: %s" % printable(raw))
     if not stat.S_ISREG(st.st_mode):
