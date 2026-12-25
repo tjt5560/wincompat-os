@@ -4305,3 +4305,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "compat"]
 timeout = 30
+
+# Host-only A/B slot & rollback state-machine parity contract tests (kernel/systemd-image/tests/test_ab_slot_and_rollback_state_machine_parity_contract.py).
+[[test]]
+name = "kernel.systemd-image.ab-slot-and-rollback-state-machine-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_ab_slot_and_rollback_state_machine_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only productivity tools privacy & a11y parity contract tests (shell/native/tests/test_productivity_tools_privacy_and_a11y_parity_contract.py).
+[[test]]
+name = "shell.native.productivity-tools-privacy-and-a11y-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_productivity_tools_privacy_and_a11y_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only update-check, update-install & offline definition-bundle fail-closed contract tests (security/scanner-proto/tests/test_update_check_install_and_defs_fail_closed_contract.py).
+[[test]]
+name = "security.update-check-install-and-defs-fail-closed-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_update_check_install_and_defs_fail_closed_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
