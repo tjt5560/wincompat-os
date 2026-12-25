@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 tjt5560
+"""Offline, PII-scrubbed WCOS System Check diagnostic runner & USB bundle writer.
+
+Runs wcos-hw-report, wcos-hwcheck, wcos_display_caps, wcos_sleep_check,
+inspects loaded vs. missing PCI/USB kernel modules, firmware, and dmesg errors
+(GPU, Wi-Fi/Ethernet, Bluetooth, audio, USB/controllers), and invokes optional
+Compat (compat_system_check) and Security (security_system_check) hooks when
+present.
+
+Writes one self-contained, PII-scrubbed bundle directory:
+  wcos-system-check-<utc-ts>/
+    summary.txt   (mode 0600, atomic)
+    report.json   (mode 0600, atomic)
+
+Destination preference:
+  1. Explicit --out-dir
+  2. First writable USB report/persistence mount (/run/wcos/usb-reports, /mnt/wcos-persist)
+  3. ~/Desktop (if present and writable)
+  4. /tmp
+
+Zero network, zero telemetry, zero shell=True.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = "wcos-system-check-v1"
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent if (HERE.parent.parent / "kernel").is_dir() else HERE.parent
+UNSAFE_PREFIXES = ("/dev", "/proc", "/sys")
+DEFAULT_USB_MOUNTS = ("/run/wcos/usb-reports", "/mnt/wcos-persist")
+TIMESTAMP_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
+MAX_DMESG_BYTES = 2 * 1024 * 1024
+MAX_DMESG_LINES = 80
+
+SENSITIVE_KEY_TOKENS = (
+    "serial",
+    "asset_tag",
+    "machine_id",
+    "product_uuid",
+    "board_uuid",
+    "hostname",
+    "host_name",
+    "username",
+    "user_name",
+    "mac_address",
+    "hwaddr",
+    "email",
+    "ip_address",
+    "ipv4",
+    "ipv6",
+)
+
+UUID_RE = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+)
+MAC_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
+IPV6_RE = re.compile(
+    r"(?<![A-Za-z0-9:])(?:"
+    r"(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|"
+    r"(?:[0-9a-fA-F]{1,4}:){1,7}:|"
+    r"::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}|"
+    r"(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|"
+    r"fe80:[0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?"
+    r")(?![A-Za-z0-9:])"
+)
+SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
+HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
+LINUX_HOME_RE = re.compile(r"/home/[^/\s\"']+")
+MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
+WIN_HOME_RE = re.compile(r"(?i)([A-Z]:\\+Users\\+)[^\\\s\"']+")
+SAFE_GENERIC_TOKENS = frozenset({"root", "wcos", "live", "user", "localhost", "linux", "box"})
+
+PCI_CLASS_SUBSYSTEMS = {
+    "0x03": "gpu",
+    "0x02": "network",
+    "0x04": "audio",
+    "0x0c": "usb",
+    "0x0d": "bluetooth",
+}
+
+DMESG_SUBSYSTEM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("gpu", re.compile(r"(?i)\b(drm|amdgpu|i915|xe|nouveau|nvidia|radeon|virtio[-_]gpu|gpu)\b")),
+    ("network", re.compile(r"(?i)\b(iwlwifi|rtw89|rtw88|ath11k|ath12k|mt7921|brcmfmac|r8169|e1000e|igc|igb|wlan\d+|eth\d+|enp\w+|wlp\w+|wifi|ethernet)\b")),
+    ("bluetooth", re.compile(r"(?i)\b(bluetooth|btusb|btintel|btrtl|hci\d+)\b")),
+    ("audio", re.compile(r"(?i)\b(snd[-_]|sof[-_]|hda[-_]|alsa|pipewire|audio)\b")),
+    ("usb", re.compile(r"(?i)\b(xhci|ehci|ohci|uhci|usb\s+\d|hid[-_]|xpad|dualsense|gamepad|controller)\b")),
+    ("firmware", re.compile(r"(?i)\b(direct firmware load|failed to load firmware|firmware: failed|missing firmware)\b")),
+)
+
+
+class SystemCheckError(RuntimeError):
+    """Fail-closed error raised on unsafe paths or invalid system-check inputs."""
+
+
+def _assert_no_traversal_or_symlink(path: Path, label: str, *, allow_virtual: bool = False) -> None:
+    raw = str(path)
+    if "\x00" in raw:
+        raise SystemCheckError(f"null byte in {label}: {raw!r}")
+    if ".." in path.parts:
+        raise SystemCheckError(f"path traversal refused for {label}: {path}")
+    if not allow_virtual:
+        for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
+            for pref in UNSAFE_PREFIXES:
+                if cand == pref or cand.startswith(pref + "/"):
+                    raise SystemCheckError(f"virtual/system path refused for {label}: {path}")
+    if path.is_symlink():
+        raise SystemCheckError(f"symlink refused for {label}: {path}")
+    cur = path.parent
+    while True:
+        if cur.is_symlink():
+            raise SystemCheckError(f"symlinked parent refused for {label}: {cur}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+
+
+def _load_python_module(path: Path, mod_name: str) -> Any:
+    _assert_no_traversal_or_symlink(path, f"module {mod_name}")
+    if not path.is_file():
+        raise SystemCheckError(f"module not found: {path}")
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        raise SystemCheckError(f"cannot load module spec: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _locate_sibling(filename: str) -> Path | None:
+    for cand in (
+        HERE / filename,
+        HERE.parent / "libexec" / "wcos" / filename,
+        Path("/usr/libexec/wcos") / filename,
+    ):
+        if cand.is_file() and not cand.is_symlink():
+            return cand
+    return None
+
+
+def _runtime_pii_tokens() -> tuple[str, ...]:
+    tokens: list[str] = []
+    try:
+        host = os.uname().nodename
+        if host and host.lower() not in SAFE_GENERIC_TOKENS and len(host) >= 3:
+            tokens.append(host)
+    except Exception:
+        pass
+    for env_key in ("USER", "LOGNAME", "USERNAME"):
+        val = os.environ.get(env_key, "").strip()
+        if val and val.lower() not in SAFE_GENERIC_TOKENS and len(val) >= 3:
+            tokens.append(val)
+    return tuple(dict.fromkeys(tokens))
+
+
+def _is_sensitive_key(key: str) -> bool:
+    low = key.lower()
+    if low in ("mac", "uuid", "partuuid", "hostname", "username", "serial", "ip"):
+        return True
+    return any(tok in low for tok in SENSITIVE_KEY_TOKENS)
+
+
+def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
+    out = UUID_RE.sub("<uuid>", text)
+    out = MAC_RE.sub("<mac>", out)
+    out = EMAIL_RE.sub("<email>", out)
+    out = IPV4_RE.sub("<ip>", out)
+    out = IPV6_RE.sub("<ipv6>", out)
+    out = SERIAL_KV_RE.sub(r"\1\2<redacted>", out)
+    out = HOST_KV_RE.sub(r"\1\2<redacted>", out)
+    out = LINUX_HOME_RE.sub("/home/<user>", out)
+    out = MACOS_HOME_RE.sub("/Users/<user>", out)
+    out = WIN_HOME_RE.sub(r"\1<user>", out)
+    for tok in extra_tokens:
+        cleaned = tok.strip()
+        if len(cleaned) >= 3 and cleaned.lower() not in SAFE_GENERIC_TOKENS:
+            out = re.sub(rf"(?i)\b{re.escape(cleaned)}\b", "<redacted>", out)
+    return out
+
+
+def scrub_obj(obj: Any, *, extra_tokens: tuple[str, ...] = ()) -> Any:
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            key_str = str(k)
+            if _is_sensitive_key(key_str):
+                cleaned[key_str] = "<redacted>"
+            else:
+                cleaned[key_str] = scrub_obj(v, extra_tokens=extra_tokens)
+        return cleaned
+    if isinstance(obj, list):
+        return [scrub_obj(item, extra_tokens=extra_tokens) for item in obj]
+    if isinstance(obj, str):
+        return scrub_text(obj, extra_tokens=extra_tokens)
+    return obj
+
+
+def _read_small_text(path: Path, max_bytes: int = 65536) -> str:
+    if path.is_symlink() or not path.is_file():
+        return ""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return ""
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(max_bytes).decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def inspect_modules_and_firmware(
+    *,
+    sysfs_root: Path,
+    proc_root: Path,
+    firmware_root: Path | None = None,
+) -> dict[str, Any]:
+    """Inspect loaded kernel modules, PCI/USB driver bindings, and staged firmware."""
+    loaded_modules: list[str] = []
+    proc_modules = proc_root / "modules"
+    raw_mods = _read_small_text(proc_modules, max_bytes=512 * 1024)
+    for line in raw_mods.splitlines():
+        parts = line.split()
+        if parts:
+            loaded_modules.append(parts[0])
+    loaded_modules = sorted(set(loaded_modules))
+
+    pci_devices: list[dict[str, Any]] = []
+    unbound_pci: list[dict[str, Any]] = []
+    pci_dir = sysfs_root / "bus" / "pci" / "devices"
+    if pci_dir.is_dir() and not pci_dir.is_symlink():
+        for dev in sorted(pci_dir.iterdir(), key=lambda p: p.name):
+            cls_raw = _read_small_text(dev / "class")
+            cls_prefix = cls_raw[:4].lower() if len(cls_raw) >= 4 else ""
+            subsystem = PCI_CLASS_SUBSYSTEMS.get(cls_prefix)
+            if subsystem is None:
+                continue
+            vendor = _read_small_text(dev / "vendor")
+            device_id = _read_small_text(dev / "device")
+            drv_link = dev / "driver"
+            driver_name = ""
+            if drv_link.is_symlink():
+                try:
+                    driver_name = Path(os.readlink(drv_link)).name
+                except OSError:
+                    driver_name = ""
+            elif drv_link.is_dir():
+                driver_name = drv_link.name
+            entry = {
+                "subsystem": subsystem,
+                "vendor": vendor,
+                "device": device_id,
+                "driver": driver_name or None,
+                "bound": bool(driver_name),
+            }
+            pci_devices.append(entry)
+            if not driver_name:
+                unbound_pci.append(entry)
+
+    usb_devices: list[dict[str, Any]] = []
+    usb_dir = sysfs_root / "bus" / "usb" / "devices"
+    if usb_dir.is_dir() and not usb_dir.is_symlink():
+        for dev in sorted(usb_dir.iterdir(), key=lambda p: p.name):
+            id_vendor = _read_small_text(dev / "idVendor")
+            id_product = _read_small_text(dev / "idProduct")
+            if not id_vendor or not id_product:
+                continue
+            dev_class = _read_small_text(dev / "bDeviceClass")
+            usb_devices.append(
+                {
+                    "vendor": id_vendor,
+                    "product": id_product,
+                    "device_class": dev_class,
+                }
+            )
+
+    fw_dirs = (
+        [firmware_root]
+        if firmware_root is not None
+        else [Path("/usr/lib/firmware"), Path("/lib/firmware")]
+    )
+    fw_file_count = 0
+    fw_root_used: str | None = None
+    for cand in fw_dirs:
+        if cand is not None and cand.is_dir() and not cand.is_symlink():
+            fw_root_used = str(cand)
+            for root_walk, _dirs, files in os.walk(cand, followlinks=False):
+                fw_file_count += len(files)
+                if fw_file_count >= 50000:
+                    break
+            break
+
+    status = "pass"
+    if unbound_pci:
+        status = "warn"
+
+    return {
+        "status": status,
+        "loaded_module_count": len(loaded_modules),
+        "loaded_modules_sample": loaded_modules[:64],
+        "pci_devices": pci_devices,
+        "unbound_pci_devices": unbound_pci,
+        "usb_device_count": len(usb_devices),
+        "usb_devices": usb_devices[:32],
+        "firmware_root": fw_root_used,
+        "firmware_file_count": fw_file_count,
+    }
+
+
+def inspect_dmesg_errors(
+    *,
+    dmesg_file: Path | None = None,
+    allow_live_dmesg: bool = True,
+    extra_tokens: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Read and categorize dmesg errors across GPU, network, BT, audio, USB, and firmware."""
+    raw = ""
+    source = "none"
+    if dmesg_file is not None:
+        _assert_no_traversal_or_symlink(dmesg_file, "dmesg file")
+        if not dmesg_file.is_file():
+            raise SystemCheckError(f"dmesg file not found: {dmesg_file}")
+        fd = os.open(dmesg_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise SystemCheckError(f"dmesg file must be a regular file: {dmesg_file}")
+            if st.st_size > MAX_DMESG_BYTES:
+                raise SystemCheckError(f"dmesg file exceeds size cap ({MAX_DMESG_BYTES} bytes)")
+            with os.fdopen(fd, "rb") as fh:
+                raw = fh.read(MAX_DMESG_BYTES).decode("utf-8", errors="replace")
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        source = "file"
+    elif allow_live_dmesg:
+        try:
+            proc = subprocess.run(
+                ["dmesg", "--level=err,crit,alert,emerg"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            if proc.returncode == 0:
+                raw = proc.stdout
+                source = "dmesg"
+            else:
+                source = "unavailable"
+        except (OSError, subprocess.SubprocessError):
+            source = "unavailable"
+
+    by_subsystem: dict[str, list[str]] = {name: [] for name, _ in DMESG_SUBSYSTEM_PATTERNS}
+    other_errors: list[str] = []
+    total_lines = 0
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        total_lines += 1
+        scrubbed = scrub_text(stripped, extra_tokens=extra_tokens)
+        matched = False
+        for name, pattern in DMESG_SUBSYSTEM_PATTERNS:
+            if pattern.search(scrubbed):
+                if len(by_subsystem[name]) < 20:
+                    by_subsystem[name].append(scrubbed)
+                matched = True
+        if not matched and len(other_errors) < 20:
+            other_errors.append(scrubbed)
+        if total_lines >= MAX_DMESG_LINES:
+            break
+
+    missing_fw_errors = by_subsystem["firmware"]
+    status = "pass"
+    if missing_fw_errors or any(by_subsystem[k] for k in ("gpu", "network", "bluetooth", "audio", "usb")):
+        status = "warn"
+
+    return {
+        "status": status,
+        "source": source,
+        "error_line_count": total_lines,
+        "by_subsystem": by_subsystem,
+        "other_errors": other_errors,
+    }
+
+
+def _run_optional_hook(
+    *,
+    name: str,
+    explicit_path: Path | None,
+    default_candidates: tuple[Path, ...],
+    extra_tokens: tuple[str, ...],
+) -> dict[str, Any]:
+    hook_path: Path | None = None
+    if explicit_path is not None:
+        _assert_no_traversal_or_symlink(explicit_path, f"{name} hook")
+        if not explicit_path.is_file():
+            raise SystemCheckError(f"{name} hook not found: {explicit_path}")
+        hook_path = explicit_path
+    else:
+        for cand in default_candidates:
+            if cand.is_file() and not cand.is_symlink():
+                hook_path = cand
+                break
+
+    if hook_path is None:
+        return {"status": "not_installed", "present": False, "summary": f"{name} hook not installed yet"}
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(hook_path), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "status": "fail",
+            "present": True,
+            "error": scrub_text(str(exc), extra_tokens=extra_tokens),
+        }
+
+    stdout = proc.stdout.strip()
+    if not stdout:
+        return {
+            "status": "fail" if proc.returncode != 0 else "warn",
+            "present": True,
+            "returncode": proc.returncode,
+            "error": scrub_text(proc.stderr.strip() or "empty hook output", extra_tokens=extra_tokens),
+        }
+
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        return {
+            "status": "fail",
+            "present": True,
+            "returncode": proc.returncode,
+            "error": f"invalid JSON from {name} hook: {exc}",
+        }
+
+    if not isinstance(payload, dict):
+        return {
+            "status": "fail",
+            "present": True,
+            "returncode": proc.returncode,
+            "error": f"{name} hook JSON must be an object",
+        }
+
+    scrubbed = scrub_obj(payload, extra_tokens=extra_tokens)
+    hook_status = str(scrubbed.get("status", "pass" if proc.returncode == 0 else "fail")).lower()
+    if hook_status not in ("pass", "warn", "fail", "skip", "not_installed"):
+        hook_status = "pass" if proc.returncode == 0 else "fail"
+    return {
+        "status": hook_status,
+        "present": True,
+        "returncode": proc.returncode,
+        "data": scrubbed,
+    }
+
+
+def _is_writable_safe_dir(path: Path) -> bool:
+    try:
+        _assert_no_traversal_or_symlink(path, "output candidate")
+    except SystemCheckError:
+        return False
+    return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
+
+
+def choose_output_base(
+    *,
+    out_dir: Path | None,
+    usb_mounts: tuple[Path, ...],
+    desktop_dir: Path | None,
+    tmp_dir: Path,
+) -> tuple[Path, str]:
+    """Select the bundle parent directory: explicit > USB mount > Desktop > /tmp."""
+    if out_dir is not None:
+        _assert_no_traversal_or_symlink(out_dir, "out_dir")
+        if out_dir.exists() and not out_dir.is_dir():
+            raise SystemCheckError(f"out_dir is not a directory: {out_dir}")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        return out_dir, "explicit"
+
+    for mount in usb_mounts:
+        if _is_writable_safe_dir(mount):
+            return mount, "usb"
+
+    if desktop_dir is not None and _is_writable_safe_dir(desktop_dir):
+        return desktop_dir, "desktop"
+
+    _assert_no_traversal_or_symlink(tmp_dir, "tmp_dir")
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    return tmp_dir, "tmp"
+
+
+def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
+    _assert_no_traversal_or_symlink(path, f"output file {path.name}")
+    parent = path.parent
+    tmp_path = parent / f".wcos-syscheck-{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp_path, flags, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fchmod(fh.fileno(), mode)
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _derive_overall_status(checks: dict[str, dict[str, Any]]) -> str:
+    statuses = [str(v.get("status", "pass")).lower() for v in checks.values()]
+    if "fail" in statuses:
+        return "fail"
+    if "warn" in statuses:
+        return "warn"
+    return "pass"
+
+
+def render_summary_text(report: dict[str, Any], *, bundle_dir_display: str) -> str:
+    lines = [
+        "WCOS System Check Summary",
+        "=========================",
+        f"Schema: {report['schema']}",
+        f"Timestamp (UTC): {report['timestamp_utc']}",
+        f"Overall Status: {report['overall_status'].upper()}",
+        f"Saved Location: {bundle_dir_display} ({report['persistence']})",
+        "PII Scrubbed: yes (offline only, zero telemetry)",
+        "",
+        "Checklist:",
+    ]
+    for key in sorted(report["checks"].keys()):
+        item = report["checks"][key]
+        st = str(item.get("status", "unknown")).upper()
+        detail = str(item.get("summary", ""))
+        lines.append(f"  - [{st}] {key}: {detail}")
+    lines.append("")
+    lines.append("Files in this bundle:")
+    lines.append("  - summary.txt (human-readable checklist)")
+    lines.append("  - report.json (full PII-scrubbed machine-readable report)")
+    return "\n".join(lines) + "\n"
+
+
+def run_system_check(
+    *,
+    out_dir: Path | None = None,
+    usb_mounts: tuple[Path, ...] = tuple(Path(p) for p in DEFAULT_USB_MOUNTS),
+    desktop_dir: Path | None = None,
+    tmp_dir: Path = Path("/tmp"),
+    timestamp_utc: str | None = None,
+    sysfs_root: Path = Path("/sys"),
+    proc_root: Path = Path("/proc"),
+    dev_root: Path = Path("/dev"),
+    firmware_root: Path | None = None,
+    dmesg_file: Path | None = None,
+    allow_live_dmesg: bool = True,
+    compat_hook: Path | None = None,
+    security_hook: Path | None = None,
+) -> dict[str, Any]:
+    _assert_no_traversal_or_symlink(sysfs_root, "sysfs_root", allow_virtual=True)
+    _assert_no_traversal_or_symlink(proc_root, "proc_root", allow_virtual=True)
+    _assert_no_traversal_or_symlink(dev_root, "dev_root", allow_virtual=True)
+    if firmware_root is not None:
+        _assert_no_traversal_or_symlink(firmware_root, "firmware_root")
+    if out_dir is not None:
+        _assert_no_traversal_or_symlink(out_dir, "out_dir")
+
+    if timestamp_utc is None:
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    else:
+        if not TIMESTAMP_RE.match(timestamp_utc):
+            raise SystemCheckError(f"invalid UTC timestamp format (expected YYYYMMDDTHHMMSSZ): {timestamp_utc!r}")
+        ts = timestamp_utc
+
+    extra_tokens = _runtime_pii_tokens()
+
+    # 1. Unified hardware report (wcos-hwcheck + wcos_sleep_check + wcos_display_caps + wcos_ab_rollback)
+    hw_report_mod_path = _locate_sibling("wcos_hw_report.py")
+    if hw_report_mod_path is None:
+        raise SystemCheckError("wcos_hw_report.py sibling module not found")
+    hw_report_mod = _load_python_module(hw_report_mod_path, "wcos_hw_report_syscheck")
+    hw_report = hw_report_mod.collect_hw_report(
+        sysfs_dir=sysfs_root,
+        proc_dir=proc_root,
+        dev_dir=dev_root,
+    )
+
+    hwcheck_section = hw_report.get("hwcheck", {})
+    hwcheck_status = "pass" if hwcheck_section.get("overall") in ("pass", "ok", "ready") else (
+        "warn" if hwcheck_section.get("overall") == "warn" else "fail"
+    )
+    sleep_section = hw_report.get("sleep", {})
+    sleep_status = "pass" if sleep_section.get("status") == "ready" else "warn"
+    display_section = hw_report.get("display", {})
+    display_status = "pass" if isinstance(display_section, dict) and display_section else "warn"
+
+    # 2. PCI/USB modules & firmware
+    mod_fw = inspect_modules_and_firmware(
+        sysfs_root=sysfs_root,
+        proc_root=proc_root,
+        firmware_root=firmware_root,
+    )
+
+    # 3. dmesg errors
+    dmesg_info = inspect_dmesg_errors(
+        dmesg_file=dmesg_file,
+        allow_live_dmesg=allow_live_dmesg,
+        extra_tokens=extra_tokens,
+    )
+
+    # 4. Optional Compat & Security hooks
+    compat_res = _run_optional_hook(
+        name="compat",
+        explicit_path=compat_hook,
+        default_candidates=(
+            REPO_ROOT / "compat" / "apps" / "compat_system_check.py",
+            Path("/usr/libexec/wcos/compat_system_check.py"),
+        ),
+        extra_tokens=extra_tokens,
+    )
+    security_res = _run_optional_hook(
+        name="security",
+        explicit_path=security_hook,
+        default_candidates=(
+            REPO_ROOT / "security" / "scanner-proto" / "security_system_check.py",
+            Path("/usr/libexec/wcos/security_system_check.py"),
+        ),
+        extra_tokens=extra_tokens,
+    )
+
+    checks: dict[str, dict[str, Any]] = {
+        "hw_report": {
+            "status": "pass",
+            "summary": f"wcos-hw-report schema {hw_report.get('schema', 'unknown')} collected",
+        },
+        "hw_preflight": {
+            "status": hwcheck_status,
+            "summary": f"wcos-hwcheck overall={hwcheck_section.get('overall', 'unknown')}",
+        },
+        "display_caps": {
+            "status": display_status,
+            "summary": f"wcos_display_caps outputs={len(display_section.get('outputs', [])) if isinstance(display_section.get('outputs'), list) else 0}",
+        },
+        "sleep_check": {
+            "status": sleep_status,
+            "summary": str(sleep_section.get("summary", f"status={sleep_section.get('status', 'unknown')}")),
+        },
+        "modules_and_firmware": {
+            "status": mod_fw["status"],
+            "summary": (
+                f"loaded_modules={mod_fw['loaded_module_count']}, "
+                f"pci_devices={len(mod_fw['pci_devices'])}, "
+                f"unbound_pci={len(mod_fw['unbound_pci_devices'])}, "
+                f"firmware_files={mod_fw['firmware_file_count']}"
+            ),
+        },
+        "dmesg_errors": {
+            "status": dmesg_info["status"],
+            "summary": f"source={dmesg_info['source']}, error_lines={dmesg_info['error_line_count']}",
+        },
+        "compat_check": {
+            "status": compat_res["status"],
+            "summary": str(compat_res.get("summary") or f"present={compat_res['present']}, status={compat_res['status']}"),
+        },
+        "security_check": {
+            "status": security_res["status"],
+            "summary": str(security_res.get("summary") or f"present={security_res['present']}, status={security_res['status']}"),
+        },
+    }
+
+    base_dir, persistence = choose_output_base(
+        out_dir=out_dir,
+        usb_mounts=usb_mounts,
+        desktop_dir=desktop_dir if desktop_dir is not None else (Path.home() / "Desktop"),
+        tmp_dir=tmp_dir,
+    )
+    bundle_dir = base_dir / f"wcos-system-check-{ts}"
+    _assert_no_traversal_or_symlink(bundle_dir, "bundle_dir")
+    bundle_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
+    os.chmod(bundle_dir, 0o700)
+
+    overall_status = _derive_overall_status(checks)
+    bundle_dir_display = scrub_text(str(bundle_dir), extra_tokens=extra_tokens)
+
+    raw_report: dict[str, Any] = {
+        "schema": SCHEMA_VERSION,
+        "offline_only": True,
+        "telemetry_enabled": False,
+        "pii_scrubbed": True,
+        "timestamp_utc": ts,
+        "overall_status": overall_status,
+        "persistence": persistence,
+        "bundle_dir": bundle_dir_display,
+        "checks": checks,
+        "details": {
+            "hw_report": hw_report,
+            "modules_and_firmware": mod_fw,
+            "dmesg_errors": dmesg_info,
+            "compat": compat_res,
+            "security": security_res,
+        },
+    }
+
+    scrubbed_report = scrub_obj(raw_report, extra_tokens=extra_tokens)
+    report_json = json.dumps(scrubbed_report, indent=2, sort_keys=True) + "\n"
+    summary_txt = scrub_text(
+        render_summary_text(scrubbed_report, bundle_dir_display=bundle_dir_display),
+        extra_tokens=extra_tokens,
+    )
+
+    _atomic_write_text(bundle_dir / "report.json", report_json, mode=0o600)
+    _atomic_write_text(bundle_dir / "summary.txt", summary_txt, mode=0o600)
+
+    return {
+        "bundle_dir": str(bundle_dir),
+        "bundle_dir_scrubbed": bundle_dir_display,
+        "persistence": persistence,
+        "overall_status": overall_status,
+        "report": scrubbed_report,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="wcos-system-check",
+        description="Run the offline, PII-scrubbed WCOS System Check and save a diagnostic bundle.",
+    )
+    p.add_argument("--out-dir", type=Path, default=None, help="Explicit output base directory.")
+    p.add_argument(
+        "--usb-mount",
+        action="append",
+        type=Path,
+        default=None,
+        help="USB report/persistence mount candidate (repeatable).",
+    )
+    p.add_argument("--desktop-dir", type=Path, default=None, help="Override ~/Desktop fallback directory.")
+    p.add_argument("--tmp-dir", type=Path, default=Path("/tmp"), help="Override /tmp fallback directory.")
+    p.add_argument("--timestamp", default=None, help="Deterministic UTC timestamp (YYYYMMDDTHHMMSSZ).")
+    p.add_argument("--sysfs-root", type=Path, default=Path("/sys"), help="Override sysfs root for testing.")
+    p.add_argument("--proc-root", type=Path, default=Path("/proc"), help="Override proc root for testing.")
+    p.add_argument("--dev-root", type=Path, default=Path("/dev"), help="Override dev root for testing.")
+    p.add_argument("--firmware-root", type=Path, default=None, help="Override firmware directory for testing.")
+    p.add_argument("--dmesg-file", type=Path, default=None, help="Read dmesg errors from a file instead of live dmesg.")
+    p.add_argument("--no-live-dmesg", action="store_true", help="Skip invoking live dmesg.")
+    p.add_argument("--compat-hook", type=Path, default=None, help="Explicit compat_system_check.py path.")
+    p.add_argument("--security-hook", type=Path, default=None, help="Explicit security_system_check.py path.")
+    p.add_argument("--json", action="store_true", help="Print full machine-readable JSON to stdout.")
+    p.add_argument("--quiet", action="store_true", help="Suppress human-readable stdout summary.")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    usb_mounts = (
+        tuple(args.usb_mount)
+        if args.usb_mount is not None
+        else tuple(Path(p) for p in DEFAULT_USB_MOUNTS)
+    )
+    try:
+        result = run_system_check(
+            out_dir=args.out_dir,
+            usb_mounts=usb_mounts,
+            desktop_dir=args.desktop_dir,
+            tmp_dir=args.tmp_dir,
+            timestamp_utc=args.timestamp,
+            sysfs_root=args.sysfs_root,
+            proc_root=args.proc_root,
+            dev_root=args.dev_root,
+            firmware_root=args.firmware_root,
+            dmesg_file=args.dmesg_file,
+            allow_live_dmesg=not args.no_live_dmesg,
+            compat_hook=args.compat_hook,
+            security_hook=args.security_hook,
+        )
+    except (SystemCheckError, ValueError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"schema": SCHEMA_VERSION, "ok": False, "error": str(exc)}, indent=2, sort_keys=True))
+        else:
+            print(f"wcos-system-check: error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(result["report"], indent=2, sort_keys=True))
+    elif not args.quiet:
+        print(render_summary_text(result["report"], bundle_dir_display=result["bundle_dir_scrubbed"]), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

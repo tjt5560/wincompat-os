@@ -309,6 +309,15 @@ doc = {
         "wine_prefix_template": "/usr/share/wcos/wine-prefix-template",
         "wineserver_persist_sec": 30,
     },
+    "system_check": {
+        "bin": "/usr/bin/wcos-system-check",
+        "mod": "/usr/bin/wcos_system_check.py",
+        "desktop_entry": "/usr/share/applications/org.wcos.SystemCheck.desktop",
+        "live_desktop_shortcut": "/etc/skel/Desktop/org.wcos.SystemCheck.desktop",
+        "usb_report_dirs": ["/run/wcos/usb-reports", "/mnt/wcos-persist"],
+        "pii_scrubbed": True,
+        "offline_only": True,
+    },
 }
 if sq_sha:
     doc["artifacts"]["rootfs_squashfs"] = {
@@ -355,6 +364,10 @@ elif [ -n "$ROOTFS_DIR" ]; then
   mkdir -p "$ROOTFS_STAGE/etc/sysctl.d" "$ROOTFS_STAGE/etc/profile.d"
   cp "$ISO_ROOT/live/tuning/90-wcos-constrained-ram.conf" "$ROOTFS_STAGE/etc/sysctl.d/90-wcos-constrained-ram.conf"
   cp "$ISO_ROOT/live/tuning/90-wcos-wine-tuning.sh" "$ROOTFS_STAGE/etc/profile.d/90-wcos-wine-tuning.sh"
+  # Stage WCOS System Check + hw-report diagnostic bundle tools & optional desktop launcher
+  if [ -x "$REPO_ROOT/kernel/systemd-image/build-image.sh" ]; then
+    "$REPO_ROOT/kernel/systemd-image/build-image.sh" --stage-system-check-only "$ROOTFS_STAGE" >/dev/null
+  fi
   mksquashfs "$ROOTFS_STAGE" "$ISO_ROOT/live/wcos-rootfs.squashfs" -comp zstd -noappend -no-progress >/dev/null
   SQUASHFS_SHA="$(sha256_of "$ISO_ROOT/live/wcos-rootfs.squashfs")"
   SQUASHFS_SIZE="$(size_of "$ISO_ROOT/live/wcos-rootfs.squashfs")"

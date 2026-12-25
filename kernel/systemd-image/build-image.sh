@@ -61,6 +61,10 @@ Options (all opt-in; default behavior uses env vars as documented in header):
                                  (zero-sudo helper for offline & Live ISO rootfs tests).
   --stage-hw-report-only <dir>   Stage /usr/bin/wcos-hw-report, /usr/bin/wcos_hw_report.py,
                                  and diagnostic sibling modules into <dir> (0755, zero-sudo helper).
+  --stage-system-check-only <dir>
+                                 Stage /usr/bin/wcos-system-check, /usr/bin/wcos_system_check.py,
+                                 optional Compat/Security hooks, and optional desktop icon into <dir>
+                                 (zero-sudo helper for offline & Live ISO rootfs tests).
   -h, --help                     Show this help message and exit.
 EOF
 }
@@ -76,6 +80,7 @@ STAGE_HARDWARE_MODULES_ONLY=""
 FIRMWARE_DIR="${WCOS_FIRMWARE_DIR:-}"
 STAGE_FIRMWARE_ONLY=""
 STAGE_HW_REPORT_ONLY=""
+STAGE_SYSTEM_CHECK_ONLY=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -131,6 +136,11 @@ while [ $# -gt 0 ]; do
       STAGE_HW_REPORT_ONLY="$2"; shift 2 ;;
     --stage-hw-report-only=*)
       STAGE_HW_REPORT_ONLY="${1#*=}"; shift ;;
+    --stage-system-check-only)
+      [ $# -ge 2 ] || { echo "error: --stage-system-check-only requires a rootfs directory" >&2; exit 2; }
+      STAGE_SYSTEM_CHECK_ONLY="$2"; shift 2 ;;
+    --stage-system-check-only=*)
+      STAGE_SYSTEM_CHECK_ONLY="${1#*=}"; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -389,6 +399,56 @@ if [ -n "$STAGE_HW_REPORT_ONLY" ]; then
   exit 0
 fi
 
+stage_system_check_into_rootfs() {
+  local dst="$1"
+  local use_sudo="${2:-0}"
+  case "$dst" in
+    ""|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|*../*|*/..|*..)
+      echo "error: unsafe stage rootfs path refused: $dst" >&2
+      return 2 ;;
+  esac
+  if [ -L "$dst" ]; then
+    echo "error: symlink stage rootfs refused: $dst" >&2
+    return 2
+  fi
+  [ -d "$dst" ] || { echo "error: stage rootfs directory not found: $dst" >&2; return 2; }
+  for p in "$dst/usr" "$dst/usr/bin" "$dst/usr/libexec" "$dst/usr/libexec/wcos" "$dst/usr/share" "$dst/usr/share/applications" "$dst/etc" "$dst/etc/skel" "$dst/etc/skel/Desktop"; do
+    if [ -L "$p" ]; then
+      echo "error: symlink destination refused in rootfs: $p" >&2
+      return 2
+    fi
+  done
+  for src in "$HERE/wcos-system-check" "$HERE/wcos_system_check.py"; do
+    [ -f "$src" ] && [ ! -L "$src" ] || { echo "error: missing or symlinked system-check source: $src" >&2; return 2; }
+  done
+  local _inst=(install)
+  [ "$use_sudo" -eq 1 ] && _inst=(sudo install)
+  "${_inst[@]}" -d -m 0755 "$dst/usr/bin" "$dst/usr/libexec/wcos"
+  "${_inst[@]}" -m 0755 "$HERE/wcos-system-check" "$dst/usr/bin/wcos-system-check"
+  "${_inst[@]}" -m 0755 "$HERE/wcos_system_check.py" "$dst/usr/bin/wcos_system_check.py"
+  # Optional Compat & Security hooks when present in the repo
+  if [ -f "$ROOT/compat/apps/compat_system_check.py" ] && [ ! -L "$ROOT/compat/apps/compat_system_check.py" ]; then
+    "${_inst[@]}" -m 0755 "$ROOT/compat/apps/compat_system_check.py" "$dst/usr/libexec/wcos/compat_system_check.py"
+  fi
+  if [ -f "$ROOT/security/scanner-proto/security_system_check.py" ] && [ ! -L "$ROOT/security/scanner-proto/security_system_check.py" ]; then
+    "${_inst[@]}" -m 0755 "$ROOT/security/scanner-proto/security_system_check.py" "$dst/usr/libexec/wcos/security_system_check.py"
+  fi
+  # Optional desktop icon launcher when Shell lands org.wcos.SystemCheck.desktop
+  local desktop_src="$ROOT/shell/session/applications/org.wcos.SystemCheck.desktop"
+  if [ -f "$desktop_src" ] && [ ! -L "$desktop_src" ]; then
+    "${_inst[@]}" -d -m 0755 "$dst/usr/share/applications" "$dst/etc/skel/Desktop"
+    "${_inst[@]}" -m 0644 "$desktop_src" "$dst/usr/share/applications/org.wcos.SystemCheck.desktop"
+    "${_inst[@]}" -m 0644 "$desktop_src" "$dst/etc/skel/Desktop/org.wcos.SystemCheck.desktop"
+  fi
+}
+
+if [ -n "$STAGE_SYSTEM_CHECK_ONLY" ]; then
+  stage_hw_report_into_rootfs "$STAGE_SYSTEM_CHECK_ONLY" 0 || exit $?
+  stage_system_check_into_rootfs "$STAGE_SYSTEM_CHECK_ONLY" 0 || exit $?
+  echo "STAGE-SYSTEM-CHECK: bin=/usr/bin/wcos-system-check mod=/usr/bin/wcos_system_check.py mode=0755"
+  exit 0
+fi
+
 # Host tools the build needs. All missing ones are named at once, before anything is changed.
 PATH="$PATH:/usr/sbin:/sbin"   # mkfs.ext4 and chroot live here and are not on a normal user's PATH
 NEED=(sudo mmdebstrap chroot mkfs.ext4 truncate dd python3)
@@ -471,6 +531,9 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "  hw_report_bin=/usr/bin/wcos-hw-report"
   echo "  hw_report_mod=/usr/bin/wcos_hw_report.py"
   echo "  hw_report_mode=0755"
+  echo "  system_check_bin=/usr/bin/wcos-system-check"
+  echo "  system_check_mod=/usr/bin/wcos_system_check.py"
+  echo "  system_check_desktop=/usr/share/applications/org.wcos.SystemCheck.desktop"
   exit 0
 fi
 
@@ -560,6 +623,7 @@ sudo install -m 0755 "$HERE/wcos-hwcheck.py" "$DIR/usr/bin/wcos-hwcheck"
 sudo install -m 0755 "$S/wcos-hwcheck-boot" "$DIR/usr/libexec/wcos/wcos-hwcheck-boot"
 sudo install -m 0644 "$S/wcos-hwcheck.service" "$DIR/etc/systemd/system/"
 stage_hw_report_into_rootfs "$DIR" 1
+stage_system_check_into_rootfs "$DIR" 1
 # Security's firewall tool and policy, copied unchanged (owned by Security, security/firewall/)
 sudo install -m 0755 "$ROOT/security/firewall/wcos_fw.py" "$DIR/usr/libexec/wcos/"
 sudo install -m 0644 "$ROOT/security/firewall/fw_policy.py" "$DIR/usr/libexec/wcos/"
