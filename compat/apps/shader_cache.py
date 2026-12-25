@@ -16,6 +16,7 @@ Schema: wcos-shader-cache-v1.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -57,12 +58,21 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _assert_safe_path(path: Path | str, *, allow_missing: bool = False) -> Path:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ShaderCacheError("empty, whitespace-only, or control-character path refused")
     p_obj = Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ShaderCacheError(f"refusing parent traversal path: {raw}")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
@@ -118,11 +128,29 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
     _assert_safe_path(target, allow_missing=True)
     if target.exists() and target.is_dir():
         raise ShaderCacheError(f"refusing directory output target: {target}")
+    existing_anc = None
+    for cand in (target.parent, *target.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise ShaderCacheError(f"cache directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
+        except OSError:
+            pass
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise ShaderCacheError(f"cache directory is not writable: {_scrub_user_path(existing_anc)}")
     target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         while view:
             n = os.write(fd, view)
@@ -187,6 +215,8 @@ def _read_driver_stamp(app_dir: Path) -> str | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ShaderCacheError(f"refusing non-regular driver stamp: {stamp_file}")
+        if (st.st_mode & 0o444) == 0:
+            raise ShaderCacheError(f"driver stamp is unreadable (mode 0000): {_scrub_user_path(stamp_file)}")
         if st.st_size > 8192:
             raise ShaderCacheError(f"driver stamp exceeds 8192 bytes: {stamp_file}")
         raw_bytes = os.read(fd, 8193)
@@ -504,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(check_driver_invalidation(args.app_id, args.driver_stamp, cache_root=args.cache_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
     except (ShaderCacheError, OSError) as exc:
-        print(f"shader-cache: error: {exc}", file=sys.stderr)
+        print(f"shader-cache: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     return 2
 

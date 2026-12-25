@@ -106,7 +106,7 @@ def _assert_safe_host_path(path: Path | str, label: str = "path") -> Path:
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"{label}: empty, whitespace-only, or control-character path")
     p_obj = Path(raw)
-    if ".." in p_obj.parts:
+    if ".." in p_obj.parts or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"{label}: refusing parent traversal {raw}")
     for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
@@ -148,6 +148,8 @@ def _read_regular_bytes_bounded(path: Path, label: str, max_bytes: int = _MAX_TE
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError(f"{label}: refusing unreadable file (mode 0000)")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         raw = os.read(fd, max_bytes + 1)
@@ -165,6 +167,8 @@ def _check_ext4_magic(path: Path) -> None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"target is not a regular file: {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError(f"target is unreadable (mode 0000): {_scrub_user_paths(str(path))}")
         if st.st_size < EXT4_SUPERBLOCK_OFFSET + EXT4_MAGIC_OFFSET + 2:
             raise ValueError(f"ext4 image too small ({st.st_size} bytes): {path}")
         os.lseek(fd, EXT4_SUPERBLOCK_OFFSET + EXT4_MAGIC_OFFSET, os.SEEK_SET)
@@ -376,11 +380,16 @@ def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     }
 
 
-_USER_PATH_PII_RE = re.compile(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+")
+_USER_PATH_PII_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
 
 
 def _scrub_user_paths(text: str) -> str:
-    return _USER_PATH_PII_RE.sub("/<user-dir>", text)
+    return _USER_PATH_PII_RE.sub("/<user-dir>", str(text))
+
+
+_scrub_user_path = _scrub_user_paths
 
 
 def probe_runtime_wayland_env(env: dict[str, str] | None = None) -> dict[str, Any]:

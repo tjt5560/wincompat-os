@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import errno
 import json
 import os
 import re
@@ -61,6 +62,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
 
@@ -75,7 +85,7 @@ def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
     raw = str(path)
     if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise UndoError(f"empty, whitespace-only, or control-character path refused: {path!r}")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise UndoError(f"refusing parent traversal in path: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
@@ -124,6 +134,8 @@ def _read_manifest_json(path: Path) -> dict[str, Any]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise UndoError(f"manifest is not a regular file: {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise UndoError(f"manifest is unreadable (mode 0000): {_scrub_user_path(path)}")
         if st.st_size > MAX_MANIFEST_BYTES:
             raise UndoError(f"manifest exceeds {MAX_MANIFEST_BYTES} bytes: {path}")
         raw = os.read(fd, MAX_MANIFEST_BYTES + 1)
@@ -166,6 +178,20 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
             raise UndoError(f"refusing non-regular target: {target}")
     except FileNotFoundError:
         pass
+    existing_anc = None
+    for cand in (target.parent, *target.parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise UndoError(f"output directory is on a read-only filesystem: {_scrub_user_path(existing_anc)}")
+        except OSError:
+            pass
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise UndoError(f"output directory is not writable: {_scrub_user_path(existing_anc)}")
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(target.parent / f".{target.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
@@ -175,7 +201,11 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
         0o600,
     )
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -519,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"app_id": args.app_id, "snapshot_id": args.snapshot_id, "removed": removed}, allow_nan=False))
             return 0
     except (UndoError, OSError) as exc:
-        print(f"prefix-undo: error: {exc}", file=sys.stderr)
+        print(f"prefix-undo: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
     return 2
 

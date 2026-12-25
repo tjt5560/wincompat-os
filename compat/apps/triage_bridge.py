@@ -13,6 +13,7 @@ Zero network, zero telemetry, stdlib-only.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import pathlib
@@ -57,6 +58,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _raw_cli_path(raw: str) -> pathlib.Path:
     if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
@@ -67,7 +77,7 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise BridgeError(f"{label}: refusing empty, whitespace-only, or control-character path")
-    if ".." in path.parts:
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
         raise BridgeError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
@@ -108,6 +118,8 @@ def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -
         raise BridgeError(f"{label}: cannot stat {path}: {exc}") from exc
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise BridgeError(f"{label}: refusing symlink or non-regular file {path.name}")
+    if (st.st_mode & 0o444) == 0:
+        raise BridgeError(f"{label}: refusing unreadable file (mode 0000) {path.name}")
     if st.st_size == 0:
         raise BridgeError(f"{label}: file is empty ({path.name})")
     if st.st_size > max_bytes:
@@ -330,6 +342,21 @@ def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
     _check_not_system_path(parent, "out_parent")
     if parent.is_symlink():
         raise BridgeError(f"out: refusing symlink parent {parent}")
+    existing_anc = None
+    for cand in (parent, *parent.parents):
+        if cand.exists():
+            existing_anc = cand
+            break
+    if existing_anc is not None:
+        try:
+            if os.statvfs(str(existing_anc)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(existing_anc))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_anc = os.lstat(str(existing_anc))
+        if (st_anc.st_mode & 0o222) == 0 or not os.access(str(existing_anc), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(existing_anc))
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = content.encode("utf-8")
     tmp_name = str(parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
@@ -339,7 +366,11 @@ def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
         0o600,
     )
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -394,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(rendered)
         return 0
     except (BridgeError, ValueError, OSError) as exc:
-        print(f"triage-bridge: error: {exc}", file=sys.stderr)
+        print(f"triage-bridge: error: {_scrub_user_path(exc)}", file=sys.stderr)
         return 2
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import pathlib
 import stat
 from typing import Any
@@ -268,6 +269,15 @@ def classify_app_for_gpu_tier(
     }
 
 
+_USER_PATH_RE = re.compile(
+    r"(?:/(?:home|Users|run/media|media)/[^/\s'\")]+|[A-Za-z]:\\Users\\[^\\/\s'\")]+)"
+)
+
+
+def _scrub_user_path(text: object) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HWCHECK_BYTES) -> dict[str, Any]:
     """Safely read a wcos-hwcheck --json report (O_NOFOLLOW + S_ISREG + size cap).
 
@@ -280,7 +290,7 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
     if not raw_p or not raw_p.strip() or "\x00" in raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p):
         raise ValueError(f"{path!r}: refusing empty, whitespace-only, or control-character path")
     p = pathlib.Path(raw_p)
-    if ".." in p.parts:
+    if ".." in p.parts or ".." in raw_p.replace("\\", "/").split("/"):
         raise ValueError(f"{path}: refusing parent traversal")
     for cand in (str(p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
@@ -311,12 +321,16 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
             raise OSError(errno.ELOOP, "refusing symlink", raw_p)
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
             raise ValueError(f"{path}: refusing special file")
+        if (t_st.st_mode & 0o444) == 0:
+            raise ValueError(f"{_scrub_user_path(path)}: unreadable file (mode 0000)")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(os.fspath(path), flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{path}: not a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise ValueError(f"{_scrub_user_path(path)}: unreadable file (mode 0000)")
         if st.st_size > max_bytes:
             raise ValueError(f"{path}: exceeds {max_bytes} byte limit")
         chunks: list[bytes] = []
