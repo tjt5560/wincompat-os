@@ -341,7 +341,7 @@ def _has_control_chars(s: str) -> bool:
 
 
 def _check_safe_path(path: str, label: str = "state path") -> None:
-    if not isinstance(path, str) or not path or "\x00" in path or _has_control_chars(path):
+    if not isinstance(path, str) or not path.strip() or "\x00" in path or _has_control_chars(path):
         raise FirewallError(f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
@@ -364,8 +364,15 @@ def _check_safe_path(path: str, label: str = "state path") -> None:
     seen: set[str] = set()
     while cur and cur not in seen:
         seen.add(cur)
-        if os.path.islink(cur):
-            raise FirewallError(f"{label} has symlinked ancestor: {cur}")
+        try:
+            ast = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            ast = None
+        if ast is not None:
+            if stat.S_ISLNK(ast.st_mode):
+                raise FirewallError(f"{label} has symlinked ancestor: {cur}")
+            if not stat.S_ISDIR(ast.st_mode):
+                raise FirewallError(f"cannot write {label}: non-directory ancestor: {cur}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -644,12 +651,18 @@ def main(argv=None) -> int:
     s = sub.add_parser("app-id")
     s.add_argument("path")
     s.add_argument("--cgroup-base", default=fp.DEFAULT_CGROUP_BASE, help="slice holding the app scopes (default: wcos.slice)")
+    os.umask(0o077)
     args = ap.parse_args(argv)
-    if args.nft is not None and (not args.nft or "\x00" in args.nft or _has_control_chars(args.nft)):
+    if args.nft is not None and (not args.nft.strip() or "\x00" in args.nft or _has_control_chars(args.nft)):
         print("wcos_fw: invalid --nft binary path", file=sys.stderr)
         return 2
-    if not args.cgroup_root or "\x00" in args.cgroup_root or _has_control_chars(args.cgroup_root) or ".." in args.cgroup_root.replace("\\", "/").split("/"):
+    if not args.cgroup_root.strip() or "\x00" in args.cgroup_root or _has_control_chars(args.cgroup_root) or ".." in args.cgroup_root.replace("\\", "/").split("/"):
         print("wcos_fw: invalid --cgroup-root path", file=sys.stderr)
+        return 2
+    try:
+        _check_safe_path(args.state_dir, "--state-dir")
+    except FirewallError as e:
+        print(f"wcos_fw: {e}", file=sys.stderr)
         return 2
     nft = Nft(args.nft)
     try:

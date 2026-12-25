@@ -75,8 +75,8 @@ def _reject_constant(token: str):
 
 
 def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise RuleError(f"invalid {label}: empty or NUL byte")
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        raise RuleError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise RuleError(f"refusing '..' traversal in {label}: {path}")
     absp = os.path.abspath(path)
@@ -87,7 +87,7 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
     parts = [p for p in absp.split(os.sep) if p]
     check_parts = parts if check_final_symlink else parts[:-1]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in check_parts:
+    for idx, part in enumerate(check_parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
@@ -95,6 +95,10 @@ def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: boo
             break
         if stat.S_ISLNK(st.st_mode):
             raise RuleError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise RuleError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise RuleError(f"refusing non-directory ancestor in {label}: {cur}")
     return absp
 
 
@@ -535,6 +539,7 @@ def main(argv=None) -> int:
     q.add_argument("--to", help="restore to this path instead of the original")
     q.add_argument("--overwrite", action="store_true")
     q.add_argument("--json", action="store_true")
+    os.umask(0o077)
     a = ap.parse_args(argv)
     return cmd_scan(a) if a.cmd == "scan" else cmd_quarantine(a)
 

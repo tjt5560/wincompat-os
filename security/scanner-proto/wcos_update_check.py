@@ -80,23 +80,37 @@ def _reject_constant(token: str):
 
 
 def _check_safe_path(path: str, label: str = "path") -> None:
-    if not isinstance(path, str) or not path or "\x00" in path:
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise OSError(f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise OSError(f"{label} must not contain '..': {path}")
-    for candidate in (path, os.path.normpath(path), os.path.realpath(path)):
+    for candidate in (path, os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         for pref in _FORBIDDEN_SYS_PREFIXES:
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise OSError(f"refusing system {label}: {path}")
-    if os.path.islink(path):
-        raise OSError(f"refusing symlink {label}: {path}")
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        st = None
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise OSError(f"refusing symlink {label}: {path}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise OSError(f"refusing special file {label}: {path}")
     cur = os.path.dirname(os.path.abspath(path))
     seen: set[str] = set()
     while cur and cur not in seen:
         seen.add(cur)
-        if os.path.islink(cur):
-            raise OSError(f"refusing symlinked ancestor for {label}: {cur}")
+        try:
+            ast = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            ast = None
+        if ast is not None:
+            if stat.S_ISLNK(ast.st_mode):
+                raise OSError(f"refusing symlinked ancestor for {label}: {cur}")
+            if not stat.S_ISDIR(ast.st_mode):
+                raise OSError(f"refusing non-directory ancestor for {label}: {cur}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
@@ -110,7 +124,7 @@ def read_setting(directory: str) -> dict:
         _check_safe_path(directory, "setting directory")
         dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC)
         try:
-            fd = os.open(SETTING_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+            fd = os.open(SETTING_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), dir_fd=dfd)
         except FileNotFoundError:
             return {"mode": "automatic", "mirror": None}
         finally:
@@ -349,11 +363,20 @@ def main(argv=None) -> int:
     ap.add_argument("--keys", default=KEYS)
     ap.add_argument("--download-dir", help="run only: fetch a newer set into this folder for the installer")
     ap.add_argument("--status-file", help="also write the result here (run and now)")
+    os.umask(0o077)
     a = ap.parse_args(argv)
     if (a.command == "mirror") != (a.url is not None):
         ap.error("an address goes with 'mirror', and only with 'mirror'")
     checking = a.command in ("run", "now")
     try:
+        _check_safe_path(a.setting_dir, "--setting-dir")
+        if checking:
+            _check_safe_path(a.store, "--store")
+            _check_safe_path(a.keys, "--keys")
+        if a.download_dir is not None:
+            _check_safe_path(a.download_dir, "--download-dir")
+        if a.status_file is not None:
+            _check_safe_path(a.status_file, "--status-file")
         if a.command == "settings":
             out = read_setting(a.setting_dir)
         elif a.command == "install":
@@ -374,13 +397,13 @@ def main(argv=None) -> int:
         out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": str(e)}, 2
     if checking:
         out["checked_at"] = d.fmt_ts(time.time())
-        if a.status_file:
+        if a.status_file is not None:
             try:
                 _write_json(os.path.abspath(a.status_file), out)
             except OSError as e:
                 print(f"wcos-update-check: cannot save the result: {e}", file=sys.stderr)
                 rc = 2
-    print(json.dumps(out, sort_keys=True))
+    print(json.dumps(out, sort_keys=True, allow_nan=False))
     return rc
 
 

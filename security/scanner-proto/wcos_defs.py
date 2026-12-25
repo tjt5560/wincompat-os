@@ -30,11 +30,11 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 def _check_safe_path(path: str, label: str = "path") -> str:
     if (
         not isinstance(path, str)
-        or not path
+        or not path.strip()
         or "\x00" in path
         or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path)
     ):
-        raise d.DefinitionsError("invalid_path", f"invalid {label}: empty, NUL, or control character")
+        raise d.DefinitionsError("invalid_path", f"invalid {label}: empty, whitespace-only, NUL, or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise d.DefinitionsError("invalid_path", f"refusing '..' traversal in {label}: {path}")
     absp = os.path.abspath(path)
@@ -44,7 +44,7 @@ def _check_safe_path(path: str, label: str = "path") -> str:
                 raise d.DefinitionsError("invalid_path", f"refusing system path in {label}: {cand}")
     parts = [p for p in absp.split(os.sep) if p]
     cur = os.sep if absp.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
@@ -52,8 +52,10 @@ def _check_safe_path(path: str, label: str = "path") -> str:
             break
         if stat.S_ISLNK(st.st_mode):
             raise d.DefinitionsError("invalid_path", f"refusing symlink component in {label}: {cur}")
-        if cur == absp and not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
             raise d.DefinitionsError("invalid_path", f"refusing special file in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise d.DefinitionsError("invalid_path", f"refusing non-directory ancestor in {label}: {cur}")
     return absp
 
 
@@ -74,6 +76,7 @@ def main(argv=None) -> int:
                            help="start the sandboxed engine on the new set; roll back automatically if it fails")
             p.add_argument("--rust-verifier", metavar="BIN",
                            help="absolute path of wcos-verify; both verifiers must accept (fail closed)")
+    os.umask(0o077)
     a = ap.parse_args(argv)
     try:
         keys_dir = _check_safe_path(a.keys, "--keys")
