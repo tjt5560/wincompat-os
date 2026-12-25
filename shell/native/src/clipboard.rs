@@ -606,6 +606,77 @@ impl ClipboardLayoutMetrics {
     }
 }
 
+/// TOCTOU-safe read of a local clipboard retention policy file
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Falls back to `RetentionPolicy::Session` on missing, unreadable, symlinked, or corrupt files.
+#[allow(dead_code)]
+pub fn load_retention_policy_from_file(path: &std::path::Path) -> RetentionPolicy {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw_path) = path.to_str() else {
+        return RetentionPolicy::Session;
+    };
+    if !path.is_absolute()
+        || raw_path.len() > 4096
+        || raw_path.contains('\0')
+        || raw_path.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return RetentionPolicy::Session;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return RetentionPolicy::Session;
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return RetentionPolicy::Session;
+    };
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() as usize > MAX_RETENTION_SETTING_BYTES
+    {
+        return RetentionPolicy::Session;
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return RetentionPolicy::Session;
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return RetentionPolicy::Session;
+    };
+    if !fmeta.is_file() || fmeta.len() as usize > MAX_RETENTION_SETTING_BYTES {
+        return RetentionPolicy::Session;
+    }
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_RETENTION_SETTING_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_RETENTION_SETTING_BYTES
+    {
+        return RetentionPolicy::Session;
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return RetentionPolicy::Session;
+    };
+    RetentionPolicy::from_setting_value(&text).unwrap_or(RetentionPolicy::Session)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,5 +866,29 @@ mod tests {
         );
         assert!(has_secret_mime_hint(&["text/plain\x07"]));
         assert_eq!(h.toggle_pin(0), None);
+    }
+
+    #[test]
+    fn baremetal_load_retention_policy_toctou_readonly_and_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            load_retention_policy_from_file(std::path::Path::new("/tmp/bad\0clip.conf")),
+            RetentionPolicy::Session
+        );
+        let dir = std::env::temp_dir().join(format!("wcos-clip-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("retention.conf");
+        std::fs::write(&f, "1h").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let loaded = load_retention_policy_from_file(&f);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(loaded, RetentionPolicy::OneHour);
+
+        let link = dir.join("link.conf");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert_eq!(load_retention_policy_from_file(&link), RetentionPolicy::Session);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

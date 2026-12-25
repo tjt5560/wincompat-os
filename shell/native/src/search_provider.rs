@@ -328,6 +328,77 @@ pub fn is_palette_query(query: &str) -> bool {
     !crate::palette::evaluate_palette(query).is_empty()
 }
 
+/// TOCTOU-safe read of a local search provider setting file
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Fails closed to `SearchProvider::None` on missing, symlinked, oversized, or corrupt files.
+#[allow(dead_code)]
+pub fn load_provider_from_file(path: &std::path::Path) -> SearchProvider {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw_path) = path.to_str() else {
+        return SearchProvider::None;
+    };
+    if !path.is_absolute()
+        || raw_path.len() > 4096
+        || raw_path.contains('\0')
+        || raw_path.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return SearchProvider::None;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return SearchProvider::None;
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return SearchProvider::None;
+    };
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_file()
+        || meta.len() as usize > MAX_CUSTOM_TEMPLATE_LEN
+    {
+        return SearchProvider::None;
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return SearchProvider::None;
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return SearchProvider::None;
+    };
+    if !fmeta.is_file() || fmeta.len() as usize > MAX_CUSTOM_TEMPLATE_LEN {
+        return SearchProvider::None;
+    }
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_CUSTOM_TEMPLATE_LEN + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_CUSTOM_TEMPLATE_LEN
+    {
+        return SearchProvider::None;
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return SearchProvider::None;
+    };
+    SearchProvider::parse_setting(&text).unwrap_or(SearchProvider::None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +514,29 @@ mod tests {
         assert!(!validate_web_url(&format!("{HTTPS_SCHEME}{SCHEME_SEP}example.org:0/")));
         assert!(SearchProvider::parse_setting("ddg\n").is_none());
         assert!(SearchProvider::parse_setting(&"a".repeat(MAX_CUSTOM_TEMPLATE_LEN + 32)).is_none());
+    }
+
+    #[test]
+    fn baremetal_load_provider_from_file_toctou_readonly_and_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            load_provider_from_file(std::path::Path::new("/tmp/bad\0provider.conf")),
+            SearchProvider::None
+        );
+        let dir = std::env::temp_dir().join(format!("wcos-sp-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("provider.conf");
+        std::fs::write(&f, "ddg").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let loaded = load_provider_from_file(&f);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(loaded, SearchProvider::Builtin("ddg"));
+
+        let link = dir.join("link.conf");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert_eq!(load_provider_from_file(&link), SearchProvider::None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

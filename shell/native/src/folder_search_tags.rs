@@ -438,6 +438,62 @@ pub fn folder_search_status_banner(
     }
 }
 
+/// TOCTOU-safe read of a local `path\ttag` store file
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Falls back cleanly to an empty `TagStore` on missing, symlinked, oversized, or corrupt files.
+#[allow(dead_code)]
+pub fn load_tag_store_from_file(path: &Path) -> TagStore {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_TAG_STORE_BYTES: u64 = 64 * 1024;
+    if !is_safe_folder_path(path) {
+        return TagStore::new();
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return TagStore::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_TAG_STORE_BYTES {
+        return TagStore::new();
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return TagStore::new();
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return TagStore::new();
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_TAG_STORE_BYTES {
+        return TagStore::new();
+    }
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_TAG_STORE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || (buf.len() as u64) > MAX_TAG_STORE_BYTES
+    {
+        return TagStore::new();
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return TagStore::new();
+    };
+    let mut store = TagStore::new();
+    for line in text.lines() {
+        if let Some((raw_p, raw_tag)) = line.split_once('\t') {
+            let _ = store.add_tag(Path::new(raw_p.trim()), raw_tag.trim(), FileTagColor::Teal);
+        }
+    }
+    store
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +603,42 @@ mod tests {
         assert!(!is_safe_folder_path(Path::new("   ")));
         assert!(!is_safe_folder_path(Path::new(&format!("/{}", "a".repeat(MAX_FOLDER_PATH_BYTES + 1)))));
         assert!(store.add_tag("/tmp/ok.txt", "bad\x07tag", FileTagColor::Teal).is_err());
+    }
+
+    #[test]
+    fn baremetal_search_readonly_usb_and_tag_store_toctou_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(!load_tag_store_from_file(Path::new("/tmp/bad\0tags.tsv")).has_tag(Path::new("/tmp/x"), "Work"));
+
+        let dir = std::env::temp_dir().join(format!("wcos-fst-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("usb-notes.txt");
+        fs::write(&note, b"ok").unwrap();
+        let tsv = dir.join("tags.tsv");
+        fs::write(&tsv, format!("{}\tWork\n", note.display())).unwrap();
+        fs::set_permissions(&note, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&tsv, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let store = load_tag_store_from_file(&tsv);
+        let hits = search_folder(
+            &dir,
+            &FolderSearchQuery {
+                text: "usb-notes".into(),
+                ..FolderSearchQuery::default()
+            },
+            &store,
+        )
+        .expect("readonly USB folder search should succeed");
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(store.has_tag(&note, "Work"));
+
+        let link = dir.join("link.tsv");
+        let _ = std::os::unix::fs::symlink(&tsv, &link);
+        assert!(!load_tag_store_from_file(&link).has_tag(&note, "Work"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

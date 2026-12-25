@@ -527,4 +527,30 @@ mod tests {
         assert!(read_text_preview(Path::new(&huge)).is_none());
         assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new(&huge)).is_none());
     }
+
+    #[test]
+    fn baremetal_quick_look_readonly_usb_oversized_nul_and_non_utf8_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        let huge = format!("/tmp/{}.txt", "a".repeat(MAX_PREVIEW_PATH_BYTES + 32));
+        assert!(read_text_preview(Path::new(&huge)).is_none());
+        assert!(read_text_preview(Path::new("/tmp/bad\0note.txt")).is_none());
+        let non_utf8 = Path::new(OsStr::from_bytes(b"/tmp/usb-\xff.txt"));
+        assert!(read_text_preview(non_utf8).is_none());
+
+        let dir = std::env::temp_dir().join(format!("wcos-ql-ro-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("readme.txt");
+        fs::write(&f, "WCOS Live USB readme\n").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let preview = read_text_preview(&f);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(preview.is_some());
+        assert_eq!(preview.unwrap().lines, vec!["WCOS Live USB readme"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
