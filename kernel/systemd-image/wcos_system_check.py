@@ -72,13 +72,11 @@ MAC_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
 IPV6_RE = re.compile(
-    r"(?<![A-Za-z0-9:])(?:"
+    r"(?<![0-9a-fA-F:])(?:"
     r"(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|"
-    r"(?:[0-9a-fA-F]{1,4}:){1,7}:|"
-    r"::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}|"
-    r"(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|"
-    r"fe80:[0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?"
-    r")(?![A-Za-z0-9:])"
+    r"(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,5})?|"
+    r"::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?"
+    r")(?:%[A-Za-z0-9_.-]+)?(?![0-9a-fA-F:])"
 )
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
 HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
@@ -183,11 +181,11 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = EMAIL_RE.sub("<email>", out)
     out = IPV4_RE.sub("<ip>", out)
     out = IPV6_RE.sub("<ipv6>", out)
-    out = SERIAL_KV_RE.sub(r"\1\2<redacted>", out)
+    out = SERIAL_KV_RE.sub(r"\1\2[REDACTED:ID]", out)
     out = HOST_KV_RE.sub(r"\1\2<redacted>", out)
-    out = LINUX_HOME_RE.sub("/home/<user>", out)
-    out = MACOS_HOME_RE.sub("/Users/<user>", out)
-    out = WIN_HOME_RE.sub(r"\1<user>", out)
+    out = LINUX_HOME_RE.sub("/home/[REDACTED:USER]", out)
+    out = MACOS_HOME_RE.sub("/Users/[REDACTED:USER]", out)
+    out = WIN_HOME_RE.sub(r"\1[REDACTED:USER]", out)
     for tok in extra_tokens:
         cleaned = tok.strip()
         if len(cleaned) >= 3 and cleaned.lower() not in SAFE_GENERIC_TOKENS:

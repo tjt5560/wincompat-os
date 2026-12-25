@@ -172,7 +172,14 @@ class TestWcosSystemCheckContract(unittest.TestCase):
             self.assertEqual(r1.returncode, 0, r1.stderr)
             r2 = subprocess.run(base_cmd, capture_output=True, text=True, check=False, timeout=30)
             self.assertEqual(r2.returncode, 0, r2.stderr)
-            self.assertEqual(r1.stdout, r2.stdout)
+            def _norm_free_gib(obj):
+                if isinstance(obj, dict):
+                    return {k: (0.0 if k == "free_gib" else _norm_free_gib(v)) for k, v in obj.items()}
+                if isinstance(obj, list):
+                    return [_norm_free_gib(x) for x in obj]
+                return obj
+
+            self.assertEqual(_norm_free_gib(json.loads(r1.stdout)), _norm_free_gib(json.loads(r2.stdout)))
 
             doc = json.loads(r1.stdout)
             self.assertEqual(doc["schema"], "wcos-system-check-v1")
