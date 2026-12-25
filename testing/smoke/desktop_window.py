@@ -473,7 +473,7 @@ def main(argv=None):
                 pass                        # the verdict reports it
         print(f"DESKTOP-WINDOW: pictures and logs in {out.relative_to(ROOT)}")
         return verdict(out)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"desktop_window: {exc}", file=sys.stderr)
         return 2
 

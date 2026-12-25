@@ -295,7 +295,7 @@ def main(argv=None):
         boot(img.resolve(), out, args.timeout)
         print(f"NETWORK-QUIET: recording and logs in {out.relative_to(ROOT)}")
         return verdict(out)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"network_quiet: {exc}", file=sys.stderr)
         return 2
 

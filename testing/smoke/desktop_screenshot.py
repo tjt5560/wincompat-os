@@ -507,7 +507,7 @@ def main(argv=None):
                 pass  # judge() reports it
         print(f"DESKTOP-SCREENSHOT: pictures and logs in {out.relative_to(ROOT)}")
         return verdict(out, args.placeholder)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"desktop_screenshot: {exc}", file=sys.stderr)
         return 2
 

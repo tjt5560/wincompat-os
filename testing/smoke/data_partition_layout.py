@@ -307,13 +307,13 @@ def main(argv=None):
             print("SKIP: no WCOS_DATA=1 image given (set --image or WCOS_DATA_IMAGE)")
             return 77
         img = _assert_safe_path(args.image, label="image")
-    except ValueError as exc:
+        if not img.is_file():
+            print(f"  problem: image not found: {img}\nDATA-LAYOUT: FAIL")
+            return 1
+        problems, info = check_layout(img, data_uuid=args.data_uuid, min_free_mib=args.min_free_mib)
+    except (ValueError, OSError) as exc:
         print(f"data_partition_layout: {exc}", file=sys.stderr)
         return 2
-    if not img.is_file():
-        print(f"  problem: image not found: {img}\nDATA-LAYOUT: FAIL")
-        return 1
-    problems, info = check_layout(img, data_uuid=args.data_uuid, min_free_mib=args.min_free_mib)
     if "root_ext4" in info:
         print(f"  image: {info['image_mib']} MiB, root usable free: {info['root_ext4']['usable_free_mib']:.1f} MiB")
     for p in problems:
