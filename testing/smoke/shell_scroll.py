@@ -57,6 +57,15 @@ EVENT = re.compile(
 
 
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
     if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -79,6 +88,28 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     return p_obj
 
 
+def _assert_writable_dir(path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label)
+    target = p
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"{label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    except OSError:
+        pass
+    return p
+
+
 def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> bytes | None:
     p_obj = _assert_safe_path(path, label=label)
     flags = (
@@ -95,7 +126,9 @@ def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> byt
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: non-regular file refused ({p_obj})")
+            raise ValueError(f"{label}: non-regular file refused ({_scrub_pii(str(p_obj))})")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p_obj))})")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
         chunks, total = [], 0
@@ -378,12 +411,13 @@ def main(argv=None):
         if lacks:
             print(f"SKIP: missing {', '.join(lacks)}, so Phase 3 exit 4 is not shown")
             return 77
+        _assert_writable_dir(out, label="out")
         out.mkdir(parents=True, exist_ok=True, mode=0o700)
         run(bin_path.resolve(), out, args.seconds, args.real_display)
         print(f"  results: {os.path.relpath(out, session.ROOT)}")
         return verdict(out)
     except (ValueError, OSError) as exc:
-        print(f"shell_scroll: {exc}", file=sys.stderr)
+        print(f"shell_scroll: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
 

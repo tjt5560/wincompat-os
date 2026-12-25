@@ -12,6 +12,7 @@ import errno
 import math
 import os
 import pathlib
+import re
 import stat
 import struct
 import sys
@@ -41,6 +42,14 @@ ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 MAX_GPT_PARTS = 4096
 MAX_GPT_ENTRY_SIZE = 4096
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _is_forbidden_sys_path(raw: str) -> bool:
@@ -116,7 +125,10 @@ def _open_regular_ro(path, label: str = "image"):
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
-        raise ValueError(f"{label}: non-regular file refused ({p})")
+        raise ValueError(f"{label}: non-regular file refused ({_scrub_pii(str(p))})")
+    if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+        os.close(fd)
+        raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(p))})")
     return os.fdopen(fd, "rb"), st.st_size
 
 
@@ -312,7 +324,7 @@ def main(argv=None):
             return 1
         problems, info = check_layout(img, data_uuid=args.data_uuid, min_free_mib=args.min_free_mib)
     except (ValueError, OSError) as exc:
-        print(f"data_partition_layout: {exc}", file=sys.stderr)
+        print(f"data_partition_layout: {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
     if "root_ext4" in info:
         print(f"  image: {info['image_mib']} MiB, root usable free: {info['root_ext4']['usable_free_mib']:.1f} MiB")
