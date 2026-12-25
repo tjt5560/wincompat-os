@@ -1568,3 +1568,7 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
 - **Hardened `shell/native/src/start.rs`**: Added `is_safe_desktop_entry_id()` + symlink-refusing `symlink_metadata` check in `entry_file()`, plus `is_safe_catalog_path()` (refusing empty/NUL, `Component::ParentDir`, `/dev|/proc|/sys`, and symlinked ancestor directories) and bounded `File::open().take(compat::MAX_DATA_BYTES + 1)` in `read_catalog_checked()`, with embedded Rust unit tests.
 - **Added host-only contract test**: `shell/native/tests/test_json_palette_shortcuts_and_start_boundary_contract.py` (5/5 OK, strict `MPL-2.0` SPDX, AST zero-network).
 - **Verified**: `cargo check -j2 --bin wcos-shell --bin wcos-explorer` PASS, `cargo test -j2 --lib -q` 220/220 PASS, `shell/native/tests/` 321/321 OK, `shell_quiet.py --scan-only` PASS (6209 strings), `testing/docs/` 17/17 OK, `check_phase7_exits.py --dry-run --strict-spdx` 5/5 PASS (`spdx=842/842`).
+
+## 2026-12-25
+
+- 12:08 AM ET · Kernel — Boundary-hardened `kernel/minipc/make-bundle.sh`, `kernel/minipc/run-wcos.sh`, `kernel/boot/verify-config.sh`, and `kernel/boot/run-qemu.sh` with path/symlink/ancestor/FIFO/`..`/virtual-FS guards, strict numeric/flag validation, bounded reads (`256`-byte `VERSION` peek, `8 MiB` `.config` cap), and `0700` temp staging with `EXIT INT TERM` cleanup traps, plus `kernel/systemd-image/tests/test_minipc_and_boot_scripts_boundary_contract.py` (5/5 OK).
