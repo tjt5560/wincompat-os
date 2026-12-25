@@ -98,6 +98,50 @@ def _find_debugfs() -> str | None:
     return shutil.which("debugfs")
 
 
+_MAX_TEXT_BYTES = 4 * 1024 * 1024
+
+
+def _assert_safe_host_path(path: Path, label: str = "path") -> Path:
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
+        for pref in ("/dev", "/proc", "/sys"):
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise ValueError(f"{label}: refusing system path target: {path}")
+    cur = Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        except FileNotFoundError:
+            continue
+    return path
+
+
+def _read_regular_bytes_bounded(path: Path, label: str, max_bytes: int = _MAX_TEXT_BYTES) -> bytes:
+    _assert_safe_host_path(path, label)
+    if path.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    return raw
+
+
 def _check_ext4_magic(path: Path) -> None:
     """Fail closed unless path is a regular file carrying an ext2/3/4 superblock magic."""
     fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -120,10 +164,7 @@ class RootfsInspector:
 
     def __init__(self, target: Path, debugfs_bin: str | None = None) -> None:
         self.target = target
-        for candidate in (str(target), str(target.resolve(strict=False))):
-            for pref in ("/dev", "/proc", "/sys"):
-                if candidate == pref or candidate.startswith(pref + "/"):
-                    raise ValueError(f"refusing system path target: {target}")
+        _assert_safe_host_path(target, "target")
         try:
             lst = os.lstat(target)
         except OSError as exc:
@@ -188,8 +229,7 @@ class RootfsInspector:
 def load_corpus_gui_apps(repo_root: Path = REPO_ROOT) -> list[dict[str, str]]:
     """Return all pinned GUI entries ([[app]] + [[bundle]]) from compat/apps/corpus.toml."""
     corpus_path = repo_root / "compat" / "apps" / "corpus.toml"
-    with corpus_path.open("rb") as fh:
-        data = tomllib.load(fh)
+    data = tomllib.loads(_read_regular_bytes_bounded(corpus_path, "corpus.toml").decode("utf-8"))
     gui_apps: list[dict[str, str]] = []
     for section in ("app", "bundle"):
         for entry in data.get(section, []):
@@ -214,8 +254,8 @@ def check_launcher_env(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     result: dict[str, Any] = {"ok": False, "wcos_run": {}, "wcos_run_helper": {}}
     if not wcos_run.is_file() or not wcos_helper.is_file():
         return result
-    run_text = wcos_run.read_text(encoding="utf-8", errors="replace")
-    helper_text = wcos_helper.read_text(encoding="utf-8", errors="replace")
+    run_text = _read_regular_bytes_bounded(wcos_run, "wcos-run").decode("utf-8", errors="replace")
+    helper_text = _read_regular_bytes_bounded(wcos_helper, "wcos-run-helper").decode("utf-8", errors="replace")
     allow = re.search(r"^ALLOW = \((.*?)\)", run_text, re.M | re.S)
     ignored = re.search(r"^DISPLAY_VARS = \((.*?)\)", helper_text, re.M | re.S)
     for var in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR"):

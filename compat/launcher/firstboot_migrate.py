@@ -61,11 +61,57 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_SYSTEM_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
                 raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        except FileNotFoundError:
+            continue
+
+
+def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
+    _check_not_system_path(path, label)
+    if path.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    return raw.decode("utf-8")
 
 
 def _scan_dir_readonly(
@@ -259,11 +305,12 @@ def verify_core_corpus_prefix(
         errors.append("missing .wcos-offline marker")
 
     # Verify core 5-app corpus families in compat_center.json
-    if not compat_center_path.is_file():
+    if not os.path.lexists(str(compat_center_path)):
         errors.append(f"missing compat_center.json at {compat_center_path}")
         return {"ok": False, "prefix_mode": res_prefix.get("mode"), "core_apps": {}, "errors": errors}
 
-    cc = json.loads(compat_center_path.read_text(encoding="utf-8"))
+    cc_text = _read_regular_text_bounded(compat_center_path, "compat_center")
+    cc = json.loads(cc_text, parse_constant=_reject_json_constant, object_pairs_hook=_strict_json_pairs)
     by_id = {a["id"]: a for a in cc.get("apps", []) if isinstance(a, dict) and "id" in a}
 
     core_summary: dict[str, Any] = {}
@@ -336,16 +383,28 @@ def write_handoff_json(handoff: dict[str, Any], out_path: pathlib.Path) -> pathl
     if out_path.exists() and not out_path.is_file():
         raise ValueError(f"refusing non-regular output path: {out_path}")
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
-    data = (json.dumps(handoff, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    data = (json.dumps(handoff, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
+        os.fchmod(fd, 0o600)
         os.write(fd, data)
         os.fsync(fd)
-    finally:
         os.close(fd)
-    os.replace(str(tmp), str(out_path))
+        fd = -1
+        os.replace(str(tmp), str(out_path))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
     return out_path
 
 

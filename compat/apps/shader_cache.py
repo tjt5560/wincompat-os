@@ -44,11 +44,38 @@ class ShaderCacheError(ValueError):
     """Raised when a shader cache operation fails validation."""
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ShaderCacheError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ShaderCacheError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ShaderCacheError("empty or NUL path refused")
+    if ".." in path.parts:
+        raise ShaderCacheError(f"refusing parent traversal path: {path}")
+    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                 raise ShaderCacheError(f"forbidden system path: {path}")
+    cur = Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == Path(anc.anchor):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+                raise ShaderCacheError(f"refusing symlinked ancestor directory: {anc}")
+        except FileNotFoundError:
+            continue
     if path.is_symlink():
         raise ShaderCacheError(f"refusing symlink path: {path}")
     if not allow_missing and not path.exists():
@@ -79,8 +106,10 @@ def _app_cache_dir(cache_root: Path, app_id: str) -> Path:
 
 def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
     _assert_safe_path(target, allow_missing=True)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if target.exists() and target.is_dir():
+        raise ShaderCacheError(f"refusing directory output target: {target}")
+    target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
         os.fchmod(fd, 0o600)
@@ -124,15 +153,31 @@ def _walk_cache_files(backend_dir: Path) -> list[tuple[Path, int, float]]:
 
 def _read_driver_stamp(app_dir: Path) -> str | None:
     stamp_file = app_dir / "driver_stamp.json"
-    if not stamp_file.exists():
+    if not os.path.lexists(str(stamp_file)):
         return None
     _assert_safe_path(stamp_file)
-    fd = os.open(str(stamp_file), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    fd = os.open(
+        str(stamp_file),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+    )
     try:
-        raw = os.read(fd, 8192).decode("utf-8")
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ShaderCacheError(f"refusing non-regular driver stamp: {stamp_file}")
+        if st.st_size > 8192:
+            raise ShaderCacheError(f"driver stamp exceeds 8192 bytes: {stamp_file}")
+        raw_bytes = os.read(fd, 8193)
     finally:
         os.close(fd)
-    data = json.loads(raw)
+    if len(raw_bytes) > 8192:
+        raise ShaderCacheError(f"driver stamp exceeds 8192 bytes: {stamp_file}")
+    data = json.loads(
+        raw_bytes.decode("utf-8"),
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_strict_json_pairs,
+    )
+    if not isinstance(data, dict):
+        raise ShaderCacheError("driver stamp JSON must be an object")
     stamp = data.get("driver_stamp")
     return stamp if isinstance(stamp, str) else None
 

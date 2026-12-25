@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import re
 import stat
 import struct
@@ -121,10 +122,33 @@ def _invalid(code: str, message: str, path: str) -> dict[str, Any]:
     }
 
 
+def _has_unsafe_path_boundary(path: str) -> str | None:
+    p = pathlib.Path(path)
+    if ".." in p.parts:
+        return "Refusing parent traversal in target path."
+    for cand in (path, os.path.abspath(path), str(p.resolve(strict=False))):
+        for pref in ("/dev", "/proc", "/sys"):
+            if cand == pref or cand.startswith(pref + "/"):
+                return "Refusing system device path."
+    cur = pathlib.Path(os.path.abspath(path))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+                return "Refusing symlinked ancestor directory."
+        except FileNotFoundError:
+            continue
+    return None
+
+
 def classify_installer(path: str) -> dict[str, Any]:
     """Bounded, offline, fail-closed classification of a Windows executable or installer."""
     if not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         return _invalid("unsafe-path", "Target path contains invalid control characters.", "")
+    boundary_err = _has_unsafe_path_boundary(path)
+    if boundary_err:
+        return _invalid("unsafe-path", boundary_err, path)
 
     try:
         st = os.lstat(path)
@@ -580,11 +604,9 @@ def inspect_pe_known_gaps(path: str) -> dict[str, Any]:
 
     if not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         return _fail("unsafe-path", "Target path contains invalid control characters.")
-    resolved_path = os.path.normpath(os.path.abspath(path))
-    for candidate in (path, resolved_path):
-        for pref in FORBIDDEN_GAP_PREFIXES:
-            if candidate == pref or candidate.startswith(pref + "/"):
-                return _fail("unsafe-path", "Refusing system device path for PE import inspection.")
+    boundary_err = _has_unsafe_path_boundary(path)
+    if boundary_err:
+        return _fail("unsafe-path", boundary_err)
 
     try:
         st = os.lstat(path)
