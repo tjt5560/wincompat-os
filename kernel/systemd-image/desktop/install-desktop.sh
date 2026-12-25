@@ -10,13 +10,21 @@
 #      WCOS_EXPLORER_BIN=<path> (optional) is installed as /usr/bin/wcos-explorer alongside
 # /usr/share/applications/wcos-explorer.desktop.
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -39,6 +47,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -143,7 +155,8 @@ sudo chroot "$DIR" systemctl mask getty@tty1.service
 sudo chroot "$DIR" systemctl enable wcos-desktop.service
 sudo chroot "$DIR" systemctl set-default graphical.target
 
-for p in ${PKGS//,/ } fonts-dejavu-core; do
+IFS=',' read -r -a _check_pkgs <<< "${PKGS},fonts-dejavu-core"
+for p in "${_check_pkgs[@]}"; do
   sudo chroot "$DIR" dpkg-query -W -f '${db:Status-Status}\n' "$p" 2>/dev/null | grep -qx installed || die "package $p isn't installed"
 done
 sudo chroot "$DIR" test -e "/usr/lib/x86_64-linux-gnu/security/pam_systemd.so" || die "pam_systemd.so is missing"

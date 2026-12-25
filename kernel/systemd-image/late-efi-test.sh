@@ -8,14 +8,22 @@
 #   freeze: nothing is hidden, but the whole QEMU process is stopped for 95 s before systemd finds its devices.
 #          This copies the stall seen once on Dec 22. The healthy boot must still be marked good.
 # Usage: late-efi-test.sh [IMAGE]   (default work/wcos-systemd.img). MODES="late never freeze" picks the cases.
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -38,6 +46,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -69,7 +81,12 @@ if [ "$#" -gt 1 ]; then
   echo "usage: late-efi-test.sh [IMAGE]" >&2
   exit 2
 fi
-HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"; IMG="${1:-$WORK/wcos-systemd.img}"
+HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
+if [ "$#" -eq 1 ]; then
+  IMG="$1"
+else
+  IMG="$WORK/wcos-systemd.img"
+fi
 _reject_unsafe_path "image" "$IMG"
 if [ -L "$IMG" ] || [ -p "$IMG" ] || [ -d "$IMG" ]; then
   echo "error: refusing non-regular image: $IMG" >&2
@@ -79,7 +96,8 @@ if ! [[ "${QEMU_TIMEOUT:-1200}" =~ ^[1-9][0-9]*$ ]]; then
   echo "error: QEMU_TIMEOUT must be a positive integer (got '${QEMU_TIMEOUT:-}')" >&2
   exit 2
 fi
-for _m in ${MODES:-late never freeze}; do
+IFS=' ' read -r -a _modes <<< "${MODES:-late never freeze}"
+for _m in "${_modes[@]}"; do
   case "$_m" in
     late|never|freeze) ;;
     *) echo "error: invalid mode in MODES: '$_m' (allowed: late, never, freeze)" >&2; exit 2 ;;
@@ -96,8 +114,8 @@ chmod 700 "$T"
 trap 'rm -rf "$T"' EXIT INT TERM
 pass=0; fail=0
 res() { if [ "$2" = 0 ]; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
-has() { grep -aEq "$2" "$CLEAN"; res "$1" $?; }
-hasnt() { ! grep -aEq "$2" "$CLEAN"; res "$1" $?; }
+has() { local _rc=0; grep -aEq "$2" "$CLEAN" || _rc=$?; res "$1" "$_rc"; }
+hasnt() { local _rc=0; if grep -aEq "$2" "$CLEAN"; then _rc=1; fi; res "$1" "$_rc"; }
 
 # Stops QEMU for 95 s as soon as systemd waits for its devices (their limit is 90 s), then lets it go on.
 freeze() {
@@ -120,7 +138,7 @@ Description=Test only: show the EFI partition late
 ExecStart=/bin/sh -c 'while [ "\$\$(cut -d. -f1 /proc/uptime)" -lt 130 ]; do sleep 1; done; touch /run/wcos-efi-now; echo "WCOS-LATE-EFI: partition shown"; udevadm trigger --action=change --subsystem-match=block'
 StandardOutput=journal+console
 EOF
-for mode in ${MODES:-late never freeze}; do
+for mode in "${_modes[@]}"; do
   echo "== $mode"
   D="$T/disk.img"; rm -f "$D"; cp --sparse=always --reflink=auto "$IMG" "$D"; chmod u+w "$D"
   if [ "$mode" != freeze ]; then

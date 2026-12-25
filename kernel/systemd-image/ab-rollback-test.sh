@@ -16,14 +16,22 @@
 #        pinging the i6300esb watchdog and the hardware resets the machine (RuntimeWatchdogSec=30s).
 #        Same expectation: 3 failed tries on A, then B boots and is blessed.
 # Prints "ab-rollback-test: N passed, M failed". Log: work/ab-rollback-<mode>.log
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -46,6 +54,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -88,7 +100,7 @@ if ! [[ "${QEMU_STALL_SECS:-120}" =~ ^[0-9]+$ ]]; then
   echo "QEMU_STALL_SECS must be a non-negative integer" >&2; exit 2
 fi
 skip() { echo "SKIP: $1"; exit 77; }
-if [ -n "${KERNEL:-}" ]; then
+if [ "${KERNEL+set}" = "set" ]; then
   _reject_unsafe_path "KERNEL" "$KERNEL"
   if [ -p "$KERNEL" ] || [ -d "$KERNEL" ]; then echo "refusing non-regular KERNEL: $KERNEL" >&2; exit 2; fi
 else
@@ -98,7 +110,11 @@ OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
 OVMF_VARS="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
 _reject_unsafe_path "OVMF_CODE" "$OVMF_CODE"
 _reject_unsafe_path "OVMF_VARS" "$OVMF_VARS"
-IMG="${ABTEST_IMG:-$WORK/wcos-systemd-abtest-$MODE.img}"
+if [ "${ABTEST_IMG+set}" = "set" ]; then
+  IMG="$ABTEST_IMG"
+else
+  IMG="$WORK/wcos-systemd-abtest-$MODE.img"
+fi
 _reject_unsafe_path "ABTEST_IMG" "$IMG"
 if [ -p "$IMG" ] || [ -d "$IMG" ]; then echo "refusing non-regular ABTEST_IMG: $IMG" >&2; exit 2; fi
 if ! [ -r "$OVMF_CODE" ] || ! [ -r "$OVMF_VARS" ]; then skip "OVMF firmware missing ($OVMF_CODE, $OVMF_VARS)"; fi
@@ -118,7 +134,8 @@ else
 fi
 LOG="$WORK/ab-rollback-$MODE.log"
 start=$(date +%s)
-QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_STALL_SECS="${QEMU_STALL_SECS:-120}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$IMG"; rc=$?
+rc=0
+QEMU_REBOOT=1 QEMU_TIMEOUT="${QEMU_TIMEOUT:-1800}" QEMU_STALL_SECS="${QEMU_STALL_SECS:-120}" QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "$IMG" || rc=$?
 echo "boots finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
 CLEAN="$(mktemp "$WORK/ab-rollback-$MODE.clean.XXXXXX")"
 chmod 600 "$CLEAN"
@@ -129,15 +146,16 @@ tr -d '\r' < "$LOG" > "$CLEAN"
 [ ! -s "$LOG.stall" ] || echo "  NOTE harness sent $(grep -c '^stall ' "$LOG.stall") system_reset after a serial stall, see $LOG.stall"
 pass=0; fail=0
 res() { if [ "$2" = 0 ]; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
-expect() { grep -aEq "$2" "$CLEAN"; res "$1" $?; }
-count() { grep -acE "$1" "$CLEAN"; }
+expect() { local _rc=0; grep -aEq "$2" "$CLEAN" || _rc=$?; res "$1" "$_rc"; }
+count() { grep -acE "$1" "$CLEAN" || true; }
+check_rc() { local _rc=0; "$@" || _rc=$?; return "$_rc"; }
 if [ "$MODE" = bootcheck ]; then
-  n=$(count "WCOS-BOOTCHECK: FAIL forced by wcos.abtest=bootcheck"); [ "$n" -eq 3 ]; res "slot A failed its health check 3 times (got $n)" $?
-  n=$(count "WCOS-AB: boot not complete, rebooting"); [ "$n" -eq 3 ]; res "3 reboots after incomplete boots (got $n)" $?
+  n=$(count "WCOS-BOOTCHECK: FAIL forced by wcos.abtest=bootcheck"); _rc=0; [ "$n" -eq 3 ] || _rc=$?; res "slot A failed its health check 3 times (got $n)" "$_rc"
+  n=$(count "WCOS-AB: boot not complete, rebooting"); _rc=0; [ "$n" -eq 3 ] || _rc=$?; res "3 reboots after incomplete boots (got $n)" "$_rc"
 else
-  n=$(count "WCOS-BOOTCHECK: freezing PID 1"); [ "$n" -eq 3 ]; res "slot A froze PID 1 3 times (got $n)" $?
+  n=$(count "WCOS-BOOTCHECK: freezing PID 1"); _rc=0; [ "$n" -eq 3 ] || _rc=$?; res "slot A froze PID 1 3 times (got $n)" "$_rc"
 fi
-boots=$(count "BdsDxe: starting"); [ "$boots" -ge 4 ]; res "4 or more firmware boots (got $boots)" $?
+boots=$(count "BdsDxe: starting"); _rc=0; [ "$boots" -ge 4 ] || _rc=$?; res "4 or more firmware boots (got $boots)" "$_rc"
 expect "slot B booted"                   "WCOS-SELFTEST: boot-assessment entry=wcos-b(\+[0-9-]+)?\.conf "
 expect "boot-complete reached on B"      "WCOS-SELFTEST: boot-assessment entry=wcos-b.* boot-complete=active "
 expect "B blessed by systemd-bless-boot" "WCOS-SELFTEST: boot-assessment entry=wcos-b.* bless=good"
@@ -145,6 +163,6 @@ expect "slot A marked bad on the ESP"    "WCOS-SELFTEST: loader-entries=.*wcos-a
 expect "slot B renamed to a good entry"  "WCOS-SELFTEST: loader-entries=.*wcos-b\.conf"
 expect "WCOS-AB on slot B"               "WCOS-AB: boot complete on entry wcos-b"
 expect "guest powered off cleanly"       "reboot: Power down"
-grep -aE "WCOS-(AB|BOOTCHECK|SELFTEST: (boot-assessment|loader-entries))" "$CLEAN" | sed 's/^/  | /'
+grep -aE "WCOS-(AB|BOOTCHECK|SELFTEST: (boot-assessment|loader-entries))" "$CLEAN" | sed 's/^/  | /' || true
 echo "ab-rollback-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -25,13 +25,21 @@
 #      WCOS_WINE_TEMPLATE=0 skips building /usr/share/wcos/wine-prefix-template (default: 1 when WCOS_WINE=1).
 #      IMG_OUT=<path> writes the image somewhere else (the Wine variant refuses the base/abtest names).
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -54,6 +62,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -256,7 +268,11 @@ if [ "$WCOS_DESKTOP" = 1 ]; then
   case "$(basename "$IMG")" in *desktop*) ;; *)
     echo "refusing: WCOS_DESKTOP=1 needs \"desktop\" in the image name, not $IMG"; exit 1;; esac
 fi
-KERNEL="${KERNEL:-$ROOT/kernel/boot/work/bzImage-wcos}"
+if [ "${KERNEL+set}" = "set" ]; then
+  _reject_unsafe_path "KERNEL" "$KERNEL"
+else
+  KERNEL="$ROOT/kernel/boot/work/bzImage-wcos"
+fi
 SUITE="${DEBIAN_SUITE:-trixie}"; MIRROR="${MIRROR:-http://deb.debian.org/debian}"
 ESP_MB="${ESP_MB:-128}"; ROOT_MB="${ROOT_MB:-$DEF_ROOT_MB}"; DATA_MB="${DATA_MB:-896}"
 for _mb_pair in "ESP_MB:$ESP_MB" "ROOT_MB:$ROOT_MB" "DATA_MB:$DATA_MB"; do

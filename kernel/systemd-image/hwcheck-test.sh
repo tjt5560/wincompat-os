@@ -18,13 +18,21 @@
 # Offline log verification mode (used by unit tests):
 #   hwcheck-test.sh --check-logs SERIAL.log
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -47,6 +55,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -103,13 +115,13 @@ USAGE
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --image)      [ $# -ge 2 ] || { echo "hwcheck-test: --image needs a value" >&2; exit 2; }; IMG="$2"; shift 2 ;;
+    --image)      [ $# -ge 2 ] || { echo "hwcheck-test: --image needs a value" >&2; exit 2; }; _reject_unsafe_path "--image" "$2"; IMG="$2"; shift 2 ;;
     --accel)      [ $# -ge 2 ] || { echo "hwcheck-test: --accel needs a value" >&2; exit 2; }; ACCEL="$2"; shift 2 ;;
     --mem)        [ $# -ge 2 ] || { echo "hwcheck-test: --mem needs a value" >&2; exit 2; }; MEM="$2"; shift 2 ;;
     --smp)        [ $# -ge 2 ] || { echo "hwcheck-test: --smp needs a value" >&2; exit 2; }; SMP="$2"; shift 2 ;;
     --timeout)    [ $# -ge 2 ] || { echo "hwcheck-test: --timeout needs a value" >&2; exit 2; }; TIMEOUT_S="$2"; shift 2 ;;
-    --log-dir)    [ $# -ge 2 ] || { echo "hwcheck-test: --log-dir needs a value" >&2; exit 2; }; LOG_DIR="$2"; shift 2 ;;
-    --check-logs) [ $# -ge 2 ] || { echo "hwcheck-test: --check-logs needs a value" >&2; exit 2; }; CHECK_LOG="$2"; shift 2 ;;
+    --log-dir)    [ $# -ge 2 ] || { echo "hwcheck-test: --log-dir needs a value" >&2; exit 2; }; _reject_unsafe_path "--log-dir" "$2"; LOG_DIR="$2"; shift 2 ;;
+    --check-logs) [ $# -ge 2 ] || { echo "hwcheck-test: --check-logs needs a value" >&2; exit 2; }; _reject_unsafe_path "--check-logs" "$2"; CHECK_LOG="$2"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
     *)            echo "hwcheck-test: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
