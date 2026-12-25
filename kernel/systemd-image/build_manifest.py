@@ -16,13 +16,15 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import stat
 import sys
-import tempfile
 from typing import Any
 
 SCHEMA_VERSION = 1
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_JSON_BYTES = 16 * 1024 * 1024
+FORBIDDEN_VIRTUAL_PREFIXES = ("/dev", "/proc", "/sys")
 
 COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("desktop-metadata", "/usr/lib/wcos/desktop_metadata.py", True),
@@ -40,6 +42,42 @@ COMPONENT_SPECS: tuple[tuple[str, str, bool], ...] = (
 
 class ManifestError(RuntimeError):
     """Raised when a manifest or pin input is missing, unsafe, or fails verification."""
+
+
+def _assert_safe_host_path(path: pathlib.Path, label: str) -> None:
+    raw = str(path)
+    if "\x00" in raw:
+        raise ManifestError(f"null byte in {label}: {raw!r}")
+    if ".." in path.parts:
+        raise ManifestError(f"path traversal refused for {label}: {path}")
+    for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
+        for pref in FORBIDDEN_VIRTUAL_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                raise ManifestError(f"virtual/system path refused for {label}: {path}")
+    if path.is_symlink():
+        raise ManifestError(f"symlink refused for {label}: {path}")
+    cur = path.parent
+    while True:
+        if cur.is_symlink():
+            raise ManifestError(f"symlinked parent directory refused for {label}: {cur}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+
+
+def _strict_json_loads(raw: str, label: str) -> Any:
+    def _reject_const(val: str) -> None:
+        raise ManifestError(f"non-finite JSON constant in {label}: {val}")
+
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ManifestError(f"duplicate JSON key in {label}: {k!r}")
+            out[k] = v
+        return out
+
+    return json.loads(raw, parse_constant=_reject_const, object_pairs_hook=_no_dups)
 
 
 def _validate_source_name(name: str, label: str) -> str:
@@ -117,7 +155,7 @@ def _parse_open_gate_enabled(path: pathlib.Path) -> bool:
     except OSError as exc:
         raise ManifestError(f"failed reading open-gate config {path}: {exc}") from exc
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = _strict_json_loads(raw.decode("utf-8"), "open-gate config")
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError(f"invalid JSON in open-gate config: {exc}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
@@ -134,12 +172,14 @@ def _parse_flag(value: str, name: str) -> bool:
 
 
 def load_pins(pins_path: pathlib.Path) -> dict[str, Any]:
-    if pins_path.is_symlink():
-        raise ManifestError(f"pins path must not be a symlink: {pins_path}")
-    fd, _ = _open_regular_nofollow(pins_path)
+    _assert_safe_host_path(pins_path, "pins path")
+    fd, st = _open_regular_nofollow(pins_path)
+    if st.st_size > MAX_JSON_BYTES:
+        os.close(fd)
+        raise ManifestError(f"pins file exceeds size limit: {pins_path}")
     try:
         with os.fdopen(fd, "rb") as fh:
-            data = json.loads(fh.read().decode("utf-8"))
+            data = _strict_json_loads(fh.read().decode("utf-8"), str(pins_path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError(f"cannot parse pins file {pins_path}: {exc}") from exc
     if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
@@ -252,12 +292,14 @@ def check_inputs(
 
 def check_manifest_pins(manifest_path: pathlib.Path, pins_path: pathlib.Path) -> list[str]:
     pins = load_pins(pins_path)
-    if manifest_path.is_symlink():
-        raise ManifestError(f"manifest path must not be a symlink: {manifest_path}")
-    fd, _ = _open_regular_nofollow(manifest_path)
+    _assert_safe_host_path(manifest_path, "manifest path")
+    fd, st = _open_regular_nofollow(manifest_path)
+    if st.st_size > MAX_JSON_BYTES:
+        os.close(fd)
+        raise ManifestError(f"manifest exceeds size limit: {manifest_path}")
     try:
         with os.fdopen(fd, "rb") as fh:
-            recorded = json.loads(fh.read().decode("utf-8"))
+            recorded = _strict_json_loads(fh.read().decode("utf-8"), str(manifest_path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError(f"cannot parse manifest {manifest_path}: {exc}") from exc
 
@@ -294,7 +336,8 @@ def build_manifest(
     shell_source: str = "",
     explorer_source: str = "",
 ) -> dict[str, Any]:
-    if not rootfs.is_dir() or rootfs.is_symlink():
+    _assert_safe_host_path(rootfs, "rootfs")
+    if not rootfs.is_dir():
         raise ManifestError(f"rootfs must be a real directory: {rootfs}")
 
     shell_source = _validate_source_name(shell_source, "wcos-shell")
@@ -376,21 +419,23 @@ def serialize_manifest(manifest: dict[str, Any]) -> str:
 
 
 def write_manifest_atomic(output: pathlib.Path, manifest: dict[str, Any]) -> None:
-    parent = output.parent
-    if not parent.is_dir() or parent.is_symlink():
-        raise ManifestError(f"output parent must be a real directory: {parent}")
     if output.is_symlink():
         raise ManifestError(f"refusing to overwrite symlinked output: {output}")
+    _assert_safe_host_path(output, "manifest output")
+    parent = output.parent
+    if not parent.is_dir():
+        raise ManifestError(f"output parent must be a real directory: {parent}")
 
     payload = serialize_manifest(manifest).encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=str(parent))
-    tmp_path = pathlib.Path(tmp_name)
+    tmp_path = parent / f".manifest.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp_path, flags, 0o644)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
             fh.flush()
+            os.fchmod(fh.fileno(), 0o644)
             os.fsync(fh.fileno())
-        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, output)
     except Exception:
         try:
@@ -407,12 +452,17 @@ def verify_manifest(
     image: pathlib.Path | None = None,
     kernel: pathlib.Path | None = None,
 ) -> list[str]:
-    if manifest_path.is_symlink():
-        raise ManifestError(f"manifest path must not be a symlink: {manifest_path}")
-    fd, _ = _open_regular_nofollow(manifest_path)
+    _assert_safe_host_path(manifest_path, "manifest path")
+    _assert_safe_host_path(rootfs, "rootfs")
+    if not rootfs.is_dir():
+        raise ManifestError(f"rootfs must be a real directory: {rootfs}")
+    fd, st = _open_regular_nofollow(manifest_path)
+    if st.st_size > MAX_JSON_BYTES:
+        os.close(fd)
+        raise ManifestError(f"manifest exceeds size limit: {manifest_path}")
     try:
         with os.fdopen(fd, "rb") as fh:
-            recorded = json.loads(fh.read().decode("utf-8"))
+            recorded = _strict_json_loads(fh.read().decode("utf-8"), str(manifest_path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError(f"cannot parse manifest {manifest_path}: {exc}") from exc
 

@@ -17,7 +17,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,7 @@ MANIFEST_NAME = "FIRMWARE_MANIFEST.json"
 REQUIRED_CATEGORIES = ("gpu", "wifi", "bluetooth", "sof_audio")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UNSAFE_ROOT_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 
 
 class FirmwareContractError(ValueError):
@@ -37,14 +40,60 @@ def _check_safe_root(path: Path, label: str) -> Path:
     raw = str(path)
     if "\x00" in raw:
         raise FirmwareContractError(f"null byte in {label}: {raw!r}")
-    for prefix in UNSAFE_ROOT_PREFIXES:
-        if raw == prefix or raw.startswith(prefix + "/"):
-            raise FirmwareContractError(f"unsafe {label} path refused: {raw}")
+    if ".." in path.parts:
+        raise FirmwareContractError(f"path traversal in {label} refused: {raw}")
+    for cand in (raw, os.path.normpath(raw), str(path.resolve(strict=False))):
+        for prefix in UNSAFE_ROOT_PREFIXES:
+            if cand == prefix or cand.startswith(prefix + "/"):
+                raise FirmwareContractError(f"unsafe {label} path refused: {raw}")
     if path.is_symlink():
         raise FirmwareContractError(f"symlink {label} refused: {raw}")
+    cur = path.parent
+    while True:
+        if cur.is_symlink():
+            raise FirmwareContractError(f"symlink parent in {label} refused: {cur}")
+        if cur == cur.parent:
+            break
+        cur = cur.parent
     if not path.is_dir():
         raise FirmwareContractError(f"{label} directory not found: {raw}")
     return path.resolve()
+
+
+def _strict_json_loads(raw: str) -> Any:
+    def _reject_const(val: str) -> None:
+        raise FirmwareContractError(f"non-finite JSON constant not allowed: {val}")
+
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise FirmwareContractError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    return json.loads(raw, parse_constant=_reject_const, object_pairs_hook=_no_dups)
+
+
+def _copy_file_atomic(src: Path, dst: Path, mode: int = 0o644) -> None:
+    if dst.is_symlink():
+        raise FirmwareContractError(f"refusing to overwrite symlink: {dst}")
+    tmp_path = dst.parent / f".wcos-fw-{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp_path, flags, mode)
+    try:
+        with os.fdopen(fd, "wb") as out_fh, src.open("rb") as in_fh:
+            shutil.copyfileobj(in_fh, out_fh, length=65536)
+            out_fh.flush()
+            os.fchmod(out_fh.fileno(), mode)
+            os.fsync(out_fh.fileno())
+        os.replace(tmp_path, dst)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _validate_relpath(raw: Any, field: str) -> Path:
@@ -122,8 +171,32 @@ def verify_firmware_bundle(fw_dir: Path) -> dict[str, Any]:
         raise FirmwareContractError(f"missing {MANIFEST_NAME} under {fw_root}")
 
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        fd = os.open(manifest_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as exc:
+        raise FirmwareContractError(f"cannot open {MANIFEST_NAME}: {exc}") from exc
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise FirmwareContractError(f"{MANIFEST_NAME} must be a regular file")
+        if st.st_size > MAX_MANIFEST_BYTES:
+            raise FirmwareContractError(f"{MANIFEST_NAME} exceeds size limit ({MAX_MANIFEST_BYTES} bytes)")
+        fd_owned = False
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            manifest = _strict_json_loads(fh.read())
+    except FirmwareContractError:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         raise FirmwareContractError(f"invalid {MANIFEST_NAME}: {exc}") from exc
 
     if not isinstance(manifest, dict):
@@ -244,16 +317,14 @@ def stage_firmware_bundle(fw_dir: Path, rootfs_dir: Path) -> dict[str, Any]:
         src = fw_root / "lib" / "firmware" / rel
         dst = _ensure_within(dest_fw, rel, "staged firmware blob")
         dst.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-        shutil.copyfile(src, dst)
-        os.chmod(dst, 0o644)
+        _copy_file_atomic(src, dst, mode=0o644)
 
     # Stage WHENCE, FIRMWARE_MANIFEST.json, and all referenced license files.
     for extra_rel in [Path(MANIFEST_NAME), Path(summary["whence_file"]), *(Path(p) for p in summary["license_files"])]:
         src = fw_root / extra_rel
         dst = _ensure_within(dest_lic, extra_rel, "staged firmware license")
         dst.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-        shutil.copyfile(src, dst)
-        os.chmod(dst, 0o644)
+        _copy_file_atomic(src, dst, mode=0o644)
 
     return summary
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import sys
 
@@ -68,7 +69,15 @@ def _parse_mem_sleep(raw: str | None) -> tuple[list[str], str | None]:
     return modes, active
 
 
+def _assert_safe_sysfs_root(sysfs_root: pathlib.Path) -> None:
+    if ".." in sysfs_root.parts:
+        raise ValueError(f"sysfs_root must not contain '..' traversal: {sysfs_root}")
+    if sysfs_root.is_symlink():
+        raise ValueError(f"sysfs_root must not be a symlink: {sysfs_root}")
+
+
 def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> dict:
+    _assert_safe_sysfs_root(sysfs_root)
     power_states_raw = _read_text(sysfs_root / "power" / "state") or ""
     power_states = power_states_raw.split()
     mem_modes, active_mem_sleep = _parse_mem_sleep(_read_text(sysfs_root / "power" / "mem_sleep"))
@@ -152,10 +161,16 @@ def evaluate_cycle(
     s0ix_after_us: int | None = None,
     failed_dev: str = "",
 ) -> dict:
+    if not math.isfinite(before_pct) or not math.isfinite(after_pct) or not math.isfinite(duration_sec):
+        raise ValueError("before_pct, after_pct, and duration_sec must be finite numbers")
+    if before_pct < 0.0 or before_pct > 100.0 or after_pct < 0.0 or after_pct > 100.0:
+        raise ValueError("before_pct and after_pct must be within 0..100")
     if duration_sec <= 0:
         raise ValueError("duration_sec must be > 0")
-    if resume_ms < 0:
+    if isinstance(resume_ms, bool) or resume_ms < 0:
         raise ValueError("resume_ms must be >= 0")
+    if (s0ix_before_us is not None and s0ix_before_us < 0) or (s0ix_after_us is not None and s0ix_after_us < 0):
+        raise ValueError("s0ix residency counters must be >= 0")
 
     drain_pct = max(0.0, before_pct - after_pct)
     drain_pct_per_hr = round(drain_pct / (duration_sec / 3600.0), 2)

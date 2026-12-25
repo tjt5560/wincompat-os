@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import stat
@@ -406,6 +407,13 @@ def inspect_gpus(sysfs_dir: Path) -> dict[str, Any]:
     }
 
 
+def _assert_safe_probe_root(path: Path, label: str) -> None:
+    if ".." in path.parts:
+        raise ValueError(f"{label} must not contain '..' traversal: {path}")
+    if path.is_symlink():
+        raise ValueError(f"{label} must not be a symlink: {path}")
+
+
 def run_preflight(
     sysfs_dir: Path,
     proc_dir: Path,
@@ -416,6 +424,18 @@ def run_preflight(
     disk_total_gib: float | None = None,
     disk_free_gib: float | None = None,
 ) -> dict[str, Any]:
+    _assert_safe_probe_root(sysfs_dir, "sysfs")
+    _assert_safe_probe_root(proc_dir, "proc")
+    _assert_safe_probe_root(dev_dir, "dev")
+    _assert_safe_probe_root(disk_path, "disk_path")
+    if isinstance(min_ram_mib, bool) or min_ram_mib < 0:
+        raise ValueError("min_ram_mib must be >= 0")
+    if not math.isfinite(min_disk_gib) or min_disk_gib < 0:
+        raise ValueError("min_disk_gib must be a finite number >= 0")
+    if disk_total_gib is not None and (not math.isfinite(disk_total_gib) or disk_total_gib < 0):
+        raise ValueError("disk_total_gib must be a finite number >= 0")
+    if disk_free_gib is not None and (not math.isfinite(disk_free_gib) or disk_free_gib < 0):
+        raise ValueError("disk_free_gib must be a finite number >= 0")
     cpu = inspect_cpu(proc_dir)
     memory = inspect_memory(proc_dir, min_ram_mib=min_ram_mib)
     disk = inspect_disk(
@@ -509,16 +529,23 @@ def main(argv: list[str] | None = None) -> int:
     min_ram = 1536 if args.vm_mode else args.min_ram_mib
     min_disk = 1.0 if args.vm_mode else args.min_disk_gib
 
-    report = run_preflight(
-        sysfs_dir=args.sysfs,
-        proc_dir=args.proc,
-        dev_dir=args.dev,
-        disk_path=args.disk_path,
-        min_ram_mib=min_ram,
-        min_disk_gib=min_disk,
-        disk_total_gib=args.disk_total_gib,
-        disk_free_gib=args.disk_free_gib,
-    )
+    try:
+        report = run_preflight(
+            sysfs_dir=args.sysfs,
+            proc_dir=args.proc,
+            dev_dir=args.dev,
+            disk_path=args.disk_path,
+            min_ram_mib=min_ram,
+            min_disk_gib=min_disk,
+            disk_total_gib=args.disk_total_gib,
+            disk_free_gib=args.disk_free_gib,
+        )
+    except ValueError as exc:
+        if args.json:
+            print(json.dumps({"schema_version": 1, "ok": False, "error": str(exc)}, indent=2, sort_keys=True))
+        else:
+            print(f"WCOS-HWCHECK: ERROR - {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
