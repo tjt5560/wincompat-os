@@ -144,7 +144,18 @@ def run_gate(
     def _reject_const(tok: str) -> Any:
         raise ValueError(f"disallowed JSON constant: {tok}")
 
+    def _strict_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
     def _read_safe_gate_text(path: pathlib.Path, label: str, max_bytes: int = 4 * 1024 * 1024) -> str:
+        raw_path = str(path)
+        if not raw_path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path):
+            raise ValueError(f"{label}: refusing empty or control-char path")
         if ".." in path.parts:
             raise ValueError(f"{label}: refusing parent traversal in {path}")
         for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -170,7 +181,7 @@ def run_gate(
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
         fd = os.open(
             str(path),
-            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
         )
         try:
             raw = os.read(fd, max_bytes + 1)
@@ -193,7 +204,7 @@ def run_gate(
         return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid corpus.toml: {exc}"]}
 
     try:
-        cc_data = json.loads(cc_text, parse_constant=_reject_const)
+        cc_data = json.loads(cc_text, object_pairs_hook=_strict_pairs, parse_constant=_reject_const)
     except Exception as exc:
         return {"ok": False, "entry_count": 0, "unstable_count": 0, "errors": [f"invalid compat_center.json: {exc}"]}
 
@@ -399,13 +410,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
     args = ap.parse_args(argv)
 
+    for label, p_arg in (("--corpus", args.corpus), ("--compat-center", args.compat_center), ("--status-doc", args.status_doc)):
+        if p_arg is None:
+            continue
+        raw_p = str(p_arg)
+        if not raw_p or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_p) or ".." in pathlib.PurePosixPath(raw_p).parts:
+            print(f"error: unsafe {label} path", file=sys.stderr)
+            return 2
+        norm_p = os.path.normpath(raw_p)
+        if any(norm_p == pref or norm_p.startswith(pref + "/") for pref in ("/dev", "/proc", "/sys")):
+            print(f"error: virtual-fs {label} path refused", file=sys.stderr)
+            return 2
     result = run_gate(
         corpus_path=args.corpus,
         compat_center_path=args.compat_center,
         status_doc_path=args.status_doc,
     )
     if args.json:
-        print(json.dumps(result, indent=2))
+        print(json.dumps(result, indent=2, allow_nan=False))
     else:
         verdict = "PASS" if result["ok"] else "FAIL"
         print(

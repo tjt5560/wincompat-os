@@ -217,7 +217,7 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
         return default_profile(app_id)
     fd = os.open(
         str(target),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -247,11 +247,11 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
 def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
     validated = validate_profile(profile)
     _assert_safe_dir(profiles_dir)
-    profiles_dir.mkdir(parents=True, exist_ok=True)
+    profiles_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(profiles_dir, 0o700)
     target = profile_path(profiles_dir, validated["app_id"])
 
-    payload = (json.dumps(validated, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    payload = (json.dumps(validated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{validated['app_id']}.", suffix=".tmp", dir=str(profiles_dir))
     try:
         os.fchmod(fd, 0o600)
@@ -368,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "show":
-            print(json.dumps(load_profile(args.profiles_dir, args.app_id), indent=2, sort_keys=True))
+            print(json.dumps(load_profile(args.profiles_dir, args.app_id), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "set":
             prof = load_profile(args.profiles_dir, args.app_id)
@@ -385,19 +385,19 @@ def main(argv: list[str] | None = None) -> int:
             if args.windows_version is not None:
                 prof["windows_version"] = args.windows_version
             save_profile(args.profiles_dir, prof)
-            print(json.dumps(prof, indent=2, sort_keys=True))
+            print(json.dumps(prof, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "reset":
             removed = delete_profile(args.profiles_dir, args.app_id)
-            print(json.dumps({"app_id": args.app_id, "removed": removed}))
+            print(json.dumps({"app_id": args.app_id, "removed": removed}, allow_nan=False))
             return 0
         if args.cmd == "list":
-            print(json.dumps(list_profiles(args.profiles_dir), indent=2, sort_keys=True))
+            print(json.dumps(list_profiles(args.profiles_dir), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "env":
             prof = load_profile(args.profiles_dir, args.app_id)
             env = resolve_runtime_env(prof, hwcheck_tier=args.gpu_tier)
-            print(json.dumps(env, indent=2, sort_keys=True))
+            print(json.dumps(env, indent=2, sort_keys=True, allow_nan=False))
             return 0
     except ProfileError as exc:
         print(f"compat-profile: error: {exc}", file=sys.stderr)

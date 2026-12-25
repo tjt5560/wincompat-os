@@ -108,7 +108,7 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
         )
     fd = os.open(
         str(src),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -150,7 +150,7 @@ def _validate_pe_binary(src: Path) -> tuple[str, int, str]:
 
 def _atomic_write_text(target: Path, content: str, mode: int) -> None:
     _assert_safe_path(target, allow_missing=True)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
         os.fchmod(fd, mode)
@@ -248,9 +248,9 @@ def install_app(
     created_desktop = False
     created_profile = False
     try:
-        prefixes_dir.mkdir(parents=True, exist_ok=True)
-        metadata_dir.mkdir(parents=True, exist_ok=True)
-        ddir.mkdir(parents=True, exist_ok=True)
+        prefixes_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        metadata_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ddir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(prefixes_dir, 0o700)
         os.chmod(metadata_dir, 0o700)
 
@@ -260,7 +260,7 @@ def install_app(
         created_prefix = True
 
         app_dir = prefix_dir / "drive_c" / "WCOS-Apps" / app_id
-        app_dir.mkdir(parents=True, exist_ok=True)
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         _atomic_write_text(prefix_dir / ".wcos-offline", "offline=1\n", 0o600)
 
         installed_exe = app_dir / source_exe.name
@@ -299,7 +299,7 @@ def install_app(
             "desktop_file": str(desktop_file),
             "profile_file": str(prof_file),
         }
-        _atomic_write_text(meta_file, json.dumps(record, indent=2, sort_keys=True) + "\n", 0o600)
+        _atomic_write_text(meta_file, json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n", 0o600)
         return record
     except Exception:
         # Roll back atomically so a failed install never leaves stray residue.
@@ -333,7 +333,7 @@ def inspect_app(app_id: str, state_root: Path = DEFAULT_STATE_ROOT) -> dict[str,
     _assert_safe_path(meta_file, allow_missing=False)
     fd = os.open(
         str(meta_file),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -498,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
                 terminal=args.terminal,
                 categories=args.categories,
             )
-            print(json.dumps(rec, indent=2, sort_keys=True))
+            print(json.dumps(rec, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "uninstall":
             res = uninstall_app(
@@ -506,17 +506,17 @@ def main(argv: list[str] | None = None) -> int:
                 state_root=args.state_root,
                 desktop_dir=args.desktop_dir,
             )
-            print(json.dumps(res, indent=2, sort_keys=True))
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0 if res["zero_residue"] else 1
         if args.cmd == "inspect":
-            print(json.dumps(inspect_app(args.app_id, state_root=args.state_root), indent=2, sort_keys=True))
+            print(json.dumps(inspect_app(args.app_id, state_root=args.state_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "verify":
             res = verify_app(args.app_id, state_root=args.state_root, desktop_dir=args.desktop_dir)
-            print(json.dumps(res, indent=2, sort_keys=True))
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0 if res["ok"] else 1
         if args.cmd == "list":
-            print(json.dumps(list_apps(state_root=args.state_root), indent=2, sort_keys=True))
+            print(json.dumps(list_apps(state_root=args.state_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
     except InstallError as exc:
         print(f"wcos-app-installer: {exc.code}: {exc}", file=sys.stderr)

@@ -74,6 +74,11 @@ def format_plain_error(exc: Exception) -> str:
     return "Could not complete that request. Check the arguments and file path, then try again."
 
 
+def _strict_json_dumps(obj: Any, **kwargs: Any) -> str:
+    kwargs.pop("allow_nan", None)
+    return json.dumps(obj, allow_nan=False, **kwargs)
+
+
 def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token}")
 
@@ -88,6 +93,9 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _assert_safe_path_no_symlinks(path: pathlib.Path, label: str) -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
     for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -117,7 +125,7 @@ def _check_safe_regular_file(path: pathlib.Path, label: str) -> None:
 
 def _sha256_regular_file(path: pathlib.Path) -> str:
     _check_safe_regular_file(path, "file")
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     h = hashlib.sha256()
     total = 0
     try:
@@ -139,7 +147,7 @@ def _load_compat_center(cc_path: pathlib.Path = DEFAULT_COMPAT_CENTER) -> list[d
     max_bytes = 4 * 1024 * 1024
     fd = os.open(
         str(cc_path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC,
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
     )
     try:
         raw = os.read(fd, max_bytes + 1)
@@ -616,7 +624,7 @@ def _load_recent_crashes(crashes_dir: pathlib.Path | None, *, limit: int = 20) -
             raise ValueError(f"refusing symlink crash report: {fp}")
         fd = os.open(
             str(fp),
-            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
         )
         try:
             st = os.fstat(fd)
@@ -792,7 +800,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "search":
             hits = search_apps(args.query, compat_center_path=args.compat_center)
             if args.json:
-                print(json.dumps(hits, indent=2))
+                print(_strict_json_dumps(hits, indent=2))
             else:
                 if not hits:
                     print(f"No Compatibility Center entries matched {args.query!r}.")
@@ -817,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "alternatives":
             alt_res = suggest_alternatives(args.query, compat_center_path=args.compat_center)
             if args.json:
-                print(json.dumps(alt_res, indent=2))
+                print(_strict_json_dumps(alt_res, indent=2))
             else:
                 print(f"Alternatives for {alt_res['query']!r}: {alt_res['note']}")
                 for s in alt_res["suggestions"]:
@@ -827,7 +835,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "check":
             res = check_file(args.file, compat_center_path=args.compat_center)
             if args.json:
-                print(json.dumps(res, indent=2))
+                print(_strict_json_dumps(res, indent=2))
             else:
                 pf = res["preflight"]
                 kind = pf.get("installer_kind") or pf.get("kind") or "unknown"
@@ -871,7 +879,7 @@ def main(argv: list[str] | None = None) -> int:
                 compat_center_path=args.compat_center,
             )
             if args.json:
-                print(json.dumps(res, indent=2))
+                print(_strict_json_dumps(res, indent=2))
             else:
                 print(f"Triage status: {res['triage_status']}")
                 if res["file"]:
@@ -909,12 +917,12 @@ def main(argv: list[str] | None = None) -> int:
             cp_mod = _load_module("compat_profile", _resolve_companion("compat_profile.py", "compat/apps/compat_profile.py"))
             pb_mod = _load_module("profile_bridge", _resolve_companion("profile_bridge.py", "compat/launcher/profile_bridge.py"))
             if args.action == "list":
-                print(json.dumps(cp_mod.list_profiles(args.profiles_dir), indent=2, sort_keys=True))
+                print(_strict_json_dumps(cp_mod.list_profiles(args.profiles_dir), indent=2, sort_keys=True))
                 return 0
             if not args.app_id:
                 raise ValueError("app_id is required for this profile action")
             if args.action == "show":
-                print(json.dumps(cp_mod.load_profile(args.profiles_dir, args.app_id), indent=2, sort_keys=True))
+                print(_strict_json_dumps(cp_mod.load_profile(args.profiles_dir, args.app_id), indent=2, sort_keys=True))
                 return 0
             if args.action == "set":
                 prof = cp_mod.load_profile(args.profiles_dir, args.app_id)
@@ -929,11 +937,11 @@ def main(argv: list[str] | None = None) -> int:
                 if args.windows_version is not None:
                     prof["windows_version"] = args.windows_version
                 cp_mod.save_profile(args.profiles_dir, prof)
-                print(json.dumps(prof, indent=2, sort_keys=True))
+                print(_strict_json_dumps(prof, indent=2, sort_keys=True))
                 return 0
             if args.action == "reset":
                 removed = cp_mod.delete_profile(args.profiles_dir, args.app_id)
-                print(json.dumps({"app_id": args.app_id, "removed": removed}))
+                print(_strict_json_dumps({"app_id": args.app_id, "removed": removed}))
                 return 0
             if args.action == "plan":
                 plan = pb_mod.build_launch_plan(
@@ -942,19 +950,19 @@ def main(argv: list[str] | None = None) -> int:
                     gpu_tier=args.gpu_tier,
                     scale_factor=args.scale_factor,
                 )
-                print(json.dumps(plan, indent=2, sort_keys=True))
+                print(_strict_json_dumps(plan, indent=2, sort_keys=True))
                 return 0
 
         if args.cmd == "shader-cache":
             sc_mod = _load_module("shader_cache", _resolve_companion("shader_cache.py", "compat/apps/shader_cache.py"))
             if args.action == "list":
-                print(json.dumps(sc_mod.inspect_all(cache_root=args.cache_root), indent=2, sort_keys=True))
+                print(_strict_json_dumps(sc_mod.inspect_all(cache_root=args.cache_root), indent=2, sort_keys=True))
                 return 0
             if not args.app_id:
                 raise ValueError("app_id is required for this shader-cache action")
             if args.action == "inspect":
                 print(
-                    json.dumps(
+                    _strict_json_dumps(
                         sc_mod.inspect_app_cache(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes),
                         indent=2,
                         sort_keys=True,
@@ -963,7 +971,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.action == "env":
                 print(
-                    json.dumps(
+                    _strict_json_dumps(
                         sc_mod.export_cache_env(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes),
                         indent=2,
                         sort_keys=True,
@@ -972,7 +980,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.action == "prune":
                 print(
-                    json.dumps(
+                    _strict_json_dumps(
                         sc_mod.enforce_budget(args.app_id, cache_root=args.cache_root, cap_bytes=args.cap_bytes),
                         indent=2,
                         sort_keys=True,
@@ -981,7 +989,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.action == "clear":
                 print(
-                    json.dumps(
+                    _strict_json_dumps(
                         sc_mod.clear_app_cache(args.app_id, cache_root=args.cache_root, backend=args.backend),
                         indent=2,
                         sort_keys=True,
@@ -992,7 +1000,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.driver_stamp:
                     raise ValueError("--driver-stamp is required for check-driver")
                 print(
-                    json.dumps(
+                    _strict_json_dumps(
                         sc_mod.check_driver_invalidation(
                             args.app_id, args.driver_stamp, cache_root=args.cache_root
                         ),
@@ -1010,7 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
                 crashes_dir=args.crashes_dir,
             )
             if args.json:
-                print(json.dumps(dash, indent=2, sort_keys=True))
+                print(_strict_json_dumps(dash, indent=2, sort_keys=True))
             else:
                 c = dash["counts"]
                 print(
@@ -1032,13 +1040,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if args.output is not None:
                     sm_mod.write_manifest(manifest, args.output)
-                print(json.dumps(manifest, indent=2, sort_keys=True))
+                print(_strict_json_dumps(manifest, indent=2, sort_keys=True))
                 return 0
             if args.manifest_path is None:
                 raise ValueError("manifest_path is required for validate/restore")
             if args.action == "validate":
                 manifest = sm_mod.load_manifest(args.manifest_path)
-                print(json.dumps({"ok": True, "schema": manifest["schema"], "counts": manifest["counts"]}, indent=2))
+                print(_strict_json_dumps({"ok": True, "schema": manifest["schema"], "counts": manifest["counts"]}, indent=2))
                 return 0
             if args.action == "restore":
                 res = sm_mod.restore_manifest(
@@ -1048,7 +1056,7 @@ def main(argv: list[str] | None = None) -> int:
                     overwrite=args.overwrite,
                     dry_run=args.dry_run,
                 )
-                print(json.dumps(res, indent=2, sort_keys=True))
+                print(_strict_json_dumps(res, indent=2, sort_keys=True))
                 return 0
 
         if args.cmd == "controller":
@@ -1067,12 +1075,12 @@ def main(argv: list[str] | None = None) -> int:
                     input_dir=args.input_dir,
                     only_visible=args.only_visible,
                 )
-                print(json.dumps(cat, indent=2, sort_keys=True))
+                print(_strict_json_dumps(cat, indent=2, sort_keys=True))
                 return 0
             if not args.app_id:
                 raise ValueError("app_id is required for controller show/set/reset")
             if args.action == "show":
-                print(json.dumps(cl_mod.load_controller_config(cdir, args.app_id), indent=2, sort_keys=True))
+                print(_strict_json_dumps(cl_mod.load_controller_config(cdir, args.app_id), indent=2, sort_keys=True))
                 return 0
             if args.action == "set":
                 cfg = cl_mod.load_controller_config(cdir, args.app_id)
@@ -1089,11 +1097,11 @@ def main(argv: list[str] | None = None) -> int:
                 if args.launch_arg is not None:
                     cfg["launch_args"] = list(args.launch_arg)
                 cl_mod.save_controller_config(cdir, cfg)
-                print(json.dumps(cfg, indent=2, sort_keys=True))
+                print(_strict_json_dumps(cfg, indent=2, sort_keys=True))
                 return 0
             if args.action == "reset":
                 removed = cl_mod.delete_controller_config(cdir, args.app_id)
-                print(json.dumps({"app_id": args.app_id, "reset": True, "removed_file": removed}, indent=2))
+                print(_strict_json_dumps({"app_id": args.app_id, "reset": True, "removed_file": removed}, indent=2))
                 return 0
         if args.cmd == "triage-bundle":
             tb_mod = _load_module(
@@ -1105,7 +1113,7 @@ def main(argv: list[str] | None = None) -> int:
                 hw_report_path=args.hw_report,
                 compat_center_path=args.compat_center,
             )
-            summary_json = json.dumps(res["summary"], indent=2, sort_keys=True) + "\n"
+            summary_json = _strict_json_dumps(res["summary"], indent=2, sort_keys=True) + "\n"
             markdown_text = res["markdown"]
             if args.out_json is not None:
                 tb_mod._write_atomic_0600(args.out_json, summary_json)
@@ -1117,7 +1125,7 @@ def main(argv: list[str] | None = None) -> int:
             elif fmt == "markdown":
                 sys.stdout.write(markdown_text)
             else:
-                sys.stdout.write(json.dumps(res, indent=2, sort_keys=True) + "\n")
+                sys.stdout.write(_strict_json_dumps(res, indent=2, sort_keys=True) + "\n")
             return 0
     except (OSError, ValueError) as exc:
         print(f"compat-cli: {format_plain_error(exc)}", file=sys.stderr)
