@@ -4,38 +4,70 @@
 
 Checks that hypothesis imports and that its engine really runs: a true property must pass, and a
 deliberately false property must be reported as a failure (so a broken install cannot pass).
-Exit: 0 pass | 1 failure | 77 hypothesis not installed
+Exit: 0 pass | 1 failure | 2 invalid args | 77 hypothesis not installed
 """
+import argparse
 import sys
 
-try:
-    from hypothesis import HealthCheck, given, settings, strategies as st
-    from hypothesis.errors import FailedHealthCheck  # noqa: F401
-except ImportError:
-    print("SKIP: hypothesis-check: hypothesis not installed (run 'make fuzz-tools')")
-    sys.exit(77)
-
-import hypothesis
-
-ran = {"n": 0}
+MIN_EXAMPLES = 1
+MAX_EXAMPLES = 10_000
+DEFAULT_EXAMPLES = 200
 
 
-@settings(max_examples=200, database=None, deadline=None,
-          suppress_health_check=list(HealthCheck))  # type: ignore[arg-type]
-@given(st.binary())
-def roundtrip(data: bytes) -> None:
-    ran["n"] += 1
-    assert bytes.fromhex(data.hex()) == data
+def _validate_max_examples(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("max-examples must be an integer")
+    if value < MIN_EXAMPLES or value > MAX_EXAMPLES:
+        raise ValueError(f"max-examples must be between {MIN_EXAMPLES} and {MAX_EXAMPLES}, got {value}")
+    return value
 
 
-@settings(max_examples=200, database=None, deadline=None,
-          suppress_health_check=list(HealthCheck))  # type: ignore[arg-type]
-@given(st.lists(st.integers()))
-def must_fail(xs: list) -> None:
-    assert 0 not in xs
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Verify Hypothesis engine availability and failure detection.")
+    ap.add_argument(
+        "--max-examples",
+        type=int,
+        default=DEFAULT_EXAMPLES,
+        help=f"bounded examples per property ({MIN_EXAMPLES}..{MAX_EXAMPLES}, default {DEFAULT_EXAMPLES})",
+    )
+    args = ap.parse_args(argv)
+    try:
+        max_examples = _validate_max_examples(args.max_examples)
+    except ValueError as exc:
+        print(f"hypothesis-check: ERROR {exc}", file=sys.stderr)
+        return 2
 
+    try:
+        import hypothesis
+        from hypothesis import HealthCheck, given, settings, strategies as st
+        from hypothesis.errors import FailedHealthCheck  # noqa: F401
+    except ImportError:
+        print("SKIP: hypothesis-check: hypothesis not installed (run 'make fuzz-tools')")
+        return 77
 
-def main() -> int:
+    ran = {"n": 0}
+
+    @settings(
+        max_examples=max_examples,
+        database=None,
+        deadline=None,
+        suppress_health_check=list(HealthCheck),  # type: ignore[arg-type]
+    )
+    @given(st.binary())
+    def roundtrip(data: bytes) -> None:
+        ran["n"] += 1
+        assert bytes.fromhex(data.hex()) == data
+
+    @settings(
+        max_examples=max_examples,
+        database=None,
+        deadline=None,
+        suppress_health_check=list(HealthCheck),  # type: ignore[arg-type]
+    )
+    @given(st.lists(st.integers()))
+    def must_fail(xs: list) -> None:
+        assert 0 not in xs
+
     try:
         roundtrip()
     except Exception as e:  # noqa: BLE001

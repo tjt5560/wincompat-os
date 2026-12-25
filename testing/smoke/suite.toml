@@ -4775,3 +4775,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Shell address, apps, compat, and theme boundary contract tests (shell/native/tests/test_address_apps_compat_and_theme_boundary_contract.py).
+[[test]]
+name = "shell.address-apps-compat-and-theme-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_address_apps_compat_and_theme_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Testing hypothesis_check, check_phase5_exits, phase4_signoff_check, and shell_quiet boundary contract tests (testing/ci/test_hypothesis_phase45_and_shell_quiet_boundary_contract.py).
+[[test]]
+name = "testing.hypothesis-phase45-and-shell-quiet-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_hypothesis_phase45_and_shell_quiet_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

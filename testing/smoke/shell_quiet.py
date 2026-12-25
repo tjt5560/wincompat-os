@@ -26,6 +26,83 @@ import select
 import shutil
 import signal
 import socket
+import stat
+
+MAX_SOURCE_BYTES = 4 * 1024 * 1024
+MAX_PROC_BYTES = 256 * 1024
+MAX_IDLE_SECONDS = 3600
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {p}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {p}")
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {p}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return p
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_SOURCE_BYTES, label: str = "source") -> str:
+    path = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8")
 import struct
 import subprocess
 import sys
@@ -54,9 +131,9 @@ def rust_strings(source):
 
 def scan_source():
     files = sorted(SOURCE.rglob("*.rs"))
-    texts = [(f, s) for f in files for s in rust_strings(f.read_text())]
+    texts = [(f, s) for f in files for s in rust_strings(_read_regular_text(f, MAX_SOURCE_BYTES, label=f.name))]
     menu = SESSION / "labwc/menu.xml"
-    texts += [(menu, s) for s in re.findall(r'label="([^"]*)"', menu.read_text())]
+    texts += [(menu, s) for s in re.findall(r'label="([^"]*)"', _read_regular_text(menu, MAX_SOURCE_BYTES, label="menu.xml"))]
     problems = [f"{f.relative_to(ROOT)}: {p}" for f, s in texts for p in ad_words([s])]
     if not any(s == "Start" for _, s in texts):
         problems.append("the scan didn't even find the word Start, so it isn't reading the shell's text")
@@ -127,7 +204,8 @@ def guarded(argv, env=None, limit=180):
                 fcntl.ioctl(fds[0], RECV, note)
                 number, caller, _, nr, arch, _, family = struct.unpack_from("=QIIiIQQ", note)
                 try:
-                    words = pathlib.Path(f"/proc/{caller}/cmdline").read_bytes().split(b"\0")
+                    with open(f"/proc/{caller}/cmdline", "rb") as cf:
+                        words = cf.read(MAX_PROC_BYTES).split(b"\0")
                     who = b" ".join(words).decode(errors="replace")
                 except OSError:
                     who = f"process {caller}"
@@ -177,7 +255,7 @@ def inside(binary, out, idle):
         time.sleep(1)
         r = subprocess.run([sys.executable, "-c", READ_TEXT, binary.name], env=desk.env, capture_output=True,
                            text=True, timeout=30)
-        texts = json.loads(r.stdout) if r.returncode == 0 and r.stdout else []
+        texts = _strict_json_loads(r.stdout) if r.returncode == 0 and r.stdout else []
         if shutil.which("grim"):
             desk.run("grim", out / f"{state}.png")
         if must_have not in texts:
@@ -235,6 +313,19 @@ def main(argv=None):
     ap.add_argument("--out", type=pathlib.Path)
     ap.add_argument("--inside", type=pathlib.Path, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.idle < 0 or args.idle > MAX_IDLE_SECONDS:
+        print(f"shell_quiet: ERROR --idle must be between 0 and {MAX_IDLE_SECONDS}", file=sys.stderr)
+        return 2
+    try:
+        if args.bin is not None:
+            _assert_safe_path(args.bin, label="--bin")
+        if args.out is not None:
+            _assert_safe_path(args.out, label="--out")
+        if args.inside is not None:
+            _assert_safe_path(args.inside, label="--inside")
+    except ValueError as exc:
+        print(f"shell_quiet: ERROR {exc}", file=sys.stderr)
+        return 2
     if args.inside:
         return inside(args.inside, args.out, args.idle)
     if not SOURCE.is_dir():

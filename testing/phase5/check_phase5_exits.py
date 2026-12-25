@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -53,9 +54,59 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: Path | str, label: str = "path") -> Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    p = Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {p}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {p}")
+    cur = p if p.is_absolute() else (Path.cwd() / p)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {p}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return p
+
+
+def _strict_json_loads(raw: str) -> Any:
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str) -> Any:
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
 def _read_regular_text(path: Path, max_bytes: int = MAX_JSON_BYTES) -> str:
-    """Read a regular file safely with O_NOFOLLOW and a strict size cap."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    """Read a regular file safely with O_NOFOLLOW, O_NONBLOCK, O_CLOEXEC and a strict size cap."""
+    path = _assert_safe_path(path, label="evidence file")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
@@ -83,25 +134,35 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_JSON_BYTES) -> str:
 
 def _load_json_file(path: Path) -> dict[str, Any]:
     raw = _read_regular_text(path)
-    data = json.loads(raw)
+    data = _strict_json_loads(raw)
     if not isinstance(data, dict):
         raise ValueError(f"{path.name} must contain a JSON object")
     return data
 
 
 def _load_json_evidence(evidence_dir: Path, filename: str) -> dict[str, Any]:
+    evidence_dir = _assert_safe_path(evidence_dir, label="evidence_dir")
     if evidence_dir.is_symlink() or not evidence_dir.is_dir():
         raise ValueError("evidence_dir must be a real directory (not a symlink)")
     return _load_json_file(evidence_dir / filename)
 
 
 def _is_real_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
 def verify_live_iso_artifact(iso_path: Path, expected_sha256: str | None = None) -> tuple[bool, str, str]:
     """Verify a Live-USB ISO file (regular file, non-empty, optional .sha256 sidecar & expected digest)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        iso_path = _assert_safe_path(iso_path, label="--iso")
+    except ValueError as exc:
+        return False, str(exc), ""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(str(iso_path), flags)
     except OSError as exc:
@@ -651,6 +712,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON report.")
     args = parser.parse_args(argv)
+    try:
+        if args.live_evidence is not None:
+            _assert_safe_path(args.live_evidence, label="--live-evidence")
+        if args.evidence_dir is not None:
+            _assert_safe_path(args.evidence_dir, label="--evidence-dir")
+        if args.iso is not None:
+            _assert_safe_path(args.iso, label="--iso")
+    except ValueError as exc:
+        print(f"check_phase5_exits: ERROR {exc}", file=sys.stderr)
+        return 2
 
     if args.live_evidence is not None:
         try:
@@ -672,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
         tag = "PHASE5-EXITS-1-6-DRYRUN"
 
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         for ex in report["exits"]:
             status = "PASS" if ex["passed"] else "FAIL"

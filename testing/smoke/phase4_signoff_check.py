@@ -15,9 +15,85 @@ Prints `PHASE4-SIGNOFF: PASS` (exit 0) only when all 7 exits pass, else `FAIL` (
 """
 import argparse
 import json
+import os
 import pathlib
 import re
+import stat
 import sys
+
+MAX_LOG_BYTES = 16 * 1024 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {p}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {p}")
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {p}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return p
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES, label: str = "log") -> str:
+    path = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 EXIT6_SUMMARY_RE = re.compile(r"UPDATE-PRIVACY: SUMMARY (\{[^\r\n]*\})")
 
@@ -27,8 +103,8 @@ def _last_json_object(text):
         s = line.strip()
         if s.startswith("{") and s.endswith("}"):
             try:
-                return json.loads(s)
-            except json.JSONDecodeError:
+                return _strict_json_loads(s)
+            except (json.JSONDecodeError, ValueError):
                 continue
     return None
 
@@ -112,8 +188,8 @@ def eval_exit6(text):
     if not m:
         return {"passed": False, "detail": "missing UPDATE-PRIVACY: SUMMARY line"}
     try:
-        s = json.loads(m[-1])
-    except json.JSONDecodeError:
+        s = _strict_json_loads(m[-1])
+    except (json.JSONDecodeError, ValueError):
         return {"passed": False, "detail": "invalid UPDATE-PRIVACY: SUMMARY JSON"}
     passed_n = int(s.get("passed", 0))
     failed_n = int(s.get("failed", 0))
@@ -130,8 +206,8 @@ def eval_exit7(text):
     if not text:
         return {"passed": False, "detail": "missing smoke summary.json"}
     try:
-        obj = json.loads(text)
-    except json.JSONDecodeError:
+        obj = _strict_json_loads(text)
+    except (json.JSONDecodeError, ValueError):
         return {"passed": False, "detail": "invalid smoke summary.json"}
     counts = obj.get("counts") or obj
     passed_n = int(counts.get("pass", counts.get("passed", 0)))
@@ -147,13 +223,16 @@ def eval_exit7(text):
 
 
 def evaluate_run_dir(run_dir):
-    d = pathlib.Path(run_dir)
+    d = _assert_safe_path(run_dir, label="--run-dir")
 
     def read_first(*relpaths):
         for rel in relpaths:
             p = d / rel
-            if p.is_file():
-                return p.read_text(encoding="utf-8", errors="replace")
+            if p.exists() or p.is_symlink():
+                try:
+                    return _read_regular_text(p, MAX_LOG_BYTES, label=rel)
+                except (OSError, ValueError):
+                    return ""
         return ""
 
     e1, e2, e4 = eval_exits_1_2_4(read_first("exits124.log", "exits124/result.json"))
@@ -185,9 +264,14 @@ def main(argv=None):
     ap.add_argument("--run-dir", type=pathlib.Path, required=True)
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
+    try:
+        _assert_safe_path(args.run_dir, label="--run-dir")
+    except ValueError as exc:
+        print(f"phase4_signoff_check: ERROR {exc}", file=sys.stderr)
+        return 2
     res = evaluate_run_dir(args.run_dir)
     if args.as_json:
-        print(json.dumps(res, indent=2, sort_keys=True))
+        print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
     else:
         for k, v in res["exits"].items():
             tag = "PASS" if v["passed"] else "FAIL"

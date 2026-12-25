@@ -339,6 +339,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
             "security.fw-policy-and-update-check-install-boundary-contract-unit",
             "shell.settings-personalize-pinned-and-compat-report-boundary-contract-unit",
             "testing.commit-guard-rust-check-and-trend-report-boundary-contract-unit",
+            "shell.address-apps-compat-and-theme-boundary-contract-unit",
+            "testing.hypothesis-phase45-and-shell-quiet-boundary-contract-unit",
         "shell.native.audio-mixer-night-light-privacy-tray-and-quick-settings-parity-contract-unit",
         "shell.native.productivity-tools-privacy-and-a11y-parity-contract-unit",
         "kernel.systemd-image.ab-slot-and-rollback-state-machine-parity-contract-unit",
