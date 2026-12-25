@@ -315,12 +315,17 @@ def main(argv=None):
             print("SKIP: no desktop image given (set --image or WCOS_DESKTOP_IMAGE)")
             return 77
         img = _assert_safe_path(args.image, label="image")
+        if not img.exists():
+            raise ValueError(f"image: file not found ({img})")
+        ist = os.lstat(img)
+        if not stat.S_ISREG(ist.st_mode):
+            raise ValueError(f"image: expected a regular file ({img})")
         out = pathlib.Path("testing/results/explorer-desktop") / time.strftime(f"%Y%m%d-%H%M%S-{os.getpid()}")
         out.mkdir(parents=True, exist_ok=True, mode=0o700)
         boot(img, out, args.timeout)
         print(f"EXPLORER-DESKTOP: pictures and logs in {out}")
         return verdict(out)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"explorer_desktop: {exc}", file=sys.stderr)
         return 2
 

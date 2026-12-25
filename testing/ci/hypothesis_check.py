@@ -54,6 +54,9 @@ def main(argv=None) -> int:
     except ImportError:
         print("SKIP: hypothesis-check: hypothesis not installed (run 'make fuzz-tools')")
         return 77
+    except OSError as exc:
+        print(f"hypothesis-check FAILED: could not import hypothesis: {exc}", file=sys.stderr)
+        return 1
 
     ran = {"n": 0}
 
@@ -87,6 +90,9 @@ def main(argv=None) -> int:
         must_fail()
     except AssertionError:
         pass
+    except Exception as e:  # noqa: BLE001
+        print(f"hypothesis-check FAILED: unexpected error on false property: {e!r}")
+        return 1
     else:
         print("hypothesis-check FAILED: false property was not caught")
         return 1

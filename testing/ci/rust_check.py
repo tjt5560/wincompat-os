@@ -226,8 +226,17 @@ def workspace_units(manifests):
         ws = data[m].get("workspace")
         if ws is None:
             continue
+        if not isinstance(ws, dict):
+            print(f"FAIL: rust-check: invalid [workspace] table in {m}")
+            sys.exit(1)
         members = ws.get("members", [])
         exclude = ws.get("exclude", [])
+        if not isinstance(members, list) or not all(isinstance(x, str) for x in members):
+            print(f"FAIL: rust-check: invalid workspace.members in {m}")
+            sys.exit(1)
+        if not isinstance(exclude, list) or not all(isinstance(x, str) for x in exclude):
+            print(f"FAIL: rust-check: invalid workspace.exclude in {m}")
+            sys.exit(1)
         wdir = m.parent
         for other in manifests:
             if other == m or other in covered:
@@ -407,7 +416,11 @@ def license_gate(root, manifest, is_ws, deny_exe, target_dir):
     if not deny_path.is_file():
         print(f"FAIL: rust-check: {DENY_CONFIG} missing")
         return False
-    configured = deny_allow_list(deny_path)
+    try:
+        configured = deny_allow_list(deny_path)
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
+        print(f"FAIL: rust-check: cannot read {DENY_CONFIG}: {e}")
+        return False
     if sorted(configured) != sorted(allowed):
         print(f"FAIL: rust-check: {DENY_CONFIG} [licenses] allow {sorted(configured)} differs from "
               f"{ALLOWLIST} Allowed list {sorted(allowed)}")
@@ -419,7 +432,11 @@ def license_gate(root, manifest, is_ws, deny_exe, target_dir):
     if not lock.is_file():
         print(f"FAIL: rust-check: {label}: Cargo.lock missing (dependencies must be pinned)")
         return False
-    third = [p for p in lock_packages(lock) if p.get("source")]
+    try:
+        third = [p for p in lock_packages(lock) if isinstance(p, dict) and p.get("source")]
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
+        print(f"FAIL: rust-check: cannot read {lock}: {e}")
+        return False
     vdirs = vendor_dirs_for(manifest)
     vendored = {}
     for vd in vdirs:
@@ -615,7 +632,7 @@ def main(argv=None):
             root = pathlib.Path(a.root).resolve()
             if not root.is_dir():
                 raise ValueError(f"--root: not a directory: {a.root!r}")
-        except ValueError as e:
+        except (ValueError, OSError) as e:
             print(f"rust-check: ERROR {e}", file=sys.stderr)
             return 2
     else:
@@ -688,7 +705,12 @@ def main(argv=None):
         return 0
 
     failed = []
-    with tempfile.TemporaryDirectory(prefix="wcos-rust-target-") as td:
+    try:
+        td_ctx = tempfile.TemporaryDirectory(prefix="wcos-rust-target-")
+    except OSError as e:
+        print(f"rust-check: ERROR cannot create temporary build dir: {e}", file=sys.stderr)
+        return 2
+    with td_ctx as td:
         for manifest, is_ws in units:
             label = os.path.relpath(manifest, root)
             kind = "workspace" if is_ws else "crate"

@@ -311,18 +311,25 @@ def boot(image, out, limit, seconds, reference):
 def not_reference(facts):
     if not facts.get("reference"):
         return ["this isn't the reference machine"]
+    scroll_facts = facts.get("scroll")
+    if not isinstance(scroll_facts, dict):
+        return ["missing or invalid scroll facts"]
     reasons = []
-    if facts.get("accel") != "kvm" or facts["scroll"].get("virtual") != "kvm":
-        reasons.append(f"no hardware virtualisation (QEMU {facts.get('accel')}, guest {facts['scroll'].get('virtual')})")
-    if not facts["scroll"].get("screens"):
+    if facts.get("accel") != "kvm" or scroll_facts.get("virtual") != "kvm":
+        reasons.append(f"no hardware virtualisation (QEMU {facts.get('accel')}, guest {scroll_facts.get('virtual')})")
+    if not scroll_facts.get("screens"):
         reasons.append("the guest has no connected screen")
     return reasons
 
 
 def graphics(facts):
     """"software" unless both the desktop and the shell are drawn on virtual 3D hardware."""
-    r = facts["scroll"].get("renderer", {})
-    if "+virgl" in r.get("virtio_gpu", "") and r.get("labwc") != "pixman" and r.get("wcos-shell") != "cairo":
+    scroll_facts = facts.get("scroll")
+    r = scroll_facts.get("renderer") if isinstance(scroll_facts, dict) else None
+    if not isinstance(r, dict):
+        return "software"
+    virtio = r.get("virtio_gpu", "")
+    if isinstance(virtio, str) and "+virgl" in virtio and r.get("labwc") != "pixman" and r.get("wcos-shell") != "cairo":
         return "hardware"
     return "software"
 
@@ -355,7 +362,14 @@ def verdict(out):
             raw_ppm = shot._read_regular_bytes(p, shot.MAX_PPM_BYTES, label=p.name)
             if raw_ppm is not None:
                 pictures[p.stem] = raw_ppm
-    bad = themes.judge(facts.get("themes", {}), pictures)
+    raw_themes = facts.get("themes", {})
+    if not isinstance(raw_themes, dict):
+        bad = ["invalid facts.json: 'themes' must be an object"]
+    else:
+        try:
+            bad = themes.judge(raw_themes, pictures)
+        except (KeyError, TypeError, ValueError) as e:
+            bad = [f"invalid facts.json themes section: {e}"]
     if facts_err:
         bad.append(facts_err)
     if not re.search(r"WCOS-SYSTEMD-OK\s*$", log, re.M) or "WCOS-SYSTEMD-FAIL" in log or "failed-units=[]" not in log:
@@ -364,10 +378,21 @@ def verdict(out):
         print(f"  problem: {p}")
     print(f"SHELL-LIVE-THEMES: {'FAIL' if bad else 'PASS'}")
 
-    slow, reasons = scroll.judge(facts.get("scroll", {}), lambda _: not_reference(facts))
-    if "numbers" in facts.get("scroll", {}):
-        print("  measured: " + ", ".join(f"{k} {v}" for k, v in facts["scroll"]["numbers"].items()))
-        print(f"  on: QEMU {facts['accel']}, {facts['qemu_display']}, {graphics(facts)} graphics")
+    raw_scroll = facts.get("scroll", {})
+    if not isinstance(raw_scroll, dict):
+        slow, reasons = ["invalid facts.json: 'scroll' must be an object"], []
+    else:
+        try:
+            slow, reasons = scroll.judge(raw_scroll, lambda _: not_reference(facts))
+        except (KeyError, TypeError, ValueError) as e:
+            slow, reasons = [f"invalid facts.json scroll section: {e}"], []
+        nums = raw_scroll.get("numbers")
+        if isinstance(nums, dict):
+            print("  measured: " + ", ".join(f"{k} {v}" for k, v in nums.items()))
+            print(
+                f"  on: QEMU {facts.get('accel', 'unknown')}, "
+                f"{facts.get('qemu_display', 'unknown')}, {graphics(facts)} graphics"
+            )
     for p in slow:
         print(f"  problem: {p}")
     if reasons and not slow:
@@ -397,7 +422,7 @@ def main(argv=None):
             if not vdir.is_dir():
                 raise ValueError(f"--verdict-only: not a directory: {vdir}")
             return verdict(vdir)
-        except ValueError as e:
+        except (ValueError, OSError) as e:
             ap.error(str(e))
     if args.image is None:
         print("SKIP: no desktop image was given, so Phase 3 exits 3 and 4 are not shown")
@@ -408,7 +433,7 @@ def main(argv=None):
             st = os.lstat(img)
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError(f"--image: expected a regular file: {img}")
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         ap.error(str(e))
     problem = None
     if not img.is_file() or not shutil.which("qemu-system-x86_64"):
@@ -418,19 +443,23 @@ def main(argv=None):
     if problem:
         print(f"  problem: {problem}\nSHELL-LIVE: FAIL")
         return 1
-    out = shot.ROOT / "testing/results/shell-live" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(parents=True, mode=0o700)
-    os.chmod(out, 0o700)
-    boot(img.resolve(), out, args.timeout, args.seconds, args.reference)
-    for ppm in out.glob("*.ppm"):
-        try:
-            raw = shot._read_regular_bytes(ppm, shot.MAX_PPM_BYTES, label=ppm.name)
-            if raw is not None:
-                shot._write_bytes_atomic_0600(ppm.with_suffix(".png"), shot.png(*shot.read_ppm(raw)))
-        except ValueError:
-            pass  # judged below
-    print(f"SHELL-LIVE: pictures and logs in {out.relative_to(shot.ROOT)}")
-    return verdict(out)
+    try:
+        out = shot.ROOT / "testing/results/shell-live" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        out.mkdir(parents=True, mode=0o700)
+        os.chmod(out, 0o700)
+        boot(img.resolve(), out, args.timeout, args.seconds, args.reference)
+        for ppm in out.glob("*.ppm"):
+            try:
+                raw = shot._read_regular_bytes(ppm, shot.MAX_PPM_BYTES, label=ppm.name)
+                if raw is not None:
+                    shot._write_bytes_atomic_0600(ppm.with_suffix(".png"), shot.png(*shot.read_ppm(raw)))
+            except (ValueError, OSError):
+                pass  # judged below
+        print(f"SHELL-LIVE: pictures and logs in {out.relative_to(shot.ROOT)}")
+        return verdict(out)
+    except (ValueError, OSError) as e:
+        print(f"shell_live: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
