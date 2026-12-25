@@ -49,6 +49,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (raw, str(path.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -117,6 +119,7 @@ def check(want: dict[str, str], kconfig: str | None, got: dict[str, str] | None)
 
 
 def main() -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Check that forced dm-verity signatures would take effect")
     def _cli_path(raw: str) -> Path:
         if not raw.strip() or "\x00" in raw or any(ord(c) < 32 or ord(c) == 0x7F for c in raw):

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import stat
 import tempfile
 import re
@@ -254,6 +255,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> Path:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (s, os.path.normpath(s), str(path.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -291,19 +294,34 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     if dest.exists() and dest.is_dir():
         raise ValueError(f"out: refusing to overwrite directory: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-p6-", suffix=".tmp", dir=str(dest.parent))
+    tmp_name = str(dest.parent / f".wcos-p6-{os.getpid()}-{secrets.token_hex(6)}.tmp")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(tmp_name, flags, mode)
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fd = -1
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        raw = text.encode("utf-8")
+        view = memoryview(raw)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(f"short write to {tmp_name}")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(dest))
     except Exception:
         if fd >= 0:
             os.close(fd)
-        if os.path.exists(tmp_name):
+        if os.path.lexists(tmp_name):
             os.unlink(tmp_name)
         raise
 
@@ -363,29 +381,31 @@ def build_report(baseline_dir: Path) -> dict[str, Any]:
     }
 
 
+def _parse_cli_path(raw: str | None, label: str) -> Path | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path refused")
+    return _assert_safe_path(Path(raw), label)
+
+
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(
         description="Build Phase 6 older-hardware / constrained-RAM comparison JSON from KVM logs."
     )
-    parser.add_argument("--baseline-dir", type=Path, required=True, help="Directory with wall_times.txt and *.log")
-    parser.add_argument("--out", type=Path, help="Optional path to write JSON report")
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    for idx, tok in enumerate(raw_argv):
-        if tok in {"--baseline-dir", "--out"} and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
-            sys.stderr.write(f"error: empty path argument refused for {tok}\n")
-            return 2
-        if "=" in tok:
-            flag, val = tok.split("=", 1)
-            if flag in {"--baseline-dir", "--out"} and not val.strip():
-                sys.stderr.write(f"error: empty path argument refused for {flag}\n")
-                return 2
+    parser.add_argument("--baseline-dir", type=str, required=True, help="Directory with wall_times.txt and *.log")
+    parser.add_argument("--out", type=str, help="Optional path to write JSON report")
     args = parser.parse_args(argv)
 
     try:
-        report = build_report(args.baseline_dir)
+        baseline_dir = _parse_cli_path(args.baseline_dir, "baseline-dir")
+        assert baseline_dir is not None
+        out_path = _parse_cli_path(args.out, "out")
+        report = build_report(baseline_dir)
         payload = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
-        if args.out:
-            _atomic_write_text(args.out, payload, mode=0o600)
+        if out_path is not None:
+            _atomic_write_text(out_path, payload, mode=0o600)
     except (ValueError, OSError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2

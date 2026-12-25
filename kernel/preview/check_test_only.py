@@ -59,6 +59,8 @@ def _assert_safe_path(path):
             continue
         if ancestor.is_symlink():
             raise Unreadable(f"symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise Unreadable(f"non-directory ancestor refused: {ancestor}")
     for candidate in (raw, str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -143,6 +145,7 @@ def root_label(path):
 
 
 def main(argv):
+    os.umask(0o077)
     if not argv:
         print(__doc__, file=sys.stderr)
         return 2

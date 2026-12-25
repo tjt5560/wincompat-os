@@ -23,6 +23,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -170,6 +171,8 @@ def _assert_safe_path(path: Path, label: str = "path") -> Path:
             continue
         if ancestor.is_symlink():
             raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
     for candidate in (s, os.path.normpath(s), str(path.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
@@ -222,19 +225,34 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     if dest.exists() and dest.is_dir():
         raise ValueError(f"output: refusing to overwrite directory: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-mhb-", suffix=".tmp", dir=str(dest.parent))
+    tmp_name = str(dest.parent / f".wcos-mhb-{os.getpid()}-{secrets.token_hex(6)}.tmp")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(tmp_name, flags, mode)
     try:
         os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fd = -1
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        raw = text.encode("utf-8")
+        view = memoryview(raw)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(f"short write to {tmp_name}")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
         os.replace(tmp_name, str(dest))
     except Exception:
         if fd >= 0:
             os.close(fd)
-        if os.path.exists(tmp_name):
+        if os.path.lexists(tmp_name):
             os.unlink(tmp_name)
         raise
 
@@ -619,54 +637,48 @@ def render_summary(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _parse_cli_path(raw: str | None, label: str) -> Path | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path refused")
+    return _assert_safe_path(Path(raw), label)
+
+
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     repo_root = Path(__file__).resolve().parents[2]
-    default_launcher = repo_root / "kernel" / "preview" / "run-wcos-vm.sh"
+    default_launcher = str(repo_root / "kernel" / "preview" / "run-wcos-vm.sh")
 
     p = argparse.ArgumentParser(
         description="Measure WCOS boot time, idle RAM, and disk footprint vs roadmap minimum hardware target."
     )
     src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--bundle", type=Path, help="Packaged preview bundle directory (from package-vm-preview.sh)")
-    src.add_argument("--image", type=Path, help="UEFI disk image (.qcow2 or .img) to boot and measure")
-    src.add_argument("--from-log", type=Path, help="Offline mode: parse an existing serial boot log")
+    src.add_argument("--bundle", type=str, help="Packaged preview bundle directory (from package-vm-preview.sh)")
+    src.add_argument("--image", type=str, help="UEFI disk image (.qcow2 or .img) to boot and measure")
+    src.add_argument("--from-log", type=str, help="Offline mode: parse an existing serial boot log")
 
-    p.add_argument("--disk-image", type=Path, help="Image file to measure disk footprint in --from-log mode")
-    p.add_argument("--launcher", type=Path, default=default_launcher, help="Path to run-wcos-vm.sh")
+    p.add_argument("--disk-image", type=str, help="Image file to measure disk footprint in --from-log mode")
+    p.add_argument("--launcher", type=str, default=default_launcher, help="Path to run-wcos-vm.sh")
     p.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
     p.add_argument("--mem", type=int, default=2048, help="Guest RAM in MiB (default: 2048)")
     p.add_argument("--smp", type=int, default=4, help="Guest vCPUs (default: 4)")
     p.add_argument("--timeout", type=int, default=300, help="QEMU timeout in seconds (default: 300)")
     p.add_argument("--runner", default="box", help="Runner label for the report (e.g. box, minipc-kvm)")
-    p.add_argument("--json-out", type=Path, help="Write structured JSON report to this path")
-    p.add_argument("--summary-out", type=Path, help="Write text summary to this path")
-    p.add_argument("--serial-log-out", type=Path, help="Save captured serial log (live mode)")
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    path_flags = {"--bundle", "--image", "--from-log", "--disk-image", "--launcher", "--json-out", "--summary-out", "--serial-log-out"}
-    for idx, tok in enumerate(raw_argv):
-        if tok in path_flags and idx + 1 < len(raw_argv) and not raw_argv[idx + 1].strip():
-            sys.stderr.write(f"error: empty path argument refused for {tok}\n")
-            return 2
-        if "=" in tok:
-            flag, val = tok.split("=", 1)
-            if flag in path_flags and not val.strip():
-                sys.stderr.write(f"error: empty path argument refused for {flag}\n")
-                return 2
+    p.add_argument("--json-out", type=str, help="Write structured JSON report to this path")
+    p.add_argument("--summary-out", type=str, help="Write text summary to this path")
+    p.add_argument("--serial-log-out", type=str, help="Save captured serial log (live mode)")
     args = p.parse_args(argv)
 
     try:
-        for lbl, opt in (
-            ("from-log", args.from_log),
-            ("disk-image", args.disk_image),
-            ("bundle", args.bundle),
-            ("image", args.image),
-            ("launcher", args.launcher),
-            ("json-out", args.json_out),
-            ("summary-out", args.summary_out),
-            ("serial-log-out", args.serial_log_out),
-        ):
-            if opt is not None:
-                _assert_safe_path(opt, lbl)
+        args.from_log = _parse_cli_path(args.from_log, "from-log")
+        args.disk_image = _parse_cli_path(args.disk_image, "disk-image")
+        args.bundle = _parse_cli_path(args.bundle, "bundle")
+        args.image = _parse_cli_path(args.image, "image")
+        args.launcher = _parse_cli_path(args.launcher, "launcher")
+        args.json_out = _parse_cli_path(args.json_out, "json-out")
+        args.summary_out = _parse_cli_path(args.summary_out, "summary-out")
+        args.serial_log_out = _parse_cli_path(args.serial_log_out, "serial-log-out")
     except ValueError as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2
@@ -742,10 +754,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     summary = render_summary(report)
 
-    if args.json_out is not None:
-        _atomic_write_text(args.json_out, json.dumps(report, indent=2, allow_nan=False) + "\n", mode=0o600)
-    if args.summary_out is not None:
-        _atomic_write_text(args.summary_out, summary, mode=0o600)
+    try:
+        if args.json_out is not None:
+            _atomic_write_text(args.json_out, json.dumps(report, indent=2, allow_nan=False) + "\n", mode=0o600)
+        if args.summary_out is not None:
+            _atomic_write_text(args.summary_out, summary, mode=0o600)
+    except (ValueError, OSError) as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
 
     sys.stdout.write(summary)
     return 1 if report["overall_status"] == "fail" else 0
