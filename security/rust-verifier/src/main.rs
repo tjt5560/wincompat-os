@@ -124,11 +124,11 @@ fn run(argv: &[OsString]) -> Outcome {
         return usage("--source is required");
     };
     if let Err(reason) = validate_safe_dir_path(&source) {
-        return usage(&format!("unsafe --source: {reason}"));
+        return usage(&format!("invalid --source: {reason}"));
     }
     let keys_dir = a.keys.unwrap_or_else(|| PathBuf::from(DEFAULT_KEYS_DIR));
     if let Err(reason) = validate_safe_dir_path(&keys_dir) {
-        return usage(&format!("unsafe --keys: {reason}"));
+        return usage(&format!("invalid --keys: {reason}"));
     }
     let policy = if a.highest.is_some() || a.last_time.is_some() || a.now.is_some() {
         let now = match a.now {

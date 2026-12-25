@@ -70,12 +70,27 @@ pub struct VerifyError {
     message: String,
 }
 
+/// Hard upper bound on a single [`VerifyError`] message in UTF-8 bytes.
+pub const MAX_MESSAGE_BYTES: usize = 512;
+
+fn sanitize_message(raw: String) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_MESSAGE_BYTES));
+    for ch in raw.chars() {
+        let safe = if ch.is_ascii_control() { '?' } else { ch };
+        if out.len().saturating_add(safe.len_utf8()) > MAX_MESSAGE_BYTES {
+            break;
+        }
+        out.push(safe);
+    }
+    out
+}
+
 impl VerifyError {
-    /// New error with a code and message.
+    /// New error with a code and single-line, length-bounded, control-char-free message.
     pub fn new(code: Code, message: impl Into<String>) -> Self {
         VerifyError {
             code,
-            message: message.into(),
+            message: sanitize_message(message.into()),
         }
     }
 
@@ -97,3 +112,25 @@ impl fmt::Display for VerifyError {
 }
 
 impl std::error::Error for VerifyError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrubs_control_chars_and_bounds_length() {
+        let e = VerifyError::new(Code::BadManifest, "line1\nline2\r\x1b[31m\x7f");
+        assert!(!e.message().chars().any(|c| c.is_ascii_control()));
+        assert_eq!(e.message(), "line1?line2??[31m?");
+
+        let huge = "a".repeat(MAX_MESSAGE_BYTES + 100);
+        let bounded = VerifyError::new(Code::Io, huge);
+        assert_eq!(bounded.message().len(), MAX_MESSAGE_BYTES);
+
+        let multi = "\u{00e9}".repeat(MAX_MESSAGE_BYTES);
+        let bounded_utf8 = VerifyError::new(Code::Io, multi);
+        assert!(bounded_utf8.message().len() <= MAX_MESSAGE_BYTES);
+        assert!(Code::Io.is_operational());
+        assert!(!Code::BadSignature.is_operational());
+    }
+}

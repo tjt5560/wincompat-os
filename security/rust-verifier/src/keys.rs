@@ -2,9 +2,10 @@
 //! Trust anchors: `<key_id>.pub` files in a read-only directory, `<key_id>.revoked` markers.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -14,6 +15,9 @@ use crate::manifest::{is_key_id, parse_key_file, MAX_KEYFILE};
 
 /// Default trust-anchor directory: inside the verified, read-only `/usr`.
 pub const DEFAULT_KEYS_DIR: &str = "/usr/lib/wcos/security/keys";
+
+/// Hard upper bound on entries scanned in a trust-anchor directory.
+pub const MAX_KEY_DIR_ENTRIES: usize = 1024;
 
 /// First 8 bytes of SHA-256 of the raw public key, as 16 lowercase hex characters.
 pub fn key_id_of(public_key: &[u8; 32]) -> String {
@@ -45,8 +49,20 @@ impl TrustKeys {
                 format!("cannot read key directory {}: {e}", dir.display()),
             )
         };
+        if let Err(reason) = crate::validate_safe_dir_path(dir) {
+            return Err(VerifyError::new(
+                Code::Io,
+                format!("invalid key directory: {reason}"),
+            ));
+        }
         let mut names = Vec::new();
         for entry in fs::read_dir(dir).map_err(io)? {
+            if names.len() >= MAX_KEY_DIR_ENTRIES {
+                return Err(VerifyError::new(
+                    Code::Corrupt,
+                    format!("key directory exceeds {MAX_KEY_DIR_ENTRIES} entries"),
+                ));
+            }
             names.push(entry.map_err(io)?.file_name());
         }
         names.sort();
@@ -71,9 +87,29 @@ impl TrustKeys {
                     format!("bad key file name '{shown}'"),
                 ));
             }
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(
+                    libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY,
+                )
+                .open(&path)
+                .map_err(|e| {
+                    if e.raw_os_error() == Some(libc::ELOOP) {
+                        VerifyError::new(Code::Corrupt, format!("bad key file name '{shown}'"))
+                    } else {
+                        io(e)
+                    }
+                })?;
+            let fd_meta = file.metadata().map_err(io)?;
+            if !fd_meta.file_type().is_file() {
+                return Err(VerifyError::new(
+                    Code::Corrupt,
+                    format!("bad key file name '{shown}'"),
+                ));
+            }
             let mut data = Vec::new();
-            fs::File::open(&path)
-                .and_then(|f| f.take(MAX_KEYFILE as u64 + 1).read_to_end(&mut data))
+            file.take((MAX_KEYFILE as u64).saturating_add(1))
+                .read_to_end(&mut data)
                 .map_err(io)?;
             let raw = parse_key_file(&data)?;
             let kid = String::from_utf8_lossy(kid).into_owned();
@@ -110,5 +146,36 @@ impl TrustKeys {
     /// True if no key is usable.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_key_dirs_and_entry_flood() {
+        assert_eq!(TrustKeys::load(Path::new("")).unwrap_err().code(), Code::Io);
+        assert_eq!(
+            TrustKeys::load(Path::new("/tmp/../etc")).unwrap_err().code(),
+            Code::Io
+        );
+        assert_eq!(
+            TrustKeys::load(Path::new("/proc/self")).unwrap_err().code(),
+            Code::Io
+        );
+        assert_eq!(
+            TrustKeys::load(Path::new("/tmp/a\x07b")).unwrap_err().code(),
+            Code::Io
+        );
+
+        let dir = std::env::temp_dir().join(format!("wcos-keys-flood-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..=MAX_KEY_DIR_ENTRIES {
+            fs::write(dir.join(format!("n{i:04}.txt")), b"").unwrap();
+        }
+        assert_eq!(TrustKeys::load(&dir).unwrap_err().code(), Code::Corrupt);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

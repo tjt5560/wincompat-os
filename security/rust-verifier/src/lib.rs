@@ -128,7 +128,7 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
     if raw.is_empty() || raw.iter().any(|&b| b < 0x20 || b == 0x7f) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "unsafe file path",
+            "invalid file path",
         ));
     }
     let file = OpenOptions::new()

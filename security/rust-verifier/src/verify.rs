@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{Code, VerifyError};
 use crate::keys::TrustKeys;
 use crate::manifest::{
-    parse_manifest, parse_sig_file, Manifest, CLOCK_SKEW, DOMAIN, ENGINE_API, MAX_FILE_SIZE,
-    MAX_MANIFEST, MAX_SIG,
+    parse_manifest, parse_sig_file, Manifest, CLOCK_SKEW, DOMAIN, ENGINE_API, MAX_FILES,
+    MAX_FILE_SIZE, MAX_MANIFEST, MAX_SIG,
 };
 
 /// Apply-time policy inputs, supplied by the caller (the broker keeps the A/B store state).
@@ -124,14 +124,37 @@ fn fd_path(f: &File) -> PathBuf {
 /// the check is not followed. The last component is opened with O_NOFOLLOW|O_NONBLOCK, so a
 /// FIFO cannot block. Without /proc, a path walk with lstat checks is used (small race window,
 /// documented in DESIGN.md).
+fn is_safe_rel_path(rel: &str) -> bool {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.ends_with('/')
+        || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    rel.split('/')
+        .all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
 fn open_under(root: &Path, rel: &str) -> std::io::Result<File> {
+    if !is_safe_rel_path(rel) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid relative bundle path",
+        ));
+    }
     let mut comps: Vec<&str> = rel.split('/').collect();
-    let last = comps.pop().unwrap_or_default();
-    let dir_flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let file_flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let Some(last) = comps.pop() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty relative bundle path",
+        ));
+    };
+    let dir_flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY;
+    let file_flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY;
     let root_dir = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY)
+        .custom_flags(dir_flags)
         .open(root)?;
     if Path::new("/proc/self/fd").is_dir() {
         let mut cur = root_dir;
@@ -206,6 +229,9 @@ fn check_listed(root: &Path, rel: &str, size: u64, sha256: &str) -> Result<(), V
     if !meta.file_type().is_file() {
         return Err(mismatch(format!("{rel} is not a regular file")));
     }
+    if size > MAX_FILE_SIZE {
+        return Err(mismatch(format!("{rel} exceeds maximum file size")));
+    }
     let cap = size.min(MAX_FILE_SIZE);
     let mut reader = f.take(cap.saturating_add(1));
     let mut hasher = Sha256::new();
@@ -239,9 +265,21 @@ pub fn verify_bundle(
     keys: &TrustKeys,
     policy: Option<&Policy>,
 ) -> Result<Manifest, VerifyError> {
+    if let Err(reason) = crate::validate_safe_dir_path(dir) {
+        return Err(VerifyError::new(
+            Code::Io,
+            format!("invalid bundle directory: {reason}"),
+        ));
+    }
     let mb = read_small(dir, "manifest.json", MAX_MANIFEST)?;
     let sb = read_small(dir, "manifest.sig", MAX_SIG)?;
     let m = verify_and_parse(&mb, &sb, keys)?;
+    if m.files.len() > MAX_FILES {
+        return Err(VerifyError::new(
+            Code::BadManifest,
+            "manifest lists too many files",
+        ));
+    }
     if let Some(p) = policy {
         check_policy(&m, p)?;
     }
@@ -249,4 +287,34 @@ pub fn verify_bundle(
         check_listed(dir, &f.path, f.size, &f.sha256)?;
     }
     Ok(m)
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn open_under_and_verify_bundle_reject_invalid_paths() {
+        let dir = std::env::temp_dir().join(format!("wcos-verify-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        for bad in ["", "/etc/passwd", "../x", "a/../b", "a/./b", "a//b", "a\x00b", "a\nb"] {
+            assert!(open_under(&dir, bad).is_err(), "{bad:?}");
+        }
+
+        let keys = TrustKeys::default();
+        for bad_dir in ["", "   ", "/tmp/../etc", "/proc/self", "/tmp/a\x07b"] {
+            assert_eq!(
+                verify_bundle(Path::new(bad_dir), &keys, None)
+                    .unwrap_err()
+                    .code(),
+                Code::Io,
+                "{bad_dir:?}"
+            );
+        }
+
+        assert!(!ed25519_verify(&[0u8; 32], &[0u8; 64], b"msg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
