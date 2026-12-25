@@ -94,8 +94,9 @@ class TestingPhasesPrivacyPreviewFreshCheckoutParityContractTest(unittest.TestCa
 
             res6 = mod6.audit_spdx_headers(root)
             self.assertEqual(res6["covered"], 1)
-            self.assertEqual(res6["total"], 2)
-            self.assertEqual(res6["missing"], ["bad.py"])
+            self.assertEqual(res6["total_source_files"], 2)
+            self.assertEqual(res6["missing_count"], 1)
+            self.assertEqual(res6["missing_sample"], ["bad.py"])
 
             cov7, tot7, miss7 = mod7.check_repo_spdx(root)
             self.assertEqual((cov7, tot7, miss7), (1, 2, ["bad.py"]))
