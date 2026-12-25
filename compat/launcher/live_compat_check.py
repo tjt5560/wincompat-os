@@ -59,14 +59,17 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_CONF_BYTES) -> str:
+def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
-    for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
+    for candidate in (raw, os.path.abspath(raw), str(path.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise ValueError(f"{label}: refusing system path {path}")
-    cur = pathlib.Path(os.path.abspath(str(path)))
+    cur = pathlib.Path(os.path.abspath(raw))
     for anc in cur.parents:
         if anc == pathlib.Path(anc.anchor):
             break
@@ -76,6 +79,10 @@ def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_C
             continue
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+
+
+def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_CONF_BYTES) -> str:
+    _check_safe_path_boundary(path, label)
     st = os.lstat(str(path))
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink {path}")
@@ -83,7 +90,7 @@ def _read_regular_text(path: pathlib.Path, label: str, *, max_bytes: int = MAX_C
         raise ValueError(f"{label}: refusing non-regular file {path}")
     if st.st_size > max_bytes:
         raise ValueError(f"{label}: file exceeds {max_bytes} bytes")
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         raw = os.read(fd, max_bytes + 1)
     finally:
@@ -340,10 +347,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
-
-    res = run_all_checks(binfmt_path=args.binfmt, compat_center_path=args.compat_center)
+    try:
+        _check_safe_path_boundary(args.binfmt, "binfmt")
+        _check_safe_path_boundary(args.compat_center, "compat_center")
+        res = run_all_checks(binfmt_path=args.binfmt, compat_center_path=args.compat_center)
+    except (OSError, ValueError) as exc:
+        print(f"live-compat-check: error: {exc}", file=sys.stderr)
+        return 2
     if args.json:
-        print(json.dumps(res, indent=2))
+        print(json.dumps(res, indent=2, allow_nan=False))
     else:
         verdict = "PASS" if res["ok"] else "FAIL"
         print(

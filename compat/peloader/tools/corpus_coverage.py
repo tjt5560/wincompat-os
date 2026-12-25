@@ -29,14 +29,31 @@ DEFAULT_REPORT = os.path.join(ROOT, "docs/compat/PE_COVERAGE_REPORT.md")
 DEFAULT_CORPUS = os.path.join(ROOT, "compat/apps/corpus.toml")
 
 
+def _reject_json_constant(token):
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _loads_strict_json(text):
+    return json.loads(text, object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
+
+
 def run(peload, path):
     p = subprocess.run([peload, "--coverage", "--json", path], capture_output=True, text=True, timeout=60)
     if p.returncode != 0:
         try:
-            return None, json.loads(p.stdout).get("error", "unparsable")
+            return None, _loads_strict_json(p.stdout).get("error", "unparsable")
         except Exception:
             return None, "exit %d" % p.returncode
-    return json.loads(p.stdout), None
+    return _loads_strict_json(p.stdout), None
 
 
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
@@ -44,7 +61,10 @@ _MAX_TEXT_BYTES = 4 * 1024 * 1024
 
 
 def _assert_safe_path(path, label="path"):
-    p = pathlib.Path(os.fspath(path))
+    raw = os.fspath(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty or control-character path")
+    p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
     for cand in (str(p), os.path.abspath(str(p)), str(p.resolve(strict=False))):
@@ -70,7 +90,7 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_TEXT_BYTES):
     p = _assert_safe_path(path, label)
     fd = os.open(
         str(p),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -90,7 +110,7 @@ def _atomic_write_text(path, text, mode=0o644):
     p = _assert_safe_path(path, "output")
     if p.exists() and p.is_dir():
         raise ValueError(f"output: path is a directory {path}")
-    p.parent.mkdir(parents=True, exist_ok=True)
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
     try:
         os.fchmod(fd, mode)
@@ -112,7 +132,7 @@ def sha256(path):
     h = hashlib.sha256()
     fd = os.open(
         str(p),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -372,7 +392,7 @@ def main():
             "resolver": "wcos-m0-shim",
             "summary": summary,
             "apps": rows,
-        }, indent=2) + "\n"
+        }, indent=2, allow_nan=False) + "\n"
     elif a.report:
         out = render_report(rows, summary)
     else:
@@ -386,4 +406,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        print(f"corpus_coverage: error: {exc}", file=sys.stderr)
+        sys.exit(2)

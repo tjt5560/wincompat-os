@@ -144,6 +144,9 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal {path}")
     for cand in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -171,7 +174,7 @@ def _read_regular_text_bounded(path: pathlib.Path, label: str, max_bytes: int = 
         raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC,
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
     )
     try:
         raw = os.read(fd, max_bytes + 1)
@@ -381,7 +384,7 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
         raise ValueError(f"output: refusing symlink {dest}")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"output: path is a directory {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
@@ -549,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         plan = build_demo_smoke_plan(compat_center_path=args.compat_center)
-        json_text = json.dumps(plan, indent=2, sort_keys=True) + "\n"
+        json_text = json.dumps(plan, indent=2, sort_keys=True, allow_nan=False) + "\n"
         md_text = render_quickstart_markdown(plan)
         if args.out_json is not None:
             _atomic_write_text(args.out_json, json_text, mode=0o600)

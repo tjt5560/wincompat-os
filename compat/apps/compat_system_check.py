@@ -104,8 +104,8 @@ def _assert_safe_path(
     check_ancestors: bool = True,
 ) -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise UnsafePathError(f"{label}: empty or NUL path")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise UnsafePathError(f"{label}: empty or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise UnsafePathError(f"{label}: parent traversal '..' refused")
@@ -146,9 +146,13 @@ def _read_regular_text_capped(
     allow_binfmt_proc: bool = False,
 ) -> str:
     safe = _assert_safe_path(path, label, allow_binfmt_proc=allow_binfmt_proc)
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(str(safe), flags)
     except OSError as exc:
@@ -891,7 +895,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     if args.json:
-        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
     else:
         sys.stdout.write(_format_human(report) + "\n")
 
