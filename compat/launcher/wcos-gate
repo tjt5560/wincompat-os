@@ -6,6 +6,23 @@
 # helper dies or refuses, read gets EOF/failure and the app never starts.
 fifo=$1
 [ -n "$fifo" ] || exit 126
+case "$fifo" in
+    /*) ;;
+    *) exit 126 ;;
+esac
+case "/$fifo/" in
+    */../*) exit 126 ;;
+esac
+case "$fifo" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) exit 126 ;;
+esac
+[ ! -L "$fifo" ] || exit 126
+[ -p "$fifo" ] || exit 126
+_anc=${fifo%/*}
+while [ -n "$_anc" ] && [ "$_anc" != "/" ]; do
+    [ ! -L "$_anc" ] || exit 126
+    _anc=${_anc%/*}
+done
 shift
 [ "$1" = "--" ] && shift
 [ $# -gt 0 ] || exit 126

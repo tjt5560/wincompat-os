@@ -27,7 +27,7 @@ with "scan engine starting" (exit 126). It never allows.
 
 The scan-hook test variables are never honoured here: if one is set the launch is blocked.
 """
-import importlib.util, os, re, sys
+import importlib.util, os, re, stat, sys
 
 SCAN_MODULE = "/usr/libexec/wcos/wcos_scan.py"
 ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
@@ -44,13 +44,37 @@ def scan_module():
     raise ImportError("wcos_scan.py not found")
 
 
+def _is_virtual_fs(path):
+    norm = os.path.normpath(os.path.abspath(path))
+    resolved = os.path.realpath(path)
+    for cand in (path, norm, resolved):
+        for pref in ("/dev", "/proc", "/sys"):
+            if cand == pref or cand.startswith(pref + "/"):
+                return True
+    return False
+
+
 def own_scope_ok(app_id, cgroup_file):
     """True only when the cgroup v2 line of this process is exactly /wcos.slice/app-<id>.scope."""
+    if not isinstance(cgroup_file, str) or not cgroup_file or "\x00" in cgroup_file:
+        return False
     try:
-        with open(cgroup_file) as f:
-            lines = [l[3:] for l in f.read().splitlines() if l.startswith("0::")]
+        fd = os.open(cgroup_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
         return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        raw = os.read(fd, 65537)
+        if len(raw) > 65536:
+            return False
+        text = raw.decode("utf-8", "replace")
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    lines = [l[3:] for l in text.splitlines() if l.startswith("0::")]
     return lines == ["/wcos.slice/app-%s.scope" % app_id]
 
 
@@ -73,8 +97,11 @@ def run(argv, execv=os.execv, cgroup_file="/proc/self/cgroup", bus=None, environ
         or not argv[1].startswith("/")
         or "\0" in argv[1]
         or os.path.normpath(argv[1]) != argv[1]
+        or _is_virtual_fs(argv[1])
         or not argv[3].startswith("/")
         or "\0" in argv[3]
+        or ".." in argv[3].split("/")
+        or _is_virtual_fs(argv[3])
     ):
         sys.stderr.write("usage: wcos-scan-step APP_ID /abs/EXE -- CMD [ARGS...]\n")
         return 2

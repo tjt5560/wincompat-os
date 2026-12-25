@@ -14,7 +14,7 @@ On that child-exec path it first runs the scan hook itself (docs/compat/SCAN_HOO
 section 10.4): open+fstat, State, Scan, State re-read, re-stat, then exec wine. A block
 prints "wcos-run: blocked: <file>: <reason>" and exits 126.
 """
-import os, re, sys
+import os, re, stat, sys
 
 HELPER = "/usr/libexec/wcos/wcos-run-helper"
 SCAN_MODULE = "/usr/libexec/wcos/wcos_scan.py"
@@ -35,12 +35,35 @@ def scrub_child_env(environ):
     return env
 
 
+def _is_virtual_fs(path):
+    norm = os.path.normpath(os.path.abspath(path))
+    resolved = os.path.realpath(path)
+    for cand in (path, norm, resolved):
+        for pref in ("/dev", "/proc", "/sys"):
+            if cand == pref or cand.startswith(pref + "/"):
+                return True
+    return False
+
+
 def in_app_scope(cg_file):
+    if not isinstance(cg_file, str) or not cg_file or "\x00" in cg_file:
+        return False
     try:
-        with open(cg_file) as f:
-            return bool(APP_SCOPE.search(f.read()))
+        fd = os.open(cg_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
         return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        raw = os.read(fd, 65537)
+        if len(raw) > 65536:
+            return False
+        return bool(APP_SCOPE.search(raw.decode("utf-8", "replace")))
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def scan_module():
@@ -105,9 +128,15 @@ def main(argv):
         sys.stderr.write("usage: wcos-run [--dry-run] [--json] EXE [ARGS...]\n")
         return 2
     exe_arg, args = argv[0], argv[1:]
+    if not exe_arg or "\x00" in exe_arg:
+        sys.stderr.write("wcos-run: invalid executable path\n")
+        return 2
     # --dry-run never executes, so these test hooks are harmless there.
     cg_file = os.environ.get("WCOS_RUN_PROC_CGROUP", "/proc/self/cgroup") if dry else "/proc/self/cgroup"
     exe = os.path.realpath(exe_arg)
+    if _is_virtual_fs(exe_arg) or _is_virtual_fs(exe):
+        sys.stderr.write("wcos-run: refusing system path\n")
+        return 2
     if not dry:
         for v in SCAN_TEST_VARS:
             if v in os.environ:
@@ -118,7 +147,7 @@ def main(argv):
         if dry:
             import json
             if js:
-                print(json.dumps({"ok": True, "mode": "direct", "argv": cmd}, sort_keys=True))
+                print(json.dumps({"ok": True, "mode": "direct", "argv": cmd}, sort_keys=True, allow_nan=False))
             else:
                 import shlex
                 print("mode=direct\nargv: " + shlex.join(cmd))
