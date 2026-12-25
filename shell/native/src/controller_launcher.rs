@@ -39,6 +39,9 @@ pub const CONTROLLER_LAUNCH_SCHEMA: &str = "wcos-controller-launch-v1";
 pub const REQUIRED_LAUNCH_VIA: &str = "/usr/bin/wcos-open";
 pub const MAX_CATALOG_JSON_BYTES: usize = 512 * 1024;
 pub const MAX_CATALOG_ITEMS: usize = 256;
+pub const MAX_DETECTED_CONTROLLERS: usize = 32;
+pub const MAX_LAUNCH_ARGV: usize = 32;
+pub const MAX_LAUNCH_ARG_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerAppTile {
@@ -158,7 +161,11 @@ impl FullScreenLauncherState {
 /// Shell-free argv to fetch the `wcos-controller-launch-v1` catalog from `compat_cli.py`.
 pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec<String>, String> {
     let p = std::path::Path::new(cli_path);
-    if !p.is_absolute() || cli_path.contains('\0') || cli_path.starts_with('-') {
+    if !p.is_absolute()
+        || cli_path.contains('\0')
+        || cli_path.chars().any(|c| c.is_control())
+        || cli_path.starts_with('-')
+    {
         return Err("compat_cli.py path must be absolute".to_string());
     }
     if p.components()
@@ -176,6 +183,15 @@ pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec
             return Err("refusing symlink compat_cli.py path".to_string());
         }
     }
+    let mut cur = std::path::PathBuf::new();
+    for comp in p.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err("refusing symlink ancestor in compat_cli.py path".to_string());
+            }
+        }
+    }
     let mut argv = vec![
         "python3".to_string(),
         cli_path.to_string(),
@@ -190,7 +206,7 @@ pub fn controller_catalog_argv(cli_path: &str, only_visible: bool) -> Result<Vec
 
 /// Strictly parse Compat's `wcos-controller-launch-v1` catalog JSON (fail-closed).
 pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, String> {
-    if raw.len() > MAX_CATALOG_JSON_BYTES {
+    if raw.len() > MAX_CATALOG_JSON_BYTES || raw.contains('\0') {
         return Err("controller catalog JSON exceeds size limit".to_string());
     }
     let val = json::parse(raw).map_err(|_| "invalid controller catalog JSON".to_string())?;
@@ -214,6 +230,7 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
         .and_then(val_arr)
         .map(|arr| {
             arr.iter()
+                .take(MAX_DETECTED_CONTROLLERS)
                 .filter_map(|entry| {
                     if let Some(name) = obj_get(entry, "device_name").and_then(val_str) {
                         let clean_name = text::clean(name, 96);
@@ -257,16 +274,28 @@ pub fn parse_controller_catalog_json(raw: &str) -> Result<ControllerCatalog, Str
         let argv_vals = obj_get(item, "launch_argv")
             .and_then(val_arr)
             .ok_or_else(|| "item missing launch_argv".to_string())?;
+        if argv_vals.len() > MAX_LAUNCH_ARGV {
+            return Err("launch_argv exceeds max argument count".to_string());
+        }
         let launch_argv: Vec<String> = argv_vals
             .iter()
             .filter_map(val_str)
             .map(ToString::to_string)
             .collect();
+        if launch_argv.len() != argv_vals.len() {
+            return Err("launch_argv must contain only string arguments".to_string());
+        }
         if launch_argv.first().map(String::as_str) != Some(REQUIRED_LAUNCH_VIA) {
             return Err("launch_argv must start with /usr/bin/wcos-open".to_string());
         }
-        if launch_argv.iter().any(|a| a.contains('\0') || a == "sh" || a == "-c") {
-            return Err("launch_argv contains forbidden shell or NUL argument".to_string());
+        if launch_argv.iter().any(|a| {
+            a.len() > MAX_LAUNCH_ARG_BYTES
+                || a.contains('\0')
+                || a.chars().any(|c| c.is_control())
+                || a == "sh"
+                || a == "-c"
+        }) {
+            return Err("launch_argv contains forbidden shell, oversized, or control argument".to_string());
         }
         items.push(ControllerAppTile {
             app_id: text::clean(obj_get(item, "app_id").and_then(val_str).unwrap_or(""), 64),
@@ -444,5 +473,13 @@ mod tests {
         assert_eq!(layout.columns, 4);
         assert_eq!(layout.tile_width_px, 560);
         assert!(layout.focus_ring_px >= 6);
+    }
+
+    #[test]
+    fn rejects_control_char_cli_path_and_non_string_or_control_argv() {
+        assert!(controller_catalog_argv("/opt/compat_cli.py\x07", true).is_err());
+        assert!(parse_controller_catalog_json("{\"schema\":\"wcos-controller-launch-v1\"}\0").is_err());
+        let bad_ctrl = r#"{"schema":"wcos-controller-launch-v1","offline_only":true,"telemetry_enabled":false,"items":[{"launch_via":"/usr/bin/wcos-open","scanner_enforced":true,"launch_argv":["/usr/bin/wcos-open","app.exe"]}]}"#;
+        assert!(parse_controller_catalog_json(bad_ctrl).is_err());
     }
 }

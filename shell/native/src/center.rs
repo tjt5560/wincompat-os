@@ -27,6 +27,27 @@ use crate::shortcuts::{ShortcutContext, ShortcutsOverlay};
 use crate::start::{installed, read_catalog_checked, small_label, CatalogLoadState};
 
 pub const TITLE: &str = "Compatibility Center";
+/// Maximum app rows rendered in Compatibility Center.
+pub const MAX_CENTER_ROWS: usize = 2048;
+/// Maximum GPU tier cards rendered in Compatibility Center.
+pub const MAX_CENTER_GPU_TIERS: usize = 16;
+/// Maximum byte length accepted for a Compatibility Center search query.
+pub const MAX_CENTER_QUERY_BYTES: usize = 128;
+
+/// Strip control chars / NUL and cap length for Compatibility Center search display.
+pub fn sanitize_center_query(raw: &str) -> String {
+    let mut bounded = String::new();
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if bounded.len() + ch.len_utf8() > MAX_CENTER_QUERY_BYTES {
+            break;
+        }
+        bounded.push(ch);
+    }
+    crate::text::clean(bounded.trim(), 60)
+}
 
 pub struct Center {
     app: gtk::Application,
@@ -54,9 +75,8 @@ pub fn empty_state_message(total_rows: usize, tab: CenterFilter, query: &str) ->
     if total_rows == 0 {
         return "The local compatibility catalog isn't available yet. Apps you install still appear in Start, and you can check back after updating the system.".to_string();
     }
-    let trimmed = query.trim();
-    if !trimmed.is_empty() {
-        let shown_q = crate::text::clean(trimmed, 60);
+    let shown_q = sanitize_center_query(query);
+    if !shown_q.is_empty() {
         return format!(
             "No apps match \"{shown_q}\". Try a shorter name, clear the search box, or switch back to All."
         );
@@ -774,7 +794,7 @@ impl Center {
             self.gpu_expander.set_visible(false);
             return;
         }
-        for tier in tiers {
+        for tier in tiers.iter().take(MAX_CENTER_GPU_TIERS) {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
             card.add_css_class("wcos-tray-card");
             card.append(&wrapped("wcos-app-name", &tier.label));
@@ -808,11 +828,12 @@ impl Center {
                 .map(|c| c.gpu_tiers.as_slice())
                 .unwrap_or(&[]),
         );
-        let rows = center_rows_with_hwcheck(
+        let mut rows = center_rows_with_hwcheck(
             catalog.as_ref().map(|c| &c.records),
             &installed(),
             hwcheck.as_ref(),
         );
+        rows.truncate(MAX_CENTER_ROWS);
         // The filter reads `rows`, so set it before the list changes.
         self.list.remove_all();
         *self.rows.borrow_mut() = rows;
@@ -863,5 +884,15 @@ mod tests {
         for msg in [missing, miss, installed] {
             assert!(!msg.contains("http") && !msg.contains("://"));
         }
+    }
+
+    #[test]
+    fn empty_state_sanitizes_control_char_and_oversized_queries() {
+        let ctrl_only = empty_state_message(10, CenterFilter::All, "\x00\x07\x1b\n");
+        assert_eq!(ctrl_only, "No apps to show.");
+        let long_q = "a".repeat(MAX_CENTER_QUERY_BYTES * 2);
+        let cleaned = sanitize_center_query(&long_q);
+        assert!(cleaned.len() <= 60);
+        assert!(!cleaned.is_empty());
     }
 }

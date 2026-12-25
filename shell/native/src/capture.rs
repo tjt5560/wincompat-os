@@ -4,7 +4,20 @@
 //!
 //! Pure Rust, zero GTK, zero `unsafe`, zero network access (no cloud OCR, no upload).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn has_symlink_ancestor(path: &Path) -> bool {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// Maximum annotations attached to a single screenshot edit session.
 pub const MAX_ANNOTATIONS: usize = 64;
@@ -121,7 +134,7 @@ impl AnnotationStack {
 
 fn is_safe_local_path(p: &Path) -> Option<String> {
     let s = p.to_str()?;
-    if s.is_empty() || s.contains('\0') || s.starts_with('-') {
+    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) || s.starts_with('-') {
         return None;
     }
     if p.components()
@@ -138,6 +151,9 @@ fn is_safe_local_path(p: &Path) -> Option<String> {
         if meta.file_type().is_symlink() {
             return None;
         }
+    }
+    if has_symlink_ancestor(p) {
+        return None;
     }
     Some(s.to_string())
 }
@@ -208,6 +224,9 @@ pub fn wf_recorder_argv(
 pub fn is_valid_ocr_lang(lang: &str) -> bool {
     !lang.is_empty()
         && lang.len() <= 32
+        && !lang.contains("++")
+        && lang.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && lang.as_bytes().last().is_some_and(u8::is_ascii_lowercase)
         && lang
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b == b'+' || b == b'_')
@@ -360,5 +379,14 @@ mod tests {
         assert!(wf_recorder_argv(&fs_mode, RecordingConfig::default(), Path::new("/proc/self/mem")).is_none());
         assert!(tesseract_ocr_argv(Path::new("/sys/kernel/notes"), "eng").is_none());
         assert_eq!(clean_window_title("Docs\x07\nTitle"), "Docs Title");
+    }
+
+    #[test]
+    fn rejects_control_char_paths_and_malformed_ocr_lang() {
+        let region = CaptureMode::FullScreen { width: 1280, height: 720 };
+        assert!(grim_screenshot_argv(&region, Path::new("/tmp/bad\x07.png")).is_none());
+        assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "+eng").is_none());
+        assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "eng++fra").is_none());
+        assert!(tesseract_ocr_argv(Path::new("/tmp/shot.png"), "eng+").is_none());
     }
 }

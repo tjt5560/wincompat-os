@@ -18,6 +18,10 @@ pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 pub const MAX_IMAGE_META_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum preview characters shown in the clipboard popup list.
 pub const MAX_PREVIEW_CHARS: usize = 120;
+/// Maximum byte length accepted by `RetentionPolicy::from_setting_value`.
+pub const MAX_RETENTION_SETTING_BYTES: usize = 32;
+/// Maximum byte length accepted by `ClipboardHistory::search`.
+pub const MAX_SEARCH_QUERY_BYTES: usize = 256;
 
 /// Retention window for unpinned clipboard items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +58,11 @@ impl RetentionPolicy {
     }
 
     pub fn from_setting_value(raw: &str) -> Option<Self> {
+        if raw.len() > MAX_RETENTION_SETTING_BYTES
+            || raw.chars().any(|c| c.is_control() && !c.is_ascii_whitespace())
+        {
+            return None;
+        }
         match raw.trim().to_ascii_lowercase().as_str() {
             "session" => Some(Self::Session),
             "1h" | "1hour" | "hour" => Some(Self::OneHour),
@@ -288,10 +297,19 @@ impl ClipboardHistory {
             self.skipped_secret_count = self.skipped_secret_count.saturating_add(1);
             return RecordOutcome::SkippedSecret;
         }
-        if width == 0 || height == 0 || byte_len == 0 || byte_len > MAX_IMAGE_META_BYTES || mime.contains('\0') {
+        if width == 0
+            || height == 0
+            || byte_len == 0
+            || byte_len > MAX_IMAGE_META_BYTES
+            || mime.contains('\0')
+            || mime.chars().any(|c| c.is_control())
+        {
             return RecordOutcome::SkippedEmptyOrOversized;
         }
         let clean_mime = text::clean(mime, 48);
+        if clean_mime.is_empty() {
+            return RecordOutcome::SkippedEmptyOrOversized;
+        }
         let preview = format!("Image ({width}x{height}, {clean_mime})");
         let clean_app = text::clean(source_app, text::MAX_APP_ID_CHARS);
         self.insert_payload(
@@ -380,6 +398,12 @@ impl ClipboardHistory {
 
     /// Return entries ordered pinned-first, then newest-first, filtered by optional query.
     pub fn search(&self, query: &str) -> Vec<&ClipboardEntry> {
+        if query.len() > MAX_SEARCH_QUERY_BYTES
+            || query.contains('\0')
+            || query.chars().any(|c| c.is_control())
+        {
+            return Vec::new();
+        }
         let needle = query.trim().to_ascii_lowercase();
         let mut pinned = Vec::new();
         let mut recent = Vec::new();
@@ -490,8 +514,8 @@ impl ClipboardNavState {
                 None
             }
             ClipboardNavKey::Down => {
-                if self.selected_index + 1 < self.entry_count {
-                    self.selected_index += 1;
+                if self.selected_index.saturating_add(1) < self.entry_count {
+                    self.selected_index = self.selected_index.saturating_add(1);
                 }
                 None
             }
@@ -716,5 +740,22 @@ mod tests {
             ),
             RecordOutcome::SkippedEmptyOrOversized
         );
+    }
+
+    #[test]
+    fn rejects_control_char_mime_oversized_queries_and_saturates_nav() {
+        assert_eq!(RetentionPolicy::from_setting_value(&"1h".repeat(30)), None);
+        assert_eq!(RetentionPolicy::from_setting_value("1h\0"), None);
+        let mut h = ClipboardHistory::default();
+        assert_eq!(
+            h.record_image_meta("image/png\x07", 10, 10, 100, &[], false, "app", 1),
+            RecordOutcome::SkippedEmptyOrOversized
+        );
+        h.record_text("hello world", false, &[], false, "app", 1);
+        assert!(h.search("hello\0").is_empty());
+        assert!(h.search(&"a".repeat(MAX_SEARCH_QUERY_BYTES + 1)).is_empty());
+        let mut nav = ClipboardNavState { open: true, selected_index: usize::MAX, entry_count: 5 };
+        nav.handle_key(ClipboardNavKey::Down);
+        assert_eq!(nav.selected_index, usize::MAX);
     }
 }
