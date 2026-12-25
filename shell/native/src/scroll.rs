@@ -11,11 +11,37 @@ pub const IDLE_FLUSH_TICKS: u32 = 12;
 pub const MAX_SURFACE_LABEL_BYTES: usize = 64;
 
 /// Strip control, whitespace, and BiDi override characters from a surface label.
+fn scrub_surface_user_path(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for prefix in [
+        "/home/",
+        "/Users/",
+        "/run/media/",
+        "/media/",
+        "C:\\Users\\",
+        "c:\\Users\\",
+    ] {
+        while let Some(idx) = out.find(prefix) {
+            let after = idx + prefix.len();
+            let sep = if prefix.contains('\\') { '\\' } else { '/' };
+            let end = out[after..]
+                .find(|c: char| c == sep || c == '/' || c.is_whitespace())
+                .map(|off| after + off)
+                .unwrap_or(out.len());
+            out.replace_range(idx..end, "user");
+        }
+    }
+    out
+}
+
 pub fn sanitize_surface_name(surface: &str) -> String {
+    let scrubbed = scrub_surface_user_path(surface);
     let mut out = String::new();
-    for ch in surface.chars() {
+    for ch in scrubbed.chars() {
         if ch.is_control()
             || ch.is_whitespace()
+            || ch == '/'
+            || ch == '\\'
             || matches!(
                 ch,
                 '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
@@ -183,5 +209,15 @@ mod tests {
         assert_eq!(clamp_viewport_offset(-20.0, 1000.0, 200.0), 0.0);
         assert_eq!(clamp_viewport_offset(950.0, 1000.0, 200.0), 800.0);
         assert_eq!(clamp_viewport_offset(50.0, 100.0, 400.0), 0.0);
+    }
+
+    #[test]
+    fn sanitize_surface_name_scrubs_user_paths_and_separators() {
+        let cleaned = sanitize_surface_name("/home/alice/docs/scroll");
+        assert!(!cleaned.contains("alice"));
+        assert!(!cleaned.contains('/'));
+        let win_cleaned = sanitize_surface_name("C:\\Users\\bob\\Desktop");
+        assert!(!win_cleaned.contains("bob"));
+        assert!(!win_cleaned.contains('\\'));
     }
 }

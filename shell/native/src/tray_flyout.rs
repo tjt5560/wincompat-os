@@ -33,11 +33,12 @@ pub(crate) fn sanitize_flyout_text(s: &str) -> String {
         }
         &s[..end]
     };
-    if bounded.contains('\0') {
-        let stripped: String = bounded.chars().filter(|&c| c != '\0').collect();
+    let scrubbed = crate::text::scrub_user_path(bounded);
+    if scrubbed.contains('\0') {
+        let stripped: String = scrubbed.chars().filter(|&c| c != '\0').collect();
         return crate::text::clean(&stripped, MAX_FLYOUT_TEXT_CHARS);
     }
-    crate::text::clean(bounded, MAX_FLYOUT_TEXT_CHARS)
+    crate::text::clean(&scrubbed, MAX_FLYOUT_TEXT_CHARS)
 }
 
 fn plain_label(class: &str, s: &str) -> gtk::Label {
@@ -535,5 +536,16 @@ mod tests {
         let narrow = geometry::tray_placement(Edge::Bottom, 360, 320);
         assert!(narrow.width > 0 && narrow.width <= 360);
         assert!(narrow.height > 0 && narrow.height <= 320);
+    }
+
+    #[test]
+    fn sanitize_flyout_text_scrubs_posix_and_windows_user_paths() {
+        let posix = sanitize_flyout_text("Saved /home/alice/report.txt\0\x1b[31m");
+        assert!(!posix.contains("alice"));
+        assert!(posix.contains("/<user-dir>/report.txt"));
+        assert!(!posix.contains('\0'));
+        let win = sanitize_flyout_text("Opened C:\\Users\\bob\\Downloads\\a.exe");
+        assert!(!win.contains("bob"));
+        assert!(win.contains("/<user-dir>"));
     }
 }
