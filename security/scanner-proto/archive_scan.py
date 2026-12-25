@@ -457,46 +457,52 @@ def _zip_members(ctx: Ctx, data: bytes):
         raise ArchiveProblem("limit_members", f"zip declares more than {lim.max_members} entries", True)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
-        infos = zf.infolist()
     except NotImplementedError as e:
         raise ArchiveProblem("unsupported", f"zip: {e}") from None
     except (zipfile.BadZipFile, EOFError, OSError, ValueError, struct.error) as e:
         raise ArchiveProblem("corrupt", f"zip: {e}") from None
-    if len(infos) > lim.max_members:
-        raise ArchiveProblem("limit_members", f"zip has more than {lim.max_members} entries", True)
-    # Overlapping local entries are the signature of the "quine / overlap" zip bomb.
-    spans = sorted((i.header_offset, i.header_offset + 30 + len(i.filename.encode("utf-8", "replace"))
-                    + i.compress_size) for i in infos)
-    for (a0, a1), (b0, _b1) in zip(spans, spans[1:]):
-        if b0 < a1:
-            raise ArchiveProblem("corrupt", "zip entries overlap (zip bomb pattern)")
-    for info in infos:
-        ctx.tick()
-        name = clean_name(info.filename, lim.max_name_len)
-        if info.is_dir() and not (info.file_size or info.compress_size):
-            continue                       # a "directory" that carries data is scanned like a file
-        ctx.add_member()
-        if info.flag_bits & 0x1:
-            ctx.problem("encrypted", "encrypted member, content not inspected", name)
-            continue
-        if info.file_size > lim.max_member_size:
-            raise ArchiveProblem("limit_member", f"member {name} declares {info.file_size} bytes", True)
+    with zf:
         try:
-            with zf.open(info) as fh:
-                blob = _read_bounded(ctx, fh.read, name, info.compress_size)
-        except ArchiveProblem:
-            raise
+            infos = zf.infolist()
         except NotImplementedError as e:
-            ctx.problem("unsupported", f"zip compression not supported: {e}", name)
-            continue
-        except RuntimeError as e:  # zipfile reports encryption this way
-            ctx.problem("encrypted", f"{e}", name)
-            continue
-        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError, EOFError, ValueError, OverflowError) as e:
-            ctx.problem("corrupt", f"zip member unreadable: {e}", name)
-            continue
-        yield name, blob
-    _zip_check_layout(ctx, data, infos, zf.start_dir)
+            raise ArchiveProblem("unsupported", f"zip: {e}") from None
+        except (zipfile.BadZipFile, EOFError, OSError, ValueError, struct.error) as e:
+            raise ArchiveProblem("corrupt", f"zip: {e}") from None
+        if len(infos) > lim.max_members:
+            raise ArchiveProblem("limit_members", f"zip has more than {lim.max_members} entries", True)
+        # Overlapping local entries are the signature of the "quine / overlap" zip bomb.
+        spans = sorted((i.header_offset, i.header_offset + 30 + len(i.filename.encode("utf-8", "replace"))
+                        + i.compress_size) for i in infos)
+        for (a0, a1), (b0, _b1) in zip(spans, spans[1:]):
+            if b0 < a1:
+                raise ArchiveProblem("corrupt", "zip entries overlap (zip bomb pattern)")
+        for info in infos:
+            ctx.tick()
+            name = clean_name(info.filename, lim.max_name_len)
+            if info.is_dir() and not (info.file_size or info.compress_size):
+                continue                       # a "directory" that carries data is scanned like a file
+            ctx.add_member()
+            if info.flag_bits & 0x1:
+                ctx.problem("encrypted", "encrypted member, content not inspected", name)
+                continue
+            if info.file_size > lim.max_member_size:
+                raise ArchiveProblem("limit_member", f"member {name} declares {info.file_size} bytes", True)
+            try:
+                with zf.open(info) as fh:
+                    blob = _read_bounded(ctx, fh.read, name, info.compress_size)
+            except ArchiveProblem:
+                raise
+            except NotImplementedError as e:
+                ctx.problem("unsupported", f"zip compression not supported: {e}", name)
+                continue
+            except RuntimeError as e:  # zipfile reports encryption this way
+                ctx.problem("encrypted", f"{e}", name)
+                continue
+            except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError, EOFError, ValueError, OverflowError) as e:
+                ctx.problem("corrupt", f"zip member unreadable: {e}", name)
+                continue
+            yield name, blob
+        _zip_check_layout(ctx, data, infos, zf.start_dir)
 
 
 def _zip_check_layout(ctx: Ctx, data: bytes, infos, start_dir: int):

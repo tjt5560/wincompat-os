@@ -229,6 +229,76 @@ def sanitize_environment(base_env: dict[str, str] | None = None, *, session_id: 
     return out
 
 
+def _read_sysctl_int(path: Path) -> int | None:
+    """Read a small integer sysctl file without following symlinks; return None if absent/unreadable."""
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        raw = os.read(fd, 64).decode("ascii", errors="replace").strip()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def probe_namespace_support(
+    *,
+    bwrap_path: str | None = None,
+    proc_sys_root: Path | None = None,
+) -> dict[str, Any]:
+    """Fail-closed bare-metal capability probe for bubblewrap + unprivileged Linux user namespaces.
+
+    Never weakens isolation: when ``bwrap`` is missing or unprivileged user namespaces are disabled
+    or restricted by kernel sysctl/AppArmor, reports ``available=False`` and
+    ``fallback_mode="fail-closed-refuse-execution"`` with zero host PII.
+    """
+    if bwrap_path is not None:
+        bp = Path(bwrap_path)
+        bwrap_found = bp.is_file() and not bp.is_symlink() and os.access(str(bp), os.X_OK)
+    else:
+        resolved = shutil.which("bwrap")
+        bwrap_found = bool(resolved)
+
+    sys_root = proc_sys_root if proc_sys_root is not None else Path("/proc/sys")
+    unpriv_clone = _read_sysctl_int(sys_root / "kernel" / "unprivileged_userns_clone")
+    max_userns = _read_sysctl_int(sys_root / "user" / "max_user_namespaces")
+    apparmor_restrict = _read_sysctl_int(sys_root / "kernel" / "apparmor_restrict_unprivileged_userns")
+
+    unpriv_ok = True
+    reason = "ok"
+    if not bwrap_found:
+        unpriv_ok = False
+        reason = "bwrap_missing"
+    elif unpriv_clone is not None and unpriv_clone == 0:
+        unpriv_ok = False
+        reason = "unprivileged_userns_disabled"
+    elif max_userns is not None and max_userns <= 0:
+        unpriv_ok = False
+        reason = "max_user_namespaces_zero"
+    elif apparmor_restrict is not None and apparmor_restrict != 0:
+        unpriv_ok = False
+        reason = "apparmor_restricts_userns"
+
+    available = bool(bwrap_found and unpriv_ok)
+    return {
+        "schema": SCHEMA_ID,
+        "schema_version": SCHEMA_VERSION,
+        "telemetry_enabled": False,
+        "available": available,
+        "bwrap_found": bwrap_found,
+        "unprivileged_userns": unpriv_ok,
+        "reason": reason,
+        "fallback_mode": "bwrap-namespaces" if available else "fail-closed-refuse-execution",
+    }
+
+
 def stage_disposable_sandbox(
     target: Path,
     *,
@@ -251,7 +321,44 @@ def stage_disposable_sandbox(
     session_id = f"sbx-{uuid.uuid4().hex[:12]}"
     stage_dir = stage_root / session_id
     stage_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
+    try:
+        return _stage_disposable_sandbox_body(
+            target=target,
+            size=size,
+            sha256=sha256,
+            session_id=session_id,
+            stage_dir=stage_dir,
+            allow_network=allow_network,
+            readonly_shares=readonly_shares,
+            memory_max=memory_max,
+            pids_max=pids_max,
+            cpu_quota=cpu_quota,
+            base_env=base_env,
+            timestamp_unix=timestamp_unix,
+        )
+    except BaseException:
+        try:
+            teardown_disposable_sandbox(stage_dir, stage_root=stage_root)
+        except Exception:
+            shutil.rmtree(str(stage_dir), ignore_errors=True)
+        raise
 
+
+def _stage_disposable_sandbox_body(
+    *,
+    target: Path,
+    size: int,
+    sha256: str,
+    session_id: str,
+    stage_dir: Path,
+    allow_network: bool,
+    readonly_shares: list[Path] | None,
+    memory_max: str,
+    pids_max: int,
+    cpu_quota: str,
+    base_env: dict[str, str] | None,
+    timestamp_unix: int | None,
+) -> SandboxPlan:
     in_dir = stage_dir / "in"
     in_dir.mkdir(mode=0o500)
     safe_name = sanitize_filename(target.name)
@@ -471,6 +578,10 @@ def main(argv: list[str] | None = None) -> int:
     p_tear.add_argument("stage_dir", type=str)
     p_tear.add_argument("--stage-root", type=str, default=default_root)
 
+    p_probe = sub.add_parser("probe", help="Fail-closed probe for bwrap + unprivileged Linux user namespaces.")
+    p_probe.add_argument("--bwrap-path", type=str, default=None)
+    p_probe.add_argument("--proc-sys-root", type=str, default=None)
+
     os.umask(0o077)
     args = parser.parse_args(argv)
     try:
@@ -490,6 +601,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0 if res["zero_residue"] else 1
+        if args.cmd == "probe":
+            proc_root = _parse_cli_path(args.proc_sys_root, label="proc_sys_root") if args.proc_sys_root else None
+            res = probe_namespace_support(bwrap_path=args.bwrap_path, proc_sys_root=proc_root)
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+            return 0 if res["available"] else 2
     except (OSError, ValueError, PermissionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

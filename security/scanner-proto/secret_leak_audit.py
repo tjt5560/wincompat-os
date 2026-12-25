@@ -193,11 +193,17 @@ def _atomic_write_0600_json(out_path: Path, doc: dict[str, Any]) -> None:
     _check_safe_path(parent, "out_dir")
     if out_path.exists() and out_path.is_dir():
         raise ValueError(f"out_path is a directory: {out_path}")
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OSError(f"cannot create output directory for {out_path.name} (read-only or unwritable): {exc.strerror or exc}") from None
     payload = (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     tmp_name = str(parent / f".wcos-secret-audit-{secrets.token_hex(6)}.tmp")
     wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
-    fd = os.open(tmp_name, wflags, 0o600)
+    try:
+        fd = os.open(tmp_name, wflags, 0o600)
+    except OSError as exc:
+        raise OSError(f"cannot write output report {out_path.name} (read-only or unwritable): {exc.strerror or exc}") from None
     try:
         os.fchmod(fd, 0o600)
         view = memoryview(payload)
@@ -290,7 +296,7 @@ def run_secret_leak_audit(
     # 3. Staged tester-bundle
     def _scan_bundle(bdir: Path) -> None:
         if not bdir.is_dir() or bdir.is_symlink():
-            findings.append(f"invalid-bundle-dir:{bdir}")
+            findings.append(f"invalid-bundle-dir:{bdir.name or 'bundle'}")
             return
         for child in sorted(bdir.iterdir()):
             if child.name == "__pycache__" and child.is_dir() and not child.is_symlink():

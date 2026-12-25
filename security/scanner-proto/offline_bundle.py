@@ -226,7 +226,10 @@ def extract_bundle_safe(
             if info.isdir():
                 if os.path.islink(out_path):
                     raise BundleError("io", f"extraction subdirectory is a symlink: {rel!r}")
-                os.makedirs(out_path, mode=0o755, exist_ok=True)
+                try:
+                    os.makedirs(out_path, mode=0o755, exist_ok=True)
+                except OSError as exc:
+                    raise BundleError("io", f"cannot create extraction subdirectory {rel!r} (read-only or unwritable): {exc.strerror or exc}") from None
                 _ensure_real_dir(out_path, code="io", label=f"extraction subdirectory {rel!r}")
                 continue
 
@@ -241,7 +244,10 @@ def extract_bundle_safe(
             if parent and parent != dest_dir:
                 if os.path.islink(parent):
                     raise BundleError("io", f"extraction parent directory is a symlink: {rel!r}")
-                os.makedirs(parent, mode=0o755, exist_ok=True)
+                try:
+                    os.makedirs(parent, mode=0o755, exist_ok=True)
+                except OSError as exc:
+                    raise BundleError("io", f"cannot create extraction parent directory for {rel!r} (read-only or unwritable): {exc.strerror or exc}") from None
                 _ensure_real_dir(parent, code="io", label="extraction parent directory")
 
             try:
@@ -253,7 +259,10 @@ def extract_bundle_safe(
 
             wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
             try:
-                fd = os.open(out_path, wflags, 0o644)
+                try:
+                    fd = os.open(out_path, wflags, 0o644)
+                except OSError as exc:
+                    raise BundleError("io", f"cannot write extracted member {rel!r} (read-only or unwritable): {exc.strerror or exc}") from None
                 member_written = 0
                 try:
                     while True:
@@ -266,7 +275,10 @@ def extract_bundle_safe(
                             raise BundleError("too_large", f"member {rel!r} exceeded {max_member_bytes} bytes during read")
                         if total_extracted > max_total_bytes:
                             raise BundleError("too_large", f"bundle exceeded {max_total_bytes} extracted bytes")
-                        _write_all(fd, buf)
+                        try:
+                            _write_all(fd, buf)
+                        except OSError as exc:
+                            raise BundleError("io", f"write failed while extracting {rel!r}: {exc.strerror or exc}") from None
                 finally:
                     os.close(fd)
             finally:
@@ -337,7 +349,10 @@ def pack_bundle(
     out_dir = os.path.dirname(out_abs) or "."
     if os.path.islink(out_dir):
         raise BundleError("io", "output directory must not be a symlink")
-    os.makedirs(out_dir, mode=0o755, exist_ok=True)
+    try:
+        os.makedirs(out_dir, mode=0o755, exist_ok=True)
+    except OSError as exc:
+        raise BundleError("io", f"cannot prepare output directory (read-only or unwritable): {exc.strerror or exc}") from None
     _ensure_real_dir(out_dir, code="io", label="output directory")
 
     buf = io.BytesIO()
@@ -367,7 +382,10 @@ def pack_bundle(
                 tf.addfile(finfo, io.BytesIO(data))
     bundle_bytes = buf.getvalue()
 
-    fd, tmp_path = tempfile.mkstemp(prefix=".wcos-bundle-", suffix=".tmp", dir=out_dir)
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=".wcos-bundle-", suffix=".tmp", dir=out_dir)
+    except OSError as exc:
+        raise BundleError("io", f"cannot create temporary bundle file (read-only or unwritable): {exc.strerror or exc}") from None
     try:
         try:
             _write_all(fd, bundle_bytes)
@@ -407,8 +425,11 @@ def verify_bundle(
 ) -> dict[str, Any]:
     """Safely extract and verify a signed offline bundle (Ed25519 + optional wcos-verify); installs nothing."""
     keys = defs.load_keys(keys_dir)
-    staging = tempfile.mkdtemp(prefix="wcos-bundle-verify-")
-    os.chmod(staging, 0o700)
+    try:
+        staging = tempfile.mkdtemp(prefix="wcos-bundle-verify-")
+        os.chmod(staging, 0o700)
+    except OSError as exc:
+        raise BundleError("io", f"cannot create staging directory for bundle verification: {exc.strerror or exc}") from None
     try:
         meta = extract_bundle_safe(
             bundle_path,
@@ -453,8 +474,11 @@ def import_bundle(
     if os.path.islink(store_dir):
         raise BundleError("io", "store directory must not be a symlink")
     keys = defs.load_keys(keys_dir)
-    staging = tempfile.mkdtemp(prefix="wcos-bundle-import-")
-    os.chmod(staging, 0o700)
+    try:
+        staging = tempfile.mkdtemp(prefix="wcos-bundle-import-")
+        os.chmod(staging, 0o700)
+    except OSError as exc:
+        raise BundleError("io", f"cannot create staging directory for bundle import: {exc.strerror or exc}") from None
     try:
         meta = extract_bundle_safe(
             bundle_path,
