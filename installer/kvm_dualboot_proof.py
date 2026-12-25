@@ -54,6 +54,8 @@ SLOT_A_MIB = 48
 SLOT_B_MIB = 48
 DATA_MIB = 24
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_HASH_FILE_BYTES = 1024 * 1024 * 1024  # 1 GiB cap on hashed artifacts
+MAX_DUALBOOT_RUNS = 100
 
 ALONGSIDE_INSTALL_STEPS: tuple[str, ...] = (
     "Validate offline unattended answer file (local account, ADR-0005 privacy defaults, zero network).",
@@ -104,16 +106,17 @@ class ProofError(RuntimeError):
 
 
 def _reject_unsafe_path(path: Path, *, allow_missing: bool = False) -> Path:
-    """Refuse /dev, /proc, /sys, traversal, symlinks, and non-regular/non-dir special files."""
+    """Refuse /dev, /proc, /sys, traversal, control chars, symlinks, and special files."""
     orig = str(path)
-    if not orig.strip() or "\x00" in orig:
-        raise ProofError("refused empty or NUL path")
+    if not orig.strip() or "\x00" in orig or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in orig):
+        raise ProofError("refused empty, NUL, or control-character path")
     if ".." in path.parts:
         raise ProofError(f"refused path traversal: {orig}")
     raw = os.path.abspath(orig)
-    for prefix in FORBIDDEN_PREFIXES:
-        if raw == prefix or raw.startswith(prefix + os.sep):
-            raise ProofError(f"refused forbidden system path: {raw}")
+    for candidate in (orig, raw, str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + os.sep):
+                raise ProofError(f"refused forbidden system path: {raw}")
 
     # Check every existing ancestor and leaf for symlinks.
     cur = Path("/")
@@ -135,17 +138,29 @@ def _reject_unsafe_path(path: Path, *, allow_missing: bool = False) -> Path:
 
 def _sha256_file(path: Path) -> str:
     safe = _reject_unsafe_path(path, allow_missing=False)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(str(safe), flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ProofError(f"not a regular file: {safe}")
+        if st.st_size > MAX_HASH_FILE_BYTES:
+            raise ProofError(f"file exceeds {MAX_HASH_FILE_BYTES}-byte safety cap: {safe}")
         h = hashlib.sha256()
+        total = 0
         while True:
             chunk = os.read(fd, 1024 * 1024)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > MAX_HASH_FILE_BYTES:
+                raise ProofError(f"file exceeded {MAX_HASH_FILE_BYTES}-byte safety cap while reading: {safe}")
             h.update(chunk)
         return h.hexdigest()
     finally:
@@ -153,10 +168,21 @@ def _sha256_file(path: Path) -> str:
 
 
 def _sha256_slice(path: Path, offset: int, length: int) -> str:
+    if offset < 0 or length < 0 or length > MAX_HASH_FILE_BYTES:
+        raise ProofError(f"invalid slice bounds: offset={offset}, length={length}")
     safe = _reject_unsafe_path(path, allow_missing=False)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(str(safe), flags)
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ProofError(f"not a regular file: {safe}")
         os.lseek(fd, offset, os.SEEK_SET)
         h = hashlib.sha256()
         remaining = length
@@ -175,7 +201,7 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     """Write canonical JSON atomically with mode 0600 and O_NOFOLLOW."""
     safe = _reject_unsafe_path(path, allow_missing=True)
     parent = _reject_unsafe_path(safe.parent, allow_missing=True)
-    parent.mkdir(parents=True, exist_ok=True)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _reject_unsafe_path(parent, allow_missing=False)
 
     data = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
@@ -611,7 +637,7 @@ def run_dry_run_proof(evidence_dir: Path) -> dict[str, Any]:
     }
 
     safe_dir = _reject_unsafe_path(evidence_dir, allow_missing=True)
-    safe_dir.mkdir(parents=True, exist_ok=True)
+    safe_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json_atomic(safe_dir / "timed_install.json", timed_install)
     write_json_atomic(safe_dir / "dual_boot_runs.json", dual_boot_runs)
     write_json_atomic(safe_dir / "offline_firstboot.json", offline_firstboot)
@@ -634,11 +660,14 @@ def run_kvm_proof(
     """Execute the full real OVMF + KVM dual-boot and power-loss proof."""
     for p in (kernel, initramfs, systemd_boot_efi, ovmf_code, ovmf_vars):
         _reject_unsafe_path(p, allow_missing=False)
-    if runs < 1:
-        raise ProofError("runs must be >= 1")
+    if isinstance(runs, bool) or runs < 1 or runs > MAX_DUALBOOT_RUNS:
+        raise ProofError(f"runs must be between 1 and {MAX_DUALBOOT_RUNS}")
+    if live_iso_sha256 is not None:
+        if len(live_iso_sha256) != 64 or any(c not in "0123456789abcdefABCDEF" for c in live_iso_sha256):
+            raise ProofError("live_iso_sha256 must be a 64-character hex digest")
 
     safe_dir = _reject_unsafe_path(evidence_dir, allow_missing=True)
-    safe_dir.mkdir(parents=True, exist_ok=True)
+    safe_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     run_records: list[dict[str, Any]] = []
     windows_bootable_count = 0
@@ -905,7 +934,7 @@ def main(argv: list[str] | None = None) -> int:
             f"net_pkts=0)"
         )
         return 0 if summary["passed"] else 1
-    except ProofError as exc:
+    except (ProofError, OSError, ValueError) as exc:
         print(f"KVM-DUALBOOT-PROOF: ERROR: {exc}", file=sys.stderr)
         return 2
 

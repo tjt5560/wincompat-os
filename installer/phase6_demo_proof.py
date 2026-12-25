@@ -50,8 +50,8 @@ def _strict_json_loads(raw: str, label: str) -> Any:
 
 def _reject_unsafe_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing path traversal {path}")
     if path.is_symlink():
@@ -68,7 +68,13 @@ def _reject_unsafe_path(path: pathlib.Path, label: str) -> None:
 
 def _read_regular_bytes(path: pathlib.Path, label: str, max_bytes: int = MAX_LOG_BYTES) -> bytes:
     _reject_unsafe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -93,7 +99,7 @@ def _read_regular_bytes(path: pathlib.Path, label: str, max_bytes: int = MAX_LOG
 
 def _atomic_write_json(dest: pathlib.Path, payload: dict[str, Any], mode: int = 0o600) -> None:
     _reject_unsafe_path(dest, "output")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".phase6-demo-", suffix=".tmp", dir=str(dest.parent))
     tmp_path = pathlib.Path(tmp_name)
@@ -140,6 +146,16 @@ def parse_demo_logs(
     accel = qemu_accel.strip().lower()
     if accel not in {"kvm", "bare-metal"}:
         raise ValueError(f"unsupported qemu_accel: {qemu_accel!r}")
+    if (
+        not isinstance(recorded_artifact_label, str)
+        or not recorded_artifact_label.strip()
+        or len(recorded_artifact_label) > 256
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in recorded_artifact_label)
+        or "/" in recorded_artifact_label
+        or "\\" in recorded_artifact_label
+        or ".." in recorded_artifact_label
+    ):
+        raise ValueError(f"unsafe recorded_artifact_label: {recorded_artifact_label!r}")
 
     iso_bytes = _read_regular_bytes(iso_log_path, "iso_log")
     wine_bytes = _read_regular_bytes(wine_log_path, "wine_log")
@@ -152,7 +168,17 @@ def parse_demo_logs(
     iso_text = iso_bytes.decode("utf-8", errors="replace").replace("\r", "")
     wine_text = wine_bytes.decode("utf-8", errors="replace").replace("\r", "")
 
-    iso_boot_ok = ("WCOS-BOOT-OK" in iso_text) and int(meta.get("iso_boot_rc", 1)) == 0
+    def _meta_int(key: str, default: int) -> int:
+        val = meta.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise ValueError(f"run_meta field {key!r} must be an integer")
+        return val
+
+    iso_boot_rc = _meta_int("iso_boot_rc", 1)
+    wine_boot_rc = _meta_int("wine_boot_rc", 1)
+    iso_boot_ms = _meta_int("iso_boot_ms", 0)
+    wine_boot_ms = _meta_int("wine_boot_ms", 0)
+    iso_boot_ok = ("WCOS-BOOT-OK" in iso_text) and iso_boot_rc == 0
     offline_ok = "PHASE6-DEMO-NET: PASS offline loopback-only" in wine_text
     wineboot_ok = "PHASE6-DEMO-WINEBOOT: PASS" in wine_text
 
@@ -205,7 +231,7 @@ def parse_demo_logs(
         raise ValueError(f"summary failed mismatch: {summary_failed} != {failed_count}")
 
     wine_boot_ok = (
-        int(meta.get("wine_boot_rc", 1)) == 0
+        wine_boot_rc == 0
         and done_rc == 0
         and guest_uid > 0
         and offline_ok
@@ -224,10 +250,10 @@ def parse_demo_logs(
         "wine_version": wine_version,
         "live_iso_sha256": str(meta.get("iso_sha256", "")),
         "live_iso_boot_passed": iso_boot_ok,
-        "live_iso_boot_ms": int(meta.get("iso_boot_ms", 0)),
+        "live_iso_boot_ms": iso_boot_ms,
         "bzimage_sha256": str(meta.get("bzimage_sha256", "")),
         "wine_demo_boot_passed": wine_boot_ok,
-        "wine_demo_boot_ms": int(meta.get("wine_boot_ms", 0)),
+        "wine_demo_boot_ms": wine_boot_ms,
         "demo_apps_passed": passed_count,
         "demo_apps_failed": failed_count,
         "demo_apps": app_rows,

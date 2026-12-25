@@ -102,30 +102,70 @@ class FaultRecoveryResult:
         return dataclasses.asdict(self)
 
 
+def _open_regular_ro_nofollow(path: Path) -> int:
+    rv.assert_safe_temp_image_path(path)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not os.path.stat.S_ISREG(st.st_mode):
+            raise rv.UnsafeTargetError(f"not a regular file: {path}")
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
 def _sha256_file_range(path: Path, offset: int, length: int) -> str:
+    if offset < 0 or length < 0 or length > (1024 * 1024 * 1024):
+        raise ValueError(f"invalid hash range: offset={offset}, length={length}")
     h = hashlib.sha256()
     remaining = length
-    with path.open("rb") as fh:
-        fh.seek(offset)
+    fd = _open_regular_ro_nofollow(path)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
         while remaining > 0:
-            chunk = fh.read(min(1 << 20, remaining))
+            chunk = os.read(fd, min(1 << 20, remaining))
             if not chunk:
                 break
             h.update(chunk)
             remaining -= len(chunk)
+    finally:
+        os.close(fd)
     return h.hexdigest()
 
 
 def _sha256_sparse_head_and_gpt(path: Path) -> str:
     """Hash GPT headers/entries + first 64 KiB of a sparse disk snapshot."""
-    size = path.stat().st_size
-    h = hashlib.sha256()
-    h.update(str(size).encode("ascii"))
-    with path.open("rb") as fh:
-        h.update(fh.read(min(size, 65536)))
+    fd = _open_regular_ro_nofollow(path)
+    try:
+        size = os.fstat(fd).st_size
+        h = hashlib.sha256()
+        h.update(str(size).encode("ascii"))
+        head_rem = min(size, 65536)
+        while head_rem > 0:
+            chunk = os.read(fd, head_rem)
+            if not chunk:
+                break
+            h.update(chunk)
+            head_rem -= len(chunk)
         if size > 65536:
-            fh.seek(max(0, size - 65536))
-            h.update(fh.read(65536))
+            os.lseek(fd, max(0, size - 65536), os.SEEK_SET)
+            tail_rem = 65536
+            while tail_rem > 0:
+                chunk = os.read(fd, tail_rem)
+                if not chunk:
+                    break
+                h.update(chunk)
+                tail_rem -= len(chunk)
+    finally:
+        os.close(fd)
     return h.hexdigest()
 
 
@@ -133,8 +173,8 @@ def _init_existing_windows_disk(target_image: Path, metadata_dir: Path, disk_byt
     """Create a sparse pre-existing Windows disk + active Windows boot metadata."""
     rv.assert_safe_temp_image_path(target_image)
     rv.assert_safe_temp_image_path(metadata_dir)
-    target_image.parent.mkdir(parents=True, exist_ok=True)
-    metadata_dir.mkdir(parents=True, exist_ok=True)
+    target_image.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    metadata_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     with target_image.open("wb") as fh:
         fh.truncate(disk_bytes)
@@ -257,7 +297,7 @@ def run_power_loss_fault_injection(
 
     # 4) Post-crash forensic verification
     post_boot_bytes = (metadata_dir / "boot_entries.json").read_bytes()
-    post_boot = json.loads(post_boot_bytes.decode("utf-8"))
+    post_boot = _strict_json_loads(post_boot_bytes.decode("utf-8"), "boot_entries.json")
     previous_boot_intact = (
         post_boot_bytes == prior_boot_bytes and post_boot.get("active_slot") == prior_boot["active_slot"]
     )
@@ -491,7 +531,13 @@ class RecoveryDiagnostic:
 
 def _read_bounded_regular_file(path: Path, max_bytes: int) -> Tuple[Optional[bytes], Optional[str]]:
     """Read a regular, non-symlink file with O_NOFOLLOW and a strict size cap."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except FileNotFoundError:
@@ -537,10 +583,10 @@ def _strict_json_loads(raw: str, label: str) -> Any:
 
 
 def _assert_safe_metadata_dir(metadata_dir: Path, label: str = "metadata_dir") -> None:
-    """Refuse /dev, /proc, /sys, traversal, and symlinks/symlinked ancestors."""
+    """Refuse /dev, /proc, /sys, traversal, control chars, special files, and symlinks."""
     raw = str(metadata_dir)
-    if not raw.strip() or "\x00" in raw:
-        raise rv.UnsafeTargetError(f"{label} is empty or contains NUL")
+    if not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise rv.UnsafeTargetError(f"{label} is empty or contains NUL/control characters")
     if ".." in metadata_dir.parts:
         raise rv.UnsafeTargetError(f"refusing path traversal for {label}: {raw!r}")
     if metadata_dir.is_symlink():
@@ -554,6 +600,10 @@ def _assert_safe_metadata_dir(metadata_dir: Path, label: str = "metadata_dir") -
         for forbidden in ("/dev", "/proc", "/sys"):
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
                 raise rv.UnsafeTargetError(f"refusing system path for {label}: {raw!r}")
+    if os.path.lexists(raw):
+        st = os.lstat(raw)
+        if not (os.path.stat.S_ISREG(st.st_mode) or os.path.stat.S_ISDIR(st.st_mode)):
+            raise rv.UnsafeTargetError(f"refusing special file for {label}: {raw!r}")
 
 
 def diagnose_recovery_state(metadata_dir: Path) -> RecoveryDiagnostic:
@@ -818,7 +868,13 @@ def load_and_validate_hw_report(hw_report_path: Path) -> Dict[str, Any]:
     rv.assert_safe_temp_image_path(hw_report_path)
     _assert_safe_metadata_dir(hw_report_path, label="hw_report_path")
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     try:
         fd = os.open(str(hw_report_path), flags)
     except FileNotFoundError as exc:
@@ -919,12 +975,12 @@ def capture_recovery_diagnostic(
         return payload
 
     if out_report is not None:
-        out_report.parent.mkdir(parents=True, exist_ok=True)
+        out_report.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         ip._atomic_write_json(out_report.parent, out_report.name, payload)
         os.chmod(out_report, 0o600)
 
     if hw_report_out is not None and scrubbed_hw is not None:
-        hw_report_out.parent.mkdir(parents=True, exist_ok=True)
+        hw_report_out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         ip._atomic_write_json(hw_report_out.parent, hw_report_out.name, scrubbed_hw)
         os.chmod(hw_report_out, 0o600)
 
@@ -977,7 +1033,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 res = diagnose_recovery_state(args.metadata_dir).to_dict()
             if args.as_json:
-                print(json.dumps(res, indent=2, sort_keys=True))
+                print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             else:
                 print(f"RECOVERY-DIAGNOSE: {res['state']} ({res['severity']}) — {res['plain_language_prompt']}")
             return 0 if res["severity"] in ("ok", "info") else 1
@@ -998,12 +1054,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "partitions": [dataclasses.asdict(p) for p in plan.partitions],
                 }
             if args.as_json:
-                print(json.dumps(res, indent=2, sort_keys=True))
+                print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             else:
                 print(f"LIVE-USB-LAYOUT: OK ({len(res['partitions'])} partitions, {args.size_mib} MiB)")
             return 0
 
         # fault-matrix
+        _assert_safe_metadata_dir(args.answer, label="answer")
+        _assert_safe_metadata_dir(args.fixture, label="fixture")
+        _assert_safe_metadata_dir(args.bundle_dir, label="bundle_dir")
+        _assert_safe_metadata_dir(args.keys_dir, label="keys_dir")
+        _assert_safe_metadata_dir(args.repart_dir, label="repart_dir")
+        _assert_safe_metadata_dir(args.allowlist, label="allowlist")
         fixture = ip.load_disk_fixture_json(args.fixture)
         keys = sec_defs.load_keys(str(args.keys_dir))
         pkgs = af.extract_build_image_packages(
@@ -1012,6 +1074,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         results: List[Dict[str, Any]] = []
         with tempfile.TemporaryDirectory(prefix="wcos-fault-matrix-") as td:
+            os.chmod(td, 0o700)
             for fp in ALL_FAULT_POINTS:
                 r = run_power_loss_fault_injection(
                     fault_point=fp,
@@ -1030,7 +1093,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         all_ok = all(r["ok"] for r in results)
         payload = {"ok": all_ok, "fault_points": results}
         if args.as_json:
-            print(json.dumps(payload, indent=2, sort_keys=True))
+            print(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False))
         else:
             status = "PASS" if all_ok else "FAIL"
             print(f"RECOVERY-FAULT-MATRIX: {status} ({sum(1 for r in results if r['ok'])}/{len(results)})")
