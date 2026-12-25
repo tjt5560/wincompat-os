@@ -8,7 +8,9 @@ Uses the notify-only events FAN_OPEN and FAN_OPEN_EXEC, so it never blocks anyth
 points as the permission events FAN_OPEN_PERM and FAN_OPEN_EXEC_PERM."""
 import ctypes
 import os
+import pathlib
 import select
+import stat
 import struct
 import subprocess
 import sys
@@ -18,44 +20,88 @@ FAN_MARK_ADD = 0x1
 FAN_OPEN, FAN_OPEN_EXEC = 0x20, 0x1000
 AT_FDCWD = -100
 META = struct.Struct("=IBBHQii")
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
 
-def main():
-    if "--" not in sys.argv:
+def _assert_safe_watch_path(raw: str) -> str:
+    if not raw or "\x00" in raw:
+        raise ValueError("watch path: empty or NUL path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"watch path: refusing parent traversal {raw}")
+    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                raise ValueError(f"watch path: refusing system path {raw}")
+    cur = pathlib.Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+                raise ValueError(f"watch path: refusing symlinked ancestor {anc}")
+        except FileNotFoundError:
+            continue
+    st = os.lstat(raw)
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"watch path: refusing symlink {raw}")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"watch path: refusing non-regular file {raw}")
+    return os.path.realpath(raw)
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if "--" not in args:
         sys.exit(__doc__)
-    cut = sys.argv.index("--")
-    files, cmd = [os.path.realpath(f) for f in sys.argv[1:cut]], sys.argv[cut + 1:]
+    cut = args.index("--")
+    raw_files, cmd = args[:cut], args[cut + 1:]
+    if not raw_files or not cmd:
+        print("watch_opens: error: require at least one FILE and COMMAND", file=sys.stderr)
+        return 2
+    try:
+        files = [_assert_safe_watch_path(f) for f in raw_files]
+    except (OSError, ValueError) as exc:
+        print(f"watch_opens: error: {exc}", file=sys.stderr)
+        return 2
     libc = ctypes.CDLL(None, use_errno=True)
     libc.fanotify_mark.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_uint64, ctypes.c_int, ctypes.c_char_p]
     fan = libc.fanotify_init(FAN_CLOEXEC | FAN_NONBLOCK, os.O_RDONLY | os.O_CLOEXEC)
     if fan < 0:
         sys.exit("fanotify_init: " + os.strerror(ctypes.get_errno()))
-    for f in files:
-        if libc.fanotify_mark(fan, FAN_MARK_ADD, FAN_OPEN | FAN_OPEN_EXEC, AT_FDCWD, os.fsencode(f)) < 0:
-            sys.exit("fanotify_mark %s: %s" % (f, os.strerror(ctypes.get_errno())))
-    seen = {f: [0, 0] for f in files}
+    try:
+        for f in files:
+            if libc.fanotify_mark(fan, FAN_MARK_ADD, FAN_OPEN | FAN_OPEN_EXEC, AT_FDCWD, os.fsencode(f)) < 0:
+                sys.exit("fanotify_mark %s: %s" % (f, os.strerror(ctypes.get_errno())))
+        seen = {f: [0, 0] for f in files}
 
-    def drain(timeout):
-        while select.select([fan], [], [], timeout)[0]:
-            buf, off = os.read(fan, 65536), 0
-            while off < len(buf):
-                size, _, _, _, mask, fd, _ = META.unpack_from(buf, off)
-                off += size
-                if fd < 0:
-                    sys.exit("fanotify: event queue overflow")
-                path = os.readlink("/proc/self/fd/%d" % fd)
-                os.close(fd)
-                if path in seen:
-                    seen[path][0] += bool(mask & FAN_OPEN)
-                    seen[path][1] += bool(mask & FAN_OPEN_EXEC)
+        def drain(timeout):
+            while select.select([fan], [], [], timeout)[0]:
+                buf, off = os.read(fan, 65536), 0
+                while off + META.size <= len(buf):
+                    size, _, _, _, mask, fd, _ = META.unpack_from(buf, off)
+                    if size < META.size or off + size > len(buf):
+                        break
+                    off += size
+                    if fd < 0:
+                        sys.exit("fanotify: event queue overflow")
+                    try:
+                        path = os.readlink("/proc/self/fd/%d" % fd)
+                    finally:
+                        os.close(fd)
+                    if path in seen:
+                        seen[path][0] += bool(mask & FAN_OPEN)
+                        seen[path][1] += bool(mask & FAN_OPEN_EXEC)
 
-    proc = subprocess.Popen(cmd)
-    while proc.poll() is None:
-        drain(0.1)
-    drain(0.2)
-    for f in files:
-        print("WATCH %s open=%d open_exec=%d" % (os.path.basename(f), *seen[f]))
-    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+        proc = subprocess.Popen(cmd)
+        while proc.poll() is None:
+            drain(0.1)
+        drain(0.2)
+        for f in files:
+            print("WATCH %s open=%d open_exec=%d" % (os.path.basename(f), *seen[f]))
+        return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+    finally:
+        os.close(fan)
 
 
 if __name__ == "__main__":

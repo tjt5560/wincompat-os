@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,72 @@ CHECK = re.compile(r"NPP-GUEST: CHECK (\S+) (PASS|FAIL) - (.*)")
 DRAWN = re.compile(r"WCOS-SHELL-(READY \d+ \d+ \d+ \d+|PLACEHOLDER-READY \d+ \d+)\s*$", re.M)
 MIN_CHANGED = 0.05      # share of the screen that must change when the window opens
 MIN_COLOURS = 16        # in the changed part: a toolbar with icons has far more than a blank window
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_MAX_TOML_BYTES = 4 * 1024 * 1024
+_MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
+
+
+def _assert_safe_path(path, label="path"):
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        except FileNotFoundError:
+            continue
+    if p.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    return p
+
+
+def _read_regular_bytes(path, label, max_bytes=_MAX_ARTIFACT_BYTES):
+    p = _assert_safe_path(path, label)
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    return raw
+
+
+def _atomic_write_bytes(path, data, mode=0o600):
+    p = _assert_safe_path(path, "output")
+    if p.exists() and p.is_dir():
+        raise ValueError(f"output: path is a directory {path}")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(p))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def judge_pictures(before, after):
@@ -73,9 +140,20 @@ def judge_log(log):
 
 
 def verdict(out):
+    out = _assert_safe_path(out, "verdict_dir")
+
     def load(name):
-        return (out / name).read_bytes() if (out / name).is_file() else None
-    log = (out / "serial.log").read_text(errors="replace") if (out / "serial.log").is_file() else ""
+        p = out / name
+        if not os.path.lexists(str(p)):
+            return None
+        return _read_regular_bytes(p, name, max_bytes=_MAX_ARTIFACT_BYTES)
+
+    serial_p = out / "serial.log"
+    log = (
+        _read_regular_bytes(serial_p, "serial.log", max_bytes=_MAX_ARTIFACT_BYTES).decode("utf-8", errors="replace")
+        if os.path.lexists(str(serial_p))
+        else ""
+    )
     problems = judge_log(log) + judge_pictures(load("before.ppm"), load("after.ppm"))
     for p in problems:
         print(f"  problem: {p}")
@@ -85,16 +163,23 @@ def verdict(out):
 
 def payload(root, appdir=APPDIR, wintext=WINTEXT):
     """The test disk. The image itself has no Notepad++."""
-    corpus = tomllib.loads((ROOT / "compat/apps/corpus.toml").read_text())
+    root = _assert_safe_path(root, "payload_root")
+    appdir = _assert_safe_path(appdir, "appdir")
+    wintext = _assert_safe_path(wintext, "wintext")
+    corpus = tomllib.loads(_read_regular_bytes(ROOT / "compat/apps/corpus.toml", "corpus.toml", max_bytes=_MAX_TOML_BYTES).decode("utf-8"))
     pin = next(b for b in corpus["bundle"] if b["id"] == NPP_ID)["exe_sha256"]
     app = root / pathlib.Path(guest.EXE).parent.relative_to("/")
     test = root / guest.HERE.relative_to("/")
     test.mkdir(parents=True)
-    shutil.copytree(appdir, app)
-    shutil.copyfile(wintext, test / wintext.name)
-    (test / "npp-hello.txt").write_bytes(guest.TEXT.encode())
-    (test / "expected.json").write_text(json.dumps(
-        {guest.EXE: pin, guest.WINTEXT: hashlib.sha256(wintext.read_bytes()).hexdigest()}))
+    shutil.copytree(appdir, app, symlinks=False)
+    wintext_bytes = _read_regular_bytes(wintext, "wintext", max_bytes=_MAX_ARTIFACT_BYTES)
+    _atomic_write_bytes(test / wintext.name, wintext_bytes, mode=0o755)
+    _atomic_write_bytes(test / "npp-hello.txt", guest.TEXT.encode(), mode=0o644)
+    _atomic_write_bytes(
+        test / "expected.json",
+        json.dumps({guest.EXE: pin, guest.WINTEXT: hashlib.sha256(wintext_bytes).hexdigest()}, allow_nan=False).encode("utf-8"),
+        mode=0o644,
+    )
     for src, dst in (("guest_npp.py", "usr/local/sbin/wcos-npp"),
                      ("wcos-npp-check.service", "etc/systemd/system/wcos-npp-check.service")):
         (root / dst).parent.mkdir(parents=True)
@@ -170,11 +255,23 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=900, help="seconds allowed for each stage (default 900)")
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
+    if args.timeout <= 0:
+        print("npp_desktop_test: error: --timeout must be positive", file=sys.stderr)
+        return 2
     if args.verdict_only:
-        return verdict(args.verdict_only)
+        try:
+            return verdict(args.verdict_only)
+        except (OSError, ValueError) as exc:
+            print(f"npp_desktop_test: error: {exc}", file=sys.stderr)
+            return 2
     if not args.image:
         print("SKIP: no desktop image was given, so nothing is shown about Notepad++ on the desktop")
         return 77
+    try:
+        _assert_safe_path(args.image, "image")
+    except ValueError as exc:
+        print(f"npp_desktop_test: error: {exc}", file=sys.stderr)
+        return 2
     need = [args.image, APPDIR / "notepad++.exe", WINTEXT]
     missing = [str(p) for p in need if not p.is_file()]
     if missing or not shutil.which("qemu-system-x86_64"):
@@ -185,7 +282,11 @@ def main(argv=None):
     boot(args.image.resolve(), out, args.timeout)
     for ppm in out.glob("*.ppm"):
         try:
-            ppm.with_suffix(".png").write_bytes(shot.png(*shot.read_ppm(ppm.read_bytes())))
+            _atomic_write_bytes(
+                ppm.with_suffix(".png"),
+                shot.png(*shot.read_ppm(_read_regular_bytes(ppm, ppm.name, max_bytes=_MAX_ARTIFACT_BYTES))),
+                mode=0o644,
+            )
         except ValueError:
             pass                            # the verdict reports it
     print(f"NPP-DESKTOP: pictures and logs in {out.relative_to(ROOT)}")

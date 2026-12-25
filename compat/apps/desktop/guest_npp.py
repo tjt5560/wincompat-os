@@ -23,6 +23,7 @@ import pwd
 import re
 import select
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -42,6 +43,82 @@ DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY")
 CHECKS = ("files", "clean-start", "window", "text", "account", "environment", "wayland", "no-x11", "compositor",
           "close")
 SYS_PIDFD_GETFD = 438
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+_MAX_LOG_BYTES = 4 * 1024 * 1024
+_MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+
+
+def _reject_json_constant(token):
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _assert_safe_path(path, label="path"):
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: refusing parent traversal {path}")
+    for cand in (raw, os.path.abspath(raw), str(p.resolve(strict=False))):
+        for pref in _FORBIDDEN_SYS_PREFIXES:
+            if cand == pref or cand.startswith(pref + "/"):
+                raise ValueError(f"{label}: refusing system path {path}")
+    cur = pathlib.Path(os.path.abspath(raw))
+    for anc in cur.parents:
+        if anc == pathlib.Path(anc.anchor):
+            break
+        try:
+            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
+                raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        except FileNotFoundError:
+            continue
+    if p.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    return p
+
+
+def _read_regular_bytes(path, label, max_bytes=_MAX_LOG_BYTES):
+    p = _assert_safe_path(path, label)
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        raw = os.read(fd, max_bytes + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+    return raw
+
+
+def _sha256_regular_file(path, label="pinned"):
+    p = _assert_safe_path(path, label)
+    h = hashlib.sha256()
+    fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    finally:
+        os.close(fd)
+    return h.hexdigest()
 
 
 # --- what is really running ---
@@ -243,7 +320,9 @@ def launch(out, *argv):
     """Start a Windows program the way the desktop session does: as wcos-user, through wcos-run, with no terminal."""
     who = pwd.getpwnam(USER)
     # Output goes to a file: Wine's background processes can keep a pipe open after the program has ended.
-    with open(out, "wb") as f:
+    safe_out = _assert_safe_path(out, "log_out")
+    fd = os.open(str(safe_out), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as f:
         return subprocess.Popen(["/usr/bin/wcos-run", *argv], cwd="/", stdin=subprocess.DEVNULL, stdout=f, stderr=f,
                                 user=who.pw_uid, group=who.pw_gid, extra_groups=os.getgrouplist(USER, who.pw_gid),
                                 start_new_session=True,
@@ -258,7 +337,7 @@ def wintext(name, *argv, limit=900):
     except subprocess.TimeoutExpired:
         p.kill()
         rc = "timeout"
-    return pathlib.Path(out).read_text(errors="replace"), rc
+    return _read_regular_bytes(out, "wintext_log", max_bytes=_MAX_LOG_BYTES).decode("utf-8", errors="replace"), rc
 
 
 def report(name, bad, detail="as expected"):
@@ -276,10 +355,14 @@ def tried(name, function):
         return report(name, [repr(e)])
 
 
-def files():
-    want = json.loads((HERE / "expected.json").read_text())
+def files(manifest_path=None):
+    mp = HERE / "expected.json" if manifest_path is None else pathlib.Path(manifest_path)
+    raw = _read_regular_bytes(mp, "expected.json", max_bytes=_MAX_MANIFEST_BYTES).decode("utf-8")
+    want = json.loads(raw, parse_constant=_reject_json_constant, object_pairs_hook=_strict_json_pairs)
+    if not isinstance(want, dict):
+        raise ValueError("expected.json must be a JSON object")
     return [f"{path}: not the pinned file" for path, sha in want.items()
-            if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() != sha]
+            if _sha256_regular_file(path, "pinned") != sha]
 
 
 def open_notepad():

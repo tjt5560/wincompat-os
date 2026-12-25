@@ -21,9 +21,37 @@ while [ $# -gt 0 ]; do
   esac; shift 2
 done
 case "$KIND" in suite|probe) ;; *) echo "bad --kind $KIND" >&2; exit 64;; esac
+[[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "bad --timeout $LIMIT" >&2; exit 64; }
+[[ "$CPU" =~ ^[A-Za-z0-9_,=+.:-]+$ ]] || { echo "bad --cpu $CPU" >&2; exit 64; }
+
+MAX_LOG_BYTES=$((32 * 1024 * 1024))
+
+check_safe_path() {  # LABEL PATH MODE(file|newdir)
+  local label="$1" p="$2" mode="$3" cur sz
+  [ -n "$p" ] || { echo "OVERLAY-BOOT: INVALID empty $label"; exit 2; }
+  case "/$p/" in */../*) echo "OVERLAY-BOOT: INVALID parent traversal in $label: $p"; exit 2;; esac
+  for cand in "$p" "$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"; do
+    case "$cand" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "OVERLAY-BOOT: INVALID system path in $label: $p"; exit 2;;
+    esac
+  done
+  [ ! -L "$p" ] || { echo "OVERLAY-BOOT: INVALID symlink in $label: $p"; exit 2; }
+  cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+    cur="$(dirname -- "$cur")"
+    [ ! -L "$cur" ] || { echo "OVERLAY-BOOT: INVALID symlinked ancestor in $label: $cur"; exit 2; }
+  done
+  if [ "$mode" = file ]; then
+    [ -f "$p" ] && [ ! -p "$p" ] || { echo "OVERLAY-BOOT: INVALID non-regular $label: $p"; exit 2; }
+  fi
+}
 
 judge() {  # LOG
-  local log avx want faults last
+  local log avx want faults last sz
+  check_safe_path "log" "$1" file
+  sz="$(stat -c %s -- "$1" 2>/dev/null || echo 0)"
+  [ "$sz" -le "$MAX_LOG_BYTES" ] || { echo "OVERLAY-BOOT: INVALID log exceeds ${MAX_LOG_BYTES} bytes (cpu=$CPU)"; exit 2; }
   log="$(tr -d '\r' < "$1")"
   avx="$(sed -n 's/^.*WCOS-CPU avx2 \([0-9][0-9]*\) of [0-9][0-9]*$/\1/p' <<<"$log" | tail -n1)"
   faults="$(grep -c 'Unhandled page fault' <<<"$log")"
@@ -45,7 +73,10 @@ judge() {  # LOG
 if [ -n "$JUDGE" ]; then judge "$JUDGE"; fi
 
 if [ -z "$OVERLAY" ] || [ -z "$OUT" ]; then echo "--overlay and --out are required" >&2; exit 64; fi
-for f in "$KERNEL" "$IMG" "$OVERLAY"; do [ -f "$f" ] || { echo "OVERLAY-BOOT: INVALID missing $f"; exit 2; }; done
+check_safe_path "kernel" "$KERNEL" file
+check_safe_path "image" "$IMG" file
+check_safe_path "overlay" "$OVERLAY" file
+check_safe_path "out" "$OUT" newdir
 [ ! -e "$OUT" ] || { echo "$OUT already exists; use a new directory" >&2; exit 64; }
 PATH="$PATH:/usr/sbin:/sbin"
 mkdir -p "$OUT/results"; RES="$OUT/results.disk"
