@@ -86,6 +86,14 @@ def _assert_safe_path(path, label="path"):
     return p
 
 
+_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+)""")
+_MAX_PINNED_BYTES = 512 * 1024 * 1024
+
+
+def _scrub_user_paths(text):
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
 def _read_regular_bytes(path, label, max_bytes=_MAX_LOG_BYTES):
     p = _assert_safe_path(path, label)
     fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
@@ -93,17 +101,26 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_LOG_BYTES):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"{label}: file is unreadable")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
-        raw = os.read(fd, max_bytes + 1)
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+            chunks.append(chunk)
     finally:
         os.close(fd)
-    if len(raw) > max_bytes:
-        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
-    return raw
+    return b"".join(chunks)
 
 
-def _sha256_regular_file(path, label="pinned"):
+def _sha256_regular_file(path, label="pinned", max_bytes=_MAX_PINNED_BYTES):
     p = _assert_safe_path(path, label)
     h = hashlib.sha256()
     fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
@@ -111,10 +128,18 @@ def _sha256_regular_file(path, label="pinned"):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"{label}: file is unreadable")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+        total = 0
         while True:
             chunk = os.read(fd, 1 << 20)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
             h.update(chunk)
     finally:
         os.close(fd)
@@ -170,7 +195,11 @@ def look(pid):
 
 
 def app_processes():
-    uid, found = pwd.getpwnam(APP).pw_uid, []
+    try:
+        uid = pwd.getpwnam(APP).pw_uid
+    except KeyError:
+        return []
+    found = []
     for p in glob.glob("/proc/[0-9]*"):
         try:
             if os.stat(p).st_uid == uid:
@@ -410,7 +439,23 @@ class Host:
 
     def __init__(self, path="/dev/ttyS1"):
         self.fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
-        tty.setraw(self.fd)
+        try:
+            tty.setraw(self.fd)
+        except BaseException:
+            os.close(self.fd)
+            self.fd = -1
+            raise
+
+    def close(self):
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
 
     def wait(self, word, limit=3600):
         print(f"NPP-GUEST: waiting for {word}", flush=True)
@@ -425,24 +470,33 @@ class Host:
 
 
 def check():
-    host = Host()
-    host.wait("begin")
-    ok = [tried("files", files),
-          tried("clean-start", lambda: [f"already running: {p['name']}" for p in app_processes()])]
-    ok += [open_notepad(), prove()]
-    host.wait("close")
     try:
-        text, rc = wintext("close", "--close", TITLE, "60")
-        print(f"NPP-GUEST: asked the window to close: exit {rc}, {'closed=1' in text}", flush=True)
-    except OSError as e:
-        print(f"NPP-GUEST: couldn't ask the window to close: {e!r}", flush=True)
-    ok.append(gone() if all(ok) else report("close", ["not judged: an earlier check failed"]))
-    print("NPP-GUEST: done", flush=True)
-    return all(ok)
+        host = Host()
+    except OSError as exc:
+        print(f"NPP-GUEST: serial channel unavailable: {_scrub_user_paths(exc)}", file=sys.stderr, flush=True)
+        return False
+    with host:
+        host.wait("begin")
+        ok = [tried("files", files),
+              tried("clean-start", lambda: [f"already running: {p['name']}" for p in app_processes()])]
+        ok += [open_notepad(), prove()]
+        host.wait("close")
+        try:
+            text, rc = wintext("close", "--close", TITLE, "60")
+            print(f"NPP-GUEST: asked the window to close: exit {rc}, {'closed=1' in text}", flush=True)
+        except OSError as e:
+            print(f"NPP-GUEST: couldn't ask the window to close: {_scrub_user_paths(e)}", flush=True)
+        ok.append(gone() if all(ok) else report("close", ["not judged: an earlier check failed"]))
+        print("NPP-GUEST: done", flush=True)
+        return all(ok)
 
 
 if __name__ == "__main__":
     steps = {"check": check, "open": open_notepad, "prove": prove, "gone": gone}
     if len(sys.argv) != 2 or sys.argv[1] not in steps:
         sys.exit(__doc__)
-    sys.exit(0 if steps[sys.argv[1]]() else 1)
+    try:
+        sys.exit(0 if steps[sys.argv[1]]() else 1)
+    except (OSError, ValueError) as exc:
+        print(f"guest_npp: error: {_scrub_user_paths(exc)}", file=sys.stderr)
+        sys.exit(2)

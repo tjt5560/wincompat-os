@@ -66,6 +66,38 @@ def _assert_safe_path(path, label="path"):
     return p
 
 
+_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+)""")
+
+
+def _scrub_user_paths(text):
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _ensure_dir_writable(d, label="output"):
+    try:
+        st = os.lstat(str(d))
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: parent is not a safe directory")
+    if (st.st_mode & 0o222) == 0 or not os.access(str(d), os.W_OK | os.X_OK):
+        raise PermissionError(f"{label}: read-only directory")
+    try:
+        vfs = os.statvfs(str(d))
+        if getattr(vfs, "f_flag", 0) & getattr(os, "ST_RDONLY", 1):
+            raise PermissionError(f"{label}: read-only filesystem")
+    except OSError:
+        pass
+
+
+def _best_effort_fchmod(fd, mode):
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+            raise
+
+
 def _read_regular_bytes(path, label, max_bytes=_MAX_ARTIFACT_BYTES):
     p = _assert_safe_path(path, label)
     fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
@@ -73,30 +105,47 @@ def _read_regular_bytes(path, label, max_bytes=_MAX_ARTIFACT_BYTES):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{label}: refusing non-regular file {path}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"{label}: file is unreadable")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
-        raw = os.read(fd, max_bytes + 1)
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
+            chunks.append(chunk)
     finally:
         os.close(fd)
-    if len(raw) > max_bytes:
-        raise ValueError(f"{label}: exceeds {max_bytes} byte limit")
-    return raw
+    return b"".join(chunks)
 
 
 def _atomic_write_bytes(path, data, mode=0o600):
     p = _assert_safe_path(path, "output")
     if p.exists() and p.is_dir():
         raise ValueError(f"output: path is a directory {path}")
+    _ensure_dir_writable(p.parent, "output")
     p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _ensure_dir_writable(p.parent, "output")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
     try:
-        os.fchmod(fd, mode)
+        _best_effort_fchmod(fd, mode)
         with os.fdopen(fd, "wb") as fh:
+            fd = -1
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_name, str(p))
     except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -256,42 +305,47 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=900, help="seconds allowed for each stage (default 900)")
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
-    if args.timeout <= 0:
-        print("npp_desktop_test: error: --timeout must be positive", file=sys.stderr)
+    if args.timeout <= 0 or args.timeout > 86400:
+        print("npp_desktop_test: error: --timeout must be in 1..86400", file=sys.stderr)
         return 2
     if args.verdict_only:
         try:
             return verdict(args.verdict_only)
         except (OSError, ValueError) as exc:
-            print(f"npp_desktop_test: error: {exc}", file=sys.stderr)
+            print(f"npp_desktop_test: error: {_scrub_user_paths(exc)}", file=sys.stderr)
             return 2
     if not args.image:
         print("SKIP: no desktop image was given, so nothing is shown about Notepad++ on the desktop")
         return 77
     try:
         _assert_safe_path(args.image, "image")
-    except ValueError as exc:
-        print(f"npp_desktop_test: error: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(f"npp_desktop_test: error: {_scrub_user_paths(exc)}", file=sys.stderr)
         return 2
     need = [args.image, APPDIR / "notepad++.exe", WINTEXT]
-    missing = [str(p) for p in need if not p.is_file()]
+    missing = [_scrub_user_paths(p) for p in need if not p.is_file()]
     if missing or not shutil.which("qemu-system-x86_64"):
         print(f"  problem: missing {', '.join(missing) or 'qemu-system-x86_64'}\nNPP-DESKTOP: FAIL")
         return 1
     out = ROOT / "testing/results/npp-desktop" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(mode=0o700, parents=True)
-    boot(args.image.resolve(), out, args.timeout)
-    for ppm in out.glob("*.ppm"):
-        try:
-            _atomic_write_bytes(
-                ppm.with_suffix(".png"),
-                shot.png(*shot.read_ppm(_read_regular_bytes(ppm, ppm.name, max_bytes=_MAX_ARTIFACT_BYTES))),
-                mode=0o644,
-            )
-        except ValueError:
-            pass                            # the verdict reports it
-    print(f"NPP-DESKTOP: pictures and logs in {out.relative_to(ROOT)}")
-    return verdict(out)
+    try:
+        _ensure_dir_writable(out.parent, "results_dir")
+        out.mkdir(mode=0o700, parents=True)
+        boot(args.image.resolve(), out, args.timeout)
+        for ppm in out.glob("*.ppm"):
+            try:
+                _atomic_write_bytes(
+                    ppm.with_suffix(".png"),
+                    shot.png(*shot.read_ppm(_read_regular_bytes(ppm, ppm.name, max_bytes=_MAX_ARTIFACT_BYTES))),
+                    mode=0o644,
+                )
+            except (OSError, ValueError):
+                pass                            # the verdict reports it
+        print(f"NPP-DESKTOP: pictures and logs in {out.relative_to(ROOT)}")
+        return verdict(out)
+    except (OSError, ValueError) as exc:
+        print(f"npp_desktop_test: error: {_scrub_user_paths(exc)}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

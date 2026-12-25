@@ -380,36 +380,41 @@ def main(argv: list[str] | None = None) -> int:
             _assert_safe_path(args.stage_only, label="--stage-only")
         if args.verdict_only is not None:
             _assert_safe_path(args.verdict_only, label="--verdict-only")
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
         return 2
 
     if args.stage_only is not None:
-        meta = stage_payload(
-            args.stage_only,
-            installer_path=args.installer,
-            deadline_s=args.deadline,
-            delay_s=args.delay,
-        )
+        try:
+            guest._ensure_dir_writable(args.stage_only, label="--stage-only")
+            meta = stage_payload(
+                args.stage_only,
+                installer_path=args.installer,
+                deadline_s=args.deadline,
+                delay_s=args.delay,
+            )
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
+            return 2
         print(f"STAGED: {meta['id']} ({meta['file']} sha256={meta['sha256'][:12]}) -> {args.stage_only}")
         return 0
 
     if args.verdict_only is not None:
         log_path = args.verdict_only / "serial.log"
-        if not log_path.is_file():
-            print(f"FAIL: missing {log_path}", file=sys.stderr)
+        if not os.path.lexists(str(log_path)):
+            print(f"FAIL: missing {guest._scrub_user_paths(log_path)}", file=sys.stderr)
             return 1
         try:
             log_text = _read_bounded_text(log_path, max_bytes=MAX_SERIAL_LOG_BYTES, label="serial.log")
+            problems, report = judge_log(log_text)
+            _atomic_write_text(
+                args.verdict_only / "verdict.json",
+                json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
+                mode=0o600,
+            )
         except (OSError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
             return 2
-        problems, report = judge_log(log_text)
-        _atomic_write_text(
-            args.verdict_only / "verdict.json",
-            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
-            mode=0o600,
-        )
         if problems:
             for p in problems:
                 print(f"FAIL: {p}", file=sys.stderr)
@@ -421,15 +426,19 @@ def main(argv: list[str] | None = None) -> int:
         print("SKIP: pass --image IMAGE to run the DN-0005 real-installer guest test (exit 77)")
         return 77
 
-    return run_guest(
-        args.image,
-        args.out_dir,
-        installer_path=args.installer,
-        deadline_s=args.deadline,
-        delay_s=args.delay,
-        timeout_s=args.timeout,
-        require_data_image=not args.allow_non_data_image,
-    )
+    try:
+        return run_guest(
+            args.image,
+            args.out_dir,
+            installer_path=args.installer,
+            deadline_s=args.deadline,
+            delay_s=args.delay,
+            timeout_s=args.timeout,
+            require_data_image=not args.allow_non_data_image,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {guest._scrub_user_paths(exc)}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

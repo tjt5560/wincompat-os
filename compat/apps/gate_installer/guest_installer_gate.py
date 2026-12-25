@@ -125,6 +125,8 @@ def _read_bounded_text(path: pathlib.Path, *, max_bytes: int = MAX_JSON_BYTES, l
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"expected regular file for {label}: {p}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError(f"{label} is unreadable")
         if st.st_size > max_bytes:
             raise ValueError(f"{label} exceeds {max_bytes} bytes: {p}")
         chunks: list[bytes] = []
@@ -153,20 +155,59 @@ def _safe_basename(name: Any, *, label: str = "filename") -> str:
     return name
 
 
-def _atomic_write_text(path: pathlib.Path, text: str, *, mode: int = 0o600) -> None:
-    p = _assert_safe_path(path, label="output file")
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+_USER_PATH_RE = re.compile(r"""(/(?:home|Users|run/media|media)/[^/\s:'"\)\]]+)""")
+
+
+def _scrub_user_paths(text: Any) -> str:
+    return _USER_PATH_RE.sub("/<user-dir>", str(text))
+
+
+def _ensure_dir_writable(d: pathlib.Path, *, label: str = "output directory") -> None:
+    try:
+        st = os.lstat(str(d))
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: parent is not a safe directory")
+    if (st.st_mode & 0o222) == 0 or not os.access(str(d), os.W_OK | os.X_OK):
+        raise PermissionError(f"{label}: read-only directory")
+    try:
+        vfs = os.statvfs(str(d))
+        if getattr(vfs, "f_flag", 0) & getattr(os, "ST_RDONLY", 1):
+            raise PermissionError(f"{label}: read-only filesystem")
+    except OSError:
+        pass
+
+
+def _best_effort_fchmod(fd: int, mode: int) -> None:
     try:
         os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in (1, 22, 95):  # EPERM, EINVAL, EOPNOTSUPP/ENOTSUP (FAT32/exFAT)
+            raise
+
+
+def _atomic_write_text(path: pathlib.Path, text: str, *, mode: int = 0o600) -> None:
+    p = _assert_safe_path(path, label="output file")
+    if p.exists() and p.is_dir():
+        raise ValueError(f"output file is a directory: {p}")
+    _ensure_dir_writable(p.parent, label="output directory")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_dir_writable(p.parent, label="output directory")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+    try:
+        _best_effort_fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             fd = -1
             f.write(text)
             f.flush()
         os.replace(tmp_name, p)
-    except Exception:
+    except BaseException:
         if fd >= 0:
-            os.close(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -188,6 +229,8 @@ def sha256_file(path: pathlib.Path) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"expected regular file: {p}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError("installer file is unreadable")
         if st.st_size > MAX_INSTALLER_BYTES:
             raise ValueError(f"file exceeds {MAX_INSTALLER_BYTES} bytes: {p}")
         h = hashlib.sha256()
@@ -642,8 +685,8 @@ def main(argv: list[str] | None = None) -> int:
         _assert_safe_path(args.fixture_dir, label="--fixture-dir")
         _assert_safe_path(args.install_root, label="--install-root")
         _assert_safe_path(args.launcher, label="--launcher", allow_usr_merge=True)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(f"error: {_scrub_user_paths(exc)}", file=sys.stderr)
         return 2
     if args.deadline is not None and (not math.isfinite(args.deadline) or args.deadline <= 0):
         print("error: --deadline must be a finite number > 0", file=sys.stderr)
@@ -655,15 +698,19 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --timeout must be a finite number > 0", file=sys.stderr)
         return 2
 
-    gate = GateController(deadline_s=args.deadline, delay_s=args.delay)
-    res = run_suite(
-        args.fixture_dir,
-        args.install_root,
-        launcher=args.launcher,
-        gate=gate,
-        require_separate_partition=not args.allow_same_partition,
-        timeout_s=args.timeout,
-    )
+    try:
+        gate = GateController(deadline_s=args.deadline, delay_s=args.delay)
+        res = run_suite(
+            args.fixture_dir,
+            args.install_root,
+            launcher=args.launcher,
+            gate=gate,
+            require_separate_partition=not args.allow_same_partition,
+            timeout_s=args.timeout,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"error: {_scrub_user_paths(exc)}", file=sys.stderr)
+        return 2
     return 0 if res["all_ok"] else 1
 
 
