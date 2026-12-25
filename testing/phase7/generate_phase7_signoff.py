@@ -13,27 +13,85 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO_ROOT / "docs" / "roadmap" / "PHASE7_SIGNOFF.md"
+MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
+FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 
 def _reject_symlink(path: Path, label: str) -> None:
-    if path.is_symlink():
-        raise ValueError(f"Refusing symlink for {label}: {path}")
-    for parent in (path.parent, *path.parent.parents):
-        if parent.is_symlink():
-            raise ValueError(f"Refusing symlinked parent for {label}: {parent}")
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"Refusing invalid path for {label}: {path!r}")
+    if ".." in path.parts:
+        raise ValueError(f"Refusing parent traversal for {label}: {path}")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if any(cand == p.rstrip("/") or cand.startswith(p) for p in FORBIDDEN_PREFIXES):
+            raise ValueError(f"Refusing special system path for {label}: {path}")
+    cur = Path(abs_norm)
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"Refusing symlink for {label}: {node}")
+
+
+def _strict_json_loads(text: str) -> object:
+    def _no_dups(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"Duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> object:
+        raise ValueError(f"Non-finite JSON constant not allowed: {tok!r}")
+
+    return json.loads(text, object_pairs_hook=_no_dups, parse_constant=_reject_const)
+
+
+def _read_regular_text(path: Path, max_bytes: int = MAX_EVIDENCE_BYTES) -> str:
+    _reject_symlink(path, "evidence input")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing non-regular evidence file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"Evidence file exceeds {max_bytes} byte cap: {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"Evidence file exceeds {max_bytes} byte cap: {path}")
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
 
 
 def load_evidence(path: Path) -> dict:
-    _reject_symlink(path, "evidence input")
-    if not path.is_file():
-        raise FileNotFoundError(f"Evidence file not found: {path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = _strict_json_loads(_read_regular_text(path))
     if not isinstance(data, dict) or data.get("schema") != "wcos-phase7-exit-evidence-v1":
         raise ValueError("Evidence JSON must have schema 'wcos-phase7-exit-evidence-v1'")
     exits = data.get("exits")
@@ -104,8 +162,11 @@ def write_signoff_file(dest: Path, content: str) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".phase7-signoff-", suffix=".tmp", dir=str(dest.parent))
     try:
+        os.fchmod(fd, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp_name, dest)
     except Exception:
         try:

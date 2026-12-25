@@ -344,6 +344,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.settings-schema-dialog-components-unit",
         "shell.native.theme-isolation-accessibility-shortcuts-unit",
         "testing.contracts.wcos-system-check-e2e-contract-unit",
+        "testing.ci.phase-gates-and-docs-consistency-boundary-contract-unit",
     ),
 }
 

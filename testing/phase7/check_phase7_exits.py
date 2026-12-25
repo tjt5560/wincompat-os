@@ -17,6 +17,7 @@ import os
 import tempfile
 import json
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -61,21 +62,54 @@ DRV_ROW_RE = re.compile(r"^\|\s*`(P7-DRV)`\s*\|(.+)\|$")
 
 
 def _reject_special_or_symlink(path: Path) -> None:
-    raw = str(path)
-    if any(raw == p.rstrip("/") or raw.startswith(p) for p in FORBIDDEN_PREFIXES):
-        raise ValueError(f"refusing special device/proc/sys path: {path}")
-    if path.is_symlink():
-        raise ValueError(f"refusing symlink: {path}")
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"refusing invalid path: {path!r}")
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in path: {path}")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if any(cand == p.rstrip("/") or cand.startswith(p) for p in FORBIDDEN_PREFIXES):
+            raise ValueError(f"refusing special device/proc/sys path: {path}")
+    cur = Path(abs_norm)
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink: {node}")
 
 
 def _read_regular_text(path: Path, max_bytes: int = MAX_FILE_BYTES) -> str:
     _reject_special_or_symlink(path)
-    if not path.is_file():
-        raise FileNotFoundError(f"missing regular file: {path}")
-    data = path.read_bytes()
-    if len(data) > max_bytes:
-        raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
-    return data.decode("utf-8")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
 
 
 def _split_md_cells(rest: str) -> list[str]:
@@ -356,13 +390,7 @@ def write_evidence_bundle(
     repo_root: Path = REPO_ROOT,
 ) -> Path:
     """Atomically write a wcos-phase7-exit-evidence-v1 JSON bundle, refusing symlinks."""
-    if dest.exists() and dest.is_symlink():
-        raise ValueError(f"Refusing to write evidence to symlink: {dest}")
-    if dest.is_symlink():
-        raise ValueError(f"Refusing to write evidence to symlink: {dest}")
-    for parent in (dest.parent, *dest.parent.parents):
-        if parent.is_symlink():
-            raise ValueError(f"Refusing to write evidence under symlinked parent: {parent}")
+    _reject_special_or_symlink(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         rel_plan = str(plan_path.resolve().relative_to(repo_root.resolve()))
@@ -383,8 +411,11 @@ def write_evidence_bundle(
     payload = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".phase7-evidence-", suffix=".tmp", dir=str(dest.parent))
     try:
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp_name, dest)
     except Exception:
         try:

@@ -35,16 +35,34 @@ FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 
 def _reject_special_or_symlink(path: Path) -> None:
-    raw = str(path)
-    if any(raw == p.rstrip("/") or raw.startswith(p) for p in FORBIDDEN_PREFIXES):
-        raise ValueError(f"refusing special device/proc/sys path: {path}")
-    if path.is_symlink():
-        raise ValueError(f"refusing symlink: {path}")
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"refusing invalid path: {path!r}")
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in path: {path}")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if any(cand == p.rstrip("/") or cand.startswith(p) for p in FORBIDDEN_PREFIXES):
+            raise ValueError(f"refusing special device/proc/sys path: {path}")
+    cur = Path(abs_norm)
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink: {node}")
 
 
 def _read_regular_bytes(path: Path, max_bytes: int = MAX_JSON_BYTES) -> bytes:
     _reject_special_or_symlink(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -70,7 +88,12 @@ def _read_regular_bytes(path: Path, max_bytes: int = MAX_JSON_BYTES) -> bytes:
 
 def _read_regular_prefix(path: Path, max_bytes: int = 4096) -> bytes:
     _reject_special_or_symlink(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -90,7 +113,22 @@ def _read_regular_prefix(path: Path, max_bytes: int = 4096) -> bytes:
 
 
 def _load_json_safe(path: Path) -> dict[str, Any]:
-    data = json.loads(_read_regular_bytes(path).decode("utf-8"))
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key in {path}: {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"non-finite JSON constant in {path}: {tok!r}")
+
+    data = json.loads(
+        _read_regular_bytes(path).decode("utf-8"),
+        object_pairs_hook=_no_dups,
+        parse_constant=_reject_const,
+    )
     if not isinstance(data, dict):
         raise ValueError(f"expected JSON object in {path}")
     return data
@@ -427,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
+        _reject_special_or_symlink(args.repo_root)
         rep = evaluate_phase6(
             args.repo_root.resolve(),
             dry_run=args.dry_run,

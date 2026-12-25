@@ -27,7 +27,9 @@ Always exits 0, unless --strict is given and there are findings (then 1).
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -43,8 +45,65 @@ LINK = re.compile(r"\[[^\]]*\]\(([^)\s#]+)(?:#[^)]*)?\)")
 SUPERSEDED_BY = re.compile(r"superseded by\s+(D-\d{4})", re.IGNORECASE)
 
 
+MAX_DOC_BYTES = 4 * 1024 * 1024
+FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
+
+
+def _assert_safe_path(path: Path, label: str = "path") -> None:
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"refusing invalid {label}: {path!r}")
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in {label}: {path}")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if any(cand == p.rstrip("/") or cand.startswith(p) for p in FORBIDDEN_PREFIXES):
+            raise ValueError(f"refusing special system path in {label}: {path}")
+    cur = Path(abs_norm)
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink in {label}: {node}")
+
+
+def _read_regular_text(path: Path, max_bytes: int = MAX_DOC_BYTES) -> str:
+    _assert_safe_path(path, "document")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"document exceeds {max_bytes} byte cap: {path}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError(f"document exceeds {max_bytes} byte cap: {path}")
+            chunks.append(buf)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
 def md_files(root: Path):
     for p in root.rglob("*.md"):
+        if p.is_symlink():
+            continue
         if not any(part in SKIP_DIRS for part in p.relative_to(root).parts):
             yield p
 
@@ -57,7 +116,7 @@ def check_remote(root: Path) -> list[Finding]:
     for p in md_files(root):
         if "decisions" in p.parts and p.name != "README.md":
             continue
-        for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        for n, line in enumerate(_read_regular_text(p).splitlines(), 1):
             if NO_REMOTE.search(line) and not RESOLVED.search(line):
                 out.append(("remote-but-ci", f"{p.relative_to(root)}:{n}",
                             "says there is no remote or CI host, but a CI workflow exists"))
@@ -65,7 +124,7 @@ def check_remote(root: Path) -> list[Finding]:
 
 
 def parse_note(p: Path) -> dict:
-    text = p.read_text(encoding="utf-8", errors="replace")
+    text = _read_regular_text(p)
     fields = {k: v for k, v in FIELD.findall(text)}
     m = re.match(r"#\s*(D-\d{4}):\s*(.+)", text)
     fields["_title"] = m.group(2).strip() if m else ""
@@ -122,7 +181,7 @@ def check_decisions(root: Path) -> list[Finding]:
     readme = root / "docs" / "decisions" / "README.md"
     if ns and readme.exists():
         idx = {}
-        for line in readme.read_text(encoding="utf-8").splitlines():
+        for line in _read_regular_text(readme).splitlines():
             m = re.match(r"\|\s*\[(D-\d{4})\]\(([^)]+)\)\s*\|.*\|\s*([^|]+?)\s*\|\s*$", line)
             if m:
                 idx[m.group(2)] = m.group(3).lower()
@@ -152,7 +211,7 @@ def check_links(root: Path) -> list[Finding]:
     if t.exists():
         files.append(t)
     for p in files:
-        for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        for n, line in enumerate(_read_regular_text(p).splitlines(), 1):
             for target in LINK.findall(line):
                 if re.match(r"[a-z]+:", target) or target.startswith("/"):
                     continue
@@ -162,6 +221,7 @@ def check_links(root: Path) -> list[Finding]:
 
 
 def run(root: Path) -> list[Finding]:
+    _assert_safe_path(root, "repo")
     return check_remote(root) + check_decisions(root) + check_links(root)
 
 
@@ -172,7 +232,15 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     root = Path(a.repo) if a.repo else Path(__file__).resolve().parents[2]
     try:
+        _assert_safe_path(root, "repo")
+    except ValueError as e:
+        print(f"docs-consistency: error ({e})", file=sys.stderr)
+        return 2
+    try:
         found = run(root)
+    except ValueError as e:
+        print(f"docs-consistency: error ({e})", file=sys.stderr)
+        return 2
     except Exception as e:
         print(f"docs-consistency: skipped ({e})")
         return 0
