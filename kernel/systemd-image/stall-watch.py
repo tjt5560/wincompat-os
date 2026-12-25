@@ -3,7 +3,9 @@
 """Stall watcher for run-uefi-qemu.sh (QEMU_STALL_SECS). Usage: stall-watch.py SOCK LOG SECS MAX OUT
 If LOG has not changed for SECS seconds, append the HMP state ("info status", "info registers -a")
 to OUT and send system_reset, at most MAX times. Stdlib only; ends with its parent script."""
+import errno
 import os
+import re
 import socket
 import stat
 import sys
@@ -12,6 +14,55 @@ from pathlib import Path
 
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_HMP_BYTES = 1024 * 1024
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+""")
+_FAT_FCHMOD_ERRNOS = frozenset(
+    e
+    for e in (
+        errno.EPERM,
+        errno.EOPNOTSUPP,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+        errno.EINVAL,
+    )
+    if e is not None
+)
+
+
+def _scrub_path(text):
+    cleaned = USER_PATH_PII_RE.sub("/<user-dir>", str(text))
+    return "".join(ch if (ord(ch) >= 0x20 and ord(ch) != 0x7F) else " " for ch in cleaned)
+
+
+def _best_effort_fchmod(fd, mode):
+    try:
+        os.fchmod(fd, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_FCHMOD_ERRNOS:
+            raise
+
+
+def _reject_readonly_target(dest_path):
+    p = Path(dest_path)
+    if os.path.lexists(str(p)):
+        st = os.lstat(str(p))
+        if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+            raise OSError(errno.EROFS, f"out: read-only target refused: {_scrub_path(p)}")
+    cur = p.parent if str(p.parent) not in ("", ".") else Path(".")
+    while True:
+        if os.path.lexists(str(cur)):
+            st = os.lstat(str(cur))
+            if (stat.S_IMODE(st.st_mode) & 0o222) == 0:
+                raise OSError(errno.EROFS, f"out: read-only directory refused: {_scrub_path(cur)}")
+            try:
+                vfs = os.statvfs(str(cur))
+            except OSError:
+                vfs = None
+            if vfs is not None and (vfs.f_flag & getattr(os, "ST_RDONLY", 1)):
+                raise OSError(errno.EROFS, f"out: read-only filesystem refused: {_scrub_path(cur)}")
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
 
 
 def _assert_safe_path(raw_path, label="path"):
@@ -20,30 +71,31 @@ def _assert_safe_path(raw_path, label="path"):
         raise ValueError(f"{label}: empty, NUL, or control-character path refused")
     p = Path(s)
     if ".." in p.parts:
-        raise ValueError(f"{label}: path traversal refused: {s}")
+        raise ValueError(f"{label}: path traversal refused: {_scrub_path(s)}")
     if p.is_symlink():
-        raise ValueError(f"{label}: symlink refused: {s}")
+        raise ValueError(f"{label}: symlink refused: {_scrub_path(s)}")
     for ancestor in p.parents:
         if ancestor == Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+            raise ValueError(f"{label}: symlinked ancestor refused: {_scrub_path(ancestor)}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise ValueError(f"{label}: non-directory ancestor refused: {ancestor}")
+            raise ValueError(f"{label}: non-directory ancestor refused: {_scrub_path(ancestor)}")
     for candidate in (s, os.path.normpath(s), str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
-                raise ValueError(f"{label}: system path refused: {s}")
+                raise ValueError(f"{label}: system path refused: {_scrub_path(s)}")
     if os.path.lexists(s):
         st = os.lstat(s)
         allowed = stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or (label == "sock" and stat.S_ISSOCK(st.st_mode))
         if not allowed:
-            raise ValueError(f"{label}: special file refused: {s}")
+            raise ValueError(f"{label}: special file refused: {_scrub_path(s)}")
     return p
 
 
 def _append_safe_text(out_path, text):
     dest = _assert_safe_path(out_path, "out")
+    _reject_readonly_target(dest)
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     flags = (
         os.O_WRONLY
@@ -57,8 +109,8 @@ def _append_safe_text(out_path, text):
     fd = os.open(str(dest), flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"out: not a regular file: {dest}")
-        os.fchmod(fd, 0o600)
+            raise ValueError(f"out: not a regular file: {_scrub_path(dest)}")
+        _best_effort_fchmod(fd, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
             fd = -1
             fh.write(text)
@@ -69,6 +121,9 @@ def _append_safe_text(out_path, text):
 
 def hmp(sock, cmds):
     _assert_safe_path(sock, "sock")
+    st = os.lstat(str(sock))
+    if not stat.S_ISSOCK(st.st_mode):
+        raise ValueError(f"sock: not a unix socket: {_scrub_path(sock)}")
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(2)
         s.connect(str(sock))
@@ -104,22 +159,30 @@ def main(argv=None):
     try:
         _assert_safe_path(sock, "sock")
         _assert_safe_path(log, "log")
-        _assert_safe_path(out, "out")
+        dest = _assert_safe_path(out, "out")
+        _reject_readonly_target(dest)
         secs = int(secs_s)
         mx = int(mx_s)
         if secs <= 0 or mx < 0:
             raise ValueError("secs must be > 0 and max must be >= 0")
-    except ValueError as exc:
-        sys.stderr.write(f"stall-watch: {exc}\n")
+    except (ValueError, OSError) as exc:
+        sys.stderr.write(f"stall-watch: {_scrub_path(exc)}\n")
         return 2
 
     fired, last_fire = 0, 0.0
     while fired < mx:
         time.sleep(5)
-        if not os.path.exists(sock):
+        try:
+            sst = os.lstat(sock)
+            if not stat.S_ISSOCK(sst.st_mode):
+                continue
+        except OSError:
             continue
         try:
-            age = time.time() - max(os.stat(log).st_mtime, last_fire)
+            lst = os.lstat(log)
+            if not stat.S_ISREG(lst.st_mode):
+                continue
+            age = time.time() - max(lst.st_mtime, last_fire)
         except OSError:
             continue
         if age <= secs:
@@ -130,14 +193,19 @@ def main(argv=None):
             continue
         fired += 1
         last_fire = time.time()
-        _append_safe_text(
-            out,
-            "stall %d: no serial output for %ds at %s, sent system_reset\n" % (fired, secs, time.ctime())
-            + "\n".join(res)
-            + "\n",
-        )
+        try:
+            _append_safe_text(
+                out,
+                "stall %d: no serial output for %ds at %s, sent system_reset\n" % (fired, secs, time.ctime())
+                + "\n".join(res)
+                + "\n",
+            )
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(f"stall-watch: {_scrub_path(exc)}\n")
+            return 2
         print(
-            "run-uefi-qemu: serial stalled %ds, sent system_reset (%d/%d), state in %s" % (secs, fired, mx, out),
+            "run-uefi-qemu: serial stalled %ds, sent system_reset (%d/%d), state in %s"
+            % (secs, fired, mx, _scrub_path(out)),
             file=sys.stderr,
             flush=True,
         )

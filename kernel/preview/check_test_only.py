@@ -12,8 +12,10 @@ Exit 0 not marked, 1 marked test-only, 2 the image couldn't be read or understoo
 A file without a GPT partition table can't boot as one of our images. It passes, with a note, so the
 packaging tests can use small stand-ins.
 """
+import errno
 import os
 import pathlib
+import re
 import stat
 import struct
 import subprocess
@@ -35,6 +37,30 @@ MAX_START_MIB = 1 << 20  # 1 TiB upper bound on guest disk offset
 MAX_GPT_ENTRIES = 1024
 MIN_GPT_ENTRY_SIZE = 128
 MAX_GPT_ENTRY_SIZE = 4096
+USER_PATH_PII_RE = re.compile(r"""(/(?:home|Users|run/media|media)/)[^/\s'"\\,;]+""")
+_FAT_CHMOD_ERRNOS = frozenset(
+    e
+    for e in (
+        errno.EPERM,
+        errno.EOPNOTSUPP,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+        errno.EINVAL,
+    )
+    if e is not None
+)
+
+
+def _scrub_path(text):
+    cleaned = USER_PATH_PII_RE.sub("/<user-dir>", str(text))
+    return "".join(ch if (ord(ch) >= 0x20 and ord(ch) != 0x7F) else " " for ch in cleaned)
+
+
+def _best_effort_chmod(path, mode):
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in _FAT_CHMOD_ERRNOS:
+            raise
 
 
 def _assert_safe_path(path):
@@ -45,26 +71,26 @@ def _assert_safe_path(path):
         raise Unreadable("control character in image path refused")
     p = pathlib.Path(raw)
     if ".." in p.parts:
-        raise Unreadable(f"path traversal refused: {raw}")
+        raise Unreadable(f"path traversal refused: {_scrub_path(raw)}")
     if p.is_symlink():
-        raise Unreadable(f"symlink refused: {raw}")
+        raise Unreadable(f"symlink refused: {_scrub_path(raw)}")
     try:
         lst = os.lstat(raw)
     except OSError:
         lst = None
     if lst is not None and (stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISCHR(lst.st_mode) or stat.S_ISBLK(lst.st_mode)):
-        raise Unreadable(f"special file refused: {raw}")
+        raise Unreadable(f"special file refused: {_scrub_path(raw)}")
     for ancestor in p.parents:
         if ancestor == pathlib.Path("/") or str(ancestor) in ("", "."):
             continue
         if ancestor.is_symlink():
-            raise Unreadable(f"symlinked ancestor refused: {ancestor}")
+            raise Unreadable(f"symlinked ancestor refused: {_scrub_path(ancestor)}")
         if ancestor.exists() and not ancestor.is_dir():
-            raise Unreadable(f"non-directory ancestor refused: {ancestor}")
+            raise Unreadable(f"non-directory ancestor refused: {_scrub_path(ancestor)}")
     for candidate in (raw, str(p.resolve(strict=False))):
         for forbidden in FORBIDDEN_PREFIXES:
             if candidate == forbidden or candidate.startswith(forbidden + "/"):
-                raise Unreadable(f"system path refused: {raw}")
+                raise Unreadable(f"system path refused: {_scrub_path(raw)}")
 
 
 def read_mib(path, start, count):
@@ -85,7 +111,9 @@ def read_mib(path, start, count):
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise Unreadable(f"not a regular file: {path}")
+            raise Unreadable(f"not a regular file: {_scrub_path(path)}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise Unreadable(f"unreadable file permissions: {_scrub_path(path)}")
         with os.fdopen(fd, "rb") as f:
             fd = -1
             if f.read(4) != b"QFI\xfb":
@@ -95,7 +123,7 @@ def read_mib(path, start, count):
         if fd >= 0:
             os.close(fd)
     with tempfile.TemporaryDirectory() as t:   # qemu-img can't write to a pipe; its count includes the skipped part
-        os.chmod(t, 0o700)
+        _best_effort_chmod(t, 0o700)
         out = os.path.join(t, "part.raw")
         try:
             r = subprocess.run(["qemu-img", "dd", "-f", "qcow2", "-O", "raw", f"bs={MIB}", f"skip={start}",
@@ -106,7 +134,7 @@ def read_mib(path, start, count):
         except subprocess.TimeoutExpired:
             raise Unreadable("qemu-img timed out while reading qcow2 slice") from None
         if r.returncode:
-            raise Unreadable(r.stderr.strip())
+            raise Unreadable(_scrub_path(r.stderr.strip())[:512])
         out_fd = os.open(out, flags)
         try:
             if not stat.S_ISREG(os.fstat(out_fd).st_mode):
@@ -124,6 +152,8 @@ def root_label(path):
     head = read_mib(path, 0, 1)
     if head[512:520] != b"EFI PART":
         return None
+    if len(head) < 512 + 92:
+        raise Unreadable("truncated GPT header")
     lba, count, size = struct.unpack_from("<QII", head, 512 + 72)
     if lba < 2 or count == 0 or count > MAX_GPT_ENTRIES or size < MIN_GPT_ENTRY_SIZE or size > MAX_GPT_ENTRY_SIZE:
         raise Unreadable(f"invalid GPT table geometry: lba={lba} count={count} size={size}")
@@ -154,11 +184,11 @@ def main(argv):
         try:
             label = root_label(path)
         except (OSError, Unreadable, struct.error) as e:
-            print(f"error: can't tell whether {path} is a test-only image: {e}", file=sys.stderr)
+            print(f"error: can't tell whether {_scrub_path(path)} is a test-only image: {_scrub_path(e)}", file=sys.stderr)
             rc = max(rc, 2)
             continue
         if label == TEST_ONLY_LABEL:
-            print(f"error: {path} is a test-only image (it signs in without a password); refusing", file=sys.stderr)
+            print(f"error: {_scrub_path(path)} is a test-only image (it signs in without a password); refusing", file=sys.stderr)
             rc = max(rc, 1)
         elif label is None:
             print(f"note: {path} has no GPT, so it isn't a bootable WCOS image")
