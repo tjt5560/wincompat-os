@@ -333,6 +333,12 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _raw_cli_path(raw: str) -> Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return Path(raw)
+
+
 def _assert_safe_fs_path(path: Path, label: str = "path") -> Path:
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in {label}: {path}")
@@ -436,7 +442,7 @@ def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Audit WCOS Phase 3 Windows-app desktop metadata.")
-    ap.add_argument("--compat-center", type=Path, default=COMPAT_CENTER_JSON)
+    ap.add_argument("--compat-center", type=_raw_cli_path, default=COMPAT_CENTER_JSON)
     ap.add_argument("--json", action="store_true")
     ns = ap.parse_args(argv)
     rep = audit_corpus_metadata(ns.compat_center)
@@ -474,12 +480,18 @@ def desktop_entry_filename(compat_id: str) -> str:
 def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
     """Write text atomically without following symlinks at the target path."""
     _assert_safe_fs_path(path, "output")
+    try:
+        st_dst = os.lstat(str(path))
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise ValueError(f"output: refusing non-regular target {path}")
+    except FileNotFoundError:
+        pass
     parent = path.parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = parent / f".{path.name}.tmp.{os.getpid()}"
     fd = os.open(
         str(tmp),
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
         mode,
     )
     try:

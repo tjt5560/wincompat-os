@@ -57,6 +57,12 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _raw_cli_path(raw: str) -> pathlib.Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return pathlib.Path(raw)
+
+
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -251,13 +257,17 @@ def render_triage_markdown(summary: dict[str, Any]) -> str:
 
 def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> None:
     _check_not_system_path(dest, "output")
-    if dest.is_symlink():
-        raise ValueError(f"output: refusing symlink {dest}")
-    if dest.exists() and dest.is_dir():
-        raise ValueError(f"output: path is a directory {dest}")
+    try:
+        st_dst = os.lstat(str(dest))
+        if stat.S_ISLNK(st_dst.st_mode):
+            raise ValueError(f"output: refusing symlink {dest}")
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise ValueError(f"output: refusing non-regular target {dest}")
+    except FileNotFoundError:
+        pass
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), mode)
     try:
         os.fchmod(fd, mode)
         os.write(fd, content.encode("utf-8"))
@@ -280,12 +290,12 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Aggregate and triage verified wcos-compat-report-v1 feedback files.")
-    ap.add_argument("inputs", nargs="+", type=pathlib.Path, help="Report JSON file(s) or directory")
-    ap.add_argument("--compat-center", type=pathlib.Path, default=DEFAULT_COMPAT_CENTER)
+    ap.add_argument("inputs", nargs="+", type=_raw_cli_path, help="Report JSON file(s) or directory")
+    ap.add_argument("--compat-center", type=_raw_cli_path, default=DEFAULT_COMPAT_CENTER)
     ap.add_argument("--json", action="store_true", help="Print triage JSON to stdout")
     ap.add_argument("--markdown", action="store_true", help="Print triage Markdown to stdout")
-    ap.add_argument("--out-json", type=pathlib.Path, default=None, help="Write deterministic triage JSON (0600)")
-    ap.add_argument("--out-md", type=pathlib.Path, default=None, help="Write deterministic triage Markdown (0600)")
+    ap.add_argument("--out-json", type=_raw_cli_path, default=None, help="Write deterministic triage JSON (0600)")
+    ap.add_argument("--out-md", type=_raw_cli_path, default=None, help="Write deterministic triage Markdown (0600)")
     ap.add_argument("--dedupe", action="store_true", help="Deduplicate identical canonical reports before bucketing")
     args = ap.parse_args(argv)
 

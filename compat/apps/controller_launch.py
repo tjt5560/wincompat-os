@@ -76,6 +76,12 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _raw_cli_path(raw: str) -> Path:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return Path(raw)
+
+
 def _assert_safe_storage_path(path: Path) -> Path:
     raw = str(path)
     if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -257,8 +263,14 @@ def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path
         raise ControllerLaunchError(f"refusing symlink directory: {controller_dir}", code="symlink-refused")
 
     target = config_path(controller_dir, validated["app_id"])
-    if target.is_symlink():
-        raise ControllerLaunchError(f"refusing symlink config: {target}", code="symlink-refused")
+    try:
+        st_dst = os.lstat(str(target))
+        if stat.S_ISLNK(st_dst.st_mode):
+            raise ControllerLaunchError(f"refusing symlink config: {target}", code="symlink-refused")
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise ControllerLaunchError(f"refusing non-regular config target: {target}", code="non-regular-refused")
+    except FileNotFoundError:
+        pass
 
     text = json.dumps(validated, indent=2, sort_keys=True, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-ctrl-", suffix=".tmp", dir=str(controller_dir))
@@ -418,9 +430,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="WCOS controller-friendly full-screen game/app launch metadata helper (P7-36, offline-only)."
     )
-    ap.add_argument("--state-root", type=Path, default=app_installer.DEFAULT_STATE_ROOT)
-    ap.add_argument("--profiles-dir", type=Path, default=None)
-    ap.add_argument("--controller-dir", type=Path, default=None)
+    ap.add_argument("--state-root", type=_raw_cli_path, default=app_installer.DEFAULT_STATE_ROOT)
+    ap.add_argument("--profiles-dir", type=_raw_cli_path, default=None)
+    ap.add_argument("--controller-dir", type=_raw_cli_path, default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_show = sub.add_parser("show", help="Show controller launch metadata for an app")
@@ -440,9 +452,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_cat = sub.add_parser("catalog", help="Build full-screen controller launch catalog JSON")
     p_cat.add_argument("--gpu-tier", default=None)
-    p_cat.add_argument("--hwcheck", type=Path, default=profile_bridge.DEFAULT_HWCHECK_PATH)
-    p_cat.add_argument("--cache-root", type=Path, default=None)
-    p_cat.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_BY_ID_DIR)
+    p_cat.add_argument("--hwcheck", type=_raw_cli_path, default=profile_bridge.DEFAULT_HWCHECK_PATH)
+    p_cat.add_argument("--cache-root", type=_raw_cli_path, default=None)
+    p_cat.add_argument("--input-dir", type=_raw_cli_path, default=DEFAULT_INPUT_BY_ID_DIR)
     p_cat.add_argument("--only-visible", action="store_true")
 
     args = ap.parse_args(argv)

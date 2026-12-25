@@ -328,12 +328,22 @@ def explain_crash(
     return base
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _raw_cli_path(raw: str) -> Path:
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return Path(raw)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="WCOS plain-language Windows/Wine crash explainer (P7-22)")
     ap.add_argument("--app-id", required=True)
     ap.add_argument("--exit-code", type=int, required=True)
     ap.add_argument("--stderr", default="", help="Stderr snippet to analyze")
-    ap.add_argument("--stderr-file", type=Path, default=None, help="Optional file containing stderr text")
+    ap.add_argument("--stderr-file", type=_raw_cli_path, default=None, help="Optional file containing stderr text")
     ap.add_argument("--filename", default="", help="Optional executable filename")
     ap.add_argument("--gpu-tier", default="Full")
     return ap
@@ -347,6 +357,9 @@ def main(argv: list[str] | None = None) -> int:
         sf = args.stderr_file
         if ".." in sf.parts:
             print(f"crash-explainer: error: refusing parent traversal: {sf}", file=sys.stderr)
+            return 2
+        if _has_control_chars(str(sf)) or "\x00" in str(sf):
+            print(f"crash-explainer: error: refusing control-character path: {sf!r}", file=sys.stderr)
             return 2
         for candidate in (str(sf), os.path.abspath(str(sf)), str(sf.resolve(strict=False))):
             for prefix in ("/dev/", "/proc/", "/sys/"):

@@ -293,6 +293,12 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 _MAX_IO_BYTES = 4 * 1024 * 1024
 
 
+def _raw_cli_path(raw: str) -> str:
+    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    return raw
+
+
 def _assert_safe_fs_path(path: pathlib.Path, label: str) -> pathlib.Path:
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
@@ -337,6 +343,12 @@ def _read_safe_text(path: pathlib.Path, label: str, max_bytes: int = _MAX_IO_BYT
 
 def _atomic_write_text(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     _assert_safe_fs_path(path, "output")
+    try:
+        st_dst = os.lstat(str(path))
+        if not stat.S_ISREG(st_dst.st_mode):
+            raise ValueError(f"output: refusing non-regular target {path}")
+    except FileNotFoundError:
+        pass
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
@@ -373,9 +385,9 @@ def stale(path, text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Generate the App Compatibility Center files from corpus.toml")
-    ap.add_argument("--corpus", default=str(CORPUS))
-    ap.add_argument("--out", help="status page to write or check, instead of both committed files")
-    ap.add_argument("--data", help="desktop data file to write or check, instead of both committed files")
+    ap.add_argument("--corpus", type=_raw_cli_path, default=str(CORPUS))
+    ap.add_argument("--out", type=_raw_cli_path, help="status page to write or check, instead of both committed files")
+    ap.add_argument("--data", type=_raw_cli_path, help="desktop data file to write or check, instead of both committed files")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--write", action="store_true", help="write the generated files")
     g.add_argument("--check", action="store_true", help="exit 1 if a file differs from what would be generated")
