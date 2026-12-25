@@ -554,4 +554,5 @@ def run_guest_suite() -> int:
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     sys.exit(run_guest_suite())

@@ -186,6 +186,7 @@ def stub(d: str) -> None:
 
 
 def main(argv=None) -> int:
+    os.umask(0o077)
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or any(a.startswith("-") for a in args):
         print("usage: stub_vendored_crate.py <crate-dir> [<crate-dir> ...]", file=sys.stderr)

@@ -521,6 +521,7 @@ def run_suite(prog: str, guest_mode: bool, fixtures_dir: pathlib.Path | None = N
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--prog", default="/usr/lib/wcos/security/wcos_update_check.py")
     ap.add_argument("--fixtures", default="", help="Pre-staged TLS + signed manifest fixture directory (avoids openssl in guest)")
@@ -529,6 +530,12 @@ def main(argv: list[str] | None = None) -> int:
     prog = args.prog
     if args.host_selftest:
         prog = str(pathlib.Path(__file__).resolve().parents[1] / "wcos_update_check.py")
+    for label, raw in (("prog", prog), ("fixtures", args.fixtures)):
+        if label == "fixtures" and raw == "":
+            continue
+        if not raw.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw) or ".." in pathlib.PurePath(raw).parts:
+            print(f"guest-update-privacy: unsafe {label}: {raw!r}", file=sys.stderr)
+            return 2
     fixtures = pathlib.Path(args.fixtures) if args.fixtures else None
     try:
         _check_safe_path(prog, "prog")

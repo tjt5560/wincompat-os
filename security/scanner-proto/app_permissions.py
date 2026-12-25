@@ -429,6 +429,7 @@ def export_shell_summary(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(
         prog="app_permissions.py",
         description="WCOS P7-24 clean-room per-app permissions store & CLI (offline, deny-by-default).",

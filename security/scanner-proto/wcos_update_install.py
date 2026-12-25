@@ -71,6 +71,7 @@ def install(download_dir: str, store: str, keys_dir: str, health_check=d.engine_
 
 
 def main(argv=None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(prog="wcos-update-install", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--download-dir", default=DOWNLOAD_DIR)
@@ -79,6 +80,8 @@ def main(argv=None) -> int:
     ap.add_argument("--status-file")
     a = ap.parse_args(argv)
     try:
+        if a.status_file is not None:
+            u._check_safe_path(a.status_file, "status file")
         out, rc = install(a.download_dir, a.store, a.keys), 0
     except (d.DefinitionsError, OSError) as e:
         out, rc = {"state": "failed", "code": getattr(e, "code", "io"), "message": str(e)}, 2
@@ -88,7 +91,7 @@ def main(argv=None) -> int:
             u._write_json(a.status_file, out)
         except OSError as e:
             print(f"wcos-update-install: cannot save the result: {e}", file=sys.stderr)
-    print(json.dumps(out, sort_keys=True))
+    print(json.dumps(out, sort_keys=True, allow_nan=False))
     return rc
 
 

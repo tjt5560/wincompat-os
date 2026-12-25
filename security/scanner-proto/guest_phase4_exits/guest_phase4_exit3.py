@@ -413,14 +413,19 @@ def run_suite(*, host_selftest: bool = False, fixtures_path: pathlib.Path | None
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--host-selftest", action="store_true", help="Run against local Broker+Engine on repo files")
-    ap.add_argument("--fixtures", type=pathlib.Path, help="Override path to archive_fixtures.py")
+    ap.add_argument("--fixtures", type=str, help="Override path to archive_fixtures.py")
     args = ap.parse_args(argv)
     try:
+        fixtures_path = None
         if args.fixtures is not None:
+            if not args.fixtures.strip():
+                raise ValueError("fixtures must not be empty")
             _check_safe_path(args.fixtures, "fixtures")
-        return run_suite(host_selftest=args.host_selftest, fixtures_path=args.fixtures)
+            fixtures_path = pathlib.Path(args.fixtures)
+        return run_suite(host_selftest=args.host_selftest, fixtures_path=fixtures_path)
     except ValueError as exc:
         print(f"PHASE4-EXIT3: ERROR {exc}", file=sys.stderr)
         return 2
