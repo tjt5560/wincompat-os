@@ -607,7 +607,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0 if res["available"] else 2
     except (OSError, ValueError, PermissionError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        msg = re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+        print(f"ERROR: {msg}", file=sys.stderr)
         return 2
     return 2
 

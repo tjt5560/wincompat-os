@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -151,6 +152,22 @@ def create_guest_session(
     session_id = f"guest-{uuid.uuid4().hex[:12]}"
     home_dir = sessions_root / session_id
     home_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
+    try:
+        return _populate_guest_session(home_dir=home_dir, session_id=session_id, timestamp_unix=timestamp_unix)
+    except BaseException:
+        try:
+            reset_guest_session(home_dir, sessions_root=sessions_root)
+        except Exception:
+            shutil.rmtree(str(home_dir), ignore_errors=True)
+        raise
+
+
+def _populate_guest_session(
+    *,
+    home_dir: Path,
+    session_id: str,
+    timestamp_unix: int | None,
+) -> dict[str, Any]:
     for sub in ("Desktop", "Downloads", ".config", ".cache", ".local/share"):
         p = home_dir / sub
         p.mkdir(parents=True, exist_ok=True)
@@ -270,11 +287,14 @@ def main(argv: list[str] | None = None) -> int:
 
     os.umask(0o077)
     args = parser.parse_args(argv)
+    def _clean_err(exc: BaseException) -> str:
+        return re.sub(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)", r"\1<user>", str(exc))
+
     if args.cmd == "start":
         try:
             prof = create_guest_session(sessions_root=_parse_cli_path(args.sessions_root, label="sessions_root"))
         except (OSError, ValueError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
+            print(f"ERROR: {_clean_err(exc)}", file=sys.stderr)
             return 2
         print(json.dumps(prof, indent=2, sort_keys=True, allow_nan=False))
         return 0
@@ -285,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
                 sessions_root=_parse_cli_path(args.sessions_root, label="sessions_root"),
             )
         except (OSError, ValueError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
+            print(f"ERROR: {_clean_err(exc)}", file=sys.stderr)
             return 2
         print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
         return 0 if res["zero_residue"] else 1

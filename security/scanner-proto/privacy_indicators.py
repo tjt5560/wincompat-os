@@ -48,7 +48,7 @@ MAX_ACTIVE_SESSIONS = 128
 CHANNELS = ("microphone", "camera", "screen_capture")
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_HOME_PATH_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")
+_HOME_PATH_RE = re.compile(r"/(?:home|Users|run/media|media)/[A-Za-z0-9._-]+")
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+", re.IGNORECASE)
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _SECRET_PREFIX_RE = re.compile(
@@ -310,7 +310,10 @@ def probe_portal_sessions(portal_dir: Path | None) -> ProbeResult:
 
     sessions: list[ActiveSession] = []
     degraded_reasons: list[str] = []
-    entries = sorted(portal_dir.iterdir(), key=lambda p: p.name)
+    try:
+        entries = sorted(portal_dir.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        return ProbeResult(status="degraded", reason=f"portal_dir unreadable: {exc.strerror or exc}")
     if len(entries) > MAX_PORTAL_FILES:
         degraded_reasons.append("portal_dir exceeded file cap")
         entries = entries[:MAX_PORTAL_FILES]
@@ -552,7 +555,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(json.dumps(snap, indent=2, sort_keys=True, allow_nan=False))
         except (OSError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            print(f"error: {_HOME_PATH_RE.sub('/home/<user>', str(exc))}", file=sys.stderr)
             return 2
         return 0
 
@@ -589,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
                 timeout_sec=max(0.1, args.timeout),
             )
         except (OSError, ValueError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            print(f"error: {_HOME_PATH_RE.sub('/home/<user>', str(exc))}", file=sys.stderr)
             return 2
         return 0
 

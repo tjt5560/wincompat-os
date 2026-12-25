@@ -125,7 +125,7 @@ _IPV4_RE = re.compile(
     r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"
 )
 _IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4})(?:%[A-Za-z0-9_.-]+)?(?![A-Za-z0-9:])")
-_UNIX_HOME_RE = re.compile(r"(/(?:home|Users)/)([A-Za-z0-9._-]+)")
+_UNIX_HOME_RE = re.compile(r"(/(?:home|Users|run/media|media)/)([A-Za-z0-9._-]+)")
 _WIN_HOME_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\\s\"']+)")
 _SERIAL_KV_RE = re.compile(
     r"(?i)\b((?:(?:board|chassis|product|disk|nvme|system|bios|dmi|motherboard|baseboard)[_-]?)?serial(?:[_-]?number)?|machine[_-]?id|(?:product|system)[_-]?uuid|ssid)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;\"'}]+)"
@@ -141,6 +141,18 @@ class LiveUsbTrustError(RuntimeError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.detail = message
+
+
+import errno
+
+
+def _best_effort_chmod(path: str, mode: int) -> None:
+    """Apply chmod where supported; ignore FAT32/exFAT unsupported-mode errnos."""
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.EINVAL):
+            raise
 
 
 def _reject_forbidden_system_path(path: str) -> None:
@@ -566,14 +578,23 @@ def build_signed_live_usb_manifest(
     sig_line = f"{LIVE_USB_SIG_MAGIC} {key_id} {base64.b64encode(bytes(sig)).decode('ascii')}\n".encode("ascii")
 
     for name, data in (("live-usb-manifest.json", raw), ("live-usb-manifest.sig", sig_line)):
-        fd_t, tmp = tempfile.mkstemp(prefix=".wcos-live-usb-", suffix=".tmp", dir=usb_root)
+        try:
+            fd_t, tmp = tempfile.mkstemp(prefix=".wcos-live-usb-", suffix=".tmp", dir=usb_root)
+        except OSError as exc:
+            raise LiveUsbTrustError("io", f"cannot write {name} into usb_root (read-only or unwritable): {exc.strerror or exc}") from None
         try:
             with os.fdopen(fd_t, "wb") as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            os.chmod(tmp, 0o644)
+            _best_effort_chmod(tmp, 0o644)
             os.replace(tmp, os.path.join(usb_root, name))
+        except OSError as exc:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise LiveUsbTrustError("io", f"cannot persist {name} into usb_root: {exc.strerror or exc}") from None
         except Exception:
             try:
                 os.unlink(tmp)
@@ -758,7 +779,7 @@ def save_redacted_log_to_usb(
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, 0o644)
+        _best_effort_chmod(tmp, 0o644)
         os.replace(tmp, dest)
     except OSError as exc:
         try:
@@ -819,8 +840,11 @@ def main(argv: list[str] | None = None) -> int:
             _reject_forbidden_system_path(args.in_log)
             if os.path.islink(args.in_log):
                 raise LiveUsbTrustError("io", "input log must not be a symlink")
-            with open(args.in_log, "r", encoding="utf-8") as f:
-                raw = f.read(MAX_USB_LOG_BYTES + 1)
+            try:
+                with open(args.in_log, "r", encoding="utf-8", errors="replace") as f:
+                    raw = f.read(MAX_USB_LOG_BYTES + 1)
+            except OSError as exc:
+                raise LiveUsbTrustError("io", f"cannot read input log: {exc.strerror or exc}") from None
             res = save_redacted_log_to_usb(
                 raw,
                 args.usb_dir,
@@ -833,8 +857,11 @@ def main(argv: list[str] | None = None) -> int:
             _reject_forbidden_system_path(args.log)
             if os.path.islink(args.log):
                 raise LiveUsbTrustError("io", "log must not be a symlink")
-            with open(args.log, "r", encoding="utf-8") as f:
-                text = f.read(MAX_USB_LOG_BYTES + 1)
+            try:
+                with open(args.log, "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read(MAX_USB_LOG_BYTES + 1)
+            except OSError as exc:
+                raise LiveUsbTrustError("io", f"cannot read log file: {exc.strerror or exc}") from None
             audit_redacted_log(text, extra_redact_literals=args.redact_literal)
             print(json.dumps({"status": "ok", "clean": True}))
             return 0
