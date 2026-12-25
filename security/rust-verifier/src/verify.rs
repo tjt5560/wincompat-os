@@ -203,10 +203,7 @@ fn read_small(root: &Path, rel: &str, limit: usize) -> Result<Vec<u8>, VerifyErr
         ));
     }
     if (meta.mode() & 0o444) == 0 {
-        return Err(VerifyError::new(
-            Code::Io,
-            format!("{rel} is not readable"),
-        ));
+        return Err(VerifyError::new(Code::Io, format!("{rel} is not readable")));
     }
     let mut data = Vec::new();
     f.take((limit as u64).saturating_add(1))
@@ -236,10 +233,7 @@ fn check_listed(root: &Path, rel: &str, size: u64, sha256: &str) -> Result<(), V
         return Err(mismatch(format!("{rel} is not a regular file")));
     }
     if (meta.mode() & 0o444) == 0 {
-        return Err(VerifyError::new(
-            Code::Io,
-            format!("{rel} is not readable"),
-        ));
+        return Err(VerifyError::new(Code::Io, format!("{rel} is not readable")));
     }
     if size > MAX_FILE_SIZE {
         return Err(mismatch(format!("{rel} exceeds maximum file size")));
@@ -311,7 +305,16 @@ mod boundary_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        for bad in ["", "/etc/passwd", "../x", "a/../b", "a/./b", "a//b", "a\x00b", "a\nb"] {
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../x",
+            "a/../b",
+            "a/./b",
+            "a//b",
+            "a\x00b",
+            "a\nb",
+        ] {
             assert!(open_under(&dir, bad).is_err(), "{bad:?}");
         }
 

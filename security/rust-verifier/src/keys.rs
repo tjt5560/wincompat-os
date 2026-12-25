@@ -46,7 +46,10 @@ impl TrustKeys {
         let io = |e: std::io::Error| {
             VerifyError::new(
                 Code::Io,
-                format!("cannot read key directory {}: {e}", crate::scrub_user_path(&dir.display().to_string())),
+                format!(
+                    "cannot read key directory {}: {e}",
+                    crate::scrub_user_path(&dir.display().to_string())
+                ),
             )
         };
         if let Err(reason) = crate::validate_safe_dir_path(dir) {
@@ -133,7 +136,10 @@ impl TrustKeys {
         if keys.is_empty() {
             return Err(VerifyError::new(
                 Code::UnknownKey,
-                format!("no usable trusted keys in {}", crate::scrub_user_path(&dir.display().to_string())),
+                format!(
+                    "no usable trusted keys in {}",
+                    crate::scrub_user_path(&dir.display().to_string())
+                ),
             ));
         }
         Ok(TrustKeys { keys })
@@ -163,7 +169,9 @@ mod tests {
     fn rejects_invalid_key_dirs_and_entry_flood() {
         assert_eq!(TrustKeys::load(Path::new("")).unwrap_err().code(), Code::Io);
         assert_eq!(
-            TrustKeys::load(Path::new("/tmp/../etc")).unwrap_err().code(),
+            TrustKeys::load(Path::new("/tmp/../etc"))
+                .unwrap_err()
+                .code(),
             Code::Io
         );
         assert_eq!(
@@ -171,7 +179,9 @@ mod tests {
             Code::Io
         );
         assert_eq!(
-            TrustKeys::load(Path::new("/tmp/a\x07b")).unwrap_err().code(),
+            TrustKeys::load(Path::new("/tmp/a\x07b"))
+                .unwrap_err()
+                .code(),
             Code::Io
         );
 

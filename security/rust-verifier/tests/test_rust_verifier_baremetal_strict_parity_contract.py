@@ -358,5 +358,17 @@ class RustVerifierBaremetalStrictParityContract(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_rust_verifier_and_fuzz_cargo_fmt_check(self):
+        if shutil.which("cargo") is None:
+            self.skipTest("cargo not available")
+        for manifest in (CRATE / "Cargo.toml", CRATE / "fuzz" / "Cargo.toml"):
+            cp = subprocess.run(
+                ["cargo", "fmt", "--manifest-path", str(manifest), "--", "--check"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(cp.returncode, 0, f"cargo fmt --check failed for {manifest}:\n{cp.stdout}{cp.stderr}")
+
 if __name__ == "__main__":
     unittest.main()

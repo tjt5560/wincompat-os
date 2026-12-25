@@ -71,10 +71,7 @@ pub fn validate_safe_dir_path(path: &std::path::Path) -> Result<(), &'static str
     if raw.iter().any(|&b| b < 0x20 || b == 0x7f) {
         return Err("path contains ASCII control characters");
     }
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("path must not contain '..'");
     }
     let is_virtual = |p: &std::path::Path| {
@@ -155,7 +152,8 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
         ));
     }
     let mut out = Vec::new();
-    file.take(max_bytes.saturating_add(1)).read_to_end(&mut out)?;
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)?;
     if (out.len() as u64) > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -164,7 +162,6 @@ pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io:
     }
     Ok(out)
 }
-
 
 /// Redact user-identifying path prefixes (`/home/<user>`, `/Users/<user>`, `/run/media/<user>`,
 /// `/media/<user>`) in diagnostic strings so stderr never leaks local usernames.
@@ -192,7 +189,9 @@ pub fn scrub_user_path(text: &str) -> String {
         let after_pfx = rest.get(pos.saturating_add(pfx_len)..).unwrap_or("");
         let skip = after_pfx
             .find(|c: char| {
-                c == '/' || c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ':' | ';' | ',' | ')' | ']')
+                c == '/'
+                    || c.is_whitespace()
+                    || matches!(c, '\'' | '"' | '`' | ':' | ';' | ',' | ')' | ']')
             })
             .unwrap_or(after_pfx.len());
         rest = after_pfx.get(skip..).unwrap_or("");
@@ -239,7 +238,9 @@ mod boundary_tests {
     #[test]
     fn scrub_user_path_redacts_home_and_media_prefixes() {
         let fake = format!("{}{}", "sample", "user77");
-        let s = scrub_user_path(&format!("err at /home/{fake}/keys and /run/media/{fake}/usb"));
+        let s = scrub_user_path(&format!(
+            "err at /home/{fake}/keys and /run/media/{fake}/usb"
+        ));
         assert!(!s.contains(&fake));
         assert!(s.contains("/<user-dir>/keys"));
         assert!(s.contains("/<user-dir>/usb"));
