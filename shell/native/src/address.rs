@@ -14,6 +14,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::text::clean;
+
+pub const MAX_ADDRESS_INPUT_BYTES: usize = 4096;
+pub const MAX_ADDRESS_DEPTH: usize = 128;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressError {
     Empty,
@@ -118,7 +123,12 @@ fn split_parts(rest: &str, rooted: bool) -> Result<Vec<&str>, AddressError> {
                     out.push("..");
                 }
             }
-            p => out.push(p),
+            p => {
+                out.push(p);
+                if out.len() > MAX_ADDRESS_DEPTH {
+                    return Err(AddressError::NotFound(clean(rest, 120)));
+                }
+            }
         }
     }
     Ok(out)
@@ -178,6 +188,9 @@ fn finish(path: PathBuf, typed: &str) -> Result<PathBuf, AddressError> {
 
 /// Resolve what was typed in the address bar. `current` is the folder shown now.
 pub fn resolve(input: &str, current: &Path, loc: &Locations) -> Result<PathBuf, AddressError> {
+    if input.len() > MAX_ADDRESS_INPUT_BYTES || input.contains('\0') || input.chars().any(|c| c.is_control()) {
+        return Err(AddressError::NotFound(clean(input, 120)));
+    }
     let typed = input.trim();
     // Users sometimes paste a quoted path.
     let typed_unquoted = typed
@@ -375,5 +388,16 @@ mod tests {
         );
         assert!(loc.drives().is_empty());
         assert_eq!(f.loc.drives().len(), 2);
+    }
+
+    #[test]
+    fn rejects_nul_control_oversized_and_deep_addresses() {
+        let f = Fixture::new();
+        assert!(matches!(f.go("sub\0evil"), Err(AddressError::NotFound(_))));
+        assert!(matches!(f.go("sub\nnext"), Err(AddressError::NotFound(_))));
+        let huge = "a".repeat(MAX_ADDRESS_INPUT_BYTES + 1);
+        assert!(matches!(f.go(&huge), Err(AddressError::NotFound(_))));
+        let deep = vec!["a"; MAX_ADDRESS_DEPTH + 2].join("/");
+        assert!(matches!(f.go(&deep), Err(AddressError::NotFound(_))));
     }
 }

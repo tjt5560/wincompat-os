@@ -3,7 +3,8 @@
 //! taken by eye from the project's own wallpaper art. One style sheet, one set of colours per theme.
 
 use std::fs;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
@@ -229,11 +230,41 @@ fn obj_field<'a>(
 /// contrast failures. On any rejection, returns `ThemePackLoad::Rejected` preserving
 /// `fallback` unchanged with zero panics.
 #[allow(dead_code)]
+fn is_safe_theme_pack_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.is_empty() || s.contains('\0') {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn load_community_theme_pack(path: &Path, fallback: Theme) -> ThemePackLoad {
     let reject = |reason: &'static str| ThemePackLoad::Rejected {
         kept: fallback,
         reason,
     };
+
+    if !is_safe_theme_pack_path(path) {
+        return reject("theme pack path is disallowed");
+    }
 
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -252,7 +283,21 @@ pub fn load_community_theme_pack(path: &Path, fallback: Theme) -> ThemePackLoad 
         return reject("theme pack exceeds 64 KiB size limit");
     }
 
-    let raw = match fs::read_to_string(path) {
+    let Ok(file) = fs::File::open(path) else {
+        return reject("theme pack file is missing or unreadable");
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_THEME_PACK_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return reject("theme pack file is missing or unreadable");
+    }
+    if (buf.len() as u64) > MAX_THEME_PACK_BYTES {
+        return reject("theme pack exceeds 64 KiB size limit");
+    }
+    let raw = match String::from_utf8(buf) {
         Ok(s) => s,
         Err(_) => return reject("theme pack is not valid UTF-8"),
     };
@@ -598,5 +643,18 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_traversal_and_system_theme_pack_paths() {
+        for bad in ["/tmp/../etc/passwd", "/proc/self/cmdline", "/dev/null"] {
+            assert!(matches!(
+                load_community_theme_pack(Path::new(bad), Theme::Aurora),
+                ThemePackLoad::Rejected {
+                    kept: Theme::Aurora,
+                    ..
+                }
+            ));
+        }
     }
 }

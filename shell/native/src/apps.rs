@@ -5,6 +5,9 @@ use crate::compat::{Alternative, Record, Records, Status, NOT_TESTED, UNAVAILABL
 use crate::events::StatusReport;
 use crate::hwcheck::{evaluate_app_gpu, HwcheckReport};
 
+pub const MAX_SEARCH_QUERY_BYTES: usize = 512;
+pub const MAX_APP_ID_LEN: usize = 256;
+
 /// One app from an XDG desktop entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct App {
@@ -141,7 +144,13 @@ pub fn match_installed_window<'a>(
     compat_id_hint: Option<&str>,
 ) -> Option<&'a App> {
     let wanted = app_id.trim().to_lowercase();
-    if wanted.is_empty() || wanted.contains('/') || wanted.contains('\\') {
+    if wanted.is_empty()
+        || wanted.len() > MAX_APP_ID_LEN
+        || wanted.contains('/')
+        || wanted.contains('\\')
+        || wanted.contains('\0')
+        || wanted.chars().any(|c| c.is_control())
+    {
         return None;
     }
     let wm_of = |app: &App| -> Option<String> {
@@ -201,6 +210,9 @@ fn rank(a: &Indexed, word: &str) -> Option<u8> {
 
 /// Positions of the matching apps, best first. Every word must match. An empty search gives all.
 pub fn search(apps: &[Indexed], query: &str) -> Vec<usize> {
+    if query.len() > MAX_SEARCH_QUERY_BYTES || query.contains('\0') {
+        return Vec::new();
+    }
     let query = query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
     let mut hits: Vec<(u8, usize)> = apps
@@ -246,7 +258,9 @@ pub fn windows_command(argv: &[String]) -> Option<(String, Vec<String>)> {
     // Field codes such as %f stand for files to open; Start has none to pass.
     let field_code = |a: &&String| a.len() == 2 && a.starts_with('%') && *a != "%%";
     let mut rest = rest.iter().filter(|a| !field_code(a)).cloned();
-    let exe = rest.next().filter(|e| !e.starts_with('-'))?;
+    let exe = rest
+        .next()
+        .filter(|e| !e.starts_with('-') && !e.contains('\0') && !e.chars().any(|c| c.is_control()))?;
     Some((exe, rest.collect()))
 }
 
@@ -905,5 +919,23 @@ mod tests {
                 assert!(matches_center_row(app3d, CenterFilter::All, b));
             }
         }
+    }
+
+    #[test]
+    fn rejects_nul_and_oversized_queries_and_ids() {
+        let indexed = index(vec![App {
+            id: "a.desktop".into(),
+            name: "Alpha".into(),
+            windows: true,
+            startup_wm_class: Some("alpha.exe".into()),
+            ..Default::default()
+        }]);
+        assert!(search(&indexed, "alpha\0").is_empty());
+        let huge = "a".repeat(MAX_SEARCH_QUERY_BYTES + 1);
+        assert!(search(&indexed, &huge).is_empty());
+        let apps = vec![indexed[0].app.clone()];
+        assert!(match_installed_window(&apps, None, "alpha.exe\0", None).is_none());
+        let argv = vec!["wcos-run".to_string(), "bad\0.exe".to_string()];
+        assert!(windows_command(&argv).is_none());
     }
 }

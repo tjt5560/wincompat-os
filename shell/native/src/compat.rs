@@ -11,6 +11,8 @@ use crate::text::clean;
 
 pub const DATA_FILE: &str = "/usr/share/wcos/compat_center.json";
 pub const MAX_DATA_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_APP_RECORD_ID_LEN: usize = 128;
+pub const MAX_MIME_TYPES_PER_APP: usize = 64;
 const FORMAT: i64 = 1;
 
 /// Shown for a Windows app with no entry in the file. Never guessed from a similar name.
@@ -244,6 +246,9 @@ fn optional_mime_types(obj: &Value) -> Option<Vec<String>> {
     match field(obj, "mime_types") {
         None => Some(Vec::new()),
         Some(Value::Arr(items)) => {
+            if items.len() > MAX_MIME_TYPES_PER_APP {
+                return None;
+            }
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 let Value::Str(s) = item else {
@@ -335,7 +340,14 @@ fn parse_gpu_tiers(doc: &Value) -> Result<Vec<GpuTierInfo>, &'static str> {
 
 fn record(app: &Value) -> Option<(String, Record)> {
     let id = match field(app, "id") {
-        Some(Value::Str(s)) if !s.is_empty() => s.clone(),
+        Some(Value::Str(s))
+            if !s.is_empty()
+                && s.len() <= MAX_APP_RECORD_ID_LEN
+                && !s.contains('\0')
+                && !s.chars().any(|c| c.is_control()) =>
+        {
+            s.clone()
+        }
         _ => return None,
     };
     let status = match field(app, "status") {
@@ -400,6 +412,9 @@ pub fn match_window<'a>(
 /// Read the whole catalog (app records + optional GPU tier catalog). One bad entry refuses
 /// the file: a wrong label is worse than none.
 pub fn parse_catalog(text: &str) -> Result<Catalog, &'static str> {
+    if (text.len() as u64) > MAX_DATA_BYTES || text.contains('\0') {
+        return Err("compat catalog exceeds size limit or contains NUL");
+    }
     let doc = json::parse(text)?;
     if field(&doc, "format") != Some(&Value::Int(Some(FORMAT))) {
         return Err("unknown format");
@@ -615,5 +630,12 @@ mod tests {
 
         let bad_tiers = r#"{"format": 1, "gpu_tiers": [{"tier": "Bogus"}], "apps": []}"#;
         assert!(parse_catalog(bad_tiers).is_err());
+    }
+
+    #[test]
+    fn rejects_nul_oversized_and_control_char_compat_catalog() {
+        assert!(parse_catalog("{\0}").is_err());
+        let bad_id = r#"{"format": 1, "apps": [{"id": "bad\nid", "name": "A", "arch": "x64", "status": "works", "label": "Works", "version": "1", "summary": "S", "alternative": null}]}"#;
+        assert!(parse_catalog(bad_id).is_err());
     }
 }
