@@ -63,13 +63,15 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
-def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
-    raw = str(path)
+def _assert_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
     if not raw or "\x00" in raw:
         raise ValueError(f"{label}: empty or NUL-containing path")
+    path = pathlib.Path(raw)
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
-    if _is_forbidden_sys_path(raw):
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    if _is_forbidden_sys_path(raw) or _is_forbidden_sys_path(abs_norm):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
     if cur.is_symlink():
@@ -129,7 +131,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
 
 
 def _write_json_atomic_0600(path: pathlib.Path, payload: dict) -> None:
-    _assert_safe_path(path, label="run.json")
+    path = _assert_safe_path(path, label="run.json")
+    if path.exists() and path.is_dir():
+        raise ValueError(f"run.json: refusing directory target {path}")
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _assert_safe_path(parent, label="run.json parent")
@@ -151,26 +155,23 @@ def _write_json_atomic_0600(path: pathlib.Path, payload: dict) -> None:
 
 
 def sha256(path):
-    _assert_safe_path(pathlib.Path(path), label="sha256 target")
+    p = _assert_safe_path(path, label="sha256 target")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
     )
-    fd = os.open(str(path), flags)
+    fd = os.open(str(p), flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"sha256: refusing non-regular file {p}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    finally:
+        if fd >= 0:
             os.close(fd)
-            raise ValueError(f"sha256: refusing non-regular file {path}")
-    except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
-    with os.fdopen(fd, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def entries(corpus):

@@ -22,9 +22,13 @@ Prints `PHASE3-SIGNOFF: PASS (5/5 exits)` (exit 0) only when all 5 exits pass st
 otherwise `PHASE3-SIGNOFF: FAIL (...)` (exit 1).
 """
 import argparse
+import errno
 import json
+import math
+import os
 import pathlib
 import re
+import stat
 import sys
 
 MEASURED_RE = re.compile(
@@ -39,10 +43,75 @@ MAX_REFERENCE_P95_MS = 20.0
 MAX_REFERENCE_LONGEST_MS = 100.0
 
 
+MAX_LOG_BYTES = 16 * 1024 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if _is_forbidden_sys_path(cand):
+            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: symlink refused ({raw!r})")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+    return p
+
+
 def _read_text(path):
-    if path is None or not path.is_file():
+    if path is None:
         return ""
-    return path.read_text(encoding="utf-8", errors="replace").replace("\r", "")
+    p = _assert_safe_path(path, label="log file")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(str(p), flags)
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"log file: symlink refused ({p})") from exc
+        if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(f"log file: non-regular file or FIFO refused ({p})") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"log file: non-regular file refused ({p})")
+        if st.st_size > MAX_LOG_BYTES:
+            raise ValueError(f"log file: exceeds {MAX_LOG_BYTES} byte limit ({p})")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_LOG_BYTES:
+                raise ValueError(f"log file: exceeds {MAX_LOG_BYTES} byte limit ({p})")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace").replace("\r", "")
 
 
 def eval_exit1(text):
@@ -103,7 +172,7 @@ def parse_scroll_run(text):
     metrics = None
     m_m = MEASURED_RE.search(t)
     if m_m:
-        metrics = {
+        cand = {
             "frames": int(m_m.group(1)),
             "fps": float(m_m.group(2)),
             "median_ms": float(m_m.group(3)),
@@ -111,6 +180,8 @@ def parse_scroll_run(text):
             "over_33ms": int(m_m.group(5)),
             "longest_ms": float(m_m.group(6)),
         }
+        if all(math.isfinite(cand[k]) for k in ("fps", "median_ms", "p95_ms", "longest_ms")):
+            metrics = cand
 
     env = None
     m_o = ON_LINE_RE.search(t)
@@ -213,13 +284,13 @@ def parse_machine_info(text):
 
 def evaluate_ref_dir(ref_dir, network_log=None):
     """Evaluate a desktop_reference.sh run directory + optional external network_quiet.log."""
-    d = pathlib.Path(ref_dir)
+    d = _assert_safe_path(ref_dir, label="ref-dir")
     e1 = eval_exit1(_read_text(d / "picture.log"))
     e2 = eval_exit2(_read_text(d / "window.log"))
     scroll_logs = [(f"themes-scroll-{i}", _read_text(d / f"themes-scroll-{i}.log")) for i in (1, 2, 3)]
     e3 = eval_exit3(scroll_logs)
     e4 = eval_exit4(scroll_logs, required_runs=3)
-    net_path = pathlib.Path(network_log) if network_log else (d / "network_quiet.log")
+    net_path = _assert_safe_path(network_log, label="network-log") if network_log is not None else (d / "network_quiet.log")
     e5 = eval_exit5(_read_text(net_path))
     exits = {"exit1": e1, "exit2": e2, "exit3": e3, "exit4": e4, "exit5": e5}
     passed_n = sum(1 for v in exits.values() if v["passed"])
@@ -235,7 +306,7 @@ def evaluate_ref_dir(ref_dir, network_log=None):
 
 def evaluate_box_dir(box_dir):
     """Evaluate a box-side Phase 3 run directory (Exit 4 always fails strict sign-off)."""
-    d = pathlib.Path(box_dir)
+    d = _assert_safe_path(box_dir, label="box-dir")
     e1 = eval_exit1(_read_text(d / "desktop_screenshot.log"))
     e2 = eval_exit2(_read_text(d / "desktop_window.log"))
     sl = [("shell_live", _read_text(d / "shell_live.log"))]
@@ -263,10 +334,14 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     args = ap.parse_args(argv)
 
-    result = evaluate_ref_dir(args.ref_dir, args.network_log) if args.ref_dir else evaluate_box_dir(args.box_dir)
+    try:
+        result = evaluate_ref_dir(args.ref_dir, args.network_log) if args.ref_dir is not None else evaluate_box_dir(args.box_dir)
+    except ValueError as exc:
+        print(f"phase3_signoff_check: {exc}", file=sys.stderr)
+        return 2
 
     if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
+        print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
     else:
         for key in ("exit1", "exit2", "exit3", "exit4", "exit5"):
             v = result["exits"][key]

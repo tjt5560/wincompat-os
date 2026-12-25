@@ -22,7 +22,9 @@ import os
 import pathlib
 import re
 import shutil
+import errno
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -39,6 +41,75 @@ import guest_network as g  # noqa: E402
 CHECK = re.compile(r"NETWORK-GUEST: CHECK (\S+) (PASS|FAIL) - (.*)")
 SETTING = '{"mirror": "%s", "mode": "off"}\n' % g.BY_NAME
 KEY = hashlib.sha256(b"WCOS network test key; nobody has its private half").digest()
+MAX_LOG_BYTES = 32 * 1024 * 1024
+MAX_PCAP_BYTES = 64 * 1024 * 1024
+MAX_TIMEOUT_SEC = 86400
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
+    abs_norm = os.path.normpath(os.path.abspath(raw))
+    real_norm = os.path.normpath(os.path.realpath(abs_norm))
+    for cand in (raw, abs_norm, real_norm):
+        if _is_forbidden_sys_path(cand):
+            raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
+    cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: symlink refused ({raw!r})")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+    return p
+
+
+def _read_regular_bytes(path, max_bytes: int, label: str = "file") -> bytes | None:
+    p = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(str(p), flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"{label}: symlink refused ({p})") from exc
+        if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(f"{label}: non-regular file or FIFO refused ({p})") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: non-regular file refused ({p})")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p})")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p})")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def frames(data):
@@ -169,9 +240,14 @@ def boot(image, out, limit):
 
 
 def verdict(out):
+    out = _assert_safe_path(out, label="verdict dir")
+    if not out.is_dir():
+        raise ValueError(f"verdict dir: not a directory ({out})")
     serial, capture = out / "serial.log", out / "network.pcap"
-    data = capture.read_bytes() if capture.is_file() else None
-    problems = judge(serial.read_text(errors="replace") if serial.is_file() else "", data)
+    data = _read_regular_bytes(capture, MAX_PCAP_BYTES, label="network.pcap")
+    serial_bytes = _read_regular_bytes(serial, MAX_LOG_BYTES, label="serial.log")
+    serial_text = serial_bytes.decode("utf-8", errors="replace") if serial_bytes is not None else ""
+    problems = judge(serial_text, data)
     try:
         for name, sent in by_phase(data or b"").items():
             print(f"  {name}: {len(sent)} packet(s) {sorted(set(sent)) or ''}")
@@ -189,19 +265,26 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=1500)
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
-    if args.verdict_only:
-        return verdict(args.verdict_only)
-    if not args.image:
-        print("SKIP: no desktop image was given")
-        return 77
-    if not args.image.is_file() or not shutil.which("qemu-system-x86_64"):
-        print(f"  problem: {args.image} or qemu-system-x86_64 not found\nNETWORK-QUIET: FAIL")
-        return 1
-    out = ROOT / "testing/results/network-quiet" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(parents=True)
-    boot(args.image.resolve(), out, args.timeout)
-    print(f"NETWORK-QUIET: recording and logs in {out.relative_to(ROOT)}")
-    return verdict(out)
+    try:
+        if args.timeout < 1 or args.timeout > MAX_TIMEOUT_SEC:
+            raise ValueError(f"--timeout must be between 1 and {MAX_TIMEOUT_SEC}")
+        if args.verdict_only is not None:
+            return verdict(args.verdict_only)
+        if not args.image:
+            print("SKIP: no desktop image was given")
+            return 77
+        img = _assert_safe_path(args.image, label="image")
+        if not img.is_file() or not shutil.which("qemu-system-x86_64"):
+            print(f"  problem: {img} or qemu-system-x86_64 not found\nNETWORK-QUIET: FAIL")
+            return 1
+        out = ROOT / "testing/results/network-quiet" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        out.mkdir(parents=True, mode=0o700)
+        boot(img.resolve(), out, args.timeout)
+        print(f"NETWORK-QUIET: recording and logs in {out.relative_to(ROOT)}")
+        return verdict(out)
+    except ValueError as exc:
+        print(f"network_quiet: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

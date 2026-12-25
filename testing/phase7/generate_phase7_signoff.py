@@ -11,6 +11,7 @@ evidence bundle has schema ``wcos-phase7-exit-evidence-v1``, ``passed: true``,
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import stat
@@ -68,7 +69,14 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_EVIDENCE_BYTES) -> str:
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
     )
-    fd = os.open(str(path), flags)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"Refusing symlink evidence file: {path}") from exc
+        if exc.errno in (errno.ENXIO, errno.EAGAIN, errno.EWOULDBLOCK):
+            raise ValueError(f"Refusing non-regular or FIFO evidence file: {path}") from exc
+        raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -101,13 +109,20 @@ def load_evidence(path: Path) -> dict:
 
 
 def is_signoff_ready(evidence: dict) -> bool:
+    pc = evidence.get("passed_count", 0)
+    tc = evidence.get("total_count", 0)
+    exits = evidence.get("exits", [])
+    if isinstance(pc, bool) or isinstance(tc, bool) or not isinstance(pc, int) or not isinstance(tc, int):
+        return False
+    if not isinstance(exits, list) or len(exits) != 5 or not all(isinstance(ex, dict) for ex in exits):
+        return False
     return (
-        bool(evidence.get("passed"))
-        and not bool(evidence.get("dry_run"))
-        and bool(evidence.get("strict_spdx"))
-        and int(evidence.get("passed_count", 0)) == 5
-        and int(evidence.get("total_count", 0)) == 5
-        and all(bool(ex.get("passed")) for ex in evidence.get("exits", []))
+        evidence.get("passed") is True
+        and evidence.get("dry_run") is False
+        and evidence.get("strict_spdx") is True
+        and pc == 5
+        and tc == 5
+        and all(ex.get("passed") is True for ex in exits)
     )
 
 
@@ -159,7 +174,9 @@ def render_signoff_markdown(evidence: dict, *, allow_pending: bool = False) -> s
 
 def write_signoff_file(dest: Path, content: str) -> Path:
     _reject_symlink(dest, "sign-off output")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and dest.is_dir():
+        raise ValueError(f"Refusing directory target for sign-off output: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp_name = tempfile.mkstemp(prefix=".phase7-signoff-", suffix=".tmp", dir=str(dest.parent))
     try:
         os.fchmod(fd, 0o644)

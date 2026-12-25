@@ -4835,3 +4835,53 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only Kernel minipc (make-bundle.sh, run-wcos.sh) and boot (verify-config.sh, run-qemu.sh) boundary contract tests (kernel/systemd-image/tests/test_minipc_and_boot_scripts_boundary_contract.py).
+[[test]]
+name = "kernel.minipc-and-boot-scripts-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_minipc_and_boot_scripts_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Compat shader_cache, wayland_readiness, firstboot_migrate, and installer_preflight strict boundary contract tests (compat/apps/tests/test_shader_wayland_firstboot_and_preflight_strict_boundary_contract.py).
+[[test]]
+name = "compat.shader-wayland-firstboot-and-preflight-strict-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_shader_wayland_firstboot_and_preflight_strict_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+# Host-only Shell explorer.rs, tray.rs, tray_flyout.rs, and windows.rs boundary contract tests (shell/native/tests/test_explorer_tray_flyout_and_windows_boundary_contract.py).
+[[test]]
+name = "shell.explorer-tray-flyout-and-windows-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_explorer_tray_flyout_and_windows_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Security quarantine, ipc, amsi_stub, and installer_image_verify boundary contract tests (security/scanner-proto/tests/test_quarantine_ipc_amsi_and_installer_verify_boundary_contract.py).
+[[test]]
+name = "security.quarantine-ipc-amsi-and-installer-verify-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_quarantine_ipc_amsi_and_installer_verify_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30
+
+# Host-only Testing corpus_signoff, network_quiet, phase3_signoff_check, and generate_phase7_signoff boundary contract tests (testing/ci/test_corpus_network_phase3_and_phase7_signoff_boundary_contract.py).
+[[test]]
+name = "testing.corpus-network-phase3-and-phase7-signoff-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_corpus_network_phase3_and_phase7_signoff_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
