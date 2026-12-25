@@ -84,8 +84,18 @@ def classify(path: str) -> str:
     return "other"
 
 
+_PII_PATH_RE = re.compile(r"""/(?:home|Users|run/media|media)/[^/\s'"\)]+""")
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", text)
+
+
 def git(*args: str, root: str | None = None) -> bytes:
-    r = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=60)
+    try:
+        r = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"git {' '.join(args)}: {exc}") from exc
     if r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
     return r.stdout
@@ -163,7 +173,10 @@ def _validate_root(root: str | None) -> str | None:
     if ".." in parts:
         raise RuntimeError(f"invalid repo root ('..' refused): {root!r}")
     abs_norm = os.path.normpath(os.path.abspath(root))
-    real = os.path.realpath(root)
+    try:
+        real = os.path.realpath(root)
+    except OSError as exc:
+        raise RuntimeError(f"invalid repo root: {exc}") from exc
     for cand in (os.path.normpath(root), abs_norm, real):
         if any(cand == r or cand.startswith(r + "/") for r in FORBIDDEN_SYSTEM_ROOTS):
             raise RuntimeError(f"invalid repo root (/dev|/proc|/sys refused): {root!r}")
@@ -173,6 +186,8 @@ def _validate_root(root: str | None) -> str | None:
             st = os.lstat(cur)
         except FileNotFoundError:
             st = None
+        except OSError as exc:
+            raise RuntimeError(f"invalid repo root (cannot stat {cur!r}): {exc}") from exc
         if st is not None:
             if stat.S_ISLNK(st.st_mode):
                 raise RuntimeError(f"invalid repo root (symlink refused): {cur!r}")
@@ -186,6 +201,8 @@ def _validate_root(root: str | None) -> str | None:
         cur = parent
     if not os.path.isdir(root):
         raise RuntimeError(f"invalid repo root (not a directory): {root!r}")
+    if not os.access(root, os.R_OK | os.X_OK):
+        raise RuntimeError(f"invalid repo root (not readable/searchable): {root!r}")
     return root
 
 
@@ -236,8 +253,8 @@ def main(argv: list[str] | None = None, root: str | None = None) -> int:
             v = judge(changed(["diff", base, head], root), msgs)
             v.update(commit=f"{base[:7]}..{head[:7]}", subject="whole range")
             results.append(v)
-    except RuntimeError as e:
-        print(f"check_change_ships_test: {e}", file=sys.stderr)
+    except (RuntimeError, ValueError, OSError) as e:
+        print(f"check_change_ships_test: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     failed = [r for r in results if r["status"] == "fail"]
     if a.json:

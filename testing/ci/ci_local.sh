@@ -29,7 +29,20 @@ set -euo pipefail
 IFS=$'\n\t'
 umask 077
 ALL_JOBS="build-test boot change-gate fuzz tsan rust"
-die() { echo "ci-local: $*" >&2; exit 2; }
+_scrub_pii() {
+  printf '%s' "$*" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]"'"'"')]+#/<user-dir>#g'
+}
+die() { echo "ci-local: $(_scrub_pii "$*")" >&2; exit 2; }
+_reject_readonly_dir() {
+  local label="$1" target="$2" cur="$2"
+  while [ ! -e "$cur" ]; do
+    local parent; parent="$(dirname -- "$cur")"
+    [ "$parent" = "$cur" ] && break
+    cur="$parent"
+  done
+  [ -d "$cur" ] || die "$label: parent is not a directory ($cur)"
+  [ -w "$cur" ] || die "$label: directory is read-only / not writable ($cur)"
+}
 engine_detect() { local e; for e in podman docker; do command -v "$e" >/dev/null 2>&1 && { echo "$e"; return 0; }; done; return 1; }
 
 _reject_unsafe_path() {
@@ -136,10 +149,12 @@ cmd_run() {
   if [ -n "$OUT" ]; then
     _reject_unsafe_path "--out" "$OUT"
     [ ! -e "$OUT" ] || [ -d "$OUT" ] || die "--out: exists and is not a directory"
+    _reject_readonly_dir "--out" "$OUT"
   fi
   if [ -n "$KCACHE" ]; then
     _reject_unsafe_path "--kernel-cache" "$KCACHE"
     [ ! -e "$KCACHE" ] || [ -d "$KCACHE" ] || die "--kernel-cache: exists and is not a directory"
+    _reject_readonly_dir "--kernel-cache" "$KCACHE"
   fi
 
   local REPO SHA S12 j
@@ -240,7 +255,11 @@ res = {"commit": sha, "base": os.environ["BASE"] or None, "overall": "fail" if f
 payload = (json.dumps(res, indent=2, allow_nan=False) + "\n").encode("utf-8")
 fd, tmp = tempfile.mkstemp(prefix=".summary.json.", dir=str(out))
 try:
-    os.fchmod(fd, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError as _fc_err:
+        if _fc_err.errno not in (1, 95, 22):
+            raise
     with os.fdopen(fd, "wb") as fh:
         fh.write(payload)
     os.replace(tmp, out / "summary.json")
@@ -301,12 +320,14 @@ cmd_pc_job() {
   esac; shift; done
   if [ -z "$BUNDLE" ] || [ -z "$SHA" ]; then die "pc-job: need --bundle FILE --sha SHA"; fi
   _reject_unsafe_path "--bundle" "$BUNDLE"
-  [ -f "$BUNDLE" ] || die "pc-job: need --bundle FILE --sha SHA"
+  [ -f "$BUNDLE" ] && [ -r "$BUNDLE" ] || die "pc-job: readable --bundle FILE required"
   [[ "$SHA" =~ ^[0-9a-fA-F]{7,40}$ ]] || die "pc-job: --sha must be 7..40 hex chars"
   _reject_unsafe_path "--jobs-dir" "$JOBS_DIR"
+  _reject_readonly_dir "--jobs-dir" "$JOBS_DIR"
   if [ -n "$STAGE" ]; then
     _reject_unsafe_path "--stage" "$STAGE"
     [ -d "$STAGE" ] || die "pc-job: --stage must be an existing directory"
+    _reject_readonly_dir "--stage" "$STAGE"
   fi
   BUNDLE="$(cd "$(dirname "$BUNDLE")" && pwd)/$(basename "$BUNDLE")"
   local S12="${SHA:0:12}" J; J="$JOBS_DIR/testing-$S12"
@@ -333,7 +354,7 @@ cmd_fetch() {
   [ $# -eq 1 ] || die "fetch: need RESULTS.tar.gz"
   local A=${1:-} REPO D S12
   _reject_unsafe_path "fetch archive" "$A"
-  [ -f "$A" ] || die "fetch: need RESULTS.tar.gz"
+  [ -f "$A" ] && [ -r "$A" ] || die "fetch: need readable RESULTS.tar.gz"
   REPO="$(git rev-parse --show-toplevel)" || die "not in a git repo"
   local listing
   listing="$(tar -tvzf "$A" 2>/dev/null)" || die "fetch: unreadable tar.gz archive"
@@ -356,9 +377,12 @@ cmd_fetch() {
       *) die "fetch: archive member outside ci-local-$S12/ ($member)" ;;
     esac
   done < <(tar -tzf "$A")
-  D="$REPO/testing/results/ci-local/$S12"; mkdir -p "$D"
+  D="$REPO/testing/results/ci-local/$S12"
+  _reject_readonly_dir "fetch results dir" "$D"
+  mkdir -p "$D"
   local R; R="$D/pc-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$R"; chmod 0700 "$R"
-  tar -xzf "$A" -C "$R" --strip-components=1 || die "fetch: unpack failed"
+  tar --no-same-owner --no-same-permissions -xzf "$A" -C "$R" --strip-components=1 || die "fetch: unpack failed"
+  [ -f "$R/summary.txt" ] && [ ! -L "$R/summary.txt" ] || die "fetch: archive missing regular summary.txt"
   echo "ci-local: unpacked to $R"; grep '^ci-local: ' "$R/summary.txt" | tail -12
   grep -q '^ci-local: PASS ' "$R/summary.txt"
 }
