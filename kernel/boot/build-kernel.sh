@@ -15,6 +15,66 @@
 #   -h, --help                Show this help and exit
 set -euo pipefail
 
+_reject_unsafe_path() {
+  local label="$1" p="$2"
+  if [ -z "$p" ]; then
+    echo "error: ${label} path must not be empty" >&2
+    exit 2
+  fi
+  case "$p" in
+    *".."*)
+      local old_ifs="$IFS" comp
+      IFS='/'
+      for comp in $p; do
+        if [ "$comp" = ".." ]; then
+          IFS="$old_ifs"
+          echo "error: refusing '..' traversal in ${label}: $p" >&2
+          exit 2
+        fi
+      done
+      IFS="$old_ifs"
+      ;;
+  esac
+  case "$p" in
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: refusing virtual system path in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
+  if [ -L "$p" ]; then
+    echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  local cur="$p" parent=""
+  while :; do
+    parent="$(dirname -- "$cur")"
+    if [ "$parent" = "$cur" ] || [ "$parent" = "." ] || [ "$parent" = "/" ]; then
+      break
+    fi
+    if [ -L "$parent" ]; then
+      echo "error: refusing symlinked ancestor in ${label}: $parent" >&2
+      exit 2
+    fi
+    cur="$parent"
+  done
+  local check_dir
+  check_dir="$(dirname -- "$p")"
+  if [ -d "$check_dir" ]; then
+    local rp
+    rp="$(realpath -m -- "$p" 2>/dev/null || true)"
+    case "$rp" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "error: refusing resolved virtual system path in ${label}: $rp" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
+BUILD_TMP=""
+_cleanup_build_tmp() { [ -z "$BUILD_TMP" ] || rm -rf "$BUILD_TMP"; }
+trap _cleanup_build_tmp EXIT INT TERM
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="$HERE/work"
@@ -32,9 +92,15 @@ usage() {
 
 resolve_fragment() {
   local p="$1"
+  _reject_unsafe_path "--config-fragment" "$p"
+  if [ -L "$p" ] || [ -p "$p" ] || [ -d "$p" ]; then
+    echo "error: refusing non-regular config fragment: $p" >&2
+    exit 2
+  fi
   if [ -f "$p" ]; then
     (cd "$(dirname "$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$p")")
-  elif [ -f "$ROOT/$p" ]; then
+  elif [ -f "$ROOT/$p" ] && [ ! -L "$ROOT/$p" ] && [ ! -p "$ROOT/$p" ]; then
+    _reject_unsafe_path "--config-fragment" "$ROOT/$p"
     (cd "$(dirname "$ROOT/$p")" && printf '%s/%s\n' "$(pwd)" "$(basename "$ROOT/$p")")
   else
     return 1
@@ -91,10 +157,20 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       VER="$1"
+      if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z._-]+)?$ ]]; then
+        echo "error: invalid kernel version: $VER" >&2
+        exit 2
+      fi
       shift
       ;;
   esac
 done
+
+_reject_unsafe_path "--modules-out" "$MODULES_OUT"
+if [ -L "$MODULES_OUT" ] || [ -p "$MODULES_OUT" ] || { [ -e "$MODULES_OUT" ] && [ ! -d "$MODULES_OUT" ]; }; then
+  echo "error: --modules-out must be a regular directory path: $MODULES_OUT" >&2
+  exit 2
+fi
 
 # Host tools and headers the build needs. All missing ones are named at once, before any download.
 PATH="$PATH:/usr/sbin:/sbin"   # depmod lives here on Debian and is not on a normal user's PATH
@@ -136,8 +212,8 @@ python3 "$VERITY_CHECK" "$BASE_CFG" "${EXTRA_FRAGMENTS[@]}"
 
 if [ "$DRY_RUN" = 1 ]; then
   if [ -z "$VER" ]; then
-    if [ -f "$WORK/VERSION" ]; then
-      VER="$(cat "$WORK/VERSION")"
+    if [ ! -L "$WORK/VERSION" ] && [ ! -p "$WORK/VERSION" ] && [ -f "$WORK/VERSION" ]; then
+      VER="$(head -c 256 "$WORK/VERSION")"
     else
       VER="<latest-stable>"
     fi

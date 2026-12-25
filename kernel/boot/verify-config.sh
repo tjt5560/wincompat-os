@@ -60,7 +60,7 @@ _reject_unsafe_path() {
   fi
 }
 HERE="$(cd "$(dirname "$0")" && pwd)"
-FRAG="$HERE/../config/wcos.config"
+FRAG="$(cd "$HERE/.." && pwd)/config/wcos.config"
 if [ "$#" -ne 1 ]; then
   echo "usage: verify-config.sh path/to/.config" >&2
   exit 2
