@@ -42,6 +42,16 @@ SENSITIVE_KEY_TOKENS = (
     "hwaddr",
     "email",
     "ip_address",
+    "ipv4",
+    "ipv6",
+    "bssid",
+    "ssid",
+    "essid",
+    "partuuid",
+    "fs_uuid",
+    "disk_uuid",
+    "wwid",
+    "eui64",
 )
 
 UUID_RE = re.compile(
@@ -53,6 +63,8 @@ IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\
 IPV6_RE = re.compile(r"(?<![0-9a-fA-F:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,5})?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?)(?![0-9a-fA-F:])")
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 SERIAL_KV_RE = re.compile(r"(?i)\b(serial(?:[_\s-]*number)?|s/n)\s*([:=])\s*[A-Za-z0-9._-]+")
+HOST_KV_RE = re.compile(r"(?i)\b(hostname|host_name|user|username)\s*([:=])\s*[A-Za-z0-9._-]+")
+SSID_KV_RE = re.compile(r'(?i)\b(e?ssid)\s*([:=])\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
 LINUX_HOME_RE = re.compile(r"/home/[^/\s\"']+")
 MEDIA_USER_RE = re.compile(r"/(?:run/)?media/[^/\s\"']+")
 MACOS_HOME_RE = re.compile(r"/Users/[^/\s\"']+")
@@ -88,6 +100,8 @@ def scrub_text(text: str, *, extra_tokens: tuple[str, ...] = ()) -> str:
     out = IPV4_RE.sub("<ip>", out)
     out = IPV6_RE.sub("<ip>", out)
     out = SERIAL_KV_RE.sub(r"\1\2<redacted>", out)
+    out = HOST_KV_RE.sub(r"\1\2<redacted>", out)
+    out = SSID_KV_RE.sub(r"\1\2<redacted>", out)
     out = LINUX_HOME_RE.sub("/home/<user>", out)
     out = MEDIA_USER_RE.sub("/media/<user>", out)
     out = MACOS_HOME_RE.sub("/Users/<user>", out)
@@ -353,7 +367,7 @@ def format_summary(report: dict[str, Any]) -> str:
     return (
         f"WCOS-HW-REPORT: schema={report.get('schema')} offline_only={report.get('offline_only')} "
         f"pii_scrubbed={report.get('pii_scrubbed')} "
-        f"hwcheck_overall={hw.get('overall', 'unknown')} "
+        f"hwcheck_overall={hw.get('preflight_status') or hw.get('overall') or 'unknown'} "
         f"sleep_status={sl.get('status', 'unknown')} "
         f"displays={dp.get('connected_count', len(dp.get('outputs', [])))} "
         f"ab_active={ab.get('active_slot', 'none')} "

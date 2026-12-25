@@ -125,7 +125,7 @@ def probe_sleep_readiness(sysfs_root: pathlib.Path = pathlib.Path("/sys")) -> di
     pm_profile = PM_PROFILES.get(pm_code or "", "unknown")
     has_battery = False
     ps_dir = sysfs_root / "class" / "power_supply"
-    if ps_dir.is_dir():
+    if ps_dir.is_dir() and not ps_dir.is_symlink():
         try:
             for entry in sorted(ps_dir.iterdir(), key=lambda p: p.name):
                 if (_read_text(entry / "type") or "").strip().lower() == "battery":

@@ -108,10 +108,11 @@ PCI_CLASS_SUBSYSTEMS = {
 
 DMESG_SUBSYSTEM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("gpu", re.compile(r"(?i)\b(drm|amdgpu|i915|xe|nouveau|nvidia|radeon|virtio[-_]gpu|gpu)\b")),
-    ("network", re.compile(r"(?i)\b(iwlwifi|rtw89|rtw88|ath11k|ath12k|mt7921|brcmfmac|r8169|e1000e|igc|igb|wlan\d+|eth\d+|enp\w+|wlp\w+|wifi|ethernet)\b")),
+    ("network", re.compile(r"(?i)\b(iwlwifi|rtw89|rtw88|ath11k|ath12k|mt7921|brcmfmac|r8169|e1000e|igc|igb|wlan\d+|eth\d+|enp\w+|wlp\w+|wifi|ethernet|rfkill)\b")),
     ("bluetooth", re.compile(r"(?i)\b(bluetooth|btusb|btintel|btrtl|hci\d+)\b")),
     ("audio", re.compile(r"(?i)\b(snd[-_]|sof[-_]|hda[-_]|alsa|pipewire|audio)\b")),
     ("usb", re.compile(r"(?i)\b(xhci|ehci|ohci|uhci|usb\s+\d|hid[-_]|xpad|dualsense|gamepad|controller)\b")),
+    ("power_thermal", re.compile(r"(?i)\b(thermal_zone\d+|thermal|acpi\s+thermal|power_supply|overheat|throttl)\b")),
     ("firmware", re.compile(r"(?i)\b(direct firmware load|failed to load firmware|firmware: failed|missing firmware)\b")),
 )
 
@@ -330,11 +331,23 @@ def inspect_modules_and_firmware(
             if not id_vendor or not id_product:
                 continue
             dev_class = _read_small_text(dev / "bDeviceClass")
+            iface_classes: set[str] = set()
+            prefix = f"{dev.name}:"
+            try:
+                for child in dev.iterdir():
+                    if child.name.startswith(prefix) and child.is_dir():
+                        ic = _read_small_text(child / "bInterfaceClass")
+                        if ic:
+                            iface_classes.add(ic.lower())
+            except OSError:
+                pass
             usb_devices.append(
                 {
-                    "vendor": id_vendor,
-                    "product": id_product,
-                    "device_class": dev_class,
+                    "vendor": id_vendor.lower(),
+                    "product": id_product.lower(),
+                    "device_class": dev_class.lower(),
+                    "interface_classes": sorted(iface_classes)[:16],
+                    "is_root_hub": id_vendor.lower() == "1d6b",
                 }
             )
 
@@ -368,11 +381,189 @@ def inspect_modules_and_firmware(
         "pci_devices": pci_devices,
         "unbound_pci_devices": unbound_pci,
         "usb_device_count": len(usb_devices),
+        "external_usb_device_count": sum(1 for d in usb_devices if not d.get("is_root_hub")),
         "usb_devices": usb_devices[:32],
         "firmware_root": fw_root_used,
         "firmware_file_count": fw_file_count,
     }
 
+
+
+def _numeric_suffix_key(name: str, prefix: str) -> tuple[int, str]:
+    rest = name[len(prefix):] if name.startswith(prefix) else ""
+    if rest.isdigit():
+        return (int(rest), name)
+    return (10**9, name)
+
+
+def inspect_peripherals(*, sysfs_root: Path, dev_root: Path) -> dict[str, Any]:
+    """Inspect bare-metal audio, rfkill radios, thermal zones, and power supplies safely.
+
+    Tolerates missing sysfs/dev nodes on headless, desktop, or minimal hardware and
+    never reads serial numbers, hostnames, MAC addresses, or manufacturer strings.
+    """
+    # 1. Audio (ALSA / PipeWire hardware nodes)
+    audio_cards: list[dict[str, Any]] = []
+    sound_dir = sysfs_root / "class" / "sound"
+    if sound_dir.is_dir() and not sound_dir.is_symlink():
+        try:
+            sound_entries = sorted(
+                (p for p in sound_dir.iterdir() if re.fullmatch(r"card[0-9]+", p.name)),
+                key=lambda p: _numeric_suffix_key(p.name, "card"),
+            )
+        except OSError:
+            sound_entries = []
+        for card in sound_entries[:32]:
+            card_id = _read_small_text(card / "id")
+            drv_link = card / "device" / "driver"
+            driver_name = ""
+            if drv_link.is_symlink():
+                try:
+                    driver_name = Path(os.readlink(drv_link)).name
+                except OSError:
+                    driver_name = ""
+            audio_cards.append(
+                {
+                    "card": card.name,
+                    "id": card_id or None,
+                    "driver": driver_name or None,
+                }
+            )
+
+    dev_snd = dev_root / "snd"
+    dev_snd_present = False
+    control_count = 0
+    pcm_count = 0
+    if dev_snd.is_dir() and not dev_snd.is_symlink():
+        dev_snd_present = True
+        try:
+            for entry in dev_snd.iterdir():
+                if entry.name.startswith("controlC"):
+                    control_count += 1
+                elif entry.name.startswith("pcmC"):
+                    pcm_count += 1
+        except OSError:
+            pass
+
+    audio_info = {
+        "present": bool(audio_cards or dev_snd_present),
+        "card_count": len(audio_cards),
+        "cards": audio_cards,
+        "dev_snd_present": dev_snd_present,
+        "control_count": control_count,
+        "pcm_count": pcm_count,
+    }
+
+    # 2. Wi-Fi / Bluetooth rfkill switches
+    radios: list[dict[str, Any]] = []
+    rfkill_dir = sysfs_root / "class" / "rfkill"
+    if rfkill_dir.is_dir() and not rfkill_dir.is_symlink():
+        try:
+            rf_entries = sorted(
+                (p for p in rfkill_dir.iterdir() if re.fullmatch(r"rfkill[0-9]+", p.name)),
+                key=lambda p: _numeric_suffix_key(p.name, "rfkill"),
+            )
+        except OSError:
+            rf_entries = []
+        for rf in rf_entries[:32]:
+            rf_type = (_read_small_text(rf / "type") or "unknown").lower()
+            soft_raw = _read_small_text(rf / "soft")
+            hard_raw = _read_small_text(rf / "hard")
+            radios.append(
+                {
+                    "index": rf.name,
+                    "type": rf_type,
+                    "soft_blocked": soft_raw == "1",
+                    "hard_blocked": hard_raw == "1",
+                }
+            )
+
+    rfkill_info = {
+        "present": bool(radios),
+        "radio_count": len(radios),
+        "hard_blocked_count": sum(1 for r in radios if r["hard_blocked"]),
+        "soft_blocked_count": sum(1 for r in radios if r["soft_blocked"]),
+        "radios": radios,
+    }
+
+    # 3. Thermal zones
+    thermal_zones: list[dict[str, Any]] = []
+    thermal_dir = sysfs_root / "class" / "thermal"
+    if thermal_dir.is_dir() and not thermal_dir.is_symlink():
+        try:
+            tz_entries = sorted(
+                (p for p in thermal_dir.iterdir() if re.fullmatch(r"thermal_zone[0-9]+", p.name)),
+                key=lambda p: _numeric_suffix_key(p.name, "thermal_zone"),
+            )
+        except OSError:
+            tz_entries = []
+        for tz in tz_entries[:32]:
+            tz_type = _read_small_text(tz / "type") or "unknown"
+            temp_raw = _read_small_text(tz / "temp")
+            temp_c: float | None = None
+            if temp_raw:
+                try:
+                    temp_c = round(int(temp_raw) / 1000.0, 1)
+                except ValueError:
+                    temp_c = None
+            thermal_zones.append(
+                {
+                    "zone": tz.name,
+                    "type": tz_type,
+                    "temp_c": temp_c,
+                }
+            )
+
+    thermal_info = {
+        "present": bool(thermal_zones),
+        "zone_count": len(thermal_zones),
+        "zones": thermal_zones,
+    }
+
+    # 4. Power supplies (desktops without batteries return has_battery=False cleanly)
+    supplies: list[dict[str, Any]] = []
+    ps_dir = sysfs_root / "class" / "power_supply"
+    ac_online: bool | None = None
+    battery_count = 0
+    if ps_dir.is_dir() and not ps_dir.is_symlink():
+        try:
+            ps_entries = sorted(ps_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            ps_entries = []
+        for ps in ps_entries[:32]:
+            if not ps.is_dir():
+                continue
+            ps_type = (_read_small_text(ps / "type") or "unknown").lower()
+            ps_status = (_read_small_text(ps / "status") or "").lower() or None
+            online_raw = _read_small_text(ps / "online")
+            online_val: bool | None = True if online_raw == "1" else (False if online_raw == "0" else None)
+            if ps_type == "battery":
+                battery_count += 1
+            elif ps_type in ("mains", "usb", "usb_pd", "usb_c") and online_val is not None:
+                ac_online = True if (ac_online is True or online_val) else False
+            supplies.append(
+                {
+                    "name": ps.name,
+                    "type": ps_type,
+                    "status": ps_status,
+                    "online": online_val,
+                }
+            )
+
+    power_supply_info = {
+        "present": bool(supplies),
+        "has_battery": battery_count > 0,
+        "battery_count": battery_count,
+        "ac_online": ac_online,
+        "supplies": supplies,
+    }
+
+    return {
+        "audio": audio_info,
+        "rfkill": rfkill_info,
+        "thermal": thermal_info,
+        "power_supply": power_supply_info,
+    }
 
 def inspect_dmesg_errors(
     *,
@@ -445,7 +636,7 @@ def inspect_dmesg_errors(
 
     missing_fw_errors = by_subsystem["firmware"]
     status = "pass"
-    if missing_fw_errors or any(by_subsystem[k] for k in ("gpu", "network", "bluetooth", "audio", "usb")):
+    if missing_fw_errors or any(by_subsystem[k] for k in ("gpu", "network", "bluetooth", "audio", "usb", "power_thermal")):
         status = "warn"
 
     return {
@@ -741,20 +932,26 @@ def run_system_check(
         dev_dir=dev_root,
     )
 
-    hwcheck_section = hw_report.get("hwcheck", {})
-    hwcheck_status = "pass" if hwcheck_section.get("overall") in ("pass", "ok", "ready") else (
-        "warn" if hwcheck_section.get("overall") == "warn" else "fail"
+    hw_sections = hw_report.get("sections") if isinstance(hw_report.get("sections"), dict) else hw_report
+    hwcheck_section = hw_sections.get("hwcheck", {}) if isinstance(hw_sections.get("hwcheck"), dict) else {}
+    hw_overall = str(hwcheck_section.get("preflight_status") or hwcheck_section.get("overall") or "unknown").lower()
+    hwcheck_status = "pass" if hw_overall in ("pass", "ok", "ready") else (
+        "warn" if hw_overall == "warn" else "fail"
     )
-    sleep_section = hw_report.get("sleep", {})
+    sleep_section = hw_sections.get("sleep", {}) if isinstance(hw_sections.get("sleep"), dict) else {}
     sleep_status = "pass" if sleep_section.get("status") == "ready" else "warn"
-    display_section = hw_report.get("display", {})
+    display_section = hw_sections.get("display", {}) if isinstance(hw_sections.get("display"), dict) else {}
     display_status = "pass" if isinstance(display_section, dict) and display_section else "warn"
 
-    # 2. PCI/USB modules & firmware
+    # 2. PCI/USB modules & firmware + bare-metal peripherals (audio, rfkill, thermal, power)
     mod_fw = inspect_modules_and_firmware(
         sysfs_root=sysfs_root,
         proc_root=proc_root,
         firmware_root=firmware_root,
+    )
+    peripherals = inspect_peripherals(
+        sysfs_root=sysfs_root,
+        dev_root=dev_root,
     )
 
     # 3. dmesg errors
@@ -791,7 +988,7 @@ def run_system_check(
         },
         "hw_preflight": {
             "status": hwcheck_status,
-            "summary": f"wcos-hwcheck overall={hwcheck_section.get('overall', 'unknown')}",
+            "summary": f"wcos-hwcheck overall={hw_overall}",
         },
         "display_caps": {
             "status": display_status,
@@ -862,6 +1059,7 @@ def run_system_check(
         "details": {
             "hw_report": hw_report,
             "modules_and_firmware": mod_fw,
+            "peripherals": peripherals,
             "dmesg_errors": dmesg_info,
             "compat": compat_res,
             "security": security_res,
