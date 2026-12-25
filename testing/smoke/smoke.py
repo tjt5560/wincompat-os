@@ -116,10 +116,16 @@ def _assert_safe_path(path, *, label="path", allow_missing=False, expect_dir=Fal
     cur = pathlib.Path(abs_p.anchor) if abs_p.anchor else pathlib.Path("/")
     for part in abs_p.parts[1:-1]:
         cur = cur / part
-        if cur.is_symlink():
+        try:
+            anc_st = os.lstat(cur)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(anc_st.st_mode):
             if str(cur) in _USR_MERGE_SYMLINKS:
                 continue
             raise ValueError(f"{label}: symlinked ancestor is forbidden: {cur}")
+        if stat.S_ISFIFO(anc_st.st_mode) or stat.S_ISSOCK(anc_st.st_mode) or stat.S_ISBLK(anc_st.st_mode) or stat.S_ISCHR(anc_st.st_mode):
+            raise ValueError(f"{label}: special-file ancestor is forbidden: {cur}")
     try:
         st = os.lstat(abs_p)
     except FileNotFoundError:
@@ -145,7 +151,7 @@ def _assert_safe_path(path, *, label="path", allow_missing=False, expect_dir=Fal
 
 def _read_regular_bytes(path, max_bytes: int, *, label="file") -> bytes:
     p = _assert_safe_path(path, label=label, expect_file=True)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(p), flags)
     try:
         st = os.fstat(fd)
@@ -877,6 +883,7 @@ def set_latest(root, run_id, link="latest"):
 
 
 def main():
+    os.umask(0o077)
     ap = argparse.ArgumentParser()
     ap.add_argument("--tags", default="fast")
     ap.add_argument("--exclude-tags", default="", metavar="TAG,...",

@@ -68,7 +68,7 @@ def _has_control_chars(raw: str) -> bool:
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
+    if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
         raise ValueError(f"{label}: empty or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
     if ".." in path.parts:
@@ -76,11 +76,15 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
-    for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {node}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: refusing special file {node}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -1023,6 +1027,7 @@ def parse_since(v):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Offline smoke trend and flake report (stdlib only).")
     ap.add_argument("--results-dir", default="testing/results")
     ap.add_argument("--recent", type=non_negative_int, default=20,

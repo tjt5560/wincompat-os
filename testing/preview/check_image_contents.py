@@ -60,7 +60,7 @@ def _has_control_chars(value: str) -> bool:
 
 
 def _assert_safe_raw_path(raw: str, label: str = "path") -> pathlib.Path:
-    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+    if not isinstance(raw, str) or not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise CheckError(f"{label}: empty, NUL, or control-character path")
     return _assert_safe_path(pathlib.Path(raw), label=label)
 
@@ -81,18 +81,22 @@ def _validate_commit_ref(ref: str) -> str:
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = str(path)
-    if not raw or "\x00" in raw or _has_control_chars(raw):
+    if not raw or not raw.strip() or "\x00" in raw or _has_control_chars(raw):
         raise CheckError(f"{label}: empty, NUL, or control-character path")
     if ".." in path.parts:
         raise CheckError(f"{label}: refusing parent traversal in {path}")
     if _is_forbidden_sys_path(raw):
         raise CheckError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    if cur.is_symlink():
-        raise CheckError(f"{label}: refusing symlink {path}")
-    for anc in cur.parents:
-        if anc.is_symlink():
-            raise CheckError(f"{label}: refusing symlinked ancestor {anc}")
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise CheckError(f"{label}: refusing symlink {node}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise CheckError(f"{label}: refusing special file {node}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise CheckError(f"{label}: refusing resolved system path {resolved}")
@@ -434,6 +438,7 @@ def check_target(target, repo, override=None):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Check preview image contents against the manifest's commit")
     ap.add_argument("targets", nargs="+")
     ap.add_argument("--repo", default=str(ROOT))

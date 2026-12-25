@@ -54,8 +54,8 @@ def _is_forbidden_sys_path(raw: str) -> bool:
 
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label}: empty, whitespace, NUL, or control-character path refused")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: '..' traversal refused ({raw!r})")
@@ -65,11 +65,15 @@ def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
         if _is_forbidden_sys_path(cand):
             raise ValueError(f"{label}: /dev, /proc, and /sys paths are refused ({raw!r})")
     cur = p if p.is_absolute() else (pathlib.Path.cwd() / p)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: symlink refused ({raw!r})")
-    for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: symlinked ancestor directory refused ({anc})")
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: symlink refused ({node})")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"{label}: special file refused ({node})")
     return p
 
 
@@ -82,6 +86,7 @@ def _read_text(path):
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(p), flags)
@@ -326,11 +331,12 @@ def evaluate_box_dir(box_dir):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Evaluate Phase 3 sign-off run artifacts (Exits 1-5).")
     group = ap.add_mutually_exclusive_group(required=True)
-    group.add_argument("--ref-dir", type=pathlib.Path, help="desktop_reference.sh output directory")
-    group.add_argument("--box-dir", type=pathlib.Path, help="box-side Phase 3 run directory")
-    ap.add_argument("--network-log", type=pathlib.Path, help="optional network_quiet.log path for --ref-dir")
+    group.add_argument("--ref-dir", type=str, help="desktop_reference.sh output directory")
+    group.add_argument("--box-dir", type=str, help="box-side Phase 3 run directory")
+    ap.add_argument("--network-log", type=str, help="optional network_quiet.log path for --ref-dir")
     ap.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     args = ap.parse_args(argv)
 

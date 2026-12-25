@@ -288,7 +288,7 @@ class TestInstallerRepartAndAllowlistContract(unittest.TestCase):
             real_json.write_text("{}", encoding="utf-8")
             link_json = Path(tmpdir) / "link_fixture.json"
             link_json.symlink_to(real_json)
-            with self.assertRaises(ip.InstallPlanError):
+            with self.assertRaises((ip.InstallPlanError, rv.UnsafeTargetError)):
                 ip.load_disk_fixture_json(link_json)
 
         required_bytes = 24 * 1024**3
