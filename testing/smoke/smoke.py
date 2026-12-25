@@ -948,8 +948,15 @@ def main():
             print(f"smoke: refusing to run as root (uid={uid}, euid={euid}) with --require-non-root",
                   file=sys.stderr)
             return 2
+    if a.only and not tests and not importing:
+        print(f"smoke: ERROR: --only {a.only!r} matched 0 tests in {a.suite}", file=sys.stderr)
+        return 2
     results_root = pathlib.Path(a.results_dir).resolve()
-    run_id, outdir = new_run_dir(results_root, label)
+    try:
+        run_id, outdir = new_run_dir(results_root, label)
+    except OSError as e:
+        print(f"smoke: ERROR: cannot create results directory under {results_root}: {e}", file=sys.stderr)
+        return 2
     started = datetime.datetime.now().astimezone()
     results, warnings = [], []
     if importing:
