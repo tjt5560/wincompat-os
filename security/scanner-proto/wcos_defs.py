@@ -17,12 +17,37 @@ or failing binary, or any disagreement, rejects the update (codes verifier_unava
 import argparse
 import json
 import os
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import definitions as d  # noqa: E402
 
 DEFAULT_KEYS = "/usr/lib/wcos/security/keys"  # read-only, verified /usr (moved from /etc, Dec 15, 2026)
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _check_safe_path(path: str, label: str = "path") -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise d.DefinitionsError("invalid_path", f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise d.DefinitionsError("invalid_path", f"refusing '..' traversal in {label}: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise d.DefinitionsError("invalid_path", f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise d.DefinitionsError("invalid_path", f"refusing symlink component in {label}: {cur}")
+    return absp
 
 
 def main(argv=None) -> int:
@@ -44,17 +69,23 @@ def main(argv=None) -> int:
                            help="absolute path of wcos-verify; both verifiers must accept (fail closed)")
     a = ap.parse_args(argv)
     try:
-        keys = d.load_keys(a.keys)
+        keys_dir = _check_safe_path(a.keys, "--keys")
+        keys = d.load_keys(keys_dir)
         if a.cmd == "verify":
-            m = d.verify_set(a.source, keys)
+            source_dir = _check_safe_path(a.source, "--source")
+            m = d.verify_set(source_dir, keys)
             out = {"valid": True, "sequence": m["sequence"], "version": m["version"], "expires": m["expires"],
                    "files": len(m["files"])}
         else:
+            store_dir = _check_safe_path(a.store, "--store")
             rv = getattr(a, "rust_verifier", None)
-            store = d.DefinitionStore(a.store, keys, health_check=d.engine_health_check if getattr(a, "health_check", False) else None,
-                                      rust_verifier=d.RustVerifier(rv, a.keys) if rv is not None else None)
+            if rv is not None:
+                rv = _check_safe_path(rv, "--rust-verifier")
+            store = d.DefinitionStore(store_dir, keys, health_check=d.engine_health_check if getattr(a, "health_check", False) else None,
+                                      rust_verifier=d.RustVerifier(rv, keys_dir) if rv is not None else None)
             if a.cmd == "apply":
-                out = store.apply(a.source)
+                source_dir = _check_safe_path(a.source, "--source")
+                out = store.apply(source_dir)
             elif a.cmd == "rollback":
                 out = store.rollback("manual")
             else:
@@ -66,7 +97,7 @@ def main(argv=None) -> int:
         print(f"wcos-defs: io: {e.strerror or e}", file=sys.stderr)
         return 2
     if a.json:
-        print(json.dumps(out, indent=2, sort_keys=True))
+        print(json.dumps(out, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(" ".join(f"{k}={v}" for k, v in out.items() if not isinstance(v, (dict, list))))
     return 0

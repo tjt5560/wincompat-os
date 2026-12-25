@@ -15,9 +15,54 @@
 #   wcos-update-check.path wcos-update-install.path
 set -euo pipefail
 
+_cleanup() { :; }
+trap _cleanup EXIT INT TERM
+
+_reject_unsafe_path() {
+  local p="$1" label="${2:-path}"
+  if [ -z "$p" ]; then
+    echo "install-extras: empty $label" >&2
+    exit 2
+  fi
+  case "/$p/" in
+    */../*) echo "install-extras: refusing '..' traversal in $label: $p" >&2; exit 2 ;;
+  esac
+  local norm
+  norm="$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"
+  for cand in "$p" "$norm"; do
+    case "$cand" in
+      /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+        echo "install-extras: refusing system path in $label: $cand" >&2
+        exit 2
+        ;;
+    esac
+  done
+  if [ -L "$p" ] || [ -p "$p" ]; then
+    echo "install-extras: refusing symlink or FIFO in $label: $p" >&2
+    exit 2
+  fi
+  local cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    cur="$(dirname -- "$cur")"
+    if [ -L "$cur" ]; then
+      echo "install-extras: refusing symlinked ancestor in $label: $cur" >&2
+      exit 2
+    fi
+  done
+}
+
 SP="$(cd "$(dirname "$0")" && pwd)"
-D="${1:?usage: install-extras.sh ROOTFS_DIR [--with-open-gate]}"
+if [ "$#" -lt 1 ]; then
+  echo "usage: install-extras.sh ROOTFS_DIR [--with-open-gate]" >&2
+  exit 2
+fi
+D="$1"
 shift
+_reject_unsafe_path "$D" "ROOTFS_DIR"
+if [ -e "$D" ] && [ ! -d "$D" ]; then
+  echo "install-extras: ROOTFS_DIR is not a directory: $D" >&2
+  exit 2
+fi
 WITH_GATE=0
 for arg in "$@"; do
   case "$arg" in
@@ -42,12 +87,45 @@ fi
 
 miss=0
 for p in "${need[@]}"; do
-  [ -f "$p" ] || { echo "install-extras: missing $p" >&2; miss=1; }
+  if [ -L "$p" ] || [ -p "$p" ] || [ ! -f "$p" ]; then
+    echo "install-extras: missing or unsafe source file $p" >&2
+    miss=1
+  fi
 done
 [ "$miss" = 0 ] || exit 1
 
 if [ "$WITH_GATE" = 1 ]; then
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d.get("enabled") is False, "open-gate.json must ship disabled"' "$SP/dbus/open-gate.json"
+  python3 - "$SP/dbus/open-gate.json" <<'PYEOF'
+import json, os, stat, sys
+p = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+fd = os.open(p, flags)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+        raise ValueError("open-gate.json must be a small regular file")
+    with os.fdopen(fd, "rb") as fh:
+        raw = fh.read(65537)
+except Exception:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    raise
+if len(raw) > 65536:
+    raise ValueError("open-gate.json exceeds 64 KiB")
+def no_dups(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key: {k!r}")
+        out[k] = v
+    return out
+def no_const(tok):
+    raise ValueError(f"non-finite JSON constant: {tok!r}")
+d = json.loads(raw.decode("utf-8"), object_pairs_hook=no_dups, parse_constant=no_const)
+assert isinstance(d, dict) and d.get("enabled") is False, "open-gate.json must ship disabled"
+PYEOF
 fi
 
 INSTALL=(install)

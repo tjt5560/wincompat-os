@@ -128,6 +128,8 @@ def build_filter(allowed=None, pid=None) -> bytes:
     nrs = sorted(set((ALLOWED if allowed is None else allowed).values())
                  - {IOCTL_NR} - set(SELF_SIGNAL_NRS.values()))
     pid = os.getpid() if pid is None else pid
+    if isinstance(pid, bool) or not isinstance(pid, int) or not (1 <= pid <= 0x7FFFFFFF):
+        raise ValueError(f"invalid pid for seccomp self-signal filter: {pid!r}")
     p = [(_LD_ABS, 0, 0, 4),
          (_JEQ, 1, 0, AUDIT_ARCH_X86_64),
          (_RET, 0, 0, SECCOMP_RET_KILL_PROCESS),
@@ -189,18 +191,45 @@ def _errname(e) -> str:
     return errno.errorcode.get(n, str(n)) if n else type(e).__name__
 
 
+_ALLOWED_PROC_WRITES = frozenset({
+    "/proc/self/setgroups",
+    "/proc/self/gid_map",
+    "/proc/self/uid_map",
+})
+
+
 def _read_file(path: str, limit: int = 4096) -> str:
+    if not isinstance(path, str) or not path or "\x00" in path or ".." in path.split("/"):
+        return ""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        return ""
+    cap = min(limit, 1 << 20)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
-        with open(path, "rb") as f:
-            return f.read(limit).decode("utf-8", "replace")
+        fd = os.open(path, flags)
+    except OSError:
+        return ""
+    try:
+        with os.fdopen(fd, "rb") as f:
+            return f.read(cap).decode("utf-8", "replace")
     except OSError:
         return ""
 
 
 def _write_proc(path: str, text: str) -> None:
-    fd = os.open(path, os.O_WRONLY)
+    if path not in _ALLOWED_PROC_WRITES:
+        raise ValueError(f"refusing _write_proc target: {path!r}")
+    if not isinstance(text, str) or "\x00" in text:
+        raise ValueError("invalid _write_proc payload")
+    flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
     try:
-        os.write(fd, text.encode())
+        os.write(fd, text.encode("ascii"))
     finally:
         os.close(fd)
 
@@ -373,6 +402,16 @@ def apply(address_space_mb: int = 4096, cpu_seconds: int = 300, drop_uid: int = 
     of quietly running as whatever uid it happened to get. The diagnostics go into the returned status
     under "diag" and onto stderr (the broker logs them) when anything fails."""
     gid = drop_uid if drop_gid is None else drop_gid
+    for name, val, lo, hi in (
+        ("address_space_mb", address_space_mb, 1, 1 << 20),
+        ("cpu_seconds", cpu_seconds, 1, 86400 * 30),
+        ("drop_uid", drop_uid, 0, 0xFFFFFFFF),
+        ("drop_gid", gid, 0, 0xFFFFFFFF),
+    ):
+        if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+            raise SandboxError(f"invalid {name}: {val!r}")
+    if require_uid_drop and drop_uid == 0:
+        raise SandboxError("refusing drop_uid=0 when require_uid_drop is True")
     st = {"rlimits": False, "net_ns": False, "uid_dropped": False, "no_new_privs": False,
           "seccomp": False, "arch": platform.machine()}
     d = st["diag"] = {}

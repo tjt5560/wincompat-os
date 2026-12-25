@@ -216,12 +216,20 @@ class Config:
         elif k == "status_dir":
             if not v.startswith("/") or "\x00" in v:
                 raise ValueError("config key 'status_dir' must be an absolute path")
+            _check_safe_path(v, "status_dir")
         elif k == "gate_socket":
-            if v and (not v.startswith("/") or "\x00" in v):
-                raise ValueError("config key 'gate_socket' must be empty or an absolute path")
+            if v:
+                if not v.startswith("/") or "\x00" in v:
+                    raise ValueError("config key 'gate_socket' must be empty or an absolute path")
+                _check_safe_path(v, "gate_socket")
         elif k == "compiled_pack_dir":
-            if v and (not v.startswith("/") or "\x00" in v):
-                raise ValueError("config key 'compiled_pack_dir' must be empty or an absolute path")
+            if v:
+                if not v.startswith("/") or "\x00" in v:
+                    raise ValueError("config key 'compiled_pack_dir' must be empty or an absolute path")
+                _check_safe_path(v, "compiled_pack_dir")
+        elif k in ("defs_store_dir", "defs_keys_dir", "alerts_log_path"):
+            if v:
+                _check_safe_path(v, k)
         elif want is str:
             if "\x00" in v:
                 raise ValueError(f"config key {k!r} must not contain NUL bytes")
@@ -251,11 +259,36 @@ class Config:
 
     @classmethod
     def load(cls, path: str) -> "Config":
-        with open(path, "rb") as f:
-            return cls.parse(f.read())
+        return read_config(path)
 
 
 CONFIG_MAX = 64 << 10
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+_DEFS_HASH_FILE_CAP = 32 << 20
+
+
+def _check_safe_path(path: str, label: str = "path", *, check_final_symlink: bool = False) -> str:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in path.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {path}")
+    absp = os.path.abspath(path)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    check_parts = parts if check_final_symlink else parts[:-1]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in check_parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return absp
 
 
 def _reject_constant(token: str):
@@ -275,7 +308,8 @@ def read_config(path: str) -> "Config":
     """Read and validate a broker config for a SIGHUP reload (Dec 16, 2026). Stricter than a plain open:
     regular file only (a FIFO or device is refused, never waited on), at most CONFIG_MAX bytes, UTF-8,
     no duplicate keys. Any problem raises; the caller then keeps the running config."""
-    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    safe = _check_safe_path(path, "config", check_final_symlink=True)
+    fd = os.open(safe, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -296,11 +330,23 @@ def read_config(path: str) -> "Config":
 def compute_defs_version(rules, hashes) -> str:
     """Stable id of the loaded definitions: a digest over the rule and hash files."""
     h = hashlib.sha256()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK | os.O_CLOEXEC
     for p in list(rules or [ws.DEFAULT_RULES]) + [hashes or ws.DEFAULT_HASHES]:
         try:
-            with open(p, "rb") as f:
-                h.update(os.path.basename(p).encode() + b"\0" + f.read() + b"\0")
-        except OSError:
+            safe = _check_safe_path(str(p), "defs_file", check_final_symlink=True)
+            fd = os.open(safe, flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > _DEFS_HASH_FILE_CAP:
+                    h.update(b"missing\0")
+                    continue
+                with os.fdopen(fd, "rb") as f:
+                    fd = -1
+                    h.update(os.path.basename(safe).encode() + b"\0" + f.read(_DEFS_HASH_FILE_CAP) + b"\0")
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        except (OSError, ValueError):
             h.update(b"missing\0")
     return "local-" + h.hexdigest()[:16]
 
@@ -2369,6 +2415,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if not HAVE_DBUS:
         print("wcos-dbus: python3-dbus-next is not installed", file=sys.stderr)
+        return 2
+    if a.address is not None and (not a.address or any(ord(ch) < 32 for ch in a.address)):
+        print("wcos-dbus: bad config: invalid --address", file=sys.stderr)
         return 2
     try:
         cfg = Config.load(a.config) if a.config else Config()
