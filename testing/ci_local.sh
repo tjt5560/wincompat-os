@@ -25,15 +25,17 @@
 # Exit: 0 all selected jobs passed | 1 a job failed | 2 usage / environment error | 3 incomplete
 # (nothing failed but at least one job was skipped, so the result is NOT a full pass).
 set -uo pipefail
+IFS=$'\n\t'
+umask 077
 
-JOB=all; ALLOW_QEMU=0; REBUILD=0; KEEP=0; BASE=""
+JOB=all; ALLOW_QEMU=0; REBUILD=0; KEEP=0; BASE=""; BASE_SET=0
 usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --job) [ $# -ge 2 ] || { echo "ci-local: --job needs a value" >&2; exit 2; }; JOB=$2; shift ;;
     --job=*) JOB=${1#--job=} ;;
-    --base) [ $# -ge 2 ] || { echo "ci-local: --base needs a value" >&2; exit 2; }; BASE=$2; shift ;;
-    --base=*) BASE=${1#--base=} ;;
+    --base) [ $# -ge 2 ] || { echo "ci-local: --base needs a value" >&2; exit 2; }; BASE=$2; BASE_SET=1; shift ;;
+    --base=*) BASE=${1#--base=}; BASE_SET=1 ;;
     --allow-qemu) ALLOW_QEMU=1 ;;
     --rebuild-kernel) REBUILD=1 ;;
     --keep-worktree) KEEP=1 ;;
@@ -44,10 +46,53 @@ while [ $# -gt 0 ]; do
 done
 case "$JOB" in build-test|change-gate|tsan|fuzz|boot|all) ;; *) echo "ci-local: --job must be build-test, change-gate, tsan, fuzz, boot or all (got '$JOB')" >&2; exit 2 ;; esac
 
+_ci_reject_unsafe_path() {
+  local label="$1" p="$2" cur=""
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
+    echo "ci-local: $label must not be empty" >&2; exit 2
+  fi
+  case "$p" in
+    *[[:cntrl:]]*) echo "ci-local: $label contains control characters" >&2; exit 2 ;;
+    ..|../*|*/..|*/../*) echo "ci-local: $label refuses parent traversal: $p" >&2; exit 2 ;;
+    /dev|/dev/*|/proc|/proc/*|/sys|/sys/*) echo "ci-local: $label refuses system path: $p" >&2; exit 2 ;;
+  esac
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "ci-local: $label refuses symlink or special file: $p" >&2; exit 2
+  fi
+  cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
+      echo "ci-local: $label refuses symlinked or special ancestor: $cur" >&2; exit 2
+    fi
+    cur="$(dirname "$cur")"
+  done
+}
+
+if [ "$BASE_SET" -eq 1 ]; then
+  if [ -z "$BASE" ] || [ "${#BASE}" -gt 256 ]; then
+    echo "ci-local: invalid --base ref" >&2; exit 2
+  fi
+  case "$BASE" in
+    -*|*[[:cntrl:]]*|*[[:space:]]*|*../*|*/..*)
+      echo "ci-local: unsafe --base ref: $BASE" >&2; exit 2 ;;
+  esac
+fi
+
+if [ "${FUZZ_SECONDS+x}" = "x" ]; then
+  case "$FUZZ_SECONDS" in
+    ""|*[!0-9]*) echo "ci-local: FUZZ_SECONDS must be a positive integer (1..3600)" >&2; exit 2 ;;
+  esac
+  if [ "$FUZZ_SECONDS" -lt 1 ] || [ "$FUZZ_SECONDS" -gt 3600 ]; then
+    echo "ci-local: FUZZ_SECONDS out of range (1..3600): $FUZZ_SECONDS" >&2; exit 2
+  fi
+fi
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)" || { echo "ci-local: not inside a git repo" >&2; exit 2; }
+_ci_reject_unsafe_path "repo" "$REPO"
 ID="$(date +%Y%m%d-%H%M%S)-$(printf '%04x' $RANDOM)"
 OUT="$REPO/testing/results/ci-local/$ID"
+_ci_reject_unsafe_path "out" "$OUT"
 WT="$OUT/worktree"
 mkdir -p "$REPO/testing/results/ci-local"
 mkdir "$OUT" || { echo "ci-local: cannot create $OUT" >&2; exit 2; }
@@ -167,7 +212,7 @@ job_boot() {
     mkdir -p "$WT/kernel/boot/work"
     V=""; [ -f "$REPO/kernel/boot/work/VERSION" ] && V="$(cat "$REPO/kernel/boot/work/VERSION")"
     [ -n "$V" ] && [ -f "$REPO/kernel/boot/work/linux-$V.tar.xz" ] && ln -s "$REPO/kernel/boot/work/linux-$V.tar.xz" "$WT/kernel/boot/work/linux-$V.tar.xz"
-    run_step $j "build WCOS kernel" 3000 kernel/boot/build-kernel.sh $V \
+    run_step "$j" "build WCOS kernel" 3000 kernel/boot/build-kernel.sh ${V:+"$V"} \
       || { record_job $j fail $((SECONDS - t0)) "step 'build WCOS kernel' failed"; return; }
   else
     # Stand-in for the actions/cache hit: reuse the already-built images of the main tree.
@@ -176,7 +221,7 @@ job_boot() {
     rm -rf "$WT/kernel/boot/work"; ln -s "$REPO/kernel/boot/work" "$WT/kernel/boot/work"
   fi
   K=kernel/boot/work/bzImage-wcos
-  run_step $j "QEMU boot smoke test" 900 kernel/boot/boot-test.sh $K \
+  run_step "$j" "QEMU boot smoke test" 900 kernel/boot/boot-test.sh "$K" \
     || { record_job $j fail $((SECONDS - t0)) "step 'QEMU boot smoke test' failed"; return; }
   record_job $j pass $((SECONDS - t0)) ""
 }
@@ -218,7 +263,23 @@ summary = {"id": os.environ["ID"], "git_full": os.environ["SHA"], "tested": "cle
                     "rebuild_kernel": os.environ["REBUILD"] == "1"},
            "overall": overall, "jobs": jobs,
            "fixtures_rebuilt_bit_identical": (before == after) if before and after else None}
-(out / "ci-local-summary.json").write_text(json.dumps(summary, indent=2))
+import secrets, stat
+summary_path = out / "ci-local-summary.json"
+tmp_path = out / f".ci-local-summary-{os.getpid()}-{secrets.token_hex(8)}.tmp"
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+fd = os.open(str(tmp_path), flags, 0o600)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, summary_path)
+except Exception:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+    raise
 for j in jobs:
     why = f" - {j['reason']}" if j["reason"] else ""
     print(f"ci-local: {j['name']:<10} {j['status'].upper():<5} {j['seconds']}s{why}")
@@ -227,6 +288,6 @@ note = {"pass": "all selected jobs passed", "fail": "a job failed",
 print(f"ci-local: overall {overall.upper()} ({note})")
 print(f"ci-local: summary -> {(out / 'ci-local-summary.json')}")
 PY
-OVERALL="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['overall'])" "$OUT/ci-local-summary.json")"
+OVERALL="$(python3 -c "import json,os,stat,sys; fd=os.open(sys.argv[1], os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_CLOEXEC',0)|getattr(os,'O_NOCTTY',0)); st=os.fstat(fd); assert stat.S_ISREG(st.st_mode); raw=os.fdopen(fd,'r',encoding='utf-8').read(); print(json.loads(raw)['overall'])" "$OUT/ci-local-summary.json")"
 rm -f "$OUT/steps.tsv" "$OUT/jobs.tsv" "$OUT/fixtures.before" "$OUT/fixtures.after"
 case "$OVERALL" in pass) exit 0 ;; fail) exit 1 ;; *) exit 3 ;; esac
