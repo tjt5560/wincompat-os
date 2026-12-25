@@ -68,6 +68,44 @@ FORBIDDEN_ENV_KEYS = frozenset(
 )
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {raw}")
+    p = Path(os.path.abspath(raw))
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return p
+
+
+def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
 
 @dataclass(frozen=True)
 class SandboxPlan:
@@ -115,12 +153,9 @@ def sanitize_filename(name: str) -> str:
 
 def validate_target_file(target: Path, max_bytes: int = MAX_TARGET_BYTES) -> tuple[int, str]:
     """Fail-closed validation of target executable before staging; returns (size, sha256)."""
+    _assert_safe_path(target, label="target")
     raw_str = str(target)
-    if any(raw_str.startswith(p) for p in FORBIDDEN_TARGET_PREFIXES):
-        raise ValueError(f"forbidden target path: {target}")
-    if target.is_symlink():
-        raise ValueError(f"refusing symlinked target: {target}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(raw_str, flags)
     try:
         st = os.fstat(fd)
@@ -188,9 +223,8 @@ def stage_disposable_sandbox(
     enforce_prelaunch_scan_verdict(scan_verdict)
     size, sha256 = validate_target_file(target)
 
-    if stage_root.is_symlink():
-        raise ValueError(f"refusing symlinked stage_root: {stage_root}")
-    stage_root.mkdir(parents=True, exist_ok=True)
+    _assert_safe_path(stage_root, label="stage_root")
+    stage_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     session_id = f"sbx-{uuid.uuid4().hex[:12]}"
     stage_dir = stage_root / session_id
     stage_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -286,7 +320,7 @@ def stage_disposable_sandbox(
         created_unix=now,
     )
     meta_path = stage_dir / "plan.json"
-    fd = os.open(str(meta_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(str(meta_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
     try:
         os.write(fd, (json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8"))
         os.fsync(fd)
@@ -297,18 +331,20 @@ def stage_disposable_sandbox(
 
 def teardown_disposable_sandbox(stage_dir: Path, *, stage_root: Path) -> dict[str, Any]:
     """Zero-residue teardown with strict containment inside stage_root."""
+    _assert_safe_path(stage_root, label="stage_root")
+    _assert_safe_path(stage_dir, label="stage_dir")
     root_res = stage_root.resolve()
     target_res = stage_dir.resolve()
     if root_res == target_res or root_res not in target_res.parents:
         raise ValueError(f"refusing teardown outside stage_root: {stage_dir}")
-    if stage_dir.is_symlink():
-        raise ValueError(f"refusing symlinked stage_dir: {stage_dir}")
     if stage_dir.exists():
         # Restore owner rwx on read-only staged dirs/files so rmtree succeeds cleanly.
         for cur, dirs, files in os.walk(str(stage_dir), topdown=True):
             os.chmod(cur, 0o700)
             for d in dirs:
-                os.chmod(os.path.join(cur, d), 0o700)
+                dp = os.path.join(cur, d)
+                if not os.path.islink(dp):
+                    os.chmod(dp, 0o700)
             for f in files:
                 p = os.path.join(cur, f)
                 if not os.path.islink(p):

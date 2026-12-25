@@ -48,6 +48,44 @@ DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 PIN_RE = re.compile(r"^\d{6}$")
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {raw}")
+    p = Path(os.path.abspath(raw))
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return p
+
+
+def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
 
 def is_lan_only_address(addr: str) -> bool:
     """Return True only for non-wildcard local LAN addresses (RFC1918, link-local, IPv6 ULA)."""
@@ -150,8 +188,7 @@ def stage_incoming_transfer(
         raise ValueError("incoming payload exceeds max_file_bytes cap")
     safe_name = sanitize_drop_filename(filename)
 
-    if staging_root.is_symlink():
-        raise ValueError(f"refusing symlinked staging_root: {staging_root}")
+    _assert_safe_path(staging_root, label="staging_root")
     staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     tid = f"drop-{uuid.uuid4().hex[:12]}"
     pin = generate_sas_pin()
@@ -212,9 +249,11 @@ def accept_staged_transfer(
     if scan_verdict != "clean":
         _cleanup()
         raise PermissionError(f"transfer blocked by wcos_scan verdict: {scan_verdict!r}")
-    if dest_dir.is_symlink():
+    try:
+        _assert_safe_path(dest_dir, label="dest_dir")
+    except ValueError:
         _cleanup()
-        raise ValueError(f"refusing symlinked dest_dir: {dest_dir}")
+        raise
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     final_path = dest_dir / rec["filename"]
@@ -254,11 +293,10 @@ def accept_staged_transfer(
 
 
 def load_state(path: Path) -> dict[str, Any]:
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked state file: {path}")
+    _assert_safe_path(path, label="state_path")
     if not path.exists():
         return default_state()
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -267,16 +305,15 @@ def load_state(path: Path) -> dict[str, Any]:
         raw = os.read(fd, 1024 * 1024)
     finally:
         os.close(fd)
-    doc = json.loads(raw.decode("utf-8"))
-    if doc.get("schema") != SCHEMA_ID:
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject_constant)
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA_ID:
         raise ValueError("unexpected nearby drop schema")
     return doc
 
 
-def save_state_atomic(path: Path, state: dict[str, Any], mode: int = 0o640) -> None:
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+def save_state_atomic(path: Path, state: dict[str, Any], mode: int = 0o600) -> None:
+    _assert_safe_path(path, label="state_path")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-drop-", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)

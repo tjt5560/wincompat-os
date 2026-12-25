@@ -40,6 +40,44 @@ SCHEMA_VERSION = 1
 FORBIDDEN_GROUPS = frozenset({"root", "sudo", "wheel", "adm", "disk", "docker", "kvm", "libvirt", "shadow"})
 DEFAULT_GUEST_GROUPS = ("wcos-guest",)
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {raw}")
+    p = Path(os.path.abspath(raw))
+    cur = Path(p.anchor)
+    for part in p.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return p
+
+
+def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
 DEFAULT_GUEST_PERMISSIONS: dict[str, str] = {
     "microphone": "deny",
     "camera": "deny",
@@ -91,9 +129,8 @@ def create_guest_session(
     timestamp_unix: int | None = None,
 ) -> dict[str, Any]:
     """Provision an ephemeral, non-privileged 0700 guest home + profile JSON."""
-    if sessions_root.is_symlink():
-        raise ValueError(f"refusing symlinked sessions_root: {sessions_root}")
-    sessions_root.mkdir(parents=True, exist_ok=True)
+    _assert_safe_path(sessions_root, label="sessions_root")
+    sessions_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     session_id = f"guest-{uuid.uuid4().hex[:12]}"
     home_dir = sessions_root / session_id
     home_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -131,7 +168,7 @@ def create_guest_session(
         raise ValueError(f"invalid guest profile: {'; '.join(errs)}")
 
     profile_path = home_dir / ".wcos-guest-profile.json"
-    fd = os.open(str(profile_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(str(profile_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0), 0o600)
     try:
         os.write(fd, (json.dumps(profile, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         os.fsync(fd)
@@ -142,12 +179,12 @@ def create_guest_session(
 
 def reset_guest_session(home_dir: Path, *, sessions_root: Path) -> dict[str, Any]:
     """Wipe ephemeral guest session home with strict containment and verify zero residue."""
+    _assert_safe_path(sessions_root, label="sessions_root")
+    _assert_safe_path(home_dir, label="home_dir")
     root_res = sessions_root.resolve()
     target_res = home_dir.resolve()
     if root_res == target_res or root_res not in target_res.parents:
         raise ValueError(f"refusing guest reset outside sessions_root: {home_dir}")
-    if home_dir.is_symlink():
-        raise ValueError(f"refusing symlinked guest home_dir: {home_dir}")
     if home_dir.exists():
         for cur, dirs, files in os.walk(str(home_dir), topdown=True):
             os.chmod(cur, 0o700)
@@ -196,10 +233,21 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, indent=2, sort_keys=True))
         return 0 if res["zero_residue"] else 1
     if args.cmd == "validate":
-        if args.profile_path.is_symlink():
-            print("ERROR: refusing symlinked profile", file=sys.stderr)
+        try:
+            _assert_safe_path(args.profile_path, label="profile_path")
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            fd = os.open(str(args.profile_path), flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+                    raise ValueError("invalid guest profile file")
+                raw = os.read(fd, 1024 * 1024)
+            finally:
+                os.close(fd)
+            doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject_constant)
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
             return 1
-        doc = json.loads(args.profile_path.read_text(encoding="utf-8"))
         errs = validate_guest_profile(doc)
         if errs:
             for e in errs:
