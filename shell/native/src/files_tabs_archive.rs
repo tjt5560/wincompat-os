@@ -5,7 +5,7 @@
 //!
 //! Pure Rust, no GTK, no network, safe Rust only.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::json::{self, Value};
 use crate::text::clean_title;
@@ -14,6 +14,10 @@ use crate::text::clean_title;
 pub const MAX_TABS_PER_PANE: usize = 16;
 /// Maximum archive entries accepted from `wcos-archive-hook-v1`.
 pub const MAX_ARCHIVE_ENTRIES: usize = 4096;
+/// Maximum byte length of a single archive member path.
+pub const MAX_ARCHIVE_MEMBER_BYTES: usize = 1024;
+/// Maximum JSON payload size accepted from `archive_scan_hook.py` (4 MiB).
+pub const MAX_ARCHIVE_HOOK_JSON_BYTES: usize = 4 * 1024 * 1024;
 /// Canonical schema ID produced by `security/scanner-proto/archive_scan_hook.py`.
 pub const ARCHIVE_HOOK_SCHEMA: &str = "wcos-archive-hook-v1";
 /// Default installed path of the Security archive inspection/scan hook.
@@ -118,7 +122,7 @@ impl PaneState {
             return None;
         }
         let id = self.next_tab_id;
-        self.next_tab_id += 1;
+        self.next_tab_id = self.next_tab_id.saturating_add(1);
         self.tabs.push(FilesTab::folder(id, dir));
         self.active_tab = self.tabs.len() - 1;
         Some(id)
@@ -234,8 +238,12 @@ pub fn is_supported_archive(path: &Path) -> bool {
 
 /// Validate an archive member path, rejecting traversal, leading slashes, NUL, and drive prefixes.
 pub fn validate_archive_member(name: &str) -> Result<String, String> {
-    if name.is_empty() || name.contains('\0') {
-        return Err("archive member name is empty or contains NUL".into());
+    if name.is_empty()
+        || name.len() > MAX_ARCHIVE_MEMBER_BYTES
+        || name.contains('\0')
+        || name.chars().any(|c| c.is_control())
+    {
+        return Err("archive member name is empty, oversized, or contains control characters".into());
     }
     let norm = name.replace('\\', "/");
     if norm.starts_with('/') {
@@ -274,8 +282,16 @@ pub fn archive_inspect_argv(
     let arc_s = archive_path
         .to_str()
         .ok_or_else(|| "archive path must be valid UTF-8".to_string())?;
-    if hook_s.contains("..") || arc_s.contains("..") || hook_s.contains('\0') || arc_s.contains('\0') {
-        return Err("path traversal or NUL rejected".into());
+    if hook_s.contains('\0')
+        || arc_s.contains('\0')
+        || hook_s.chars().any(|c| c.is_control())
+        || arc_s.chars().any(|c| c.is_control())
+        || hook_s.starts_with('-')
+        || arc_s.starts_with('-')
+        || hook_script.components().any(|c| matches!(c, Component::ParentDir))
+        || archive_path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("path traversal, control char, or NUL rejected".into());
     }
     for (p, s) in [(hook_script, hook_s), (archive_path, arc_s)] {
         for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
@@ -286,6 +302,15 @@ pub fn archive_inspect_argv(
         if let Ok(meta) = std::fs::symlink_metadata(p) {
             if meta.file_type().is_symlink() {
                 return Err("symlink path rejected".into());
+            }
+        }
+        let mut cur = PathBuf::new();
+        for comp in p.components() {
+            cur.push(comp);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    return Err("symlink path rejected".into());
+                }
             }
         }
     }
@@ -323,6 +348,9 @@ fn obj_get<'a>(pairs: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
 
 /// Parse `wcos-archive-hook-v1` JSON strictly via `crate::json` (fail-closed).
 pub fn parse_archive_hook_json(raw: &str) -> Result<ArchiveListing, String> {
+    if raw.len() > MAX_ARCHIVE_HOOK_JSON_BYTES || raw.contains('\0') {
+        return Err("archive hook JSON oversized or contains NUL".into());
+    }
     let val = json::parse(raw).map_err(|e| format!("invalid archive hook JSON: {e}"))?;
     let Value::Obj(ref root) = val else {
         return Err("archive hook output must be a JSON object".into());
@@ -493,5 +521,17 @@ mod tests {
             evaluate_pre_extract_verdict("error", Path::new("/tmp/wcos-arc/a.txt"), &valid_hash),
             ArchiveExtractGate::Blocked { .. }
         ));
+    }
+
+    #[test]
+    fn rejects_control_chars_and_oversized_archive_inputs() {
+        assert!(validate_archive_member("docs/bad\x07file.txt").is_err());
+        assert!(validate_archive_member(&"a".repeat(MAX_ARCHIVE_MEMBER_BYTES + 1)).is_err());
+        assert!(archive_inspect_argv(
+            Path::new("/usr/libexec/wcos/archive_scan_hook.py"),
+            Path::new("/tmp/bad\x1b.zip"),
+        )
+        .is_err());
+        assert!(parse_archive_hook_json("{\"schema\":\"wcos-archive-hook-v1\"}\0").is_err());
     }
 }

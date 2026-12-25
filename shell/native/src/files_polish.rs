@@ -5,7 +5,25 @@
 //! Pure Rust, zero GTK, zero `unsafe`, zero network access.
 
 use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Maximum accepted clipboard URI payload size (256 KiB).
+pub const MAX_CLIPBOARD_URI_BYTES: usize = 256 * 1024;
+/// Maximum number of URIs decoded from a single clipboard payload.
+pub const MAX_CLIPBOARD_URIS: usize = 1000;
+
+fn has_symlink_ancestor(path: &Path) -> bool {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// Standard thumbnail dimensions (freedesktop spec).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +54,13 @@ pub fn sandboxed_thumbnailer_argv(
     }
     let src_s = src.to_str()?;
     let dst_s = dst.to_str()?;
-    if src_s.contains('\0') || dst_s.contains('\0') || src_s.starts_with('-') || dst_s.starts_with('-') {
+    if src_s.contains('\0')
+        || dst_s.contains('\0')
+        || src_s.chars().any(|c| c.is_control())
+        || dst_s.chars().any(|c| c.is_control())
+        || src_s.starts_with('-')
+        || dst_s.starts_with('-')
+    {
         return None;
     }
     for (p, s) in [(src, src_s), (dst, dst_s)] {
@@ -52,6 +76,9 @@ pub fn sandboxed_thumbnailer_argv(
             if meta.file_type().is_symlink() {
                 return None;
             }
+        }
+        if has_symlink_ancestor(p) {
+            return None;
         }
     }
     Some(vec![
@@ -203,8 +230,17 @@ fn percent_decode_file_uri(uri: &str) -> Option<PathBuf> {
         }
     }
     let s = String::from_utf8(decoded).ok()?;
-    let pb = PathBuf::from(s);
-    if !pb.is_absolute() {
+    if s.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let pb = PathBuf::from(&s);
+    if !pb.is_absolute()
+        || pb.components().any(|c| matches!(c, Component::ParentDir))
+        || matches!(s.as_str(), "/dev" | "/proc" | "/sys")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+    {
         return None;
     }
     Some(pb)
@@ -228,6 +264,9 @@ pub fn encode_gnome_copied_files(op: FileClipboardOp, paths: &[PathBuf]) -> Opti
 
 /// Decode `x-special/gnome-copied-files` payload back into `(FileClipboardOp, Vec<PathBuf>)`.
 pub fn decode_gnome_copied_files(payload: &str) -> Option<(FileClipboardOp, Vec<PathBuf>)> {
+    if payload.len() > MAX_CLIPBOARD_URI_BYTES || payload.contains('\0') {
+        return None;
+    }
     let mut lines = payload.lines().filter(|l| !l.trim().is_empty());
     let op = match lines.next()?.trim() {
         "copy" => FileClipboardOp::Copy,
@@ -236,6 +275,9 @@ pub fn decode_gnome_copied_files(payload: &str) -> Option<(FileClipboardOp, Vec<
     };
     let mut paths = Vec::new();
     for line in lines {
+        if paths.len() >= MAX_CLIPBOARD_URIS {
+            return None;
+        }
         paths.push(percent_decode_file_uri(line)?);
     }
     if paths.is_empty() {
@@ -259,11 +301,15 @@ pub fn encode_uri_list(paths: &[PathBuf]) -> Option<String> {
 
 /// Decode `text/uri-list`, ignoring `#` comments and rejecting non-`file://` schemes.
 pub fn decode_uri_list(payload: &str) -> Vec<PathBuf> {
+    if payload.len() > MAX_CLIPBOARD_URI_BYTES || payload.contains('\0') {
+        return Vec::new();
+    }
     payload
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(percent_decode_file_uri)
+        .take(MAX_CLIPBOARD_URIS)
         .collect()
 }
 
@@ -341,5 +387,18 @@ mod tests {
         assert_eq!(decode_uri_list(&uri_list), paths);
         // Non-local URIs and relative paths are rejected fail-closed.
         assert!(decode_gnome_copied_files("copy\nftp://example/file\n").is_none());
+    }
+
+    #[test]
+    fn rejects_traversal_system_uris_and_control_chars() {
+        assert!(decode_gnome_copied_files("copy\nfile:///tmp/../etc/passwd\n").is_none());
+        assert!(decode_gnome_copied_files("copy\nfile:///proc/self/environ\n").is_none());
+        assert!(decode_gnome_copied_files("copy\nfile:///tmp/bad%07name\n").is_none());
+        assert!(sandboxed_thumbnailer_argv(
+            Path::new("/tmp/bad\x1b.png"),
+            Path::new("/tmp/out.png"),
+            ThumbnailSize::Normal
+        )
+        .is_none());
     }
 }

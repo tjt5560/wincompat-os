@@ -6,8 +6,9 @@
 //! never executes target files, refuses symlinks for inline text reads, and wraps
 //! external previewers in a network-disabled `bwrap` sandbox.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::text;
@@ -19,6 +20,11 @@ pub const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
 pub const MAX_PREVIEW_LINES: usize = 400;
 /// Maximum archive entries listed in an instant preview.
 pub const MAX_ARCHIVE_ENTRIES: usize = 200;
+/// Maximum items tracked in a Quick Look selection list.
+pub const MAX_QUICK_LOOK_ITEMS: usize = 4096;
+const O_NOFOLLOW: i32 = 0o400000;
+const O_NONBLOCK: i32 = 0o004000;
+const O_CLOEXEC: i32 = 0o2000000;
 
 /// Supported instant-preview categories. Executables are always `Unsupported`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +97,7 @@ fn is_safe_preview_path(path: &Path) -> bool {
     let Some(s) = path.to_str() else {
         return false;
     };
-    if s.is_empty() || s.contains('\0') || s.starts_with('-') {
+    if s.is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) || s.starts_with('-') {
         return false;
     }
     if path
@@ -116,7 +122,14 @@ pub fn read_text_preview(path: &Path) -> Option<TextPreview> {
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
     }
-    let file = fs::File::open(path).ok()?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut buf = Vec::new();
     let mut limited = file.take((MAX_TEXT_PREVIEW_BYTES + 1) as u64);
     limited.read_to_end(&mut buf).ok()?;
@@ -151,7 +164,7 @@ pub fn sandboxed_previewer_argv(kind: PreviewKind, file_path: &Path) -> Option<V
         return None;
     }
     let path_str = file_path.to_str()?;
-    if path_str.contains('\0') || path_str.starts_with('-') {
+    if path_str.contains('\0') || path_str.chars().any(|c| c.is_control()) || path_str.starts_with('-') {
         return None;
     }
     if file_path
@@ -213,7 +226,8 @@ pub struct QuickLookState {
 }
 
 impl QuickLookState {
-    pub fn set_items(&mut self, items: Vec<PathBuf>, selected_index: usize) {
+    pub fn set_items(&mut self, mut items: Vec<PathBuf>, selected_index: usize) {
+        items.truncate(MAX_QUICK_LOOK_ITEMS);
         self.items = items;
         self.selected_index = if self.items.is_empty() {
             0
@@ -484,5 +498,17 @@ mod tests {
         assert!(read_text_preview(Path::new("/proc/self/cmdline")).is_none());
         assert!(read_text_preview(Path::new("/dev/null")).is_none());
         assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/tmp/../doc.pdf")).is_none());
+    }
+
+    #[test]
+    fn rejects_control_char_paths_and_caps_items() {
+        assert!(read_text_preview(Path::new("/tmp/bad\x07.txt")).is_none());
+        assert!(sandboxed_previewer_argv(PreviewKind::Pdf, Path::new("/tmp/bad\x1b.pdf")).is_none());
+        let mut st = QuickLookState::default();
+        let many: Vec<PathBuf> = (0..(MAX_QUICK_LOOK_ITEMS + 10))
+            .map(|i| PathBuf::from(format!("/tmp/f-{i}.txt")))
+            .collect();
+        st.set_items(many, 0);
+        assert_eq!(st.items.len(), MAX_QUICK_LOOK_ITEMS);
     }
 }

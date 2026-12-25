@@ -10,6 +10,8 @@ use crate::text::clean;
 
 /// Maximum accepted length of a custom search URL template.
 pub const MAX_CUSTOM_TEMPLATE_LEN: usize = 512;
+/// Maximum accepted byte length of a search query handed to `build_url`.
+pub const MAX_SEARCH_QUERY_BYTES: usize = 512;
 const MAX_QUERY_DISPLAY_CHARS: usize = 64;
 const HTTPS_SCHEME: &str = "https";
 const SCHEME_SEP: &str = "://";
@@ -122,7 +124,10 @@ pub fn parse_custom_template(raw: &str) -> Option<String> {
     let (host, port_ok) = match authority.split_once(':') {
         Some((h, port)) => (
             h,
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()),
+            !port.is_empty()
+                && port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|p| p >= 1),
         ),
         None => (authority, true),
     };
@@ -234,24 +239,29 @@ impl SearchProvider {
     #[allow(dead_code)]
     pub fn build_url(&self, query: &str) -> Option<String> {
         let q = query.trim();
-        if q.is_empty() {
+        if q.is_empty()
+            || q.len() > MAX_SEARCH_QUERY_BYTES
+            || q.contains('\0')
+            || q.chars().any(|c| c.is_control())
+        {
             return None;
         }
         let encoded = percent_encode_query(q);
-        match self {
-            SearchProvider::None => None,
+        let built = match self {
+            SearchProvider::None => return None,
             SearchProvider::Builtin(id) => {
                 let p = builtin_by_id(id)?;
-                Some(format!(
+                format!(
                     "{HTTPS_SCHEME}{SCHEME_SEP}{}{}{}",
                     p.host, p.path_query, encoded
-                ))
+                )
             }
             SearchProvider::Custom(tpl) => {
                 let replaced = tpl.replace("%s", &encoded);
-                Some(format!("{HTTPS_SCHEME}{SCHEME_SEP}{replaced}"))
+                format!("{HTTPS_SCHEME}{SCHEME_SEP}{replaced}")
             }
-        }
+        };
+        validate_web_url(&built).then_some(built)
     }
 }
 
@@ -270,7 +280,12 @@ pub fn validate_web_url(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once(SCHEME_SEP) else {
         return false;
     };
-    scheme.eq_ignore_ascii_case(HTTPS_SCHEME) && !rest.is_empty()
+    if !scheme.eq_ignore_ascii_case(HTTPS_SCHEME) || rest.is_empty() {
+        return false;
+    }
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    !authority.is_empty() && !authority.contains('@')
 }
 
 pub fn open_web_url(url: &str) -> bool {
@@ -396,5 +411,15 @@ mod tests {
         assert_eq!(c.to_setting_value(), "custom:example.org/q?s=%s");
         assert!(SearchProvider::parse_setting("unknown-engine").is_none());
         assert!(SearchProvider::parse_setting("custom:javascript:alert(%s)").is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_ports_userinfo_and_control_queries() {
+        assert!(parse_custom_template("example.org:0/search?q=%s").is_none());
+        assert!(parse_custom_template("example.org:99999/search?q=%s").is_none());
+        let ddg = SearchProvider::Builtin("ddg");
+        assert!(ddg.build_url("bad\x07query").is_none());
+        assert!(ddg.build_url(&"a".repeat(MAX_SEARCH_QUERY_BYTES + 1)).is_none());
+        assert!(!validate_web_url(&format!("{HTTPS_SCHEME}{SCHEME_SEP}user@example.org/")));
     }
 }
