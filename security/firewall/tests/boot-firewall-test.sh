@@ -30,7 +30,58 @@
 # plus "PHASE1-FIREWALL: summary ...". Exit 0 only if everything passed; 77 if the image, OVMF or QEMU is missing.
 # Environment: WCOS_FW_BOOT_TIMEOUT (seconds for the whole boot, default 600).
 # Never run while another QEMU job holds the slot.
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+if [ "$#" -ne 0 ]; then
+  echo "boot-firewall-test: unexpected arguments" >&2
+  exit 2
+fi
+_reject_unsafe_path() {
+  local p="$1" label="${2:-path}" allow_sys="${3:-0}"
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
+    echo "error: empty $label" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control characters in $label" >&2
+    exit 2
+  fi
+  case "/$p/" in
+    */../*) echo "error: refusing '..' traversal in $label" >&2; exit 2 ;;
+  esac
+  if [ "$allow_sys" != "1" ]; then
+    local norm cand
+    norm="$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"
+    for cand in "$p" "$norm"; do
+      case "$cand" in
+        /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+          echo "error: refusing virtual filesystem path in $label" >&2
+          exit 2
+          ;;
+      esac
+    done
+  fi
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing symlink or special file in $label" >&2
+    exit 2
+  fi
+  local cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    cur="$(dirname -- "$cur")"
+    if [ -L "$cur" ]; then
+      echo "error: refusing symlinked ancestor in $label" >&2
+      exit 2
+    fi
+  done
+}
+if [ "${WCOS_FW_BOOT_OUT+x}" = "x" ]; then _reject_unsafe_path "$WCOS_FW_BOOT_OUT" "WCOS_FW_BOOT_OUT"; fi
+if [ "${WCOS_FW_BOOT_TIMEOUT+x}" = "x" ]; then
+  if ! [[ "$WCOS_FW_BOOT_TIMEOUT" =~ ^[0-9]+$ ]] || [ "$WCOS_FW_BOOT_TIMEOUT" -lt 1 ] || [ "$WCOS_FW_BOOT_TIMEOUT" -gt 7200 ]; then
+    echo "boot-firewall-test: invalid WCOS_FW_BOOT_TIMEOUT (expected 1..7200)" >&2
+    exit 2
+  fi
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -45,7 +96,7 @@ skip() { echo "PHASE1-FIREWALL: SKIP $*"; exit 77; }
 command -v qemu-system-x86_64 >/dev/null || skip "qemu-system-x86_64 missing"
 [ -x "$BOOT" ] || skip "$BOOT missing"
 [ -d "$UNITS" ] || { echo "PHASE1-FIREWALL: FAIL payload $UNITS missing"; exit 1; }
-for t in python3 sha256sum; do command -v $t >/dev/null || skip "$t missing"; done
+for t in python3 sha256sum; do command -v "$t" >/dev/null || skip "$t missing"; done
 
 OUTDIR="${WCOS_FW_BOOT_OUT:-testing/results/phase1-boot-firewall-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$OUTDIR"
@@ -82,7 +133,7 @@ PY
 TCP_PID=$!
 for _ in $(seq 1 50); do [ -s "$TCPPORT_FILE" ] && break; sleep 0.1; done
 TCPPORT=$(cat "$TCPPORT_FILE" 2>/dev/null)
-trap 'kill "$TCP_PID" 2>/dev/null' EXIT
+trap 'kill "$TCP_PID" 2>/dev/null || true' EXIT INT TERM
 [ -n "$TCPPORT" ] || { echo "PHASE1-FIREWALL: FAIL host TCP listener did not start"; exit 1; }
 echo "PHASE1-FIREWALL: host TCP listener 127.0.0.1:$TCPPORT banner=$TCP_BANNER (guest reaches it as 10.0.2.2:$TCPPORT)"
 
@@ -132,16 +183,16 @@ PY
 PROBE_PID=$!
 
 START=$(date +%s)
+BOOT_RC=0
 QEMU_EXTRA="${QEMU_EXTRA:-} -netdev user,id=p1fw,hostfwd=tcp:127.0.0.1:$HPORT-:$GUEST_PORT -device virtio-net-pci,netdev=p1fw" \
-  timeout "${WCOS_FW_BOOT_TIMEOUT:-600}" "$BOOT" --extra-units "$PAYLOAD" > "$OUTDIR/boot-test.out" 2>&1
-BOOT_RC=$?
-wait "$PROBE_PID" 2>/dev/null
-kill "$TCP_PID" 2>/dev/null
+  timeout "${WCOS_FW_BOOT_TIMEOUT:-600}" "$BOOT" --extra-units "$PAYLOAD" > "$OUTDIR/boot-test.out" 2>&1 || BOOT_RC=$?
+wait "$PROBE_PID" 2>/dev/null || true
+kill "$TCP_PID" 2>/dev/null || true
 echo "PHASE1-FIREWALL: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
 
 CLEAN="$OUTDIR/serial.clean.log"
-tr -d '\r' < "$LOG" > "$CLEAN" 2>/dev/null
-grep -a "PHASE1-FW-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -80
+tr -d '\r' < "$LOG" > "$CLEAN" 2>/dev/null || true
+grep -a "PHASE1-FW-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -80 || true
 echo "PHASE1-FIREWALL: host probes: $(tr '\n' ';' < "$PROBES")"
 echo "PHASE1-FIREWALL: host TCP listener: $(tr '\n' ';' < "$TCPLOG")"
 
@@ -150,10 +201,10 @@ verdict() { echo "PHASE1-FIREWALL: $1"; }
 has() { grep -aq -- "$1" "$CLEAN"; }
 
 # ---- inbound
-IN_GUEST=$(grep -a "PHASE1-FW-GUEST: inbound dropped " "$CLEAN" | tail -n1 | sed 's/.*PHASE1-FW-GUEST: //')
-NPROBE=$(grep -ac . "$PROBES")
-NHIT=$(grep -ac "^CONNECTED banner=" "$PROBES")   # banner_hits: only the listener's banner proves the guest accepted
-NSLIRP=$(grep -ac "^SLIRP-ACCEPT" "$PROBES")        # slirp_accepts: host-side connects by QEMU user-net, expected
+IN_GUEST=$(grep -a "PHASE1-FW-GUEST: inbound dropped " "$CLEAN" | tail -n1 | sed 's/.*PHASE1-FW-GUEST: //' || true)
+NPROBE=$(grep -ac . "$PROBES") || true
+NHIT=$(grep -ac "^CONNECTED banner=" "$PROBES") || true   # banner_hits: only the listener's banner proves the guest accepted
+NSLIRP=$(grep -ac "^SLIRP-ACCEPT" "$PROBES") || true        # slirp_accepts: host-side connects by QEMU user-net, expected
 if echo "$IN_GUEST" | grep -q "^inbound dropped PASS" && [ "$NPROBE" -ge 1 ] && [ "$NHIT" -eq 0 ] && ! grep -aq "no-ready-marker" "$PROBES"; then
   verdict "inbound dropped PASS ($IN_GUEST; host probes=$NPROBE banner_hits=0 slirp_accepts=$NSLIRP (expected, host-side))"
 else
@@ -162,7 +213,7 @@ else
 fi
 
 # ---- outbound
-OUT_GUEST=$(grep -a "PHASE1-FW-GUEST: outbound ok " "$CLEAN" | tail -n1 | sed 's/.*PHASE1-FW-GUEST: //')
+OUT_GUEST=$(grep -a "PHASE1-FW-GUEST: outbound ok " "$CLEAN" | tail -n1 | sed 's/.*PHASE1-FW-GUEST: //' || true)
 OUT_DETAIL=$(echo "$OUT_GUEST" | sed 's/^outbound ok [A-Z]* //')
 if echo "$OUT_GUEST" | grep -q "^outbound ok PASS tcp 10\.0\.2\.2:$TCPPORT banner=ok" && grep -aq '^served ' "$TCPLOG"; then
   verdict "outbound ok PASS ($OUT_DETAIL)"

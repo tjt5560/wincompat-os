@@ -1,8 +1,56 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # Cheap offline checks for the Phase 1 exit 3 boot-firewall test. No QEMU, no root.
 #   security/firewall/tests/test_boot_firewall.sh   -> prints "test_boot_firewall: N passed, 0 failed"
-set -u
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+if [ "$#" -ne 0 ]; then
+  echo "test_boot_firewall: unexpected arguments" >&2
+  exit 2
+fi
+_reject_unsafe_path() {
+  local p="$1" label="${2:-path}" allow_sys="${3:-0}"
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
+    echo "error: empty $label" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control characters in $label" >&2
+    exit 2
+  fi
+  case "/$p/" in
+    */../*) echo "error: refusing '..' traversal in $label" >&2; exit 2 ;;
+  esac
+  if [ "$allow_sys" != "1" ]; then
+    local norm cand
+    norm="$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"
+    for cand in "$p" "$norm"; do
+      case "$cand" in
+        /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+          echo "error: refusing virtual filesystem path in $label" >&2
+          exit 2
+          ;;
+      esac
+    done
+  fi
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing symlink or special file in $label" >&2
+    exit 2
+  fi
+  local cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    cur="$(dirname -- "$cur")"
+    if [ -L "$cur" ]; then
+      echo "error: refusing symlinked ancestor in $label" >&2
+      exit 2
+    fi
+  done
+}
+if [ "${TMPDIR+x}" = "x" ]; then _reject_unsafe_path "$TMPDIR" "TMPDIR"; fi
+T=""; T2=""
+cleanup() { [ -n "$T" ] && rm -rf "$T" || true; [ -n "$T2" ] && rm -rf "$T2" || true; }
+trap cleanup EXIT INT TERM
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 HOST=$HERE/boot-firewall-test.sh
@@ -75,13 +123,13 @@ check "host TCP listener logs the served connection" "sleep 0.3; grep -q '^serve
 # guest outbound probe against a local banner server on 127.0.0.1 is not possible (it targets 10.0.2.2),
 # but a wrong/closed port must be reported as a banner error, never as banner=ok
 check "guest outbound probe reports a banner error for a closed port" "timeout 30 python3 -B $T/out.py 9 wcos-phase1-fw-tcp | grep -q 'tcp=banner=error:' && ! timeout 30 python3 -B $T/out.py 9 x | grep -q 'banner=ok'"
-pkill -f "tcplisten.py $T/tcpport" 2>/dev/null
+pkill -f "tcplisten.py $T/tcpport" 2>/dev/null || true
 # listener: answers on loopback and records the peer
 (timeout 8 python3 -B "$T/listen.py" 18099 "$T/acc.txt" >/dev/null 2>&1 &) 
 i=0; while [ $i -lt 20 ] && [ ! -e "$T/acc.txt.ready" ]; do sleep 0.2; i=$((i+1)); done
 check "listener answers on loopback" "python3 -c 'import socket; s=socket.create_connection((\"127.0.0.1\",18099),5); assert s.recv(20).startswith(b\"wcos-phase1-fw\")'"
 check "listener records the peer" "grep -q '^127.0.0.1:' $T/acc.txt"
-pkill -f "listen.py 18099" 2>/dev/null
+pkill -f "listen.py 18099" 2>/dev/null || true
 rm -rf "$T"
 
 # ---- slirp host-side accepts vs banner hits (Dec 15): the verdict field is banner_hits, not "connected"

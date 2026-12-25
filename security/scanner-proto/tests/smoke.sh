@@ -3,6 +3,51 @@
 # Smoke test for the security-suite prototype: unit tests + a visible EICAR demo scan.
 # The EICAR file is generated from split pieces inside a temp dir and removed afterwards.
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
+if [ "$#" -ne 0 ]; then
+  echo "smoke.sh: unexpected arguments" >&2
+  exit 2
+fi
+_reject_unsafe_path() {
+  local p="$1" label="${2:-path}" allow_sys="${3:-0}"
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
+    echo "error: empty $label" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control characters in $label" >&2
+    exit 2
+  fi
+  case "/$p/" in
+    */../*) echo "error: refusing '..' traversal in $label" >&2; exit 2 ;;
+  esac
+  if [ "$allow_sys" != "1" ]; then
+    local norm cand
+    norm="$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"
+    for cand in "$p" "$norm"; do
+      case "$cand" in
+        /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+          echo "error: refusing virtual filesystem path in $label" >&2
+          exit 2
+          ;;
+      esac
+    done
+  fi
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing symlink or special file in $label" >&2
+    exit 2
+  fi
+  local cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    cur="$(dirname -- "$cur")"
+    if [ -L "$cur" ]; then
+      echo "error: refusing symlinked ancestor in $label" >&2
+      exit 2
+    fi
+  done
+}
+if [ "${TMPDIR+x}" = "x" ]; then _reject_unsafe_path "$TMPDIR" "TMPDIR"; fi
 cd "$(dirname "$0")/.."
 # One unique marker per sub-suite, printed only if that sub-suite exited 0 (set -e).
 python3 tests/test_scanner.py && echo "scanner_unit OK"
@@ -55,9 +100,12 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/wcos-sec-smoke.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/scan"
 python3 - "$TMP/scan/eicar.com" <<'PY'
-import sys
+import os, sys
 pieces = (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}", b"$EICAR-STANDARD-", b"ANTIVIRUS-TEST-FILE!$H+H*")
-open(sys.argv[1], "wb").write(b"".join(pieces))
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+fd = os.open(sys.argv[1], flags, 0o600)
+with os.fdopen(fd, "wb") as fh:
+    fh.write(b"".join(pieces))
 PY
 echo "clean text" > "$TMP/scan/clean.txt"
 cp ../../compat/peloader/fixtures/bin/hello_min.exe "$TMP/scan/" 2>/dev/null || true

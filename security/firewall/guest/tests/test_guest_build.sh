@@ -3,7 +3,53 @@
 # No-QEMU fast self-test for the firewall guest probe (security/firewall/guest/). Never starts qemu-system and never
 # runs boot.sh: it runs gen.sh, build.sh (or reports the 77 path as a skip), preflight.sh with a fake pgrep, and
 # parse-result.sh on sample logs. Prints: "test_guest_build: N passed, 0 failed[, S skipped]"; exit 1 on any failure.
-set -u
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+if [ "$#" -ne 0 ]; then
+  echo "test_guest_build: unexpected arguments" >&2
+  exit 2
+fi
+_reject_unsafe_path() {
+  local p="$1" label="${2:-path}" allow_sys="${3:-0}"
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
+    echo "error: empty $label" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "error: refusing control characters in $label" >&2
+    exit 2
+  fi
+  case "/$p/" in
+    */../*) echo "error: refusing '..' traversal in $label" >&2; exit 2 ;;
+  esac
+  if [ "$allow_sys" != "1" ]; then
+    local norm cand
+    norm="$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"
+    for cand in "$p" "$norm"; do
+      case "$cand" in
+        /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+          echo "error: refusing virtual filesystem path in $label" >&2
+          exit 2
+          ;;
+      esac
+    done
+  fi
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: refusing symlink or special file in $label" >&2
+    exit 2
+  fi
+  local cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    cur="$(dirname -- "$cur")"
+    if [ -L "$cur" ]; then
+      echo "error: refusing symlinked ancestor in $label" >&2
+      exit 2
+    fi
+  done
+}
+if [ "${TMPDIR+x}" = "x" ]; then _reject_unsafe_path "$TMPDIR" "TMPDIR"; fi
+if [ "${WCOS_TEST_CGROUP_ROOT+x}" = "x" ]; then _reject_unsafe_path "$WCOS_TEST_CGROUP_ROOT" "WCOS_TEST_CGROUP_ROOT" 1; fi
 G=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/wcos-fw-guest-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
@@ -15,7 +61,7 @@ skip() { SKIP=$((SKIP+1)); echo "  skip $1"; }
 check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi; }
 
 # ---- gen.sh: rules generated from the repo's wcos_fw / fw_policy into the work dir
-bash "$G/gen.sh" >"$TMP/gen.out" 2>&1; rc=$?
+rc=0; bash "$G/gen.sh" >"$TMP/gen.out" 2>&1 || rc=$?
 if [ "$rc" -eq 0 ]; then ok "gen.sh exits 0"; else bad "gen.sh rc=$rc: $(tail -n 3 "$TMP/gen.out")"; fi
 R=$WCOS_FW_WORK/rules
 for n in allow deny denyunset bad wsallow wstest fallback; do check "rules/$n.nft generated and non-empty" test -s "$R/$n.nft"; done
@@ -66,7 +112,7 @@ PY
     # Functional probe (nft -c, nothing installed): control rule, then level-1 and level-2 'socket cgroupv2'
     # rules against dirs that exist, then the paths the checked rules use. Skip only if the probe for the
     # levels used fails while the control passes. WCOS_TEST_NFT_PROBE_FAIL forces probe failures in tests.
-    PROBE=$(python3 "$G/../tests/cgroup2_fs.py" --probe "$NFT" "$TMP"/checked/*.nft 2>/dev/null)
+    PROBE=$(python3 "$G/../tests/cgroup2_fs.py" --probe "$NFT" "$TMP"/checked/*.nft 2>/dev/null || true)
     PDEC=${PROBE%%$'\t'*}; PMSG=${PROBE#*$'\t'}
     NFTFAIL=0
     if [ "$PDEC" = skip ]; then skip "nft -c: $PMSG"
@@ -100,12 +146,12 @@ PY
 fi
 
 # ---- build.sh: bad stage -> 77; real build -> initramfs contents (or 77 -> skip)
-WCOS_FW_STAGE=$TMP/does-not-exist bash "$G/build.sh" >"$TMP/b1.out" 2>&1; rc=$?
+rc=0; WCOS_FW_STAGE=$TMP/does-not-exist bash "$G/build.sh" >"$TMP/b1.out" 2>&1 || rc=$?
 if [ "$rc" -eq 77 ]; then ok "build.sh with a missing WCOS_FW_STAGE exits 77 (skip)"; else bad "build.sh with a missing WCOS_FW_STAGE: rc=$rc, expected 77"; fi
 mkdir -p "$TMP/emptystage/bin"
-WCOS_FW_STAGE=$TMP/emptystage bash "$G/build.sh" >"$TMP/b2.out" 2>&1; rc=$?
+rc=0; WCOS_FW_STAGE=$TMP/emptystage bash "$G/build.sh" >"$TMP/b2.out" 2>&1 || rc=$?
 if [ "$rc" -eq 77 ]; then ok "build.sh with an incomplete WCOS_FW_STAGE exits 77 (skip)"; else bad "build.sh with an incomplete WCOS_FW_STAGE: rc=$rc, expected 77"; fi
-bash "$G/build.sh" >"$TMP/build.out" 2>&1; rc=$?
+rc=0; bash "$G/build.sh" >"$TMP/build.out" 2>&1 || rc=$?
 if [ "$rc" -eq 77 ]; then
   skip "build.sh exited 77 on this host: $(grep SKIP "$TMP/build.out" | head -n 1)"
 elif [ "$rc" -ne 0 ]; then
@@ -135,26 +181,26 @@ mkdir -p "$TMP/fakebin"
 printf '#!/bin/sh\necho "4242 qemu-system-x86_64 -machine q35"\nexit 0\n' > "$TMP/fakebin/pgrep"
 chmod +x "$TMP/fakebin/pgrep"
 : > "$TMP/fake-kernel"
-PATH=$TMP/fakebin:$PATH WCOS_KERNEL=$TMP/fake-kernel bash "$G/preflight.sh" >/dev/null 2>&1; rc=$?
+rc=0; PATH=$TMP/fakebin:$PATH WCOS_KERNEL=$TMP/fake-kernel bash "$G/preflight.sh" >/dev/null 2>&1 || rc=$?
 if [ "$rc" -eq 3 ]; then ok "preflight: pgrep output -> refuse, exit 3"; else bad "preflight: running qemu rc=$rc, expected 3"; fi
 printf '#!/bin/sh\nexit 0\n' > "$TMP/fakebin/pgrep"      # prints nothing
-PATH=$TMP/fakebin:$PATH WCOS_KERNEL=$TMP/no-such-kernel bash "$G/preflight.sh" >/dev/null 2>&1; rc=$?
+rc=0; PATH=$TMP/fakebin:$PATH WCOS_KERNEL=$TMP/no-such-kernel bash "$G/preflight.sh" >/dev/null 2>&1 || rc=$?
 if [ "$rc" -eq 77 ]; then ok "preflight: no qemu running but kernel missing -> exit 77"; else bad "preflight: missing kernel rc=$rc, expected 77"; fi
 printf '#!/bin/sh\nexit 0\n' > "$TMP/fakebin/pgrep"
 printf '#!/bin/sh\necho "1 qemu-system-x86_64"\nexit 1\n' > "$TMP/fakebin/pgrep"   # output with a nonzero exit still refuses
-PATH=$TMP/fakebin:$PATH WCOS_KERNEL=$TMP/fake-kernel bash "$G/preflight.sh" >/dev/null 2>&1; rc=$?
+rc=0; PATH=$TMP/fakebin:$PATH WCOS_KERNEL=$TMP/fake-kernel bash "$G/preflight.sh" >/dev/null 2>&1 || rc=$?
 if [ "$rc" -eq 3 ]; then ok "preflight: decides by pgrep output, not by its exit code (exit 3)"; else bad "preflight: output+rc1 rc=$rc, expected 3"; fi
 
 # ---- parse-result.sh on sample logs
 N=$(sed -n 's/^EXPECTED_PASSED=//p' "$G/common.sh")
 printf 'FWCHECK PASS x\r\nFWCHECK summary: %s passed, 0 failed, 0 skipped\r\nFWCHECK-DONE\r\n' "$N" > "$TMP/good.log"
-bash "$G/parse-result.sh" "$TMP/good.log" >/dev/null 2>&1; rc=$?; if [ "$rc" -eq 0 ]; then ok "parse-result: '$N passed, 0 failed' + FWCHECK-DONE -> exit 0"; else bad "parse-result good log rc=$rc"; fi
+rc=0; bash "$G/parse-result.sh" "$TMP/good.log" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 0 ]; then ok "parse-result: '$N passed, 0 failed' + FWCHECK-DONE -> exit 0"; else bad "parse-result good log rc=$rc"; fi
 printf 'FWCHECK summary: 40 passed, 2 failed, 0 skipped\nFWCHECK-DONE\n' > "$TMP/fail.log"
-bash "$G/parse-result.sh" "$TMP/fail.log" >/dev/null 2>&1; rc=$?; if [ "$rc" -eq 1 ]; then ok "parse-result: failures in the summary -> exit 1"; else bad "parse-result failing log rc=$rc"; fi
+rc=0; bash "$G/parse-result.sh" "$TMP/fail.log" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 1 ]; then ok "parse-result: failures in the summary -> exit 1"; else bad "parse-result failing log rc=$rc"; fi
 printf 'FWCHECK summary: %s passed, 0 failed, 0 skipped\n' "$N" > "$TMP/nodone.log"
-bash "$G/parse-result.sh" "$TMP/nodone.log" >/dev/null 2>&1; rc=$?; if [ "$rc" -eq 1 ]; then ok "parse-result: FWCHECK-DONE missing -> exit 1"; else bad "parse-result no-done log rc=$rc"; fi
+rc=0; bash "$G/parse-result.sh" "$TMP/nodone.log" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 1 ]; then ok "parse-result: FWCHECK-DONE missing -> exit 1"; else bad "parse-result no-done log rc=$rc"; fi
 printf 'Kernel panic - not syncing\n' > "$TMP/panic.log"
-bash "$G/parse-result.sh" "$TMP/panic.log" >/dev/null 2>&1; rc=$?; if [ "$rc" -eq 1 ]; then ok "parse-result: panic log without summary -> exit 1"; else bad "parse-result panic log rc=$rc"; fi
+rc=0; bash "$G/parse-result.sh" "$TMP/panic.log" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 1 ]; then ok "parse-result: panic log without summary -> exit 1"; else bad "parse-result panic log rc=$rc"; fi
 
-echo "test_guest_build: $PASS passed, $FAIL failed$([ "$SKIP" -gt 0 ] && echo ", $SKIP skipped")"
+echo "test_guest_build: $PASS passed, $FAIL failed$([ "$SKIP" -gt 0 ] && echo ", $SKIP skipped" || true)"
 [ "$FAIL" -eq 0 ]
