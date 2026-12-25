@@ -613,6 +613,11 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "security.event-consumer-guest-session-ipc-and-license-baremetal-strict-parity-contract",
         "shell.system-check-setup-migration-install-handoff-and-oobe-baremetal-strict-parity-contract",
         "testing.ci-and-smoke-fresh-checkout-parity-contract",
+        "kernel.live-persistence-file-history-display-caps-and-system-check-baremetal-strict-parity-contract",
+        "security.live-usb-offline-bundle-syscheck-and-center-baremetal-strict-parity-contract",
+        "testing.phases-privacy-and-preview-fresh-checkout-parity-contract",
+        "compat.profile-report-syscheck-triage-and-scan-baremetal-strict-parity-contract",
+        "shell.core-shell-modules-baremetal-strict-parity-contract",
     ),
 }
 

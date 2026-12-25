@@ -62,6 +62,10 @@ class BrokerInstall(unittest.TestCase):
 
 class InstallList(unittest.TestCase):
     def test_current_image_scripts_are_understood(self):
+        if not (ROOT / ".git").exists():
+            with self.assertRaises(cic.CheckError):
+                cic.expected_files(ROOT, "HEAD", "wine")
+            return
         wanted, _ = cic.expected_files(ROOT, "HEAD", "wine")
         for path in (f"{cic.BROKER_DIR}/wcos_dbus.py", f"{cic.BROKER_DIR}/wcos_scan.py", "/usr/bin/wcos-run",
                      "/usr/libexec/wcos/wcos_fw.py", "/usr/bin/wcos-hwcheck", "/etc/wcos/security/broker.json"):

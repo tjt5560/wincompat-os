@@ -57,6 +57,10 @@ class PrivacyLintTests(unittest.TestCase):
             text=True,
             check=False,
         )
+        if not (REPO_ROOT / ".git").exists():
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+            self.assertIn("not a git repository", (res.stdout + res.stderr).lower())
+            return
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("privacy-lint: 0 hits", res.stdout)
         self.assertIn("privacy-lint: OK", res.stdout)

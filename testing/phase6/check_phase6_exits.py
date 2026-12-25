@@ -166,12 +166,20 @@ def _list_tracked_source_files(repo_root: Path) -> list[Path]:
     )
     if cp.returncode == 0 and cp.stdout.strip():
         rel_paths = [ln.strip() for ln in cp.stdout.splitlines() if ln.strip()]
+    elif not (repo_root / ".git").exists():
+        skip_dirs = {".git", "vendor", "third_party", "target", "work", "build", "out", "results", "__pycache__"}
+        rel_paths = []
+        for dirpath, dirnames, filenames in os.walk(repo_root, followlinks=False):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in skip_dirs and not (Path(dirpath) / d).is_symlink()
+            )
+            for fname in sorted(filenames):
+                p = Path(dirpath) / fname
+                if not p.is_symlink():
+                    rel_paths.append(p.relative_to(repo_root).as_posix())
     else:
-        rel_paths = [
-            str(p.relative_to(repo_root))
-            for p in sorted(repo_root.rglob("*"))
-            if p.is_file() and not p.is_symlink() and ".git" not in p.parts
-        ]
+        raise RuntimeError(f"git ls-files failed: {cp.stderr.strip()}")
     out: list[Path] = []
     for rel in rel_paths:
         parts = Path(rel).parts

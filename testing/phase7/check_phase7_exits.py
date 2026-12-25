@@ -243,12 +243,27 @@ def check_repo_spdx(repo_root: Path) -> tuple[int, int, list[str]]:
         text=True,
         check=False,
     )
-    if proc.returncode != 0:
+    if proc.returncode == 0 and proc.stdout.strip():
+        rel_paths = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    elif not (repo_root / ".git").exists():
+        skip_dirs = {".git", "vendor", "third_party", "target", "work", "build", "out", "results", "__pycache__"}
+        rel_paths = []
+        for dirpath, dirnames, filenames in os.walk(repo_root, followlinks=False):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in skip_dirs and not (Path(dirpath) / d).is_symlink()
+            )
+            for fname in sorted(filenames):
+                p = Path(dirpath) / fname
+                if not p.is_symlink():
+                    rel_paths.append(p.relative_to(repo_root).as_posix())
+    else:
         raise RuntimeError(f"git ls-files failed: {proc.stderr.strip()}")
     covered = 0
     missing: list[str] = []
-    for rel in proc.stdout.splitlines():
-        if not rel or any(rel.startswith(pref) for pref in EXCLUDED_PREFIXES):
+    for rel in rel_paths:
+        parts = Path(rel).parts
+        if not rel or any(rel.startswith(pref) for pref in EXCLUDED_PREFIXES) or "vendor" in parts or "third_party" in parts:
             continue
         p = repo_root / rel
         if p.suffix not in SOURCE_EXTS or not p.is_file() or p.is_symlink():
