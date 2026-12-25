@@ -46,6 +46,7 @@ pub const REQUIRED_TLS_MIN_VERSION: &str = "TLSv1.3";
 pub const MAX_PHONE_LINK_JSON_BYTES: usize = 1024 * 1024;
 pub const MAX_PAIRED_DEVICES: usize = 32;
 pub const MAX_BIND_ADDR_BYTES: usize = 64;
+pub const MAX_PHONE_LINK_PATH_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneLinkCapability {
@@ -110,8 +111,14 @@ impl Default for PhoneLinkUiState {
 /// RFC1918 IPv4 (`10/8`, `172.16/12`, `192.168/16`), IPv4 link-local (`169.254/16`),
 /// IPv6 ULA (`fc00::/7`), or IPv6 link-local (`fe80::/10`).
 pub fn is_lan_only_bind_address(addr: &str) -> bool {
+    if addr.len() > MAX_BIND_ADDR_BYTES
+        || addr.contains('\0')
+        || addr.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
     let s = addr.trim();
-    if s.is_empty() || s.len() > MAX_BIND_ADDR_BYTES || s.chars().any(|c| c.is_control()) || s.contains('%') || s.contains('/') {
+    if s.is_empty() || s.contains('%') || s.contains('/') {
         return false;
     }
     if s.contains('.') && !s.contains(':') {
@@ -151,8 +158,16 @@ pub fn is_lan_only_bind_address(addr: &str) -> bool {
         let Ok(seg0) = u16::from_str_radix(first, 16) else {
             return false;
         };
-        if !s
-            .split(':')
+        let double_colons = s.matches("::").count();
+        if double_colons > 1 || s.contains(":::") {
+            return false;
+        }
+        let groups: Vec<&str> = s.split(':').collect();
+        if (double_colons == 0 && groups.len() != 8) || groups.len() > 8 {
+            return false;
+        }
+        if !groups
+            .iter()
             .all(|grp| grp.len() <= 4 && grp.chars().all(|c| c.is_ascii_hexdigit()))
         {
             return false;
@@ -165,8 +180,16 @@ pub fn is_lan_only_bind_address(addr: &str) -> bool {
 }
 
 fn is_safe_abs_local_path(p: &Path) -> bool {
+    if p.as_os_str().is_empty() || p.as_os_str().len() > MAX_PHONE_LINK_PATH_BYTES {
+        return false;
+    }
     let s = p.to_string_lossy();
-    if !p.is_absolute() || s.contains('\0') || s.chars().any(|c| c.is_control()) || s.starts_with('-') {
+    if s.trim().is_empty()
+        || !p.is_absolute()
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || s.starts_with('-')
+    {
         return false;
     }
     if p.components()
@@ -184,7 +207,7 @@ fn is_safe_abs_local_path(p: &Path) -> bool {
             break;
         }
         if let Ok(meta) = std::fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return false;
             }
         }
@@ -325,8 +348,8 @@ pub fn phone_link_unpair_argv(
 
 /// Strictly parse Security's `wcos-phone-link-v1` state JSON (fail-closed).
 pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String> {
-    if raw.len() > MAX_PHONE_LINK_JSON_BYTES || raw.contains('\0') {
-        return Err("phone link JSON exceeds maximum size".to_string());
+    if raw.trim().is_empty() || raw.len() > MAX_PHONE_LINK_JSON_BYTES || raw.contains('\0') {
+        return Err("phone link JSON is empty or exceeds maximum size".to_string());
     }
     let val = json::parse(raw).map_err(|_| "invalid phone link JSON".to_string())?;
     if obj_get(&val, "schema").and_then(val_str) != Some(PHONE_LINK_SCHEMA) {
@@ -355,7 +378,8 @@ pub fn parse_phone_link_state_json(raw: &str) -> Result<PhoneLinkUiState, String
     }
     let port = obj_get(&val, "port")
         .and_then(val_i64)
-        .and_then(|p| u16::try_from(p).ok());
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p > 0);
 
     let pending_pairing = obj_get(&val, "pending_pairing").and_then(|pp| {
         if matches!(pp, Value::Null) {
@@ -640,5 +664,12 @@ mod tests {
         assert!(!is_lan_only_bind_address("192.168.1.10\x07"));
         assert!(phone_link_status_argv("/usr/bin/phone_link.py\x07", Path::new("/tmp/s.json")).is_err());
         assert!(parse_phone_link_state_json("{\"schema\":\"wcos-phone-link-v1\"}\0").is_err());
+        assert!(parse_phone_link_state_json("   ").is_err());
+        assert!(!is_lan_only_bind_address("192.168.1.10\n"));
+        assert!(!is_lan_only_bind_address("fc00::1::2"));
+        assert!(!is_lan_only_bind_address("fc00:1:2:3:4:5:6:7:8"));
+        let huge = format!("/tmp/{}", "a".repeat(MAX_PHONE_LINK_PATH_BYTES + 1));
+        assert!(phone_link_status_argv(&huge, Path::new("/tmp/s.json")).is_err());
+        assert!(phone_link_status_argv("   ", Path::new("/tmp/s.json")).is_err());
     }
 }

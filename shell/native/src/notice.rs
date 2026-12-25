@@ -23,11 +23,20 @@ pub const MAX_NOTICE_ACTIONS: usize = 8;
 /// Maximum byte length of any sanitized notice title or body line.
 pub const MAX_NOTICE_TEXT_BYTES: usize = 512;
 
-/// Strip control characters / NUL and cap byte length for notice labels.
+/// Reject control characters and Unicode BiDi override/isolate spoof characters.
+fn is_unsafe_notice_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Strip control / BiDi-override characters and cap byte length for notice labels.
 pub fn sanitize_notice_text(s: &str) -> String {
     let mut out = String::new();
     for ch in s.chars() {
-        if ch.is_control() {
+        if is_unsafe_notice_char(ch) {
             continue;
         }
         if out.len() + ch.len_utf8() > MAX_NOTICE_TEXT_BYTES {
@@ -244,5 +253,17 @@ mod tests {
             actions: vec![],
         });
         assert_eq!(empty.title, "Notice");
+
+        let bidi = sanitize_notice_text("Safe\u{202E}txt.exe\u{2066}");
+        assert_eq!(bidi, "Safetxt.exe");
+        let huge = "x".repeat(MAX_NOTICE_TEXT_BYTES + 64);
+        assert_eq!(sanitize_notice_text(&huge).len(), MAX_NOTICE_TEXT_BYTES);
+        let blank = sanitize_card(&Card {
+            title: "   \t  ".into(),
+            lines: vec!["   ".into()],
+            actions: vec![],
+        });
+        assert_eq!(blank.title, "Notice");
+        assert!(blank.lines.is_empty());
     }
 }

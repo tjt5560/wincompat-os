@@ -49,6 +49,11 @@ pub const MAX_DEFAULT_PATH_CLICKS: u32 = 4;
 pub const MAX_FIRSTBOOT_FLAG_BYTES: usize = 32 * 1024;
 pub const SYSTEM_FIRSTBOOT_FLAG_PATH: &str = "/etc/wcos/firstboot_oobe.json";
 pub const FIRSTBOOT_ENV_VAR: &str = "WCOS_FIRSTBOOT_OOBE_PATH";
+pub const MAX_OOBE_PATH_BYTES: usize = 4096;
+const O_NOFOLLOW: i32 = 0x20000;
+const O_NONBLOCK: i32 = 0x800;
+const O_CLOEXEC: i32 = 0x80000;
+const O_NOCTTY: i32 = 0x100;
 
 /// First-boot privacy choices (ADR-0005 + installer M1 criteria 11-12).
 ///
@@ -209,25 +214,28 @@ pub fn resolve_firstboot_flag_path(shell_conf_path: &Path) -> PathBuf {
 /// Read and strictly validate `firstboot_oobe.json`. Fails closed (`None`) on missing,
 /// symlinked, oversized, malformed, or already-completed flags.
 fn has_symlink_ancestor(path: &Path) -> bool {
-    let mut cur = PathBuf::new();
-    for comp in path.components() {
-        cur.push(comp);
-        if let Ok(meta) = fs::symlink_metadata(&cur) {
-            if meta.file_type().is_symlink() {
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return true;
             }
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return true;
         }
     }
     false
 }
 
 fn read_regular_bounded(path: &Path, max_bytes: usize) -> Option<String> {
-    const O_NOFOLLOW: i32 = 0x20000;
-    const O_NONBLOCK: i32 = 0x800;
-    const O_CLOEXEC: i32 = 0x80000;
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
@@ -245,7 +253,7 @@ fn read_regular_bounded(path: &Path, max_bytes: usize) -> Option<String> {
 }
 
 fn is_forbidden_oobe_path(path: &Path) -> bool {
-    if path.as_os_str().is_empty() {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_OOBE_PATH_BYTES {
         return true;
     }
     if path
@@ -255,7 +263,7 @@ fn is_forbidden_oobe_path(path: &Path) -> bool {
         return true;
     }
     let s = path.to_string_lossy();
-    if s.chars().any(|c| c.is_control()) {
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return true;
     }
     if s == "/dev"
@@ -407,12 +415,20 @@ pub fn mark_firstboot_completed(flag_path: &Path, outcome: &OobeOutcome) -> io::
         .write(true)
         .create_new(true)
         .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
         .open(&tmp_path)?;
-    f.write_all(payload.as_bytes())?;
-    f.sync_all()?;
+    if let Err(e) = f.write_all(payload.as_bytes()).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     drop(f);
-    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
-    fs::rename(&tmp_path, flag_path)?;
+    if let Err(e) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+        .and_then(|_| fs::rename(&tmp_path, flag_path))
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -474,12 +490,23 @@ pub fn save_privacy_atomic(path: &Path, choices: &PrivacyChoices) -> io::Result<
         .write(true)
         .create_new(true)
         .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
         .open(&tmp_path)?;
-    f.write_all(choices.serialize().as_bytes())?;
-    f.sync_all()?;
+    if let Err(e) = f
+        .write_all(choices.serialize().as_bytes())
+        .and_then(|_| f.sync_all())
+    {
+        drop(f);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     drop(f);
-    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
-    fs::rename(&tmp_path, path)?;
+    if let Err(e) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+        .and_then(|_| fs::rename(&tmp_path, path))
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -1882,5 +1909,10 @@ mod tests {
         assert!(read_firstboot_flag(Path::new("")).is_none());
         assert!(read_firstboot_flag(Path::new("/tmp/bad\x07.json")).is_none());
         assert!(save_privacy_atomic(Path::new("/tmp/bad\x07.conf"), &PrivacyChoices::default()).is_err());
+        assert!(read_firstboot_flag(Path::new("   ")).is_none());
+        assert!(save_privacy_atomic(Path::new("   "), &PrivacyChoices::default()).is_err());
+        let huge = format!("/tmp/{}", "a".repeat(MAX_OOBE_PATH_BYTES + 1));
+        assert!(read_firstboot_flag(Path::new(&huge)).is_none());
+        assert!(save_privacy_atomic(Path::new(&huge), &PrivacyChoices::default()).is_err());
     }
 }

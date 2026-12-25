@@ -14,8 +14,9 @@
 //! Strictly offline: zero network access, zero markup parsing, symlink-safe atomic writes.
 
 use std::cell::{Cell, RefCell};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -124,6 +125,7 @@ fn switch_row(title: &str, subtitle: &str) -> (gtk::Box, gtk::Switch) {
 pub const BOOT_ENTRIES_ENV_VAR: &str = "WCOS_BOOT_ENTRIES_PATH";
 pub const SYSTEM_BOOT_ENTRIES_PATH: &str = "/etc/wcos/boot_entries.json";
 pub const MAX_BOOT_ENTRIES_BYTES: usize = 32 * 1024;
+pub const MAX_BOOT_ENTRIES_PATH_BYTES: usize = 4096;
 
 /// Strictly offline, read-only system & session info for Settings > About / Live Session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,8 +169,11 @@ pub fn resolve_boot_entries_path(shell_conf_path: &Path) -> Option<PathBuf> {
 /// Read `boot_entries.json` read-only and fail closed to a graceful "Live session" fallback
 /// on missing, symlinked, non-regular, oversized, or malformed files.
 fn is_safe_boot_entries_path(path: &Path) -> bool {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_BOOT_ENTRIES_PATH_BYTES {
+        return false;
+    }
     let s = path.to_string_lossy();
-    if s.is_empty() || s.contains('\0') {
+    if s.trim().is_empty() || s.contains('\0') || s.chars().any(|c| c.is_control()) {
         return false;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -184,7 +189,7 @@ fn is_safe_boot_entries_path(path: &Path) -> bool {
             break;
         }
         if let Ok(meta) = fs::symlink_metadata(anc) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return false;
             }
         }
@@ -216,9 +221,23 @@ pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo
     {
         return live_fallback;
     }
-    let Ok(file) = fs::File::open(p) else {
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(p)
+    else {
         return live_fallback;
     };
+    let Ok(fmeta) = file.metadata() else {
+        return live_fallback;
+    };
+    if !fmeta.is_file() || (fmeta.len() as usize) > MAX_BOOT_ENTRIES_BYTES {
+        return live_fallback;
+    }
     let mut buf = Vec::new();
     if file
         .take((MAX_BOOT_ENTRIES_BYTES as u64) + 1)
@@ -1247,7 +1266,16 @@ mod tests {
 
     #[test]
     fn about_info_refuses_traversal_and_system_paths() {
-        for bad in ["/tmp/../etc/passwd", "/proc/self/cmdline", "/dev/null"] {
+        let huge = format!("/tmp/{}", "a".repeat(MAX_BOOT_ENTRIES_PATH_BYTES + 1));
+        for bad in [
+            "",
+            "   ",
+            "/tmp/bad\x07.json",
+            "/tmp/../etc/passwd",
+            "/proc/self/cmdline",
+            "/dev/null",
+            huge.as_str(),
+        ] {
             let info = read_about_info_from_path(Some(Path::new(bad)), Theme::Aurora);
             assert_eq!(info.slot_code, "live");
         }
