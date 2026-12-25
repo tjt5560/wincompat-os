@@ -101,7 +101,35 @@ def _write_all(fd: int, data: bytes) -> None:
         off += written
 
 
+def _reject_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token!r}")
+
+
+def _check_safe_path(path: str, label: str = "path") -> None:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise PrecompiledRulesError("io", f"invalid {label}")
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if ".." in parts:
+        raise PrecompiledRulesError("io", f"{label} must not contain '..': {path}")
+    for candidate in (path, os.path.realpath(path)):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise PrecompiledRulesError("io", f"{label} must not point into /dev, /proc, or /sys: {path}")
+    if os.path.islink(path):
+        raise PrecompiledRulesError("io", f"{label} must not be a symlink: {path}")
+    cur = os.path.dirname(os.path.abspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.islink(cur):
+            raise PrecompiledRulesError("io", f"{label} has symlinked ancestor: {cur}")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
 def _open_dir_nofollow(path: str) -> int:
+    _check_safe_path(path, "directory")
     try:
         return os.open(path, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW | _CLOEXEC)
     except OSError as e:
@@ -136,13 +164,13 @@ def _read_regular_at(dir_fd: int, name: str, max_bytes: int) -> bytes:
 
 
 def _atomic_write_file(dir_path: str, filename: str, data: bytes, mode: int = 0o644) -> None:
-    if os.path.islink(dir_path):
-        raise PrecompiledRulesError("io", f"output directory must not be a symlink: {dir_path}")
+    _check_safe_path(dir_path, "output directory")
     dfd = _open_dir_nofollow(dir_path)
     os.close(dfd)
     dest = os.path.join(dir_path, filename)
-    if os.path.islink(dest):
-        raise PrecompiledRulesError("io", f"refusing to overwrite symlink: {dest}")
+    _check_safe_path(dest, "output file")
+    if os.path.isdir(dest):
+        raise PrecompiledRulesError("io", f"refusing to overwrite directory: {dest}")
     fd, tmp_path = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=dir_path)
     try:
         try:
@@ -252,8 +280,7 @@ def build_pack(
     yara_build: str | None = None,
 ) -> dict[str, Any]:
     """Compile verified signed definitions into a signed precompiled pack (pack.json, pack.sig, rules.bin)."""
-    if os.path.islink(out_dir):
-        raise PrecompiledRulesError("io", "output directory must not be a symlink")
+    _check_safe_path(out_dir, "output directory")
     os.makedirs(out_dir, mode=0o755, exist_ok=True)
     # Verify out_dir is a real directory, not a symlink race, and refuse pre-existing target symlinks early.
     dfd = _open_dir_nofollow(out_dir)
@@ -318,7 +345,7 @@ def _parse_pack_json(raw: bytes) -> dict[str, Any]:
     except UnicodeDecodeError:
         raise PrecompiledRulesError("bad_pack", "pack.json is not valid UTF-8") from None
     try:
-        doc = json.loads(text, object_pairs_hook=defs._no_dups)
+        doc = json.loads(text, object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
     except (ValueError, defs.DefinitionsError) as e:
         raise PrecompiledRulesError("bad_pack", f"invalid pack.json: {e}") from None
     if not isinstance(doc, dict) or set(doc.keys()) != PACK_KEYS:
@@ -631,10 +658,12 @@ class BadPackGuard:
 
     def is_skipped(self, pack_sha256: str, defs_sha256: str, yara_build: str) -> bool:
         """Return True if this pack should be skipped (matching record OR unreadable/corrupt record)."""
+        try:
+            _check_safe_path(self.path, "bad-pack record")
+        except PrecompiledRulesError:
+            return True
         parent = os.path.dirname(self.path) or "."
         name = os.path.basename(self.path)
-        if os.path.islink(parent):
-            return True
         try:
             dfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW | _CLOEXEC)
         except OSError:
@@ -663,7 +692,7 @@ class BadPackGuard:
             os.close(dfd)
 
         try:
-            doc = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups)
+            doc = json.loads(raw.decode("utf-8"), object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
         except (ValueError, UnicodeDecodeError, defs.DefinitionsError):
             return True
         if not isinstance(doc, dict) or set(doc.keys()) != SKIP_RECORD_KEYS:

@@ -577,12 +577,36 @@ def validate_transition(before: dict[str, Any], after: dict[str, Any]) -> None:
         )
 
 
+def _reject_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token!r}")
+
+
+def _check_safe_path(path: str, label: str = "state path") -> None:
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ABSlotPolicyError("io", f"invalid {label}")
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if ".." in parts:
+        raise ABSlotPolicyError("io", f"{label} must not contain '..': {path}")
+    for candidate in (path, os.path.realpath(path)):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise ABSlotPolicyError("io", f"{label} must not point into /dev, /proc, or /sys: {path}")
+    if os.path.islink(path):
+        raise ABSlotPolicyError("io", f"{label} must not be a symlink: {path}")
+    cur = os.path.dirname(os.path.abspath(path))
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if os.path.islink(cur):
+            raise ABSlotPolicyError("io", f"{label} has symlinked ancestor: {cur}")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+
 def load_state_file(path: str) -> dict[str, Any]:
     """Read and validate an A/B state JSON file fail-closed (no symlinks, no dup keys, capped size)."""
-    if not path or "\x00" in path:
-        raise ABSlotPolicyError("io", "invalid state path")
-    if os.path.islink(path):
-        raise ABSlotPolicyError("io", f"state file must not be a symlink: {path}")
+    _check_safe_path(path, "state path")
     try:
         fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _CLOEXEC | _NONBLOCK | _NOCTTY)
     except OSError as e:
@@ -607,7 +631,7 @@ def load_state_file(path: str) -> dict[str, Any]:
         os.close(fd)
 
     try:
-        doc = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=defs._no_dups)
+        doc = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=defs._no_dups, parse_constant=_reject_constant)
     except (UnicodeDecodeError, ValueError) as e:
         raise ABSlotPolicyError("bad_state", f"invalid state JSON: {e}") from None
     return validate_ab_state(doc)
@@ -616,22 +640,20 @@ def load_state_file(path: str) -> dict[str, Any]:
 def save_state_file(path: str, state: dict[str, Any]) -> None:
     """Validate and atomically persist an A/B state JSON file."""
     valid = validate_ab_state(state)
-    if not path or "\x00" in path:
-        raise ABSlotPolicyError("io", "invalid state path")
-    if os.path.islink(path):
-        raise ABSlotPolicyError("io", f"state destination must not be a symlink: {path}")
+    _check_safe_path(path, "state path")
+    if os.path.isdir(path):
+        raise ABSlotPolicyError("io", f"state destination must not be a directory: {path}")
     parent = os.path.dirname(os.path.abspath(path))
-    if os.path.islink(parent):
-        raise ABSlotPolicyError("io", f"state parent directory must not be a symlink: {parent}")
+    os.makedirs(parent, mode=0o700, exist_ok=True)
 
-    payload = (json.dumps(valid, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    payload = (json.dumps(valid, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_path = tempfile.mkstemp(prefix=".ab-slot-state-", suffix=".tmp", dir=parent)
     try:
         with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), 0o600)
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, path)
     except Exception:
         try:

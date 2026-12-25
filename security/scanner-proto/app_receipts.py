@@ -151,33 +151,72 @@ def validate_receipt(rec: Any) -> list[str]:
     return errs
 
 
+def _no_dup_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token!r}")
+
+
+def _strict_json_loads(raw: str) -> Any:
+    return json.loads(raw, object_pairs_hook=_no_dup_pairs, parse_constant=_reject_constant)
+
+
 def _reject_system_path(path: Path) -> None:
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError("invalid receipts path")
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent-traversal path: {path}")
+    for candidate in (raw, os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system path: {path}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlinked receipts path: {path}")
+    cur = Path(os.path.abspath(raw)).parent
+    seen: set[str] = set()
+    while str(cur) not in seen:
+        seen.add(str(cur))
+        if cur.is_symlink():
+            raise ValueError(f"refusing symlinked receipts ancestor: {cur}")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
 
 
 def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
     _reject_system_path(path)
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked receipts file: {path}")
-    if path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked receipts dir: {path.parent}")
     if not path.exists():
         return []
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path}")
-        if st.st_size > max_bytes * 2:
+        cap = max_bytes * 2
+        if st.st_size > cap:
             raise ValueError(f"receipts file unexpectedly large: {st.st_size} bytes")
         chunks: list[bytes] = []
+        total = 0
         while True:
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > cap:
+                raise ValueError(f"receipts stream exceeds cap: {cap} bytes")
             chunks.append(chunk)
         return [ln for ln in b"".join(chunks).splitlines() if ln.strip()]
     finally:
@@ -186,10 +225,8 @@ def _read_lines_no_follow(path: Path, max_bytes: int) -> list[bytes]:
 
 def _write_lines_atomic(path: Path, lines: list[bytes], mode: int = 0o640) -> None:
     _reject_system_path(path)
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {path}")
-    if path.parent.is_symlink():
-        raise ValueError(f"refusing symlinked parent directory: {path.parent}")
+    if path.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {path}")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = b"".join(ln.rstrip(b"\r\n") + b"\n" for ln in lines)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-receipts-", suffix=".tmp", dir=str(path.parent))
@@ -233,7 +270,7 @@ def append_receipt(
     errs = validate_receipt(receipt)
     if errs:
         raise ValueError(f"invalid receipt: {'; '.join(errs)}")
-    encoded = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    encoded = json.dumps(receipt, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if len(encoded) + 1 > max_bytes:
         raise ValueError("single receipt exceeds ring buffer max_bytes")
     lines = _read_lines_no_follow(path, max_bytes=max_bytes)
@@ -259,8 +296,8 @@ def query_receipts(
     results: list[dict[str, Any]] = []
     for ln in lines:
         try:
-            rec = json.loads(ln.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            rec = _strict_json_loads(ln.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
             continue
         if validate_receipt(rec):
             continue
@@ -291,8 +328,8 @@ def prune_receipts(
     removed = 0
     for ln in lines:
         try:
-            rec = json.loads(ln.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            rec = _strict_json_loads(ln.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
             removed += 1
             continue
         if validate_receipt(rec) or rec["timestamp_unix"] < cutoff:

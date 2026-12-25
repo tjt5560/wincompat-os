@@ -75,9 +75,54 @@ def sanitize_app_label(raw: Any, fallback: str = "unknown-app") -> str:
     return cleaned or fallback
 
 
+def _no_dup_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token!r}")
+
+
+def _strict_json_loads(raw: str) -> Any:
+    return json.loads(raw, object_pairs_hook=_no_dup_pairs, parse_constant=_reject_constant)
+
+
+def _check_safe_path(path: Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}")
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent-traversal {label}: {path}")
+    for candidate in (raw, os.path.realpath(raw)):
+        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
+            raise ValueError(f"refusing system {label}: {path}")
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink {label}: {path}")
+    cur = Path(os.path.abspath(raw)).parent
+    seen: set[str] = set()
+    while str(cur) not in seen:
+        seen.add(str(cur))
+        if cur.is_symlink():
+            raise ValueError(f"refusing symlinked ancestor for {label}: {cur}")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+
 def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
-    """Read a regular non-symlink file with O_NOFOLLOW and a strict byte cap."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    """Read a regular non-symlink file with O_NOFOLLOW, O_NONBLOCK and a strict byte cap."""
+    _check_safe_path(path, "input path")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -186,8 +231,8 @@ def parse_pipewire_dump(raw_bytes: bytes) -> ProbeResult:
     if len(raw_bytes) > MAX_PW_DUMP_BYTES:
         return ProbeResult(status="degraded", reason="pw-dump payload exceeds size cap")
     try:
-        data = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        data = _strict_json_loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return ProbeResult(status="degraded", reason="malformed pw-dump JSON")
     if not isinstance(data, list):
         return ProbeResult(status="degraded", reason="pw-dump root is not a JSON list")
@@ -236,9 +281,13 @@ def probe_portal_sessions(portal_dir: Path | None) -> ProbeResult:
     """Inspect bounded local xdg-desktop-portal session JSON files (fail-closed)."""
     if portal_dir is None:
         return ProbeResult(status="ok")
+    try:
+        _check_safe_path(portal_dir, "portal_dir")
+    except ValueError as exc:
+        return ProbeResult(status="degraded", reason=str(exc))
     if not portal_dir.exists():
         return ProbeResult(status="ok")
-    if portal_dir.is_symlink() or not portal_dir.is_dir():
+    if not portal_dir.is_dir():
         return ProbeResult(status="degraded", reason="portal_dir is not a real directory")
 
     sessions: list[ActiveSession] = []
@@ -253,7 +302,7 @@ def probe_portal_sessions(portal_dir: Path | None) -> ProbeResult:
             continue
         try:
             raw = _read_regular_bounded(entry, MAX_PORTAL_FILE_BYTES)
-            obj = json.loads(raw.decode("utf-8"))
+            obj = _strict_json_loads(raw.decode("utf-8"))
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             degraded_reasons.append(f"{entry.name}: {exc}")
             continue
@@ -375,16 +424,12 @@ def validate_snapshot(obj: Any) -> list[str]:
 
 def write_snapshot_atomic(out_path: Path, snapshot: dict[str, Any], mode: int = 0o640) -> None:
     """Atomically write snapshot JSON without following symlinks on parent or target."""
-    if out_path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink: {out_path}")
-    for candidate in (str(out_path), str(out_path.resolve(strict=False))):
-        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise ValueError(f"refusing system path: {out_path}")
+    _check_safe_path(out_path, "snapshot path")
+    if out_path.is_dir():
+        raise ValueError(f"refusing to overwrite directory: {out_path}")
     parent = out_path.parent
-    if parent.is_symlink():
-        raise ValueError(f"refusing to write inside symlink dir: {parent}")
-    parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(snapshot, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = (json.dumps(snapshot, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-priv-", suffix=".tmp", dir=str(parent))
     try:
         os.fchmod(fd, mode)
@@ -411,19 +456,15 @@ def serve_unix_snapshot(
     timeout_sec: float = 5.0,
 ) -> int:
     """Serve read-only JSON snapshots over a local AF_UNIX stream socket (no IP/TCP)."""
-    for candidate in (str(socket_path), str(socket_path.resolve(strict=False))):
-        if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
-            raise ValueError(f"refusing system socket path: {socket_path}")
-    if socket_path.is_symlink() or socket_path.parent.is_symlink():
-        raise ValueError(f"refusing to bind symlink socket path or parent dir: {socket_path}")
+    _check_safe_path(socket_path, "socket path")
     if socket_path.exists():
         st = os.lstat(str(socket_path))
         if not stat.S_ISSOCK(st.st_mode):
             raise ValueError(f"refusing to unlink non-socket path: {socket_path}")
         socket_path.unlink()
 
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(snapshot, sort_keys=True) + "\n").encode("utf-8")
+    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = (json.dumps(snapshot, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     served = 0
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
         srv.bind(str(socket_path))
@@ -488,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "validate":
         try:
             raw = _read_regular_bounded(args.path, MAX_PW_DUMP_BYTES)
-            obj = json.loads(raw.decode("utf-8"))
+            obj = _strict_json_loads(raw.decode("utf-8"))
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             print(f"invalid: {exc}", file=sys.stderr)
             return 2

@@ -124,7 +124,7 @@ _MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
 _IPV4_RE = re.compile(
     r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"
 )
-_IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4})(?![A-Za-z0-9:])")
+_IPV6_RE = re.compile(r"(?<![A-Za-z0-9:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?|(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4})(?:%[A-Za-z0-9_.-]+)?(?![A-Za-z0-9:])")
 _UNIX_HOME_RE = re.compile(r"(/(?:home|Users)/)([A-Za-z0-9._-]+)")
 _WIN_HOME_RE = re.compile(r"([A-Za-z]:\\Users\\)([^\\\s\"']+)")
 _SERIAL_KV_RE = re.compile(
@@ -613,7 +613,7 @@ def redact_usb_log_text(
         if re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", val) or val in ("::1", "::"):
             return val
         try:
-            ipaddress.IPv6Address(val)
+            ipaddress.IPv6Address(val.split("%", 1)[0])
         except ValueError:
             return val
         counts["ipv6"] = counts.get("ipv6", 0) + 1
@@ -669,7 +669,7 @@ def audit_redacted_log(
         if re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", val) or val in ("::1", "::"):
             continue
         try:
-            ipaddress.IPv6Address(val)
+            ipaddress.IPv6Address(val.split("%", 1)[0])
         except ValueError:
             continue
         findings.append("ipv6")
