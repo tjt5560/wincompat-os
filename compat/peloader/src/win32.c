@@ -5,6 +5,8 @@
 #define _GNU_SOURCE
 #include "win32.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +32,7 @@ static const char *g_cmdline = "";
 #define ERROR_INVALID_PARAMETER 87
 #define ERROR_NOT_ENOUGH_MEMORY 8
 #define WIN32_MAX_HEAP_ALLOC (64U * 1024U * 1024U)
+#define WIN32_MAX_WRITE_BYTES (64U * 1024U * 1024U)
 /* Pseudo handles for the standard streams: fd + 0x10 (never NULL / INVALID_HANDLE_VALUE). */
 static int handle_to_fd(HANDLE h)
 {
@@ -52,8 +55,10 @@ static WINAPI BOOL k32_WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *writ
     (void)overlapped;
     int fd = handle_to_fd(h);
     if (fd < 0) { g_last_error = ERROR_INVALID_HANDLE; return 0; }
-    if (!buf && n > 0) { g_last_error = ERROR_INVALID_PARAMETER; if (written) *written = 0; return 0; }
-    ssize_t r = write(fd, buf, n);
+    if (n == 0) { if (written) *written = 0; return 1; }
+    if (!buf || n > WIN32_MAX_WRITE_BYTES) { g_last_error = ERROR_INVALID_PARAMETER; if (written) *written = 0; return 0; }
+    ssize_t r;
+    do { r = write(fd, buf, n); } while (r < 0 && errno == EINTR);
     if (written) *written = r > 0 ? (DWORD)r : 0;
     return r >= 0;
 }
@@ -71,7 +76,7 @@ static WINAPI __attribute__((noreturn)) void k32_ExitProcess(DWORD code)
 
 static WINAPI DWORD k32_GetLastError(void) { return g_last_error; }
 static WINAPI void k32_SetLastError(DWORD e) { g_last_error = e; }
-static WINAPI int k32_lstrlenA(const char *s) { return s ? (int)strlen(s) : 0; }
+static WINAPI int k32_lstrlenA(const char *s) { return s ? (int)strnlen(s, (size_t)INT_MAX) : 0; }
 static WINAPI const char *k32_GetCommandLineA(void) { return g_cmdline; }
 static WINAPI HANDLE k32_GetProcessHeap(void) { return (HANDLE)0x20; }
 static WINAPI void *k32_HeapAlloc(HANDLE heap, DWORD flags, size_t n)
@@ -81,7 +86,9 @@ static WINAPI void *k32_HeapAlloc(HANDLE heap, DWORD flags, size_t n)
         g_last_error = ERROR_NOT_ENOUGH_MEMORY;
         return NULL;
     }
-    return (flags & 0x8) ? calloc(1, n ? n : 1) : malloc(n ? n : 1); /* 0x8 = HEAP_ZERO_MEMORY */
+    void *p = (flags & 0x8) ? calloc(1, n ? n : 1) : malloc(n ? n : 1); /* 0x8 = HEAP_ZERO_MEMORY */
+    if (!p) g_last_error = ERROR_NOT_ENOUGH_MEMORY;
+    return p;
 }
 static WINAPI BOOL k32_HeapFree(HANDLE heap, DWORD flags, void *p) { (void)heap; (void)flags; free(p); return 1; }
 static WINAPI DWORD k32_GetTickCount(void)
@@ -135,7 +142,7 @@ static const export_entry exports[] = {
 void *win32_resolve(const char *dll, const char *name, uint16_t ordinal, int by_ordinal)
 {
     (void)ordinal;
-    if (!dll || by_ordinal || !name) return NULL;
+    if (!dll || !*dll || by_ordinal || !name || !*name) return NULL;
     for (size_t i = 0; i < sizeof exports / sizeof exports[0]; i++)
         if (strcasecmp(dll, exports[i].dll) == 0 && strcmp(name, exports[i].name) == 0) return exports[i].fn;
     return NULL;

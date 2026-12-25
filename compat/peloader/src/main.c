@@ -17,6 +17,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int has_control_chars(const char *p)
+{
+    if (!p) return 1;
+    for (const unsigned char *s = (const unsigned char *)p; *s; s++) {
+        if (*s < 0x20 || *s == 0x7f) return 1;
+    }
+    return 0;
+}
+
 static int is_forbidden_sys_path(const char *p)
 {
     if (!p) return 1;
@@ -64,7 +73,7 @@ static int has_symlink_ancestor(const char *path)
 
 static uint8_t *slurp(const char *path, size_t *n)
 {
-    if (!path || !*path || !n) { errno = EINVAL; return NULL; }
+    if (!path || !*path || !n || has_control_chars(path)) { errno = EINVAL; return NULL; }
     if (has_dotdot_component(path)) { errno = EACCES; return NULL; }
     if (is_forbidden_sys_path(path)) { errno = EACCES; return NULL; }
     if (has_symlink_ancestor(path)) { errno = ELOOP; return NULL; }
@@ -76,7 +85,7 @@ static uint8_t *slurp(const char *path, size_t *n)
         errno = EACCES;
         return NULL;
     }
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
     if (fd < 0) return NULL;
     struct stat st;
     if (fstat(fd, &st) != 0) { int e = errno; close(fd); errno = e; return NULL; }
@@ -399,6 +408,7 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
+    if (argc <= 0 || !argv || !argv[0]) { usage(); return 2; }
     int do_report = 0, do_run = 0, force_reloc = 0, lenient = 0, coverage = 0, json = 0, i = 1;
     const char *self = strrchr(argv[0], '/');
     self = self ? self + 1 : argv[0];
@@ -415,6 +425,12 @@ int main(int argc, char **argv)
     if (i >= argc) { usage(); return 2; }
     if (!do_run) do_report = 1;
     const char *path = argv[i];
+    if (!path || !*path || has_control_chars(path)) {
+        const char *m = "invalid file path";
+        fprintf(stderr, "wcos-peload: %s\n", m);
+        if (json) { printf("{\"schema\": \"wcos-peload/report-v1\", \"file\": "); json_str(path ? path : ""); printf(", \"error\": "); json_str(m); printf("}\n"); }
+        return 2;
+    }
     size_t n = 0;
     uint8_t *buf = slurp(path, &n);
     if (!buf) {

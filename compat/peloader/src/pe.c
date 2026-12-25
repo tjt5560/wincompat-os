@@ -33,6 +33,7 @@ int pe_parse(pe_image *img, const uint8_t *d, size_t n, char *err, size_t errlen
     memset(img, 0, sizeof *img);
     img->data = d;
     img->size = n;
+    if (n > PE_MAX_IMAGE_SIZE) return fail(err, errlen, "file size %zu exceeds maximum (%u)", n, PE_MAX_IMAGE_SIZE);
     if (n < 64) return fail(err, errlen, "file too small for a DOS header (%zu bytes)", n);
     if (d[0] != 'M' || d[1] != 'Z') return fail(err, errlen, "missing MZ signature");
     uint32_t lfanew = rd32(d + 0x3c);
@@ -127,6 +128,7 @@ const pe_section *pe_section_for_rva(const pe_image *img, uint32_t rva)
 const uint8_t *pe_rva_ptr(const pe_image *img, uint32_t rva, uint32_t len)
 {
     if (!img || !img->data) return NULL;
+    if ((uint64_t)rva + len > img->size_of_image) return NULL;
     if ((uint64_t)rva + len <= img->size_of_headers && (uint64_t)rva + len <= img->size)
         return img->data + rva;
     const pe_section *s = pe_section_for_rva(img, rva);
@@ -316,6 +318,11 @@ long pe_foreach_export(const pe_image *img, pe_export_cb cb, void *ctx, char *er
     for (uint32_t i = 0; i < info.nfunctions; i++) {
         uint32_t frva = rd32(fn + i * 4);
         if (!frva) continue; /* unused ordinal slot */
+        if ((uint64_t)info.ordinal_base + i > UINT32_MAX) {
+            fail(err, errlen, "export %u: ordinal overflow", i);
+            count = -1;
+            goto out;
+        }
         pe_export ex = {.ordinal = info.ordinal_base + i, .rva = frva};
         if (name_of[i]) ex.name = pe_rva_str(img, name_of[i]);
         if (frva >= dir_rva && (uint64_t)frva < (uint64_t)dir_rva + dir_size) {
@@ -344,6 +351,7 @@ static int dl_field(const pe_image *img, uint32_t attrs, uint64_t v, uint32_t *o
 
 long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, char *err, size_t errlen)
 {
+    if (!img) return fail(err, errlen, "null image");
     if (img->ndirs <= PE_DIR_DELAY_IMPORT || img->dirs[PE_DIR_DELAY_IMPORT].size == 0) return 0;
     uint32_t rva = img->dirs[PE_DIR_DELAY_IMPORT].rva;
     uint32_t tsz = img->is64 ? 8 : 4;
@@ -385,6 +393,8 @@ long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, ch
                 if (!hn || !imp.name) return fail(err, errlen, "%s: delay thunk %u bad hint/name", dll, j);
                 imp.hint_or_ordinal = rd16(hn);
             }
+            if ((uint64_t)count >= PE_MAX_IMPORTS)
+                return fail(err, errlen, "delay import count exceeds limit (%u)", PE_MAX_IMPORTS);
             count++;
             if (cb && cb(&imp, ctx)) return count;
         }
@@ -395,6 +405,7 @@ long pe_foreach_delay_import(const pe_image *img, pe_import_cb cb, void *ctx, ch
 
 int pe_tls_read(const pe_image *img, pe_tls_info *t, char *err, size_t errlen)
 {
+    if (!img || !t) return fail(err, errlen, "null image or tls info");
     memset(t, 0, sizeof *t);
     if (img->ndirs <= PE_DIR_TLS || img->dirs[PE_DIR_TLS].size == 0) return 0;
     t->present = 1;

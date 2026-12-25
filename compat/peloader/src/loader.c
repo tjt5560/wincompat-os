@@ -104,6 +104,11 @@ static int bind_import(const pe_import *imp, void *vctx)
             fprintf(stderr, "wcos-peload: unresolved import %s!%s\n", imp->dll, imp->name);
         if (!c->o->lenient) { c->bad = 1; return 0; } /* keep going to list them all */
         fn = c->o->unimplemented_stub;
+        if (!fn) {
+            lfail(c->err, c->errlen, "lenient mode requires unimplemented_stub");
+            c->bad = 2;
+            return 1;
+        }
     }
     if ((uint64_t)imp->iat_rva + 8 > c->l->size) {
         lfail(c->err, c->errlen, "IAT slot 0x%x outside image", imp->iat_rva);
@@ -129,8 +134,8 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
 {
     if (!l) return lfail(err, errlen, "null output handle");
     memset(l, 0, sizeof *l);
-    if (!img || !o || !img->data)
-        return lfail(err, errlen, "null image or options");
+    if (!img || !o || !img->data || img->size == 0)
+        return lfail(err, errlen, "null or empty image or options");
     if (img->machine != PE_MACHINE_AMD64 || !img->is64)
         return lfail(err, errlen, "only x86-64 PE32+ images can be executed (machine %s)", pe_machine_name(img->machine));
     if (img->nsections > PE_MAX_SECTIONS)
@@ -144,9 +149,9 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
     if ((size_t)img->size_of_image > SIZE_MAX - (pg_sz - 1))
         return lfail(err, errlen, "SizeOfImage page rounding overflow");
     size_t size = ((size_t)img->size_of_image + pg_sz - 1) & ~(pg_sz - 1);
-    if (img->size_of_headers > img->size || img->size_of_headers > size)
+    if (img->size_of_headers > img->size || img->size_of_headers > img->size_of_image || img->size_of_headers > size)
         return lfail(err, errlen, "SizeOfHeaders 0x%x exceeds file or image size", img->size_of_headers);
-    if (img->entry_rva >= size)
+    if (img->entry_rva >= img->size_of_image || img->entry_rva >= size)
         return lfail(err, errlen, "entry RVA 0x%x outside image", img->entry_rva);
     void *want = (void *)(uintptr_t)img->image_base;
     void *base = MAP_FAILED;
@@ -206,6 +211,10 @@ int pe_load(const pe_image *img, const pe_load_opts *o, pe_loaded *l, char *err,
      * Images with SectionAlignment < page size share pages between sections,
      * so they are left RWX (documented limitation). */
     if (img->section_alignment >= (uint32_t)pg_sz) {
+        if ((size_t)img->size_of_headers > SIZE_MAX - (pg_sz - 1)) {
+            lfail(err, errlen, "SizeOfHeaders page rounding overflow");
+            goto fail;
+        }
         size_t hdr_len = ((size_t)img->size_of_headers + pg_sz - 1) & ~(pg_sz - 1);
         if (hdr_len > size || (hdr_len && mprotect(l->base, hdr_len, PROT_READ) != 0)) {
             lfail(err, errlen, "mprotect failed for headers");
