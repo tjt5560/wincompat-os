@@ -12,6 +12,7 @@ pub const FILES_DESKTOP_ID: &str = "wcos-explorer.desktop";
 pub const FILES_FALLBACK_EXEC: &str = "/usr/bin/wcos-explorer";
 pub const MAX_PINNED_APPS: usize = 12;
 pub const MAX_PINNED_ID_LEN: usize = 128;
+pub const MAX_PINNED_INPUT_BYTES: usize = 8 * 1024;
 const MAX_LABEL_CHARS: usize = 32;
 
 /// One button rendered in the pinned section of the taskbar.
@@ -49,6 +50,9 @@ pub fn default_pinned_ids() -> Vec<String> {
 /// - If any non-empty token is present and *every* token is invalid, returns `None` so the caller
 ///   keeps its previous/default value.
 pub fn parse_pinned_ids(value: &str) -> Option<Vec<String>> {
+    if value.len() > MAX_PINNED_INPUT_BYTES || value.contains('\0') {
+        return None;
+    }
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Some(Vec::new());
@@ -113,10 +117,15 @@ pub fn resolve_pinned<S: AsRef<str>>(ids: &[String], installed: &[(S, S)]) -> Ve
 
 /// Label text for a pinned taskbar button (compact on vertical bars).
 pub fn button_label(label: &str, vertical: bool) -> String {
+    let cleaned = clean(label, MAX_LABEL_CHARS);
     if !vertical {
-        return label.to_string();
+        return if cleaned.is_empty() {
+            "App".into()
+        } else {
+            cleaned
+        };
     }
-    let short: String = label.chars().take(5).collect();
+    let short: String = cleaned.chars().take(5).collect();
     if short.is_empty() {
         "App".into()
     } else {
@@ -217,5 +226,13 @@ mod tests {
     fn button_label_compacts_for_vertical_bar() {
         assert_eq!(button_label("Files", false), "Files");
         assert_eq!(button_label("Calculator", true), "Calcu");
+    }
+
+    #[test]
+    fn rejects_oversized_or_nul_pinned_input_and_cleans_button_label() {
+        assert_eq!(parse_pinned_ids("wcos-explorer.desktop\0"), None);
+        let huge = "a".repeat(MAX_PINNED_INPUT_BYTES + 1);
+        assert_eq!(parse_pinned_ids(&huge), None);
+        assert_eq!(button_label("\u{202e}Files\n", false), "Files");
     }
 }

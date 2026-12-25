@@ -15,8 +15,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -166,6 +166,32 @@ pub fn resolve_boot_entries_path(shell_conf_path: &Path) -> Option<PathBuf> {
 
 /// Read `boot_entries.json` read-only and fail closed to a graceful "Live session" fallback
 /// on missing, symlinked, non-regular, oversized, or malformed files.
+fn is_safe_boot_entries_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.is_empty() || s.contains('\0') {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo {
     let default_ver = format!("WCOS {}", env!("CARGO_PKG_VERSION"));
     let live_fallback = AboutInfo {
@@ -178,6 +204,9 @@ pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo
     let Some(p) = path else {
         return live_fallback;
     };
+    if !is_safe_boot_entries_path(p) {
+        return live_fallback;
+    }
     let Ok(meta) = fs::symlink_metadata(p) else {
         return live_fallback;
     };
@@ -187,7 +216,19 @@ pub fn read_about_info_from_path(path: Option<&Path>, theme: Theme) -> AboutInfo
     {
         return live_fallback;
     }
-    let Ok(raw) = fs::read_to_string(p) else {
+    let Ok(file) = fs::File::open(p) else {
+        return live_fallback;
+    };
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_BOOT_ENTRIES_BYTES as u64) + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_BOOT_ENTRIES_BYTES
+    {
+        return live_fallback;
+    }
+    let Ok(raw) = String::from_utf8(buf) else {
         return live_fallback;
     };
     let Ok(JsonValue::Obj(root)) = json::parse(&raw) else {
@@ -1202,5 +1243,13 @@ mod tests {
         assert!(live.contains("Live USB") && live.contains("Reset to defaults"));
         assert!(slot_a.contains("previous system slot") && slot_a.contains("personal files"));
         assert!(!live.contains("http") && !slot_a.contains("http"));
+    }
+
+    #[test]
+    fn about_info_refuses_traversal_and_system_paths() {
+        for bad in ["/tmp/../etc/passwd", "/proc/self/cmdline", "/dev/null"] {
+            let info = read_about_info_from_path(Some(Path::new(bad)), Theme::Aurora);
+            assert_eq!(info.slot_code, "live");
+        }
     }
 }

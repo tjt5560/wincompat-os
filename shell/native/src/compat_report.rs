@@ -9,9 +9,9 @@
 
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const SCHEMA: &str = "wcos-compat-report-v1";
 pub const MAX_COMMENT_CHARS: usize = 500;
@@ -433,6 +433,27 @@ fn config_reports_dir() -> PathBuf {
     PathBuf::from("/tmp/wcos-compat-reports")
 }
 
+fn has_disallowed_path_component(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.is_empty()
+        || s.contains('\0')
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn has_symlink_ancestor(path: &Path) -> bool {
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_forbidden_system_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
     s == "/dev"
@@ -487,7 +508,19 @@ fn existing_report_is_valid(path: &Path) -> bool {
     if !meta.file_type().is_file() || meta.len() as usize > MAX_REPORT_BYTES {
         return false;
     }
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_REPORT_BYTES as u64) + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_REPORT_BYTES
+    {
+        return false;
+    }
+    let Ok(raw) = String::from_utf8(buf) else {
         return false;
     };
     let Ok(crate::json::Value::Obj(entries)) = crate::json::parse(&raw) else {
@@ -501,8 +534,14 @@ fn existing_report_is_valid(path: &Path) -> bool {
 /// Inspect a local report destination before writing so the UI can show a plain-language
 /// recovery banner for symlinks, system paths, unwritable folders, or corrupt saved files.
 pub fn inspect_report_path(path: &Path) -> ReportPathStatus {
+    if has_disallowed_path_component(path) {
+        return ReportPathStatus::UnwritablePath("Invalid report destination path.".into());
+    }
     if is_forbidden_system_path(path) {
         return ReportPathStatus::ForbiddenSystemPath;
+    }
+    if has_symlink_ancestor(path) {
+        return ReportPathStatus::SymlinkTarget;
     }
     let Some(parent) = path.parent() else {
         return ReportPathStatus::UnwritablePath("Invalid report destination path.".into());
@@ -608,8 +647,17 @@ pub fn save_report_opt_in(path: &Path, json_text: &str, opt_in: bool) -> Result<
     if !opt_in {
         return Err("Opt-in confirmation is required before saving a report.".into());
     }
+    if json_text.len() > MAX_REPORT_BYTES {
+        return Err("Report payload exceeds maximum allowed size.".into());
+    }
+    if has_disallowed_path_component(path) {
+        return Err("Invalid report destination path.".into());
+    }
     if is_forbidden_system_path(path) {
         return Err("Refusing to write to a system path.".into());
+    }
+    if has_symlink_ancestor(path) {
+        return Err("Refusing to write through a symbolic link folder.".into());
     }
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
@@ -823,5 +871,21 @@ mod tests {
         // Restore permissions before cleanup.
         let _ = fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rejects_traversal_and_oversized_report_save() {
+        assert!(matches!(
+            inspect_report_path(Path::new("/tmp/../etc/report.json")),
+            ReportPathStatus::UnwritablePath(_)
+        ));
+        assert!(save_report_opt_in(
+            Path::new("/tmp/../etc/report.json"),
+            "{}",
+            true
+        )
+        .is_err());
+        let huge = "x".repeat(MAX_REPORT_BYTES + 1);
+        assert!(save_report_opt_in(Path::new("/tmp/wcos-oversized-test.json"), &huge, true).is_err());
     }
 }

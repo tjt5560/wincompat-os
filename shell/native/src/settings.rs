@@ -7,8 +7,9 @@
 //! `show_recommended`, `hide_recent_files`, `search_provider`, `wallpaper`.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::Path;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path};
 
 use crate::clipboard::RetentionPolicy;
 use crate::geometry::Edge;
@@ -243,7 +244,39 @@ pub fn parse(text: &str) -> Settings {
 
 /// Read `shell.conf` safely without following symlinks, returning defaults and a plain-language
 /// recovery status on missing, empty, oversized, symlinked, or malformed files.
+fn is_safe_settings_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.is_empty() || s.contains('\0') {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn load_from_path(path: &Path) -> SettingsLoadReport {
+    if !is_safe_settings_path(path) {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    }
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -268,7 +301,25 @@ pub fn load_from_path(path: &Path) -> SettingsLoadReport {
             status: SettingsLoadStatus::Unreadable,
         };
     }
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(file) = fs::File::open(path) else {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    };
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_SETTINGS_BYTES as u64) + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_SETTINGS_BYTES
+    {
+        return SettingsLoadReport {
+            settings: Settings::default(),
+            status: SettingsLoadStatus::Unreadable,
+        };
+    }
+    let Ok(text) = String::from_utf8(buf) else {
         return SettingsLoadReport {
             settings: Settings::default(),
             status: SettingsLoadStatus::Unreadable,
@@ -294,6 +345,12 @@ pub fn load_from_path(path: &Path) -> SettingsLoadReport {
 /// Atomically persist settings to `path`, refusing symlinked targets or parent directories.
 #[allow(dead_code)]
 pub fn save_atomic(path: &Path, settings: &Settings) -> io::Result<()> {
+    if !is_safe_settings_path(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings path is disallowed",
+        ));
+    }
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -320,7 +377,7 @@ pub fn save_atomic(path: &Path, settings: &Settings) -> io::Result<()> {
     }
     let tmp = parent.join(format!(".shell.conf.tmp.{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
-    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     let data = settings.serialize();
     if let Err(e) = f.write_all(data.as_bytes()).and_then(|_| f.sync_all()) {
         let _ = fs::remove_file(&tmp);
@@ -338,6 +395,20 @@ pub fn save_atomic(path: &Path, settings: &Settings) -> io::Result<()> {
 /// Refuses symlinks so an attacker cannot redirect deletion. Returns `Ok(true)` if removed.
 #[allow(dead_code)]
 pub fn clear_recent_history(data_dir: &Path) -> io::Result<bool> {
+    if !is_safe_settings_path(data_dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "recent history directory is disallowed",
+        ));
+    }
+    if let Ok(dmeta) = fs::symlink_metadata(data_dir) {
+        if dmeta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "recent history directory is a symlink",
+            ));
+        }
+    }
     let target = data_dir.join("recently-used.xbel");
     match fs::symlink_metadata(&target) {
         Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
@@ -644,5 +715,19 @@ taskbar = bottom
         assert_eq!(clean.settings.theme, Theme::DuskRidges);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_traversal_and_system_settings_paths() {
+        assert_eq!(
+            load_from_path(Path::new("/tmp/../etc/passwd")).status,
+            SettingsLoadStatus::Unreadable
+        );
+        assert_eq!(
+            load_from_path(Path::new("/proc/self/cmdline")).status,
+            SettingsLoadStatus::Unreadable
+        );
+        assert!(save_atomic(Path::new("/dev/null"), &Settings::default()).is_err());
+        assert!(clear_recent_history(Path::new("/tmp/../etc")).is_err());
     }
 }
