@@ -4335,3 +4335,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "security"]
 timeout = 30
+
+# Host-only audio mixer, night light, privacy tray & quick-settings parity contract tests (shell/native/tests/test_audio_mixer_night_light_privacy_tray_and_quick_settings_parity_contract.py).
+[[test]]
+name = "shell.native.audio-mixer-night-light-privacy-tray-and-quick-settings-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_audio_mixer_night_light_privacy_tray_and_quick_settings_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only uninstaller, prefix-migration & compat_center.json parity contract tests (compat/apps/tests/test_uninstaller_prefix_migration_and_compat_center_parity_contract.py).
+[[test]]
+name = "compat.uninstaller-prefix-migration-and-compat-center-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_uninstaller_prefix_migration_and_compat_center_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
