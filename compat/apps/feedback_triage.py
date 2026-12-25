@@ -16,6 +16,7 @@ and emits deterministic clean-room JSON + Markdown triage summaries (zero PII/pa
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -124,6 +125,7 @@ def triage_feedback(
     *,
     compat_center_path: pathlib.Path = DEFAULT_COMPAT_CENTER,
     compat_report_path: pathlib.Path = DEFAULT_COMPAT_REPORT,
+    deduplicate: bool = False,
 ) -> dict[str, Any]:
     """Ingest, verify fail-closed, and classify wcos-compat-report-v1 files."""
     files = _collect_input_files(inputs)
@@ -132,12 +134,22 @@ def triage_feedback(
 
     counts = {b: 0 for b in BUCKETS}
     buckets: dict[str, list[dict[str, Any]]] = {b: [] for b in BUCKETS}
+    seen_fingerprints: set[str] = set()
+    duplicates_skipped = 0
 
     for fpath in files:
         _check_safe_report_file(fpath)
         report, verrs = cr.load_and_verify_report_file(fpath)
         if verrs or report is None:
             raise ValueError(f"report {fpath.name} failed verification: {'; '.join(verrs) or 'invalid'}")
+        if deduplicate:
+            fp = hashlib.sha256(
+                json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            if fp in seen_fingerprints:
+                duplicates_skipped += 1
+                continue
+            seen_fingerprints.add(fp)
         bucket = classify_report(report, cc_index)
         counts[bucket] += 1
         app_id = str(report.get("app_id", ""))
@@ -157,13 +169,16 @@ def triage_feedback(
     for b in BUCKETS:
         buckets[b].sort(key=lambda r: (r["app_id"], r["observed_status"], r["app_version"], r["comment"]))
 
-    return {
+    result: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "ok": True,
-        "total_reports": len(files),
+        "total_reports": sum(counts.values()),
         "counts": counts,
         "buckets": buckets,
     }
+    if deduplicate:
+        result["duplicates_skipped"] = duplicates_skipped
+    return result
 
 
 def render_triage_markdown(summary: dict[str, Any]) -> str:
@@ -231,10 +246,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markdown", action="store_true", help="Print triage Markdown to stdout")
     ap.add_argument("--out-json", type=pathlib.Path, default=None, help="Write deterministic triage JSON (0600)")
     ap.add_argument("--out-md", type=pathlib.Path, default=None, help="Write deterministic triage Markdown (0600)")
+    ap.add_argument("--dedupe", action="store_true", help="Deduplicate identical canonical reports before bucketing")
     args = ap.parse_args(argv)
 
     try:
-        summary = triage_feedback(args.inputs, compat_center_path=args.compat_center)
+        summary = triage_feedback(args.inputs, compat_center_path=args.compat_center, deduplicate=args.dedupe)
         md_text = render_triage_markdown(summary)
         json_text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
         if args.out_json is not None:
