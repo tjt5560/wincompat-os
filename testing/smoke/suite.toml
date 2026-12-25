@@ -4665,3 +4665,33 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Kernel verity, hw-config merge, preview test-only, and GPU sysext boundary contract tests (kernel/systemd-image/tests/test_verity_hwmerge_preview_and_gpu_sysext_boundary_contract.py).
+[[test]]
+name = "kernel.systemd-image.verity-hwmerge-preview-and-gpu-sysext-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_verity_hwmerge_preview_and_gpu_sysext_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+# Host-only Shell setup_migration, quick_look, phone_link_ui, and wallpaper boundary contract tests (shell/native/tests/test_setup_migration_quick_look_phone_link_and_wallpaper_boundary_contract.py).
+[[test]]
+name = "shell.native.setup-migration-quick-look-phone-link-and-wallpaper-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_setup_migration_quick_look_phone_link_and_wallpaper_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+# Host-only Compat app_installer, compat_report, crash_explainer, and prefix_undo boundary contract tests (compat/apps/tests/test_installer_report_crash_and_prefix_undo_boundary_contract.py).
+[[test]]
+name = "compat.apps.installer-report-crash-and-prefix-undo-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_installer_report_crash_and_prefix_undo_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
