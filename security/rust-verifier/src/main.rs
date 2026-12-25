@@ -27,8 +27,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wcos_verify::{parse_ts, verify_bundle, Policy, TrustKeys, DEFAULT_KEYS_DIR, MAX_SEQUENCE};
+use wcos_verify::{
+    parse_ts, validate_safe_dir_path, verify_bundle, Policy, TrustKeys, DEFAULT_KEYS_DIR,
+    MAX_SEQUENCE,
+};
 
+const MAX_ARGS: usize = 32;
 const USAGE: &str = "wcos-verify defs --source DIR [--keys DIR] [--highest-sequence N] [--last-time T] [--now T] | wcos-verify --version";
 
 enum Outcome {
@@ -46,8 +50,14 @@ struct Args {
     now: Option<i64>,
 }
 
+fn sanitize_stderr(msg: &str) -> String {
+    msg.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn usage(msg: &str) -> Outcome {
-    Outcome::Error(format!("usage: {msg}; {USAGE}"))
+    Outcome::Error(format!("usage: {}; {USAGE}", sanitize_stderr(msg)))
 }
 
 fn parse_time(s: &str) -> Option<i64> {
@@ -68,6 +78,9 @@ fn parse_seq(s: &str) -> Option<u64> {
 }
 
 fn run(argv: &[OsString]) -> Outcome {
+    if argv.len() > MAX_ARGS {
+        return usage("too many arguments");
+    }
     let mut it = argv.iter();
     match it.next().and_then(|a| a.to_str()) {
         Some("--version") if argv.len() == 1 => {
@@ -110,7 +123,13 @@ fn run(argv: &[OsString]) -> Outcome {
     let Some(source) = a.source else {
         return usage("--source is required");
     };
+    if let Err(reason) = validate_safe_dir_path(&source) {
+        return usage(&format!("unsafe --source: {reason}"));
+    }
     let keys_dir = a.keys.unwrap_or_else(|| PathBuf::from(DEFAULT_KEYS_DIR));
+    if let Err(reason) = validate_safe_dir_path(&keys_dir) {
+        return usage(&format!("unsafe --keys: {reason}"));
+    }
     let policy = if a.highest.is_some() || a.last_time.is_some() || a.now.is_some() {
         let now = match a.now {
             Some(t) => t,
@@ -153,12 +172,47 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Outcome::Rejected(msg) => {
-            let _ = writeln!(std::io::stderr().lock(), "wcos-verify: {msg}");
+            let clean = sanitize_stderr(&msg);
+            let _ = writeln!(std::io::stderr().lock(), "wcos-verify: {clean}");
             ExitCode::from(1)
         }
         Outcome::Error(msg) => {
-            let _ = writeln!(std::io::stderr().lock(), "wcos-verify: {msg}");
+            let clean = sanitize_stderr(&msg);
+            let _ = writeln!(std::io::stderr().lock(), "wcos-verify: {clean}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unsafe_source_and_keys_paths_as_operational_error() {
+        for bad in ["", "   ", "/tmp/baddir", "/tmp/../etc", "/proc/self"] {
+            let argv = vec![
+                OsString::from("defs"),
+                OsString::from("--source"),
+                OsString::from(bad),
+            ];
+            assert!(
+                matches!(run(&argv), Outcome::Error(_)),
+                "expected Error for --source {bad:?}"
+            );
+            let argv_keys = vec![
+                OsString::from("defs"),
+                OsString::from("--source"),
+                OsString::from("/tmp"),
+                OsString::from("--keys"),
+                OsString::from(bad),
+            ];
+            assert!(
+                matches!(run(&argv_keys), Outcome::Error(_)),
+                "expected Error for --keys {bad:?}"
+            );
+        }
+        let too_many: Vec<OsString> = (0..=MAX_ARGS).map(|_| OsString::from("x")).collect();
+        assert!(matches!(run(&too_many), Outcome::Error(_)));
     }
 }

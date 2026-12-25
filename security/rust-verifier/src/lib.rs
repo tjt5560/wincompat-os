@@ -54,3 +54,144 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
 pub mod base64 {
     pub use crate::b64::{decode_canonical, encode};
 }
+
+/// Validate a caller-supplied directory path before opening or traversing it.
+///
+/// Refuses empty/whitespace-only paths, ASCII control bytes (`< 0x20` or `0x7F`),
+/// parent-directory (`..`) components, `/dev`, `/proc`, `/sys` (raw or resolved),
+/// symlinks on the target or any existing ancestor, and non-directory existing targets.
+pub fn validate_safe_dir_path(path: &std::path::Path) -> Result<(), &'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let raw = path.as_os_str().as_bytes();
+    if raw.is_empty() || raw.iter().all(u8::is_ascii_whitespace) {
+        return Err("path must not be empty");
+    }
+    if raw.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return Err("path contains ASCII control characters");
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("path must not contain '..'");
+    }
+    let is_virtual = |p: &std::path::Path| {
+        p == std::path::Path::new("/dev")
+            || p.starts_with("/dev")
+            || p == std::path::Path::new("/proc")
+            || p.starts_with("/proc")
+            || p == std::path::Path::new("/sys")
+            || p.starts_with("/sys")
+    };
+    if is_virtual(path) {
+        return Err("virtual filesystem paths are forbidden");
+    }
+    let mut anc = path.parent();
+    while let Some(cur) = anc {
+        if cur.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(cur) {
+            if meta.file_type().is_symlink() {
+                return Err("symlinked ancestor is forbidden");
+            }
+        }
+        anc = cur.parent();
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("symlink target is forbidden");
+        }
+        if !meta.file_type().is_dir() {
+            return Err("target must be a directory");
+        }
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            if is_virtual(&canon) {
+                return Err("virtual filesystem paths are forbidden");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Open a regular file read-only with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`
+/// and read at most `max_bytes`, failing closed on symlinks, special files, or oversize input.
+pub fn open_regular_readonly(path: &std::path::Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::fs::OpenOptions;
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let raw = path.as_os_str().as_bytes();
+    if raw.is_empty() || raw.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unsafe file path",
+        ));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds size limit",
+        ));
+    }
+    let mut out = Vec::new();
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut out)?;
+    if (out.len() as u64) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds size limit",
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn validate_safe_dir_path_rejects_unsafe_inputs() {
+        assert!(validate_safe_dir_path(Path::new("")).is_err());
+        assert!(validate_safe_dir_path(Path::new("   ")).is_err());
+        assert!(validate_safe_dir_path(Path::new("/tmp/ab")).is_err());
+        assert!(validate_safe_dir_path(Path::new("/tmp/ab")).is_err());
+        assert!(validate_safe_dir_path(Path::new("/tmp/../etc")).is_err());
+        assert!(validate_safe_dir_path(Path::new("/proc/self")).is_err());
+        assert!(validate_safe_dir_path(Path::new("/dev")).is_err());
+        assert!(validate_safe_dir_path(Path::new("/sys/kernel")).is_err());
+    }
+
+    #[test]
+    fn open_regular_readonly_enforces_bounds_and_kind() {
+        let dir = std::env::temp_dir().join(format!("wcos-verify-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        assert_eq!(open_regular_readonly(&file, 16).unwrap(), b"hello");
+        assert!(open_regular_readonly(&file, 4).is_err());
+        assert!(open_regular_readonly(&dir, 16).is_err());
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(open_regular_readonly(&link, 16).is_err());
+        assert!(validate_safe_dir_path(&file).is_err());
+        assert!(validate_safe_dir_path(&link).is_err());
+        assert!(validate_safe_dir_path(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

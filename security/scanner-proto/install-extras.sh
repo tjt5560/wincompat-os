@@ -14,14 +14,20 @@
 # Enabling the update .path units is left to build-image.sh's `systemctl enable` step:
 #   wcos-update-check.path wcos-update-install.path
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _cleanup() { :; }
 trap _cleanup EXIT INT TERM
 
 _reject_unsafe_path() {
   local p="$1" label="${2:-path}"
-  if [ -z "$p" ]; then
+  if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "install-extras: empty $label" >&2
+    exit 2
+  fi
+  if [[ "$p" == *[[:cntrl:]]* ]]; then
+    echo "install-extras: refusing control characters in $label" >&2
     exit 2
   fi
   case "/$p/" in
@@ -37,8 +43,8 @@ _reject_unsafe_path() {
         ;;
     esac
   done
-  if [ -L "$p" ] || [ -p "$p" ]; then
-    echo "install-extras: refusing symlink or FIFO in $label: $p" >&2
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "install-extras: refusing symlink or special file in $label: $p" >&2
     exit 2
   fi
   local cur="$p"
@@ -87,7 +93,7 @@ fi
 
 miss=0
 for p in "${need[@]}"; do
-  if [ -L "$p" ] || [ -p "$p" ] || [ ! -f "$p" ]; then
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || [ ! -f "$p" ]; then
     echo "install-extras: missing or unsafe source file $p" >&2
     miss=1
   fi
@@ -98,20 +104,22 @@ if [ "$WITH_GATE" = 1 ]; then
   python3 - "$SP/dbus/open-gate.json" <<'PYEOF'
 import json, os, stat, sys
 p = sys.argv[1]
-flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
 fd = os.open(p, flags)
 try:
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
         raise ValueError("open-gate.json must be a small regular file")
-    with os.fdopen(fd, "rb") as fh:
+    fh = os.fdopen(fd, "rb")
+    fd = -1
+    with fh:
         raw = fh.read(65537)
-except Exception:
-    try:
-        os.close(fd)
-    except OSError:
-        pass
-    raise
+finally:
+    if fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 if len(raw) > 65536:
     raise ValueError("open-gate.json exceeds 64 KiB")
 def no_dups(pairs):

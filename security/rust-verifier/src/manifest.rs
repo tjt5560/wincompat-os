@@ -535,4 +535,16 @@ mod tests {
             Code::Corrupt
         );
     }
+
+    #[test]
+    fn control_chars_rejected_in_manifest_fields() {
+        assert!(!is_version("1.0"));
+        assert!(!is_version("1.0"));
+        assert!(!is_license("MPL-2.0"));
+        assert!(!is_source("ok source"));
+        assert!(!is_source("oksource"));
+        assert!(!is_allowed_path("rules/a.yar"));
+        assert!(!is_key_id(b"0123456789abcde"));
+        assert!(parse_ts("2026-12-25T00:00:00").is_none());
+    }
 }
