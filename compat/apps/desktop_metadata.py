@@ -320,6 +320,19 @@ _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 _MAX_METADATA_JSON_BYTES = 4 * 1024 * 1024
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _assert_safe_fs_path(path: Path, label: str = "path") -> Path:
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in {label}: {path}")
@@ -346,7 +359,7 @@ def _read_regular_utf8_capped(path: Path, max_bytes: int, label: str) -> str:
     _assert_safe_fs_path(path, label)
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -365,7 +378,7 @@ def _read_regular_utf8_capped(path: Path, max_bytes: int, label: str) -> str:
 def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict[str, Any]:
     """Audit every app in compat_center.json for Phase 3 desktop & GPU-tier metadata readiness."""
     gt = _load_gpu_tiers()
-    data = json.loads(_read_regular_utf8_capped(compat_center_path, _MAX_METADATA_JSON_BYTES, "compat_center"))
+    data = json.loads(_read_regular_utf8_capped(compat_center_path, _MAX_METADATA_JSON_BYTES, "compat_center"), object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
     apps = data.get("apps", [])
     by_id = {a["id"]: a for a in apps}
     problems: list[str] = []
@@ -428,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = ap.parse_args(argv)
     rep = audit_corpus_metadata(ns.compat_center)
     if ns.json:
-        print(json.dumps(rep, indent=2))
+        print(json.dumps(rep, indent=2, allow_nan=False))
     else:
         print(
             f"desktop-metadata: {'OK' if rep['ok'] else 'FAIL'} "
@@ -462,7 +475,7 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
     """Write text atomically without following symlinks at the target path."""
     _assert_safe_fs_path(path, "output")
     parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = parent / f".{path.name}.tmp.{os.getpid()}"
     fd = os.open(
         str(tmp),
@@ -495,7 +508,7 @@ def _update_mimeapps(
         raise ValueError(f"refusing to modify symlinked mimeapps.list: {mimeapps_path}")
     sections: list[tuple[str, list[tuple[str, str]]]] = []
     if mimeapps_path.exists():
-        fd = os.open(str(mimeapps_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(str(mimeapps_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
@@ -581,7 +594,7 @@ def register_desktop_entry(
     desktop_name = desktop_entry_filename(str(app["id"]))
     dest = apps_dir / desktop_name
     existed = dest.exists() and not dest.is_symlink()
-    prev_text = dest.read_text(encoding="utf-8", errors="replace") if existed else None
+    prev_text = _read_regular_utf8_capped(dest, 256 * 1024, "desktop_entry") if existed else None
     _atomic_write_text(dest, text, mode=0o644)
     mimes = mime_types_for_app(app)
     if mimeapps_path is not None and mimes:
@@ -635,7 +648,7 @@ def parse_installed_desktop_entries(apps_dir: Path) -> list[dict[str, str]]:
         if path.is_symlink() or not path.is_file():
             continue
         try:
-            fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
         except OSError:
             continue
         try:

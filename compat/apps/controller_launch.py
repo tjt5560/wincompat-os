@@ -67,7 +67,19 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token}")
 
 
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _assert_safe_storage_path(path: Path) -> Path:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ControllerLaunchError("refusing empty or control-character path", code="forbidden-path")
     if ".." in path.parts:
         raise ControllerLaunchError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -211,7 +223,7 @@ def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
         return default_controller_config(app_id)
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -225,7 +237,7 @@ def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
     finally:
         os.close(fd)
     try:
-        data = json.loads(raw, parse_constant=_reject_json_constant)
+        data = json.loads(raw, object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
     except ValueError as exc:
         raise ControllerLaunchError(f"config is not valid JSON: {exc}", code="invalid-json") from exc
     validated = validate_controller_config(data)
@@ -240,7 +252,7 @@ def load_controller_config(controller_dir: Path, app_id: str) -> dict[str, Any]:
 def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path:
     validated = validate_controller_config(config)
     _assert_safe_storage_path(controller_dir)
-    controller_dir.mkdir(parents=True, exist_ok=True)
+    controller_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if controller_dir.is_symlink():
         raise ControllerLaunchError(f"refusing symlink directory: {controller_dir}", code="symlink-refused")
 
@@ -248,7 +260,7 @@ def save_controller_config(controller_dir: Path, config: dict[str, Any]) -> Path
     if target.is_symlink():
         raise ControllerLaunchError(f"refusing symlink config: {target}", code="symlink-refused")
 
-    text = json.dumps(validated, indent=2, sort_keys=True) + "\n"
+    text = json.dumps(validated, indent=2, sort_keys=True, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-ctrl-", suffix=".tmp", dir=str(controller_dir))
     try:
         os.fchmod(fd, 0o600)
@@ -437,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
     cdir = args.controller_dir if args.controller_dir is not None else (args.state_root / "controller")
     try:
         if args.cmd == "show":
-            print(json.dumps(load_controller_config(cdir, args.app_id), indent=2, sort_keys=True))
+            print(json.dumps(load_controller_config(cdir, args.app_id), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "set":
             cfg = load_controller_config(cdir, args.app_id)
@@ -454,11 +466,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.launch_arg is not None:
                 cfg["launch_args"] = list(args.launch_arg)
             save_controller_config(cdir, cfg)
-            print(json.dumps(cfg, indent=2, sort_keys=True))
+            print(json.dumps(cfg, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "reset":
             deleted = delete_controller_config(cdir, args.app_id)
-            print(json.dumps({"app_id": args.app_id, "reset": True, "removed_file": deleted}, indent=2))
+            print(json.dumps({"app_id": args.app_id, "reset": True, "removed_file": deleted}, indent=2, allow_nan=False))
             return 0
         if args.cmd == "catalog":
             cat = build_controller_catalog(
@@ -471,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
                 input_dir=args.input_dir,
                 only_visible=args.only_visible,
             )
-            print(json.dumps(cat, indent=2, sort_keys=True))
+            print(json.dumps(cat, indent=2, sort_keys=True, allow_nan=False))
             return 0
     except (
         ControllerLaunchError,

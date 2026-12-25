@@ -286,7 +286,7 @@ def desktop_data(corpus):
         "gpu_tiers": gt.gpu_tiers_catalog(),
         "apps": apps,
     }
-    return json.dumps(payload, indent=1, ensure_ascii=False) + "\n"
+    return json.dumps(payload, indent=1, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
@@ -319,7 +319,7 @@ def _read_safe_text(path: pathlib.Path, label: str, max_bytes: int = _MAX_IO_BYT
     _assert_safe_fs_path(path, label)
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -337,7 +337,7 @@ def _read_safe_text(path: pathlib.Path, label: str, max_bytes: int = _MAX_IO_BYT
 
 def _atomic_write_text(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     _assert_safe_fs_path(path, "output")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         os.fchmod(fd, mode)

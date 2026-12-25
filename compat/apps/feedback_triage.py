@@ -44,7 +44,23 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -73,7 +89,7 @@ def _check_safe_report_file(path: pathlib.Path) -> None:
     if st.st_size > MAX_REPORT_BYTES:
         raise ValueError(f"report: file {path.name} exceeds {MAX_REPORT_BYTES} bytes ({st.st_size})")
     # Verify O_NOFOLLOW open succeeds and bounded read stays <= MAX_REPORT_BYTES
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         raw = os.read(fd, MAX_REPORT_BYTES + 1)
     finally:
@@ -87,12 +103,12 @@ def _load_compat_center_index(cc_path: pathlib.Path) -> dict[str, dict[str, Any]
     st = os.lstat(str(cc_path))
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise ValueError(f"compat_center: refusing unsafe path {cc_path}")
-    fd = os.open(str(cc_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fd = os.open(str(cc_path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         raw = os.read(fd, 4 * 1024 * 1024)
     finally:
         os.close(fd)
-    data = json.loads(raw.decode("utf-8"))
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
     apps = data.get("apps", [])
     if not isinstance(apps, list):
         raise ValueError("compat_center.json missing apps list")
@@ -156,7 +172,7 @@ def triage_feedback(
             raise ValueError(f"report {fpath.name} failed verification: {'; '.join(verrs) or 'invalid'}")
         if deduplicate:
             fp = hashlib.sha256(
-                json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
             ).hexdigest()
             if fp in seen_fingerprints:
                 duplicates_skipped += 1
@@ -239,7 +255,7 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
         raise ValueError(f"output: refusing symlink {dest}")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"output: path is a directory {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
@@ -276,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = triage_feedback(args.inputs, compat_center_path=args.compat_center, deduplicate=args.dedupe)
         md_text = render_triage_markdown(summary)
-        json_text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+        json_text = json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if args.out_json is not None:
             _atomic_write_text(args.out_json, json_text, mode=0o600)
         if args.out_md is not None:
