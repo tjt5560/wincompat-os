@@ -22,6 +22,7 @@ For the big picture, see the [roadmap](ROADMAP.md).
 </details>
 
 ## 2026-12-25 (Friday)
+- 12:07 AM ET · Security — Boundary-hardened `security/scanner-proto/quarantine.py`, `ipc.py`, `amsi_stub.py`, and `installer_image_verify.py` (commit `8e8b9249`) with fail-closed symlinked-ancestor/`..`/NUL/FIFO/`/dev|/proc|/sys`/directory-target checks, duplicate-key and `NaN`/`Infinity` JSON rejection, `ipc.py` dict/fd/`expect_fds` validation, and `amsi_stub.py` pre-copy cap + inconsistent clean-with-detections `protocol_error` refusal (zero new local imports in broker/engine modules). Added host-only contract test `security/scanner-proto/tests/test_quarantine_ipc_amsi_and_installer_verify_boundary_contract.py` (99/99 OK across 10 security/broker suites under `-W error::ResourceWarning`, 17/17 docs OK, 5/5 Phase 7 strict-SPDX dry-run PASS, 0 privacy hits).
 - 12:06 AM ET · Compat — Audited and strictly boundary-hardened `compat/apps/shader_cache.py`, `compat/apps/wayland_readiness.py`, `compat/launcher/firstboot_migrate.py`, and `compat/launcher/installer_preflight.py` (refusing empty/NUL paths, `..` traversal, symlinks, symlinked ancestors, raw/resolved `/dev|/proc|/sys`, FIFOs via `O_NONBLOCK` + `S_ISREG`, duplicate-key & `NaN`/`Infinity` JSON, directory output targets, plus atomic `0700`/`0600` `fchmod`+`fsync`+`os.replace` writes) and added host-only contract test `compat/apps/tests/test_shader_wayland_firstboot_and_preflight_strict_boundary_contract.py` (`52d81dee`, 24/24 OK across 6 suites, strict SPDX 844/844, zero network).
 
 ## 2026-12-24 (Thursday)
