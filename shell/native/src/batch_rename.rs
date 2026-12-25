@@ -202,6 +202,7 @@ pub fn is_safe_batch_dir(dir: &Path) -> bool {
         || s.contains('\0')
         || s.chars().any(|c| c.is_control())
         || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
@@ -359,10 +360,18 @@ pub fn apply_batch_rename(
         });
     }
 
-    let dir_meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("batch rename directory unavailable: {e}"))?;
+    use std::os::unix::fs::PermissionsExt;
+    let dir_meta = fs::symlink_metadata(dir).map_err(|e| {
+        format!(
+            "batch rename directory unavailable: {}",
+            crate::text::scrub_user_path(&e.to_string())
+        )
+    })?;
     if !dir_meta.file_type().is_dir() {
         return Err("refusing batch rename on non-directory target".into());
+    }
+    if (dir_meta.permissions().mode() & 0o222) == 0 {
+        return Err("refusing batch rename in read-only directory".into());
     }
 
     let source_set: HashSet<&str> = changes.iter().map(|(o, _)| o.as_str()).collect();
@@ -453,6 +462,14 @@ pub fn undo_batch_rename(record: &BatchRenameUndoRecord) -> Result<usize, String
         }
     }
 
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_meta = fs::symlink_metadata(&record.dir)
+            .map_err(|_| "undo refused: directory unavailable".to_string())?;
+        if !dir_meta.file_type().is_dir() || (dir_meta.permissions().mode() & 0o222) == 0 {
+            return Err("undo refused: directory is read-only or unavailable".into());
+        }
+    }
     two_phase_rename(&record.dir, &reverse)?;
     Ok(reverse.len())
 }

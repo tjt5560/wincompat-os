@@ -110,6 +110,7 @@ fn is_safe_preview_path(path: &Path) -> bool {
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
@@ -125,8 +126,10 @@ pub fn read_text_preview(path: &Path) -> Option<TextPreview> {
     if !is_safe_preview_path(path) {
         return None;
     }
+    use std::os::unix::fs::PermissionsExt;
     let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if meta.file_type().is_symlink() || !meta.is_file() || (meta.permissions().mode() & 0o444) == 0
+    {
         return None;
     }
     let file = OpenOptions::new()
@@ -135,6 +138,10 @@ pub fn read_text_preview(path: &Path) -> Option<TextPreview> {
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let fmeta = file.metadata().ok()?;
+    if (fmeta.permissions().mode() & 0o444) == 0 {
         return None;
     }
     let mut buf = Vec::new();

@@ -48,6 +48,7 @@ fn is_safe_user_path(p: &Path) -> bool {
     }
     if p.components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return false;
     }
@@ -212,7 +213,7 @@ pub fn open_local_file(path: &Path) -> bool {
 /// returning clean offline copy with no raw user paths.
 #[allow(dead_code)]
 pub fn verify_local_file_toctou(path: &Path) -> Result<(), &'static str> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     if !path.is_absolute() || !is_safe_user_path(path) || has_symlink_ancestor(path) {
         return Err("File path is not allowed.");
@@ -229,7 +230,10 @@ pub fn verify_local_file_toctou(path: &Path) -> Result<(), &'static str> {
     let fmeta = file
         .metadata()
         .map_err(|_| "File metadata could not be read.")?;
-    if !fmeta.is_file() || fmeta.len() > MAX_LOCAL_FILE_PREVIEW_BYTES {
+    if !fmeta.is_file()
+        || (fmeta.permissions().mode() & 0o444) == 0
+        || fmeta.len() > MAX_LOCAL_FILE_PREVIEW_BYTES
+    {
         return Err("Only regular files within the preview size limit are supported.");
     }
     Ok(())

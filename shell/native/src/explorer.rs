@@ -226,6 +226,7 @@ fn parse_mountinfo(text: &str) -> Vec<(String, PathBuf)> {
             || Path::new(&mount)
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
+            || mount.replace('\\', "/").split('/').any(|seg| seg == "..")
             || mount.starts_with("/proc")
             || mount.starts_with("/sys")
             || mount.starts_with("/dev")
@@ -2165,7 +2166,10 @@ fn remember_open_choice(command: &str, path: &Path) {
     let program = wcos_open();
     let argv: Vec<&OsStr> = vec![program.as_os_str(), OsStr::new(command), path.as_os_str()];
     if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE) {
-        eprintln!("wcos-explorer: can't save the answer: {e}");
+        eprintln!(
+            "wcos-explorer: can't save the answer: {}",
+            wcos_shell::text::clean(&wcos_shell::text::scrub_user_path(&e.to_string()), 200)
+        );
     }
 }
 

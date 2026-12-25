@@ -38,6 +38,7 @@ fn validate_safe_absolute_file_path(p: &Path) -> Result<String, String> {
         || s.chars().any(|c| c.is_control())
         || s.starts_with('-')
         || p.components().any(|c| matches!(c, Component::ParentDir))
+        || s.replace('\\', "/").split('/').any(|seg| seg == "..")
     {
         return Err("path traversal, control char, oversized, or NUL rejected".into());
     }
@@ -47,8 +48,12 @@ fn validate_safe_absolute_file_path(p: &Path) -> Result<String, String> {
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(p) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err("symlink or non-regular path rejected".into());
+        use std::os::unix::fs::PermissionsExt;
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || (meta.permissions().mode() & 0o444) == 0
+        {
+            return Err("symlink, unreadable, or non-regular path rejected".into());
         }
     }
     let mut cur = PathBuf::new();

@@ -628,6 +628,25 @@ impl Copier<'_, '_> {
                 display_name(src)
             )));
         }
+        if (opened.mode() & 0o444) == 0 {
+            return Err(Error::io(
+                src,
+                &io::Error::new(io::ErrorKind::PermissionDenied, "source file is unreadable"),
+            ));
+        }
+        if let Some(dst_parent) = dst.parent() {
+            if let Ok(pm) = fs::symlink_metadata(dst_parent) {
+                if pm.is_dir() && (pm.mode() & 0o222) == 0 {
+                    return Err(Error::io(
+                        dst_parent,
+                        &io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "destination folder is read-only",
+                        ),
+                    ));
+                }
+            }
+        }
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1621,6 +1640,27 @@ impl Trash {
     }
 
     fn ensure(&self) -> Result<()> {
+        let mut anc = self.root.as_path();
+        while fs::symlink_metadata(anc).is_err() {
+            let Some(p) = anc.parent() else {
+                break;
+            };
+            if p.as_os_str().is_empty() {
+                break;
+            }
+            anc = p;
+        }
+        if let Ok(am) = fs::symlink_metadata(anc) {
+            if am.file_type().is_symlink() || !am.is_dir() || (am.mode() & 0o222) == 0 {
+                return Err(trash_err(
+                    anc,
+                    &io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "Recycle Bin folder is read-only",
+                    ),
+                ));
+            }
+        }
         if let Some(parent) = self.root.parent() {
             let _ = fs::create_dir_all(parent);
         }
