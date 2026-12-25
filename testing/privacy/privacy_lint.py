@@ -20,6 +20,14 @@ MAX_PATTERNS_BYTES = 1 * 1024 * 1024
 MAX_REPORT_BYTES = 16 * 1024 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 
 def _is_forbidden_sys_path(raw: str) -> bool:
     norm = os.path.normpath(raw)
@@ -102,7 +110,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, label: str = "path") 
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(path))})")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
@@ -319,11 +329,11 @@ def main():
                 _assert_safe_raw_path(a.gitleaks, label="--gitleaks")
         if a.rev is not None:
             _validate_rev(a.rev)
-    except ValueError as e:
-        print(f"privacy-lint: ERROR {e}", file=sys.stderr)
+        pats = load_patterns(a.patterns)
+        found, compiled = scan(repo, pats, rev=a.rev)
+    except (ValueError, OSError) as e:
+        print(f"privacy-lint: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
-    pats = load_patterns(a.patterns)
-    found, compiled = scan(repo, pats, rev=a.rev)
     for (f, ln) in sorted(found):
         text, srcs = found[(f, ln)]
         tag = ""

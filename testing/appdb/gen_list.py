@@ -35,6 +35,14 @@ MAX_LOG_BYTES = 32 * 1024 * 1024
 MAX_CHECK_BYTES = 4 * 1024 * 1024
 _FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 
 def _is_forbidden_sys_path(raw: str) -> bool:
     norm = os.path.normpath(raw)
@@ -110,7 +118,9 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{label}: refusing non-regular file {path}")
+            raise ValueError(f"{label}: refusing non-regular file {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"{label}: file has no read permission bits ({_scrub_pii(str(path))})")
         if st.st_size > max_bytes:
             raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
         chunks = []
@@ -128,6 +138,28 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     return b"".join(chunks).decode("utf-8", errors=errors)
 
 
+def _assert_writable_dir(path: pathlib.Path, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label=label)
+    target = p
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"{label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"{label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"{label}: read-only filesystem ({_scrub_pii(str(target))})")
+    except OSError:
+        pass
+    return p
+
+
 def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     _assert_safe_path(path, label="--out")
     if os.path.lexists(path):
@@ -135,8 +167,8 @@ def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"--out: refusing non-regular target {path}")
     parent = path.parent
+    _assert_writable_dir(parent, label="--out parent")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _assert_safe_path(parent, label="--out parent")
     tmp_name = str(parent / f".appdb-{os.getpid()}-{secrets.token_hex(8)}.tmp")
     flags = (
         os.O_WRONLY
@@ -148,7 +180,10 @@ def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None
     )
     fd = os.open(tmp_name, flags, 0o600)
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
@@ -358,7 +393,7 @@ def main(argv=None):
         else:
             sys.stdout.write(text)
     except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
-        print(f"appdb: ERROR {e}", file=sys.stderr)
+        print(f"appdb: ERROR {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     c, lc, kc = {}, {}, {}
     for r in doc["apps"]:

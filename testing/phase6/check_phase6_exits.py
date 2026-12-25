@@ -33,6 +33,14 @@ EXCLUDED_PREFIXES = (
 )
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
+
 
 def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
@@ -76,7 +84,9 @@ def _read_regular_bytes(path: Path, max_bytes: int = MAX_JSON_BYTES) -> bytes:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {path}")
+            raise ValueError(f"not a regular file: {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"file has no read permission bits: {_scrub_pii(str(path))}")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds size cap ({st.st_size} > {max_bytes}): {path}")
         chunks: list[bytes] = []
@@ -108,7 +118,9 @@ def _read_regular_prefix(path: Path, max_bytes: int = 4096) -> bytes:
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {path}")
+            raise ValueError(f"not a regular file: {_scrub_pii(str(path))}")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"file has no read permission bits: {_scrub_pii(str(path))}")
         chunks: list[bytes] = []
         remaining = max_bytes
         while remaining > 0:
@@ -487,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
             strict_spdx=args.strict_spdx,
         )
     except Exception as exc:
-        print(f"PHASE6-EXITS: ERROR - {exc}", file=sys.stderr)
+        print(f"PHASE6-EXITS: ERROR - {_scrub_pii(str(exc))}", file=sys.stderr)
         return 2
 
     if args.as_json:

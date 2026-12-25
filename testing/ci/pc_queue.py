@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shlex
 import stat
 import subprocess
@@ -37,6 +38,14 @@ FORBIDDEN_SYSTEM_ROOTS = ("/dev", "/proc", "/sys")
 MAX_TEXT_BYTES = 1 << 20  # 1 MiB cap for queue and manifest files
 MAX_CELL_LEN = 256
 MAX_PRUNE_DAYS = 3650
+
+_PII_PATH_RE = re.compile(
+    r"(?:/home/[^/\s'\":]+|/Users/[^/\s'\":]+|[A-Za-z]:\\Users\\[^\\\s'\":]+|[A-Za-z]:/Users/[^/\s'\":]+)"
+)
+
+
+def _scrub_pii(text: str) -> str:
+    return _PII_PATH_RE.sub("/<user-dir>", str(text))
 
 
 def _is_forbidden_system_path(raw: str) -> bool:
@@ -97,7 +106,9 @@ def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MA
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"invalid {label}: not a regular file ({p})")
+            raise ValueError(f"invalid {label}: not a regular file ({_scrub_pii(str(p))})")
+        if (stat.S_IMODE(st.st_mode) & 0o444) == 0:
+            raise PermissionError(f"invalid {label}: file has no read permission bits ({_scrub_pii(str(p))})")
         if st.st_size > max_bytes:
             raise ValueError(f"invalid {label}: file exceeds {max_bytes} byte limit ({p})")
         with os.fdopen(fd, "rb") as fh:
@@ -111,6 +122,28 @@ def _read_regular_text(path: pathlib.Path | str, label: str, max_bytes: int = MA
             os.close(fd)
 
 
+def _assert_writable_dir(path: pathlib.Path | str, label: str = "directory") -> pathlib.Path:
+    p = _assert_safe_path(path, label)
+    target = p
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        raise ValueError(f"invalid {label}: inaccessible directory ({_scrub_pii(str(target))})") from exc
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"invalid {label}: not a directory ({_scrub_pii(str(target))})")
+    if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(target, os.W_OK):
+        raise PermissionError(f"invalid {label}: read-only directory ({_scrub_pii(str(target))})")
+    try:
+        vfs = os.statvfs(target)
+        if hasattr(os, "ST_RDONLY") and (vfs.f_flag & os.ST_RDONLY):
+            raise PermissionError(f"invalid {label}: read-only filesystem ({_scrub_pii(str(target))})")
+    except OSError:
+        pass
+    return p
+
+
 def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: int = 0o600) -> None:
     p = _assert_safe_path(path, label)
     try:
@@ -118,7 +151,8 @@ def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: in
     except FileNotFoundError:
         st_existing = None
     if st_existing is not None and not stat.S_ISREG(st_existing.st_mode):
-        raise ValueError(f"invalid {label}: target is not a regular file ({p})")
+        raise ValueError(f"invalid {label}: target is not a regular file ({_scrub_pii(str(p))})")
+    _assert_writable_dir(p.parent, f"{label} parent")
     tmp = str(p.parent / f".{p.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
     flags = (
         os.O_WRONLY
@@ -130,7 +164,10 @@ def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: in
     )
     fd = os.open(tmp, flags, 0o600)
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
@@ -488,7 +525,7 @@ def cmd_prune_cmd(args):
     try:
         cmd = build_prune_command(args.jobs_dir, days=args.days, apply=args.apply)
     except ValueError as e:
-        print(f"pc-queue: {e}", file=sys.stderr)
+        print(f"pc-queue: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
     print(cmd)
     return 0
@@ -554,11 +591,11 @@ def main(argv=None):
     try:
         return args.func(args)
     except FileNotFoundError as e:
-        print(f"pc-queue: file not found: {e.filename}", file=sys.stderr)
+        print(f"pc-queue: file not found: {_scrub_pii(str(e.filename))}", file=sys.stderr)
         return 2
     except (ValueError, OSError) as e:
         # malformed queue table, missing table header, invalid cell, bad --now, bad manifest fields
-        print(f"pc-queue: {e}", file=sys.stderr)
+        print(f"pc-queue: {_scrub_pii(str(e))}", file=sys.stderr)
         return 2
 
 
