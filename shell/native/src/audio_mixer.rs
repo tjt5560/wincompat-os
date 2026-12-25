@@ -30,6 +30,8 @@ pub fn is_windows_audio_client(app_name: &str, binary: &str) -> bool {
         || binary.len() > MAX_CLIENT_FIELD_BYTES
         || app_name.contains('\0')
         || binary.contains('\0')
+        || app_name.chars().any(|c| c.is_control())
+        || binary.chars().any(|c| c.is_control())
     {
         return false;
     }
@@ -103,7 +105,12 @@ impl AudioMixer {
     /// Parse a bounded local PipeWire / WCOS audio snapshot JSON array into stream entries.
     /// Malformed or oversized input fails closed with an empty stream list.
     pub fn parse_streams_json(raw: &str) -> Vec<AppAudioStream> {
-        if raw.is_empty() || raw.len() > MAX_AUDIO_JSON_BYTES || raw.contains('\0') {
+        if raw.is_empty()
+            || raw.len() > MAX_AUDIO_JSON_BYTES
+            || raw
+                .bytes()
+                .any(|b| (b < 0x20 && b != b'\n' && b != b'\r' && b != b'\t') || b == 0x7F)
+        {
             return Vec::new();
         }
         let Ok(Value::Arr(nodes)) = json::parse(raw) else {
@@ -121,7 +128,7 @@ impl AudioMixer {
             let Some(id) = obj_get(&fields, "id").and_then(value_u32) else {
                 continue;
             };
-            if streams.iter().any(|s| s.id == id) {
+            if id == 0 || streams.iter().any(|s| s.id == id) {
                 continue;
             }
             let Some(Value::Obj(info)) = obj_get(&fields, "info") else {
@@ -204,7 +211,7 @@ impl AudioMixer {
         if self.master_muted || s.muted {
             return Some(0);
         }
-        let scaled = (u16::from(self.master_volume_pct) * u16::from(s.volume_pct)) / 100;
+        let scaled = (u16::from(clamp_volume(self.master_volume_pct)) * u16::from(clamp_volume(s.volume_pct))) / 100;
         Some(scaled.min(100) as u8)
     }
 }
@@ -587,5 +594,14 @@ mod tests {
         let parsed = AudioMixer::parse_streams_json(dup);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].app_name, "A");
+    }
+
+    #[test]
+    fn strict_parity_rejects_control_chars_and_zero_stream_id() {
+        assert!(!is_windows_audio_client("wine\x07app", "wine64"));
+        assert!(!is_windows_audio_client("app", "wine\x1b64"));
+        assert!(AudioMixer::parse_streams_json("[\x07]").is_empty());
+        let zero_id = r#"[{"id":0,"info":{"props":{"media.class":"Stream/Output/Audio","application.name":"Bad"},"volume_pct":80,"muted":false,"state":"running"}}]"#;
+        assert!(AudioMixer::parse_streams_json(zero_id).is_empty());
     }
 }

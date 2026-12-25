@@ -18,6 +18,7 @@ use crate::text::clean;
 
 pub const MAX_ADDRESS_INPUT_BYTES: usize = 4096;
 pub const MAX_ADDRESS_DEPTH: usize = 128;
+pub const MAX_DIR_SCAN_ENTRIES: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressError {
@@ -59,13 +60,48 @@ pub struct Locations {
 }
 
 impl Locations {
+    fn is_safe_env_dir(path: &Path) -> bool {
+        if !path.is_absolute() {
+            return false;
+        }
+        let s = path.to_string_lossy();
+        if s.is_empty() || s.len() > MAX_ADDRESS_INPUT_BYTES || s.bytes().any(|b| b < 0x20 || b == 0x7F) {
+            return false;
+        }
+        if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return false;
+        }
+        if matches!(
+            s.as_ref(),
+            "/dev" | "/proc" | "/sys"
+        ) || s.starts_with("/dev/")
+            || s.starts_with("/proc/")
+            || s.starts_with("/sys/")
+        {
+            return false;
+        }
+        let mut cur = path;
+        loop {
+            if let Ok(meta) = fs::symlink_metadata(cur) {
+                if meta.file_type().is_symlink() {
+                    return false;
+                }
+            }
+            match cur.parent() {
+                Some(parent) if parent != cur => cur = parent,
+                _ => break,
+            }
+        }
+        true
+    }
+
     pub fn from_env() -> Locations {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute());
+            .filter(|p| Self::is_safe_env_dir(p));
         let prefix = std::env::var_os("WINEPREFIX")
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+            .filter(|p| Self::is_safe_env_dir(p))
             .or_else(|| home.as_ref().map(|h| h.join(".wcos/prefix")));
         Locations { home, prefix }
     }
@@ -145,7 +181,7 @@ fn find_child(dir: &Path, name: &str, ignore_case: bool) -> Option<OsString> {
     }
     let want = name.to_lowercase();
     let mut found = None;
-    for e in fs::read_dir(dir).ok()? {
+    for e in fs::read_dir(dir).ok()?.take(MAX_DIR_SCAN_ENTRIES) {
         let Ok(e) = e else { continue };
         let n = e.file_name();
         if n.to_string_lossy().to_lowercase() == want {
@@ -189,6 +225,10 @@ fn finish(path: PathBuf, typed: &str) -> Result<PathBuf, AddressError> {
 /// Resolve what was typed in the address bar. `current` is the folder shown now.
 pub fn resolve(input: &str, current: &Path, loc: &Locations) -> Result<PathBuf, AddressError> {
     if input.len() > MAX_ADDRESS_INPUT_BYTES || input.contains('\0') || input.chars().any(|c| c.is_control()) {
+        return Err(AddressError::NotFound(clean(input, 120)));
+    }
+    let cur_s = current.to_string_lossy();
+    if cur_s.contains('\0') || cur_s.chars().any(|c| c.is_control()) {
         return Err(AddressError::NotFound(clean(input, 120)));
     }
     let typed = input.trim();
@@ -237,7 +277,7 @@ pub fn resolve(input: &str, current: &Path, loc: &Locations) -> Result<PathBuf, 
 }
 /// Text shown in the address bar for a folder.
 pub fn display_path(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    clean(&path.to_string_lossy(), MAX_ADDRESS_INPUT_BYTES)
 }
 
 #[cfg(test)]
@@ -399,5 +439,26 @@ mod tests {
         assert!(matches!(f.go(&huge), Err(AddressError::NotFound(_))));
         let deep = vec!["a"; MAX_ADDRESS_DEPTH + 2].join("/");
         assert!(matches!(f.go(&deep), Err(AddressError::NotFound(_))));
+    }
+
+    #[test]
+    fn strict_parity_rejects_unsafe_env_dirs_and_scrubs_display_path() {
+        assert!(!Locations::is_safe_env_dir(Path::new("/proc/self")));
+        assert!(!Locations::is_safe_env_dir(Path::new("/dev/shm")));
+        assert!(!Locations::is_safe_env_dir(Path::new("/sys/kernel")));
+        assert!(!Locations::is_safe_env_dir(Path::new("/tmp/../etc")));
+        assert!(!Locations::is_safe_env_dir(Path::new("relative/dir")));
+        assert!(!Locations::is_safe_env_dir(Path::new("/tmp/bad\x07dir")));
+        let f = Fixture::new();
+        let sym = f.root.join("symhome");
+        let home = f.loc.home.as_ref().unwrap();
+        symlink(home, &sym).unwrap();
+        assert!(!Locations::is_safe_env_dir(&sym));
+        assert!(Locations::is_safe_env_dir(home));
+        assert!(!display_path(Path::new("/tmp/a\x07b")).contains('\x07'));
+        assert!(matches!(
+            resolve("docs", Path::new("/tmp/bad\x07cur"), &f.loc),
+            Err(AddressError::NotFound(_))
+        ));
     }
 }

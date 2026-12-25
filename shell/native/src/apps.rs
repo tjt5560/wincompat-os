@@ -7,6 +7,9 @@ use crate::hwcheck::{evaluate_app_gpu, HwcheckReport};
 
 pub const MAX_SEARCH_QUERY_BYTES: usize = 512;
 pub const MAX_APP_ID_LEN: usize = 256;
+pub const MAX_CENTER_QUERY_BYTES: usize = 512;
+pub const MAX_ENRICH_WORDS_PER_APP: usize = 64;
+pub const MAX_WINDOWS_ARGV: usize = 256;
 
 /// One app from an XDG desktop entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -117,6 +120,9 @@ pub fn enrich_from_records(apps: &mut [App], records: &Records) {
             }
         }
         for mime in &rec.mime_types {
+            if app.words.len() >= MAX_ENRICH_WORDS_PER_APP {
+                break;
+            }
             if !app.words.iter().any(|w| w.eq_ignore_ascii_case(mime)) {
                 app.words.push(mime.clone());
             }
@@ -125,7 +131,10 @@ pub fn enrich_from_records(apps: &mut [App], records: &Records) {
                     .strip_prefix("vnd.")
                     .or_else(|| sub.strip_prefix("x-"))
                     .unwrap_or(sub);
-                if !short.is_empty() && !app.words.iter().any(|w| w.eq_ignore_ascii_case(short)) {
+                if !short.is_empty()
+                    && app.words.len() < MAX_ENRICH_WORDS_PER_APP
+                    && !app.words.iter().any(|w| w.eq_ignore_ascii_case(short))
+                {
                     app.words.push(short.to_string());
                 }
             }
@@ -210,7 +219,10 @@ fn rank(a: &Indexed, word: &str) -> Option<u8> {
 
 /// Positions of the matching apps, best first. Every word must match. An empty search gives all.
 pub fn search(apps: &[Indexed], query: &str) -> Vec<usize> {
-    if query.len() > MAX_SEARCH_QUERY_BYTES || query.contains('\0') {
+    if query.len() > MAX_SEARCH_QUERY_BYTES
+        || query.contains('\0')
+        || query.chars().any(|c| c.is_control() && !c.is_whitespace())
+    {
         return Vec::new();
     }
     let query = query.to_lowercase();
@@ -247,6 +259,9 @@ pub fn program(argv: &[String]) -> Option<&str> {
 /// The `.exe` and arguments in an Exec line that runs `wcos-run EXE` or `wcos-open start EXE`.
 /// None for anything else, including options we don't know, which then starts as written.
 pub fn windows_command(argv: &[String]) -> Option<(String, Vec<String>)> {
+    if argv.len() > MAX_WINDOWS_ARGV {
+        return None;
+    }
     let rest = match argv.first()?.rsplit('/').next()? {
         "wcos-run" => match argv.get(1)?.as_str() {
             "--" => &argv[2..],
@@ -261,7 +276,11 @@ pub fn windows_command(argv: &[String]) -> Option<(String, Vec<String>)> {
     let exe = rest
         .next()
         .filter(|e| !e.starts_with('-') && !e.contains('\0') && !e.chars().any(|c| c.is_control()))?;
-    Some((exe, rest.collect()))
+    let args: Vec<String> = rest.collect();
+    if args.iter().any(|a| a.contains('\0') || a.chars().any(|c| c.is_control())) {
+        return None;
+    }
+    Some((exe, args))
 }
 
 /// One app in the Compatibility Center.
@@ -338,6 +357,12 @@ pub fn matches_center_row(row: &CenterRow, filter: CenterFilter, query: &str) ->
         CenterFilter::NotTested => row.status == Status::Unknown,
     };
     if !tab_ok {
+        return false;
+    }
+    if query.len() > MAX_CENTER_QUERY_BYTES
+        || query.contains('\0')
+        || query.chars().any(|c| c.is_control() && !c.is_whitespace())
+    {
         return false;
     }
     let query = query.trim().to_lowercase();
@@ -937,5 +962,47 @@ mod tests {
         assert!(match_installed_window(&apps, None, "alpha.exe\0", None).is_none());
         let argv = vec!["wcos-run".to_string(), "bad\0.exe".to_string()];
         assert!(windows_command(&argv).is_none());
+    }
+
+    #[test]
+    fn strict_parity_rejects_control_chars_in_search_center_and_windows_command() {
+        let idx = index(vec![App {
+            id: "a.desktop".into(),
+            name: "Alpha".into(),
+            ..Default::default()
+        }]);
+        assert!(search(&idx, "alpha\x07").is_empty());
+        assert!(windows_command(&[
+            "wcos-run".into(),
+            "app.exe".into(),
+            "bad\x1barg".into(),
+        ])
+        .is_none());
+        let row = CenterRow {
+            compat_id: Some("a".into()),
+            name: "Alpha".into(),
+            tested: None,
+            status: Status::Works,
+            label: "Works".into(),
+            desktop_note: None,
+            gpu_note: None,
+            gpu_fallback_note: None,
+            gpu_fit_badge: None,
+            gpu_fit_hint: None,
+            startup_wm_class: None,
+            mime_types: vec![],
+            terminal: false,
+            wayland_ready: true,
+            summary: String::new(),
+            alternative: None,
+            alternative_installed: None,
+            installed: None,
+        };
+        assert!(!matches_center_row(&row, CenterFilter::All, "alpha\x07"));
+        assert!(!matches_center_row(
+            &row,
+            CenterFilter::All,
+            &"a".repeat(MAX_CENTER_QUERY_BYTES + 1)
+        ));
     }
 }

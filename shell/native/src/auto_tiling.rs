@@ -9,6 +9,8 @@ use crate::geometry::WorkArea;
 
 /// Hard cap on tiled windows tracked on a single virtual desktop.
 pub const MAX_TILED_WINDOWS_PER_DESKTOP: usize = 32;
+/// Hard cap on virtual desktops tracked by `AutoTilingManager`.
+pub const MAX_TILING_DESKTOPS: usize = 64;
 /// Hard cap on tabbed windows inside one stack.
 pub const MAX_STACK_TABS: usize = 12;
 /// Default outer/inner gap between tiles in logical pixels.
@@ -168,6 +170,10 @@ impl DesktopTilingState {
         self.master_ratio_bp = bp.clamp(MIN_MASTER_RATIO_BP, MAX_MASTER_RATIO_BP);
     }
 
+    pub fn set_gap_px(&mut self, gap_px: i32) {
+        self.gap_px = gap_px.clamp(0, MAX_TILE_GAP_PX);
+    }
+
     pub fn total_windows(&self) -> usize {
         self.stacks.iter().map(|s| s.window_ids.len()).sum()
     }
@@ -265,11 +271,15 @@ impl DesktopTilingState {
             return Vec::new();
         }
 
-        let gap = self.gap_px.clamp(0, MAX_TILE_GAP_PX).min((area.width - 2).max(0) / 4).min((area.height - 2).max(0) / 4);
-        let inner_x = area.x + gap;
-        let inner_y = area.y + gap;
-        let inner_w = (area.width - gap * 2).max(1);
-        let inner_h = (area.height - gap * 2).max(1);
+        let gap = self
+            .gap_px
+            .clamp(0, MAX_TILE_GAP_PX)
+            .min(area.width.saturating_sub(2).max(0) / 4)
+            .min(area.height.saturating_sub(2).max(0) / 4);
+        let inner_x = area.x.saturating_add(gap);
+        let inner_y = area.y.saturating_add(gap);
+        let inner_w = area.width.saturating_sub(gap.saturating_mul(2)).max(1);
+        let inner_h = area.height.saturating_sub(gap.saturating_mul(2)).max(1);
 
         let mut out = Vec::with_capacity(self.stacks.len());
         if self.stacks.len() == 1 {
@@ -294,11 +304,12 @@ impl DesktopTilingState {
         }
 
         // Master column on the left, remaining stacks stacked vertically on the right.
-        let usable_w = (inner_w - gap).max(2);
-        let master_w = ((i64::from(usable_w) * i64::from(self.master_ratio_bp)) / 10_000)
+        let usable_w = inner_w.saturating_sub(gap).max(2);
+        let clamped_ratio = self.master_ratio_bp.clamp(MIN_MASTER_RATIO_BP, MAX_MASTER_RATIO_BP);
+        let master_w = ((i64::from(usable_w) * i64::from(clamped_ratio)) / 10_000)
             .clamp(1, i64::from(usable_w - 1)) as i32;
-        let side_w = (usable_w - master_w).max(1);
-        let side_x = inner_x + master_w + gap;
+        let side_w = usable_w.saturating_sub(master_w).max(1);
+        let side_x = inner_x.saturating_add(master_w).saturating_add(gap);
 
         let master = &self.stacks[0];
         if let Some(active_id) = master.active_window_id() {
@@ -324,17 +335,19 @@ impl DesktopTilingState {
         } else {
             0
         };
-        let total_gaps = side_gap * (side_count - 1).max(0);
-        let usable_h = (inner_h - total_gaps).max(side_count);
+        let total_gaps = side_gap.saturating_mul((side_count - 1).max(0));
+        let usable_h = inner_h.saturating_sub(total_gaps).max(side_count);
         let base_h = (usable_h / side_count).max(1);
+        let bottom_y = inner_y.saturating_add(inner_h);
 
         let mut cursor_y = inner_y;
         for (i, stack) in self.stacks[1..].iter().enumerate() {
             let is_last = i + 1 == self.stacks.len() - 1;
+            let remaining_h = bottom_y.saturating_sub(cursor_y).max(1);
             let h = if is_last {
-                (inner_y + inner_h - cursor_y).max(1)
+                remaining_h
             } else {
-                base_h.min((inner_y + inner_h - cursor_y).max(1))
+                base_h.min(remaining_h)
             };
             if let Some(active_id) = stack.active_window_id() {
                 let outer = WorkArea {
@@ -352,7 +365,7 @@ impl DesktopTilingState {
                     show_tab_bar: stack.is_stacked(),
                 });
             }
-            cursor_y += h + side_gap;
+            cursor_y = cursor_y.saturating_add(h).saturating_add(side_gap);
         }
         out
     }
@@ -365,9 +378,31 @@ pub struct AutoTilingManager {
 }
 
 impl AutoTilingManager {
+    pub fn try_desktop_mut(&mut self, desktop_id: u32) -> Option<&mut DesktopTilingState> {
+        if let Some(idx) = self.desktops.iter().position(|d| d.desktop_id == desktop_id) {
+            return Some(&mut self.desktops[idx]);
+        }
+        if self.desktops.len() >= MAX_TILING_DESKTOPS {
+            return None;
+        }
+        self.desktops.push(DesktopTilingState::new(desktop_id));
+        self.desktops.last_mut()
+    }
+
     pub fn desktop_mut(&mut self, desktop_id: u32) -> &mut DesktopTilingState {
         if let Some(idx) = self.desktops.iter().position(|d| d.desktop_id == desktop_id) {
             return &mut self.desktops[idx];
+        }
+        if self.desktops.len() >= MAX_TILING_DESKTOPS {
+            if let Some(evict) = self
+                .desktops
+                .iter()
+                .position(|d| d.mode == DesktopLayoutMode::Floating && d.stacks.is_empty())
+            {
+                self.desktops[evict] = DesktopTilingState::new(desktop_id);
+                return &mut self.desktops[evict];
+            }
+            return self.desktops.last_mut().expect("non-empty at cap");
         }
         self.desktops.push(DesktopTilingState::new(desktop_id));
         self.desktops.last_mut().expect("just pushed")
@@ -474,5 +509,30 @@ mod tests {
         dt.toggle_mode();
         dt.add_window(10);
         assert!(dt.layout(zero).is_empty());
+    }
+
+    #[test]
+    fn strict_parity_caps_desktops_and_avoids_coordinate_overflow() {
+        let mut mgr = AutoTilingManager::default();
+        for id in 0..MAX_TILING_DESKTOPS as u32 {
+            assert!(mgr.try_desktop_mut(id).is_some());
+        }
+        assert!(mgr.try_desktop_mut(9999).is_none());
+
+        let mut dt = DesktopTilingState::new(1);
+        dt.toggle_mode();
+        dt.set_gap_px(999);
+        assert_eq!(dt.gap_px, MAX_TILE_GAP_PX);
+        dt.add_window(1);
+        dt.add_window(2);
+        let extreme = WorkArea {
+            x: i32::MAX - 10,
+            y: i32::MAX - 10,
+            width: 1920,
+            height: 1080,
+        };
+        let placements = dt.layout(extreme);
+        assert_eq!(placements.len(), 2);
+        assert!(placements.iter().all(|p| p.outer_rect.width >= 1 && p.outer_rect.height >= 1));
     }
 }
