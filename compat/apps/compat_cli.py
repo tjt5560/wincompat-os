@@ -181,9 +181,11 @@ def _load_compat_center(cc_path: pathlib.Path = DEFAULT_COMPAT_CENTER) -> list[d
         parse_constant=_reject_json_constant,
         object_pairs_hook=_strict_json_pairs,
     )
+    if not isinstance(data, dict):
+        raise ValueError("compat_center.json: root must be a JSON object")
     apps = data.get("apps", [])
-    if not isinstance(apps, list):
-        raise ValueError("compat_center.json: missing apps list")
+    if not isinstance(apps, list) or not all(isinstance(a, dict) for a in apps):
+        raise ValueError("compat_center.json: missing or invalid apps list")
     return apps
 
 

@@ -22,6 +22,7 @@ Schema: wcos-compat-setup-manifest-v1.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -163,7 +164,17 @@ def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> P
         pass
     parent = path.parent
     _assert_safe_path(parent, allow_missing=True)
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if parent.exists():
+        try:
+            if os.statvfs(str(parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise ManifestError(f"output directory is read-only: {parent}", code="readonly-dir")
+        except OSError:
+            pass
+        st_par = os.lstat(str(parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(parent), os.W_OK | os.X_OK):
+            raise ManifestError(f"output directory is not writable: {parent}", code="readonly-dir")
+    else:
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if parent.is_symlink():
         raise ManifestError(f"refusing symlink parent directory: {parent}", code="symlink-refused")
 
@@ -175,7 +186,11 @@ def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> P
         mode,
     )
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -568,7 +583,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
             return 0
     except (ManifestError, app_installer.InstallError, compat_profile.ProfileError, OSError) as exc:
-        print(f"setup-manifest: error: {exc}", file=sys.stderr)
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        print(f"setup-manifest: error: {msg}", file=sys.stderr)
         return 2
     return 0
 

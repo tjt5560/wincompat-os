@@ -26,7 +26,7 @@ Status mapping (honest: an app is only "Works" if its recorded status says it pa
   not-run, skip, no-check   -> Not tested yet
   anything else             -> Not tested yet (unrecognised status), shown with the raw status
 """
-import argparse, difflib, importlib.util, json, os, pathlib, re, secrets, stat, sys, tempfile, tomllib
+import argparse, errno, difflib, importlib.util, json, os, pathlib, re, secrets, stat, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "compat/apps/corpus.toml"
@@ -365,7 +365,18 @@ def _atomic_write_text(path: pathlib.Path, text: str, mode: int = 0o644) -> None
             raise ValueError(f"output: refusing non-regular target {path}")
     except FileNotFoundError:
         pass
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent.exists():
+        try:
+            if os.statvfs(str(path.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(path.parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(path.parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(path.parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(path.parent))
+    else:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = text.encode("utf-8")
     tmp_name = str(path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
     fd = os.open(
@@ -374,7 +385,11 @@ def _atomic_write_text(path: pathlib.Path, text: str, mode: int = 0o644) -> None
         mode,
     )
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -433,11 +448,15 @@ def main(argv=None):
         return 2
     both = not (a.out or a.data)
     files = []
-    if both or a.out:
-        out = pathlib.Path(a.out or OUT)
-        files.append((out, generate(corpus, out)))
-    if both or a.data:
-        files.append((pathlib.Path(a.data or DATA), desktop_data(corpus)))
+    try:
+        if both or a.out:
+            out = pathlib.Path(a.out or OUT)
+            files.append((out, generate(corpus, out)))
+        if both or a.data:
+            files.append((pathlib.Path(a.data or DATA), desktop_data(corpus)))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"compat-center: ERROR: invalid corpus structure: {exc}", file=sys.stderr)
+        return 2
     if a.check:
         try:
             return 1 if any([stale(p, text) for p, text in files]) else 0

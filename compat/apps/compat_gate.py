@@ -216,12 +216,17 @@ def run_gate(
     errors.extend(corpus_errs)
     corpus_by_id = {e["id"]: e for e in corpus_list}
 
+    if not isinstance(cc_data, dict):
+        return {"ok": False, "entry_count": len(corpus_list), "unstable_count": 0, "errors": ["compat_center.json: root must be a JSON object"]}
     cc_apps = cc_data.get("apps")
     if not isinstance(cc_apps, list):
         return {"ok": False, "entry_count": len(corpus_list), "unstable_count": 0, "errors": ["compat_center.json: missing apps list"]}
 
     cc_by_id: dict[str, dict[str, Any]] = {}
     for a in cc_apps:
+        if not isinstance(a, dict):
+            errors.append("compat_center.json: app entry is not an object")
+            continue
         aid = a.get("id")
         if not isinstance(aid, str) or not aid:
             errors.append("compat_center.json: app entry missing id")
@@ -442,6 +447,9 @@ def main(argv: list[str] | None = None) -> int:
             except NotADirectoryError:
                 print(f"error: non-directory ancestor in {label} path refused", file=sys.stderr)
                 return 2
+            except OSError:
+                print(f"error: unreadable ancestor in {label} path refused", file=sys.stderr)
+                return 2
             if stat.S_ISLNK(ast_st.st_mode) or not stat.S_ISDIR(ast_st.st_mode):
                 print(f"error: unsafe ancestor in {label} path refused", file=sys.stderr)
                 return 2
@@ -451,6 +459,9 @@ def main(argv: list[str] | None = None) -> int:
             t_st = None
         except NotADirectoryError:
             print(f"error: non-directory ancestor in {label} path refused", file=sys.stderr)
+            return 2
+        except OSError:
+            print(f"error: unreadable {label} path refused", file=sys.stderr)
             return 2
         if t_st is not None and (
             stat.S_ISLNK(t_st.st_mode)

@@ -15,6 +15,7 @@ Provides clean-room, host-testable helpers for:
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.util
 import json
 import os
@@ -402,7 +403,11 @@ def audit_corpus_metadata(compat_center_path: Path = COMPAT_CENTER_JSON) -> dict
     """Audit every app in compat_center.json for Phase 3 desktop & GPU-tier metadata readiness."""
     gt = _load_gpu_tiers()
     data = json.loads(_read_regular_utf8_capped(compat_center_path, _MAX_METADATA_JSON_BYTES, "compat_center"), object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
+    if not isinstance(data, dict):
+        raise ValueError("compat_center.json: root must be a JSON object")
     apps = data.get("apps", [])
+    if not isinstance(apps, list) or not all(isinstance(a, dict) and isinstance(a.get("id"), str) for a in apps):
+        raise ValueError("compat_center.json: missing or invalid apps list")
     by_id = {a["id"]: a for a in apps}
     problems: list[str] = []
     wm_classes: dict[str, list[str]] = {}
@@ -509,7 +514,18 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
     except FileNotFoundError:
         pass
     parent = path.parent
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if parent.exists():
+        try:
+            if os.statvfs(str(parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(parent))
+    else:
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = text.encode("utf-8")
     tmp = parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(
@@ -518,7 +534,11 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
         mode,
     )
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
