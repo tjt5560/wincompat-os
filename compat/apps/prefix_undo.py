@@ -88,7 +88,7 @@ def _read_manifest_json(path: Path) -> dict[str, Any]:
     _assert_safe_path(path, allow_missing=False)
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -130,8 +130,8 @@ def _validate_snapshot_id(snapshot_id: str) -> str:
 
 def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
     _assert_safe_path(target, allow_missing=True)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
         os.fchmod(fd, 0o600)
@@ -151,7 +151,7 @@ def _atomic_write_json(target: Path, data: dict[str, Any]) -> None:
 def _sha256_file(path: Path) -> str:
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -271,7 +271,7 @@ def create_snapshot(
     if total_bytes > max_bytes:
         raise UndoError(f"prefix size {total_bytes} exceeds snapshot cap {max_bytes} bytes")
 
-    snaps_dir.mkdir(parents=True, exist_ok=True)
+    snaps_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(snaps_dir, 0o700)
     snap_dir = snaps_dir / sid
     if snap_dir.exists():
@@ -284,7 +284,7 @@ def create_snapshot(
         file_hashes: dict[str, str] = {}
         for rel, src, _sz in files:
             dst = payload_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             file_hashes[rel] = _sha256_file(dst)
 
@@ -357,7 +357,7 @@ def restore_snapshot(
     payload_dir = snaps_dir / sid / "payload"
 
     prefixes_root = prefix_dir.parent
-    prefixes_root.mkdir(parents=True, exist_ok=True)
+    prefixes_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".restore-{app_id}-", dir=str(prefixes_root)))
     backup = Path(tempfile.mkdtemp(prefix=f".backup-{app_id}-", dir=str(prefixes_root)))
     # Remove empty placeholder backup dir so rename into it works cleanly.
@@ -447,22 +447,22 @@ def main(argv: list[str] | None = None) -> int:
                 state_root=args.state_root,
                 max_snapshots=args.max_snapshots,
             )
-            print(json.dumps(res, indent=2, sort_keys=True))
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "list":
-            print(json.dumps(list_snapshots(args.app_id, state_root=args.state_root), indent=2, sort_keys=True))
+            print(json.dumps(list_snapshots(args.app_id, state_root=args.state_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "verify":
             res = verify_snapshot(args.app_id, args.snapshot_id, state_root=args.state_root)
-            print(json.dumps(res, indent=2, sort_keys=True))
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0 if res["ok"] else 1
         if args.cmd == "restore":
             res = restore_snapshot(args.app_id, args.snapshot_id, state_root=args.state_root)
-            print(json.dumps(res, indent=2, sort_keys=True))
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "delete":
             removed = delete_snapshot(args.app_id, args.snapshot_id, state_root=args.state_root)
-            print(json.dumps({"app_id": args.app_id, "snapshot_id": args.snapshot_id, "removed": removed}))
+            print(json.dumps({"app_id": args.app_id, "snapshot_id": args.snapshot_id, "removed": removed}, allow_nan=False))
             return 0
     except UndoError as exc:
         print(f"prefix-undo: error: {exc}", file=sys.stderr)

@@ -73,7 +73,19 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token}")
 
 
+def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
 def _assert_safe_path(path: Path, *, allow_missing: bool = False) -> Path:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ManifestError("refusing empty or control-character path", code="forbidden-path")
     if ".." in path.parts:
         raise ManifestError(f"refusing parent traversal in path: {path}", code="forbidden-path")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -116,6 +128,7 @@ def _compute_integrity_sha256(apps: list[dict[str, Any]], standalone_profiles: l
         {"apps": apps, "standalone_profiles": standalone_profiles},
         sort_keys=True,
         separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
@@ -124,11 +137,11 @@ def _atomic_write_json(path: Path, data: dict[str, Any], mode: int = 0o600) -> P
     _assert_safe_path(path, allow_missing=True)
     parent = path.parent
     _assert_safe_path(parent, allow_missing=True)
-    parent.mkdir(parents=True, exist_ok=True)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if parent.is_symlink():
         raise ManifestError(f"refusing symlink parent directory: {parent}", code="symlink-refused")
 
-    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    text = json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-manifest-", suffix=".tmp", dir=str(parent))
     try:
         os.fchmod(fd, mode)
@@ -364,7 +377,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
     _assert_safe_path(path, allow_missing=False)
     fd = os.open(
         str(path),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0),
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
     )
     try:
         st = os.fstat(fd)
@@ -382,7 +395,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
         os.close(fd)
 
     try:
-        data = json.loads(raw, parse_constant=_reject_json_constant)
+        data = json.loads(raw, object_pairs_hook=_strict_json_pairs, parse_constant=_reject_json_constant)
     except ValueError as exc:
         raise ManifestError(f"manifest is not valid JSON: {exc}", code="invalid-json") from exc
     return validate_manifest(data)
@@ -495,11 +508,11 @@ def main(argv: list[str] | None = None) -> int:
             manifest = export_manifest(state_root=args.state_root, profiles_dir=args.profiles_dir)
             if args.output is not None:
                 write_manifest(manifest, args.output)
-            print(json.dumps(manifest, indent=2, sort_keys=True))
+            print(json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "validate":
             manifest = load_manifest(args.manifest)
-            print(json.dumps({"ok": True, "schema": manifest["schema"], "counts": manifest["counts"]}, indent=2))
+            print(json.dumps({"ok": True, "schema": manifest["schema"], "counts": manifest["counts"]}, indent=2, allow_nan=False))
             return 0
         if args.cmd == "restore":
             result = restore_manifest(
@@ -509,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
                 overwrite=args.overwrite,
                 dry_run=args.dry_run,
             )
-            print(json.dumps(result, indent=2, sort_keys=True))
+            print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
             return 0
     except (ManifestError, app_installer.InstallError, compat_profile.ProfileError, OSError) as exc:
         print(f"setup-manifest: error: {exc}", file=sys.stderr)

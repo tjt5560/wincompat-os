@@ -373,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
                 | getattr(os, "O_NOFOLLOW", 0)
                 | getattr(os, "O_NONBLOCK", 0)
                 | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_NOCTTY", 0)
             )
             fd = os.open(str(sf), flags)
             try:
@@ -394,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         filename=args.filename,
         gpu_tier=args.gpu_tier,
     )
-    print(json.dumps(res, indent=2, sort_keys=True))
+    print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
     return 0
 
 

@@ -244,10 +244,13 @@ def verify_report_privacy(
 
 def format_preview_json(payload: dict[str, Any]) -> str:
     """Return deterministic, human-readable JSON preview of the exact payload."""
-    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    return json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
 
 def _check_safe_path_boundary(path: pathlib.Path, label: str = "path") -> None:
+    raw = str(path)
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"refusing empty or control-character {label}")
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in {label}: {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -297,7 +300,7 @@ def export_opt_in_report(
     if len(rendered) > MAX_REPORT_BYTES:
         raise ValueError("rendered report exceeds maximum size cap")
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp_path = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
     fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
@@ -342,7 +345,7 @@ def load_and_verify_report_file(
     if st.st_size > MAX_REPORT_BYTES:
         return None, [f"report file exceeds {MAX_REPORT_BYTES} bytes"]
 
-    fd = os.open(str(report_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    fd = os.open(str(report_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         raw = os.read(fd, MAX_REPORT_BYTES + 1)
     finally:
