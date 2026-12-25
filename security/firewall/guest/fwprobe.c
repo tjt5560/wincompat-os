@@ -23,6 +23,11 @@
 #include <arpa/inet.h>
 
 #define FWPROBE_MAX_SECS 3600
+#define FWPROBE_RECV_BUF 2048
+#define FWPROBE_MAX_DGRAMS 100000
+_Static_assert(FWPROBE_MAX_SECS >= 1 && FWPROBE_MAX_SECS <= 86400, "FWPROBE_MAX_SECS out of range");
+_Static_assert(FWPROBE_RECV_BUF >= 512 && FWPROBE_RECV_BUF <= 65536, "FWPROBE_RECV_BUF out of range");
+_Static_assert(FWPROBE_MAX_DGRAMS >= 1 && FWPROBE_MAX_DGRAMS <= 1000000, "FWPROBE_MAX_DGRAMS out of range");
 
 static double now_ms(void) {
   struct timespec t;
@@ -119,8 +124,8 @@ static int udprecv(int port, int secs) {
   }
   double end = now_ms() + (double)secs * 1000.0;
   int got = 0;
-  char b[2048];
-  for (;;) {
+  char b[FWPROBE_RECV_BUF];
+  while (got < FWPROBE_MAX_DGRAMS) {
     double left = end - now_ms();
     if (left <= 0.0) break;
     int wait_ms = (left > 60000.0) ? 60000 : ((int)left + 1);
@@ -139,11 +144,19 @@ static int udprecv(int port, int secs) {
       continue;
     }
     if (n > 0) {
-      (void)fwrite(b, 1, (size_t)n, stdout);
+      if (fwrite(b, 1, (size_t)n, stdout) != (size_t)n) {
+        fprintf(stderr, "udprecv: stdout write failed\n");
+        close(s);
+        return 2;
+      }
       got++;
     }
   }
-  fflush(stdout);
+  if (fflush(stdout) != 0) {
+    fprintf(stderr, "udprecv: stdout flush failed\n");
+    close(s);
+    return 2;
+  }
   fprintf(stderr, "udprecv port %d: %d datagram(s) in %d s\n", port, got, secs);
   close(s);
   return got ? 0 : 1;

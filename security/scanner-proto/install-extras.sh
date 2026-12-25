@@ -20,41 +20,103 @@ umask 077
 _cleanup() { :; }
 trap _cleanup EXIT INT TERM
 
+_scrub_path() {
+  local s=${1:-}
+  if command -v sed >/dev/null 2>&1; then
+    printf '%s' "$s" | sed -E 's#(/home|/Users|/run/media|/media)/[^/[:space:]'\''"`:;,)]+#/<user-dir>#g'
+  else
+    printf '%s' "$s"
+  fi
+}
+
 _reject_unsafe_path() {
-  local p="$1" label="${2:-path}"
+  local p="$1" label="${2:-path}" sp
   if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "install-extras: empty $label" >&2
     exit 2
   fi
+  sp=$(_scrub_path "$p")
   if [[ "$p" == *[[:cntrl:]]* ]]; then
     echo "install-extras: refusing control characters in $label" >&2
     exit 2
   fi
   case "/$p/" in
-    */../*) echo "install-extras: refusing '..' traversal in $label: $p" >&2; exit 2 ;;
+    */../*) echo "install-extras: refusing '..' traversal in $label: $sp" >&2; exit 2 ;;
   esac
   local norm
   norm="$(realpath -m -- "$p" 2>/dev/null || printf '%s' "$p")"
   for cand in "$p" "$norm"; do
     case "$cand" in
       /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-        echo "install-extras: refusing system path in $label: $cand" >&2
+        echo "install-extras: refusing system path in $label: $(_scrub_path "$cand")" >&2
         exit 2
         ;;
     esac
   done
   if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "install-extras: refusing symlink or special file in $label: $p" >&2
+    echo "install-extras: refusing symlink or special file in $label: $sp" >&2
     exit 2
   fi
   local cur="$p"
   while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
     cur="$(dirname -- "$cur")"
     if [ -L "$cur" ]; then
-      echo "install-extras: refusing symlinked ancestor in $label: $cur" >&2
+      echo "install-extras: refusing symlinked ancestor in $label: $(_scrub_path "$cur")" >&2
       exit 2
     fi
   done
+}
+
+_reject_readonly_dir() {
+  local p="$1" label="${2:-directory}" sp
+  sp=$(_scrub_path "$p")
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$p" <<'PY'
+import os, stat, sys
+cur = os.path.abspath(sys.argv[1])
+seen = set()
+while cur and cur not in seen:
+    seen.add(cur)
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            sys.exit(0)
+        cur = parent
+        continue
+    except OSError:
+        sys.exit(1)
+    if not stat.S_ISDIR(st.st_mode):
+        sys.exit(1)
+    if (st.st_mode & 0o222) == 0:
+        sys.exit(1)
+    try:
+        sv = os.statvfs(cur)
+        if sv.f_flag & getattr(os, "ST_RDONLY", 1):
+            sys.exit(1)
+    except OSError:
+        pass
+    sys.exit(0 if os.access(cur, os.W_OK | os.X_OK) else 1)
+sys.exit(0)
+PY
+    then
+      echo "install-extras: refusing read-only or unwritable $label: $sp" >&2
+      exit 2
+    fi
+  else
+    local cur="$p"
+    while [ ! -e "$cur" ]; do
+      local parent
+      parent=$(dirname -- "$cur")
+      [ "$parent" = "$cur" ] && break
+      cur="$parent"
+    done
+    if [ -e "$cur" ] && { [ ! -d "$cur" ] || [ ! -w "$cur" ]; }; then
+      echo "install-extras: refusing read-only or unwritable $label: $sp" >&2
+      exit 2
+    fi
+  fi
 }
 
 SP="$(cd "$(dirname "$0")" && pwd)"
@@ -66,16 +128,30 @@ D="$1"
 shift
 _reject_unsafe_path "$D" "ROOTFS_DIR"
 if [ -e "$D" ] && [ ! -d "$D" ]; then
-  echo "install-extras: ROOTFS_DIR is not a directory: $D" >&2
+  echo "install-extras: ROOTFS_DIR is not a directory: $(_scrub_path "$D")" >&2
   exit 2
 fi
+_reject_readonly_dir "$D" "ROOTFS_DIR"
 WITH_GATE=0
 for arg in "$@"; do
   case "$arg" in
     --with-open-gate) WITH_GATE=1 ;;
-    *) echo "install-extras: unknown option: $arg" >&2; exit 2 ;;
+    *) echo "install-extras: unknown option: $(_scrub_path "$arg")" >&2; exit 2 ;;
   esac
 done
+
+for sub in usr usr/lib usr/lib/wcos usr/lib/wcos/security usr/lib/systemd usr/lib/systemd/system; do
+  if [ -e "$D/$sub" ] || [ -L "$D/$sub" ]; then
+    _reject_unsafe_path "$D/$sub" "target subdir"
+  fi
+done
+if [ "$WITH_GATE" = 1 ]; then
+  for sub in etc etc/wcos etc/wcos/security; do
+    if [ -e "$D/$sub" ] || [ -L "$D/$sub" ]; then
+      _reject_unsafe_path "$D/$sub" "target subdir"
+    fi
+  done
+fi
 
 need=(
   "$SP/wcos_update_install.py"
@@ -93,8 +169,8 @@ fi
 
 miss=0
 for p in "${need[@]}"; do
-  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || [ ! -f "$p" ]; then
-    echo "install-extras: missing or unsafe source file $p" >&2
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ] || [ ! -f "$p" ] || [ ! -r "$p" ]; then
+    echo "install-extras: missing or unsafe source file $(_scrub_path "$p")" >&2
     miss=1
   fi
 done
@@ -108,8 +184,8 @@ flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0
 fd = os.open(p, flags)
 try:
     st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
-        raise ValueError("open-gate.json must be a small regular file")
+    if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0 or st.st_size > 65536:
+        raise ValueError("open-gate.json must be a small readable regular file")
     fh = os.fdopen(fd, "rb")
     fd = -1
     with fh:
@@ -159,4 +235,4 @@ if [ "$WITH_GATE" = 1 ]; then
   "${INSTALL[@]}" -m 0644 "$SP/systemd/wcos-open-gate.service" "$D/usr/lib/systemd/system/"
 fi
 
-echo "install-extras: staged update_installer$([ "$WITH_GATE" = 1 ] && echo " + open_gate (disabled)") into $D"
+echo "install-extras: staged update_installer$([ "$WITH_GATE" = 1 ] && echo " + open_gate (disabled)") into $(_scrub_path "$D")"

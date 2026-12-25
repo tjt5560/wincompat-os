@@ -14,26 +14,27 @@ log=$1
 MAX_LOG_BYTES=8388608
 
 _reject_unsafe_path() {
-  local p="$1" cur="" part="" realp=""
+  local p="$1" cur="" part="" realp="" sp=""
   if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     echo "parse-result: empty log path" >&2
     return 1
   fi
+  sp=$(_fw_scrub_path "$p")
   case "$p" in
     *[[:cntrl:]]*) echo "parse-result: control character in log path" >&2; return 1 ;;
   esac
   case "/$p/" in
-    */../*) echo "parse-result: refusing '..' traversal: $p" >&2; return 1 ;;
+    */../*) echo "parse-result: refusing '..' traversal: $sp" >&2; return 1 ;;
   esac
   case "$p" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "parse-result: refusing system path: $p" >&2; return 1 ;;
+      echo "parse-result: refusing system path: $sp" >&2; return 1 ;;
   esac
   if [ -L "$p" ]; then
-    echo "parse-result: refusing symlink log: $p" >&2; return 1
+    echo "parse-result: refusing symlink log: $sp" >&2; return 1
   fi
   if [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
-    echo "parse-result: refusing special file log: $p" >&2; return 1
+    echo "parse-result: refusing special file log: $sp" >&2; return 1
   fi
   if [[ "$p" == /* ]]; then
     cur=""
@@ -42,7 +43,7 @@ _reject_unsafe_path() {
       [ -z "$part" ] && continue
       cur="$cur/$part"
       if [ -L "$cur" ]; then
-        echo "parse-result: refusing symlink component: $cur" >&2
+        echo "parse-result: refusing symlink component: $(_fw_scrub_path "$cur")" >&2
         return 1
       fi
     done
@@ -50,19 +51,42 @@ _reject_unsafe_path() {
   realp=$(readlink -m -- "$p" 2>/dev/null || true)
   case "$realp" in
     /dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
-      echo "parse-result: refusing resolved system path: $realp" >&2; return 1 ;;
+      echo "parse-result: refusing resolved system path: $(_fw_scrub_path "$realp")" >&2; return 1 ;;
   esac
   return 0
 }
 
 _reject_unsafe_path "$log" || exit 1
-[ -f "$log" ] || { echo "parse-result: no log $log" >&2; exit 1; }
-sz=$(wc -c < "$log" 2>/dev/null || echo 0)
-if ! [[ "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -gt "$MAX_LOG_BYTES" ]; then
-  echo "parse-result: log exceeds ${MAX_LOG_BYTES}-byte cap: $log" >&2
+[ -f "$log" ] || { echo "parse-result: no log $(_fw_scrub_path "$log")" >&2; exit 1; }
+if command -v python3 >/dev/null 2>&1; then
+  if ! python3 - "$log" <<'PY'
+import os, stat, sys
+try:
+    st = os.stat(sys.argv[1])
+except OSError:
+    sys.exit(1)
+if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o444) == 0 or not os.access(sys.argv[1], os.R_OK):
+    sys.exit(1)
+sys.exit(0)
+PY
+  then
+    echo "parse-result: log is unreadable: $(_fw_scrub_path "$log")" >&2
+    exit 1
+  fi
+elif [ ! -r "$log" ]; then
+  echo "parse-result: log is unreadable: $(_fw_scrub_path "$log")" >&2
   exit 1
 fi
-txt=$(tr -d '\r' < "$log")
+sz=$(wc -c < "$log" 2>/dev/null || echo 0)
+if ! [[ "$sz" =~ ^[0-9]+$ ]] || [ "$sz" -gt "$MAX_LOG_BYTES" ]; then
+  echo "parse-result: log exceeds ${MAX_LOG_BYTES}-byte cap: $(_fw_scrub_path "$log")" >&2
+  exit 1
+fi
+txt=$(head -c "$((MAX_LOG_BYTES + 1))" -- "$log" | tr -d '\r')
+if [ "${#txt}" -gt "$MAX_LOG_BYTES" ]; then
+  echo "parse-result: log exceeds ${MAX_LOG_BYTES}-byte cap: $(_fw_scrub_path "$log")" >&2
+  exit 1
+fi
 if ! printf '%s\n' "$txt" | grep -aqx 'FWCHECK-DONE'; then echo "FWCHECK-DONE missing: the guest did not finish (kernel panic, timeout or crash)"; exit 1; fi
 sum=$(printf '%s\n' "$txt" | { grep -a '^FWCHECK summary: ' || true; } | tail -n 1)
 [ -n "$sum" ] || { echo "FWCHECK summary line missing"; exit 1; }
