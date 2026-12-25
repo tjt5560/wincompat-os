@@ -26,7 +26,36 @@
 # always a FAIL. Environment: WCOS_SCOPES_BOOT_TIMEOUT (seconds for the boot, default 900),
 # WCOS_SCOPES_OUT (results folder), WCOS_SCOPES_IMAGE (image path, test hook).
 # Never run while another QEMU job holds the slot.
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+
+_reject_unsafe_path() {
+  local label="$1" p="$2" cur=""
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]] || [[ "$p" =~ [[:cntrl:]] ]]; then
+    echo "error: unsafe $label path" >&2; exit 2
+  fi
+  case "$p" in
+    ..|../*|*/..|*/../*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: unsafe $label path" >&2; exit 2 ;;
+  esac
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: unsafe $label path" >&2; exit 2
+  fi
+  cur="${p%/}"
+  while [[ "$cur" == */* ]]; do
+    cur="${cur%/*}"
+    [ -z "$cur" ] && cur="/"
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
+      echo "error: unsafe $label path" >&2; exit 2
+    fi
+    [ "$cur" = "/" ] && break
+  done
+}
+
+if [ -n "${WCOS_SCOPES_IMAGE+x}" ]; then _reject_unsafe_path "WCOS_SCOPES_IMAGE" "$WCOS_SCOPES_IMAGE"; fi
+if [ -n "${WCOS_SCOPES_OUT+x}" ]; then _reject_unsafe_path "WCOS_SCOPES_OUT" "$WCOS_SCOPES_OUT"; fi
+if [ -n "${WCOS_SCOPES_BOOT_TIMEOUT+x}" ] && ! [[ "$WCOS_SCOPES_BOOT_TIMEOUT" =~ ^[0-9]+$ ]]; then echo "error: invalid WCOS_SCOPES_BOOT_TIMEOUT" >&2; exit 2; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -41,10 +70,10 @@ skip() { echo "PHASE1-SCOPES: SKIP $*"; exit 77; }
 # judge LOGFILE BOOT_RC SHA_CHANGED -> prints the verdict line, returns 0 on PASS
 judge() {
   local log="$1" boot_rc="$2" sha_changed="$3" why=()
-  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null)
+  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null || true)
   has() { printf '%s\n' "$clean" | grep -aq -- "$1"; }
   if ! has "PHASE1-SCOPES-GUEST: RESULT 2 apps, 2 scopes PASS"; then
-    local g; g=$(printf '%s\n' "$clean" | grep -a "PHASE1-SCOPES-GUEST: RESULT" | tail -n1 | sed 's/.*PHASE1-SCOPES-GUEST: //')
+    local g; g=$(printf '%s\n' "$clean" | grep -a "PHASE1-SCOPES-GUEST: RESULT" | tail -n1 | sed 's/.*PHASE1-SCOPES-GUEST: //' || true)
     why+=("guest: ${g:-no RESULT line}")
   fi
   has "PHASE1-SCOPES-GUEST: DONE" || why+=("guest check did not finish")
@@ -61,8 +90,10 @@ judge() {
 }
 
 if [ "${1:-}" = --verdict-only ]; then
-  [ -r "${2:-}" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (no such log: ${2:-})"; exit 1; }
-  judge "$2" 0 0; exit $?
+  [ $# -eq 2 ] || { echo "usage: $0 [--verdict-only SERIAL_LOG]" >&2; exit 2; }
+  _reject_unsafe_path "--verdict-only" "$2"
+  [ -r "$2" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (no such log: $2)"; exit 1; }
+  rc=0; judge "$2" 0 0 || rc=$?; exit "$rc"
 elif [ $# -gt 0 ]; then
   echo "usage: $0 [--verdict-only SERIAL_LOG]" >&2; exit 2
 fi
@@ -71,7 +102,7 @@ fi
 [ -r /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -r /usr/share/OVMF/OVMF_VARS_4M.fd ] || skip "OVMF firmware missing"
 command -v qemu-system-x86_64 >/dev/null || skip "qemu-system-x86_64 missing"
 [ -x "$BOOT" ] || skip "$BOOT missing"
-for t in sha256sum timeout; do command -v $t >/dev/null || skip "$t missing"; done
+for t in sha256sum timeout; do command -v "$t" >/dev/null || skip "$t missing"; done
 # our own files are part of the repo: missing means a broken checkout, not a missing environment
 [ -d "$PAYLOAD" ] && [ -f "$HELPER" ] || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (payload $PAYLOAD or $HELPER missing)"; exit 1; }
 
@@ -80,19 +111,18 @@ STAGE="$OUTDIR/payload"
 mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && install -d -m 0755 "$STAGE/usr/libexec/wcos" && install -m 0755 "$HELPER" "$STAGE/usr/libexec/wcos/wcos-run-helper" \
   || { echo "PHASE1-SCOPES: 2 apps, 2 scopes FAIL (cannot stage the payload in $OUTDIR)"; exit 1; }
-find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
+find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 SHA_BEFORE=$(sha256sum "$IMG" | cut -d' ' -f1)
 echo "PHASE1-SCOPES: image $IMG sha256 $SHA_BEFORE"
 echo "PHASE1-SCOPES: payload staged in $STAGE (guest units + real wcos-run-helper)"
 
 START=$(date +%s)
-timeout "${WCOS_SCOPES_BOOT_TIMEOUT:-900}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1
-BOOT_RC=$?
+BOOT_RC=0; timeout "${WCOS_SCOPES_BOOT_TIMEOUT:-900}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1 || BOOT_RC=$?
 echo "PHASE1-SCOPES: boot finished in $(( $(date +%s) - START ))s, boot test exit $BOOT_RC"
-tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
-grep -a "PHASE1-SCOPES-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -80
+tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null || true
+grep -a "PHASE1-SCOPES-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA\|systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' | head -80 || true
 SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)
 CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1
-judge "$OUTDIR/serial.clean.log" "$BOOT_RC" "$CHANGED"; rc=$?
+rc=0; judge "$OUTDIR/serial.clean.log" "$BOOT_RC" "$CHANGED" || rc=$?
 echo "PHASE1-SCOPES: logs in $OUTDIR"
 exit $rc

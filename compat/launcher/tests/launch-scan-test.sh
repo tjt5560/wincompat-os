@@ -20,7 +20,37 @@
 # Prints "LAUNCHSCAN: <mode> PASS" (exit 0) or "LAUNCHSCAN: <mode> FAIL (reasons)" (exit 1); "LAUNCHSCAN: SKIP <why>" and
 # exit 77 when the image, OVMF, QEMU or the boot script is missing. A problem inside the guest is always a FAIL.
 # Environment: WCOS_LAUNCHSCAN_BOOT_TIMEOUT (default 1800 s), WCOS_LAUNCHSCAN_OUT, WCOS_LAUNCHSCAN_IMAGE.
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+
+_reject_unsafe_path() {
+  local label="$1" p="$2" cur=""
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]] || [[ "$p" =~ [[:cntrl:]] ]]; then
+    echo "error: unsafe $label path" >&2; exit 2
+  fi
+  case "$p" in
+    ..|../*|*/..|*/../*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: unsafe $label path" >&2; exit 2 ;;
+  esac
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: unsafe $label path" >&2; exit 2
+  fi
+  cur="${p%/}"
+  while [[ "$cur" == */* ]]; do
+    cur="${cur%/*}"
+    [ -z "$cur" ] && cur="/"
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
+      echo "error: unsafe $label path" >&2; exit 2
+    fi
+    [ "$cur" = "/" ] && break
+  done
+}
+
+if [ -n "${WCOS_LAUNCHSCAN_IMAGE+x}" ]; then _reject_unsafe_path "WCOS_LAUNCHSCAN_IMAGE" "$WCOS_LAUNCHSCAN_IMAGE"; fi
+if [ -n "${WCOS_LAUNCHSCAN_OUT+x}" ]; then _reject_unsafe_path "WCOS_LAUNCHSCAN_OUT" "$WCOS_LAUNCHSCAN_OUT"; fi
+if [ -n "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT+x}" ] && ! [[ "$WCOS_LAUNCHSCAN_BOOT_TIMEOUT" =~ ^[0-9]+$ ]]; then echo "error: invalid WCOS_LAUNCHSCAN_BOOT_TIMEOUT" >&2; exit 2; fi
+if [ -n "${WCOS_LAUNCHSCAN_FIRST_BUDGET+x}" ] && ! [[ "$WCOS_LAUNCHSCAN_FIRST_BUDGET" =~ ^[0-9]+$ ]]; then echo "error: invalid WCOS_LAUNCHSCAN_FIRST_BUDGET" >&2; exit 2; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 cd "$ROOT" || exit 1
@@ -38,11 +68,11 @@ USAGE="usage: $0 [--mode standin|7zip] [--image IMG] [--block-defs hash|yara] [-
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; MODE="$2"; shift 2 ;;
-    --verdict-only) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; VERDICT_LOG="$2"; shift 2 ;;
-    --image) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; IMG="$2"; IMG_SET=1; shift 2 ;;
+    --verdict-only) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; _reject_unsafe_path "--verdict-only" "$2"; VERDICT_LOG="$2"; shift 2 ;;
+    --image) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; _reject_unsafe_path "--image" "$2"; IMG="$2"; IMG_SET=1; shift 2 ;;
     --block-defs) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; BLOCK_DEFS="$2"; shift 2 ;;
-    --7zr) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; SEVENZR="$2"; shift 2 ;;
-    --user) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; USER_NAME="$2"; shift 2 ;;
+    --7zr) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; _reject_unsafe_path "--7zr" "$2"; SEVENZR="$2"; shift 2 ;;
+    --user) [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; if [ -z "$2" ] || [[ "$2" =~ ^[[:space:]]+$ ]] || [[ "$2" =~ [[:cntrl:]] ]]; then echo "error: unsafe --user" >&2; exit 2; fi; USER_NAME="$2"; shift 2 ;;
     --stage-only) STAGE_ONLY=1; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
@@ -60,10 +90,10 @@ skip() { echo "LAUNCHSCAN: SKIP $*"; exit 77; }
 # judge LOGFILE BOOT_RC SHA_CHANGED -> prints the verdict line, returns 0 on PASS
 judge() {
   local log="$1" boot_rc="$2" sha_changed="$3" why=()
-  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null)
+  local clean; clean=$(tr -d '\r' < "$log" 2>/dev/null || true)
   has() { printf '%s\n' "$clean" | grep -aq -- "$1"; }
   if ! printf '%s\n' "$clean" | grep -aEq "LAUNCHSCAN-GUEST: RESULT launch-scan $MODE via=[a-z-]+ PASS"; then
-    local g; g=$(printf '%s\n' "$clean" | grep -a "LAUNCHSCAN-GUEST: RESULT" | tail -n1 | sed 's/.*LAUNCHSCAN-GUEST: //')
+    local g; g=$(printf '%s\n' "$clean" | grep -a "LAUNCHSCAN-GUEST: RESULT" | tail -n1 | sed 's/.*LAUNCHSCAN-GUEST: //' || true)
     why+=("guest: ${g:-no RESULT line}")
   fi
   has "LAUNCHSCAN-GUEST: DONE" || why+=("guest check did not finish")
@@ -122,10 +152,10 @@ if [ "$STAGE_ONLY" = 0 ]; then
 [ -r /usr/share/OVMF/OVMF_CODE_4M.fd ] && [ -r /usr/share/OVMF/OVMF_VARS_4M.fd ] || skip "OVMF firmware missing"
 command -v qemu-system-x86_64 >/dev/null || skip "qemu-system-x86_64 missing"
 [ -x "$BOOT" ] || skip "$BOOT missing"
-for t in sha256sum timeout; do command -v $t >/dev/null || skip "$t missing"; done
+for t in sha256sum timeout; do command -v "$t" >/dev/null || skip "$t missing"; done
 # our own files are part of the repo: missing means a broken checkout, not a missing environment
 fi
-for f in "$PAYLOAD" $L/wcos-run-helper $L/wcos-scan-step $L/wcos-gate $L/wcos_scan.py $L/wcos-run; do
+for f in "$PAYLOAD" "$L/wcos-run-helper" "$L/wcos-scan-step" "$L/wcos-gate" "$L/wcos_scan.py" "$L/wcos-run"; do
   [ -e "$f" ] || { echo "LAUNCHSCAN: $MODE FAIL ($f missing)"; exit 1; }
 done
 
@@ -152,8 +182,8 @@ trap 'exec 1>&- 2>&-; wait "$HOST_TEE" 2>/dev/null' EXIT
 STAGE="$OUTDIR/payload"
 mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && install -d -m 0755 "$STAGE/usr/libexec/wcos" "$STAGE/usr/bin" "$STAGE/etc" \
-  && install -m 0755 $L/wcos-run-helper $L/wcos-scan-step $L/wcos-gate "$STAGE/usr/libexec/wcos/" \
-  && install -m 0644 $L/wcos_scan.py "$STAGE/usr/libexec/wcos/wcos_scan.py" \
+  && install -m 0755 "$L/wcos-run-helper" "$L/wcos-scan-step" "$L/wcos-gate" "$STAGE/usr/libexec/wcos/" \
+  && install -m 0644 "$L/wcos_scan.py" "$STAGE/usr/libexec/wcos/wcos_scan.py" \
   && stage_wcos_run \
   && printf '%s\n' "$MODE" > "$STAGE/etc/wcos-launch-scan.mode" \
   && printf '%s\n' "$BLOCK_DEFS" > "$STAGE/etc/wcos-launch-scan.block-defs" \
@@ -163,7 +193,7 @@ mkdir -p "$OUTDIR" && rm -rf "$STAGE" && cp -a "$PAYLOAD" "$STAGE" \
   && PIN7=$(python3 -c 'import sys,tomllib; print([a for a in tomllib.load(open(sys.argv[1],"rb"))["app"] if a["id"]=="7zip-7zr-26.06"][0]["sha256"])' compat/apps/corpus.toml) \
   && printf '%s\n' "$PIN7" > "$STAGE/etc/wcos-launch-scan.7zr-sha256" \
   || { echo "LAUNCHSCAN: $MODE FAIL (cannot stage the payload in $OUTDIR)"; exit 1; }
-find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null
+find "$STAGE" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 if [ "$STAGE_ONLY" = 1 ]; then
   echo "LAUNCHSCAN: staged $MODE payload in $STAGE: $(cd "$STAGE" && find . -type f | LC_ALL=C sort | tr '\n' ' ')"
   exit 0
@@ -174,17 +204,15 @@ echo "LAUNCHSCAN: payload staged in $STAGE (mode $MODE, block-defs $BLOCK_DEFS; 
 
 START=$(date +%s)
 if [ "$(realpath "$IMG")" = "$(realpath "$PLAIN_IMG")" ]; then
-  timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-1800}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1
-  BOOT_RC=$?
+  BOOT_RC=0; timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-1800}" "$BOOT" --extra-units "$STAGE" > "$OUTDIR/boot-test.out" 2>&1 || BOOT_RC=$?
 else
   # systemd-boot-test.sh always boots the normal image, so another image is booted with run-uefi-qemu.sh directly and
   # the same markers are checked here (boot-test.out gets a "systemd-boot-test: N passed, M failed" line).
   UEFI=kernel/systemd-image/run-uefi-qemu.sh
   [ -x "$UEFI" ] || skip "$UEFI missing"
   # the first 7zr launch may take up to the first-launch budget (600 s) on top of the boot; QEMU's own default is 900 s
-  timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-2400}" env QEMU_TIMEOUT="${QEMU_TIMEOUT:-2400}" QEMU_LOG="$BOOTLOG" "$UEFI" --extra-units "$STAGE" "$IMG" > "$OUTDIR/qemu.out" 2>&1
-  BOOT_RC=$?
-  tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
+  BOOT_RC=0; timeout "${WCOS_LAUNCHSCAN_BOOT_TIMEOUT:-2400}" env QEMU_TIMEOUT="${QEMU_TIMEOUT:-2400}" QEMU_LOG="$BOOTLOG" "$UEFI" --extra-units "$STAGE" "$IMG" > "$OUTDIR/qemu.out" 2>&1 || BOOT_RC=$?
+  tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null || true || true
   bp=0; bf=0
   for pat in "WCOS-SELFTEST: loader=systemd-boot " "WCOS-SELFTEST: pid1=systemd" "WCOS-BOOTCHECK: OK" "(^|: )WCOS-SYSTEMD-OK$" "reboot: Power down"; do
     if grep -aEq "$pat" "$OUTDIR/serial.clean.log"; then bp=$((bp+1)); else bf=$((bf+1)); echo "  missing marker: $pat"; fi
@@ -197,8 +225,8 @@ tr -d '\r' < "$BOOTLOG" > "$OUTDIR/serial.clean.log" 2>/dev/null
 # systemd-boot-test.sh only echoes WCOS- lines, so the guest check's lines are copied from the serial log itself;
 # the suite entries require several LAUNCHSCAN-GUEST lines on this script's stdout.
 # up to 400: a first-launch timeout adds at most 240 bounded 'diag:' lines
-grep -a "LAUNCHSCAN-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA" "$OUTDIR/serial.clean.log" | sed 's/^/  | /' | head -400
-grep -a "systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /'
+grep -a "LAUNCHSCAN-GUEST\|WCOS-BOOTCHECK\|WCOS-EXTRA" "$OUTDIR/serial.clean.log" | sed 's/^/  | /' | head -400 || true
+grep -a "systemd-boot-test:" "$OUTDIR/boot-test.out" | sed 's/^/  | /' || true
 SHA_AFTER=$(sha256sum "$IMG" | cut -d' ' -f1)
 CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1
 {
@@ -208,6 +236,6 @@ CHANGED=0; [ "$SHA_BEFORE" = "$SHA_AFTER" ] || CHANGED=1
   echo "mode $MODE block-defs $BLOCK_DEFS"
 } > "$OUTDIR/image-sha256.txt"
 echo "LAUNCHSCAN: image sha256 after the boot $SHA_AFTER (recorded in $OUTDIR/image-sha256.txt)"
-judge "$OUTDIR/serial.clean.log" "$BOOT_RC" "$CHANGED"; rc=$?
+rc=0; judge "$OUTDIR/serial.clean.log" "$BOOT_RC" "$CHANGED" || rc=$?
 echo "LAUNCHSCAN: logs in $OUTDIR"
 exit $rc

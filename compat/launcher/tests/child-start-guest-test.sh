@@ -5,7 +5,39 @@
 # BOOT_SCRIPT is kernel/systemd-image/run-uefi-qemu.sh or a copy. It never writes to IMAGE.
 # Uses the launcher that is in the image, not this checkout's. Exit 0 pass, 1 fail.
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
+
+_reject_unsafe_path() {
+  local label="$1" p="$2" cur=""
+  if [ -z "$p" ] || [[ "$p" =~ ^[[:space:]]+$ ]] || [[ "$p" =~ [[:cntrl:]] ]]; then
+    echo "error: unsafe $label path" >&2; exit 2
+  fi
+  case "$p" in
+    ..|../*|*/..|*/../*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+      echo "error: unsafe $label path" >&2; exit 2 ;;
+  esac
+  if [ -L "$p" ] || [ -p "$p" ] || [ -S "$p" ] || [ -b "$p" ] || [ -c "$p" ]; then
+    echo "error: unsafe $label path" >&2; exit 2
+  fi
+  cur="${p%/}"
+  while [[ "$cur" == */* ]]; do
+    cur="${cur%/*}"
+    [ -z "$cur" ] && cur="/"
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
+      echo "error: unsafe $label path" >&2; exit 2
+    fi
+    [ "$cur" = "/" ] && break
+  done
+}
+
 [ $# -eq 3 ] || { echo "usage: $0 IMAGE BOOT_SCRIPT OUTDIR" >&2; exit 2; }
+_reject_unsafe_path "IMAGE" "$1"
+_reject_unsafe_path "BOOT_SCRIPT" "$2"
+_reject_unsafe_path "OUTDIR" "$3"
+if [ -n "${QEMU_TIMEOUT+x}" ] && ! [[ "${QEMU_TIMEOUT}" =~ ^[0-9]+$ ]]; then
+  echo "error: invalid QEMU_TIMEOUT" >&2; exit 2
+fi
 SRC="$(cd "$(dirname "$0")/../guest/child-start" && pwd)"
 IMG="$(realpath "$1")"; BOOT="$(realpath "$2")"; mkdir -p "$3"; OUT="$(realpath "$3")"
 rm -rf "$OUT/stage"; cp -r "$SRC/guest-root" "$OUT/stage"
