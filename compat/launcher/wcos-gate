@@ -7,6 +7,9 @@
 fifo=$1
 [ -n "$fifo" ] || exit 126
 case "$fifo" in
+    *[[:cntrl:]]*) exit 126 ;;
+esac
+case "$fifo" in
     /*) ;;
     *) exit 126 ;;
 esac

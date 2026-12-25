@@ -117,7 +117,7 @@ def _reject_virtual_fs(path, code="bad-path"):
 
 def load_conf(path, plan_mode):
     conf = dict(DEFAULTS)
-    if not isinstance(path, str) or not path or "\x00" in path:
+    if not isinstance(path, str) or not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise Reject("conf-unsafe", "empty or NUL config path")
     if ".." in path.split("/"):
         raise Reject("conf-unsafe", "%s must not contain '..'" % path)
@@ -131,7 +131,7 @@ def load_conf(path, plan_mode):
             break
         anc = nxt
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except FileNotFoundError:
         # Defaults apply (run_as = wcos-app). Real mode needs no file either; a present file is checked below.
         return conf
@@ -332,7 +332,7 @@ def validate_exe(path, conf, uid, owner_uids=None):
         if ds.st_mode & 0o022 and not conf["allow_world_writable_dirs"]:
             raise Reject("writable-dir", "%s is group/world writable" % dirpath)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError as e:
         raise Reject("open-failed", "%s: %s" % (path, e.strerror))
     try:
@@ -527,7 +527,7 @@ def public(plan):
 def print_plan(plan, as_json):
     p = public(plan)
     if as_json:
-        print(json.dumps(p, indent=2, sort_keys=True, ensure_ascii=True))
+        print(json.dumps(p, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False))
         return
     for k in ("id", "unit", "cgroup", "level", "exe", "mode", "uid", "gid", "user", "home", "prefix", "cwd"):
         print("%s=%s" % (k, p[k]))
@@ -543,12 +543,40 @@ def print_plan(plan, as_json):
 
 
 # ------------------------------------------------------------ real execution
+def _strict_json_loads(raw):
+    def _no_dup(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError("duplicate JSON key: %r" % (k,))
+            out[k] = v
+        return out
+
+    def _no_const(token):
+        raise ValueError("non-finite JSON constant: %s" % token)
+
+    return json.loads(raw, object_pairs_hook=_no_dup, parse_constant=_no_const)
+
+
 def _read_nonempty(path):
+    if not isinstance(path, str) or not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return False
     try:
-        with open(path, encoding="utf-8") as f:
-            return bool(f.read().strip())
+        fd = os.open(
+            path,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0),
+        )
     except OSError:
         return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        return bool(os.read(fd, 4096).decode("utf-8", errors="replace").strip())
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def clean_env(plan):
@@ -636,7 +664,7 @@ def template_matches(template_dir, wine_bin):
     if os.path.islink(reg) or not os.path.isfile(reg):
         return False
     try:
-        fd = os.open(stamp, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(stamp, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError:
         return False
     try:
@@ -684,7 +712,7 @@ COPY_MARK = ".wcos-copying"     # present in a prefix while the template copy is
 
 
 def _fsync_path(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         os.fsync(fd)
     finally:
@@ -726,7 +754,7 @@ def copy_prefix_template(prefix, template_dir, wine_bin):
         os.chmod(prefix, 0o700)
     try:
         mark, reg = os.path.join(prefix, COPY_MARK), os.path.join(prefix, "system.reg")
-        mfd = os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        mfd = os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
         try:
             os.fsync(mfd)
         finally:
@@ -924,7 +952,7 @@ def firewall_ok(rc, stdout, plan):
     if rc != 0:
         return False, "wcos_fw apply exited %d" % rc
     try:
-        doc = json.loads(stdout)
+        doc = _strict_json_loads(stdout)
     except ValueError:
         return False, "wcos_fw apply output is not JSON"
     if not isinstance(doc, dict) or not isinstance(doc.get("skipped_apps"), list):
@@ -932,7 +960,7 @@ def firewall_ok(rc, stdout, plan):
     for item in doc["skipped_apps"]:
         if isinstance(item, dict):
             if item.get("id") == plan["id"] or item.get("cgroup") == plan["cgroup"]:
-                return False, "our app rule was skipped: %s" % json.dumps(item, sort_keys=True)
+                return False, "our app rule was skipped: %s" % json.dumps(item, sort_keys=True, allow_nan=False)
         elif plan["cgroup"] in str(item) or plan["id"] in str(item):
             return False, "our app rule was skipped: %s" % item
     # nft writes wineserver deny rules only for wineserver scopes that exist at apply time.
@@ -941,7 +969,7 @@ def firewall_ok(rc, stdout, plan):
         return False, "wcos_fw apply output has no wineserver_scopes list"
     if plan["wineserver_cgroup"] not in ws:
         return False, "wineserver scope %s not covered by the applied rules (wineserver_scopes=%s)" % (
-            plan["wineserver_cgroup"], json.dumps(ws))
+            plan["wineserver_cgroup"], json.dumps(ws, allow_nan=False))
     return True, ""
 
 
@@ -967,7 +995,7 @@ def _open_lock_file(run_dir):
         raise Reject("run-dir-unsafe", "%s is not a directory" % run_dir)
     lock_path = os.path.join(run_dir, "lock")
     try:
-        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), 0o600)
     except OSError as e:
         raise Reject("lock-unsafe", "cannot open %s: %s" % (lock_path, e.strerror))
     try:
@@ -981,7 +1009,7 @@ def _open_lock_file(run_dir):
 
 def _open_gate_fifo(fifo):
     """Open the gate FIFO non-blocking with O_NOFOLLOW and verify S_ISFIFO on the opened fd."""
-    wfd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    wfd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     try:
         if not stat.S_ISFIFO(os.fstat(wfd).st_mode):
             raise Reject("gate", "%s is not a FIFO" % fifo)
@@ -1127,7 +1155,7 @@ def plan_scan(plan, S, bus, as_json):
         if as_json:
             print(json.dumps({"ok": False, "error": "blocked", "blocked": True, "block_reason": b.reason,
                               "verdict": b.verdict, "defs_version": b.defs_version, "scan_calls": hook.calls},
-                             sort_keys=True))
+                             sort_keys=True, allow_nan=False))
         sys.stderr.write(S.blocked_line(plan["exe"], b.reason))
         if b.detail:
             sys.stderr.write("wcos-run-helper: scan: %s\n" % S.printable(b.detail, 300))
@@ -1185,7 +1213,7 @@ def main(argv):
         # Same line and exit code as a scan block; nothing was started.
         if ns.json:
             print(json.dumps({"ok": False, "error": "no-display", "blocked": True, "block_reason": DISPLAY_REASON,
-                              "message": str(e)}, sort_keys=True))
+                              "message": str(e)}, sort_keys=True, allow_nan=False))
         sys.stderr.write(S.blocked_line(ns.exe, DISPLAY_REASON))
         sys.stderr.write("wcos-run-helper: display: %s\n" % S.printable(str(e), 300))
         return 126

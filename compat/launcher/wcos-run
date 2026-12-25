@@ -46,10 +46,10 @@ def _is_virtual_fs(path):
 
 
 def in_app_scope(cg_file):
-    if not isinstance(cg_file, str) or not cg_file or "\x00" in cg_file:
+    if not isinstance(cg_file, str) or not cg_file or any(ord(c) < 0x20 or ord(c) == 0x7F for c in cg_file):
         return False
     try:
-        fd = os.open(cg_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(cg_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError:
         return False
     try:
@@ -128,7 +128,7 @@ def main(argv):
         sys.stderr.write("usage: wcos-run [--dry-run] [--json] EXE [ARGS...]\n")
         return 2
     exe_arg, args = argv[0], argv[1:]
-    if not exe_arg or "\x00" in exe_arg:
+    if not exe_arg or any(ord(c) < 0x20 or ord(c) == 0x7F for c in exe_arg):
         sys.stderr.write("wcos-run: invalid executable path\n")
         return 2
     # --dry-run never executes, so these test hooks are harmless there.

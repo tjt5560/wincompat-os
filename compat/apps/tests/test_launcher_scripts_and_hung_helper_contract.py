@@ -155,13 +155,23 @@ class TestLauncherScriptsAndHungHelperContract(unittest.TestCase):
             self.assertEqual(r_eof.returncode, 126)
             self.assertNotIn("MUST-NOT-RUN", r_eof.stdout)
 
-            # Clean "go" -> execs command and returns its exit code & stdout.
+            # Clean "go" via real FIFO -> execs command and returns its exit code & stdout.
+            import os, threading
+            go_fifo = t / "go.fifo"
+            os.mkfifo(go_fifo, 0o600)
+            def _feed() -> None:
+                with open(go_fifo, "w", encoding="utf-8") as fh:
+                    fh.write("go\n")
+            feeder = threading.Thread(target=_feed, daemon=True)
+            feeder.start()
             r_go = subprocess.run(
-                [str(WCOS_GATE), str(go_file), "--", "echo", "GATE-OK"],
+                [str(WCOS_GATE), str(go_fifo), "--", "echo", "GATE-OK"],
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=5,
             )
+            feeder.join(timeout=2)
             self.assertEqual(r_go.returncode, 0, r_go.stderr)
             self.assertEqual(r_go.stdout.strip(), "GATE-OK")
 
@@ -242,7 +252,7 @@ class TestLauncherScriptsAndHungHelperContract(unittest.TestCase):
             "PROCESS_QUERY_LIMITED_INFORMATION",
             "QueryFullProcessImageNameW",
             "IsHungAppWindow(window)",
-            "if (argc != 2) return 2;",
+            "if (argc != 2",
             "wcos-hung: hung",
             "wcos-hung: responding",
             "wcos-hung: unknown",

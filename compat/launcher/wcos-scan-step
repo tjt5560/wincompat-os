@@ -56,10 +56,10 @@ def _is_virtual_fs(path):
 
 def own_scope_ok(app_id, cgroup_file):
     """True only when the cgroup v2 line of this process is exactly /wcos.slice/app-<id>.scope."""
-    if not isinstance(cgroup_file, str) or not cgroup_file or "\x00" in cgroup_file:
+    if not isinstance(cgroup_file, str) or not cgroup_file or any(ord(c) < 0x20 or ord(c) == 0x7F for c in cgroup_file):
         return False
     try:
-        fd = os.open(cgroup_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(cgroup_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
     except OSError:
         return False
     try:
@@ -95,11 +95,11 @@ def run(argv, execv=os.execv, cgroup_file="/proc/self/cgroup", bus=None, environ
         or argv[2] != "--"
         or not ID_RE.fullmatch(argv[0])
         or not argv[1].startswith("/")
-        or "\0" in argv[1]
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in argv[1])
         or os.path.normpath(argv[1]) != argv[1]
         or _is_virtual_fs(argv[1])
         or not argv[3].startswith("/")
-        or "\0" in argv[3]
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in argv[3])
         or ".." in argv[3].split("/")
         or _is_virtual_fs(argv[3])
     ):
