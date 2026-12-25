@@ -5566,3 +5566,48 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+
+[[test]]
+name = "shell.session-script-scoring-and-spike-c-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_session_script_scoring_and_spike_c_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "shell"]
+timeout = 30
+
+[[test]]
+name = "compat.apps-ui-and-triage-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_compat_apps_ui_and_triage_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 30
+
+[[test]]
+name = "kernel.boot-guest-and-qemu-scripts-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_boot_guest_and_qemu_scripts_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "kernel"]
+timeout = 30
+
+[[test]]
+name = "testing.ci-tools-and-appdb-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_ci_tools_and_appdb_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
+
+[[test]]
+name = "security.firewall-guest-scripts-and-fwprobe-strict-parity-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_firewall_guest_scripts_and_fwprobe_strict_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "security"]
+timeout = 30

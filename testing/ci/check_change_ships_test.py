@@ -38,6 +38,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 
@@ -84,7 +85,7 @@ def classify(path: str) -> str:
 
 
 def git(*args: str, root: str | None = None) -> bytes:
-    r = subprocess.run(["git", *args], cwd=root, capture_output=True)
+    r = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=60)
     if r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
     return r.stdout
@@ -134,6 +135,7 @@ FORBIDDEN_SYSTEM_ROOTS = ("/dev", "/proc", "/sys")
 
 
 MAX_GIT_REF_LEN = 256
+MAX_PR_BODY_BYTES = 64 * 1024
 
 
 def _validate_git_ref(ref: str, label: str) -> str:
@@ -165,15 +167,20 @@ def _validate_root(root: str | None) -> str | None:
     for cand in (os.path.normpath(root), abs_norm, real):
         if any(cand == r or cand.startswith(r + "/") for r in FORBIDDEN_SYSTEM_ROOTS):
             raise RuntimeError(f"invalid repo root (/dev|/proc|/sys refused): {root!r}")
-    if os.path.islink(root):
-        raise RuntimeError(f"invalid repo root (symlink refused): {root!r}")
-    cur = os.path.abspath(root)
+    cur = abs_norm
     while True:
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                raise RuntimeError(f"invalid repo root (symlink refused): {cur!r}")
+            if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                raise RuntimeError(f"invalid repo root (special file refused): {cur!r}")
         parent = os.path.dirname(cur)
         if parent == cur:
             break
-        if os.path.islink(parent):
-            raise RuntimeError(f"invalid repo root (symlinked ancestor refused): {parent!r}")
         cur = parent
     if not os.path.isdir(root):
         raise RuntimeError(f"invalid repo root (not a directory): {root!r}")
@@ -219,7 +226,10 @@ def main(argv: list[str] | None = None, root: str | None = None) -> int:
                 results.append(v)
         else:
             msgs = git("log", "--no-merges", "--format=%B", f"{base}..{head}", root=root).decode(errors="replace")
-            msgs += "\n" + os.environ.get("PR_BODY", "")
+            pr_body = os.environ.get("PR_BODY", "")
+            if len(pr_body.encode("utf-8", errors="replace")) > MAX_PR_BODY_BYTES:
+                raise RuntimeError(f"PR_BODY exceeds {MAX_PR_BODY_BYTES} bytes")
+            msgs += "\n" + pr_body
             v = judge(changed(["diff", base, head], root), msgs)
             v.update(commit=f"{base[:7]}..{head[:7]}", subject="whole range")
             results.append(v)

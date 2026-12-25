@@ -18,7 +18,11 @@ def _has_control_chars(raw: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
 
 
-def _validate_max_examples(value: int) -> int:
+def _validate_max_examples(value: int | str) -> int:
+    if isinstance(value, str):
+        if not value or _has_control_chars(value) or not value.isascii() or not value.isdigit():
+            raise ValueError(f"max-examples must be an ASCII integer ({MIN_EXAMPLES}..{MAX_EXAMPLES}), got {value!r}")
+        value = int(value, 10)
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("max-examples must be an integer")
     if value < MIN_EXAMPLES or value > MAX_EXAMPLES:
@@ -30,8 +34,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Verify Hypothesis engine availability and failure detection.")
     ap.add_argument(
         "--max-examples",
-        type=int,
-        default=DEFAULT_EXAMPLES,
+        type=str,
+        default=str(DEFAULT_EXAMPLES),
         help=f"bounded examples per property ({MIN_EXAMPLES}..{MAX_EXAMPLES}, default {DEFAULT_EXAMPLES})",
     )
     args = ap.parse_args(argv)

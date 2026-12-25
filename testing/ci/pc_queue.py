@@ -14,6 +14,7 @@ Subcommands:
 import argparse
 import contextlib
 import fcntl
+import secrets
 import tempfile
 import datetime
 import errno
@@ -62,11 +63,16 @@ def _assert_safe_path(path: pathlib.Path | str, label: str) -> pathlib.Path:
         or _is_forbidden_system_path(resolved)
     ):
         raise ValueError(f"invalid {label}: /dev, /proc, and /sys paths are refused ({raw!r})")
-    if p.is_symlink():
-        raise ValueError(f"invalid {label}: symlink refused ({raw!r})")
-    for anc in p.parents:
-        if anc.is_symlink():
-            raise ValueError(f"invalid {label}: symlinked parent directory refused ({anc})")
+    cur = pathlib.Path(abs_norm)
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"invalid {label}: symlink refused ({node})")
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"invalid {label}: special file refused ({node})")
     return p
 
 
@@ -106,7 +112,16 @@ def _write_atomic_text(path: pathlib.Path | str, text: str, label: str, mode: in
         st_existing = None
     if st_existing is not None and not stat.S_ISREG(st_existing.st_mode):
         raise ValueError(f"invalid {label}: target is not a regular file ({p})")
-    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", dir=str(p.parent))
+    tmp = str(p.parent / f".{p.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(tmp, flags, 0o600)
     try:
         os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -350,21 +365,21 @@ def cmd_prepare(args):
     out_dir = _assert_safe_path(args.out_dir, "out-dir") if args.out_dir is not None else (repo / "testing" / "results" / "pc-jobs" / s12)
     out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not args.out_dir:
-        ig = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", str(out_dir / "x")])
+        ig = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", str(out_dir / "x")], timeout=60)
         if ig.returncode != 0:
             print(f"pc-queue: {out_dir} is not git-ignored", file=sys.stderr)
             return 2
 
     bundle = out_dir / f"wcos-{s12}.bundle"
     ref = f"refs/ci-local/tmp-{s12}-{os.getpid()}"
-    subprocess.run(["git", "-C", str(repo), "update-ref", ref, sha], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", ref, sha], check=True, timeout=60)
     try:
         subprocess.run(
             ["git", "-C", str(repo), "bundle", "create", str(bundle), ref],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
     finally:
-        subprocess.run(["git", "-C", str(repo), "update-ref", "-d", ref], check=False)
+        subprocess.run(["git", "-C", str(repo), "update-ref", "-d", ref], check=False, timeout=60)
     subprocess.run(
         ["git", "-C", str(repo), "bundle", "verify", str(bundle)],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

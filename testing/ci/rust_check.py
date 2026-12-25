@@ -87,11 +87,15 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
-    for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {node}")
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"{label}: refusing special file {node}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -367,17 +371,14 @@ def sha256_file(p):
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(p), flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
             raise ValueError(f"vendor file: refusing non-regular file {p}")
     except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        os.close(fd)
         raise
     h = hashlib.sha256()
     with os.fdopen(fd, "rb") as f:
@@ -591,7 +592,7 @@ def libfuzzer_run(root, fuzz_dirs, triple, seconds):
     return failed
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description="Rust fmt/clippy/test/license/fuzz gates (ADR-0004).")
     ap.add_argument("--smoke", action="store_true", help="SKIP (exit 77) when no crates exist")
     ap.add_argument("--root", default=None, help="tree to scan (default: repository root)")
@@ -599,7 +600,7 @@ def main():
                     help="run only this gate (repeatable); default: all")
     ap.add_argument("--libfuzzer", action="store_true", help="short timed libFuzzer run on stable")
     ap.add_argument("--list", action="store_true", help="list discovered crates and exit")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.root is not None:
         try:
             _assert_safe_path(a.root, label="--root")

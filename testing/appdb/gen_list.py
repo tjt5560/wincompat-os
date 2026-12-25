@@ -27,7 +27,7 @@ contains a backslash) is printed as "(path withheld)" and reported on stderr, ne
 --check FILE regenerates from the run named in FILE's header and exits 1 if FILE differs (stale).
 Not yet in suite.toml: results are git-ignored, so a committed list needs a pinned source first.
 """
-import argparse, json, os, pathlib, re, stat, sys, tempfile, tomllib
+import argparse, json, os, pathlib, re, secrets, stat, sys, tomllib
 
 MAX_TOML_BYTES = 4 * 1024 * 1024
 MAX_JSON_BYTES = 4 * 1024 * 1024
@@ -60,11 +60,15 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     if _is_forbidden_sys_path(raw):
         raise ValueError(f"{label}: refusing system path {path}")
     cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
-    if cur.is_symlink():
-        raise ValueError(f"{label}: refusing symlink {path}")
-    for anc in cur.parents:
-        if anc.is_symlink():
-            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    for node in (cur, *cur.parents):
+        try:
+            st = os.lstat(node)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {node}")
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            raise ValueError(f"{label}: refusing special file {node}")
     resolved = os.path.realpath(str(cur))
     if _is_forbidden_sys_path(resolved):
         raise ValueError(f"{label}: refusing resolved system path {resolved}")
@@ -126,7 +130,16 @@ def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None
     parent = path.parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _assert_safe_path(parent, label="--out parent")
-    fd, tmp_name = tempfile.mkstemp(prefix=".appdb-", dir=str(parent))
+    tmp_name = str(parent / f".appdb-{os.getpid()}-{secrets.token_hex(8)}.tmp")
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(tmp_name, flags, 0o600)
     try:
         os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
