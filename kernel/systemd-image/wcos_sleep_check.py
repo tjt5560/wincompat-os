@@ -35,9 +35,9 @@ PM_PROFILES = {
 
 
 def _read_text(path: pathlib.Path) -> str | None:
-    if not path.is_file() or path.is_symlink():
-        return None
     try:
+        if path.is_symlink() or not path.is_file():
+            return None
         return path.read_text(encoding="utf-8").strip()
     except OSError:
         return None

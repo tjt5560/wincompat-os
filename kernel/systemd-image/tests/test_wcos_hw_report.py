@@ -314,6 +314,54 @@ class TestWcosHwReport(unittest.TestCase):
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     self.assertNotIn(node.module.split(".")[0], FORBIDDEN_NET_IMPORTS)
 
+    def test_sleep_check_read_text_handles_non_root_permission_error(self) -> None:
+        import importlib.util
+
+        sc_path = REPO_ROOT / "kernel" / "systemd-image" / "wcos_sleep_check.py"
+        spec = importlib.util.spec_from_file_location("wcos_sleep_check_perm", sc_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory(prefix="wcos-perm-") as td:
+            locked = Path(td) / "locked"
+            locked.mkdir()
+            secret_file = locked / "slp_s0_residency_usec"
+            secret_file.write_text("12345\n", encoding="utf-8")
+            os.chmod(locked, 0o000)
+            try:
+                # Non-root PermissionError around is_file()/is_symlink() must return None cleanly.
+                if os.geteuid() != 0:
+                    self.assertIsNone(mod._read_text(secret_file))
+            finally:
+                os.chmod(locked, 0o700)
+
+        # Bare-host non-root run of wcos_hw_report.py --summary must succeed cleanly (exit 0).
+        r = subprocess.run(
+            [sys.executable, str(MOD_PATH), "--summary"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WCOS-HW-REPORT:", r.stdout)
+
+    def test_refuses_dotdot_traversal_to_dev_with_exit_2_and_uses_o_nofollow(self) -> None:
+        src = MOD_PATH.read_text(encoding="utf-8")
+        self.assertIn("O_NOFOLLOW", src)
+        self.assertIn("resolve(strict=False)", src)
+
+        with tempfile.TemporaryDirectory(prefix="wcos-trav-") as td:
+            root = Path(td)
+            traversal = root / ".." / ".." / ".." / "dev" / "null"
+            r = subprocess.run(
+                [sys.executable, str(MOD_PATH), "--summary", "--out", str(traversal)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r.returncode, 2, f"expected exit 2, got {r.returncode}: {r.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

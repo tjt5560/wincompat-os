@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -172,13 +173,27 @@ def _check_safe_out_path(path: Path) -> None:
     for prefix in UNSAFE_OUT_PREFIXES:
         if parent_raw == prefix or parent_raw.startswith(prefix + "/"):
             raise ValueError(f"unsafe output parent refused: {parent_raw}")
+    resolved = str(path.resolve(strict=False))
+    resolved_parent = str(parent.resolve(strict=False))
+    for prefix in UNSAFE_OUT_PREFIXES:
+        if resolved == prefix or resolved.startswith(prefix + "/"):
+            raise ValueError(f"unsafe resolved output path refused: {raw}")
+        if resolved_parent == prefix or resolved_parent.startswith(prefix + "/"):
+            raise ValueError(f"unsafe resolved output parent refused: {parent_raw}")
 
 
 def _write_atomic_0600(path: Path, payload: str) -> None:
     _check_safe_out_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-hw-report.", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
+    tmp_path = path.parent / f".wcos-hw-report.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(tmp_path), flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
