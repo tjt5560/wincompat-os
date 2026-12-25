@@ -62,10 +62,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty or control-character path")
     path = Path(raw) if "Path" in globals() else pathlib.Path(raw)
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
@@ -105,6 +109,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -128,12 +133,16 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
     return b"".join(chunks).decode("utf-8", errors=errors)
 
 
-def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(path, label="output")
-    if path.exists() and path.is_dir():
-        raise ValueError(f"output: refusing directory target {path}")
+    try:
+        st = os.lstat(str(path))
+    except FileNotFoundError:
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"output: refusing non-regular target {path}")
     parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _assert_safe_path(parent, label="output parent")
     fd, tmp_name = tempfile.mkstemp(prefix=".trend-", dir=str(parent))
     try:
@@ -1037,13 +1046,15 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     try:
-        results_dir = _assert_safe_path(pathlib.Path(args.results_dir), label="--results-dir")
+        results_dir = _assert_safe_path(args.results_dir, label="--results-dir")
         if args.phase2_check:
-            _assert_safe_path(pathlib.Path(args.corpus), label="--corpus")
-        if args.json_out:
-            _assert_safe_path(pathlib.Path(args.json_out), label="--json-out")
-        if args.md_out:
-            _assert_safe_path(pathlib.Path(args.md_out), label="--md-out")
+            _assert_safe_path(args.corpus, label="--corpus")
+        if args.json_out is not None:
+            _assert_safe_path(args.json_out, label="--json-out")
+        if args.md_out is not None:
+            _assert_safe_path(args.md_out, label="--md-out")
+        if args.runner is not None and (not args.runner or _has_control_chars(args.runner)):
+            raise ValueError("--runner: empty or control-character runner name")
     except ValueError as e:
         print(f"trend_report: ERROR {e}", file=sys.stderr)
         return 2

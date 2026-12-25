@@ -10,12 +10,70 @@ Each result is one line: "NETWORK-GUEST: CHECK <name> PASS|FAIL - <detail>".
 """
 import glob
 import json
+import os
 import pathlib
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+
+MAX_STATUS_BYTES = 1 * 1024 * 1024
+
+
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_STATUS_BYTES) -> str:
+    raw = os.fspath(path)
+    if not raw or _has_control_chars(raw):
+        raise ValueError(f"unsafe path: {path!r}")
+    if ".." in path.parts:
+        raise ValueError(f"refusing parent traversal in {path}")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 MAC = "52:54:00:57:43:01"
 HOST, MARK_PORT, MARK = "10.0.2.2", 9, b"WCOS-PHASE "
@@ -96,17 +154,17 @@ def timer_check():
     STATUS.unlink(missing_ok=True)
     run("systemctl", "reset-failed", "wcos-update-check.service")
     run("systemctl", "start", "wcos-update-check.service")
-    return json.loads(STATUS.read_text())
+    return _strict_json_loads(_read_regular_text(STATUS))
 
 
 def button_check():
-    return json.loads(as_user(*PROGRAM, "now")[1])
+    return _strict_json_loads(as_user(*PROGRAM, "now")[1])
 
 
 def expect(name, check, state):
     try:
         got = check()
-        report(name, got.get("state") == state, json.dumps(got, sort_keys=True))
+        report(name, got.get("state") == state, json.dumps(got, sort_keys=True, allow_nan=False))
     except (OSError, ValueError) as e:
         report(name, False, repr(e))
 
@@ -164,4 +222,10 @@ def main():
 
 
 if __name__ == "__main__":
-    up() if sys.argv[1:] == ["up"] else main()
+    if sys.argv[1:] == ["up"]:
+        up()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        print(f"guest_network: ERROR unsupported arguments: {sys.argv[1:]!r}", file=sys.stderr)
+        sys.exit(2)

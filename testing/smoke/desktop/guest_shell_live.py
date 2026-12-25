@@ -7,11 +7,66 @@ import json
 import os
 import pathlib
 import pwd
+import stat
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 import tty
+
+MAX_CMD_LINE_BYTES = 64 * 1024
+MAX_LOG_BYTES = 16 * 1024 * 1024
+MAX_THEME_LEN = 64
+
+
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
+def _strict_json_loads(raw):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES) -> bytes:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
@@ -23,13 +78,28 @@ PORT = "/dev/ttyS1"
 
 def configure(theme):
     """Replace the settings file in one step, as a careful settings page would."""
+    if not isinstance(theme, str) or not theme or len(theme) > MAX_THEME_LEN or _has_control_chars(theme):
+        raise ValueError(f"invalid theme name: {theme!r}")
     path = pathlib.Path(USER.pw_dir, ".config/wcos/shell.conf")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_suffix(".new")
-    new.write_text(f"theme = {theme}\n")
-    for p in (path.parent.parent, path.parent, new):
-        os.chown(p, USER.pw_uid, USER.pw_gid)
-    new.replace(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink():
+        raise ValueError(f"refusing symlink settings file {path}")
+    fd, tmp_name = tempfile.mkstemp(prefix=".shell.conf-", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"theme = {theme}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        for p in (path.parent.parent, path.parent, pathlib.Path(tmp_name)):
+            os.chown(p, USER.pw_uid, USER.pw_gid)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return "ok"
 
 
@@ -70,7 +140,7 @@ def renderer():
         for key, who in (("WLR_RENDERER", "labwc"), ("GSK_RENDERER", "wcos-shell")):
             if name == who:
                 found[who] = next((v.partition("=")[2] for v in env if v.startswith(key + "=")), "automatic")
-    log = subprocess.run(["dmesg"], capture_output=True, text=True).stdout
+    log = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=30).stdout
     found["virtio_gpu"] = next((ln.split("features:")[1].strip() for ln in log.splitlines()
                                 if "virgl" in ln and "features:" in ln), "unknown")
     return found
@@ -80,7 +150,7 @@ def measure(seconds):
     p = pad()
     begin, end = scroll.scroll_for(p, seconds)
     p.close()
-    log = (runtime() / "wcos-test-shell.err").read_text(errors="replace")
+    log = _read_regular_bytes(runtime() / "wcos-test-shell.err", MAX_LOG_BYTES).decode("utf-8", errors="replace")
     return {**scroll.machine(True), "renderer": renderer(), **scroll.summary(log, begin, end)}
 
 
@@ -96,19 +166,35 @@ def main():
         data = b""
         while True:
             while b"\n" not in data:
-                data += port.read(4096)
+                chunk = port.read(4096)
+                if not chunk:
+                    return 0
+                data += chunk
+                if len(data) > MAX_CMD_LINE_BYTES:
+                    raise ValueError("serial command line exceeds maximum size")
             line, _, data = data.partition(b"\n")
             line = line.replace(b"\x00", b"").strip()
             if not line:
                 continue
-            name, *args = json.loads(line)
+            try:
+                parsed = _strict_json_loads(line.decode("utf-8"))
+                if not isinstance(parsed, list) or not parsed or not isinstance(parsed[0], str):
+                    raise ValueError("command must be a non-empty JSON list starting with command name")
+                name, *args = parsed
+            except Exception as e:
+                out = json.dumps({"error": repr(e)}, allow_nan=False).encode() + b"\n"
+                while out:
+                    out = out[port.write(out):]
+                continue
             if name == "done":
                 return 0
             try:
+                if name not in COMMANDS:
+                    raise KeyError(f"unknown command: {name!r}")
                 answer = {"answer": COMMANDS[name](*args)}
             except Exception as e:  # the host has to hear about anything
                 answer = {"error": repr(e)}
-            out = json.dumps(answer).encode() + b"\n"
+            out = json.dumps(answer, allow_nan=False).encode() + b"\n"
             while out:
                 out = out[port.write(out):]
 

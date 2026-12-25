@@ -39,10 +39,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal in {p}")
@@ -82,6 +86,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_SOURCE_BYTES, la
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -307,22 +312,21 @@ def live(binary, out, idle):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Phase 3 exit 5: no ads and no network requests by the shell.")
-    ap.add_argument("--bin", type=pathlib.Path, default=pathlib.Path(os.environ.get("WCOS_SHELL_BIN", BINARY)))
+    ap.add_argument("--bin", type=str, default=str(os.environ.get("WCOS_SHELL_BIN", BINARY)))
     ap.add_argument("--scan-only", action="store_true")
     ap.add_argument("--idle", type=int, default=30, help="seconds to watch the idle desktop (default 30)")
-    ap.add_argument("--out", type=pathlib.Path)
-    ap.add_argument("--inside", type=pathlib.Path, help=argparse.SUPPRESS)
+    ap.add_argument("--out", type=str, default=None)
+    ap.add_argument("--inside", type=str, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.idle < 0 or args.idle > MAX_IDLE_SECONDS:
         print(f"shell_quiet: ERROR --idle must be between 0 and {MAX_IDLE_SECONDS}", file=sys.stderr)
         return 2
     try:
-        if args.bin is not None:
-            _assert_safe_path(args.bin, label="--bin")
+        args.bin = _assert_safe_path(args.bin, label="--bin")
         if args.out is not None:
-            _assert_safe_path(args.out, label="--out")
+            args.out = _assert_safe_path(args.out, label="--out")
         if args.inside is not None:
-            _assert_safe_path(args.inside, label="--inside")
+            args.inside = _assert_safe_path(args.inside, label="--inside")
     except ValueError as exc:
         print(f"shell_quiet: ERROR {exc}", file=sys.stderr)
         return 2
@@ -338,7 +342,7 @@ def main(argv=None):
             print(f"SKIP: missing {', '.join(lacks)}, so P12 and the live half of P11 are not shown")
             return 77
         out = args.out or ROOT / "testing/results/shell-quiet" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-        out.mkdir(parents=True, exist_ok=True)
+        out.mkdir(parents=True, exist_ok=True, mode=0o700)
         problems = live(args.bin.resolve(), out, args.idle)
         print(f"  pictures for a person to check: {os.path.relpath(out, ROOT)}")
     for p in problems:

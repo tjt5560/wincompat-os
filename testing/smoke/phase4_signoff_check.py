@@ -30,10 +30,14 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == pref or norm.startswith(pref + "/") for pref in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(raw: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+
+
 def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
     raw = os.fspath(path) if not isinstance(path, str) else path
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not isinstance(raw, str) or not raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty or control-character path")
     p = pathlib.Path(raw)
     if ".." in p.parts:
         raise ValueError(f"{label}: refusing parent traversal in {p}")
@@ -73,6 +77,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES, label
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -261,15 +266,15 @@ def evaluate_run_dir(run_dir):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Evaluate Phase 4 sign-off run directory (Exits 1-7).")
-    ap.add_argument("--run-dir", type=pathlib.Path, required=True)
+    ap.add_argument("--run-dir", type=str, required=True)
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
     try:
-        _assert_safe_path(args.run_dir, label="--run-dir")
+        run_dir = _assert_safe_path(args.run_dir, label="--run-dir")
     except ValueError as exc:
         print(f"phase4_signoff_check: ERROR {exc}", file=sys.stderr)
         return 2
-    res = evaluate_run_dir(args.run_dir)
+    res = evaluate_run_dir(run_dir)
     if args.as_json:
         print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
     else:
