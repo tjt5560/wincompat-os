@@ -12,13 +12,14 @@
 # exits non-zero, if any such artifact appears, if the log has a sanitizer/libFuzzer error, or if the
 # run did not finish ("Done N runs"). Artifacts are kept in the artifact dir for upload.
 # Exit: 0 pass | 1 failure | 2 usage | 77 clang not installed
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
-  if [ -z "$raw" ]; then
+  if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     echo "fuzz.sh: $label must not be empty" >&2; exit 2
   fi
   case "$raw" in
@@ -35,7 +36,7 @@ _reject_unsafe_path() {
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ]; then
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       echo "fuzz.sh: $label must not be or traverse a symlink: $cur" >&2; exit 2
     fi
     if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
@@ -73,8 +74,8 @@ shopt -s nullglob
 stale=("$ROOT"/compat/peloader/{crash,leak,timeout,oom}-*)
 [ ${#stale[@]} -eq 0 ] || echo "fuzz.sh: note: ${#stale[@]} old artifact file(s) already in compat/peloader (ignored)"
 echo "fuzz.sh: make fuzz-libfuzzer FUZZ_SECONDS=$SECS (clang: $(clang --version | head -1))"
-( cd "$RUN" && make -C "$ROOT/compat/peloader" fuzz-libfuzzer FUZZ_SECONDS="$SECS" ) > "$RUN/fuzz.log" 2>&1
-rc=$?
+rc=0
+( cd "$RUN" && make -C "$ROOT/compat/peloader" fuzz-libfuzzer FUZZ_SECONDS="$SECS" ) > "$RUN/fuzz.log" 2>&1 || rc=$?
 chmod 0600 "$RUN/fuzz.log" 2>/dev/null || true
 TMP_LOG="$(mktemp "${RUN}/.fuzz-log-cap.XXXXXX")"
 chmod 0600 "$TMP_LOG" 2>/dev/null || true

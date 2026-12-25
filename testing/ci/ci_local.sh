@@ -25,16 +25,18 @@
 # Output: per-job logs, steps.tsv, versions.txt, image.txt, summary.json and summary.txt, ending with
 #   ci-local: PASS <sha>     or     ci-local: FAIL <sha> (<failed jobs>)
 # Exit: 0 PASS | 1 FAIL | 2 usage/environment error
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 ALL_JOBS="build-test boot change-gate fuzz tsan rust"
 die() { echo "ci-local: $*" >&2; exit 2; }
 engine_detect() { local e; for e in podman docker; do command -v "$e" >/dev/null 2>&1 && { echo "$e"; return 0; }; done; return 1; }
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  [ -n "$p" ] || die "$label: empty path"
+  [ -n "$p" ] && [ -n "${p//[[:space:]]/}" ] || die "$label: empty path"
   case "$p" in
-    *$'\n'*|*$'\r'*) die "$label: control character in path" ;;
+    *[[:cntrl:]]*) die "$label: control character in path" ;;
   esac
   case "/$p/" in
     */../*) die "$label: parent traversal ('..') is forbidden" ;;
@@ -64,6 +66,9 @@ _reject_unsafe_path() {
   while :; do
     anc="$(dirname -- "$anc")"
     [ "$anc" = "/" ] || [ "$anc" = "." ] && break
+    if [ -p "$anc" ] || [ -S "$anc" ] || [ -b "$anc" ] || [ -c "$anc" ]; then
+      die "$label: special file ancestor is forbidden ($anc)"
+    fi
     if [ -L "$anc" ]; then
       case "$anc" in
         /bin|/sbin|/lib|/lib64) ;;
@@ -78,7 +83,7 @@ _validate_ref() {
   [ -n "$val" ] || die "$label: empty revision"
   case "$val" in
     -*) die "$label: revision must not start with '-'" ;;
-    *$'\n'*|*$'\r'*|*$'\t'*|*" "*) die "$label: invalid characters in revision" ;;
+    *[[:cntrl:]]*|*[[:space:]]*) die "$label: invalid characters in revision" ;;
   esac
 }
 
@@ -117,7 +122,7 @@ cmd_run() {
   [[ "$FUZZ" =~ ^[0-9]+$ ]] && [ "$FUZZ" -ge 1 ] && [ "$FUZZ" -le 86400 ] || die "run: --fuzz-seconds must be an integer in 1..86400"
   if [ -n "$ENGINE" ]; then
     case "$ENGINE" in
-      *$'\n'*|*$'\r'*) die "run: invalid --engine" ;;
+      *[[:cntrl:]]*) die "run: invalid --engine" ;;
     esac
     case "/$ENGINE/" in
       */../*) die "run: --engine traversal forbidden" ;;
@@ -143,7 +148,9 @@ cmd_run() {
   SHA="$(git rev-parse HEAD)"; S12="${SHA:0:12}"
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "run: tracked files are modified; run in a clean checkout (use 'local' or 'pc-job')"
   [ -n "$(echo "$JOBS" | tr -d '[:space:]')" ] || die "run: --jobs cannot be empty"
-  for j in $JOBS; do case " $ALL_JOBS " in *" $j "*) ;; *) die "unknown job $j" ;; esac; done
+  local _jobs_arr=()
+  IFS=' ' read -r -a _jobs_arr <<< "$JOBS"
+  for j in "${_jobs_arr[@]}"; do case " $ALL_JOBS " in *" $j "*) ;; *) die "unknown job $j" ;; esac; done
   [ -n "$ENGINE" ] || ENGINE="$(engine_detect)" || die "no podman or docker on this host"
   [ -n "$BASE" ] || BASE="$(git rev-parse HEAD~1 2>/dev/null)" || BASE=""
   [ -z "$BASE" ] || BASE="$(git rev-parse "$BASE^{commit}")" || die "bad --base"
@@ -184,7 +191,7 @@ cmd_run() {
   local KKEY KDIR
   KKEY="kernel-$(sha256sum kernel/config/wcos.config | cut -c1-16)"; KDIR="$KCACHE/$KKEY"; mkdir -p "$KDIR"
   mkdir -p "$W"
-  for j in $JOBS; do
+  for j in "${_jobs_arr[@]}"; do
     local d="$W/$j" s=$SECONDS rc extra=() envs=()
     rm -rf "$d"
     if ! git clone -q "$REPO" "$d" || ! git -C "$d" checkout -q --detach "$SHA"; then die "clone for $j failed"; fi
@@ -200,7 +207,8 @@ cmd_run() {
     if [ "$(id -u)" -eq 0 ]; then chown -R 1001:1001 "$d"; [ "$j" = boot ] && chown -R 1001:1001 "$KDIR"; fi
     echo "ci-local: === $j"
     "$ENGINE" run --rm --network host "${useropt[@]}" -v "$d:/work" -w /work "${envs[@]}" "${extra[@]}" "$IMG" \
-      testing/ci/container/run-job.sh "$j" > "$OUT/$j.log" 2>&1; rc=$?
+      rc=0
+      testing/ci/container/run-job.sh "$j" > "$OUT/$j.log" 2>&1 || rc=$?
     if [ -n "$rnd_old" ]; then echo "$rnd_old" > /proc/sys/vm/mmap_rnd_bits; rnd_old=""; fi
     cat "$sf" >> "$OUT/steps.tsv"
     local failed; failed="$(awk -F'\t' '$3!=0{print $2; exit}' "$sf")"
@@ -269,7 +277,8 @@ cmd_bundle() {
   _bundle_cleanup() { git -C "$REPO" update-ref -d "$REF" >/dev/null 2>&1 || true; }
   trap _bundle_cleanup EXIT INT TERM
   git -C "$REPO" update-ref "$REF" "$SHA" || die "update-ref failed"
-  git -C "$REPO" bundle create "$F" "$REF" >/dev/null 2>&1; local rc=$?
+  local rc=0
+  git -C "$REPO" bundle create "$F" "$REF" >/dev/null 2>&1 || rc=$?
   git -C "$REPO" update-ref -d "$REF"
   trap - EXIT INT TERM
   [ $rc -eq 0 ] || die "git bundle failed"
@@ -308,7 +317,8 @@ cmd_pc_job() {
   git -C "$J/repo" checkout -q --detach "$SHA" || die "pc-job: $SHA not in the bundle"
   [ "$(git -C "$J/repo" rev-parse HEAD)" = "$(git -C "$J/repo" rev-parse "$SHA^{commit}")" ] || die "pc-job: HEAD mismatch"
   local OUT rc; OUT="$J/results-$(date +%Y%m%d-%H%M%S)"
-  (cd "$J/repo" && bash testing/ci/ci_local.sh run --out "$OUT" --kernel-cache "$JOBS_DIR/ci-local-cache" "${rest[@]}"); rc=$?
+  rc=0
+  (cd "$J/repo" && bash testing/ci/ci_local.sh run --out "$OUT" --kernel-cache "$JOBS_DIR/ci-local-cache" "${rest[@]}") || rc=$?
   if [ -n "$STAGE" ]; then
     local DST="$STAGE/ci-local-$S12-results.tar.gz"
     [ ! -L "$DST" ] && [ ! -p "$DST" ] && [ ! -d "$DST" ] || die "pc-job: unsafe stage archive target $DST"

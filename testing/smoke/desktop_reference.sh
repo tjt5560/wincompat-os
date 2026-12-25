@@ -6,7 +6,9 @@
 # An image too big to copy in one piece: zstd it, split -b 90M, and on the other side: cat parts* | zstd -d > IMAGE
 # Each test's output is saved as it goes, and everything is packed into one archive to copy back, pass or fail.
 # To try accelerated graphics: WCOS_TEST_DISPLAY="-vga none -device virtio-gpu-gl-pci -display egl-headless"
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 CALLER_PWD=$PWD
 
 _die_usage() {
@@ -16,9 +18,9 @@ _die_usage() {
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  [ -n "$p" ] || _die_usage "$label: empty path"
+  [ -n "$p" ] && [ -n "${p//[[:space:]]/}" ] || _die_usage "$label: empty path"
   case "$p" in
-    *$'\n'*|*$'\r'*) _die_usage "$label: control character in path" ;;
+    *[[:cntrl:]]*) _die_usage "$label: control character in path" ;;
   esac
   case "/$p/" in
     */../*) _die_usage "$label: parent traversal ('..') is forbidden" ;;
@@ -48,6 +50,9 @@ _reject_unsafe_path() {
   while :; do
     anc="$(dirname -- "$anc")"
     [ "$anc" = "/" ] || [ "$anc" = "." ] && break
+    if [ -p "$anc" ] || [ -S "$anc" ] || [ -b "$anc" ] || [ -c "$anc" ]; then
+      _die_usage "$label: special file ancestor is forbidden ($anc)"
+    fi
     if [ -L "$anc" ]; then
       case "$anc" in
         /bin|/sbin|/lib|/lib64) ;;
@@ -100,7 +105,7 @@ PYTHON_BIN=${WCOS_PYTHON:-python3}
 
 [ -n "$KVM_DEV" ] || _die_usage "WCOS_KVM_DEVICE: empty path"
 case "$KVM_DEV" in
-  *$'\n'*|*$'\r'*) _die_usage "WCOS_KVM_DEVICE: control character in path" ;;
+  *[[:cntrl:]]*) _die_usage "WCOS_KVM_DEVICE: control character in path" ;;
 esac
 case "/$KVM_DEV/" in
   */../*) _die_usage "WCOS_KVM_DEVICE: parent traversal ('..') is forbidden" ;;
@@ -111,7 +116,7 @@ fi
 
 [ -n "$PYTHON_BIN" ] || _die_usage "WCOS_PYTHON: empty"
 case "$PYTHON_BIN" in
-  *$'\n'*|*$'\r'*) _die_usage "WCOS_PYTHON: control character in path" ;;
+  *[[:cntrl:]]*) _die_usage "WCOS_PYTHON: control character in path" ;;
 esac
 case "/$PYTHON_BIN/" in
   */../*) _die_usage "WCOS_PYTHON: parent traversal ('..') is forbidden" ;;
@@ -148,7 +153,7 @@ trap _cleanup EXIT INT TERM
 
 DISPLAY_CFG=${WCOS_TEST_DISPLAY:-"-vga none -device virtio-gpu-pci (default)"}
 case "$DISPLAY_CFG" in
-  *$'\n'*|*$'\r'*) _die_usage "WCOS_TEST_DISPLAY: control character is forbidden" ;;
+  *[[:cntrl:]]*) _die_usage "WCOS_TEST_DISPLAY: control character is forbidden" ;;
 esac
 
 {

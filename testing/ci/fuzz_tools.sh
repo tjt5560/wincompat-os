@@ -10,13 +10,14 @@
 # The venv is deliberately NOT created with --system-site-packages. The security fuzz targets still need
 # the distro python3-yara module, so python_fuzz.sh adds the system dist-packages at the END of sys.path.
 # Exit: 0 tools available | 1 install failed | 2 usage | 77 missing (--check only)
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
-  if [ -z "$raw" ]; then
+  if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     echo "fuzz-tools: $label must not be empty" >&2; exit 2
   fi
   case "$raw" in
@@ -33,7 +34,7 @@ _reject_unsafe_path() {
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ]; then
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       echo "fuzz-tools: $label must not be or traverse a symlink: $cur" >&2; exit 2
     fi
     if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then

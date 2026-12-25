@@ -13,13 +13,14 @@
 # everything is built into testing/results/tsan/ (git-ignored).
 # Option: --probe   only check that a TSan-capable compiler exists (exit 0, or 77).
 # Exit: 0 pass | 1 a test failed or the self-test did not detect the race | 2 usage | 77 no TSan-capable compiler
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
-  if [ -z "$raw" ]; then
+  if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     echo "tsan: $label must not be empty" >&2; exit 2
   fi
   case "$raw" in
@@ -36,7 +37,7 @@ _reject_unsafe_path() {
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ]; then
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       echo "tsan: $label must not be or traverse a symlink: $cur" >&2; exit 2
     fi
     if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
@@ -106,7 +107,7 @@ CC="$(pick_cc)"
 [ "$PROBE_ONLY" -eq 1 ] && { echo "tsan: probe ok ($CC)"; exit 0; }
 echo "tsan: compiler $($CC --version | head -1)"
 fail=0
-step() { local name=$1; shift; echo "=== tsan: $name"; "$@"; local rc=$?; if [ $rc -eq 0 ]; then echo "--- $name: pass"; else echo "--- $name: FAIL (exit $rc)"; fail=1; fi; }
+step() { local name=$1; shift; echo "=== tsan: $name"; local rc=0; "$@" || rc=$?; if [ $rc -eq 0 ]; then echo "--- $name: pass"; else echo "--- $name: FAIL (exit $rc)"; fail=1; fi; }
 
 # ---- COMPONENTS ------------------------------------------------------------------------------
 PL="$ROOT/compat/peloader"
@@ -126,8 +127,8 @@ fi
 # shellcheck disable=SC2317
 selftest() {
   "$CC" "${CFLAGS[@]}" "${SAN[@]}" -pthread -o "$OUT/tsan_selftest" "$HERE/tsan_selftest.c" || return 1
-  "$OUT/tsan_selftest" clean > "$OUT/selftest-clean.log" 2>&1; local c=$?
-  "$OUT/tsan_selftest" race > "$OUT/selftest-race.log" 2>&1; local r=$?
+  local c=0; "$OUT/tsan_selftest" clean > "$OUT/selftest-clean.log" 2>&1 || c=$?
+  local r=0; "$OUT/tsan_selftest" race > "$OUT/selftest-race.log" 2>&1 || r=$?
   chmod 0600 "$OUT/selftest-clean.log" "$OUT/selftest-race.log" 2>/dev/null || true
   echo "selftest clean: exit $c; race: exit $r (expected 0 and 66)"
   [ "$c" -eq 0 ] && [ "$r" -eq 66 ] && head -c 1048576 "$OUT/selftest-race.log" | grep -q "ThreadSanitizer: data race" \

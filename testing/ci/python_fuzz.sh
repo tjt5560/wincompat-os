@@ -16,13 +16,14 @@
 # No security/ file is modified. A target that printed the fuzz_common fallback line
 # ("atheris requested but not installed") counts as a failure, not a pass.
 # Exit: 0 pass | 1 failure | 2 usage | 77 venv, hypothesis or atheris missing
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
-  if [ -z "$raw" ]; then
+  if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     echo "python_fuzz.sh: $label must not be empty" >&2; exit 2
   fi
   case "$raw" in
@@ -39,7 +40,7 @@ _reject_unsafe_path() {
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ]; then
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       echo "python_fuzz.sh: $label must not be or traverse a symlink: $cur" >&2; exit 2
     fi
     if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
@@ -112,12 +113,12 @@ for t in "${TARGETS[@]}"; do
   name="$(basename "$t" .py)"
   if [ ! -f "$ROOT/$t" ] || [ -L "$ROOT/$t" ]; then echo "python-fuzz: $name missing or symlink ($t)"; fail=1; continue; fi
   log="$OUT/$name.log"
-  ( cd "$(dirname "$ROOT/$t")" && "$PY" "$(basename "$t")" --atheris -- -max_total_time="$SECS" -timeout="$UNIT_TIMEOUT" -artifact_prefix="$ARTIFACTS/${name}-" ) > "$log" 2>&1
-  rc=$?
+  rc=0
+  ( cd "$(dirname "$ROOT/$t")" && "$PY" "$(basename "$t")" --atheris -- -max_total_time="$SECS" -timeout="$UNIT_TIMEOUT" -artifact_prefix="$ARTIFACTS/${name}-" ) > "$log" 2>&1 || rc=$?
   chmod 0600 "$log" 2>/dev/null || true
   cap="$ARTIFACTS/${name}.cap.log"
   head -c 16777216 "$log" > "$cap"
-  runs="$(grep -oE '^Done [0-9]+ runs' "$cap" | tail -1)"
+  runs="$(grep -oE '^Done [0-9]+ runs' "$cap" | tail -1 || true)"
   if [ "$rc" -ne 0 ]; then
     fail=1; echo "python-fuzz: $name atheris FAILED (exit $rc)"; tail -n 15 "$cap"
   elif grep -q 'atheris requested but not installed' "$cap"; then

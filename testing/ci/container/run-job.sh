@@ -11,11 +11,13 @@
 #   FUZZ_SECONDS (fuzz, default 60 as in ci.yml), WCOS_CI_STEPS (optional file; one TSV row per step
 #   is appended: job, step, exit code, seconds).
 # Like GitHub Actions, the job stops at the first failing step and exits with that step's code.
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
-  if [ -z "$raw" ]; then
+  if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     echo "run-job: $label must not be empty" >&2; exit 2
   fi
   case "$raw" in
@@ -32,7 +34,7 @@ _reject_unsafe_path() {
   fi
   cur="$raw"
   while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "." ]; do
-    if [ -L "$cur" ]; then
+    if [ -L "$cur" ] || [ -p "$cur" ] || [ -S "$cur" ] || [ -b "$cur" ] || [ -c "$cur" ]; then
       echo "run-job: $label must not be or traverse a symlink: $cur" >&2; exit 2
     fi
     if [ -e "$cur" ] && { [ -p "$cur" ] || [ -S "$cur" ] || [ -c "$cur" ] || [ -b "$cur" ]; }; then
@@ -102,7 +104,8 @@ step() {  # step <name> <cmd...>
   local name=$1 s=$SECONDS rc; shift
   echo "::group::[$JOB] $name"
   echo "+ $*"
-  "$@"; rc=$?
+  rc=0
+  "$@" || rc=$?
   echo "::endgroup::"
   echo "[$JOB] step '$name' -> exit $rc ($((SECONDS - s))s)"
   printf '%s\t%s\t%s\t%s\n' "$JOB" "$name" "$rc" "$((SECONDS - s))" >> "$STEPS"
