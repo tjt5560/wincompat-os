@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! One-click "WCOS System Check" UI model, shell-free launcher argv builder, and
-//! plain-English Pass/Warn/Fail summary renderer.
+//! One-click "WCOS System Check" UI model, pre-run Privacy & Trust confirmation
+//! popup, shell-free launcher argv builder, and plain-English Pass/Warn/Fail
+//! summary renderer.
 //!
-//! Pure Rust, zero GTK, zero `unsafe`, zero network access. Runs
-//! `/usr/bin/wcos-system-check`, parses its PII-scrubbed JSON report fail-closed,
-//! and clearly displays whether the saved bundle landed on a writable USB
-//! partition (persisting across reboots) or fell back to Desktop / `/tmp`.
+//! Pure Rust, zero GTK, zero `unsafe`, zero network access. Shows a fail-closed
+//! Privacy & Trust confirmation popup before running `/usr/bin/wcos-system-check`,
+//! parses its PII-scrubbed JSON report fail-closed, and clearly displays whether
+//! the saved bundle landed on a writable USB partition (persisting across reboots)
+//! or fell back to Desktop / `/tmp`.
 
 use std::fs;
 use std::io::Read;
@@ -19,6 +21,15 @@ pub const SYSTEM_CHECK_BIN: &str = "/usr/bin/wcos-system-check";
 pub const SYSTEM_CHECK_DESKTOP_ID: &str = "org.wcos.SystemCheck.desktop";
 pub const MAX_REPORT_JSON_BYTES: usize = 512 * 1024;
 pub const MAX_CHECK_ITEMS: usize = 128;
+
+pub const PRIVACY_POPUP_TITLE: &str = "WCOS System Check — Privacy & Trust";
+pub const PRIVACY_CONFIRM_LABEL: &str = "Run System Check";
+pub const PRIVACY_CANCEL_LABEL: &str = "Cancel";
+pub const PRIVACY_BULLETS: [&str; 3] = [
+    "All private details (IPs, MAC addresses, serial numbers, hostnames, and usernames) are automatically scrubbed.",
+    "Nothing is sent over the network automatically — this check runs 100% offline.",
+    "The report is stored locally (USB partition or Desktop) for you to review and send manually at your own discretion.",
+];
 
 fn obj_get<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
     if let Value::Obj(entries) = val {
@@ -167,6 +178,19 @@ pub fn system_check_run_argv(
     Ok(argv)
 }
 
+/// Fail-closed pre-run gate: refuses to build execution argv unless the user
+/// has explicitly confirmed the Privacy & Trust popup.
+pub fn authorized_system_check_argv(
+    consent: SystemCheckConsentStage,
+    bin_path: &str,
+    out_dir: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    if consent != SystemCheckConsentStage::Confirmed {
+        return Err("user must confirm Privacy & Trust popup before running system check".to_string());
+    }
+    system_check_run_argv(bin_path, out_dir)
+}
+
 /// Strictly parse a `wcos-system-check` JSON report (fail-closed).
 pub fn parse_system_check_report_json(raw: &str) -> Result<SystemCheckSummary, String> {
     if raw.len() > MAX_REPORT_JSON_BYTES {
@@ -280,18 +304,53 @@ pub fn load_report_from_path(path: &Path) -> Result<SystemCheckSummary, String> 
     parse_system_check_report_json(&raw)
 }
 
+/// Pre-run Privacy & Trust confirmation stage (fail-closed: defaults to awaiting
+/// explicit user confirmation so clicking the icon never runs checks unconfirmed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SystemCheckConsentStage {
+    #[default]
+    AwaitingConfirmation,
+    Confirmed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivacyConfirmationPrompt {
+    pub title: String,
+    pub bullets: Vec<String>,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+/// Build the plain-English pre-run Privacy & Trust confirmation popup content.
+pub fn privacy_confirmation_prompt() -> PrivacyConfirmationPrompt {
+    PrivacyConfirmationPrompt {
+        title: text::clean(PRIVACY_POPUP_TITLE, 96),
+        bullets: PRIVACY_BULLETS
+            .iter()
+            .map(|b| text::clean(b, 200))
+            .collect(),
+        confirm_label: text::clean(PRIVACY_CONFIRM_LABEL, 48),
+        cancel_label: text::clean(PRIVACY_CANCEL_LABEL, 32),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemCheckNavKey {
     Up,
     Down,
     Home,
     End,
+    Confirm,
     Rerun,
+    Cancel,
     Escape,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemCheckUiState {
+    pub consent: SystemCheckConsentStage,
+    pub should_close: bool,
     pub running: bool,
     pub selected_index: usize,
     pub summary: Option<SystemCheckSummary>,
@@ -314,11 +373,30 @@ impl SystemCheckUiState {
         }
     }
 
-    /// Handle keyboard-only navigation; returns `true` when the user requests a re-run.
+    /// Handle keyboard-only navigation and pre-run Privacy & Trust confirmation.
+    /// Returns `true` ONLY when the user explicitly confirms running the check.
     pub fn handle_key(&mut self, key: SystemCheckNavKey) -> bool {
+        if self.consent != SystemCheckConsentStage::Confirmed {
+            match key {
+                SystemCheckNavKey::Confirm => {
+                    self.consent = SystemCheckConsentStage::Confirmed;
+                    self.should_close = false;
+                    self.running = true;
+                    return true;
+                }
+                SystemCheckNavKey::Cancel | SystemCheckNavKey::Escape => {
+                    self.consent = SystemCheckConsentStage::Cancelled;
+                    self.should_close = true;
+                    self.running = false;
+                    return false;
+                }
+                _ => return false,
+            }
+        }
+
         let len = self.summary.as_ref().map(|s| s.items.len()).unwrap_or(0);
         match key {
-            SystemCheckNavKey::Escape => {
+            SystemCheckNavKey::Escape | SystemCheckNavKey::Cancel => {
                 self.selected_index = 0;
                 self.last_error = None;
                 false
@@ -341,7 +419,7 @@ impl SystemCheckUiState {
                 }
                 false
             }
-            SystemCheckNavKey::Rerun => {
+            SystemCheckNavKey::Confirm | SystemCheckNavKey::Rerun => {
                 if !self.running {
                     self.running = true;
                     return true;
@@ -352,23 +430,34 @@ impl SystemCheckUiState {
     }
 
     pub fn status_banner(&self) -> String {
-        if self.running {
-            return "Running WCOS System Check offline…".to_string();
-        }
-        if let Some(ref err) = self.last_error {
-            return format!("System Check could not read report: {err}");
-        }
-        match &self.summary {
-            None => "Press Enter to run WCOS System Check and save a privacy-scrubbed report."
-                .to_string(),
-            Some(s) => format!(
-                "{}: {} passed, {} warnings, {} failed. {}",
-                s.overall.as_badge_label(),
-                s.pass_count,
-                s.warn_count,
-                s.fail_count,
-                s.destination.plain_english_label()
-            ),
+        match self.consent {
+            SystemCheckConsentStage::AwaitingConfirmation => {
+                "Review Privacy & Trust notice, then choose Run System Check (or press Escape to cancel)."
+                    .to_string()
+            }
+            SystemCheckConsentStage::Cancelled => {
+                "WCOS System Check cancelled — nothing was run or saved.".to_string()
+            }
+            SystemCheckConsentStage::Confirmed => {
+                if self.running {
+                    return "Running WCOS System Check offline…".to_string();
+                }
+                if let Some(ref err) = self.last_error {
+                    return format!("System Check could not read report: {err}");
+                }
+                match &self.summary {
+                    None => "Press Enter to run WCOS System Check and save a privacy-scrubbed report."
+                        .to_string(),
+                    Some(s) => format!(
+                        "{}: {} passed, {} warnings, {} failed. {}",
+                        s.overall.as_badge_label(),
+                        s.pass_count,
+                        s.warn_count,
+                        s.fail_count,
+                        s.destination.plain_english_label()
+                    ),
+                }
+            }
         }
     }
 
@@ -425,6 +514,39 @@ mod tests {
             {"id": "sec", "category": "Security", "title": "YARA rules", "status": "pass", "detail": "Offline rules loaded"}
         ]
     }"#;
+
+    #[test]
+    fn privacy_popup_is_fail_closed_by_default_and_supports_cancel_or_confirm() {
+        let prompt = privacy_confirmation_prompt();
+        assert_eq!(prompt.confirm_label, "Run System Check");
+        assert_eq!(prompt.cancel_label, "Cancel");
+        assert_eq!(prompt.bullets.len(), 3);
+        assert!(prompt.bullets[0].contains("IPs, MAC addresses, serial numbers, hostnames, and usernames"));
+        assert!(prompt.bullets[1].contains("100% offline"));
+        assert!(prompt.bullets[2].contains("USB partition or Desktop"));
+
+        let mut ui = SystemCheckUiState::default();
+        assert_eq!(ui.consent, SystemCheckConsentStage::AwaitingConfirmation);
+        assert!(!ui.running);
+        assert!(authorized_system_check_argv(ui.consent, SYSTEM_CHECK_BIN, None).is_err());
+        // Rerun/Down cannot bypass confirmation popup
+        assert!(!ui.handle_key(SystemCheckNavKey::Rerun));
+        assert!(!ui.running);
+
+        // Escape cancels cleanly without running
+        assert!(!ui.handle_key(SystemCheckNavKey::Escape));
+        assert_eq!(ui.consent, SystemCheckConsentStage::Cancelled);
+        assert!(ui.should_close);
+        assert!(!ui.running);
+        assert!(authorized_system_check_argv(ui.consent, SYSTEM_CHECK_BIN, None).is_err());
+
+        // Explicit Confirm allows execution
+        let mut ui2 = SystemCheckUiState::default();
+        assert!(ui2.handle_key(SystemCheckNavKey::Confirm));
+        assert_eq!(ui2.consent, SystemCheckConsentStage::Confirmed);
+        assert!(ui2.running);
+        assert!(authorized_system_check_argv(ui2.consent, SYSTEM_CHECK_BIN, None).is_ok());
+    }
 
     #[test]
     fn argv_builder_refuses_symlinks_traversal_and_system_paths() {
@@ -498,8 +620,8 @@ mod tests {
     #[test]
     fn keyboard_navigation_and_plain_english_banners_work() {
         let mut ui = SystemCheckUiState::default();
-        assert!(ui.status_banner().contains("WCOS System Check"));
-        assert!(ui.handle_key(SystemCheckNavKey::Rerun));
+        assert!(ui.status_banner().contains("Privacy & Trust"));
+        assert!(ui.handle_key(SystemCheckNavKey::Confirm));
         assert!(ui.status_banner().contains("Running"));
         ui.apply_result(parse_system_check_report_json(SAMPLE_USB_REPORT));
         assert!(ui.status_banner().contains("WARN: 2 passed, 1 warnings, 0 failed."));

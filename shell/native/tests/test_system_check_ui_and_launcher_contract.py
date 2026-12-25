@@ -86,6 +86,14 @@ class SystemCheckUiAndLauncherContractTest(unittest.TestCase):
         src = SYSTEM_CHECK_RS.read_text(encoding="utf-8")
         for tok in (
             "pub enum CheckVerdict",
+            "pub enum SystemCheckConsentStage",
+            "AwaitingConfirmation",
+            "pub fn privacy_confirmation_prompt(",
+            "pub fn authorized_system_check_argv(",
+            "Run System Check",
+            "100% offline",
+            "USB partition or Desktop",
+            "IPs, MAC addresses, serial numbers, hostnames, and usernames",
             '"PASS"',
             '"WARN"',
             '"FAIL"',
@@ -122,7 +130,7 @@ class SystemCheckUiAndLauncherContractTest(unittest.TestCase):
 
         src = SYSTEM_CHECK_RS.read_text(encoding="utf-8")
         self.assertIn("#[cfg(test)]", src)
-        self.assertGreaterEqual(src.count("#[test]"), 5)
+        self.assertGreaterEqual(src.count("#[test]"), 6)
 
     def test_05_spdx_and_zero_network_invariants(self) -> None:
         for path in (DESKTOP_FILE, SYSTEM_CHECK_RS, Path(__file__)):
