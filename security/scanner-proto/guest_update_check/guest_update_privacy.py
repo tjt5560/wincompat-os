@@ -31,6 +31,7 @@ import pathlib
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,80 @@ REQUIRED_CHECKS = (
     "setting-unreadable-fails-closed",
 )
 GUEST_ONLY_CHECKS = ("systemd-units-present",)
+
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+MAX_FIXTURE_BYTES = 4 * 1024 * 1024
+
+
+def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _loads_strict(raw: str) -> Any:
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_constant)
+
+
+def _check_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    absp = os.path.abspath(raw)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return pathlib.Path(absp)
+
+
+def _read_regular_bytes(path: pathlib.Path, label: str, max_bytes: int = MAX_FIXTURE_BYTES) -> bytes:
+    safe = _check_safe_path(path, label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(str(safe), flags)
+    except OSError as exc:
+        raise ValueError(f"cannot open {label} {safe}: {exc}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} is not a regular file: {safe}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label} exceeds size cap ({st.st_size} > {max_bytes}): {safe}")
+    except Exception:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"{label} exceeds size cap ({len(data)} > {max_bytes}): {safe}")
+    return data
+
 
 HOOKED_RUNNER = """import runpy, sys
 def _hook(event, args):
@@ -177,7 +252,7 @@ def _make_signed_manifest(work: pathlib.Path, prog: str) -> tuple[dict[str, byte
             },
         ],
     }
-    manifest_bytes = json.dumps(manifest_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    manifest_bytes = json.dumps(manifest_obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     mpath = work / "manifest.to_sign"
     spath = work / "manifest.sig"
     mpath.write_bytes(defs.DOMAIN + manifest_bytes)
@@ -209,8 +284,8 @@ def _run_hooked(prog: str, args: list[str], extra_env: dict[str, str] | None = N
     )
     net_events = [line for line in cp.stderr.splitlines() if line.startswith("NET ")]
     try:
-        payload = json.loads(cp.stdout.strip()) if cp.stdout.strip() else {}
-    except json.JSONDecodeError:
+        payload = _loads_strict(cp.stdout.strip()) if cp.stdout.strip() else {}
+    except (json.JSONDecodeError, ValueError):
         payload = {"_raw_stdout": cp.stdout, "_raw_stderr": cp.stderr}
     return cp.returncode, payload, net_events
 
@@ -240,7 +315,9 @@ def prepare_fixtures(dest: pathlib.Path, prog: str) -> pathlib.Path:
 
     Staging these into the guest --extra-units tree keeps the guest image free of openssl.
     """
-    dest.mkdir(parents=True, exist_ok=True)
+    dest = _check_safe_path(dest, "fixtures_dest")
+    _check_safe_path(prog, "prog")
+    dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     cert, key = _make_tls_cert(dest)
     files, keys_dir = _make_signed_manifest(dest, prog)
     files_root = dest / "files"
@@ -263,17 +340,20 @@ def prepare_fixtures(dest: pathlib.Path, prog: str) -> pathlib.Path:
 
 def load_staged_fixtures(fixtures_dir: pathlib.Path) -> tuple[str, str, dict[str, bytes], str]:
     """Load pre-generated TLS cert/key, public keys dir, and signed manifest files without openssl."""
-    cert = fixtures_dir / "cert.pem"
-    key = fixtures_dir / "cert.key"
-    keys_dir = fixtures_dir / "keys"
-    files_root = fixtures_dir / "files"
+    fixtures_dir = _check_safe_path(fixtures_dir, "fixtures_dir")
+    cert = _check_safe_path(fixtures_dir / "cert.pem", "cert")
+    key = _check_safe_path(fixtures_dir / "cert.key", "key")
+    keys_dir = _check_safe_path(fixtures_dir / "keys", "keys_dir")
+    files_root = _check_safe_path(fixtures_dir / "files", "files_root")
     if not (cert.is_file() and key.is_file() and keys_dir.is_dir() and files_root.is_dir()):
         raise FileNotFoundError(f"incomplete update-privacy fixtures in {fixtures_dir}")
     files: dict[str, bytes] = {}
     for p in sorted(files_root.rglob("*")):
+        if p.is_symlink():
+            raise ValueError(f"refusing symlink fixture: {p}")
         if p.is_file():
             rel = p.relative_to(files_root).as_posix()
-            files[rel] = p.read_bytes()
+            files[rel] = _read_regular_bytes(p, f"fixture:{rel}")
     return str(cert), str(key), files, str(keys_dir)
 
 
@@ -436,7 +516,7 @@ def run_suite(prog: str, guest_mode: bool, fixtures_dir: pathlib.Path | None = N
         "guest_mode": guest_mode,
         "phase4_exit6": failed == 0 and all(results.get(k, (False, ""))[0] for k in REQUIRED_CHECKS),
     }
-    print(f"UPDATE-PRIVACY: SUMMARY {json.dumps(summary, sort_keys=True)}", flush=True)
+    print(f"UPDATE-PRIVACY: SUMMARY {json.dumps(summary, sort_keys=True, allow_nan=False)}", flush=True)
     return 0 if summary["phase4_exit6"] else 1
 
 
@@ -450,7 +530,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.host_selftest:
         prog = str(pathlib.Path(__file__).resolve().parents[1] / "wcos_update_check.py")
     fixtures = pathlib.Path(args.fixtures) if args.fixtures else None
-    return run_suite(prog, guest_mode=not args.host_selftest, fixtures_dir=fixtures)
+    try:
+        _check_safe_path(prog, "prog")
+        if fixtures is not None:
+            _check_safe_path(fixtures, "fixtures")
+        return run_suite(prog, guest_mode=not args.host_selftest, fixtures_dir=fixtures)
+    except ValueError as exc:
+        print(f"UPDATE-PRIVACY: ERROR {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

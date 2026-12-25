@@ -17,6 +17,7 @@ import os
 import pathlib
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,8 +50,46 @@ def make_eicar_bytes() -> bytes:
     return b"".join(EICAR_PARTS)
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+MAX_PROC_STATUS_BYTES = 1 * 1024 * 1024
+
+
+def _check_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    absp = os.path.abspath(raw)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return pathlib.Path(absp)
+
+
 def parse_proc_status(text: str) -> dict[str, Any]:
     """Parse /proc/<pid>/status and evaluate Phase 4 Exit 4 sandbox invariants."""
+    if not isinstance(text, str) or len(text) > MAX_PROC_STATUS_BYTES:
+        return {
+            "ok": False,
+            "uids": [],
+            "gids": [],
+            "no_new_privs": -1,
+            "seccomp": -1,
+            "cap_eff": "",
+            "reasons": ["invalid or oversized /proc/<pid>/status text"],
+        }
     fields: dict[str, str] = {}
     for line in text.splitlines():
         if ":" not in line:
@@ -60,7 +99,14 @@ def parse_proc_status(text: str) -> dict[str, Any]:
 
     def _int_list(key: str) -> list[int]:
         raw = fields.get(key, "")
-        return [int(x) for x in raw.split()] if raw else []
+        if not raw:
+            return []
+        out: list[int] = []
+        for tok in raw.split():
+            if not tok.isdigit():
+                return []
+            out.append(int(tok))
+        return out
 
     uids = _int_list("Uid")
     gids = _int_list("Gid")
@@ -93,13 +139,14 @@ def parse_proc_status(text: str) -> dict[str, Any]:
 
 def check_bad_rules_fail_closed(security_dir: pathlib.Path = SECURITY_DIR) -> tuple[bool, str]:
     """Verify Engine refuses to start (fails closed) when a YARA rule fails to compile."""
+    security_dir = _check_safe_path(security_dir, "security_dir")
     if str(security_dir) not in sys.path:
         sys.path.insert(0, str(security_dir))
     import wcos_broker  # type: ignore[import-not-found]
 
     with tempfile.TemporaryDirectory(prefix="wcos-bad-rules-") as tmp:
         bad_dir = pathlib.Path(tmp) / "rules"
-        bad_dir.mkdir()
+        bad_dir.mkdir(mode=0o700)
         (bad_dir / "broken.yar").write_text("rule broken_syntax { condition: ??? }\n", encoding="utf-8")
         eng = wcos_broker.Engine(rules=[str(bad_dir)], hashes=None)
         try:
@@ -502,7 +549,7 @@ def run_guest_suite() -> int:
         "failed": failed_n,
         "total": len(results),
     }
-    print(f"PHASE4-EXITS: SUMMARY {json.dumps(summary, sort_keys=True)}", flush=True)
+    print(f"PHASE4-EXITS: SUMMARY {json.dumps(summary, sort_keys=True, allow_nan=False)}", flush=True)
     return 0 if summary["phase4_exits_1_2_4"] else 1
 
 

@@ -54,21 +54,72 @@ def emit(line: str) -> None:
     print(line, flush=True)
 
 
-def unwrap_variant(obj: Any) -> Any:
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+MAX_VARIANT_DEPTH = 64
+
+
+def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _loads_strict(raw: str) -> Any:
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_constant)
+
+
+def _check_safe_path(path: pathlib.Path | str, label: str = "path", *, check_final_symlink: bool = False) -> pathlib.Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    absp = os.path.abspath(raw)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    check_parts = parts if check_final_symlink else parts[:-1]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in check_parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return pathlib.Path(absp)
+
+
+def unwrap_variant(obj: Any, _depth: int = 0) -> Any:
     """Recursively unwrap dbus_next.Variant objects for JSON serialization."""
+    if _depth > MAX_VARIANT_DEPTH:
+        raise ValueError(f"variant nesting exceeds {MAX_VARIANT_DEPTH}")
     if hasattr(obj, "signature") and hasattr(obj, "value"):
-        return unwrap_variant(obj.value)
+        return unwrap_variant(obj.value, _depth + 1)
     if isinstance(obj, dict):
-        return {k: unwrap_variant(v) for k, v in obj.items()}
+        return {k: unwrap_variant(v, _depth + 1) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
-        return [unwrap_variant(v) for v in obj]
+        return [unwrap_variant(v, _depth + 1) for v in obj]
     return obj
 
 
 def check_state_dir_stat(path: pathlib.Path, *, expect_uid: int = 0, expect_gid: int = 0) -> tuple[bool, str]:
     """Validate /var/lib/wcos-sec is a real directory owned by root:root with mode 0700."""
     try:
+        path = _check_safe_path(path, "state_dir")
         st = os.lstat(path)
+    except ValueError as exc:
+        return False, str(exc)
     except OSError as exc:
         return False, f"lstat({path}) failed: {exc}"
     if stat.S_ISLNK(st.st_mode):
@@ -86,7 +137,10 @@ def check_state_dir_stat(path: pathlib.Path, *, expect_uid: int = 0, expect_gid:
 def check_record_file_stat(path: pathlib.Path, *, expect_uid: int = 0, expect_gid: int = 0) -> tuple[bool, str]:
     """Validate /var/lib/wcos-sec/detections.json is a regular file owned by root:root with mode 0600."""
     try:
+        path = _check_safe_path(path, "record_file")
         st = os.lstat(path)
+    except ValueError as exc:
+        return False, str(exc)
     except OSError as exc:
         return False, f"lstat({path}) failed: {exc}"
     if stat.S_ISLNK(st.st_mode):
@@ -103,13 +157,15 @@ def check_record_file_stat(path: pathlib.Path, *, expect_uid: int = 0, expect_gi
 
 def evaluate_l7_status(status: dict[str, Any], app_id: str = L7_APP_ID, expected_total: int = L7_COUNT) -> tuple[bool, str]:
     """Evaluate GetStatus reply for L7: 1 entry for app_id, total == expected_total, dropped == False."""
+    if not isinstance(status, dict):
+        return False, f"status is not a dict: {type(status).__name__}"
     rec = status.get("detection_record")
     total = status.get("detections_total")
     dropped = status.get("detections_dropped")
     entries = status.get("detections")
     if rec != "ok":
         return False, f"detection_record={rec!r} (want 'ok')"
-    if total != expected_total:
+    if isinstance(total, bool) or total != expected_total:
         return False, f"detections_total={total!r} (want {expected_total})"
     if dropped is not False:
         return False, f"detections_dropped={dropped!r} (want False)"
@@ -472,7 +528,7 @@ def run_guest_checks() -> int:
         "failed": failed,
         "total": len(REQUIRED_CHECKS),
     }
-    emit(f"DESKTOP-STATUS: SUMMARY {json.dumps(summary, sort_keys=True)}")
+    emit(f"DESKTOP-STATUS: SUMMARY {json.dumps(summary, sort_keys=True, allow_nan=False)}")
     return 0 if summary["desktop_status_guest"] else 1
 
 

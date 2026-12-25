@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,10 +46,71 @@ REQUIRED_CHECKS = (
 )
 
 
+_FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_constant(tok: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {tok!r}")
+
+
+def _loads_strict(raw: str) -> Any:
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_constant)
+
+
+def _check_safe_path(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"refusing '..' traversal in {label}: {raw}")
+    absp = os.path.abspath(raw)
+    for cand in (os.path.normpath(absp), os.path.realpath(absp)):
+        for root in _FORBIDDEN_ROOTS:
+            if cand == root or cand.startswith(root + os.sep):
+                raise ValueError(f"refusing system path in {label}: {cand}")
+    parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for part in parts:
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component in {label}: {cur}")
+    return pathlib.Path(absp)
+
+
 def load_archive_fixtures(fixtures_path: pathlib.Path | None = None):
     candidates = []
     if fixtures_path is not None:
-        candidates.append(fixtures_path)
+        safe = _check_safe_path(fixtures_path, "fixtures")
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        try:
+            fd = os.open(str(safe), flags)
+        except OSError as exc:
+            raise ValueError(f"cannot open fixtures {safe}: {exc}") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(f"fixtures path is not a regular file: {safe}")
+        finally:
+            os.close(fd)
+        candidates.append(safe)
     candidates.append(STAGED_FIXTURES)
     candidates.append(pathlib.Path(__file__).resolve().parents[1] / "tests/archive_fixtures.py")
     for path in candidates:
@@ -108,6 +170,10 @@ def collect_shipped_files(
     require_world_readable: bool = True,
 ) -> tuple[list[pathlib.Path], int]:
     """Collect regular non-symlink WCOS-shipped files under roots, bounded cleanly."""
+    if isinstance(max_files, bool) or not isinstance(max_files, int) or max_files < 1:
+        raise ValueError("max_files must be an int >= 1")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+        raise ValueError("max_bytes must be an int >= 1")
     seen: set[str] = set()
     files: list[pathlib.Path] = []
     skipped = 0
@@ -121,7 +187,7 @@ def collect_shipped_files(
         except OSError:
             skipped += 1
             return
-        if not os.path.isfile(p) or os.path.islink(p):
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             return
         if st.st_size <= 0 or st.st_size > max_bytes:
             skipped += 1
@@ -135,6 +201,11 @@ def collect_shipped_files(
             files.append(p)
 
     for pattern in roots:
+        if not isinstance(pattern, str) or not pattern or "\x00" in pattern or ".." in pattern.replace("\\", "/").split("/"):
+            raise ValueError(f"unsafe root pattern: {pattern!r}")
+        for root in _FORBIDDEN_ROOTS:
+            if pattern == root or pattern.startswith(root + "/"):
+                raise ValueError(f"refusing system root pattern: {pattern!r}")
         matches = sorted(glob.glob(pattern)) if any(ch in pattern for ch in "*?[") else [pattern]
         for entry in matches:
             p = pathlib.Path(entry)
@@ -227,7 +298,7 @@ def _scan_batch_dbus_as_app(paths: list[pathlib.Path], work: pathlib.Path, timeo
     cp = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=timeout)
     if cp.returncode != 0:
         raise RuntimeError(f"dbus batch scan failed rc={cp.returncode}: {cp.stderr.strip()}")
-    return json.loads(cp.stdout)
+    return _loads_strict(cp.stdout)
 
 
 def _scan_batch_local_broker(paths: list[pathlib.Path], sp_dir: pathlib.Path) -> list[dict[str, Any]]:
@@ -337,7 +408,7 @@ def run_suite(*, host_selftest: bool = False, fixtures_path: pathlib.Path | None
         "failed": failed_n,
         "total": len(results),
     }
-    print(f"PHASE4-EXIT3: SUMMARY {json.dumps(summary, sort_keys=True)}", flush=True)
+    print(f"PHASE4-EXIT3: SUMMARY {json.dumps(summary, sort_keys=True, allow_nan=False)}", flush=True)
     return 0 if summary["phase4_exit3"] else 1
 
 
@@ -346,7 +417,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host-selftest", action="store_true", help="Run against local Broker+Engine on repo files")
     ap.add_argument("--fixtures", type=pathlib.Path, help="Override path to archive_fixtures.py")
     args = ap.parse_args(argv)
-    return run_suite(host_selftest=args.host_selftest, fixtures_path=args.fixtures)
+    try:
+        if args.fixtures is not None:
+            _check_safe_path(args.fixtures, "fixtures")
+        return run_suite(host_selftest=args.host_selftest, fixtures_path=args.fixtures)
+    except ValueError as exc:
+        print(f"PHASE4-EXIT3: ERROR {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
