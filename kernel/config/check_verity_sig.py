@@ -32,8 +32,8 @@ MAX_CONFIG_BYTES = 8 * 1024 * 1024
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+        raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
@@ -51,7 +51,7 @@ def _assert_safe_path(path: Path, label: str = "path") -> None:
 
 def _read_bounded_text(path: Path, label: str = "config", max_bytes: int = MAX_CONFIG_BYTES) -> str:
     _assert_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)

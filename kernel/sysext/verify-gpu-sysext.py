@@ -40,12 +40,13 @@ def sha256_bytes(data: bytes) -> str:
 
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
 MAX_METADATA_BYTES = 16 * 1024 * 1024
+MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+        raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
@@ -78,7 +79,7 @@ def _strict_json_loads(raw: str, label: str = "manifest") -> Any:
 
 def _read_bounded_bytes(path: Path, label: str = "file", max_bytes: int = MAX_METADATA_BYTES) -> bytes:
     _assert_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -101,18 +102,25 @@ def _read_bounded_bytes(path: Path, label: str = "file", max_bytes: int = MAX_ME
         os.close(fd)
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, max_bytes: int = MAX_HASH_BYTES) -> str:
     _assert_safe_path(path, "sha256_file")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
         h = hashlib.sha256()
+        total = 0
         while True:
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"file exceeded {max_bytes} byte cap while reading: {path}")
             h.update(chunk)
         return h.hexdigest()
     finally:
@@ -153,7 +161,11 @@ class SysextReader:
         return res.stdout
 
     def list_dir(self, rel_dir: str) -> list[str]:
+        if not rel_dir or "\x00" in rel_dir:
+            return []
         clean = rel_dir.lstrip("/")
+        if ".." in Path(clean).parts or Path(clean).is_absolute():
+            return []
         if self.is_dir:
             target = self.artifact / clean
             if not target.is_dir():
@@ -387,6 +399,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    try:
+        _assert_safe_path(args.artifact, "artifact")
+        if args.sha256_file is not None:
+            _assert_safe_path(args.sha256_file, "sha256-file")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     abi_sha = args.expected_abi_sha256
     if args.abi_file is not None:
         try:
@@ -405,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         expected_arch=args.arch,
     )
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(
             f"VERIFY-GPU-SYSEXT: status={report['status'].upper()} "

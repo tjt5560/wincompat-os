@@ -62,8 +62,8 @@ MAX_FRAGMENT_BYTES: int = 8 * 1024 * 1024
 
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+        raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
@@ -81,7 +81,7 @@ def _assert_safe_path(path: pathlib.Path, label: str = "path") -> None:
 
 def _read_bounded_text(path: pathlib.Path, label: str = "fragment", max_bytes: int = MAX_FRAGMENT_BYTES) -> str:
     _assert_safe_path(path, label)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -235,7 +235,7 @@ def write_atomic(out_path: pathlib.Path, content: str) -> None:
     _assert_safe_path(out_path, "out_path")
     if out_path.exists() and out_path.is_dir():
         raise ValueError(f"refusing to overwrite directory: {out_path}")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-hwcfg-", dir=str(out_path.parent))
     try:
         os.fchmod(fd, 0o600)
@@ -267,10 +267,15 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
+        _assert_safe_path(args.base, "base")
+        if args.base.exists() and not stat.S_ISREG(args.base.lstat().st_mode):
+            raise ValueError(f"base: must be a regular non-symlink file: {args.base}")
+        if args.out is not None:
+            _assert_safe_path(args.out, "out")
         frags = list_fragments(args.hardware_dir, args.fragments)
     except ValueError as exc:
         if args.json:
-            print(json.dumps({"ok": False, "errors": [str(exc)]}, indent=2))
+            print(json.dumps({"ok": False, "errors": [str(exc)]}, indent=2, allow_nan=False))
         else:
             print(f"HARDWARE-CONFIG: ERROR - {exc}", file=sys.stderr)
         return 2
@@ -278,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         payload = {"ok": True, "fragments": [p.name for p in frags], "count": len(frags)}
         if args.json:
-            print(json.dumps(payload, indent=2))
+            print(json.dumps(payload, indent=2, allow_nan=False))
         else:
             for name in payload["fragments"]:
                 print(name)
@@ -288,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     if errors:
         payload = {"ok": False, "errors": errors, "stats": stats}
         if args.json:
-            print(json.dumps(payload, indent=2))
+            print(json.dumps(payload, indent=2, allow_nan=False))
         else:
             print(f"HARDWARE-CONFIG: FAIL ({len(errors)} error(s))", file=sys.stderr)
             for err in errors:
@@ -315,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         "out": str(args.out) if args.merge and args.out else None,
     }
     if args.json:
-        print(json.dumps(payload, indent=2))
+        print(json.dumps(payload, indent=2, allow_nan=False))
     else:
         action = "MERGE" if args.merge else "CHECK"
         print(

@@ -56,12 +56,13 @@ SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 
 
 FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_HASH_BYTES = 1024 * 1024 * 1024
 
 
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = str(path)
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL path refused")
+    if not raw.strip() or "\x00" in raw or any(ord(c) < 32 for c in raw):
+        raise ValueError(f"{label}: empty, NUL, or control-char path refused")
     if ".." in path.parts:
         raise ValueError(f"{label}: path traversal refused: {raw}")
     if path.is_symlink():
@@ -81,7 +82,7 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
     _assert_safe_path(dest, "output")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"refusing to overwrite directory: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-sysext-", suffix=".tmp", dir=str(dest.parent))
     try:
         os.fchmod(fd, mode)
@@ -99,18 +100,25 @@ def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
         raise
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, max_bytes: int = MAX_HASH_BYTES) -> str:
     _assert_safe_path(path, "sha256_file")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"file exceeds {max_bytes} byte cap: {path}")
         h = hashlib.sha256()
+        total = 0
         while True:
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"file exceeded {max_bytes} byte cap while reading: {path}")
             h.update(chunk)
         return h.hexdigest()
     finally:
@@ -206,6 +214,8 @@ def copy_userspace_tree(src_root: Path, dst_usr: Path) -> list[str]:
             src_file = Path(root) / fname
             if src_file.is_symlink():
                 raise ValueError(f"refusing symlink in userspace tree: {src_file}")
+            if not stat.S_ISREG(src_file.lstat().st_mode):
+                raise ValueError(f"refusing non-regular file in userspace tree: {src_file}")
             dst_file = dst_usr / target_rel_dir / fname
             dst_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_file, dst_file)
@@ -318,7 +328,7 @@ def stage_sysext_tree(
     }
     manifest_path = meta_dir / f"{ext_name}.manifest.json"
     manifest_path.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
     )
     return ext_name, manifest
 
@@ -439,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     ext_name = extension_name(args.branch, drv_ver, kver)
 
     if args.format == "dir":
@@ -523,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
         }
 
     if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
+        print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
     else:
         print(f"BUILT: {result['artifact_path']} (format={result['format']}, kver={kver})")
         if "sha256" in result:
