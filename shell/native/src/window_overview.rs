@@ -388,6 +388,49 @@ impl OverviewState {
     }
 }
 
+/// Verify a thumbnail output folder is writable without leaving partial files on read-only Live USB boots.
+#[allow(dead_code)]
+pub fn check_thumbnail_dir_writable(dir: &Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let Some(s) = dir.to_str() else {
+        return Err("Thumbnail folder is unavailable. Using placeholder cards.");
+    };
+    if !dir.is_absolute()
+        || s.len() > MAX_THUMBNAIL_PATH_BYTES
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+        || dir.components().any(|c| matches!(c, Component::ParentDir))
+        || is_forbidden_thumbnail_path(s)
+    {
+        return Err("Thumbnail folder is not a safe local directory. Using placeholder cards.");
+    }
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return Err("Thumbnail folder is unavailable. Using placeholder cards.");
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Thumbnail folder is not a safe local directory. Using placeholder cards.");
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let probe = dir.join(format!(".wcos-thumb-probe.{}", std::process::id()));
+    let _ = std::fs::remove_file(&probe);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => Err("Thumbnail folder is read-only. Using placeholder cards."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,5 +548,29 @@ mod tests {
         assert!(compositor_thumbnail_argv(Path::new("/tmp/thumb\n.png")).is_err());
         let huge = format!("/tmp/{}.png", "a".repeat(MAX_THUMBNAIL_PATH_BYTES + 1));
         assert!(compositor_thumbnail_argv(Path::new(&huge)).is_err());
+    }
+
+    #[test]
+    fn baremetal_overview_unsettled_geometry_and_readonly_thumbnail_dir_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(layout_thumbnail_grid(4, WorkArea { x: 0, y: 0, width: 0, height: 0 }).is_empty());
+        assert!(layout_thumbnail_grid(4, WorkArea { x: 0, y: 0, width: -100, height: 800 }).is_empty());
+        let tiny = layout_thumbnail_grid(3, WorkArea { x: 0, y: 0, width: 64, height: 48 });
+        assert_eq!(tiny.len(), 3);
+        for r in tiny {
+            assert!(r.width > 0 && r.height > 0);
+            assert!(r.x + r.width <= 64 && r.y + r.height <= 48);
+        }
+
+        let dir = std::env::temp_dir().join(format!("wcos-wo-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = check_thumbnail_dir_writable(&dir).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("placeholder cards"));
+        assert!(!err.contains("wcos-wo-ro"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

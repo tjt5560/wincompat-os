@@ -305,6 +305,88 @@ pub fn group_for_taskbar(windows: &[Window], combine: bool) -> Vec<TaskButton> {
         .collect()
 }
 
+/// Reject zero, negative, or implausibly large DRM/Wayland monitor dimensions before EDID settles.
+#[allow(dead_code)]
+pub fn sanitize_monitor_geometry(width: i32, height: i32) -> Option<(i32, i32)> {
+    if width <= 0 || height <= 0 || width > 32_768 || height > 32_768 {
+        None
+    } else {
+        Some((width, height))
+    }
+}
+
+/// TOCTOU-safe read of persisted always-on-top window IDs
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Returns an empty list on missing, symlinked, oversized, or corrupt files.
+#[allow(dead_code)]
+pub fn load_pinned_top_ids_from_file(path: &std::path::Path) -> Vec<u64> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    const MAX_PINNED_TOP_BYTES: u64 = 16 * 1024;
+    let Some(raw) = path.to_str() else {
+        return Vec::new();
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Vec::new();
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Vec::new();
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PINNED_TOP_BYTES {
+        return Vec::new();
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return Vec::new();
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !fmeta.is_file() || fmeta.len() > MAX_PINNED_TOP_BYTES {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_PINNED_TOP_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || (buf.len() as u64) > MAX_PINNED_TOP_BYTES
+    {
+        return Vec::new();
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|ln| ln.trim().parse::<u64>().ok())
+        .take(MAX_WINDOWS)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,5 +609,31 @@ mod tests {
             })
             .collect();
         assert_eq!(group_for_taskbar(&many, false).len(), MAX_TASKBAR_BUTTONS);
+    }
+
+    #[test]
+    fn baremetal_windows_unsettled_geometry_and_readonly_state_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(sanitize_monitor_geometry(0, 720).is_none());
+        assert!(sanitize_monitor_geometry(1280, -1).is_none());
+        assert!(sanitize_monitor_geometry(99_999, 720).is_none());
+        assert_eq!(sanitize_monitor_geometry(1920, 1080), Some((1920, 1080)));
+
+        assert!(load_pinned_top_ids_from_file(std::path::Path::new("/tmp/bad\0ids.txt")).is_empty());
+        let dir = std::env::temp_dir().join(format!("wcos-win-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("top.txt");
+        std::fs::write(&f, "1\nbad\n42\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let loaded = load_pinned_top_ids_from_file(&f);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(loaded, vec![1, 42]);
+
+        let link = dir.join("link.txt");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert!(load_pinned_top_ids_from_file(&link).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

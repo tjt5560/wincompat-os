@@ -255,6 +255,151 @@ impl NightLightConfig {
     }
 }
 
+/// TOCTOU-safe read of a local Night Light schedule file
+/// (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` + `fmeta` regular-file and size checks).
+/// Falls back cleanly to `ScheduleMode::Off` on missing, symlinked, oversized, or corrupt files.
+#[allow(dead_code)]
+pub fn load_schedule_from_file(path: &std::path::Path) -> ScheduleMode {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = path.to_str() else {
+        return ScheduleMode::Off;
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return ScheduleMode::Off;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return ScheduleMode::Off;
+            }
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return ScheduleMode::Off;
+    };
+    if meta.file_type().is_symlink()
+        || !meta.is_file()
+        || meta.len() as usize > MAX_SCHEDULE_SETTING_BYTES
+    {
+        return ScheduleMode::Off;
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        .open(path)
+    else {
+        return ScheduleMode::Off;
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return ScheduleMode::Off;
+    };
+    if !fmeta.is_file() || fmeta.len() as usize > MAX_SCHEDULE_SETTING_BYTES {
+        return ScheduleMode::Off;
+    }
+    let mut buf = Vec::new();
+    if file
+        .take((MAX_SCHEDULE_SETTING_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > MAX_SCHEDULE_SETTING_BYTES
+    {
+        return ScheduleMode::Off;
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return ScheduleMode::Off;
+    };
+    ScheduleMode::from_setting_value(&text).unwrap_or(ScheduleMode::Off)
+}
+
+/// TOCTOU-safe atomic save of a Night Light schedule; fails closed on read-only Live USB dirs
+/// with zero partial `.tmp` files and clean offline copy (no raw user paths).
+#[allow(dead_code)]
+pub fn save_schedule_atomic(
+    path: &std::path::Path,
+    mode: ScheduleMode,
+) -> Result<(), &'static str> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = path.to_str() else {
+        return Err("Night light schedule path is invalid.");
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Night light schedule path is invalid.");
+    }
+    let Some(parent) = path.parent() else {
+        return Err("Night light settings folder is unavailable.");
+    };
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err("Night light settings folder is not a safe local directory.");
+            }
+        }
+    }
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if m.file_type().is_symlink() || !m.is_file() {
+            return Err("Night light schedule file is not a regular local file.");
+        }
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let tmp = parent.join(format!(".wcos-nightlight.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&tmp)
+    {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(30) => {
+            return Err("Storage is read-only. Night light changes stay active for this session only.");
+        }
+        Err(_) => {
+            return Err("Could not save night light schedule. Changes stay active for this session only.");
+        }
+    };
+    let val = mode.to_setting_value();
+    if f.write_all(val.as_bytes()).is_err() || f.sync_all().is_err() {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save night light schedule. Changes stay active for this session only.");
+    }
+    drop(f);
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save night light schedule. Changes stay active for this session only.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +487,31 @@ mod tests {
         assert_eq!(ScheduleMode::from_setting_value(""), None);
         assert_eq!(ScheduleMode::from_setting_value("   "), None);
         assert_eq!(ScheduleMode::from_setting_value("20:00 - 06:30"), None);
+    }
+
+    #[test]
+    fn baremetal_night_light_toctou_load_and_readonly_save_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            load_schedule_from_file(std::path::Path::new("/tmp/bad\0nl.conf")),
+            ScheduleMode::Off
+        );
+        let dir = std::env::temp_dir().join(format!("wcos-nl-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("night_light.conf");
+        save_schedule_atomic(&f, ScheduleMode::SunsetToSunrise).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(load_schedule_from_file(&f), ScheduleMode::SunsetToSunrise);
+        let err = save_schedule_atomic(&dir.join("out.conf"), ScheduleMode::Off).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("this session only"));
+        assert!(!err.contains("wcos-nl-ro"));
+
+        let link = dir.join("link.conf");
+        let _ = std::os::unix::fs::symlink(&f, &link);
+        assert_eq!(load_schedule_from_file(&link), ScheduleMode::Off);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

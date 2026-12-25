@@ -323,6 +323,107 @@ impl VirtualDesktopManager {
     }
 }
 
+/// Clamp a snap-group member rectangle into an active monitor work area.
+/// Returns `None` when monitor geometry is unsettled (`width <= 0 || height <= 0`)
+/// or the member rect has non-positive dimensions.
+#[allow(dead_code)]
+pub fn clamp_snap_rect_to_work_area(rect: WorkArea, area: WorkArea) -> Option<WorkArea> {
+    if area.width <= 0 || area.height <= 0 || rect.width <= 0 || rect.height <= 0 {
+        return None;
+    }
+    let max_x = area.x.saturating_add(area.width);
+    let max_y = area.y.saturating_add(area.height);
+    let x = rect.x.clamp(area.x, max_x.saturating_sub(1));
+    let y = rect.y.clamp(area.y, max_y.saturating_sub(1));
+    let w = rect.width.min(max_x.saturating_sub(x).max(1));
+    let h = rect.height.min(max_y.saturating_sub(y).max(1));
+    Some(WorkArea {
+        x,
+        y,
+        width: w,
+        height: h,
+    })
+}
+
+/// TOCTOU-safe atomic save of virtual desktop names; fails closed on read-only Live USB dirs
+/// with zero partial `.tmp` files and clean offline copy (no raw user paths).
+#[allow(dead_code)]
+pub fn save_desktop_names_atomic(
+    path: &std::path::Path,
+    names: &[String],
+) -> Result<(), &'static str> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+
+    let Some(raw) = path.to_str() else {
+        return Err("Desktop state path is invalid.");
+    };
+    if !path.is_absolute()
+        || raw.len() > 4096
+        || raw.contains('\0')
+        || raw.chars().any(|c| c.is_control())
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Desktop state path is invalid.");
+    }
+    let Some(parent) = path.parent() else {
+        return Err("Desktop state folder is unavailable.");
+    };
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == std::path::Path::new("/") {
+            break;
+        }
+        if let Ok(m) = std::fs::symlink_metadata(anc) {
+            if m.file_type().is_symlink() || !m.is_dir() {
+                return Err("Desktop state folder is not a safe local directory.");
+            }
+        }
+    }
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if m.file_type().is_symlink() || !m.is_file() {
+            return Err("Desktop state file is not a regular local file.");
+        }
+    }
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
+    let tmp = parent.join(format!(".wcos-desktops.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
+        .open(&tmp)
+    {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(30) => {
+            return Err("Storage is read-only. Virtual desktop names stay active for this session only.");
+        }
+        Err(_) => {
+            return Err("Could not save virtual desktop names. Changes stay active for this session only.");
+        }
+    };
+    let payload: String = names
+        .iter()
+        .take(MAX_VIRTUAL_DESKTOPS)
+        .map(|n| clean_title(n).chars().take(MAX_DESKTOP_NAME_LEN).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if f.write_all(payload.as_bytes()).is_err() || f.sync_all().is_err() {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save virtual desktop names. Changes stay active for this session only.");
+    }
+    drop(f);
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Could not save virtual desktop names. Changes stay active for this session only.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +505,31 @@ mod tests {
         assert!(mgr.assign_window(777_777, d2));
         assert!(mgr.remove_desktop(d2));
         assert_eq!(mgr.desktops[0].window_ids.len(), MAX_WINDOWS_PER_DESKTOP);
+    }
+
+    #[test]
+    fn baremetal_unsettled_geometry_and_readonly_desktop_state_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let zero = WorkArea { x: 0, y: 0, width: 0, height: 0 };
+        let neg = WorkArea { x: 0, y: 0, width: -10, height: 720 };
+        let r = WorkArea { x: 50, y: 50, width: 400, height: 300 };
+        assert!(clamp_snap_rect_to_work_area(r, zero).is_none());
+        assert!(clamp_snap_rect_to_work_area(r, neg).is_none());
+        let clamped = clamp_snap_rect_to_work_area(
+            WorkArea { x: 2000, y: 2000, width: 500, height: 500 },
+            WorkArea { x: 0, y: 0, width: 1280, height: 720 },
+        ).unwrap();
+        assert!(clamped.x + clamped.width <= 1280 && clamped.y + clamped.height <= 720);
+
+        let dir = std::env::temp_dir().join(format!("wcos-vd-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = save_desktop_names_atomic(&dir.join("desktops.txt"), &["Work".into()]).unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("this session only"));
+        assert!(!err.contains("wcos-vd-ro"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
