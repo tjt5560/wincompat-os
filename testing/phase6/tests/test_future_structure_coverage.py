@@ -81,10 +81,12 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "compat.triage-bridge-unit",
         "compat.compat-cli-triage-bundle-unit",
         "compat.tester-bundle-out-of-tree-triage-unit",
+        "compat.multi-tester-feedback-batch-contract-unit",
     ),
     "2. Resilience and recovery": (
         "installer.recovery-diagnostics-unit",
         "installer.recovery-hw-report-capture-unit",
+        "installer.live-usb-persistence-partuuid-lockstep-contract-unit",
         "installer.safe-mode-ab-rollback-unit",
         "kernel.service-supervision-restore-points-unit",
         "kernel.recovery-flow-ab-contract-unit",

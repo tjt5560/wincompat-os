@@ -4205,3 +4205,23 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "testing"]
 timeout = 30
+
+# Host-only Live USB builder & persistence PARTUUID lockstep contract tests (installer/tests/test_live_usb_persistence_partuuid_lockstep_contract.py).
+[[test]]
+name = "installer.live-usb-persistence-partuuid-lockstep-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest installer/tests/test_live_usb_persistence_partuuid_lockstep_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "installer"]
+timeout = 30
+
+# Host-only multi-tester feedback batch & deduplication contract tests (compat/apps/tests/test_multi_tester_feedback_batch_contract.py).
+[[test]]
+name = "compat.multi-tester-feedback-batch-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_multi_tester_feedback_batch_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "compat"]
+timeout = 45
