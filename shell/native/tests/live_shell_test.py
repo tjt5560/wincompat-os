@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -38,6 +39,126 @@ START = re.compile(r"WCOS-SHELL-START-OPEN (\d+) (\d+) (\d+) (\d+)")
 CLOSE = re.compile(r"WCOS-SHELL-CLOSE-ITEM (\d+) (\d+) (\d+) (\d+)")
 
 
+MAX_PATH_BYTES = 4096
+MAX_PNG_BYTES = 32 * 1024 * 1024
+_VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
+_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\\\Users\\\\[^\\\\\s:,)]+)")
+
+
+def _scrub_pii(text):
+    return _USER_PATH_RE.sub("<user-path>", str(text))
+
+
+def _has_control_chars(value):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _is_virtual_fs_path(path):
+    norm = os.path.normpath(path)
+    return any(norm == pfx or norm.startswith(pfx + "/") for pfx in _VIRTUAL_FS_PREFIXES)
+
+
+def _has_symlink_component(path):
+    norm = os.path.normpath(path)
+    if norm in ("", "."):
+        return False
+    cur = "/" if norm.startswith("/") else ""
+    parts = [seg for seg in norm.split("/") if seg]
+    for idx, part in enumerate(parts):
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except NotADirectoryError:
+            return True
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            return True
+    return False
+
+
+def _validate_safe_path(raw, label, *, expect_dir):
+    if not isinstance(raw, str) or not raw or not raw.strip():
+        raise ValueError(f"{label} must not be empty")
+    if len(raw.encode("utf-8", errors="surrogateescape")) > MAX_PATH_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_PATH_BYTES} bytes")
+    if _has_control_chars(raw):
+        raise ValueError(f"{label} contains forbidden control characters")
+    if ".." in raw.replace("\\", "/").split("/"):
+        raise ValueError(f"{label} must not contain '..' traversal")
+    if _is_virtual_fs_path(raw):
+        raise ValueError(f"{label} must not target /dev, /proc, or /sys")
+    if _has_symlink_component(raw):
+        raise ValueError(f"{label} must not be or traverse a symlink")
+    try:
+        st = os.lstat(raw)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if expect_dir and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label} exists and is not a directory")
+        if not expect_dir and not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} exists and is not a regular file")
+    return raw
+
+
+def _assert_writable_dir(path, label):
+    cur = os.path.abspath(path)
+    while not os.path.exists(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    try:
+        st = os.lstat(cur)
+    except OSError as exc:
+        raise PermissionError(f"{label} is not accessible") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} ancestor is not a regular directory")
+    if (st.st_mode & 0o222) == 0:
+        raise PermissionError(f"{label} is read-only")
+    try:
+        vfs = os.statvfs(cur)
+        if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+            raise PermissionError(f"{label} is on a read-only filesystem")
+    except OSError:
+        pass
+    if os.geteuid() != 0 and not os.access(cur, os.W_OK | os.X_OK):
+        raise PermissionError(f"{label} is not writable")
+
+
+def _read_regular_bytes(path, max_bytes=MAX_PNG_BYTES):
+    safe_path = _validate_safe_path(str(path), "image path", expect_dir=False)
+    flags = os.O_RDONLY
+    for attr in ("O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_NOCTTY"):
+        flags |= getattr(os, attr, 0)
+    fd = os.open(safe_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("image path must be a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError("image file has no read permission bits")
+        if st.st_size > max_bytes:
+            raise ValueError(f"image file exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"image file exceeds {max_bytes} bytes")
+                chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def missing(binary):
     out = []
     for tool in ("readelf", "labwc", "grim", "wtype", "wlrctl", "wlr-randr", "dbus-daemon"):
@@ -48,13 +169,13 @@ def missing(binary):
     except ImportError:
         out.append("python3-pyatspi")
     if not os.access(binary, os.X_OK):
-        out.append(f"built wcos-shell at {binary}")
+        out.append(f"built wcos-shell at {_scrub_pii(binary)}")
     return out
 
 
 def read_png(path):
     """Minimal PNG reader for grim output (8-bit RGB or RGBA, no interlace)."""
-    data = open(path, "rb").read()
+    data = _read_regular_bytes(path, MAX_PNG_BYTES)
     pos = 8
     idat = b""
     w = h = ctype = None
@@ -467,6 +588,13 @@ def main():
     ap.add_argument("--bin", default=os.path.join(NATIVE, "target", "release", "wcos-shell"))
     ap.add_argument("--out", default=os.path.join(SHELL_DIR, "spike", "results", "native-live"))
     args = ap.parse_args()
+    try:
+        _validate_safe_path(args.bin, "--bin", expect_dir=False)
+        _validate_safe_path(args.out, "--out", expect_dir=True)
+        _assert_writable_dir(args.out, "--out")
+    except (ValueError, PermissionError, OSError) as exc:
+        print(f"error: {_scrub_pii(exc)}", file=sys.stderr)
+        return 2
     binary = os.path.abspath(args.bin)
     miss = missing(binary)
     if miss:

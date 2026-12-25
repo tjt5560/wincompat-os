@@ -9,14 +9,49 @@ exits with 1 if there is none.    atspi_nodes.py APP-NAME [--press BUTTON]
 import json
 import sys
 
-import pyatspi
+MAX_DEPTH = 14
+MAX_NODES = 4096
+MAX_ARG_BYTES = 256
+def _scrub_pii(text: str) -> str:
+    out = str(text)
+    for prefix in ("/home/", "/Users/"):
+        while prefix in out:
+            pos = out.find(prefix)
+            idx = pos + len(prefix)
+            while idx < len(out) and not out[idx].isspace() and out[idx] not in "/:,)":
+                idx += 1
+            out = out[:pos] + "<user-path>" + out[idx:]
+    return out
+
+
+def _validate_arg(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must not be empty")
+    if len(value.encode("utf-8", errors="surrogateescape")) > MAX_ARG_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_ARG_BYTES} bytes")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError(f"{label} contains forbidden control characters")
+    return value
+
+
+def _parse_argv(argv: list[str]) -> tuple[str, str | None]:
+    if len(argv) >= 2 and argv[1] in ("-h", "--help"):
+        print("usage: atspi_nodes.py APP-NAME [--press BUTTON]")
+        sys.exit(0)
+    if len(argv) == 2:
+        return _validate_arg(argv[1], "APP-NAME"), None
+    if len(argv) == 4 and argv[2] == "--press":
+        return _validate_arg(argv[1], "APP-NAME"), _validate_arg(argv[3], "--press")
+    raise ValueError("usage: atspi_nodes.py APP-NAME [--press BUTTON]")
+
 
 out = []
-press = sys.argv[3] if sys.argv[2:3] == ["--press"] else None
+press = None
+pyatspi = None
 
 
 def walk(node, depth=0):
-    if depth > 14:
+    if depth > 14 or len(out) >= MAX_NODES:
         return
     item = {"role": node.getRoleName(), "name": node.name, "text": None, "box": None}
     try:
@@ -33,13 +68,38 @@ def walk(node, depth=0):
         node.queryAction().doAction(0)
         sys.exit(0)
     for child in node:
+        if len(out) >= MAX_NODES:
+            break
         if child is not None:
             walk(child, depth + 1)
 
 
-for app in pyatspi.Registry.getDesktop(0):
-    if app is not None and app.name == sys.argv[1]:
-        walk(app)
-if press is not None:
-    sys.exit(1)
-json.dump(out, sys.stdout)
+def main(argv: list[str] | None = None) -> int:
+    global press, pyatspi
+    try:
+        app_name, press = _parse_argv(sys.argv if argv is None else argv)
+    except ValueError as exc:
+        print(f"error: {_scrub_pii(exc)}", file=sys.stderr)
+        return 2
+    try:
+        import pyatspi as _pyatspi
+    except ImportError:
+        print("SKIP: python3-pyatspi is not installed", file=sys.stderr)
+        return 77
+    pyatspi = _pyatspi
+    out.clear()
+    try:
+        for app in pyatspi.Registry.getDesktop(0):
+            if app is not None and app.name == app_name:
+                walk(app)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {_scrub_pii(exc)}", file=sys.stderr)
+        return 1
+    if press is not None:
+        sys.exit(1)
+    json.dump(out, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

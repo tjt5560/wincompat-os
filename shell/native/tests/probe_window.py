@@ -7,13 +7,45 @@ size and state each time they change: "PROBE <width> <height> maximised|normal".
         [--app-id ID] [--ignore-close]
 """
 import argparse
+import math
+import re
 import sys
 
-import gi
+MAX_TEXT_BYTES = 256
+MAX_RETITLE_SECS = 3600.0
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\Users\\[^\\\s:,)]+)")
 
-gi.require_version("Gtk", "4.0")
-gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+def _scrub_pii(text: str) -> str:
+    return _USER_PATH_RE.sub("<user-path>", str(text))
+
+
+def _validate_text(value: str, label: str) -> str:
+    if not isinstance(value, str) or len(value.encode("utf-8", errors="surrogateescape")) > MAX_TEXT_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_TEXT_BYTES} bytes")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError(f"{label} contains forbidden control characters")
+    return value
+
+
+def _validate_args(args) -> tuple[str, str, str | None, tuple[str, float] | None]:
+    title = _validate_text(args.title, "--title")
+    if not _HEX_COLOR_RE.fullmatch(args.color or ""):
+        raise ValueError("--color must be a 6-digit hex value like #ff8800")
+    app_id = _validate_text(args.app_id, "--app-id") if args.app_id is not None else None
+    retitle = None
+    if args.retitle is not None:
+        new_title = _validate_text(args.retitle[0], "--retitle title")
+        try:
+            secs = float(args.retitle[1])
+        except ValueError as exc:
+            raise ValueError("--retitle seconds must be a finite number") from exc
+        if not math.isfinite(secs) or secs < 0.0 or secs > MAX_RETITLE_SECS:
+            raise ValueError(f"--retitle seconds must be between 0 and {MAX_RETITLE_SECS}")
+        retitle = (new_title, secs)
+    return title, args.color, app_id, retitle
+
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--title", default="Probe")
@@ -22,34 +54,58 @@ ap.add_argument("--maximize", action="store_true")
 ap.add_argument("--retitle", nargs=2)
 ap.add_argument("--app-id")
 ap.add_argument("--ignore-close", action="store_true", help="stay open when asked to close")
-args = ap.parse_args()
-
-if args.app_id:
-    GLib.set_prgname(args.app_id)  # GTK uses it as the window's app ID
-Gtk.init()
-css = Gtk.CssProvider()
-css.load_from_string("window.probe { background: %s; border-radius: 0; box-shadow: none; }" % args.color)
-Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 900)
-win = Gtk.Window(title=args.title)
-win.add_css_class("probe")
-win.set_decorated(False)
-win.set_default_size(600, 400)
-loop = GLib.MainLoop()
-win.connect("close-request", lambda *_: True if args.ignore_close else loop.quit())
 
 
-def report(surface, *_):
-    state = "maximised" if surface.get_state() & Gdk.ToplevelState.MAXIMIZED else "normal"
-    print("PROBE", surface.get_width(), surface.get_height(), state, flush=True)
+def main(argv=None) -> int:
+    args = ap.parse_args(argv)
+    try:
+        title, color, app_id, retitle = _validate_args(args)
+    except ValueError as exc:
+        print(f"error: {_scrub_pii(exc)}", file=sys.stderr)
+        return 2
+
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gdk", "4.0")
+        from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+    except Exception as exc:  # noqa: BLE001
+        print(f"SKIP: GTK 4 bindings unavailable: {_scrub_pii(exc)}", file=sys.stderr)
+        return 77
+
+    if app_id:
+        GLib.set_prgname(app_id)  # GTK uses it as the window's app ID
+    Gtk.init()
+    display = Gdk.Display.get_default()
+    if display is None:
+        print("error: no Wayland/GTK display available", file=sys.stderr)
+        return 2
+    css = Gtk.CssProvider()
+    css.load_from_string("window.probe { background: %s; border-radius: 0; box-shadow: none; }" % color)
+    Gtk.StyleContext.add_provider_for_display(display, css, 900)
+    win = Gtk.Window(title=title)
+    win.add_css_class("probe")
+    win.set_decorated(False)
+    win.set_default_size(600, 400)
+    loop = GLib.MainLoop()
+    win.connect("close-request", lambda *_: True if args.ignore_close else loop.quit())
+
+    def report(surface, *_):
+        state = "maximised" if surface.get_state() & Gdk.ToplevelState.MAXIMIZED else "normal"
+        print("PROBE", surface.get_width(), surface.get_height(), state, flush=True)
+
+    win.realize()
+    win.get_surface().connect("layout", report)
+    win.get_surface().connect("notify::state", report)
+    if args.maximize:
+        win.maximize()
+    win.present()
+    if retitle:
+        GLib.timeout_add(int(retitle[1] * 1000), lambda: win.set_title(retitle[0]) and False)
+    loop.run()
+    return 0
 
 
-win.realize()
-win.get_surface().connect("layout", report)
-win.get_surface().connect("notify::state", report)
-if args.maximize:
-    win.maximize()
-win.present()
-if args.retitle:
-    GLib.timeout_add(int(float(args.retitle[1]) * 1000), lambda: win.set_title(args.retitle[0]) and False)
-loop.run()
-sys.exit(0)
+if __name__ == "__main__":
+    sys.exit(main())

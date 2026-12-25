@@ -18,7 +18,7 @@ rerun with --update-baselines to replace the baselines with this run's screensho
 
 Exit codes: 0 = pass, 1 = failure, 77 = SKIP (Playwright, a browser, Pillow, or a font the
 baselines were made with is missing)."""
-import argparse, datetime, functools, http.server, io, json, os, pathlib, random, secrets, shutil, stat, sys, threading
+import argparse, re, datetime, functools, http.server, io, json, os, pathlib, random, secrets, shutil, stat, sys, threading
 
 SKIP_EXIT = 77
 HERE = pathlib.Path(__file__).resolve().parent
@@ -30,6 +30,38 @@ READY_TIMEOUT_MS = 15000
 MAX_PATH_BYTES = 4096
 MAX_PNG_BYTES = 32 * 1024 * 1024
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\\\Users\\\\[^\\\\\s:,)]+)")
+
+
+def _scrub_pii(text: str) -> str:
+    return _USER_PATH_RE.sub("<user-path>", str(text))
+
+
+def _assert_writable_dir(path: pathlib.Path, label: str) -> None:
+    cur = os.path.abspath(str(path))
+    while not os.path.exists(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    try:
+        st = os.lstat(cur)
+    except OSError as exc:
+        raise PermissionError(f"{label} is not accessible") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} ancestor is not a regular directory")
+    if (st.st_mode & 0o222) == 0:
+        raise PermissionError(f"{label} is read-only")
+    try:
+        vfs = os.statvfs(cur)
+        if vfs.f_flag & getattr(os, "ST_RDONLY", 1):
+            raise PermissionError(f"{label} is on a read-only filesystem")
+    except OSError:
+        pass
+    if os.geteuid() != 0 and not os.access(cur, os.W_OK | os.X_OK):
+        raise PermissionError(f"{label} is not writable")
 
 
 def _has_control_chars(value: str) -> bool:
@@ -97,7 +129,9 @@ def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_PNG_BYTES) -> b
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"not a regular file: {safe_path}")
+            raise ValueError(f"not a regular file: {_scrub_pii(safe_path)}")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError("image file has no read permission bits")
         if st.st_size > max_bytes:
             raise ValueError(f"file exceeds {max_bytes} bytes: {safe_path}")
         chunks = []
@@ -120,6 +154,7 @@ def _write_bytes_atomic(dst: pathlib.Path, data: bytes) -> None:
     safe_dst = _validate_safe_path(str(dst), "output file", expect_dir=False)
     parent = safe_dst.parent
     _validate_safe_path(str(parent), "output parent directory", expect_dir=True)
+    _assert_writable_dir(parent, "output parent directory")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = parent / f".{safe_dst.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -159,8 +194,9 @@ validated_out = None
 if args.out is not None:
     try:
         validated_out = _validate_safe_path(args.out, "--out", expect_dir=True)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        _assert_writable_dir(validated_out, "--out")
+    except (ValueError, PermissionError, OSError) as exc:
+        print(f"error: {_scrub_pii(exc)}", file=sys.stderr)
         sys.exit(2)
 
 try:

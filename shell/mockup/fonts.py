@@ -4,6 +4,7 @@
 Without them text gets a different width, so every screenshot differs and it looks like a layout bug. The name isn't
 enough: Debian's fonts-inter is also called "Inter", but it is another build and made all six screenshots differ."""
 import hashlib
+import re
 import os
 import shutil
 import stat
@@ -23,6 +24,13 @@ MAX_FONT_NAME_BYTES = 128
 MAX_FONT_PATH_BYTES = 4096
 MAX_FONT_FILE_BYTES = 32 * 1024 * 1024
 _VIRTUAL_FS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+_USER_PATH_RE = re.compile(r"(?:/home/[^/\s:,)]+|/Users/[^/\s:,)]+|[A-Za-z]:\\\\Users\\\\[^\\\\\s:,)]+)")
+
+
+def _scrub_pii(text: str) -> str:
+    return _USER_PATH_RE.sub("<user-path>", str(text))
 
 
 def _has_control_chars(value: str) -> bool:
@@ -77,6 +85,8 @@ def _sha256_regular_file(path: str, max_bytes: int = MAX_FONT_FILE_BYTES) -> str
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("font path must be a regular file")
+        if (st.st_mode & 0o444) == 0:
+            raise PermissionError("font file has no read permission bits")
         if st.st_size > max_bytes:
             raise ValueError(f"font file exceeds {max_bytes} bytes")
         h = hashlib.sha256()
