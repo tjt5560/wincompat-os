@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import re
 import tomllib
 from dataclasses import dataclass
@@ -333,9 +334,26 @@ def parse_policy(data: bytes) -> Policy:
 
 
 def load_policy(path: str) -> Policy:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        with open(path, "rb") as f:
-            data = f.read(MAX_POLICY_BYTES + 1)
+        fd = os.open(path, flags)
     except OSError as e:
         raise PolicyError("unreadable", f"cannot read policy {path}: {e.strerror}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PolicyError("unreadable", f"policy {path} is not a regular file")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            data = f.read(MAX_POLICY_BYTES + 1)
+    except PolicyError:
+        raise
+    except OSError as e:
+        raise PolicyError("unreadable", f"cannot read policy {path}: {e.strerror}") from None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     return parse_policy(data)
