@@ -161,7 +161,7 @@ class TestPeloaderFixturesAndCorpusCoverageContract(unittest.TestCase):
             self.assertNotEqual(bad_peload.returncode, 0, "missing --peload must fail closed")
 
             skip_res = subprocess.run(
-                [sys.executable, str(CORPUS_COVERAGE_PY), "--peload", "/bin/true", "--work", tmp, "--check"],
+                [sys.executable, str(CORPUS_COVERAGE_PY), "--peload", os.path.realpath("/bin/true"), "--work", tmp, "--check"],
                 capture_output=True,
                 text=True,
                 timeout=15,
