@@ -110,6 +110,46 @@ const ACTION_SHOW_INSTALL: &str = "show-install";
 const ACTION_SHOW_CENTER: &str = "show-center";
 const ACTION_SHOW_SHORTCUTS: &str = "show-shortcuts";
 const ACTION_TOGGLE_TRAY: &str = "toggle-tray";
+const MAX_CLI_ARGS: usize = 32;
+const KNOWN_CLI_FLAGS: &[&str] = &[
+    "--toggle-start",
+    "--show-security",
+    "--show-personalization",
+    "--toggle-tray",
+    "--show-oobe",
+    "--show-install",
+    "--show-center",
+    "--show-shortcuts",
+    "--snap-picker",
+    "--clipboard-history",
+    "--screenshot",
+    "--window-overview",
+    "--zone-editor",
+    "--toggle-auto-tile",
+    "--new-desktop",
+    "--color-picker",
+    "--shortcuts-cheatsheet",
+    "--big-screen",
+];
+
+fn is_known_cli_flag(flag: &str) -> bool {
+    KNOWN_CLI_FLAGS.contains(&flag)
+}
+
+fn validate_cli_args(args: &[String]) -> Result<(), String> {
+    if args.len() > MAX_CLI_ARGS {
+        return Err(format!("too many options (max {MAX_CLI_ARGS})"));
+    }
+    for a in args {
+        if a.is_empty() || a.chars().any(|c| c.is_control()) {
+            return Err("invalid control characters in option".to_string());
+        }
+        if !is_known_cli_flag(a) {
+            return Err(format!("unknown option {}", text::clean(a, 64)));
+        }
+    }
+    Ok(())
+}
 
 pub fn ls_edge(e: Edge) -> LsEdge {
     match e {
@@ -1483,31 +1523,8 @@ fn main() -> glib::ExitCode {
             let color_picker = args.iter().any(|a| a == "--color-picker");
             let shortcuts_cheatsheet = args.iter().any(|a| a == "--shortcuts-cheatsheet");
             let big_screen = args.iter().any(|a| a == "--big-screen");
-            let unknown: Vec<&String> = args
-                .iter()
-                .filter(|a| {
-                    *a != "--toggle-start"
-                        && *a != "--show-security"
-                        && *a != "--show-personalization"
-                        && *a != "--toggle-tray"
-                        && *a != "--show-oobe"
-                        && *a != "--show-install"
-                        && *a != "--show-center"
-                        && *a != "--show-shortcuts"
-                        && *a != "--snap-picker"
-                        && *a != "--clipboard-history"
-                        && *a != "--screenshot"
-                        && *a != "--window-overview"
-                        && *a != "--zone-editor"
-                        && *a != "--toggle-auto-tile"
-                        && *a != "--new-desktop"
-                        && *a != "--color-picker"
-                        && *a != "--shortcuts-cheatsheet"
-                        && *a != "--big-screen"
-                })
-                .collect();
-            if !unknown.is_empty() {
-                eprintln!("wcos-shell: unknown option {}", unknown[0]);
+            if let Err(msg) = validate_cli_args(&args) {
+                eprintln!("wcos-shell: {msg}");
                 eprintln!(
                     "Usage: wcos-shell [--toggle-start | --show-security | --show-personalization | --toggle-tray | --show-oobe | --show-install | --show-center | --show-shortcuts | --snap-picker | --clipboard-history | --screenshot | --window-overview | --zone-editor | --toggle-auto-tile | --new-desktop | --color-picker | --shortcuts-cheatsheet | --big-screen]"
                 );
@@ -1589,23 +1606,29 @@ fn main() -> glib::ExitCode {
     if failed.get() {
         return glib::ExitCode::from(1);
     }
-    let remote_action = std::env::args().skip(1).any(|a| {
-        matches!(
-            a.as_str(),
-            "--toggle-start"
-                | "--show-security"
-                | "--show-personalization"
-                | "--toggle-tray"
-                | "--show-oobe"
-                | "--show-install"
-                | "--show-center"
-                | "--show-shortcuts"
-        )
-    });
+    let remote_action = std::env::args().skip(1).any(|a| is_known_cli_flag(&a));
     if !remote_action && slot.borrow().is_none() && code == glib::ExitCode::SUCCESS {
         // GTK could not start (no display, registration failure) and never built the bar.
         eprintln!("wcos-shell: the taskbar did not start");
         return glib::ExitCode::from(1);
     }
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_args_validate_known_flags_and_reject_bad_or_oversized_argv() {
+        assert!(validate_cli_args(&[]).is_ok());
+        assert!(validate_cli_args(&["--toggle-start".to_string()]).is_ok());
+        assert!(validate_cli_args(&["--unknown-flag".to_string()]).is_err());
+        assert!(validate_cli_args(&["".to_string()]).is_err());
+        assert!(validate_cli_args(&["--toggle-start\x07".to_string()]).is_err());
+        let too_many: Vec<String> = (0..=MAX_CLI_ARGS)
+            .map(|_| "--toggle-start".to_string())
+            .collect();
+        assert!(validate_cli_args(&too_many).is_err());
+    }
 }

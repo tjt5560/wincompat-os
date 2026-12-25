@@ -85,3 +85,19 @@ pub mod wallpaper;
 
 pub mod address;
 pub mod fsops;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_library_boundary_invariants_hold() {
+        assert_eq!(text::clean("hello\x00\x07world", 32), "helloworld");
+        assert_eq!(timing::sanitize_surface_label("bad\nline"), "badline");
+        assert_eq!(
+            wallpaper::validate_custom_path("/proc/self/fake.png"),
+            Err(wallpaper::WallpaperError::NotRegularFile)
+        );
+        assert!(system_check::parse_system_check_report_json("{\"pii_scrubbed\":false}").is_err());
+    }
+}

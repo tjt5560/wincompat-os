@@ -8,7 +8,8 @@
 //! or corrupt formats are refused and fall back cleanly to the active theme's default wallpaper.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -139,12 +140,12 @@ fn magic_format(header: &[u8]) -> Option<ImageFormat> {
 
 /// Syntax-only validation for `shell.conf` parsing (before touching the filesystem).
 fn parse_path_syntax(raw: &str) -> Result<PathBuf, WallpaperError> {
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7F) || raw.chars().any(|c| c.is_control()) {
+        return Err(WallpaperError::InvalidChars);
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PATH_LEN {
         return Err(WallpaperError::EmptyOrTooLong);
-    }
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7F) {
-        return Err(WallpaperError::InvalidChars);
     }
     let path = PathBuf::from(trimmed);
     if !path.is_absolute() {
@@ -205,7 +206,26 @@ pub fn validate_custom_path(raw: &str) -> Result<(PathBuf, ImageFormat), Wallpap
         return Err(WallpaperError::TooLarge { bytes: len });
     }
 
-    let mut file = File::open(&path).map_err(|e| WallpaperError::Unreadable(e.to_string()))?;
+    const O_NOFOLLOW: i32 = 0x20000;
+    const O_NONBLOCK: i32 = 0x800;
+    const O_CLOEXEC: i32 = 0x80000;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .open(&path)
+        .map_err(|e| WallpaperError::Unreadable(e.to_string()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| WallpaperError::Unreadable(e.to_string()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(WallpaperError::NotRegularFile);
+    }
+    if fmeta.len() == 0 {
+        return Err(WallpaperError::UnsupportedFormat);
+    }
+    if fmeta.len() > MAX_WALLPAPER_BYTES {
+        return Err(WallpaperError::TooLarge { bytes: fmeta.len() });
+    }
     let mut header = [0u8; 12];
     let n = file
         .read(&mut header)
@@ -243,7 +263,7 @@ impl WallpaperChoice {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("custom image");
-                format!("Custom: {name}")
+                format!("Custom: {}", crate::text::clean(name, 64))
             }
         }
     }
@@ -252,6 +272,7 @@ impl WallpaperChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
     use std::os::unix::fs::symlink;
 
@@ -427,5 +448,17 @@ mod tests {
             Err(WallpaperError::Symlink)
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_leading_or_trailing_control_chars() {
+        assert_eq!(
+            validate_custom_path("/tmp/ok.png\n"),
+            Err(WallpaperError::InvalidChars)
+        );
+        assert_eq!(
+            validate_custom_path("\x07/tmp/ok.png"),
+            Err(WallpaperError::InvalidChars)
+        );
     }
 }
