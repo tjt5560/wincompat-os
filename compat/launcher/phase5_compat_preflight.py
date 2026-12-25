@@ -43,6 +43,12 @@ def _load_module(name: str, path: pathlib.Path) -> Any:
     return mod
 
 
+def _raw_cli_path(raw: str) -> str:
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
+    return raw
+
+
 def _check_safe_path_boundary(path: pathlib.Path | str, label: str = "path") -> pathlib.Path:
     raw = str(path)
     if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
@@ -62,6 +68,8 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str = "path") -> 
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor: {anc}") from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor: {anc}")
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -70,8 +78,12 @@ def _check_safe_path_boundary(path: pathlib.Path | str, label: str = "path") -> 
         st = os.lstat(raw)
     except FileNotFoundError:
         return p
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor in path: {raw}") from exc
     if stat.S_ISLNK(st.st_mode):
         raise ValueError(f"{label}: refusing symlink path: {raw}")
+    if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+        raise ValueError(f"{label}: refusing special file path: {raw}")
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
         raise ValueError(f"{label}: refusing non-regular/non-dir path: {raw}")
     return p
@@ -268,10 +280,11 @@ def write_preflight_evidence(evidence: dict[str, Any], out_path: pathlib.Path) -
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Run unified Phase 5 offline compatibility preflight checks.")
-    ap.add_argument("--windows-profile", type=str, default=None, help="Optional Windows profile dir")
-    ap.add_argument("--bundle-dir", type=str, default=None, help="Optional dir to keep staged tester bundle")
-    ap.add_argument("--out", type=str, default=None, help="Write 0600 evidence JSON to this path")
+    ap.add_argument("--windows-profile", type=_raw_cli_path, default=None, help="Optional Windows profile dir")
+    ap.add_argument("--bundle-dir", type=_raw_cli_path, default=None, help="Optional dir to keep staged tester bundle")
+    ap.add_argument("--out", type=_raw_cli_path, default=None, help="Write 0600 evidence JSON to this path")
     ap.add_argument("--json", action="store_true", help="Print full evidence JSON to stdout")
     args = ap.parse_args(argv)
 

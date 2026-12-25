@@ -25,6 +25,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import secrets
 import re
 import stat
 import struct
@@ -86,15 +87,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _raw_cli_path(raw: str) -> pathlib.Path:
-    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return pathlib.Path(raw)
 
 
 def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise ValueError(f"{label}: refusing empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: refusing empty, whitespace-only, or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -109,8 +110,23 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
             st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}") from exc
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        t_st = os.lstat(str(path))
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise ValueError(f"{label}: refusing non-directory ancestor in {path}") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise ValueError(f"{label}: refusing symlink {path}")
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise ValueError(f"{label}: refusing special file {path}")
 
 
 def _check_safe_dir(path: pathlib.Path, label: str) -> None:
@@ -131,11 +147,17 @@ def _atomic_write_bytes(dest: pathlib.Path, data: bytes, mode: int = 0o644) -> N
             raise ValueError(f"refusing non-regular target: {dest}")
     except FileNotFoundError:
         pass
-    tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
+    tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0), mode)
     try:
         os.fchmod(fd, mode)
-        os.write(fd, data)
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while writing tester bundle file")
+            written += n
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -479,6 +501,7 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Stage and verify the offline Live-USB Compatibility Tester Bundle.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

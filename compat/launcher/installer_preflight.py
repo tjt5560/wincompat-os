@@ -122,9 +122,15 @@ def _invalid(code: str, message: str, path: str) -> dict[str, Any]:
     }
 
 
+def _raw_cli_path(raw: str) -> str:
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
+    return raw
+
+
 def _has_unsafe_path_boundary(path: str) -> str | None:
-    if not path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
-        return "Refusing empty or control-character target path."
+    if not path or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return "Refusing empty, whitespace-only, or control-character target path."
     p = pathlib.Path(path)
     if ".." in p.parts:
         return "Refusing parent traversal in target path."
@@ -137,10 +143,15 @@ def _has_unsafe_path_boundary(path: str) -> str | None:
         if anc == pathlib.Path(anc.anchor):
             break
         try:
-            if stat.S_ISLNK(os.lstat(str(anc)).st_mode):
-                return "Refusing symlinked ancestor directory."
+            anc_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError:
+            return "Refusing non-directory ancestor in target path."
+        if stat.S_ISLNK(anc_st.st_mode):
+            return "Refusing symlinked ancestor directory."
+        if not stat.S_ISDIR(anc_st.st_mode):
+            return "Refusing non-directory ancestor in target path."
     return None
 
 
@@ -161,6 +172,8 @@ def classify_installer(path: str) -> dict[str, Any]:
 
     if stat.S_ISLNK(st.st_mode):
         return _invalid("symlink", f"Refusing symlink target: {os.path.basename(path)}", path)
+    if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+        return _invalid("not-regular", f"Refusing special file target: {os.path.basename(path)}", path)
     if not stat.S_ISREG(st.st_mode):
         return _invalid("not-regular", f"Target is not a regular file: {os.path.basename(path)}", path)
     if st.st_size < 2:
@@ -1035,8 +1048,9 @@ def build_graceful_prompt(
     }
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Offline bounded Windows installer preflight classifier.")
-    ap.add_argument("target", help="Path to a Windows .exe or .msi file")
+    ap.add_argument("target", type=_raw_cli_path, help="Path to a Windows .exe or .msi file")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
     res = classify_installer(args.target)

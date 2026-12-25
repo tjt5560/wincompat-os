@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import stat
 import sys
 import tempfile
@@ -57,15 +58,15 @@ def _strict_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _raw_cli_path(raw: str) -> pathlib.Path:
-    if not raw or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise argparse.ArgumentTypeError("empty or control-character path refused")
+    if not raw or not raw.strip() or "\x00" in raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise argparse.ArgumentTypeError("empty, whitespace-only, or control-character path refused")
     return pathlib.Path(raw)
 
 
 def _check_not_system_path(path: pathlib.Path, label: str) -> None:
     raw = str(path)
-    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
-        raise BridgeError(f"{label}: refusing empty or control-character path")
+    if not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise BridgeError(f"{label}: refusing empty, whitespace-only, or control-character path")
     if ".." in path.parts:
         raise BridgeError(f"{label}: refusing parent traversal in {path}")
     for candidate in (str(path), os.path.abspath(str(path)), str(path.resolve(strict=False))):
@@ -80,8 +81,23 @@ def _check_not_system_path(path: pathlib.Path, label: str) -> None:
             st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise BridgeError(f"{label}: refusing non-directory ancestor {anc}") from exc
         if stat.S_ISLNK(st.st_mode):
             raise BridgeError(f"{label}: refusing symlinked ancestor {anc}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise BridgeError(f"{label}: refusing non-directory ancestor {anc}")
+    try:
+        t_st = os.lstat(str(path))
+    except FileNotFoundError:
+        t_st = None
+    except NotADirectoryError as exc:
+        raise BridgeError(f"{label}: refusing non-directory ancestor in {path}") from exc
+    if t_st is not None:
+        if stat.S_ISLNK(t_st.st_mode):
+            raise BridgeError(f"{label}: refusing symlink {path}")
+        if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
+            raise BridgeError(f"{label}: refusing special file {path}")
 
 
 def _read_safe_regular_json(path: pathlib.Path, *, max_bytes: int, label: str) -> dict[str, Any]:
@@ -315,23 +331,41 @@ def _write_atomic_0600(dest: pathlib.Path, content: str) -> None:
     if parent.is_symlink():
         raise BridgeError(f"out: refusing symlink parent {parent}")
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(parent))
+    payload = content.encode("utf-8")
+    tmp_name = str(parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
+    fd = os.open(
+        tmp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        0o600,
+    )
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, content.encode("utf-8"))
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while writing triage bridge output")
+            written += n
         os.fsync(fd)
-    except Exception:
         os.close(fd)
+        fd = -1
+        os.replace(tmp_name, str(dest))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
-    os.close(fd)
-    os.replace(tmp_name, str(dest))
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     ap = argparse.ArgumentParser(
         prog="triage_bridge.py",
         description="Offline Phase 6 Exit 4 triage bridge (wcos-compat-report-v1 + optional wcos-hw-report-v1).",

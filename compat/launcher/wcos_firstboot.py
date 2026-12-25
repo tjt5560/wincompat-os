@@ -148,6 +148,8 @@ def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
             ast_st = os.lstat(str(anc))
         except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {anc}", errno.ENOTDIR) from exc
         if stat.S_ISLNK(ast_st.st_mode):
             raise PrefixError("prefix-corrupt", f"refusing symlinked ancestor for {label}: {anc}", errno.ELOOP)
         if not stat.S_ISDIR(ast_st.st_mode):
@@ -156,8 +158,12 @@ def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
         st = os.lstat(raw)
     except FileNotFoundError:
         return
+    except NotADirectoryError as exc:
+        raise PrefixError("prefix-corrupt", f"refusing non-directory ancestor for {label}: {raw}", errno.ENOTDIR) from exc
     if stat.S_ISLNK(st.st_mode):
         raise PrefixError("prefix-corrupt", f"refusing symlink for {label}: {raw}", errno.ELOOP)
+    if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+        raise PrefixError("prefix-corrupt", f"refusing special file for {label}: {raw}", errno.EINVAL)
     if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
         raise PrefixError("prefix-corrupt", f"refusing special file for {label}: {raw}", errno.EINVAL)
 
