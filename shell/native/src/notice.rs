@@ -69,6 +69,13 @@ pub fn sanitize_card(card: &Card) -> Card {
     }
 }
 const WIDTH: i32 = 340;
+const MIN_NOTICE_WIDTH: i32 = 120;
+
+/// Clamp notice card width so notices never overflow narrow or HiDPI logical screens.
+pub fn notice_width_for_screen(screen_w: i32) -> i32 {
+    let avail = screen_w.saturating_sub(2 * START_GAP).max(1);
+    WIDTH.min(avail).max(MIN_NOTICE_WIDTH.min(avail))
+}
 
 pub struct Notice {
     /// Running app this is about, or 0.
@@ -164,7 +171,15 @@ impl Notices {
         win.add_css_class("wcos-notice");
         win.set_decorated(false);
         win.set_title(Some(&notice.card.title));
-        win.set_default_size(WIDTH, -1);
+        let width = gtk::gdk::Display::default()
+            .and_then(|d| {
+                d.monitors()
+                    .item(0)
+                    .and_then(|o| o.downcast::<gtk::gdk::Monitor>().ok())
+            })
+            .map(|m| notice_width_for_screen(m.geometry().width()))
+            .unwrap_or(WIDTH);
+        win.set_default_size(width, -1);
         win.init_layer_shell();
         win.set_namespace(Some("wcos-notice"));
         win.set_layer(Layer::Top);
@@ -265,5 +280,14 @@ mod tests {
         });
         assert_eq!(blank.title, "Notice");
         assert!(blank.lines.is_empty());
+    }
+
+    #[test]
+    fn notice_width_clamps_on_narrow_and_hidpi_screens() {
+        assert_eq!(notice_width_for_screen(1280), WIDTH);
+        assert_eq!(notice_width_for_screen(512), WIDTH);
+        assert_eq!(notice_width_for_screen(320), 320 - 2 * START_GAP);
+        assert_eq!(notice_width_for_screen(100), 100 - 2 * START_GAP);
+        assert_eq!(notice_width_for_screen(0), 1);
     }
 }

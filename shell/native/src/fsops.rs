@@ -60,6 +60,10 @@ pub enum Error {
     TrashUnavailable,
     NotFound(PathBuf),
     PermissionDenied(PathBuf),
+    /// EROFS (read-only ISO9660/FAT32 media or write-protected drive).
+    ReadOnlyMedia(PathBuf),
+    /// EIO / ENXIO / ENODEV / ESTALE (removable USB drive unplugged or unresponsive).
+    DriveDisconnected(PathBuf),
     /// The destination folder is the source folder or inside it.
     IntoItself(PathBuf),
     InvalidName(String),
@@ -78,6 +82,10 @@ impl Error {
             io::ErrorKind::NotFound => Error::NotFound(path.to_path_buf()),
             io::ErrorKind::PermissionDenied => Error::PermissionDenied(path.to_path_buf()),
             _ if e.raw_os_error() == Some(28) => Error::DiskFull,
+            _ if e.raw_os_error() == Some(30) => Error::ReadOnlyMedia(path.to_path_buf()),
+            _ if matches!(e.raw_os_error(), Some(5 | 6 | 19 | 116)) => {
+                Error::DriveDisconnected(path.to_path_buf())
+            }
             _ => Error::Other(format!("{e} ({})", display_name(path))),
         }
     }
@@ -108,6 +116,14 @@ impl Error {
             Error::PermissionDenied(p) => {
                 format!("You don't have permission to change \"{}\".", display_name(p))
             }
+            Error::ReadOnlyMedia(p) => format!(
+                "\"{}\" is on a read-only drive and can't be changed.",
+                display_name(p)
+            ),
+            Error::DriveDisconnected(p) => format!(
+                "\"{}\" can't be reached because the drive was disconnected or isn't responding.",
+                display_name(p)
+            ),
             Error::IntoItself(p) => format!(
                 "\"{}\" can't be copied or moved into itself or into one of its own folders.",
                 display_name(p)
@@ -3082,5 +3098,38 @@ mod tests {
         assert!(is_forbidden_system_path(Path::new("/dev/shm/../../proc/self/mem")));
         assert!(is_forbidden_system_path(Path::new("/tmp/bad\x07path")));
         assert!(is_forbidden_system_path(Path::new("")));
+    }
+
+    #[test]
+    fn live_usb_readonly_disconnected_and_spaced_non_ascii_paths() {
+        let usb = Path::new("/run/media/wcos/WCOS USB Drive/Résumé 2026 (final).txt");
+        let ro = Error::io(usb, &io::Error::from_raw_os_error(30));
+        assert_eq!(ro, Error::ReadOnlyMedia(usb.to_path_buf()));
+        assert!(ro.message().contains("read-only drive"));
+        assert!(ro.message().contains("Résumé 2026 (final).txt"));
+
+        for errno in [5, 6, 19, 116] {
+            let dc = Error::io(usb, &io::Error::from_raw_os_error(errno));
+            assert_eq!(dc, Error::DriveDisconnected(usb.to_path_buf()));
+            assert!(dc.message().contains("disconnected"));
+            assert!(!dc.message().contains("os error"));
+        }
+
+        let t = Temp::new();
+        let src_dir = t.join("WCOS USB Drive");
+        let dst_dir = t.join("Local Dest — Café");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let spaced = src_dir.join("Résumé 2026 (final).txt");
+        write(&spaced, "offline live usb data");
+        assert_eq!(display_name(&spaced), "Résumé 2026 (final).txt");
+        run(Conflict::Ask, |c| {
+            rename(&spaced, OsStr::new("Résumé 2026 (v2).txt"), false, c)
+        })
+        .expect("rename spaced non-ASCII");
+        let spaced = src_dir.join("Résumé 2026 (v2).txt");
+        assert_eq!(display_name(&spaced), "Résumé 2026 (v2).txt");
+        run(Conflict::Ask, |c| copy(&[spaced.clone()], &dst_dir, c)).expect("copy spaced non-ASCII");
+        assert_eq!(read(&dst_dir.join("Résumé 2026 (v2).txt")), "offline live usb data");
     }
 }
