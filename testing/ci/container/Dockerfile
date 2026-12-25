@@ -46,7 +46,7 @@ RUN set -eux; apt-get update --error-on=any; \
 RUN set -eux; apt-get update --error-on=any; \
     apt-get install -y --no-install-recommends \
       build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 python3 python3-pip python3-venv python3-dev \
-      qemu-system-x86 busybox-static cpio xz-utils flex bison bc libelf-dev libssl-dev \
+      qemu-system-x86 busybox-static cpio openssl python3-yara xz-utils flex bison bc libelf-dev libssl-dev \
       clang clang-18 libclang-rt-18-dev clang-19 libclang-rt-19-dev \
       libgtk-4-dev libgtk4-layer-shell-dev libgtk4-layer-shell0 pkg-config \
       python3-dbus-next dbus \
@@ -97,7 +97,7 @@ RUN set -eux; { \
       dpkg-query -W -f '${Package} ${Version}\n' build-essential gcc g++ gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 \
         binutils-mingw-w64-x86-64 mingw-w64-common clang clang-18 clang-19 libclang-rt-18-dev libclang-rt-19-dev \
         libgtk-4-dev libgtk4-layer-shell-dev libgtk4-layer-shell0 pkg-config \
-        python3 python3-dbus-next dbus qemu-system-x86 busybox-static libssl-dev libelf-dev flex bison make; \
+        python3 python3-dbus-next python3-yara dbus qemu-system-x86 busybox-static cpio openssl libssl-dev libelf-dev flex bison make; \
       echo "--- pip freeze (system)"; python3 -m pip freeze --break-system-packages 2>/dev/null || true; \
     } > /etc/wcos-ci/versions.txt; cat /etc/wcos-ci/versions.txt
 # Jobs run as an unprivileged user, like the hosted runner's 'runner' account (uid 1001): ci.yml passes

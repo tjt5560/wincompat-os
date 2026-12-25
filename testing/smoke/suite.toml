@@ -4195,3 +4195,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "shell"]
 timeout = 30
+
+# Host-only CI container & suite.toml dependency parity contract tests (testing/ci/test_ci_container_and_suite_parity_contract.py).
+[[test]]
+name = "testing.ci.container-and-suite-parity-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_ci_container_and_suite_parity_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30
