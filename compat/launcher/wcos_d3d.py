@@ -115,17 +115,45 @@ def _load_gpu_tiers() -> Any:
     return _GPU_TIERS_MOD
 
 
-def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX_REPORT_BYTES) -> bytes:
-    """Open a regular file without following symlinks or blocking on FIFOs."""
-    p_obj = Path(os.fspath(path))
+def _strict_json_loads(raw_text: str) -> Any:
+    def _reject_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"non-finite JSON constant: {tok}")
+
+    return json.loads(raw_text, object_pairs_hook=_reject_dup, parse_constant=_reject_const)
+
+
+def _check_safe_path(path: str | os.PathLike[str]) -> Path:
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing empty or NUL path")
+    p_obj = Path(raw)
+    if ".." in p_obj.parts:
+        raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing parent traversal path")
     if p_obj.is_symlink():
         raise _HwcheckReadError(HWERR_SYMLINK, "report is a symlink")
-    if p_obj.parent.is_symlink():
-        raise _HwcheckReadError(HWERR_SYMLINK, "report parent is a symlink")
-    for candidate in (str(p_obj), str(p_obj.resolve(strict=False))):
+    for anc in p_obj.parents:
+        if str(anc) in ("", ".", "/"):
+            continue
+        if anc.is_symlink():
+            raise _HwcheckReadError(HWERR_SYMLINK, "report ancestor is a symlink")
+    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise _HwcheckReadError(HWERR_NOT_REGULAR, "refusing system path")
+    return p_obj
+
+
+def _read_regular_file_capped(path: str | os.PathLike[str], max_bytes: int = MAX_REPORT_BYTES) -> bytes:
+    """Open a regular file without following symlinks or blocking on FIFOs."""
+    _check_safe_path(path)
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
         fd = os.open(os.fspath(path), flags)
@@ -179,7 +207,7 @@ def read_hwcheck_report(path: str | os.PathLike[str] = DEFAULT_HWCHECK_PATH) -> 
         }
 
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = _strict_json_loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return {
             "tier": "Unsupported",
@@ -272,6 +300,10 @@ def is_nvidia_nouveau_only(report: dict[str, Any]) -> bool:
 
 
 def _sha256_regular_file(path: str | os.PathLike[str]) -> str | None:
+    try:
+        _check_safe_path(path)
+    except _HwcheckReadError:
+        return None
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
         fd = os.open(os.fspath(path), flags)
@@ -301,7 +333,7 @@ def lookup_app_metadata(
     """Return the verified compat_center.json app entry matching exe_path (basename + SHA-256)."""
     try:
         raw = _read_regular_file_capped(compat_center_path, MAX_REPORT_BYTES)
-        doc = json.loads(raw.decode("utf-8"))
+        doc = _strict_json_loads(raw.decode("utf-8"))
     except (_HwcheckReadError, OSError, ValueError, UnicodeDecodeError):
         return None
     if not isinstance(doc, dict) or doc.get("format") != 1:
@@ -477,7 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     sel = select_d3d_backend(app_meta, hwcheck_path=ns.hwcheck)
     pub = {k: v for k, v in sel.items() if k != "env"}
     if ns.json:
-        print(json.dumps(pub, indent=2, sort_keys=True, ensure_ascii=True))
+        print(json.dumps(pub, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False))
     else:
         print(format_d3d_diagnostic_line(pub))
     return 0

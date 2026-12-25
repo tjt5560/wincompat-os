@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import stat
 import sys
@@ -41,14 +42,40 @@ class BridgeError(ValueError):
     """Raised when launcher profile bridging or DPI patching fails validation."""
 
 
+def _strict_json_loads(raw_text: str) -> Any:
+    def _reject_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"non-finite JSON constant: {tok}")
+
+    return json.loads(raw_text, object_pairs_hook=_reject_dup, parse_constant=_reject_const)
+
+
 def _assert_safe_path(path: Path) -> Path:
-    if path.is_symlink():
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise BridgeError("refusing empty or NUL path")
+    p_obj = Path(raw)
+    if ".." in p_obj.parts:
+        raise BridgeError(f"refusing parent traversal path: {path}")
+    if p_obj.is_symlink():
         raise BridgeError(f"refusing symlink path: {path}")
-    for candidate in (str(path), str(path.resolve(strict=False))):
+    for anc in p_obj.parents:
+        if str(anc) in ("", ".", "/"):
+            continue
+        if anc.is_symlink():
+            raise BridgeError(f"refusing symlinked ancestor path: {path}")
+    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for prefix in FORBIDDEN_PATH_PREFIXES:
             if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
                 raise BridgeError(f"forbidden system path: {path}")
-    return path
+    return p_obj
 
 
 def read_hwcheck_tier(hwcheck_path: Path = DEFAULT_HWCHECK_PATH, fallback: str = "Full") -> str:
@@ -56,16 +83,32 @@ def read_hwcheck_tier(hwcheck_path: Path = DEFAULT_HWCHECK_PATH, fallback: str =
     _assert_safe_path(hwcheck_path)
     if not hwcheck_path.exists():
         return fallback
-    fd = os.open(str(hwcheck_path), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(hwcheck_path), flags)
+    except OSError:
+        return fallback
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_HWCHECK_BYTES:
             return fallback
-        data = json.loads(os.read(fd, MAX_HWCHECK_BYTES + 1).decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_HWCHECK_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_HWCHECK_BYTES:
+                return fallback
+            chunks.append(chunk)
+        data = _strict_json_loads(b"".join(chunks).decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
         return fallback
     finally:
         os.close(fd)
+    if not isinstance(data, dict):
+        return fallback
     tier = data.get("tier")
     if isinstance(tier, str) and tier in ("Full", "virtual-kms", "virtual-basic", "Unsupported"):
         return tier
@@ -84,7 +127,7 @@ def compute_dpi_scaling(
     if scale_factor is not None:
         if isinstance(scale_factor, bool) or not isinstance(scale_factor, (int, float)):
             raise BridgeError(f"invalid scale_factor: {scale_factor!r}")
-        if not (MIN_SCALE <= float(scale_factor) <= MAX_SCALE):
+        if not math.isfinite(float(scale_factor)) or not (MIN_SCALE <= float(scale_factor) <= MAX_SCALE):
             raise BridgeError(f"scale_factor {scale_factor} outside {MIN_SCALE}..{MAX_SCALE}")
         log_pixels = int(round(BASE_DPI * float(scale_factor)))
         log_pixels = max(compat_profile.MIN_DPI, min(compat_profile.MAX_DPI, log_pixels))
@@ -126,6 +169,8 @@ def apply_logpixels_reg(prefix_dir: Path, log_pixels: int) -> Path:
     scaling = compute_dpi_scaling(dpi_override=log_pixels)
     target = prefix_dir / ".wcos-dpi.reg"
     _assert_safe_path(target)
+    if target.exists() and target.is_dir():
+        raise BridgeError(f"refusing directory target: {target}")
 
     payload = scaling["wine_reg_patch"].encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-dpi.", suffix=".tmp", dir=str(prefix_dir))
@@ -230,11 +275,11 @@ def main(argv: list[str] | None = None) -> int:
                 cache_root=args.cache_root,
                 ensure_cache_dirs=args.ensure_cache_dirs,
             )
-            print(json.dumps(plan, indent=2, sort_keys=True))
+            print(json.dumps(plan, indent=2, sort_keys=True, allow_nan=False))
             return 0
         if args.cmd == "apply-dpi":
             out = apply_logpixels_reg(args.prefix_dir, args.dpi)
-            print(json.dumps({"written": str(out), "log_pixels": args.dpi}))
+            print(json.dumps({"written": str(out), "log_pixels": args.dpi}, allow_nan=False))
             return 0
     except BridgeError as exc:
         print(f"profile-bridge: error: {exc}", file=sys.stderr)

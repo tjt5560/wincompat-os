@@ -20,7 +20,7 @@ launcher's explicit test switch (see bus_settings); anywhere else their presence
 D-Bus client: dbus-next (the library Security's broker and reference client use), imported lazily.
 If it is missing the launch is blocked ("scan failed"); there is no other fallback.
 """
-import asyncio, os, stat, time
+import asyncio, math, os, pathlib, stat, time
 
 NAME = IFACE = "org.wcos.Security1"
 OBJ_PATH = "/org/wcos/Security1"
@@ -87,13 +87,15 @@ def bus_settings(test_switch, env=None):
                 raise NotAllowed(v)
         return SYSTEM_BUS, SCAN_TIMEOUT
     address = env.get(ADDRESS_VAR) or SYSTEM_BUS
+    if "\x00" in address or any(ord(c) < 0x20 or ord(c) == 0x7F for c in address):
+        raise NotAllowed(ADDRESS_VAR)
     timeout = SCAN_TIMEOUT
     if TIMEOUT_VAR in env:
         try:
             timeout = float(env[TIMEOUT_VAR])
         except ValueError:
             raise NotAllowed(TIMEOUT_VAR)
-        if not 0 < timeout <= SCAN_TIMEOUT:
+        if not math.isfinite(timeout) or not 0 < timeout <= SCAN_TIMEOUT:
             raise NotAllowed(TIMEOUT_VAR)
     return address, timeout
 
@@ -104,14 +106,30 @@ def identity(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+def _check_safe_exe_path(path):
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise Blocked("scan failed", "refusing empty or NUL path")
+    p_obj = pathlib.Path(raw)
+    if ".." in p_obj.parts:
+        raise Blocked("scan failed", "refusing parent traversal path: %s" % printable(raw))
+    for anc in p_obj.parents:
+        if str(anc) in ("", ".", "/"):
+            continue
+        if anc.is_symlink():
+            raise Blocked("scan failed", "refusing symlinked ancestor path: %s" % printable(raw))
+    norm = os.path.normpath(os.path.abspath(raw))
+    resolved = str(p_obj.resolve(strict=False))
+    for candidate in (raw, norm, resolved):
+        for pref in ("/dev", "/proc", "/sys"):
+            if candidate == pref or candidate.startswith(pref + "/"):
+                raise Blocked("scan failed", "refusing system path: %s" % printable(raw))
+
+
 def open_exe(path):
     """O_RDONLY|O_NOFOLLOW (+O_NONBLOCK so a swapped-in FIFO cannot hang us, +O_CLOEXEC), then fstat.
     -> (fd, identity). A symlink at the last component fails with ELOOP and blocks."""
-    norm = os.path.normpath(os.path.abspath(os.fspath(path)))
-    for candidate in (os.fspath(path), norm):
-        for pref in ("/dev", "/proc", "/sys"):
-            if candidate == pref or candidate.startswith(pref + "/"):
-                raise Blocked("scan failed", "refusing system path: %s" % printable(path))
+    _check_safe_exe_path(path)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as e:
@@ -129,6 +147,7 @@ def open_exe(path):
 def recheck(path, fd, ident):
     """Re-stat the path (lstat, no symlink follow) and the kept fd; dev, ino, size, mtime_ns and
     ctime_ns must all equal the values from open_exe. Any difference blocks; there is no retry."""
+    _check_safe_exe_path(path)
     try:
         lst = os.lstat(path)
         fst = os.fstat(fd)
@@ -149,6 +168,8 @@ def validate(rep, Variant):
             return None
         out[k] = v.value
     if out["verdict"] not in VERDICTS or not all(isinstance(x, str) for x in out["detections"]):
+        return None
+    if out["verdict"] == "clean" and out["detections"]:
         return None
     return out
 

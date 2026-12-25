@@ -129,11 +129,52 @@ def _validate_reg_file(reg_path: str, label: str) -> None:
 
 
 def _check_not_system_path(path: str | pathlib.Path, label: str) -> None:
-    p_obj = pathlib.Path(path)
-    for candidate in (str(p_obj), str(p_obj.resolve(strict=False))):
+    raw = os.fspath(path)
+    if not raw or "\x00" in raw:
+        raise PrefixError("prefix-corrupt", f"refusing empty or NUL path for {label}", errno.EINVAL)
+    p_obj = pathlib.Path(raw)
+    if ".." in p_obj.parts:
+        raise PrefixError("prefix-corrupt", f"refusing parent traversal path for {label}: {path}", errno.EINVAL)
+    for anc in p_obj.parents:
+        if str(anc) in ("", ".", "/"):
+            continue
+        if anc.is_symlink():
+            raise PrefixError("prefix-corrupt", f"refusing symlinked ancestor for {label}: {path}", errno.ELOOP)
+    for candidate in (raw, os.path.abspath(raw), str(p_obj.resolve(strict=False))):
         for pref in ("/dev", "/proc", "/sys"):
             if candidate == pref or candidate.startswith(pref + "/"):
                 raise PrefixError("prefix-corrupt", f"refusing system path for {label}: {path}", errno.EACCES)
+
+
+def _read_regular_text_bounded(path: str | pathlib.Path, max_bytes: int, label: str) -> str:
+    _check_not_system_path(path, label)
+    p_obj = pathlib.Path(path)
+    if p_obj.is_symlink():
+        raise PrefixError("prefix-corrupt", f"refusing symlinked {label}: {path}", errno.ELOOP)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except OSError as exc:
+        raise PrefixError("prefix-corrupt", f"cannot open {label}: {exc.strerror or exc}", exc.errno or errno.EIO) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PrefixError("prefix-corrupt", f"{label} is not a regular file: {path}", errno.EINVAL)
+        if st.st_size > max_bytes:
+            raise PrefixError("prefix-corrupt", f"{label} exceeds size limit: {path}", errno.EFBIG)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise PrefixError("prefix-corrupt", f"{label} exceeds size limit: {path}", errno.EFBIG)
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
 
 
 def validate_prefix_dir(home: str | None, prefix: str) -> None:
@@ -176,16 +217,18 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
     _check_not_system_path(dest, "output file")
     if dest.is_symlink():
         raise PrefixError("prefix-corrupt", f"refusing to overwrite symlink: {dest}", errno.ELOOP)
+    if dest.exists() and dest.is_dir():
+        raise PrefixError("prefix-corrupt", f"refusing directory target: {dest}", errno.EISDIR)
     if dest.parent.is_symlink():
         raise PrefixError("prefix-corrupt", f"refusing symlinked parent directory: {dest.parent}", errno.ELOOP)
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".wcos-tmp-", dir=str(dest.parent))
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp_name, mode)
         os.replace(tmp_name, dest)
     except BaseException:
         try:
@@ -209,7 +252,7 @@ def write_offline_guardrails(prefix: str) -> dict[str, Any]:
         "winedlloverrides": OFFLINE_WINEDLLOVERRIDES,
         "suppressed": ["mscoree", "mshtml", "winemenubuilder.exe"],
     }
-    _atomic_write_text(pref / OFFLINE_MARKER, json.dumps(marker_data, indent=2) + "\n", mode=0o600)
+    _atomic_write_text(pref / OFFLINE_MARKER, json.dumps(marker_data, indent=2, allow_nan=False) + "\n", mode=0o600)
     return {"wrote_user_reg": wrote_user_reg, "marker": str(pref / OFFLINE_MARKER), "winedlloverrides": OFFLINE_WINEDLLOVERRIDES}
 
 
@@ -221,8 +264,8 @@ def _template_matches_wine(template_dir: str, wine_bin: str | None) -> bool:
     if not os.path.isfile(ver_file) or not os.path.isfile(reg_file):
         return False
     try:
-        tpl_ver = pathlib.Path(ver_file).read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
+        tpl_ver = _read_regular_text_bounded(ver_file, 4096, "template version").strip()
+    except (OSError, PrefixError):
         return False
     if not tpl_ver:
         return False
@@ -309,6 +352,10 @@ def _check_safe_xdg_dir(xdg_data_home: pathlib.Path) -> tuple[pathlib.Path, path
         raise ValueError("XDG_DATA_HOME must be an absolute path without '..'")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError("XDG_DATA_HOME contains control characters")
+    try:
+        _check_not_system_path(xdg_data_home, "XDG_DATA_HOME")
+    except PrefixError as exc:
+        raise ValueError(exc.message) from exc
     for p in (xdg_data_home, xdg_data_home / "applications", xdg_data_home / "mime", xdg_data_home / "mime" / "packages"):
         if p.is_symlink():
             raise ValueError(f"refusing symlinked XDG directory: {p}")
@@ -332,7 +379,7 @@ def _update_mimeapps(mimeapps_path: pathlib.Path, desktop_name: str, mime_types:
     if mimeapps_path.exists():
         if not mimeapps_path.is_file():
             raise PrefixError("mimeapps-corrupt", f"mimeapps.list is not a regular file: {mimeapps_path}", errno.EINVAL)
-        for line in mimeapps_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in _read_regular_text_bounded(mimeapps_path, 1024 * 1024, "mimeapps.list").splitlines():
             s = line.strip()
             if not s or s.startswith("#"):
                 continue
@@ -419,10 +466,10 @@ def install_file_associations(
 
 
 def classify_windows_target(path: str) -> dict[str, Any]:
-    for candidate in (path, str(pathlib.Path(path).resolve(strict=False))):
-        for pref in ("/dev", "/proc", "/sys"):
-            if candidate == pref or candidate.startswith(pref + "/"):
-                return {"kind": "invalid", "supported": False, "code": "unsafe-path", "message": f"Refusing system path: {path}"}
+    try:
+        _check_not_system_path(path, "target")
+    except PrefixError as exc:
+        return {"kind": "invalid", "supported": False, "code": "unsafe-path", "message": exc.message}
     """Fail-closed preflight classification for .exe vs .msi vs corrupt/invalid targets."""
     try:
         st = os.lstat(path)
