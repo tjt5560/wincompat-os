@@ -3,22 +3,58 @@
 # Host side: generate the rulesets the guest applies from policies/*.toml with the repo's own wcos_fw / fw_policy.
 # Pure generation: needs python3 only (no nft, no root). Output: $WORK/rules/*.nft (git-ignored).
 set -euo pipefail
+umask 077
+if [ "$#" -ne 0 ]; then
+  echo "gen.sh: unexpected arguments" >&2
+  exit 2
+fi
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 command -v python3 >/dev/null || { echo "gen.sh: SKIP: python3 not found" >&2; exit 77; }
-mkdir -p "$WORK/rules"
+
+RULES_DIR=$WORK/rules
+_fw_reject_unsafe_path "$RULES_DIR" "rules dir"
+mkdir -p "$RULES_DIR"
+chmod 700 "$WORK" "$RULES_DIR"
+
+TMP_NFT=""
+cleanup() {
+  [ -n "$TMP_NFT" ] && rm -f -- "$TMP_NFT" || true
+}
+trap cleanup EXIT INT TERM
+
+write_atomic_nft() {
+  local dest=$1
+  _fw_reject_unsafe_path "$dest" "ruleset output"
+  [ ! -d "$dest" ] || { echo "gen.sh: output path is a directory: $dest" >&2; exit 2; }
+  TMP_NFT=$(mktemp "$RULES_DIR/.tmp.XXXXXX")
+  chmod 600 "$TMP_NFT"
+  cat > "$TMP_NFT"
+  mv -f -- "$TMP_NFT" "$dest"
+  TMP_NFT=""
+}
+
 cd "$HERE"
 for n in allow deny denyunset bad wsallow; do
-  python3 "$FWDIR/wcos_fw.py" generate "policies/$n.toml" > "$WORK/rules/$n.nft"
+  _fw_reject_unsafe_path "$HERE/policies/$n.toml" "policy"
+  python3 "$FWDIR/wcos_fw.py" generate "policies/$n.toml" | write_atomic_nft "$RULES_DIR/$n.nft"
 done
-python3 "$FWDIR/wcos_fw.py" generate-fallback > "$WORK/rules/fallback.nft"
+python3 "$FWDIR/wcos_fw.py" generate-fallback | write_atomic_nft "$RULES_DIR/fallback.nft"
+
 # wstest: include the per-uid wineserver scope too (pure generation only shows the canonical wineserver.scope)
-python3 - "$FWDIR" "$HERE/policies/wstest.toml" "$WORK/rules/wstest.nft" <<'PY'
+_fw_reject_unsafe_path "$HERE/policies/wstest.toml" "policy"
+_fw_reject_unsafe_path "$RULES_DIR/wstest.nft" "ruleset output"
+TMP_NFT=$(mktemp "$RULES_DIR/.tmp.XXXXXX")
+chmod 600 "$TMP_NFT"
+python3 - "$FWDIR" "$HERE/policies/wstest.toml" "$TMP_NFT" <<'PY'
 import sys
 fwdir, policy, outp = sys.argv[1:4]
 sys.path.insert(0, fwdir)
 import fw_policy as fp, wcos_fw as fw
 p = fp.load_policy(policy)
 s, _ = fw.generate(p, None, ["wcos.slice/wineserver.scope", "wcos.slice/wineserver-1000.scope"], True)
-open(outp, "w").write(s)
+with open(outp, "w", encoding="utf-8") as fh:
+    fh.write(s)
 PY
-wc -l "$WORK"/rules/*.nft
+mv -f -- "$TMP_NFT" "$RULES_DIR/wstest.nft"
+TMP_NFT=""
+wc -l "$RULES_DIR"/*.nft

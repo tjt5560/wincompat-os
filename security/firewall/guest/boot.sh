@@ -4,13 +4,53 @@
 # QEMU user-mode networking gives the guest eth0 (10.0.2.15, gateway 10.0.2.2); host UDP 127.0.0.1:47123 is
 # forwarded to guest port 6000 so a real unsolicited inbound datagram reaches the input hook.
 # QEMU_ACCEL picks the accelerator (default tcg), like kernel/systemd-image/run-uefi-qemu.sh.
-# Exit: 0 pass, 1 failed or incomplete, 3 another qemu-system is running, 77 cannot run here (see README.md).
+# Exit: 0 pass, 1 failed or incomplete, 2 unsafe args, 3 another qemu-system is running, 77 cannot run here (see README.md).
 set -u
+umask 077
+if [ "$#" -ne 0 ]; then
+  echo "boot.sh: unexpected arguments" >&2
+  exit 2
+fi
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+ACCEL=${QEMU_ACCEL:-tcg}
+case "$ACCEL" in
+  tcg|kvm) ;;
+  *)
+    echo "boot.sh: invalid QEMU_ACCEL: $ACCEL (expected tcg or kvm)" >&2
+    exit 2
+    ;;
+esac
+
+if [ -n "${WCOS_KERNEL:-}" ]; then
+  _fw_reject_unsafe_path "$KERNEL" "WCOS_KERNEL"
+else
+  _fw_reject_unsafe_path "$KERNEL" "KERNEL" 1
+fi
+_fw_reject_unsafe_path "$WORK/bzImage.copy" "bzImage.copy"
+_fw_reject_unsafe_path "$WORK/initramfs-fw.cpio.gz" "initramfs-fw.cpio.gz"
+_fw_reject_unsafe_path "$WORK/qemu-fw.log" "qemu-fw.log"
+
+SENDER=""
+cleanup() {
+  if [ -n "$SENDER" ]; then
+    kill "$SENDER" 2>/dev/null || true
+    wait "$SENDER" 2>/dev/null || true
+    SENDER=""
+  fi
+}
+trap cleanup EXIT INT TERM
+
 bash "$HERE/preflight.sh" || exit $?
 bash "$HERE/build.sh" || exit $?
+if [ ! -f "$KERNEL" ] || [ -p "$KERNEL" ]; then
+  echo "boot.sh: kernel is not a regular file: $KERNEL" >&2
+  exit 2
+fi
 mkdir -p "$WORK"
-cp -L "$KERNEL" "$WORK/bzImage.copy"        # the kernel is copied; nothing under kernel/ is touched
+chmod 700 "$WORK"
+cp -L -- "$KERNEL" "$WORK/bzImage.copy"        # the kernel is copied; nothing under kernel/ is touched
+chmod 600 "$WORK/bzImage.copy"
 echo "kernel: $KERNEL"
 echo "kernel sha256:    $(sha256sum "$WORK/bzImage.copy" | cut -d' ' -f1)"
 echo "initramfs sha256: $(sha256sum "$WORK/initramfs-fw.cpio.gz" | cut -d' ' -f1)"
@@ -23,12 +63,12 @@ while time.time() < end:
 PY
 SENDER=$!
 date
-echo "booting $WORK/bzImage.copy + initramfs-fw.cpio.gz (direct kernel, accel=${QEMU_ACCEL:-tcg}, smp=4)"
-timeout 400 qemu-system-x86_64 -machine q35,accel="${QEMU_ACCEL:-tcg}" -cpu max -smp 4 -m 512M -nographic -no-reboot \
+echo "booting $WORK/bzImage.copy + initramfs-fw.cpio.gz (direct kernel, accel=${ACCEL}, smp=4)"
+timeout 400 qemu-system-x86_64 -machine q35,accel="${ACCEL}" -cpu max -smp 4 -m 512M -nographic -no-reboot \
   -kernel "$WORK/bzImage.copy" -initrd "$WORK/initramfs-fw.cpio.gz" \
   -netdev user,id=n0,hostfwd=udp:127.0.0.1:47123-:6000 -device virtio-net-pci,netdev=n0 \
   -append 'console=ttyS0 panic=-1 loglevel=4' > "$WORK/qemu-fw.log" 2>&1 < /dev/null
 echo "qemu rc=$?"; date
-kill $SENDER 2>/dev/null
-tr -d '\r' < "$WORK/qemu-fw.log" | grep -a -E 'FWCHECK|^    ' || true
+cleanup
+head -c 16777216 -- "$WORK/qemu-fw.log" | tr -d '\r' | grep -a -E 'FWCHECK|^    ' || true
 bash "$HERE/parse-result.sh" "$WORK/qemu-fw.log"
