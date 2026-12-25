@@ -1847,3 +1847,4 @@ Next up: confirm Phase 1 closed now that all six exits have recorded runs, recor
   - `shell/native/src/windows.rs`: added `MAX_TASKBAR_BUTTONS` (`MAX_WINDOWS`) slice cap in `group_for_taskbar()`.
 - Added executable host-only `MPL-2.0` contract test `shell/native/tests/test_native_tray_flyout_vdesktops_wallpaper_overview_windows_strict_parity_contract.py`.
 - Verified offline: `cargo check -j2` OK; `cargo test --lib` 258/258; `cargo test --bin wcos-shell` 303/303; `shell/native/tests/` 451/451 OK; `shell_quiet.py --scan-only` PASS (`6819` strings in `60` files); `testing/docs/` 17/17 OK; `check_phase7_exits.py --dry-run --strict-spdx` 5/5 PASS (`spdx=974/974`).
+- 9:16 AM ET · Kernel — Hardened the final 5  Python CLI modules (): , , , , and  now set  in , refuse non-directory ancestors and special files, and use raw  CLI path validation. Added  locking in 100% ()  CLI  and zero-network AST parity.
