@@ -64,10 +64,10 @@ class ControllerLaunchError(ValueError):
 
 
 def _assert_safe_storage_path(path: Path) -> Path:
-    raw = str(path)
-    for prefix in FORBIDDEN_PATH_PREFIXES:
-        if raw == prefix.rstrip("/") or raw.startswith(prefix):
-            raise ControllerLaunchError(f"forbidden system path: {path}", code="forbidden-path")
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for prefix in FORBIDDEN_PATH_PREFIXES:
+            if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
+                raise ControllerLaunchError(f"forbidden system path: {path}", code="forbidden-path")
     if path.is_symlink():
         raise ControllerLaunchError(f"refusing symlink path: {path}", code="symlink-refused")
     return path

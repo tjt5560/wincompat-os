@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -342,10 +344,30 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     stderr_text = args.stderr
     if args.stderr_file is not None:
-        if args.stderr_file.is_symlink():
+        sf = args.stderr_file
+        if sf.is_symlink():
             print("crash-explainer: error: refusing symlink stderr file", file=sys.stderr)
             return 2
-        stderr_text = args.stderr_file.read_text(encoding="utf-8", errors="replace")[:65536]
+        for candidate in (str(sf), str(sf.resolve(strict=False))):
+            for prefix in ("/dev/", "/proc/", "/sys/"):
+                if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
+                    print(f"crash-explainer: error: refusing system path: {sf}", file=sys.stderr)
+                    return 2
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            fd = os.open(str(sf), flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    print(f"crash-explainer: error: refusing non-regular stderr file: {sf}", file=sys.stderr)
+                    return 2
+                raw = os.read(fd, 65536)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            print(f"crash-explainer: error: cannot read stderr file: {exc}", file=sys.stderr)
+            return 2
+        stderr_text = raw.decode("utf-8", errors="replace")
     res = explain_crash(
         app_id=args.app_id,
         exit_code=args.exit_code,
