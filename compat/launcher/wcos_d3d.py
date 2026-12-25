@@ -291,6 +291,26 @@ def _nouveau_driver_package(report: dict[str, Any]) -> str | None:
     return None
 
 
+_SOFTWARE_RENDERER_DRIVERS = frozenset({"llvmpipe", "lavapipe", "swrast", "softpipe", "simpledrm"})
+
+
+def is_software_renderer_only(report: dict[str, Any]) -> bool:
+    """True when a valid report lists only software-rendering drivers (no hardware GPU)."""
+    gpus = report.get("gpus")
+    if not isinstance(gpus, list) or not gpus:
+        return False
+    saw_sw = False
+    for g in gpus:
+        if not isinstance(g, dict):
+            continue
+        drv = str(g.get("driver") or g.get("driver_active") or "").strip().lower()
+        if drv in _SOFTWARE_RENDERER_DRIVERS:
+            saw_sw = True
+        else:
+            return False
+    return saw_sw
+
+
 def is_nvidia_nouveau_only(report: dict[str, Any]) -> bool:
     """True when a Full-tier report has only NVIDIA GPU(s) bound to nouveau (no Vulkan/DXVK)."""
     if report.get("tier") != "Full":
@@ -427,7 +447,11 @@ def select_d3d_backend(
     nouveau_fallback = False
     recommended_driver_pkg: str | None = None
 
-    if effective_backend == "dxvk" and is_nvidia_nouveau_only(report):
+    if min_gpu_tier != "none" and hwcheck_valid and is_software_renderer_only(report):
+        effective_backend = "software"
+        fallback_active = True
+        reason = "Host reports only software graphics renderer (llvmpipe/lavapipe/simpledrm); DXVK disabled."
+    elif effective_backend == "dxvk" and is_nvidia_nouveau_only(report):
         effective_backend = "wined3d"
         fallback_active = True
         nouveau_fallback = True

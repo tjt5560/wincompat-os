@@ -12,6 +12,7 @@ Schema: wcos-compat-profile-v1.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -241,10 +242,13 @@ def load_profile(profiles_dir: Path, app_id: str) -> dict[str, Any]:
     target = profile_path(profiles_dir, app_id)
     if not target.exists():
         return default_profile(app_id)
-    fd = os.open(
-        str(target),
-        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
-    )
+    try:
+        fd = os.open(
+            str(target),
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0),
+        )
+    except OSError as exc:
+        raise ProfileError(f"cannot open profile {target}: {exc.strerror or exc}") from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -280,25 +284,53 @@ def save_profile(profiles_dir: Path, profile: dict[str, Any]) -> Path:
             raise ProfileError(f"refusing non-regular profile target: {target}")
     except FileNotFoundError:
         pass
-    profiles_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(profiles_dir, 0o700)
+    if profiles_dir.exists():
+        try:
+            if os.statvfs(str(profiles_dir)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise ProfileError(f"profiles directory is on a read-only filesystem: {profiles_dir}")
+        except OSError:
+            pass
+        st_dir = os.lstat(str(profiles_dir))
+        if (st_dir.st_mode & 0o222) == 0 or not os.access(str(profiles_dir), os.W_OK | os.X_OK):
+            raise ProfileError(f"profiles directory is not writable: {profiles_dir}")
+    else:
+        profiles_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            os.chmod(profiles_dir, 0o700)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
     target = profile_path(profiles_dir, validated["app_id"])
 
     payload = (json.dumps(validated, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{validated['app_id']}.", suffix=".tmp", dir=str(profiles_dir))
     try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, payload)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
+        view = memoryview(payload)
+        while view:
+            n = os.write(fd, view)
+            if n <= 0:
+                raise OSError("short write while saving compat profile")
+            view = view[n:]
         os.fsync(fd)
-    except Exception:
         os.close(fd)
+        fd = -1
+        os.replace(tmp_name, str(target))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
-    os.close(fd)
-    os.replace(tmp_name, str(target))
     return target
 
 
@@ -433,8 +465,9 @@ def main(argv: list[str] | None = None) -> int:
             env = resolve_runtime_env(prof, hwcheck_tier=args.gpu_tier)
             print(json.dumps(env, indent=2, sort_keys=True, allow_nan=False))
             return 0
-    except ProfileError as exc:
-        print(f"compat-profile: error: {exc}", file=sys.stderr)
+    except (ProfileError, OSError) as exc:
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        print(f"compat-profile: error: {msg}", file=sys.stderr)
         return 2
     return 2
 

@@ -184,6 +184,19 @@ def classify_app_for_gpu_tier(
     tier_name = info["tier"]
     driver_low = (active_driver or "").strip().lower()
 
+    software_drivers = ("llvmpipe", "lavapipe", "swrast", "softpipe", "simpledrm")
+    if driver_low in software_drivers:
+        return {
+            "compatible": False,
+            "detected_tier": tier_name,
+            "effective_backend": "software",
+            "fallback_active": True,
+            "user_note": (
+                f"Active graphics renderer ({driver_low}) is software-only without hardware "
+                "3D/Vulkan acceleration; falling back to software rendering."
+            ),
+        }
+
     # NVIDIA Turing+/Maxwell/Pascal/Volta classify as tier "Full" in wcos-hwcheck,
     # but boot out of the box on nouveau until the user opts in to the NVIDIA package.
     nvidia_needs_opt_in = (
@@ -352,6 +365,8 @@ def read_hwcheck_report(path: str | os.PathLike[str], *, max_bytes: int = MAX_HW
         opt = dev.get("optional_package")
         # On hybrid iGPU+dGPU systems (e.g. Intel/AMD Full iGPU + NVIDIA nouveau dGPU),
         # prefer a Full-tier device that already has working Vulkan/DXVK without opt-in.
+        if drv in ("llvmpipe", "lavapipe", "swrast", "softpipe", "simpledrm"):
+            continue
         if not (best["tier"] == "Full" and drv == "nouveau" and bool(opt)):
             primary = dev
             break

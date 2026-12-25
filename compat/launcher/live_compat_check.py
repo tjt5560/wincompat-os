@@ -23,6 +23,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import stat
 import struct
 import sys
@@ -35,6 +36,11 @@ DEFAULT_COMPAT_CENTER = REPO_ROOT / "compat" / "apps" / "compat_center.json"
 
 REQUIRED_OFFLINE_DLLS = ("mscoree", "mshtml", "winemenubuilder.exe")
 MAX_CONF_BYTES = 64 * 1024
+_USER_PATH_PII_RE = re.compile(r"(?:/(?:home|run/media|media)/[^/\s\x27\x22)]+|C:\\Users\\[^\\\s\x27\x22)]+)")
+
+
+def _scrub_user_paths(text: str) -> str:
+    return _USER_PATH_PII_RE.sub("<user-dir>", text)
 
 
 def _load_module(name: str, path: pathlib.Path) -> Any:
@@ -122,7 +128,7 @@ def verify_binfmt_config(binfmt_path: pathlib.Path = DEFAULT_BINFMT_CONF) -> dic
     try:
         text = _read_regular_text(binfmt_path, "binfmt_misc")
     except (OSError, ValueError, UnicodeDecodeError) as exc:
-        return {"ok": False, "handler": None, "errors": [str(exc)]}
+        return {"ok": False, "handler": None, "errors": [_scrub_user_paths(str(exc))]}
 
     rules = [
         ln.strip()
@@ -369,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
         cc_path = _check_safe_path_boundary(args.compat_center, "compat_center")
         res = run_all_checks(binfmt_path=binfmt_path, compat_center_path=cc_path)
     except (OSError, ValueError) as exc:
-        print(f"live-compat-check: error: {exc}", file=sys.stderr)
+        print(f"live-compat-check: error: {_scrub_user_paths(str(exc))}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(res, indent=2, allow_nan=False))

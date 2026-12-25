@@ -230,9 +230,12 @@ class RootfsInspector:
         p = self._safe_rel(rel_abs_path)
         if not self.is_image:
             d = self.target / p
-            if not d.is_dir():
+            try:
+                if not d.is_dir():
+                    return []
+                return sorted(entry.name for entry in d.iterdir())
+            except OSError:
                 return []
-            return sorted(entry.name for entry in d.iterdir())
         out = self._debugfs(f"ls -p /{p}")
         names: list[str] = []
         for line in out.splitlines():
@@ -373,6 +376,79 @@ def audit_rootfs(target: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     }
 
 
+_USER_PATH_PII_RE = re.compile(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+")
+
+
+def _scrub_user_paths(text: str) -> str:
+    return _USER_PATH_PII_RE.sub("/<user-dir>", text)
+
+
+def probe_runtime_wayland_env(env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Read-only fail-closed probe of live Wayland runtime socket & XDG_RUNTIME_DIR.
+
+    Never creates directories, never touches network, and never emits raw user paths.
+    """
+    src_env = os.environ if env is None else env
+    raw_xdg = str(src_env.get("XDG_RUNTIME_DIR") or "").strip()
+    raw_disp = str(src_env.get("WAYLAND_DISPLAY") or "").strip()
+    if not raw_xdg:
+        return {
+            "ok": False,
+            "reason": "missing_xdg_runtime_dir",
+            "xdg_runtime_writable": False,
+            "socket_present": False,
+        }
+    try:
+        xdg_path = _assert_safe_host_path(raw_xdg, "XDG_RUNTIME_DIR")
+        st = os.lstat(str(xdg_path))
+    except (ValueError, OSError):
+        return {
+            "ok": False,
+            "reason": "invalid_xdg_runtime_dir",
+            "xdg_runtime_writable": False,
+            "socket_present": False,
+        }
+    if not stat.S_ISDIR(st.st_mode):
+        return {
+            "ok": False,
+            "reason": "xdg_runtime_dir_not_directory",
+            "xdg_runtime_writable": False,
+            "socket_present": False,
+        }
+    ro_fs = False
+    try:
+        ro_fs = bool(os.statvfs(str(xdg_path)).f_flag & getattr(os, "ST_RDONLY", 1))
+    except OSError:
+        pass
+    writable = (not ro_fs) and os.access(str(xdg_path), os.W_OK | os.X_OK)
+    if not writable:
+        return {
+            "ok": False,
+            "reason": "xdg_runtime_dir_readonly",
+            "xdg_runtime_writable": False,
+            "socket_present": False,
+        }
+    if not raw_disp or "/" in raw_disp or ".." in raw_disp or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_disp):
+        return {
+            "ok": False,
+            "reason": "missing_or_invalid_wayland_display",
+            "xdg_runtime_writable": True,
+            "socket_present": False,
+        }
+    sock = xdg_path / raw_disp
+    try:
+        sst = os.lstat(str(sock))
+        is_sock = stat.S_ISSOCK(sst.st_mode)
+    except OSError:
+        is_sock = False
+    return {
+        "ok": is_sock,
+        "reason": "ok" if is_sock else "wayland_socket_missing",
+        "xdg_runtime_writable": True,
+        "socket_present": is_sock,
+    }
+
+
 def format_text(report: dict[str, Any]) -> str:
     lines = [
         f"wayland-readiness: target={report['target']} ({report['target_kind']})",
@@ -413,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
         rootfs_path = _assert_safe_host_path(args.rootfs, "rootfs")
         report = audit_rootfs(rootfs_path)
     except (FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
-        print(f"wayland-readiness: {exc}", file=sys.stderr)
+        print(f"wayland-readiness: {_scrub_user_paths(str(exc))}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
