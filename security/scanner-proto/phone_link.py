@@ -53,10 +53,17 @@ HEX_FP_RE = re.compile(r"^[0-9a-f]{64}$")
 _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
+def _parse_cli_path(raw: str | Path, *, label: str = "path") -> Path:
+    raw_s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(raw_s, str) or not raw_s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_s):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
+    return Path(raw_s)
+
+
 def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
     raw = os.fspath(path)
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise ValueError(f"invalid {label}: empty or NUL byte")
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing '..' traversal in {label}: {raw}")
     for cand in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
@@ -65,7 +72,8 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
                 raise ValueError(f"refusing system path in {label}: {raw}")
     p = Path(os.path.abspath(raw))
     cur = Path(p.anchor)
-    for part in p.parts[1:]:
+    parts = p.parts[1:]
+    for idx, part in enumerate(parts):
         cur = cur / part
         try:
             st = os.lstat(cur)
@@ -73,6 +81,10 @@ def _assert_safe_path(path: Path, *, label: str = "path") -> Path:
             break
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor in {label}: {cur}")
     return p
 
 
@@ -282,13 +294,24 @@ def load_state(path: Path) -> dict[str, Any]:
     _assert_safe_path(path, label="state_path")
     if not path.exists():
         return default_state()
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+        max_bytes = 1024 * 1024
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
             raise ValueError("invalid phone link state file")
-        raw = os.read(fd, 1024 * 1024)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise ValueError("phone link state file exceeds 1 MiB cap")
+            chunks.append(buf)
+        raw = b"".join(chunks)
     finally:
         os.close(fd)
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_constant=_reject_constant)
@@ -300,12 +323,19 @@ def load_state(path: Path) -> dict[str, Any]:
 def save_state_atomic(path: Path, state: dict[str, Any], mode: int = 0o600) -> None:
     _assert_safe_path(path, label="state_path")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    payload = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-plink-", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
+    payload = (json.dumps(state, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    tmp_path = path.parent / f".wcos-plink-{secrets.token_hex(6)}.tmp"
+    wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(str(tmp_path), wflags, mode)
     try:
         os.fchmod(fd, mode)
-        os.write(fd, payload)
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while saving phone link state")
+            written += n
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -322,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="phone_link.py",
         description="WCOS P7-41 clean-room opt-in LAN-only Phone Link backend & CLI (off by default).",
     )
-    parser.add_argument("--state", type=Path, default=Path(tempfile.gettempdir()) / "wcos-phone-link.json")
+    parser.add_argument("--state", type=str, default=str(Path(tempfile.gettempdir()) / "wcos-phone-link.json"))
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Show Phone Link state and paired devices.")
@@ -337,36 +367,42 @@ def main(argv: list[str] | None = None) -> int:
     p_unp = sub.add_parser("unpair", help="Instantly unpair and revoke a paired device.")
     p_unp.add_argument("--device", required=True)
 
+    os.umask(0o077)
     args = parser.parse_args(argv)
-    st = load_state(args.state)
-    if args.cmd == "status":
-        print(json.dumps(st, indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "enable":
-        enable_service(st, bind_address=args.bind)
-        save_state_atomic(args.state, st)
-        print(json.dumps(st, indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "disable":
-        disable_service(st)
-        save_state_atomic(args.state, st)
-        print(json.dumps(st, indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "pair-start":
-        sess = start_pairing_session(st)
-        save_state_atomic(args.state, st)
-        print(json.dumps(sess, indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "set-cap":
-        dev = set_capability(st, device_id=args.device, capability=args.cap, allowed=(args.allow == "true"))
-        save_state_atomic(args.state, st)
-        print(json.dumps(dev, indent=2, sort_keys=True))
-        return 0
-    if args.cmd == "unpair":
-        res = unpair_device(st, device_id=args.device)
-        save_state_atomic(args.state, st)
-        print(json.dumps(res, indent=2, sort_keys=True))
-        return 0
+    try:
+        state_path = _parse_cli_path(args.state, label="state_path")
+        st = load_state(state_path)
+        if args.cmd == "status":
+            print(json.dumps(st, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "enable":
+            enable_service(st, bind_address=args.bind)
+            save_state_atomic(state_path, st)
+            print(json.dumps(st, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "disable":
+            disable_service(st)
+            save_state_atomic(state_path, st)
+            print(json.dumps(st, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "pair-start":
+            sess = start_pairing_session(st)
+            save_state_atomic(state_path, st)
+            print(json.dumps(sess, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "set-cap":
+            dev = set_capability(st, device_id=args.device, capability=args.cap, allowed=(args.allow == "true"))
+            save_state_atomic(state_path, st)
+            print(json.dumps(dev, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        if args.cmd == "unpair":
+            res = unpair_device(st, device_id=args.device)
+            save_state_atomic(state_path, st)
+            print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     return 2
 
 

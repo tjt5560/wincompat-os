@@ -93,8 +93,8 @@ _FORBIDDEN_ROOTS = ("/dev", "/proc", "/sys")
 
 
 def _check_safe_path(path: str, *, code: str = "io", label: str = "path") -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise BundleError(code, f"invalid {label}: empty or NUL byte")
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        raise BundleError(code, f"invalid {label}: empty, whitespace-only, or control character")
     if ".." in path.replace("\\", "/").split("/"):
         raise BundleError(code, f"refusing '..' traversal in {label}: {path}")
     for cand in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
@@ -104,7 +104,7 @@ def _check_safe_path(path: str, *, code: str = "io", label: str = "path") -> str
     abs_p = os.path.abspath(path)
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
-    for part in parts:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             st = os.lstat(cur)
@@ -112,6 +112,10 @@ def _check_safe_path(path: str, *, code: str = "io", label: str = "path") -> str
             break
         if stat.S_ISLNK(st.st_mode):
             raise BundleError(code, f"refusing symlink component in {label}: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise BundleError("bad_bundle" if label == "bundle" else code, f"refusing special file component in {label}: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise BundleError(code, f"refusing non-directory ancestor in {label}: {cur}")
     return abs_p
 
 
@@ -502,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--rust-verifier", metavar="BIN")
     p_imp.add_argument("--json", action="store_true")
 
+    os.umask(0o077)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "pack":

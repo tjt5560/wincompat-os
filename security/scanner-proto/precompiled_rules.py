@@ -106,26 +106,29 @@ def _reject_constant(token: str) -> Any:
 
 
 def _check_safe_path(path: str, label: str = "path") -> None:
-    if not isinstance(path, str) or not path or "\x00" in path:
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         raise PrecompiledRulesError("io", f"invalid {label}")
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if ".." in parts:
         raise PrecompiledRulesError("io", f"{label} must not contain '..': {path}")
-    for candidate in (path, os.path.realpath(path)):
+    for candidate in (os.path.normpath(os.path.abspath(path)), os.path.realpath(path)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise PrecompiledRulesError("io", f"{label} must not point into /dev, /proc, or /sys: {path}")
-    if os.path.islink(path):
-        raise PrecompiledRulesError("io", f"{label} must not be a symlink: {path}")
-    cur = os.path.dirname(os.path.abspath(path))
-    seen: set[str] = set()
-    while cur and cur not in seen:
-        seen.add(cur)
-        if os.path.islink(cur):
-            raise PrecompiledRulesError("io", f"{label} has symlinked ancestor: {cur}")
-        parent = os.path.dirname(cur)
-        if parent == cur:
+    absp = os.path.abspath(path)
+    abs_parts = [p for p in absp.split(os.sep) if p]
+    cur = os.sep if absp.startswith(os.sep) else ""
+    for idx, part in enumerate(abs_parts):
+        cur = os.path.join(cur, part) if cur else part
+        try:
+            st = os.lstat(cur)
+        except (FileNotFoundError, NotADirectoryError):
             break
-        cur = parent
+        if stat.S_ISLNK(st.st_mode):
+            raise PrecompiledRulesError("io", f"{label} must not have symlink component: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise PrecompiledRulesError("io", f"{label} must not use special file: {cur}")
+        if idx < len(abs_parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise PrecompiledRulesError("io", f"{label} has non-directory ancestor: {cur}")
 
 
 def _open_dir_nofollow(path: str) -> int:
@@ -935,6 +938,7 @@ def main(argv: list[str] | None = None) -> int:
     p_store_load.add_argument("--keys", required=True, help="Trusted public keys directory")
     p_store_load.add_argument("--skip-record", default=None, help="Optional bad-pack skip record file path")
 
+    os.umask(0o077)
     args = ap.parse_args(argv)
     try:
         keys = defs.load_keys(args.keys)

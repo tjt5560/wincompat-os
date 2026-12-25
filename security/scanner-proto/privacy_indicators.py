@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import subprocess
@@ -92,26 +93,42 @@ def _strict_json_loads(raw: str) -> Any:
     return json.loads(raw, object_pairs_hook=_no_dup_pairs, parse_constant=_reject_constant)
 
 
-def _check_safe_path(path: Path, label: str = "path") -> None:
-    raw = str(path)
-    if not raw or "\x00" in raw:
+def _parse_cli_path(raw: str | Path | None, label: str = "path") -> Path | None:
+    if raw is None:
+        return None
+    raw_s = os.fspath(raw) if isinstance(raw, Path) else raw
+    if not isinstance(raw_s, str) or not raw_s.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_s):
+        raise ValueError(f"invalid {label}: empty, whitespace-only, or control character")
+    return Path(raw_s)
+
+
+def _check_safe_path(path: Path, label: str = "path", *, allow_socket_leaf: bool = False) -> None:
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
         raise ValueError(f"invalid {label}")
-    if ".." in path.parts:
+    if ".." in raw.replace("\\", "/").split("/"):
         raise ValueError(f"refusing parent-traversal {label}: {path}")
-    for candidate in (raw, os.path.realpath(raw)):
+    for candidate in (os.path.normpath(os.path.abspath(raw)), os.path.realpath(raw)):
         if candidate in ("/dev", "/proc", "/sys") or candidate.startswith(("/dev/", "/proc/", "/sys/")):
             raise ValueError(f"refusing system {label}: {path}")
-    if path.is_symlink():
-        raise ValueError(f"refusing symlink {label}: {path}")
-    cur = Path(os.path.abspath(raw)).parent
-    seen: set[str] = set()
-    while str(cur) not in seen:
-        seen.add(str(cur))
-        if cur.is_symlink():
-            raise ValueError(f"refusing symlinked ancestor for {label}: {cur}")
-        if cur.parent == cur:
+    abs_p = Path(os.path.abspath(raw))
+    cur = Path(abs_p.anchor)
+    parts = abs_p.parts[1:]
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
             break
-        cur = cur.parent
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink component for {label}: {cur}")
+        is_leaf = idx == len(parts) - 1
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise ValueError(f"refusing special file component for {label}: {cur}")
+        if stat.S_ISSOCK(st.st_mode) and not (allow_socket_leaf and is_leaf):
+            raise ValueError(f"refusing socket component for {label}: {cur}")
+        if not is_leaf and not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"refusing non-directory ancestor for {label}: {cur}")
 
 
 def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
@@ -122,6 +139,7 @@ def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -430,10 +448,18 @@ def write_snapshot_atomic(out_path: Path, snapshot: dict[str, Any], mode: int = 
     parent = out_path.parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = (json.dumps(snapshot, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-priv-", suffix=".tmp", dir=str(parent))
+    tmp_name = str(parent / f".wcos-priv-{secrets.token_hex(6)}.tmp")
+    wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOCTTY", 0)
+    fd = os.open(tmp_name, wflags, mode)
     try:
         os.fchmod(fd, mode)
-        os.write(fd, payload)
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while persisting privacy snapshot")
+            written += n
         os.fsync(fd)
         os.close(fd)
         fd = -1
@@ -456,7 +482,7 @@ def serve_unix_snapshot(
     timeout_sec: float = 5.0,
 ) -> int:
     """Serve read-only JSON snapshots over a local AF_UNIX stream socket (no IP/TCP)."""
-    _check_safe_path(socket_path, "socket path")
+    _check_safe_path(socket_path, "socket path", allow_socket_leaf=True)
     if socket_path.exists():
         st = os.lstat(str(socket_path))
         if not stat.S_ISSOCK(st.st_mode):
@@ -491,17 +517,17 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_snap = sub.add_parser("snapshot", help="Collect current privacy indicators and emit JSON.")
-    p_snap.add_argument("--pw-dump", type=Path, default=None, help="Read pw-dump JSON from file instead of executing pw-dump.")
-    p_snap.add_argument("--portal-dir", type=Path, default=None, help="Directory of portal session JSON files.")
-    p_snap.add_argument("--out", type=Path, default=None, help="Write snapshot atomically to this path.")
+    p_snap.add_argument("--pw-dump", type=str, default=None, help="Read pw-dump JSON from file instead of executing pw-dump.")
+    p_snap.add_argument("--portal-dir", type=str, default=None, help="Directory of portal session JSON files.")
+    p_snap.add_argument("--out", type=str, default=None, help="Write snapshot atomically to this path.")
 
     p_val = sub.add_parser("validate", help="Validate a wcos-privacy-indicators-v1 JSON file.")
-    p_val.add_argument("path", type=Path, help="Path to snapshot JSON file.")
+    p_val.add_argument("path", type=str, help="Path to snapshot JSON file.")
 
     p_srv = sub.add_parser("serve", help="Serve one or more snapshots over a local AF_UNIX socket.")
-    p_srv.add_argument("--socket", type=Path, default=Path(DEFAULT_SOCKET_PATH), help="AF_UNIX socket path.")
-    p_srv.add_argument("--pw-dump", type=Path, default=None, help="Optional pw-dump JSON file.")
-    p_srv.add_argument("--portal-dir", type=Path, default=None, help="Optional portal session dir.")
+    p_srv.add_argument("--socket", type=str, default=DEFAULT_SOCKET_PATH, help="AF_UNIX socket path.")
+    p_srv.add_argument("--pw-dump", type=str, default=None, help="Optional pw-dump JSON file.")
+    p_srv.add_argument("--portal-dir", type=str, default=None, help="Optional portal session dir.")
     p_srv.add_argument("--max-requests", type=int, default=1, help="Number of client reads before exiting.")
     p_srv.add_argument("--timeout", type=float, default=5.0, help="Accept timeout in seconds.")
 
@@ -509,26 +535,32 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
     parser = _build_parser()
     args = parser.parse_args(argv)
 
     if args.cmd == "snapshot":
-        pw = probe_pipewire(args.pw_dump)
-        portal = probe_portal_sessions(args.portal_dir)
-        snap = build_snapshot(pw, portal)
-        if args.out is not None:
-            try:
-                write_snapshot_atomic(args.out, snap)
-            except (OSError, ValueError) as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return 2
-        else:
-            print(json.dumps(snap, indent=2, sort_keys=True))
+        try:
+            pw_dump = _parse_cli_path(args.pw_dump, "pw-dump path")
+            portal_dir = _parse_cli_path(args.portal_dir, "portal-dir path")
+            out_path = _parse_cli_path(args.out, "snapshot path")
+            pw = probe_pipewire(pw_dump)
+            portal = probe_portal_sessions(portal_dir)
+            snap = build_snapshot(pw, portal)
+            if out_path is not None:
+                write_snapshot_atomic(out_path, snap)
+            else:
+                print(json.dumps(snap, indent=2, sort_keys=True, allow_nan=False))
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         return 0
 
     if args.cmd == "validate":
         try:
-            raw = _read_regular_bounded(args.path, MAX_PW_DUMP_BYTES)
+            val_path = _parse_cli_path(args.path, "snapshot path")
+            assert val_path is not None
+            raw = _read_regular_bounded(val_path, MAX_PW_DUMP_BYTES)
             obj = _strict_json_loads(raw.decode("utf-8"))
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             print(f"invalid: {exc}", file=sys.stderr)
@@ -542,12 +574,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "serve":
-        pw = probe_pipewire(args.pw_dump)
-        portal = probe_portal_sessions(args.portal_dir)
-        snap = build_snapshot(pw, portal)
         try:
+            sock_path = _parse_cli_path(args.socket, "socket path")
+            assert sock_path is not None
+            pw_dump = _parse_cli_path(args.pw_dump, "pw-dump path")
+            portal_dir = _parse_cli_path(args.portal_dir, "portal-dir path")
+            pw = probe_pipewire(pw_dump)
+            portal = probe_portal_sessions(portal_dir)
+            snap = build_snapshot(pw, portal)
             serve_unix_snapshot(
-                args.socket,
+                sock_path,
                 snap,
                 max_requests=max(1, args.max_requests),
                 timeout_sec=max(0.1, args.timeout),

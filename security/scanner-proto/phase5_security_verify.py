@@ -375,8 +375,8 @@ def verify_phase5_security_chain(
 
 
 def _reject_unsafe_path(path: str, stage: str) -> str:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        raise Phase5SecurityVerifyError(stage, "invalid empty or NUL path")
+    if not isinstance(path, str) or not path.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        raise Phase5SecurityVerifyError(stage, "invalid empty, whitespace-only, or control-char path")
     if ".." in path.replace("\\", "/").split("/"):
         raise Phase5SecurityVerifyError(stage, f"refusing '..' traversal: {path}")
     abs_p = os.path.abspath(path)
@@ -386,14 +386,19 @@ def _reject_unsafe_path(path: str, stage: str) -> str:
                 raise Phase5SecurityVerifyError(stage, f"forbidden system path: {cand}")
     parts = [p for p in abs_p.split(os.sep) if p]
     cur = os.sep if abs_p.startswith(os.sep) else ""
-    for part in parts[:-1]:
+    for idx, part in enumerate(parts):
         cur = os.path.join(cur, part) if cur else part
         try:
             st = os.lstat(cur)
         except (FileNotFoundError, NotADirectoryError):
             break
+        leaf_stage = "iso_open" if (stage == "iso_path" and idx == len(parts) - 1) else stage
         if stat.S_ISLNK(st.st_mode):
-            raise Phase5SecurityVerifyError(stage, f"refusing symlink component: {cur}")
+            raise Phase5SecurityVerifyError(leaf_stage, f"refusing symlink component: {cur}")
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+            raise Phase5SecurityVerifyError(leaf_stage, f"refusing special file component: {cur}")
+        if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise Phase5SecurityVerifyError(stage, f"refusing non-directory ancestor: {cur}")
     return abs_p
 
 
@@ -1567,6 +1572,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sign.add_argument("--json", action="store_true")
     p_sign.set_defaults(func=_cmd_sign_iso)
 
+    os.umask(0o077)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
