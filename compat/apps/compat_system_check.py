@@ -32,7 +32,9 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import errno
 import os
+import re
 import pathlib
 import secrets
 import shutil
@@ -842,7 +844,21 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
     parent = safe.parent
     if not parent.exists():
         parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        os.chmod(str(parent), 0o700)
+        try:
+            os.chmod(str(parent), 0o700)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
+    else:
+        try:
+            if os.statvfs(str(parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(parent))
     # Re-check ancestors after mkdir and refuse directory targets
     _assert_safe_path(safe, "out")
     if safe.exists() and safe.is_dir():
@@ -856,7 +872,11 @@ def write_report_atomic(path: str | os.PathLike[str], report: dict[str, Any]) ->
         0o600,
     )
     try:
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(payload)
         written = 0
         while written < len(view):
@@ -926,7 +946,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             write_report_atomic(args.out, report)
         except (UnsafePathError, OSError) as exc:
-            sys.stderr.write(f"compat_system_check: {exc}\n")
+            msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+            sys.stderr.write(f"compat_system_check: {msg}\n")
             return 2
 
     if args.json:

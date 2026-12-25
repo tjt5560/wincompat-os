@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import errno
 import os
+import re
 import pathlib
 import secrets
 import stat
@@ -401,7 +403,18 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
         raise ValueError(f"output: refusing symlink {dest}")
     if dest.exists() and dest.is_dir():
         raise ValueError(f"output: path is a directory {dest}")
-    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if dest.parent.exists():
+        try:
+            if os.statvfs(str(dest.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(dest.parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(dest.parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(dest.parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(dest.parent))
+    else:
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
     fd = os.open(
         str(tmp),
@@ -409,7 +422,11 @@ def _atomic_write_text(dest: pathlib.Path, content: str, mode: int = 0o600) -> N
         mode,
     )
     try:
-        os.fchmod(fd, mode)
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
         view = memoryview(content.encode("utf-8"))
         while view:
             written = os.write(fd, view)
@@ -599,7 +616,8 @@ def main(argv: list[str] | None = None) -> int:
             if actual != expected:
                 raise ValueError(f"{check_cl} is out of sync with {cc_path}")
     except (OSError, ValueError) as exc:
-        print(f"demo-smoke-plan: error: {exc}", file=sys.stderr)
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        print(f"demo-smoke-plan: error: {msg}", file=sys.stderr)
         return 2
 
     if args.json:

@@ -388,16 +388,19 @@ def main(argv: list[str] | None = None) -> int:
     stderr_text = args.stderr
     if args.stderr_file is not None:
         sf = args.stderr_file
+        def _scrub(text: object) -> str:
+            return re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(text))
+
         if ".." in sf.parts:
-            print(f"crash-explainer: error: refusing parent traversal: {sf}", file=sys.stderr)
+            print(f"crash-explainer: error: refusing parent traversal: {_scrub(sf)}", file=sys.stderr)
             return 2
         if not str(sf).strip() or _has_control_chars(str(sf)) or "\x00" in str(sf):
-            print(f"crash-explainer: error: refusing empty, whitespace-only, or control-character path: {sf!r}", file=sys.stderr)
+            print(f"crash-explainer: error: refusing empty, whitespace-only, or control-character path: {_scrub(repr(str(sf)))}", file=sys.stderr)
             return 2
         for candidate in (str(sf), os.path.abspath(str(sf)), str(sf.resolve(strict=False))):
             for prefix in ("/dev/", "/proc/", "/sys/"):
                 if candidate == prefix.rstrip("/") or candidate.startswith(prefix):
-                    print(f"crash-explainer: error: refusing system path: {sf}", file=sys.stderr)
+                    print(f"crash-explainer: error: refusing system path: {_scrub(sf)}", file=sys.stderr)
                     return 2
         cur = Path(os.path.abspath(str(sf)))
         for anc in cur.parents:
@@ -408,27 +411,33 @@ def main(argv: list[str] | None = None) -> int:
             except FileNotFoundError:
                 continue
             except NotADirectoryError:
-                print(f"crash-explainer: error: refusing non-directory ancestor: {anc}", file=sys.stderr)
+                print(f"crash-explainer: error: refusing non-directory ancestor: {_scrub(anc)}", file=sys.stderr)
+                return 2
+            except OSError as exc:
+                print(f"crash-explainer: error: cannot inspect ancestor: {_scrub(exc)}", file=sys.stderr)
                 return 2
             if stat.S_ISLNK(ast_st.st_mode):
-                print(f"crash-explainer: error: refusing symlinked ancestor: {anc}", file=sys.stderr)
+                print(f"crash-explainer: error: refusing symlinked ancestor: {_scrub(anc)}", file=sys.stderr)
                 return 2
             if not stat.S_ISDIR(ast_st.st_mode):
-                print(f"crash-explainer: error: refusing non-directory ancestor: {anc}", file=sys.stderr)
+                print(f"crash-explainer: error: refusing non-directory ancestor: {_scrub(anc)}", file=sys.stderr)
                 return 2
         try:
             t_st = os.lstat(str(sf))
         except FileNotFoundError:
             t_st = None
         except NotADirectoryError:
-            print(f"crash-explainer: error: refusing non-directory ancestor in stderr file: {sf}", file=sys.stderr)
+            print(f"crash-explainer: error: refusing non-directory ancestor in stderr file: {_scrub(sf)}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"crash-explainer: error: cannot inspect stderr file: {_scrub(exc)}", file=sys.stderr)
             return 2
         if t_st is not None:
             if stat.S_ISLNK(t_st.st_mode):
                 print("crash-explainer: error: refusing symlink stderr file", file=sys.stderr)
                 return 2
             if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-                print(f"crash-explainer: error: refusing special file stderr file: {sf}", file=sys.stderr)
+                print(f"crash-explainer: error: refusing special file stderr file: {_scrub(sf)}", file=sys.stderr)
                 return 2
         try:
             flags = (
@@ -442,13 +451,13 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode):
-                    print(f"crash-explainer: error: refusing non-regular stderr file: {sf}", file=sys.stderr)
+                    print(f"crash-explainer: error: refusing non-regular stderr file: {_scrub(sf)}", file=sys.stderr)
                     return 2
                 raw = os.read(fd, 65536)
             finally:
                 os.close(fd)
         except OSError as exc:
-            print(f"crash-explainer: error: cannot read stderr file: {exc}", file=sys.stderr)
+            print(f"crash-explainer: error: cannot read stderr file: {_scrub(exc)}", file=sys.stderr)
             return 2
         stderr_text = raw.decode("utf-8", errors="replace")
     res = explain_crash(

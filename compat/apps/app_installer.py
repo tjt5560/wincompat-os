@@ -21,7 +21,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import errno
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -182,21 +184,46 @@ def _atomic_write_text(target: Path, content: str, mode: int) -> None:
             raise InstallError(f"refusing non-regular target: {target}", code="forbidden-path")
     except FileNotFoundError:
         pass
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if target.parent.exists():
+        try:
+            if os.statvfs(str(target.parent)).f_flag & getattr(os, "ST_RDONLY", 1):
+                raise PermissionError(errno.EROFS, "output directory is read-only", str(target.parent))
+        except OSError as exc:
+            if exc.errno == errno.EROFS:
+                raise
+        st_par = os.lstat(str(target.parent))
+        if (st_par.st_mode & 0o222) == 0 or not os.access(str(target.parent), os.W_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, "output directory is not writable", str(target.parent))
+    else:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
-        os.fchmod(fd, mode)
-        os.write(fd, content.encode("utf-8"))
+        try:
+            os.fchmod(fd, mode)
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL):
+                raise
+        view = memoryview(content.encode("utf-8"))
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
         os.fsync(fd)
-    except Exception:
         os.close(fd)
+        fd = -1
+        os.replace(tmp_name, str(target))
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
-    os.close(fd)
-    os.replace(tmp_name, str(target))
 
 
 def _sanitize_desktop_value(val: str) -> str:
@@ -552,10 +579,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(list_apps(state_root=args.state_root), indent=2, sort_keys=True, allow_nan=False))
             return 0
     except InstallError as exc:
-        print(f"wcos-app-installer: {exc.code}: {exc}", file=sys.stderr)
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc))
+        print(f"wcos-app-installer: {exc.code}: {msg}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"wcos-app-installer: io-error: {exc.strerror or exc}", file=sys.stderr)
+        msg = re.sub(r"/(?:home|run/media|media)/[^/\s\x27\x22)]+", "/<user-dir>", str(exc.strerror or exc))
+        print(f"wcos-app-installer: io-error: {msg}", file=sys.stderr)
         return 2
     return 2
 
