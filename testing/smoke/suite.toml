@@ -4995,3 +4995,113 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+
+[[test]]
+name = "kernel.boot-build-and-test-scripts-boundary-contract-unit"
+description = "Kernel boot-test, build-initramfs, build-kernel, build-rootfs, and verify-config boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_build_and_test_scripts_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.boot-install-and-fetch-scripts-boundary-contract-unit"
+description = "Kernel build-wine-prefix-template, fetch-distro-kernel, install-guest, and install-security boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_install_and_fetch_scripts_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.boot-final-guest-and-wine-scripts-boundary-contract-unit"
+description = "Kernel ensure-pkgs, wine-boot-test, wcos-diag, and wcos-wine-tests boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/boot/tests/test_boot_final_guest_and_wine_scripts_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.config-and-sysext-scripts-boundary-contract-unit"
+description = "Kernel config and sysext Python scripts boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/sysext/tests/test_config_and_sysext_scripts_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.install-extras-sandbox-dbus-and-defs-boundary-contract-unit"
+description = "Security install-extras, sandbox, wcos_dbus, and wcos_defs boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_install_extras_sandbox_dbus_and_defs_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
+
+[[test]]
+name = "security.broker-open-gate-scan-and-worker-boundary-contract-unit"
+description = "Security wcos_broker, wcos_open_gate, wcos_scan, and engine_worker boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest security/scanner-proto/tests/test_broker_open_gate_scan_and_worker_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["security", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.hwcheck-registry-security-and-toplevels-boundary-contract-unit"
+description = "Shell hwcheck, registry, security_status, and toplevels boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_hwcheck_registry_security_and_toplevels_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.batch-rename-tags-fsops-and-local-files-boundary-contract-unit"
+description = "Shell batch_rename, folder_search_tags, fsops, and local_files boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_batch_rename_tags_fsops_and_local_files_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
+
+[[test]]
+name = "compat.peloader-and-wintext-c-boundary-contract-unit"
+description = "Compat pe.h, loader.c, win32.c, and wcos-wintext.c boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_peloader_and_wintext_c_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "compat.hung-pe-and-peload-main-c-boundary-contract-unit"
+description = "Compat wcos-hung.c, pe.c, and peloader main.c boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest compat/apps/tests/test_hung_pe_and_peload_main_c_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["compat", "fast"]
+timeout = 30
+
+[[test]]
+name = "testing.smoke-runner-shell-live-and-ci-local-boundary-contract-unit"
+description = "Testing smoke.py, shell_live.py, desktop_reference.sh, and ci_local.sh boundary-hardening contract (host-only, zero network)"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_smoke_runner_shell_live_and_ci_local_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["testing", "fast"]
+timeout = 30

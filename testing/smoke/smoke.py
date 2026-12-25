@@ -79,13 +79,116 @@ and rootfs (or "missing"), whether or not a test used them. Per result, booted_i
 '<kernel|initrd|rootfs> <path> sha256 <sha>' line found in the captured output (booted_initrd keeps
 only the initrd lines, unchanged).
 """
-import argparse, datetime, hashlib, json, os, pathlib, platform, re, secrets, shutil, signal
-import socket, subprocess, sys, time, tomllib
+import argparse, datetime, hashlib, json, math, os, pathlib, platform, re, secrets, shutil, signal
+import socket, stat, subprocess, sys, tempfile, time, tomllib
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TIMEOUT_EXIT = 124
 SKIP_EXIT = 77  # automake convention; override per entry with skip_exit_code
+
+MAX_SUITE_BYTES = 16 * 1024 * 1024
+MAX_IMPORT_LOG_BYTES = 64 * 1024 * 1024
+MAX_CACHE_BYTES = 4 * 1024 * 1024
+MAX_TIMEOUT_SECS = 86400
+_VIRTUAL_FS_ROOTS = ("/dev", "/proc", "/sys")
+_USR_MERGE_SYMLINKS = frozenset({"/bin", "/sbin", "/lib", "/lib64"})
+_TEST_NAME_BAD_RE = re.compile(r"[/\\\x00-\x1f\x7f]")
+
+
+def _is_virtual_fs_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == r or norm.startswith(r + "/") for r in _VIRTUAL_FS_ROOTS)
+
+
+def _assert_safe_path(path, *, label="path", allow_missing=False, expect_dir=False, expect_file=False):
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{label}: empty path")
+    if "\x00" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"{label}: control character in path")
+    p = pathlib.Path(raw)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: parent traversal ('..') is forbidden: {raw!r}")
+    if _is_virtual_fs_path(raw):
+        raise ValueError(f"{label}: virtual filesystem path is forbidden: {raw!r}")
+    abs_p = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+    cur = pathlib.Path(abs_p.anchor) if abs_p.anchor else pathlib.Path("/")
+    for part in abs_p.parts[1:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            if str(cur) in _USR_MERGE_SYMLINKS:
+                continue
+            raise ValueError(f"{label}: symlinked ancestor is forbidden: {cur}")
+    try:
+        st = os.lstat(abs_p)
+    except FileNotFoundError:
+        if allow_missing:
+            resolved = os.path.realpath(str(abs_p))
+            if _is_virtual_fs_path(resolved):
+                raise ValueError(f"{label}: resolved virtual filesystem path is forbidden: {resolved!r}")
+            return abs_p
+        raise ValueError(f"{label}: path does not exist: {raw!r}")
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label}: symlink is forbidden: {raw!r}")
+    if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode):
+        raise ValueError(f"{label}: special file is forbidden: {raw!r}")
+    resolved = os.path.realpath(str(abs_p))
+    if _is_virtual_fs_path(resolved):
+        raise ValueError(f"{label}: resolved virtual filesystem path is forbidden: {resolved!r}")
+    if expect_dir and not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label}: expected a directory: {raw!r}")
+    if expect_file and not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{label}: expected a regular file: {raw!r}")
+    return abs_p
+
+
+def _read_regular_bytes(path, max_bytes: int, *, label="file") -> bytes:
+    p = _assert_safe_path(path, label=label, expect_file=True)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(p), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: not a regular file: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit: {p}")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit: {p}")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _write_bytes_atomic_0600(path: pathlib.Path, data: bytes) -> None:
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _write_json_atomic_0600(path: pathlib.Path, obj, *, indent=None) -> None:
+    text = json.dumps(obj, indent=indent, allow_nan=False)
+    _write_bytes_atomic_0600(path, text.encode("utf-8"))
 
 
 def skip_exit_code(t):
@@ -378,7 +481,7 @@ def run_test(t, outdir):
         out += f"\n[smoke] TIMEOUT after {limit}s (process tree killed)"
         code = TIMEOUT_EXIT
     secs = round(time.monotonic() - start, 2)
-    (outdir / f"{name}.log").write_text(out)
+    _write_bytes_atomic_0600(outdir / f"{name}.log", out.encode("utf-8"))
     status, reason = evaluate(t, out, code, timed_out, limit)
     res = {**base, "status": status, "reason": reason, "seconds": secs, "exit": code}
     booted = booted_initrd(out)
@@ -440,10 +543,14 @@ def parse_wcos_run(text):
         fields["exit"] = int(fields["exit"])
     except ValueError:
         return fields, f"malformed WCOS-RUN line: exit={fields['exit']!r} is not an integer"
+    if not (0 <= fields["exit"] <= 255):
+        return fields, f"malformed WCOS-RUN line: exit={fields['exit']!r} out of range 0..255"
     try:
         fields["secs"] = float(fields["secs"])
     except ValueError:
         return fields, f"malformed WCOS-RUN line: secs={fields['secs']!r} is not a number"
+    if not math.isfinite(fields["secs"]) or fields["secs"] < 0:
+        return fields, f"malformed WCOS-RUN line: secs={fields['secs']!r} must be finite and >= 0"
     fields["accel"] = fields["accel"].lower()
     return fields, None
 
@@ -467,8 +574,8 @@ def wine_per_app(log_path):
     Read by trend_report.py --phase2-check (which falls back to the log for older runs). If a check is
     printed more than once, FAIL wins over SKIP wins over PASS. None if the log has no CHECK lines."""
     try:
-        text = pathlib.Path(log_path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = _read_regular_bytes(log_path, MAX_IMPORT_LOG_BYTES, label="wine log").decode("utf-8", "replace")
+    except (OSError, ValueError):
         return None
     rank = {"PASS": 0, "SKIP": 1, "FAIL": 2}
     checks = {}
@@ -493,10 +600,11 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
     src = pathlib.Path(log_path)
     res = {**base, "source_log": str(src), "warnings": []}
     try:
-        data = src.read_bytes()
-    except OSError as e:
+        data = _read_regular_bytes(src, MAX_IMPORT_LOG_BYTES, label="--import-log")
+    except (OSError, ValueError) as e:
+        msg = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
         return apply_expected_failure(t, add_test_accel(
-            t, {**res, "status": "fail", "reason": f"cannot read log {src}: {e.strerror}",
+            t, {**res, "status": "fail", "reason": f"cannot read log {src}: {msg}",
                 "seconds": 0.0,
                 "exit": exit_code, "source_log_sha256": None, "copied_log": None, "wcos_run": None}, ""))
     sha = hashlib.sha256(data).hexdigest()
@@ -505,7 +613,7 @@ def import_one(t, log_path, exit_code, label, outdir, used_names):
     while copy_name in used_names:
         copy_name, k = f"{stem}.{k}.log", k + 1
     used_names.add(copy_name)
-    (outdir / copy_name).write_bytes(data)  # byte-for-byte copy, CRLF kept
+    _write_bytes_atomic_0600(outdir / copy_name, data)  # byte-for-byte copy, CRLF kept
     text = data.decode("utf-8", "replace")
     out = text.replace("\r\n", "\n")  # CRLF -> LF, as a text-mode capture would see it
     res.update(source_log_sha256=sha, copied_log=copy_name)
@@ -578,7 +686,7 @@ def write_junit(results, path, meta, strict_xpass=False):
         if notes:
             so = ET.SubElement(tc, "system-out")
             so.text = "\n".join(notes)
-    ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)
+    _write_bytes_atomic_0600(pathlib.Path(path), ET.tostring(suite, encoding="utf-8", xml_declaration=True))
 
 
 def git(*args):
@@ -642,8 +750,8 @@ def sha256_file(path, cache, cache_file):
             h.update(chunk)
     cache[key] = h.hexdigest()
     try:
-        cache_file.write_text(json.dumps(cache))
-    except OSError:
+        _write_json_atomic_0600(cache_file, cache)
+    except (OSError, ValueError):
         pass
     return cache[key]
 
@@ -663,7 +771,7 @@ def image_hashes(executed, results_root):
             refs.setdefault(m, t["name"])
     cache_file = results_root / ".image-hash-cache.json"
     try:
-        cache = json.loads(cache_file.read_text())
+        cache = json.loads(_read_regular_bytes(cache_file, MAX_CACHE_BYTES, label="image hash cache").decode("utf-8"))
     except (OSError, ValueError):
         cache = {}
     out = {}
@@ -685,7 +793,7 @@ def build_artifacts(results_root):
     shared = ROOT / "testing" / "results"
     cache_file = (shared if shared.is_dir() else results_root) / ".image-hash-cache.json"
     try:
-        cache = json.loads(cache_file.read_text())
+        cache = json.loads(_read_regular_bytes(cache_file, MAX_CACHE_BYTES, label="image hash cache").decode("utf-8"))
     except (OSError, ValueError):
         cache = {}
     out = {}
@@ -703,16 +811,24 @@ def build_artifacts(results_root):
 
 
 def select(suite_path, tags, only, exclude=frozenset()):
-    doc = tomllib.loads(pathlib.Path(suite_path).read_text())
+    raw_suite = _read_regular_bytes(suite_path, MAX_SUITE_BYTES, label="--suite")
+    doc = tomllib.loads(raw_suite.decode("utf-8"))
     tests = doc.get("test", [])
     seen = set()
     for t in tests:
         for req in ("name", "cmd"):
             if req not in t:
                 sys.exit(f"smoke: {suite_path}: a [[test]] is missing '{req}': {t}")
-        if t["name"] in seen:
-            sys.exit(f"smoke: {suite_path}: duplicate test name {t['name']!r}")
-        seen.add(t["name"])
+        tname = t["name"]
+        if not isinstance(tname, str) or not tname.strip() or ".." in tname or _TEST_NAME_BAD_RE.search(tname):
+            sys.exit(f"smoke: {suite_path}: unsafe test name {tname!r}")
+        if tname in seen:
+            sys.exit(f"smoke: {suite_path}: duplicate test name {tname!r}")
+        seen.add(tname)
+        if "timeout" in t:
+            to = t["timeout"]
+            if isinstance(to, bool) or not isinstance(to, (int, float)) or not math.isfinite(to) or not (1 <= to <= MAX_TIMEOUT_SECS):
+                sys.exit(f"smoke: {suite_path}: {tname}: timeout must be in 1..{MAX_TIMEOUT_SECS}, got {to!r}")
         try:
             skip_exit_code(t)
             expected_failure(t)
@@ -743,7 +859,8 @@ def new_run_dir(root, label="box"):
     while True:
         run_id = f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{label}-{secrets.token_hex(2)}"
         try:
-            (root / run_id).mkdir()  # exclusive: raises if it exists
+            (root / run_id).mkdir(mode=0o700)  # exclusive: raises if it exists
+            os.chmod(root / run_id, 0o700)
             return run_id, root / run_id
         except FileExistsError:
             continue
@@ -794,13 +911,27 @@ def main():
             ap.error("--tags/--only/--list/--require-non-root/--strict-xpass cannot be combined with import mode")
     elif a.machine_host is not None:
         ap.error("--machine-host is only valid with --import-log")
+    if a.machine_host is not None:
+        mh = a.machine_host
+        if not mh.strip() or len(mh) > 255 or any(ord(ch) < 32 or ord(ch) == 127 for ch in mh):
+            ap.error(f"invalid --machine-host: {mh!r}")
+    for ec in a.exit_code:
+        if not (0 <= ec <= 255):
+            ap.error(f"--exit-code must be in 0..255, got {ec}")
     try:
         label = runner_label(a.runner)
+        _assert_safe_path(a.suite, label="--suite", expect_file=True)
+        _assert_safe_path(a.results_dir, label="--results-dir", allow_missing=True, expect_dir=True)
+        for lp in a.import_log:
+            _assert_safe_path(lp, label="--import-log", allow_missing=True, expect_file=True)
     except ValueError as e:
         ap.error(str(e))  # exit 2
     tags = set(a.tags.split(","))
     exclude = {t for t in a.exclude_tags.split(",") if t}
-    all_tests, tests = select(a.suite, tags, a.only, exclude)
+    try:
+        all_tests, tests = select(a.suite, tags, a.only, exclude)
+    except (OSError, ValueError) as e:
+        ap.error(str(e))
     if a.list:
         list_tests(all_tests, tests)
         return 0
@@ -860,7 +991,7 @@ def main():
                    f"(run-uefi-qemu.sh) boot with QEMU_ACCEL={conflict['QEMU_ACCEL']}")
             print(msg, file=sys.stderr, flush=True)
             warnings.append(msg)
-    suite_bytes = pathlib.Path(a.suite).read_bytes()
+    suite_bytes = _read_regular_bytes(a.suite, MAX_SUITE_BYTES, label="--suite")
     rel = lambda p: os.path.relpath(p, ROOT) if str(p).startswith(str(ROOT)) else str(p)
     if importing:
         rerun = ["python3", "testing/smoke/smoke.py"]
@@ -885,7 +1016,7 @@ def main():
                                "source_log_sha256": r["source_log_sha256"], "copied_log": r["copied_log"],
                                "exit_code_arg": r["exit"], "wcos_run": r["wcos_run"]} for r in results]
     add_wine_per_app(results, outdir)
-    (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
+    _write_json_atomic_0600(outdir / "summary.json", summary, indent=2)
     write_junit(results, outdir / "junit.xml", meta, strict_xpass=a.strict_xpass)
     set_latest(results_root, run_id, "latest-import" if importing else "latest")
     c = counts

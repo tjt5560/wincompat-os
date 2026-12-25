@@ -31,11 +31,36 @@ import desktop_screenshot as shot  # noqa: E402
 import shell_scroll as scroll  # noqa: E402
 import shell_themes as themes  # noqa: E402
 
+import stat
+
 HERE = pathlib.Path(__file__).resolve().parent
 GUEST = HERE / "desktop"
 DISPLAY = "-vga none -device virtio-gpu-pci"
 STARTED, READY, OPEN = "WCOS-TEST-SHELL-STARTED", r"WCOS-SHELL-READY( \d+){4}", r"WCOS-SHELL-START-OPEN( \d+){4}"
 APPS = "usr/local/share/applications"
+MAX_FACTS_BYTES = 4 * 1024 * 1024
+MAX_CONTROL_BUF_BYTES = 1 * 1024 * 1024
+MAX_SECONDS = 3600
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            obj[k] = v
+        return obj
+
+    def _no_nonfinite(tok):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _write_json_atomic_0600(path: pathlib.Path, obj) -> None:
+    text = json.dumps(obj, indent=1, allow_nan=False)
+    shot._write_bytes_atomic_0600(path, text.encode("utf-8"))
 
 
 def payload(root):
@@ -60,7 +85,8 @@ class Guest:
         self.qmp, self.port, self.serial, self.proc, self.limit, self.start, self._buf = qmp, port, serial, proc, limit, 0, b""
 
     def text(self):
-        return self.serial.read_text(errors="replace").replace("\r", "")
+        data = shot._read_regular_bytes(self.serial, shot.MAX_LOG_BYTES, label="serial.log")
+        return (data or b"").decode("utf-8", "replace").replace("\r", "")
 
     def new_session(self):
         self.start = len(self.text())
@@ -101,6 +127,8 @@ class Guest:
                 if not more:
                     raise OSError("the guest closed the control port")
                 self._buf += more
+                if len(self._buf) > MAX_CONTROL_BUF_BYTES:
+                    raise ValueError("guest control port buffer exceeded limit")
             line, _, self._buf = self._buf.partition(b"\n")
             line = line.replace(b"\x00", b"").strip()
             if not line:
@@ -129,7 +157,7 @@ class Guest:
         while True:
             time.sleep(0.5)
             self.qmp("screendump", filename=str(path))
-            now = path.read_bytes()
+            now = shot._read_regular_bytes(path, shot.MAX_PPM_BYTES, label="screendump ppm") or b""
             if now == last or time.monotonic() > end:
                 return now
             last = now
@@ -221,7 +249,7 @@ def boot(image, out, limit, seconds, reference):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-    (out / "facts.json").write_text(json.dumps(facts, indent=1))
+    _write_json_atomic_0600(out / "facts.json", facts)
 
 
 def not_reference(facts):
@@ -244,10 +272,36 @@ def graphics(facts):
 
 
 def verdict(out):
-    facts = json.loads((out / "facts.json").read_text()) if (out / "facts.json").is_file() else {}
-    log = (out / "serial.log").read_text(errors="replace").replace("\r", "") if (out / "serial.log").is_file() else ""
-    pictures = {p.stem: p.read_bytes() for p in out.glob("*.ppm") if p.stem in (*themes.LIVE, *themes.FRESH)}
+    out = shot._assert_safe_path(out, label="verdict dir")
+    if not out.is_dir():
+        raise ValueError(f"verdict dir: not a directory: {out}")
+    facts = {}
+    facts_err = None
+    facts_path = out / "facts.json"
+    if facts_path.exists() or facts_path.is_symlink():
+        try:
+            raw_facts = shot._read_regular_bytes(facts_path, MAX_FACTS_BYTES, label="facts.json")
+            parsed = _strict_json_loads(raw_facts.decode("utf-8")) if raw_facts is not None else {}
+            if not isinstance(parsed, dict):
+                raise ValueError("facts.json root must be a JSON object")
+            facts = parsed
+        except (OSError, ValueError) as e:
+            facts_err = f"invalid facts.json: {e}"
+    log = ""
+    serial_path = out / "serial.log"
+    if serial_path.exists() or serial_path.is_symlink():
+        raw_log = shot._read_regular_bytes(serial_path, shot.MAX_LOG_BYTES, label="serial.log")
+        if raw_log is not None:
+            log = raw_log.decode("utf-8", "replace").replace("\r", "")
+    pictures = {}
+    for p in out.glob("*.ppm"):
+        if p.stem in (*themes.LIVE, *themes.FRESH):
+            raw_ppm = shot._read_regular_bytes(p, shot.MAX_PPM_BYTES, label=p.name)
+            if raw_ppm is not None:
+                pictures[p.stem] = raw_ppm
     bad = themes.judge(facts.get("themes", {}), pictures)
+    if facts_err:
+        bad.append(facts_err)
     if not re.search(r"WCOS-SYSTEMD-OK\s*$", log, re.M) or "WCOS-SYSTEMD-FAIL" in log or "failed-units=[]" not in log:
         bad.append("the image's own self-test didn't pass")
     for p in bad:
@@ -276,11 +330,29 @@ def main(argv=None):
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
     args = ap.parse_args(argv)
-    if args.verdict_only:
-        return verdict(args.verdict_only)
+    if not (1 <= args.seconds <= MAX_SECONDS):
+        ap.error(f"--seconds must be in 1..{MAX_SECONDS}, got {args.seconds}")
+    if not (1 <= args.timeout <= shot.MAX_TIMEOUT_SEC):
+        ap.error(f"--timeout must be in 1..{shot.MAX_TIMEOUT_SEC}, got {args.timeout}")
+    if args.verdict_only is not None:
+        try:
+            vdir = shot._assert_safe_path(args.verdict_only, label="--verdict-only")
+            if not vdir.is_dir():
+                raise ValueError(f"--verdict-only: not a directory: {vdir}")
+            return verdict(vdir)
+        except ValueError as e:
+            ap.error(str(e))
     if not args.image:
         print("SKIP: no desktop image was given, so Phase 3 exits 3 and 4 are not shown")
         return 77
+    try:
+        img = shot._assert_safe_path(args.image, label="--image")
+        if img.exists():
+            st = os.lstat(img)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"--image: expected a regular file: {img}")
+    except ValueError as e:
+        ap.error(str(e))
     problem = None
     if not args.image.is_file() or not shutil.which("qemu-system-x86_64"):
         problem = f"{args.image} or qemu-system-x86_64 not found"
@@ -290,11 +362,14 @@ def main(argv=None):
         print(f"  problem: {problem}\nSHELL-LIVE: FAIL")
         return 1
     out = shot.ROOT / "testing/results/shell-live" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    out.mkdir(parents=True)
+    out.mkdir(parents=True, mode=0o700)
+    os.chmod(out, 0o700)
     boot(args.image.resolve(), out, args.timeout, args.seconds, args.reference)
     for ppm in out.glob("*.ppm"):
         try:
-            ppm.with_suffix(".png").write_bytes(shot.png(*shot.read_ppm(ppm.read_bytes())))
+            raw = shot._read_regular_bytes(ppm, shot.MAX_PPM_BYTES, label=ppm.name)
+            if raw is not None:
+                shot._write_bytes_atomic_0600(ppm.with_suffix(".png"), shot.png(*shot.read_ppm(raw)))
         except ValueError:
             pass  # judged below
     print(f"SHELL-LIVE: pictures and logs in {out.relative_to(shot.ROOT)}")
