@@ -5,14 +5,22 @@
 # Usage: systemd-boot-test.sh [--extra-units DIR]
 #   --extra-units DIR: test-only, passed to run-uefi-qemu.sh; DIR (laid out like the guest root) is
 #   injected into the guest for this boot only. See README.md "Test-only guest-unit injection".
-set -uo pipefail
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -35,6 +43,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -76,7 +88,7 @@ SMP_VAL="${QEMU_SMP:-4}"
 if ! [[ "$SMP_VAL" =~ ^[1-9][0-9]*$ ]] || [ "$SMP_VAL" -gt 128 ]; then
   echo "error: QEMU_SMP must be an integer 1..128 (got '$SMP_VAL')" >&2; exit 2
 fi
-LOG="${QEMU_LOG:-$WORK/systemd-boot-test.log}"
+if [ "${QEMU_LOG+set}" = "set" ]; then LOG="$QEMU_LOG"; else LOG="$WORK/systemd-boot-test.log"; fi
 _reject_unsafe_path "QEMU_LOG" "$LOG"
 if [ -d "$LOG" ] || [ -p "$LOG" ]; then
   echo "error: refusing non-regular QEMU_LOG target: $LOG" >&2; exit 2
@@ -91,7 +103,7 @@ CLEAN=$(mktemp "$WORK/systemd-boot-test.clean.XXXXXX")
 chmod 600 "$CLEAN"
 trap 'rm -f "$CLEAN"' EXIT INT TERM
 start=$(date +%s)
-WCOS_LOG_LOCKED=1 QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "${EXTRA[@]}"; rc=$?
+rc=0; WCOS_LOG_LOCKED=1 QEMU_LOG="$LOG" "$HERE/run-uefi-qemu.sh" "${EXTRA[@]}" || rc=$?
 echo "boot finished in $(( $(date +%s) - start ))s (qemu exit $rc), log: $LOG"
 tr -d '\r' < "$LOG" > "$CLEAN"
 pass=0; fail=0
@@ -109,6 +121,6 @@ expect "heartbeat restarted after kill -9" "WCOS-SELFTEST: heartbeat restarted "
 expect "heartbeat restart within 2000 ms"  "WCOS-SELFTEST: supervision heartbeat restart_ms=[0-9]+ limit_ms=2000 PASS\$"
 expect "WCOS-SYSTEMD-OK"                   "(^|: )WCOS-SYSTEMD-OK$"
 expect "guest powered off cleanly"         "reboot: Power down"
-grep -a "WCOS-" "$CLEAN" | sed 's/^/  | /'
+grep -a "WCOS-" "$CLEAN" | sed 's/^/  | /' || true
 echo "systemd-boot-test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

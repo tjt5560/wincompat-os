@@ -17,13 +17,21 @@
 #      QEMU_STALL_MAX times, default 3). Added after one rare post-watchdog-reset boot stall under TCG.
 # Every run also writes "$QEMU_LOG.host" if the host paused, or the serial log was quiet for 15 s (host-watch.py).
 set -euo pipefail
+IFS=$'\n\t'
+umask 077
 
 _reject_unsafe_path() {
   local label="$1" p="$2"
-  if [ -z "$p" ]; then
+  if [ -z "${p//[[:space:]]/}" ]; then
     echo "error: ${label} path must not be empty" >&2
     exit 2
   fi
+  case "$p" in
+    *[[:cntrl:]]*)
+      echo "error: refusing control character in ${label}: $p" >&2
+      exit 2
+      ;;
+  esac
   case "$p" in
     *".."*)
       local old_ifs="$IFS" comp
@@ -46,6 +54,10 @@ _reject_unsafe_path() {
   esac
   if [ -L "$p" ]; then
     echo "error: refusing symlink in ${label}: $p" >&2
+    exit 2
+  fi
+  if [ -e "$p" ] && [ ! -f "$p" ] && [ ! -d "$p" ]; then
+    echo "error: refusing special file in ${label}: $p" >&2
     exit 2
   fi
   local cur="$p" parent=""
@@ -77,6 +89,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; WORK="$HERE/work"
 EXTRA_UNITS="${WCOS_EXTRA_UNITS:-}"
 if [ "${1:-}" = --extra-units ]; then
   [ $# -ge 2 ] || { echo "--extra-units needs a directory"; exit 2; }
+  _reject_unsafe_path "--extra-units" "$2"
   EXTRA_UNITS="$2"; shift 2
 fi
 if [ "$#" -gt 1 ]; then
@@ -117,14 +130,14 @@ if [ -n "$EXTRA_UNITS" ]; then
   _reject_unsafe_path "--extra-units" "$EXTRA_UNITS"
   [ ! -L "$EXTRA_UNITS" ] && [ -d "$EXTRA_UNITS" ] || { echo "--extra-units: not a regular directory: $EXTRA_UNITS" >&2; exit 2; }
 fi
-RAW_IMG="${1:-$WORK/wcos-systemd.img}"
+if [ "$#" -eq 1 ]; then RAW_IMG="$1"; else RAW_IMG="$WORK/wcos-systemd.img"; fi
 _reject_unsafe_path "image" "$RAW_IMG"
 if [ -L "$RAW_IMG" ] || [ -p "$RAW_IMG" ] || [ -d "$RAW_IMG" ]; then
   echo "error: refusing non-regular image: $RAW_IMG" >&2; exit 2
 fi
 [ -f "$RAW_IMG" ] || { echo "no image at $RAW_IMG (run build-image.sh)" >&2; exit 1; }
 IMG="$(realpath "$RAW_IMG")"
-LOG="${QEMU_LOG:-$WORK/serial.log}"
+if [ "${QEMU_LOG+set}" = "set" ]; then LOG="$QEMU_LOG"; else LOG="$WORK/serial.log"; fi
 _reject_unsafe_path "QEMU_LOG" "$LOG"
 if [ -d "$LOG" ] || [ -p "$LOG" ]; then
   echo "error: refusing non-regular QEMU_LOG target: $LOG" >&2; exit 2
