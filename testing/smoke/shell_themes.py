@@ -23,6 +23,7 @@ import itertools
 import json
 import os
 import pathlib
+import stat
 import subprocess
 import sys
 import time
@@ -40,6 +41,62 @@ DIFFERENT = 0.25    # share of a part that must look different between two theme
 SAME = 0.995        # share that must match when it should look the same (the text cursor blinks)
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_BIN_BYTES = 128 * 1024 * 1024
+
+
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path refused")
+    p_obj = shot._assert_safe_path(raw, label=label)
+    cur = p_obj if p_obj.is_absolute() else (pathlib.Path.cwd() / p_obj)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
+        raise ValueError(f"{label}: special file refused ({raw!r})")
+    return p_obj
+
+
+def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> bytes | None:
+    p_obj = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(str(p_obj), flags)
+    except FileNotFoundError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: non-regular file refused ({p_obj})")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def _strict_json_loads(raw: str, label: str = "facts.json"):
@@ -147,10 +204,10 @@ def run(binary, out):
 
 
 def verdict(out):
-    out = shot._assert_safe_path(out, label="verdict dir")
+    out = _assert_safe_path(out, label="verdict dir")
     if not out.is_dir():
         raise ValueError(f"verdict dir: not a directory ({out})")
-    facts_bytes = shot._read_regular_bytes(out / "facts.json", MAX_JSON_BYTES, label="facts.json")
+    facts_bytes = _read_regular_bytes_strict(out / "facts.json", MAX_JSON_BYTES, label="facts.json")
     if facts_bytes is not None:
         facts = _strict_json_loads(facts_bytes.decode("utf-8"), label="facts.json")
         if not isinstance(facts, dict):
@@ -170,17 +227,18 @@ def verdict(out):
 
 
 def main(argv=None):
+    os.umask(0o077)
     ap = argparse.ArgumentParser(description="Phase 3 exit 3: theme switching without a restart.")
-    ap.add_argument("--bin", type=pathlib.Path, default=pathlib.Path(os.environ.get("WCOS_SHELL_BIN", session.BINARY)))
-    ap.add_argument("--out", type=pathlib.Path)
-    ap.add_argument("--verdict-only", type=pathlib.Path, metavar="DIR")
+    ap.add_argument("--bin", type=str, default=os.environ.get("WCOS_SHELL_BIN", str(session.BINARY)))
+    ap.add_argument("--out", type=str)
+    ap.add_argument("--verdict-only", type=str, metavar="DIR")
     args = ap.parse_args(argv)
     try:
         if args.verdict_only is not None:
             return verdict(args.verdict_only)
-        bin_path = shot._assert_safe_path(args.bin, label="bin")
+        bin_path = _assert_safe_path(args.bin, label="bin")
         out = (
-            shot._assert_safe_path(args.out, label="out")
+            _assert_safe_path(args.out, label="out")
             if args.out is not None
             else session.ROOT / "testing/results/shell-themes" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
         )

@@ -40,6 +40,29 @@ def _strict_json_loads(raw):
 
 
 def _read_regular_bytes(path: pathlib.Path, max_bytes: int = MAX_LOG_BYTES) -> bytes:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
+        raise ValueError(f"unsafe path: {path!r}")
+    p_obj = pathlib.Path(raw)
+    if ".." in p_obj.parts:
+        raise ValueError(f"refusing parent traversal in {p_obj}")
+    cur = p_obj if p_obj.is_absolute() else (pathlib.Path.cwd() / p_obj)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"refusing non-directory or symlinked ancestor {anc}")
+    try:
+        lst = os.lstat(cur)
+    except FileNotFoundError:
+        lst = None
+    if lst is not None:
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f"refusing symlink {p_obj}")
+        if stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISBLK(lst.st_mode) or stat.S_ISCHR(lst.st_mode):
+            raise ValueError(f"refusing special file {p_obj}")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -78,7 +101,7 @@ PORT = "/dev/ttyS1"
 
 def configure(theme):
     """Replace the settings file in one step, as a careful settings page would."""
-    if not isinstance(theme, str) or not theme or len(theme) > MAX_THEME_LEN or _has_control_chars(theme):
+    if not isinstance(theme, str) or not theme or not theme.strip() or len(theme) > MAX_THEME_LEN or _has_control_chars(theme):
         raise ValueError(f"invalid theme name: {theme!r}")
     path = pathlib.Path(USER.pw_dir, ".config/wcos/shell.conf")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -158,6 +181,7 @@ COMMANDS = {"theme": configure, "restart": restart, "stroke": stroke, "measure":
 
 
 def main():
+    os.umask(0o077)
     fd = os.open(PORT, os.O_RDWR | os.O_NOCTTY)
     tty.setraw(fd)
     termios.tcflush(fd, termios.TCIOFLUSH)
@@ -200,4 +224,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:]:
+        print(f"guest_shell_live: ERROR unsupported arguments: {sys.argv[1:]!r}", file=sys.stderr)
+        sys.exit(2)
     sys.exit(main())

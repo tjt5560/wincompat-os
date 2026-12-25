@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,62 @@ GLib.MainLoop().run()
 """
 
 
+
+def _assert_safe_path(path, label: str = "path") -> pathlib.Path:
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or not raw.strip() or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise ValueError(f"{label}: empty, whitespace-only, or control-character path refused")
+    p_obj = shot._assert_safe_path(raw, label=label)
+    cur = p_obj if p_obj.is_absolute() else (pathlib.Path.cwd() / p_obj)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"{label}: non-directory or symlinked ancestor refused ({anc})")
+    try:
+        st = os.lstat(cur)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode) or stat.S_ISBLK(st.st_mode) or stat.S_ISCHR(st.st_mode)):
+        raise ValueError(f"{label}: special file refused ({raw!r})")
+    return p_obj
+
+
+def _read_regular_bytes_strict(path, max_bytes: int, label: str = "file") -> bytes | None:
+    p_obj = _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
+    try:
+        fd = os.open(str(p_obj), flags)
+    except FileNotFoundError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: non-regular file refused ({p_obj})")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: exceeds {max_bytes} byte limit ({p_obj})")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def missing(*tools):
     found = [t for t in ("labwc", "dbus-daemon", *tools) if not shutil.which(t)]
     r = subprocess.run([sys.executable, "-c", "import gi; gi.require_version('Gtk', '4.0')"], capture_output=True)
@@ -46,8 +103,8 @@ class Session:
     def __init__(self, binary, out, name="session", settings="", env=None, display=None):
         if not isinstance(name, str) or not _SAFE_SESSION_NAME_RE.match(name) or ".." in name:
             raise ValueError(f"session name: unsafe session name refused ({name!r})")
-        self.binary = shot._assert_safe_path(binary, label="binary")
-        self.out = shot._assert_safe_path(out, label="out")
+        self.binary = _assert_safe_path(binary, label="binary")
+        self.out = _assert_safe_path(out, label="out")
         self.name = name
         self.log = self.out / f"{name}.log"
         self.err = self.out / f"{name}.err"
@@ -78,6 +135,7 @@ class Session:
         shot._write_bytes_atomic_0600(self.settings, text.encode("utf-8"), label="shell.conf")
 
     def __enter__(self):
+        os.umask(0o077)
         try:
             bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], env=self.env,
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -107,7 +165,7 @@ class Session:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def lines(self, pattern):
-        raw = shot._read_regular_bytes(self.log, shot.MAX_LOG_BYTES, label=self.log.name)
+        raw = _read_regular_bytes_strict(self.log, shot.MAX_LOG_BYTES, label=self.log.name)
         text = raw.decode("utf-8", errors="replace") if raw is not None else ""
         return re.findall(pattern, text, re.M)
 

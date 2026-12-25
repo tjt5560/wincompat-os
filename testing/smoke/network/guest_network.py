@@ -42,11 +42,29 @@ def _strict_json_loads(raw: str):
 
 
 def _read_regular_text(path: pathlib.Path, max_bytes: int = MAX_STATUS_BYTES) -> str:
-    raw = os.fspath(path)
-    if not raw or _has_control_chars(raw):
+    raw = os.fspath(path) if not isinstance(path, str) else path
+    if not isinstance(raw, str) or not raw or not raw.strip() or _has_control_chars(raw):
         raise ValueError(f"unsafe path: {path!r}")
-    if ".." in path.parts:
-        raise ValueError(f"refusing parent traversal in {path}")
+    p_obj = pathlib.Path(raw)
+    if ".." in p_obj.parts:
+        raise ValueError(f"refusing parent traversal in {p_obj}")
+    cur = p_obj if p_obj.is_absolute() else (pathlib.Path.cwd() / p_obj)
+    for anc in cur.parents:
+        try:
+            ast = os.lstat(anc)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode):
+            raise ValueError(f"refusing non-directory or symlinked ancestor {anc}")
+    try:
+        lst = os.lstat(cur)
+    except FileNotFoundError:
+        lst = None
+    if lst is not None:
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f"refusing symlink {p_obj}")
+        if stat.S_ISFIFO(lst.st_mode) or stat.S_ISSOCK(lst.st_mode) or stat.S_ISBLK(lst.st_mode) or stat.S_ISCHR(lst.st_mode):
+            raise ValueError(f"refusing special file {p_obj}")
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -133,6 +151,7 @@ def report(name, ok, detail):
 
 
 def up():
+    os.umask(0o077)
     card = next(p.split("/")[4] for p in glob.glob("/sys/class/net/*/address")
                 if pathlib.Path(p).read_text().strip() == MAC)
     for args in (("link", "set", card, "up"), ("addr", "add", "10.0.2.15/24", "dev", card),
@@ -192,6 +211,7 @@ def other_timers():
 
 
 def main():
+    os.umask(0o077)
     report("desktop", desktop(), "taskbar and labwc running")
     expect("off-timer", timer_check, "off")
     expect("off-button", button_check, "off")
