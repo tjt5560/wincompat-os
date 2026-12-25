@@ -14,7 +14,81 @@ Then, if the gitleaks binary exists, scans the tracked content with .gitleaks.to
 Ends with 'privacy-lint: N hits' and, on zero hits and no gitleaks failure, 'privacy-lint: OK'.
 Exit 1 on hits or a gitleaks failure, 2 on a usage/config error.
 """
-import argparse, base64, codecs, os, pathlib, re, shutil, subprocess, sys, tempfile
+import argparse, base64, codecs, json, os, pathlib, re, shutil, stat, subprocess, sys, tempfile
+
+MAX_PATTERNS_BYTES = 1 * 1024 * 1024
+MAX_REPORT_BYTES = 16 * 1024 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {path}")
+    cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return path
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int, label: str = "path") -> str:
+    _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8")
 
 HERE = pathlib.Path(__file__).resolve().parent
 SELF_PATHS = ["testing/privacy/patterns.txt", "testing/privacy/privacy_lint.py",
@@ -34,7 +108,12 @@ def decode(enc, pat):
 
 def load_patterns(path):
     pats = []
-    for n, line in enumerate(pathlib.Path(path).read_text().splitlines(), 1):
+    try:
+        text = _read_regular_text(pathlib.Path(path), MAX_PATTERNS_BYTES, label="--patterns")
+    except (OSError, ValueError) as e:
+        print(f"privacy-lint: ERROR {e}", file=sys.stderr)
+        sys.exit(2)
+    for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         parts = line.split("|", 2)
@@ -131,8 +210,17 @@ def gitleaks_scan(repo, binary, rev=None):
         print("gitleaks: skipped (binary not found)")
         return True
     cfg = pathlib.Path(repo) / ".gitleaks.toml"
-    if not cfg.is_file():
+    try:
+        _assert_safe_path(cfg, label=".gitleaks.toml")
+        st = os.lstat(cfg)
+    except FileNotFoundError:
         print("gitleaks: FAILED (.gitleaks.toml missing)")
+        return False
+    except (OSError, ValueError):
+        print("gitleaks: FAILED (.gitleaks.toml unsafe)")
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        print("gitleaks: FAILED (.gitleaks.toml not a regular file)")
         return False
     with tempfile.TemporaryDirectory() as d:
         # tracked content only: export HEAD-index tracked files into a temp dir
@@ -158,8 +246,8 @@ def gitleaks_scan(repo, binary, rev=None):
         p = subprocess.run(cmd, capture_output=True)
         n = 0
         try:
-            import json
-            rep = json.loads((pathlib.Path(d) / "report.json").read_text() or "[]")
+            rep_txt = _read_regular_text(pathlib.Path(d) / "report.json", MAX_REPORT_BYTES, label="gitleaks report")
+            rep = _strict_json_loads(rep_txt or "[]")
             n = len(rep)
             for f in rep:
                 print(f"gitleaks: {f.get('File', '?').replace(d + '/', '')}:{f.get('StartLine', '?')} "
@@ -186,6 +274,14 @@ def main():
     # `git -C testing/privacy rev-parse --show-toplevel` then reports testing/privacy/ itself
     # as the top level, so .gitleaks.toml looked missing and every commit there was blocked.
     repo = a.repo or str(HERE.parents[1])
+    try:
+        _assert_safe_path(pathlib.Path(repo), label="--repo")
+        _assert_safe_path(pathlib.Path(a.patterns), label="--patterns")
+        if a.gitleaks and (os.path.sep in a.gitleaks or (os.path.altsep and os.path.altsep in a.gitleaks)):
+            _assert_safe_path(pathlib.Path(a.gitleaks), label="--gitleaks")
+    except ValueError as e:
+        print(f"privacy-lint: ERROR {e}", file=sys.stderr)
+        return 2
     pats = load_patterns(a.patterns)
     found, compiled = scan(repo, pats, rev=a.rev)
     for (f, ln) in sorted(found):

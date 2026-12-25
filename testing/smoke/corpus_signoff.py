@@ -25,6 +25,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -50,8 +51,125 @@ MARKERS = (
 )
 
 
+MAX_TOML_BYTES = 4 * 1024 * 1024
+MAX_JSON_BYTES = 2 * 1024 * 1024
+MAX_LOG_BYTES = 32 * 1024 * 1024
+MAX_LIST_BYTES = 256 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {path}")
+    cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return path
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "strict", label: str = "path") -> str:
+    _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors=errors)
+
+
+def _write_json_atomic_0600(path: pathlib.Path, payload: dict) -> None:
+    _assert_safe_path(path, label="run.json")
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _assert_safe_path(parent, label="run.json parent")
+    data = json.dumps(payload, indent=1, allow_nan=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".corpus-", dir=str(parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def sha256(path):
-    with open(path, "rb") as f:
+    _assert_safe_path(pathlib.Path(path), label="sha256 target")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError(f"sha256: refusing non-regular file {path}")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    with os.fdopen(fd, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
@@ -116,7 +234,8 @@ def report(problems, rows):
 
 def criterion2(corpus, wanted, dirs):
     """Problems that stop these run folders from being 3 runs in a row with every wanted app passing."""
-    dirs = sorted({pathlib.Path(d).resolve() for d in dirs}, key=lambda d: d.name)
+    safe_dirs = [_assert_safe_path(pathlib.Path(d), label="--criterion2") for d in dirs]
+    dirs = sorted({d.resolve() for d in safe_dirs}, key=lambda d: d.name)
     problems, images, modes = [], set(), set()
     known = {a["id"] for a in entries(corpus)}
     problems += [f"{w}: not in the corpus" for w in wanted if w not in known]
@@ -131,8 +250,10 @@ def criterion2(corpus, wanted, dirs):
         problems += [f"{d.name}: ran in between but was left out" for d in sorted(between) if d not in dirs]
     for d in dirs:
         try:
-            info = json.loads((d / "run.json").read_text())
-            found, rows = judge(corpus, (d / "serial.log").read_text(errors="replace"))
+            info = _strict_json_loads(_read_regular_text(d / "run.json", MAX_JSON_BYTES, label="run.json"))
+            if not isinstance(info, dict):
+                raise ValueError("run.json is not a JSON object")
+            found, rows = judge(corpus, _read_regular_text(d / "serial.log", MAX_LOG_BYTES, errors="replace", label="serial.log"))
         except (OSError, ValueError) as e:
             problems.append(f"{d.name}: unreadable ({type(e).__name__})")
             continue
@@ -153,7 +274,7 @@ def criterion2(corpus, wanted, dirs):
 
 
 def wanted_apps(path=HERE / "criterion2.txt"):
-    return [ln.strip() for ln in path.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    return [ln.strip() for ln in _read_regular_text(pathlib.Path(path), MAX_LIST_BYTES, label="criterion2.txt").splitlines() if ln.strip() and not ln.startswith("#")]
 
 
 def skip(why):
@@ -205,15 +326,21 @@ def main(argv=None):
     ap.add_argument("--verdict-only", type=pathlib.Path, metavar="LOG")
     ap.add_argument("--criterion2", nargs="+", metavar="DIR")
     args = ap.parse_args(argv)
-    corpus = tomllib.loads((ROOT / "compat/apps/corpus.toml").read_text())
-    if args.verdict_only:
-        return report(*judge(corpus, args.verdict_only.read_text(errors="replace")))
-    if args.criterion2:
-        problems = criterion2(corpus, wanted_apps(), args.criterion2)
-        for p in problems:
-            print(f"  problem: {p}")
-        print(f"CORPUS-CRITERION2: {'FAIL' if problems else 'PASS'}")
-        return 1 if problems else 0
+    try:
+        corpus = tomllib.loads(_read_regular_text(ROOT / "compat/apps/corpus.toml", MAX_TOML_BYTES, label="corpus.toml"))
+        if args.verdict_only:
+            log_text = _read_regular_text(args.verdict_only, MAX_LOG_BYTES, errors="replace", label="--verdict-only")
+            return report(*judge(corpus, log_text))
+        if args.criterion2:
+            problems = criterion2(corpus, wanted_apps(), args.criterion2)
+            for p in problems:
+                print(f"  problem: {p}")
+            print(f"CORPUS-CRITERION2: {'FAIL' if problems else 'PASS'}")
+            return 1 if problems else 0
+        _assert_safe_path(args.image, label="--image")
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
+        print(f"CORPUS-SIGNOFF: ERROR {e}", file=sys.stderr)
+        return 2
     for path in (args.image, DONOR, pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd")):
         if not path.is_file():
             return skip(f"{path.name} not found")
@@ -231,16 +358,16 @@ def main(argv=None):
         print(f"  problem: expected image sha256 {args.image_sha256}\nCORPUS-SIGNOFF: FAIL")
         return 1
     out = ROOT / "testing/results/corpus-signoff" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}"
-    out.mkdir(parents=True)
+    out.mkdir(parents=True, mode=0o700)
     git = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=ROOT, capture_output=True, text=True)
     info = {"image_sha256": before, "accel": os.environ.get("QEMU_ACCEL", "tcg"),
             "qemu_extra": os.environ.get("QEMU_EXTRA", ""), "commit": git.stdout.strip(),
             "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "image_unchanged": None}
-    (out / "run.json").write_text(json.dumps(info, indent=1) + "\n")
+    _write_json_atomic_0600(out / "run.json", info)
     log = boot(args.image.resolve(), corpus, out)
     problems, rows = judge(corpus, log)
     info["image_unchanged"] = sha256(args.image) == before
-    (out / "run.json").write_text(json.dumps(info, indent=1) + "\n")
+    _write_json_atomic_0600(out / "run.json", info)
     if not info["image_unchanged"]:
         problems.append("the image file changed during the run")
     print(f"CORPUS-SIGNOFF: logs in {out.relative_to(ROOT)}")

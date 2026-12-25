@@ -21,10 +21,12 @@ Exit 0 all match, 1 mismatch, 2 usage or environment error.
 import argparse
 import ast
 import json
+import os
 import pathlib
 import re
 import shlex
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -39,8 +41,94 @@ BROKER_DIR = "/usr/lib/wcos/security"
 ROOT_PARTITION = "root-x86-64"
 
 
+MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+MAX_BROKER_JSON_BYTES = 1 * 1024 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
 class CheckError(Exception):
     """The check could not be carried out (exit 2)."""
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise CheckError(f"{label}: empty or NUL-containing path")
+    if ".." in path.parts:
+        raise CheckError(f"{label}: refusing parent traversal in {path}")
+    if _is_forbidden_sys_path(raw):
+        raise CheckError(f"{label}: refusing system path {path}")
+    cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
+    if cur.is_symlink():
+        raise CheckError(f"{label}: refusing symlink {path}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise CheckError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise CheckError(f"{label}: refusing resolved system path {resolved}")
+    return path
+
+
+def _strict_json_loads(raw):
+    if isinstance(raw, (bytes, bytearray)):
+        if len(raw) > MAX_BROKER_JSON_BYTES:
+            raise ValueError("JSON exceeds size cap")
+        raw = raw.decode("utf-8")
+
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int, label: str = "path") -> str:
+    _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as e:
+        raise CheckError(f"{label}: cannot open {path}: {e}") from e
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise CheckError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise CheckError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise CheckError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    try:
+        return b"".join(chunks).decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise CheckError(f"{label}: {path} is not valid UTF-8") from e
 
 
 def tool(name):
@@ -126,7 +214,26 @@ def expected_files(repo, commit, variant):
 
 def root_offset(raw):
     """Byte offset of the guest root partition in a GPT disk image."""
-    with open(raw, "rb") as f:
+    _assert_safe_path(pathlib.Path(raw), label="disk image")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(raw), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            raise CheckError(f"disk image is not a regular file: {raw}")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    with os.fdopen(fd, "rb") as f:
         f.seek(512)
         head = f.read(92)
         if head[:8] != b"EFI PART":
@@ -176,7 +283,7 @@ def sibling_imports(source):
 def broker_config_problem(got, want, groups, needs_status):
     """None when the image's broker.json is the commit's plus the build's status_gids, which must name wcos-users."""
     try:
-        got, want = json.loads(got), json.loads(want)
+        got, want = _strict_json_loads(got), _strict_json_loads(want)
     except ValueError:
         return "is not valid JSON"
     if not isinstance(got, dict) or not isinstance(want, dict):
@@ -226,8 +333,15 @@ def compare(guest, repo, commit, variant):
 
 
 def unpack(target, tmp):
+    _assert_safe_path(target, label="target")
     if target.is_dir():
         return target
+    try:
+        st = os.lstat(target)
+    except OSError as e:
+        raise CheckError(f"cannot stat target {target}: {e}") from e
+    if not stat.S_ISREG(st.st_mode):
+        raise CheckError(f"refusing non-regular target: {target}")
     names = target.name
     flag = f"--use-compress-program={tool('zstd')}" if names.endswith(".tar.zst") else "-z"
     if not names.endswith((".tar.zst", ".tar.gz", ".tgz")):
@@ -242,12 +356,17 @@ def unpack(target, tmp):
 
 
 def check_target(target, repo, override=None):
+    _assert_safe_path(pathlib.Path(target), label="target")
+    _assert_safe_path(pathlib.Path(repo), label="--repo")
     with tempfile.TemporaryDirectory(prefix="wcos-image-contents-") as t:
         tmp = pathlib.Path(t)
         (tmp / "bundle").mkdir()
         bundle = unpack(target, tmp / "bundle")
         try:
-            man = json.loads((bundle / "MANIFEST.json").read_text())
+            man_text = _read_regular_text(bundle / "MANIFEST.json", MAX_MANIFEST_BYTES, label="MANIFEST.json")
+            man = _strict_json_loads(man_text)
+            if not isinstance(man, dict):
+                raise ValueError("MANIFEST.json is not a JSON object")
             variant, named, image = man["variant"], man["git_commit"], man["packaged_image"]["name"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise CheckError(f"{target.name}: unusable MANIFEST.json ({e!r})") from e
@@ -257,6 +376,12 @@ def check_target(target, repo, override=None):
             raise CheckError(f"{target.name}: unsafe image name in MANIFEST.json")
         commit = git(repo, "rev-parse", "--verify", f"{override or named}^{{commit}}").decode().strip()
         print(f"=== {target.name}: {variant} image against {commit[:12]} ===", flush=True)
+        img_path = _assert_safe_path(bundle / image, label="packaged image")
+        try:
+            if not stat.S_ISREG(os.lstat(img_path).st_mode):
+                raise CheckError(f"{target.name}: packaged image is not a regular file")
+        except OSError as e:
+            raise CheckError(f"{target.name}: packaged image missing or unreadable ({e})") from e
         raw = tmp / "image.raw"
         r = subprocess.run([tool("qemu-img"), "convert", "-O", "raw", str(bundle / image), str(raw)],
                            capture_output=True, text=True)

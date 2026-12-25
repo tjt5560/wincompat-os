@@ -349,6 +349,7 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.native.theme-isolation-accessibility-shortcuts-unit",
         "testing.contracts.wcos-system-check-e2e-contract-unit",
         "testing.ci.phase-gates-and-docs-consistency-boundary-contract-unit",
+        "testing.ci.appdb-preview-privacy-and-signoff-boundary-contract-unit",
     ),
 }
 

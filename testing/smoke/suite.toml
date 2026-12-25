@@ -4655,3 +4655,13 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["fast", "kernel"]
 timeout = 30
+
+# Host-only AppDB, Preview image-contents, Privacy lint, and Corpus signoff fail-closed boundary contract tests (testing/ci/test_appdb_preview_privacy_and_signoff_boundary_contract.py).
+[[test]]
+name = "testing.ci.appdb-preview-privacy-and-signoff-boundary-contract-unit"
+cmd = "python3 -W error::ResourceWarning -m unittest testing/ci/test_appdb_preview_privacy_and_signoff_boundary_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["fast", "testing"]
+timeout = 30

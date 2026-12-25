@@ -27,7 +27,106 @@ contains a backslash) is printed as "(path withheld)" and reported on stderr, ne
 --check FILE regenerates from the run named in FILE's header and exits 1 if FILE differs (stale).
 Not yet in suite.toml: results are git-ignored, so a committed list needs a pinned source first.
 """
-import argparse, json, pathlib, re, sys, tomllib
+import argparse, json, os, pathlib, re, stat, sys, tempfile, tomllib
+
+MAX_TOML_BYTES = 4 * 1024 * 1024
+MAX_JSON_BYTES = 4 * 1024 * 1024
+MAX_LOG_BYTES = 32 * 1024 * 1024
+MAX_CHECK_BYTES = 4 * 1024 * 1024
+_FORBIDDEN_SYS_PREFIXES = ("/dev", "/proc", "/sys")
+
+
+def _is_forbidden_sys_path(raw: str) -> bool:
+    norm = os.path.normpath(raw)
+    return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
+
+
+def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError(f"{label}: empty or NUL-containing path")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: refusing parent traversal in {path}")
+    if _is_forbidden_sys_path(raw):
+        raise ValueError(f"{label}: refusing system path {path}")
+    cur = path if path.is_absolute() else (pathlib.Path.cwd() / path)
+    if cur.is_symlink():
+        raise ValueError(f"{label}: refusing symlink {path}")
+    for anc in cur.parents:
+        if anc.is_symlink():
+            raise ValueError(f"{label}: refusing symlinked ancestor {anc}")
+    resolved = os.path.realpath(str(cur))
+    if _is_forbidden_sys_path(resolved):
+        raise ValueError(f"{label}: refusing resolved system path {resolved}")
+    return path
+
+
+def _strict_json_loads(raw: str):
+    def _no_dups(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    def _no_nonfinite(tok: str):
+        raise ValueError(f"non-finite JSON constant: {tok!r}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_nonfinite)
+
+
+def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "strict", label: str = "path") -> str:
+    _assert_safe_path(path, label=label)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: refusing non-regular file {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"{label}: {path} exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors=errors)
+
+
+def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+    _assert_safe_path(path, label="--out")
+    if path.exists() and path.is_dir():
+        raise ValueError(f"--out: refusing directory target {path}")
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    _assert_safe_path(parent, label="--out parent")
+    fd, tmp_name = tempfile.mkstemp(prefix=".appdb-", dir=str(parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ENTRY = "boot.qemu.wine-7zip"
@@ -37,13 +136,24 @@ RUN_HDR = re.compile(r"^Source run: `([^`]+)`", re.M)
 
 def latest_run(results, run_id=None):
     """(run_dir, summary) of run_id, or the newest run whose summary has ENTRY with a log."""
-    dirs = [results / run_id] if run_id else sorted((p for p in results.iterdir() if p.is_dir()), reverse=True)
+    _assert_safe_path(results, label="--results-dir")
+    if run_id is not None:
+        if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id or "\x00" in run_id:
+            raise ValueError(f"--run: unsafe run id {run_id!r}")
+        dirs = [results / run_id]
+    else:
+        dirs = sorted((p for p in results.iterdir() if not p.is_symlink() and p.is_dir()), reverse=True)
     for d in dirs:
+        if d.is_symlink() or not d.is_dir():
+            continue
         try:
-            s = json.loads((d / "summary.json").read_text())
+            s = _strict_json_loads(_read_regular_text(d / "summary.json", MAX_JSON_BYTES, label="summary.json"))
         except (OSError, ValueError):
             continue
-        if any(r.get("name") == ENTRY for r in s.get("results", [])) and (d / f"{ENTRY}.log").is_file():
+        if not isinstance(s, dict):
+            continue
+        log_path = d / f"{ENTRY}.log"
+        if any(isinstance(r, dict) and r.get("name") == ENTRY for r in s.get("results", [])) and not log_path.is_symlink() and log_path.is_file():
             return d, s
     return None, None
 
@@ -141,7 +251,7 @@ def launch_scan_cell(ls):
 
 
 def build(corpus, mapping, run_dir, summary):
-    seen = parse_checks((run_dir / f"{ENTRY}.log").read_text(errors="replace")) if run_dir else {}
+    seen = parse_checks(_read_regular_text(run_dir / f"{ENTRY}.log", MAX_LOG_BYTES, errors="replace", label="run log")) if run_dir else {}
     rows = []
     for app in corpus.get("app", []) + corpus.get("bundle", []):  # Windows apps; [[tool]]/[[helper]] are not
         checks = app.get("checks") or mapping.get(app["id"], [])
@@ -184,27 +294,33 @@ def main(argv=None):
     ap.add_argument("--out")
     ap.add_argument("--check")
     a = ap.parse_args(argv)
-    corpus = tomllib.loads(pathlib.Path(a.corpus).read_text())
-    mapping = tomllib.loads(pathlib.Path(a.map).read_text()).get("map", {})
-    run = a.run
-    if a.check:
-        m = RUN_HDR.search(pathlib.Path(a.check).read_text())
-        run = m.group(1) if m and m.group(1) != "none" else None
-    results = pathlib.Path(a.results_dir)
-    run_dir, summary = latest_run(results, run) if results.is_dir() else (None, None)
-    if run and not run_dir:
-        print(f"appdb: run {run} not found or has no {ENTRY} log", file=sys.stderr)
+    try:
+        corpus = tomllib.loads(_read_regular_text(pathlib.Path(a.corpus), MAX_TOML_BYTES, label="--corpus"))
+        mapping = tomllib.loads(_read_regular_text(pathlib.Path(a.map), MAX_TOML_BYTES, label="--map")).get("map", {})
+        run = a.run
+        check_text = None
+        if a.check:
+            check_text = _read_regular_text(pathlib.Path(a.check), MAX_CHECK_BYTES, label="--check")
+            m = RUN_HDR.search(check_text)
+            run = m.group(1) if m and m.group(1) != "none" else None
+        results = _assert_safe_path(pathlib.Path(a.results_dir), label="--results-dir")
+        run_dir, summary = latest_run(results, run) if results.is_dir() else (None, None)
+        if run and not run_dir:
+            print(f"appdb: run {run} not found or has no {ENTRY} log", file=sys.stderr)
+            return 2
+        doc = build(corpus, mapping, run_dir, summary or {})
+        text = json.dumps(doc, indent=2, allow_nan=False) + "\n" if a.json else to_markdown(doc)
+        if a.check:
+            stale = check_text != text
+            print(f"appdb: {a.check} is {'STALE' if stale else 'up to date'}")
+            return 1 if stale else 0
+        if a.out:
+            _write_text_atomic(pathlib.Path(a.out), text)
+        else:
+            sys.stdout.write(text)
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as e:
+        print(f"appdb: ERROR {e}", file=sys.stderr)
         return 2
-    doc = build(corpus, mapping, run_dir, summary or {})
-    text = json.dumps(doc, indent=2) + "\n" if a.json else to_markdown(doc)
-    if a.check:
-        stale = pathlib.Path(a.check).read_text() != text
-        print(f"appdb: {a.check} is {'STALE' if stale else 'up to date'}")
-        return 1 if stale else 0
-    if a.out:
-        pathlib.Path(a.out).write_text(text)
-    else:
-        sys.stdout.write(text)
     c, lc, kc = {}, {}, {}
     for r in doc["apps"]:
         c[r["status"]] = c.get(r["status"], 0) + 1
