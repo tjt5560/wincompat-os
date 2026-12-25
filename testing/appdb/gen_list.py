@@ -41,10 +41,20 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _assert_safe_raw_path(raw: str, label: str = "path") -> pathlib.Path:
+    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path")
+    return _assert_safe_path(pathlib.Path(raw), label=label)
+
+
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = str(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     if _is_forbidden_sys_path(raw):
@@ -83,6 +93,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -108,10 +119,12 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, *, errors: str = "str
 
 def _write_text_atomic(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     _assert_safe_path(path, label="--out")
-    if path.exists() and path.is_dir():
-        raise ValueError(f"--out: refusing directory target {path}")
+    if os.path.lexists(path):
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"--out: refusing non-regular target {path}")
     parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _assert_safe_path(parent, label="--out parent")
     fd, tmp_name = tempfile.mkstemp(prefix=".appdb-", dir=str(parent))
     try:
@@ -138,7 +151,7 @@ def latest_run(results, run_id=None):
     """(run_dir, summary) of run_id, or the newest run whose summary has ENTRY with a log."""
     _assert_safe_path(results, label="--results-dir")
     if run_id is not None:
-        if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id or "\x00" in run_id:
+        if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id or "\x00" in run_id or _has_control_chars(run_id):
             raise ValueError(f"--run: unsafe run id {run_id!r}")
         dirs = [results / run_id]
     else:
@@ -295,15 +308,20 @@ def main(argv=None):
     ap.add_argument("--check")
     a = ap.parse_args(argv)
     try:
-        corpus = tomllib.loads(_read_regular_text(pathlib.Path(a.corpus), MAX_TOML_BYTES, label="--corpus"))
-        mapping = tomllib.loads(_read_regular_text(pathlib.Path(a.map), MAX_TOML_BYTES, label="--map")).get("map", {})
+        corpus_path = _assert_safe_raw_path(a.corpus, label="--corpus")
+        map_path = _assert_safe_raw_path(a.map, label="--map")
+        corpus = tomllib.loads(_read_regular_text(corpus_path, MAX_TOML_BYTES, label="--corpus"))
+        mapping = tomllib.loads(_read_regular_text(map_path, MAX_TOML_BYTES, label="--map")).get("map", {})
         run = a.run
+        if run is not None and (not run or _has_control_chars(run)):
+            raise ValueError(f"--run: unsafe run id {run!r}")
         check_text = None
-        if a.check:
-            check_text = _read_regular_text(pathlib.Path(a.check), MAX_CHECK_BYTES, label="--check")
+        if a.check is not None:
+            check_path = _assert_safe_raw_path(a.check, label="--check")
+            check_text = _read_regular_text(check_path, MAX_CHECK_BYTES, label="--check")
             m = RUN_HDR.search(check_text)
             run = m.group(1) if m and m.group(1) != "none" else None
-        results = _assert_safe_path(pathlib.Path(a.results_dir), label="--results-dir")
+        results = _assert_safe_raw_path(a.results_dir, label="--results-dir")
         run_dir, summary = latest_run(results, run) if results.is_dir() else (None, None)
         if run and not run_dir:
             print(f"appdb: run {run} not found or has no {ENTRY} log", file=sys.stderr)
@@ -314,8 +332,8 @@ def main(argv=None):
             stale = check_text != text
             print(f"appdb: {a.check} is {'STALE' if stale else 'up to date'}")
             return 1 if stale else 0
-        if a.out:
-            _write_text_atomic(pathlib.Path(a.out), text)
+        if a.out is not None:
+            _write_text_atomic(_assert_safe_raw_path(a.out, label="--out"), text)
         else:
             sys.stdout.write(text)
     except (OSError, ValueError, tomllib.TOMLDecodeError) as e:

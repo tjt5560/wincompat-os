@@ -55,10 +55,34 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _assert_safe_raw_path(raw: str, label: str = "path") -> pathlib.Path:
+    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+        raise CheckError(f"{label}: empty, NUL, or control-character path")
+    return _assert_safe_path(pathlib.Path(raw), label=label)
+
+
+def _validate_commit_ref(ref: str) -> str:
+    if (
+        not isinstance(ref, str)
+        or not ref
+        or ref.startswith("-")
+        or "\x00" in ref
+        or _has_control_chars(ref)
+        or any(ch.isspace() for ch in ref)
+        or len(ref) > 256
+    ):
+        raise CheckError(f"--commit: unsafe git revision {ref!r}")
+    return ref
+
+
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = str(path)
-    if not raw or "\x00" in raw:
-        raise CheckError(f"{label}: empty or NUL-containing path")
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise CheckError(f"{label}: empty, NUL, or control-character path")
     if ".." in path.parts:
         raise CheckError(f"{label}: refusing parent traversal in {path}")
     if _is_forbidden_sys_path(raw):
@@ -102,6 +126,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, label: str = "path") 
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     try:
         fd = os.open(str(path), flags)
@@ -220,6 +245,7 @@ def root_offset(raw):
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(raw), flags)
     try:
@@ -239,6 +265,8 @@ def root_offset(raw):
         if head[:8] != b"EFI PART":
             raise CheckError("image has no GPT partition table")
         lba, count, size = struct.unpack_from("<QII", head, 72)
+        if size < 128 or size > 4096:
+            raise CheckError(f"invalid GPT partition entry size: {size}")
         f.seek(lba * 512)
         table = f.read(min(count, 1024) * size)
     for i in range(0, len(table), size):
@@ -256,7 +284,12 @@ class Guest:
 
     def run(self, commands):
         script = self.tmp / "debugfs.cmd"
-        script.write_text("\n".join(commands) + "\n")
+        fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, ("\n".join(commands) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
         return subprocess.run([self.debugfs, "-f", str(script), self.dev], capture_output=True, text=True).stdout
 
     def ls(self, path):
@@ -360,7 +393,8 @@ def check_target(target, repo, override=None):
     _assert_safe_path(pathlib.Path(repo), label="--repo")
     with tempfile.TemporaryDirectory(prefix="wcos-image-contents-") as t:
         tmp = pathlib.Path(t)
-        (tmp / "bundle").mkdir()
+        os.chmod(tmp, 0o700)
+        (tmp / "bundle").mkdir(mode=0o700)
         bundle = unpack(target, tmp / "bundle")
         try:
             man_text = _read_regular_text(bundle / "MANIFEST.json", MAX_MANIFEST_BYTES, label="MANIFEST.json")
@@ -401,12 +435,15 @@ def check_target(target, repo, override=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Check preview image contents against the manifest's commit")
-    ap.add_argument("targets", nargs="+", type=pathlib.Path)
-    ap.add_argument("--repo", type=pathlib.Path, default=ROOT)
+    ap.add_argument("targets", nargs="+")
+    ap.add_argument("--repo", default=str(ROOT))
     ap.add_argument("--commit", help="compare with this commit instead of the manifest's (diagnosis only)")
     args = ap.parse_args(argv)
     try:
-        results = [check_target(t, args.repo, args.commit) for t in args.targets]
+        repo_path = _assert_safe_raw_path(args.repo, label="--repo")
+        commit_override = _validate_commit_ref(args.commit) if args.commit is not None else None
+        target_paths = [_assert_safe_raw_path(t, label="target") for t in args.targets]
+        results = [check_target(t, repo_path, commit_override) for t in target_paths]
     except CheckError as e:
         print(f"image-contents: ERROR {e}", file=sys.stderr)
         return 2

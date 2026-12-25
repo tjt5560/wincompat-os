@@ -26,10 +26,34 @@ def _is_forbidden_sys_path(raw: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _FORBIDDEN_SYS_PREFIXES)
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _assert_safe_raw_path(raw: str, label: str = "path") -> pathlib.Path:
+    if not isinstance(raw, str) or not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path")
+    return _assert_safe_path(pathlib.Path(raw), label=label)
+
+
+def _validate_rev(rev: str) -> str:
+    if (
+        not isinstance(rev, str)
+        or not rev
+        or rev.startswith("-")
+        or "\x00" in rev
+        or _has_control_chars(rev)
+        or any(ch.isspace() for ch in rev)
+        or len(rev) > 256
+    ):
+        raise ValueError(f"--rev: unsafe git revision {rev!r}")
+    return rev
+
+
 def _assert_safe_path(path: pathlib.Path, label: str = "path") -> pathlib.Path:
     raw = str(path)
-    if not raw or "\x00" in raw:
-        raise ValueError(f"{label}: empty or NUL-containing path")
+    if not raw or "\x00" in raw or _has_control_chars(raw):
+        raise ValueError(f"{label}: empty, NUL, or control-character path")
     if ".." in path.parts:
         raise ValueError(f"{label}: refusing parent traversal in {path}")
     if _is_forbidden_sys_path(raw):
@@ -68,6 +92,7 @@ def _read_regular_text(path: pathlib.Path, max_bytes: int, label: str = "path") 
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -223,6 +248,7 @@ def gitleaks_scan(repo, binary, rev=None):
         print("gitleaks: FAILED (.gitleaks.toml not a regular file)")
         return False
     with tempfile.TemporaryDirectory() as d:
+        os.chmod(d, 0o700)
         # tracked content only: export HEAD-index tracked files into a temp dir
         if rev:
             # committed tree: export it
@@ -273,12 +299,21 @@ def main():
     # worktree git exports GIT_DIR as an absolute path, and with no GIT_WORK_TREE set,
     # `git -C testing/privacy rev-parse --show-toplevel` then reports testing/privacy/ itself
     # as the top level, so .gitleaks.toml looked missing and every commit there was blocked.
-    repo = a.repo or str(HERE.parents[1])
     try:
-        _assert_safe_path(pathlib.Path(repo), label="--repo")
-        _assert_safe_path(pathlib.Path(a.patterns), label="--patterns")
-        if a.gitleaks and (os.path.sep in a.gitleaks or (os.path.altsep and os.path.altsep in a.gitleaks)):
-            _assert_safe_path(pathlib.Path(a.gitleaks), label="--gitleaks")
+        if a.repo is not None:
+            _assert_safe_raw_path(a.repo, label="--repo")
+            repo = a.repo
+        else:
+            repo = str(HERE.parents[1])
+            _assert_safe_path(pathlib.Path(repo), label="--repo")
+        _assert_safe_raw_path(a.patterns, label="--patterns")
+        if a.gitleaks is not None and a.gitleaks != "":
+            if _has_control_chars(a.gitleaks) or "\x00" in a.gitleaks:
+                raise ValueError("--gitleaks: NUL or control-character path")
+            if os.path.sep in a.gitleaks or (os.path.altsep and os.path.altsep in a.gitleaks):
+                _assert_safe_raw_path(a.gitleaks, label="--gitleaks")
+        if a.rev is not None:
+            _validate_rev(a.rev)
     except ValueError as e:
         print(f"privacy-lint: ERROR {e}", file=sys.stderr)
         return 2

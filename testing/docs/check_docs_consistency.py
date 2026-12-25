@@ -49,9 +49,13 @@ MAX_DOC_BYTES = 4 * 1024 * 1024
 FORBIDDEN_PREFIXES = ("/dev/", "/proc/", "/sys/")
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
 def _assert_safe_path(path: Path, label: str = "path") -> None:
     raw = os.fspath(path)
-    if not raw or "\x00" in raw:
+    if not raw or "\x00" in raw or _has_control_chars(raw):
         raise ValueError(f"refusing invalid {label}: {path!r}")
     if ".." in path.parts:
         raise ValueError(f"refusing parent traversal in {label}: {path}")
@@ -77,6 +81,7 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_DOC_BYTES) -> str:
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
         | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOCTTY", 0)
     )
     fd = os.open(str(path), flags)
     try:
@@ -230,7 +235,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default=None)
     ap.add_argument("--strict", action="store_true", help="exit 1 if there are findings")
     a = ap.parse_args(argv)
-    root = Path(a.repo) if a.repo else Path(__file__).resolve().parents[2]
+    if a.repo is not None:
+        if not a.repo or "\x00" in a.repo or _has_control_chars(a.repo):
+            print(f"docs-consistency: error (refusing invalid repo: {a.repo!r})", file=sys.stderr)
+            return 2
+        root = Path(a.repo)
+    else:
+        root = Path(__file__).resolve().parents[2]
     try:
         _assert_safe_path(root, "repo")
     except ValueError as e:
