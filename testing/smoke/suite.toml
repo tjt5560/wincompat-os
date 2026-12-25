@@ -6188,3 +6188,30 @@ forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
 requires = ["python3"]
 tags = ["testing", "fast"]
 timeout = 30
+
+[[test]]
+name = "kernel.c-sources-and-config-fragments-strict-parity-inventory-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_kernel_c_sources_and_config_fragments_strict_parity_inventory_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "kernel.udev-conf-and-pins-strict-parity-inventory-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest kernel/systemd-image/tests/test_kernel_udev_conf_and_pins_strict_parity_inventory_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["kernel", "fast"]
+timeout = 30
+
+[[test]]
+name = "shell.assets-session-and-cargo-strict-parity-inventory-contract"
+cmd = "python3 -W error::ResourceWarning -m unittest shell/native/tests/test_shell_assets_session_and_cargo_strict_parity_inventory_contract.py 2>&1"
+expect_stdout = ["OK"]
+forbid_stdout = ["FAILED", "ERROR", "Traceback", "ResourceWarning"]
+requires = ["python3"]
+tags = ["shell", "fast"]
+timeout = 30
