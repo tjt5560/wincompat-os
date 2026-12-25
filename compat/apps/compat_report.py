@@ -80,7 +80,8 @@ REDACTION_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED-EMAIL]"),
     ("win_user_path", re.compile(r"(?i)[A-Z]:[\\/]+Users[\\/]+[^\s\x22\x27<>|]+"), "[REDACTED-PATH]"),
     ("unc_path", re.compile(r"\\\\[A-Za-z0-9._-]+\\[^\s\x22\x27<>|]+"), "[REDACTED-PATH]"),
-    ("unix_personal_path", re.compile(r"(?:^|(?<=[\s(\x22\x27=,:]))(?:/home/[^\s\x22\x27)>,;]+|/Users/[^\s\x22\x27)>,;]+|/root/[^\s\x22\x27)>,;]+|/workspace/[^\s\x22\x27)>,;]+|~[A-Za-z0-9._-]*/[^\s\x22\x27)>,;]+)"), "[REDACTED-PATH]"),
+    ("unix_personal_path", re.compile(r"(?:^|(?<=[\s(\x22\x27=,:]))(?:/home/[^\s\x22\x27)>,;]+|/Users/[^\s\x22\x27)>,;]+|/root/[^\s\x22\x27)>,;]+|/workspace/[^\s\x22\x27)>,;]+|/run/media/[^\s\x22\x27)>,;]+|/media/[^\s\x22\x27)>,;]+|~[A-Za-z0-9._-]*/[^\s\x22\x27)>,;]+)"), "[REDACTED-PATH]"),
+    ("serial_kv", re.compile(r"(?i)\b(?:(?:board|chassis|product|disk|nvme|system|bios|motherboard|baseboard)_serial|serial(?:[_\s-]*number)?|s/n)\s*[:=]\s*(?!<redacted>|\[REDACTED)[^\s\x22\x27},;]+"), "[REDACTED-ID]"),
     ("ipv4", re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"), "[REDACTED-IP]"),
     ("mac_addr", re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"), "[REDACTED-MAC]"),
     ("uuid_device_id", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "[REDACTED-ID]"),
@@ -373,9 +374,14 @@ def load_and_verify_report_file(
     if st.st_size > MAX_REPORT_BYTES:
         return None, [f"report file exceeds {MAX_REPORT_BYTES} bytes"]
 
-    fd = os.open(str(report_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
+    try:
+        fd = os.open(str(report_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_NOCTTY", 0))
+    except OSError as exc:
+        return None, [f"cannot open report file: {exc.strerror or exc}"]
     try:
         raw = os.read(fd, MAX_REPORT_BYTES + 1)
+    except OSError as exc:
+        return None, [f"cannot read report file: {exc.strerror or exc}"]
     finally:
         os.close(fd)
     if len(raw) > MAX_REPORT_BYTES:
@@ -442,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.write is not None:
                 export_opt_in_report(payload, args.write, opt_in=args.opt_in)
-        except (PermissionError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             print(f"COMPAT-REPORT: FAIL ({exc})", file=sys.stderr)
             return 2
         sys.stdout.write(format_preview_json(payload))

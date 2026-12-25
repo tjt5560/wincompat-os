@@ -126,7 +126,7 @@ def _check_safe_path_boundary(path: pathlib.Path, label: str) -> None:
         if stat.S_ISLNK(t_st.st_mode):
             raise ValueError(f"{label}: refusing symlink {path}")
         if stat.S_ISFIFO(t_st.st_mode) or stat.S_ISSOCK(t_st.st_mode) or stat.S_ISBLK(t_st.st_mode) or stat.S_ISCHR(t_st.st_mode):
-            raise ValueError(f"{label}: refusing special file {path}")
+            raise ValueError(f"{label}: refusing non-regular special file {path}")
 
 
 def _check_safe_dir(path: pathlib.Path, label: str) -> None:
@@ -435,7 +435,11 @@ def verify_tester_bundle(bundle_dir: pathlib.Path) -> dict[str, Any]:
             "errors": [f"bundle directory not found: {bundle_dir}"],
         }
 
-    actual_entries = {e.name for e in os.scandir(bundle_dir)}
+    try:
+        with os.scandir(bundle_dir) as it:
+            actual_entries = {e.name for e in it}
+    except OSError as exc:
+        return {"ok": False, "verified_files": [], "cli_verified": False, "errors": [f"cannot read bundle directory: {exc.strerror or exc}"]}
     missing = sorted(EXPECTED_ALL_FILES - actual_entries)
     extra = sorted(actual_entries - EXPECTED_ALL_FILES)
     if missing:

@@ -145,10 +145,11 @@ def _collect_input_files(inputs: Sequence[pathlib.Path]) -> list[pathlib.Path]:
         if stat.S_ISLNK(st.st_mode):
             raise ValueError(f"input: refusing symlink {p.name}")
         if stat.S_ISDIR(st.st_mode):
-            entries = sorted(
-                (pathlib.Path(e.path) for e in os.scandir(p) if e.name.endswith(".json")),
-                key=lambda x: x.name,
-            )
+            with os.scandir(p) as it:
+                entries = sorted(
+                    (pathlib.Path(e.path) for e in it if e.name.endswith(".json")),
+                    key=lambda x: x.name,
+                )
             files.extend(entries)
         elif stat.S_ISREG(st.st_mode):
             files.append(p)

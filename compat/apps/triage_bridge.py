@@ -36,7 +36,7 @@ MAX_HW_REPORT_BYTES = 256 * 1024  # 256 KiB cap for wcos-hw-report-v1 JSON
 REQUIRED_HW_SECTIONS = ("hwcheck", "sleep", "display", "ab_rollback", "firmware")
 FORBIDDEN_SYSTEM_PREFIXES = ("/dev", "/proc", "/sys")
 
-SERIAL_KV_RE = re.compile(r"(?i)\b(?:serial(?:[_\s-]*number)?|s/n)\s*[:=]\s*(?!<redacted>|\[REDACTED)\S+")
+SERIAL_KV_RE = re.compile(r"(?i)\b(?:(?:board|chassis|product|disk|nvme|system|bios|motherboard|baseboard)_serial|serial(?:[_\s-]*number)?|s/n)\s*[:=]\s*(?!<redacted>|\[REDACTED)[^\s\x22\x27},;]+")
 DEFAULT_COMPAT_CENTER = HERE / "compat_center.json"
 
 
@@ -194,7 +194,7 @@ def validate_hw_report(hw_data: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "schema": EXPECTED_HW_SCHEMA,
-        "hwcheck_overall": str(hwcheck.get("overall", "unknown")),
+        "hwcheck_overall": str(hwcheck.get("overall") or hwcheck.get("preflight_status") or "unknown"),
         "gpu_tier": gpu_tier,
         "gpu_driver": gpu_driver,
         "sleep_status": str(sleep.get("status", "unknown")),
