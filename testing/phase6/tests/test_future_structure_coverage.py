@@ -626,6 +626,8 @@ FUTURE_STRUCTURE_AREA_TESTS: dict[str, tuple[str, ...]] = {
         "shell.apps-launch-settings-personalize-pinned-start-baremetal-strict-parity-contract",
         "shell.files-and-explorer-baremetal-strict-parity-contract",
         "testing.appdb-ci-docs-and-hooks-baremetal-strict-parity-contract",
+        "shell.build-scroll-and-tray-flyout-baremetal-strict-parity-contract",
+        "testing.ci-shell-scripts-and-privacy-lint-baremetal-strict-parity-contract",
     ),
 }
 

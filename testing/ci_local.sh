@@ -29,11 +29,10 @@ IFS=$'\n\t'
 umask 077
 
 _scrub_pii() {
-  printf '%s' "$1" | sed -E \
-    -e 's#/home/[^/[:space:]'\''":]+#/<user-dir>#g' \
-    -e 's#/Users/[^/[:space:]'\''":]+#/<user-dir>#g' \
-    -e 's#[A-Za-z]:\\Users\\[^\\[:space:]'\''":]+#<user-dir>#g' \
-    -e 's#[A-Za-z]:/Users/[^/[:space:]'\''":]+#<user-dir>#g'
+  printf '%s' "$*" | sed -E \
+    -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
 }
 
 _die_usage() {
@@ -60,9 +59,18 @@ done
 case "$JOB" in build-test|change-gate|tsan|fuzz|boot|all) ;; *) _die_usage "--job must be build-test, change-gate, tsan, fuzz, boot or all (got '$JOB')" ;; esac
 
 _reject_readonly_dir() {
-  local label="$1" dir="$2" ro_rc=0
+  local label="$1" dir="$2" ro_rc=0 mode=""
+  while [ ! -e "$dir" ]; do
+    local parent; parent="$(dirname -- "$dir")"
+    [ "$parent" = "$dir" ] && break
+    dir="$parent"
+  done
   if [ ! -d "$dir" ]; then
     _die_usage "$label directory does not exist: $dir"
+  fi
+  mode="$(stat -c '%a' -- "$dir" 2>/dev/null || echo 700)"
+  if (( (8#$mode & 0222) == 0 )); then
+    _die_usage "$label directory is read-only: $dir"
   fi
   if [ ! -w "$dir" ]; then
     _die_usage "$label directory is not writable (read-only): $dir"
@@ -94,6 +102,10 @@ _ci_reject_unsafe_path() {
   if [ -z "$p" ] || [ -z "${p//[[:space:]]/}" ]; then
     _die_usage "$label must not be empty"
   fi
+  local norm="${p//\\//}"
+  case "$norm" in
+    ..|../*|*/..|*/../*) _die_usage "$label refuses parent traversal: $p" ;;
+  esac
   case "$p" in
     *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
     ..|../*|*/..|*/../*) _die_usage "$label refuses parent traversal: $p" ;;

@@ -19,17 +19,23 @@ umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 _scrub_pii() {
-  printf '%s' "$*" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]"'"'"')]+#/<user-dir>#g'
+  printf '%s' "$*" | sed -E \
+    -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
 }
 _reject_readonly_dir() {
-  local label="$1" cur="$2"
+  local label="$1" cur="$2" mode=""
   while [ ! -e "$cur" ]; do
     local parent; parent="$(dirname -- "$cur")"
     [ "$parent" = "$cur" ] && break
     cur="$parent"
   done
   [ -d "$cur" ] || _die_usage "$label: parent is not a directory ($cur)"
-  [ -w "$cur" ] || _die_usage "$label: directory is read-only / not writable ($cur)"
+  mode="$(stat -c '%a' -- "$cur" 2>/dev/null || echo 700)"
+  if (( (8#$mode & 0222) == 0 )) || [ ! -w "$cur" ]; then
+    _die_usage "$label: directory is read-only / not writable ($cur)"
+  fi
 }
 _die_usage() {
   echo "tsan: $(_scrub_pii "$*")" >&2
@@ -40,6 +46,10 @@ _reject_unsafe_path() {
   if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     _die_usage "$label must not be empty"
   fi
+  local norm="${raw//\\//}"
+  case "$norm" in
+    ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
+  esac
   case "$raw" in
     *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
     ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;

@@ -16,27 +16,37 @@ umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 
 _scrub_pii() {
-  printf '%s' "$*" | sed -E 's#/(home|Users|run/media|media)/[^/[:space:]"'"'"')]+#/<user-dir>#g'
+  printf '%s' "$*" | sed -E \
+    -e 's#/(home|Users|run/media|media|mnt)/[^/[:space:]"'"'"'):]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:\\+Users\\+[^\\[:space:]"'"'"'):]+#/<user-dir>#g' \
+    -e 's#[A-Za-z]:/Users/[^/[:space:]"'"'"'):]+#/<user-dir>#g'
 }
 _die_usage() {
   echo "fuzz-tools: $(_scrub_pii "$*")" >&2
   exit 2
 }
 _reject_readonly_dir() {
-  local label="$1" cur="$2"
+  local label="$1" cur="$2" mode=""
   while [ ! -e "$cur" ]; do
     local parent; parent="$(dirname -- "$cur")"
     [ "$parent" = "$cur" ] && break
     cur="$parent"
   done
   [ -d "$cur" ] || _die_usage "$label: parent is not a directory ($cur)"
-  [ -w "$cur" ] || _die_usage "$label: directory is read-only / not writable ($cur)"
+  mode="$(stat -c '%a' -- "$cur" 2>/dev/null || echo 700)"
+  if (( (8#$mode & 0222) == 0 )) || [ ! -w "$cur" ]; then
+    _die_usage "$label: directory is read-only / not writable ($cur)"
+  fi
 }
 _reject_unsafe_path() {
   local label="$1" raw="$2" resolved="" cur=""
   if [ -z "$raw" ] || [ -z "${raw//[[:space:]]/}" ]; then
     _die_usage "$label must not be empty"
   fi
+  local norm="${raw//\\//}"
+  case "$norm" in
+    ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
+  esac
   case "$raw" in
     *[[:cntrl:]]*) _die_usage "$label contains control characters" ;;
     ".."|"../"*|*"/.."|*"/../"*) _die_usage "$label must not contain '..' traversal: $raw" ;;
@@ -102,14 +112,17 @@ if [ ! -x "$PY" ]; then
   python3 -m venv "$VENV" || { echo "fuzz-tools: FAILED: python3 -m venv $VENV"; exit 1; }
   chmod 0700 "$VENV" 2>/dev/null || true
 fi
-if ! git -C "$ROOT" check-ignore -q "$VENV/pyvenv.cfg" 2>/dev/null; then
-  echo "fuzz-tools: note: $VENV is not git-ignored"
+if [ -e "$ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+  if ! git -C "$ROOT" check-ignore -q "$VENV/pyvenv.cfg" 2>/dev/null; then
+    echo "fuzz-tools: note: $(_scrub_pii "$VENV") is not git-ignored"
+  fi
 fi
 # Pinned versions (testing/ci/requirements-fuzz.txt): install any tool that is missing or at
 # another version, so an old venv is brought to the pins instead of drifting with PyPI.
 REQS="$HERE/requirements-fuzz.txt"
 _reject_unsafe_path "requirements-fuzz.txt" "$REQS"
-[ -f "$REQS" ] && [ ! -L "$REQS" ] && [ -r "$REQS" ] || { echo "fuzz-tools: FAILED: $(_scrub_pii "$REQS") missing, unreadable, or unsafe" >&2; exit 1; }
+REQS_MODE="$(stat -c '%a' -- "$REQS" 2>/dev/null || echo 0)"
+[ -f "$REQS" ] && [ ! -L "$REQS" ] && [ -r "$REQS" ] && (( (8#$REQS_MODE & 0444) != 0 )) || { echo "fuzz-tools: FAILED: $(_scrub_pii "$REQS") missing, unreadable, or unsafe" >&2; exit 1; }
 req_bytes="$(wc -c < "$REQS" 2>/dev/null || echo 0)"
 if [ "$req_bytes" -gt 1048576 ]; then
   echo "fuzz-tools: FAILED: $REQS exceeds 1 MiB" >&2; exit 1
