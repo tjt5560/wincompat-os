@@ -241,6 +241,10 @@ def evaluate_dual_boot_preflight(
 def _atomic_write_json(parent_dir: Path, filename: str, payload: Dict[str, Any]) -> Path:
     if parent_dir.is_symlink():
         raise InstallPlanError("io", f"metadata directory must not be a symlink: {parent_dir}")
+    for candidate in (str(parent_dir), str(parent_dir.resolve(strict=False))):
+        for forbidden in ("/dev", "/proc", "/sys"):
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise InstallPlanError("io", f"refusing system metadata directory: {parent_dir}")
     parent_dir.mkdir(parents=True, exist_ok=True)
     target = parent_dir / filename
     if target.is_symlink():

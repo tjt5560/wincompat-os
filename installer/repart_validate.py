@@ -630,15 +630,12 @@ def assert_safe_temp_image_path(path: Path) -> Path:
                     f"refusing forbidden target path {raw_str!r} (resolved: {str(resolved)!r})"
                 )
 
+    if path.parent.is_symlink():
+        raise UnsafeTargetError(f"refusing symlinked parent directory: {str(path.parent)!r}")
     if path.exists() or path.is_symlink():
         st_l = os.lstat(path)
         if stat.S_ISLNK(st_l.st_mode):
-            if resolved.exists():
-                st_r = os.stat(resolved)
-                if not stat.S_ISREG(st_r.st_mode):
-                    raise UnsafeTargetError(
-                        f"refusing symlink to non-regular file: {raw_str!r}"
-                    )
+            raise UnsafeTargetError(f"refusing symlink target: {raw_str!r}")
         else:
             if not stat.S_ISREG(st_l.st_mode):
                 raise UnsafeTargetError(

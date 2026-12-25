@@ -165,6 +165,10 @@ def _one_line(msg: str) -> str:
 
 def read_safe_regular_text(path: Path, max_bytes: int = MAX_INPUT_BYTES) -> str:
     """Open a regular file with O_NOFOLLOW | O_NONBLOCK, verify S_ISREG, and enforce size cap."""
+    for candidate in (str(path), str(path.resolve(strict=False))):
+        for forbidden in ("/dev", "/proc", "/sys"):
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise AnswerFileError(f"refusing system path: {path}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
