@@ -20,13 +20,24 @@ use crate::tray::{shift_month, CalendarDate, MonthGrid, TrayHistory, TrayStatus,
 
 /// Maximum characters rendered in any plain-text tray flyout label.
 pub const MAX_FLYOUT_TEXT_CHARS: usize = 240;
+/// Hard ceiling on raw input bytes scanned per tray flyout label.
+pub const MAX_FLYOUT_INPUT_BYTES: usize = 4096;
 
 pub(crate) fn sanitize_flyout_text(s: &str) -> String {
-    if s.contains('\0') {
-        let stripped: String = s.chars().filter(|&c| c != '\0').collect();
+    let bounded = if s.len() <= MAX_FLYOUT_INPUT_BYTES {
+        s
+    } else {
+        let mut end = MAX_FLYOUT_INPUT_BYTES;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        &s[..end]
+    };
+    if bounded.contains('\0') {
+        let stripped: String = bounded.chars().filter(|&c| c != '\0').collect();
         return crate::text::clean(&stripped, MAX_FLYOUT_TEXT_CHARS);
     }
-    crate::text::clean(s, MAX_FLYOUT_TEXT_CHARS)
+    crate::text::clean(bounded, MAX_FLYOUT_TEXT_CHARS)
 }
 
 fn plain_label(class: &str, s: &str) -> gtk::Label {
@@ -497,6 +508,8 @@ mod tests {
         assert_eq!(sanitize_flyout_text("Hello\0\nWorld"), "Hello World");
         let huge = "x".repeat(MAX_FLYOUT_TEXT_CHARS + 50);
         assert!(sanitize_flyout_text(&huge).chars().count() <= MAX_FLYOUT_TEXT_CHARS);
+        let huge_nul = format!("{}{}", "\0".repeat(MAX_FLYOUT_INPUT_BYTES + 32), "tail");
+        assert_eq!(sanitize_flyout_text(&huge_nul), "");
     }
 
     #[test]

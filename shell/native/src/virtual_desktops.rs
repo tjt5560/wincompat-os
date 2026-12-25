@@ -90,6 +90,9 @@ impl Default for VirtualDesktopManager {
 }
 
 fn sanitize_desktop_name(raw: Option<&str>, fallback_id: u32) -> String {
+    if raw.is_some_and(|s| s.contains('\0')) {
+        return format!("Desktop {fallback_id}");
+    }
     let cleaned = raw.map(clean_title).unwrap_or_default();
     if cleaned.is_empty() {
         return format!("Desktop {fallback_id}");
@@ -138,6 +141,9 @@ impl VirtualDesktopManager {
         let fallback_id = self.desktops[fallback_idx].id;
 
         for win_id in removed.window_ids {
+            if self.desktops[fallback_idx].window_ids.len() >= MAX_WINDOWS_PER_DESKTOP {
+                break;
+            }
             if !self.desktops[fallback_idx].window_ids.contains(&win_id) {
                 self.desktops[fallback_idx].window_ids.push(win_id);
             }
@@ -392,6 +398,11 @@ mod tests {
             assert!(mgr.assign_window(w, 1));
         }
         assert!(!mgr.assign_window(999_999, 1));
+        assert_eq!(mgr.desktops[0].window_ids.len(), MAX_WINDOWS_PER_DESKTOP);
+        let d2 = mgr.create_desktop(Some("Bad\0Name")).unwrap();
+        assert_eq!(mgr.desktops[1].name, format!("Desktop {d2}"));
+        assert!(mgr.assign_window(777_777, d2));
+        assert!(mgr.remove_desktop(d2));
         assert_eq!(mgr.desktops[0].window_ids.len(), MAX_WINDOWS_PER_DESKTOP);
     }
 }

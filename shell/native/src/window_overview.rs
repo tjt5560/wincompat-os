@@ -14,6 +14,8 @@ use crate::text::{clean_app_id, clean_title};
 pub const MAX_OVERVIEW_WINDOWS: usize = 64;
 /// Hard cap on virtual desktops shown in the overview strip.
 pub const MAX_OVERVIEW_DESKTOPS: usize = 16;
+/// Hard cap on thumbnail output path bytes.
+pub const MAX_THUMBNAIL_PATH_BYTES: usize = 4096;
 /// Default overview open/close animation duration in milliseconds when motion is enabled.
 pub const OVERVIEW_ANIMATION_MS: u16 = 150;
 /// Outer padding and inter-card gap in logical pixels.
@@ -250,8 +252,8 @@ fn is_forbidden_thumbnail_path(s: &str) -> bool {
 }
 
 pub fn compositor_thumbnail_argv(output_path: &Path) -> Result<Vec<String>, String> {
-    if !output_path.is_absolute() {
-        return Err("thumbnail output path must be absolute".into());
+    if !output_path.is_absolute() || output_path.as_os_str().len() > MAX_THUMBNAIL_PATH_BYTES {
+        return Err("thumbnail output path must be absolute and bounded".into());
     }
     if output_path
         .components()
@@ -262,15 +264,29 @@ pub fn compositor_thumbnail_argv(output_path: &Path) -> Result<Vec<String>, Stri
     let s = output_path
         .to_str()
         .ok_or_else(|| "thumbnail output path must be valid UTF-8".to_string())?;
-    if s.contains("..") || s.contains('\0') || s.chars().any(|c| c.is_control()) {
+    if s.trim().is_empty()
+        || s.contains("..")
+        || s.contains('\0')
+        || s.chars().any(|c| c.is_control())
+    {
         return Err("thumbnail output path must not contain traversal, NUL, or control chars".into());
     }
     if is_forbidden_thumbnail_path(s) {
         return Err("thumbnail output path must not target /dev, /proc, or /sys".into());
     }
+    for anc in output_path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("thumbnail output path has symlink or non-directory ancestor".into());
+            }
+        }
+    }
     if let Ok(meta) = std::fs::symlink_metadata(output_path) {
-        if meta.file_type().is_symlink() {
-            return Err("thumbnail output path must not be a symlink".into());
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err("thumbnail output path must not be a symlink or non-regular file".into());
         }
     }
     Ok(vec![
@@ -487,5 +503,7 @@ mod tests {
         assert!(compositor_thumbnail_argv(Path::new("/proc/self/cmdline")).is_err());
         assert!(compositor_thumbnail_argv(Path::new("/sys/kernel/notes")).is_err());
         assert!(compositor_thumbnail_argv(Path::new("/tmp/thumb\n.png")).is_err());
+        let huge = format!("/tmp/{}.png", "a".repeat(MAX_THUMBNAIL_PATH_BYTES + 1));
+        assert!(compositor_thumbnail_argv(Path::new(&huge)).is_err());
     }
 }

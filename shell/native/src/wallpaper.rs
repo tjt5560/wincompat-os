@@ -140,6 +140,9 @@ fn magic_format(header: &[u8]) -> Option<ImageFormat> {
 
 /// Syntax-only validation for `shell.conf` parsing (before touching the filesystem).
 fn parse_path_syntax(raw: &str) -> Result<PathBuf, WallpaperError> {
+    if raw.len() > MAX_PATH_LEN {
+        return Err(WallpaperError::EmptyOrTooLong);
+    }
     if raw.bytes().any(|b| b < 0x20 || b == 0x7F) || raw.chars().any(|c| c.is_control()) {
         return Err(WallpaperError::InvalidChars);
     }
@@ -209,9 +212,10 @@ pub fn validate_custom_path(raw: &str) -> Result<(PathBuf, ImageFormat), Wallpap
     const O_NOFOLLOW: i32 = 0x20000;
     const O_NONBLOCK: i32 = 0x800;
     const O_CLOEXEC: i32 = 0x80000;
+    const O_NOCTTY: i32 = 0x100;
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
         .open(&path)
         .map_err(|e| WallpaperError::Unreadable(e.to_string()))?;
     let fmeta = file
