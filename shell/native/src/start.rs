@@ -5,7 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -63,15 +64,30 @@ pub struct StartList {
 }
 
 /// The desktop entry file behind an ID. In an ID, "-" can stand for a folder.
+fn is_safe_desktop_entry_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains("..")
+        && !id.contains('\0')
+        && !id.chars().any(|c| c.is_control())
+}
+
 fn entry_file(id: &str) -> Option<PathBuf> {
+    if !is_safe_desktop_entry_id(id) {
+        return None;
+    }
     let mut dirs = vec![glib::user_data_dir()];
     dirs.extend(glib::system_data_dirs());
     for dir in dirs {
         let mut rel = id.to_string();
         loop {
             let path = dir.join("applications").join(&rel);
-            if path.is_file() {
-                return Some(path);
+            if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                if !meta.file_type().is_symlink() && meta.file_type().is_file() {
+                    return Some(path);
+                }
             }
             let Some(dash) = rel.find('-') else { break };
             rel.replace_range(dash..dash + 1, "/");
@@ -516,8 +532,39 @@ pub enum CatalogLoadState {
     Fallback { reason: &'static str },
 }
 
+fn is_safe_catalog_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.is_empty() || s.contains('\0') {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    for sys_prefix in ["/dev/", "/proc/", "/sys/"] {
+        if s.starts_with(sys_prefix) || s == &sys_prefix[..sys_prefix.len() - 1] {
+            return false;
+        }
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc == Path::new("/") {
+            break;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(anc) {
+            if meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn read_catalog_checked() -> CatalogLoadState {
     let path = std::env::var("WCOS_COMPAT_DATA").unwrap_or_else(|_| compat::DATA_FILE.to_string());
+    if !is_safe_catalog_path(Path::new(&path)) {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog is not a regular file and was skipped for safety. Installed apps still launch normally.",
+        };
+    }
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -546,7 +593,27 @@ pub fn read_catalog_checked() -> CatalogLoadState {
             reason: "The local compatibility catalog exceeds the safe size limit and was skipped. Installed apps still launch normally.",
         };
     }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(file) = std::fs::File::open(&path) else {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
+        };
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(compat::MAX_DATA_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
+        };
+    }
+    if (buf.len() as u64) > compat::MAX_DATA_BYTES {
+        return CatalogLoadState::Fallback {
+            reason: "The local compatibility catalog exceeds the safe size limit and was skipped. Installed apps still launch normally.",
+        };
+    }
+    let Ok(text) = String::from_utf8(buf) else {
         return CatalogLoadState::Fallback {
             reason: "The local compatibility catalog could not be read as text. Installed apps still launch normally.",
         };
@@ -1479,5 +1546,15 @@ MimeType=text/plain;application/json;
         );
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn rejects_traversal_and_system_catalog_and_desktop_ids() {
+        assert!(!is_safe_catalog_path(Path::new("/tmp/../etc/passwd")));
+        assert!(!is_safe_catalog_path(Path::new("/proc/self/cmdline")));
+        assert!(!is_safe_catalog_path(Path::new("/dev/null")));
+        assert!(!is_safe_desktop_entry_id("../evil.desktop"));
+        assert!(!is_safe_desktop_entry_id("foo/bar.desktop"));
+        assert!(!is_safe_desktop_entry_id("a\0b.desktop"));
     }
 }

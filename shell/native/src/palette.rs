@@ -16,6 +16,14 @@ pub const MAX_PALETTE_RESULTS: usize = 8;
 /// Maximum recursion depth for inline arithmetic parsing.
 const MAX_MATH_DEPTH: usize = 32;
 
+fn is_valid_palette_query(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= MAX_PALETTE_QUERY_BYTES
+        && !raw.contains('\0')
+        && !raw.chars().any(|c| c.is_control())
+}
+
 /// Action performed when a user activates a palette result row in Start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -591,10 +599,10 @@ pub fn match_windows_words(raw: &str) -> Vec<PaletteResult> {
 
 /// Evaluate a Start search query across all Phase 7 command palette providers (P7-03 + P7-06).
 pub fn evaluate_palette(raw: &str) -> Vec<PaletteResult> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_PALETTE_QUERY_BYTES {
+    if !is_valid_palette_query(raw) {
         return Vec::new();
     }
+    let trimmed = raw.trim();
     let mut results = Vec::new();
 
     if let Some(val) = eval_math(trimmed) {
@@ -832,5 +840,12 @@ mod tests {
         let hi = PaletteLayoutMetrics::for_scale(200, Some(Theme::GlassSilk));
         assert_eq!(hi.theme, Theme::GlassSilk);
         assert_eq!(hi.row_height_px, 88);
+    }
+
+    #[test]
+    fn rejects_nul_and_control_char_palette_queries() {
+        assert!(evaluate_palette("2+2\0").is_empty());
+        assert!(evaluate_palette("2+2\n").is_empty());
+        assert!(evaluate_palette("control\x07panel").is_empty());
     }
 }

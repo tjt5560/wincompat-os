@@ -15,6 +15,7 @@ use gtk4::prelude::*;
 use crate::start::small_label;
 
 pub const TITLE: &str = "Keyboard Shortcuts & Help";
+pub const MAX_SHORTCUT_QUERY_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShortcutContext {
@@ -137,6 +138,12 @@ pub const SHORTCUTS: &[ShortcutItem] = &[
 ];
 
 pub fn matches_shortcut(item: &ShortcutItem, ctx: ShortcutContext, query: &str) -> bool {
+    if query.len() > MAX_SHORTCUT_QUERY_BYTES
+        || query.contains('\0')
+        || query.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
     if ctx != ShortcutContext::All && item.context != ctx {
         return false;
     }
@@ -361,5 +368,22 @@ mod tests {
             ShortcutContext::Files,
             "Alt + Tab"
         )));
+    }
+
+    #[test]
+    fn rejects_nul_control_and_oversized_shortcut_queries() {
+        let item = &SHORTCUTS[0];
+        assert!(!matches_shortcut(item, ShortcutContext::All, "Super\0"));
+        assert!(!matches_shortcut(item, ShortcutContext::All, "Super\n"));
+        let huge = "a".repeat(MAX_SHORTCUT_QUERY_BYTES + 1);
+        assert!(!matches_shortcut(item, ShortcutContext::All, &huge));
+    }
+
+    #[test]
+    fn filters_by_context_and_empty_query() {
+        let item = &SHORTCUTS[0];
+        assert!(matches_shortcut(item, ShortcutContext::All, ""));
+        assert!(matches_shortcut(item, item.context, ""));
+        assert!(!matches_shortcut(item, ShortcutContext::Files, ""));
     }
 }
