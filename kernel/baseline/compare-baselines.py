@@ -15,7 +15,10 @@ import argparse
 import difflib
 import json
 import os
+import stat
 import sys
+import tempfile
+from pathlib import Path
 
 SCHEMA_VERSION = "wcos.hardware_baseline.v1"
 
@@ -28,6 +31,90 @@ def infer_variant(data):
     return "systemd"
 
 
+
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_READ_BYTES = 8 * 1024 * 1024
+
+
+def _assert_safe_path(raw_path, label="path"):
+    s = str(raw_path)
+    if not s.strip() or "\x00" in s:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    p = Path(s)
+    if ".." in p.parts:
+        raise ValueError(f"{label}: path traversal refused: {s}")
+    if p.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {s}")
+    for ancestor in p.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (s, str(p.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {s}")
+    return p
+
+
+def _read_safe_text(raw_path, label="input", max_bytes=MAX_READ_BYTES):
+    p = _assert_safe_path(raw_path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(p), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: not a regular file: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {p}")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeded {max_bytes} byte cap: {p}")
+    return raw.decode("utf-8")
+
+
+def _strict_json_loads(raw_text, label="json"):
+    def _no_dup(pairs):
+        out = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"{label}: duplicate JSON key {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok):
+        raise ValueError(f"{label}: non-standard JSON constant {tok!r}")
+
+    return json.loads(raw_text, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
+def _atomic_write_text(raw_path, text, mode=0o600):
+    dest = _assert_safe_path(raw_path, "out")
+    if dest.exists() and dest.is_dir():
+        raise ValueError(f"out: refusing to overwrite directory: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-cmp-", suffix=".tmp", dir=str(dest.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(dest))
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
 def load_entry(spec):
     label = None
     path = spec
@@ -35,8 +122,7 @@ def load_entry(spec):
         maybe_label, maybe_path = spec.split("=", 1)
         if maybe_label and maybe_path:
             label, path = maybe_label, maybe_path
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    data = _strict_json_loads(_read_safe_text(path, "input"), str(path))
     if data.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"{path}: expected schema_version {SCHEMA_VERSION!r}, got {data.get('schema_version')!r}")
     env = data.get("environment") or {}
@@ -191,14 +277,27 @@ def main(argv=None):
     ap.add_argument("--title", default="WCOS Hardware Baseline Report", help="Report title")
     args = ap.parse_args(argv)
 
-    entries = [load_entry(spec) for spec in args.inputs]
+    try:
+        entries = [load_entry(spec) for spec in args.inputs]
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        sys.stderr.write(f"compare-baselines: {exc}\n")
+        return 2
     report = render_report(entries, title=args.title)
 
     if args.check:
+        try:
+            _assert_safe_path(args.check, "check")
+        except ValueError as exc:
+            sys.stderr.write(f"compare-baselines: {exc}\n")
+            return 2
         if not os.path.isfile(args.check):
             sys.stderr.write(f"compare-baselines: --check target missing: {args.check}\n")
             return 1
-        existing = open(args.check, encoding="utf-8").read()
+        try:
+            existing = _read_safe_text(args.check, "check")
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
+            sys.stderr.write(f"compare-baselines: {exc}\n")
+            return 2
         if existing != report:
             diff = difflib.unified_diff(
                 existing.splitlines(keepends=True),
@@ -212,9 +311,11 @@ def main(argv=None):
         return 0
 
     if args.out:
-        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-        with open(args.out, "w", encoding="utf-8") as f:
-            f.write(report)
+        try:
+            _atomic_write_text(args.out, report, mode=0o600)
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(f"compare-baselines: {exc}\n")
+            return 2
         print(f"compare-baselines: wrote {args.out}")
     else:
         sys.stdout.write(report)

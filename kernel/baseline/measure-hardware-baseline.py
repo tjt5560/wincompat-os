@@ -23,6 +23,7 @@ import datetime
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -151,6 +152,89 @@ def parse_serial_log(log_text: str) -> dict[str, Any]:
     return result
 
 
+
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_LOG_BYTES = 32 * 1024 * 1024
+
+
+def _assert_safe_path(path: Path, label: str = "path") -> Path:
+    s = str(path)
+    if not s.strip() or "\x00" in s:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: path traversal refused: {s}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {s}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (s, str(path.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {s}")
+    return path
+
+
+def _read_safe_text(path: Path, label: str = "log", max_bytes: int = MAX_LOG_BYTES) -> str:
+    _assert_safe_path(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeded {max_bytes} byte cap: {path}")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _strict_json_loads(raw_text: str, label: str = "json") -> Any:
+    def _no_dup(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"{label}: duplicate JSON key {k!r}")
+            out[k] = v
+        return out
+
+    def _reject_const(tok: str) -> Any:
+        raise ValueError(f"{label}: non-standard JSON constant {tok!r}")
+
+    return json.loads(raw_text, object_pairs_hook=_no_dup, parse_constant=_reject_const)
+
+
+def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
+    _assert_safe_path(dest, "output")
+    if dest.exists() and dest.is_dir():
+        raise ValueError(f"output: refusing to overwrite directory: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-mhb-", suffix=".tmp", dir=str(dest.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(dest))
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
 def inspect_disk_footprint(image_path: Path | None) -> dict[str, Any]:
     """Measure apparent, allocated (sparse), and virtual image disk sizes."""
     if image_path is None:
@@ -181,14 +265,14 @@ def inspect_disk_footprint(image_path: Path | None) -> dict[str, Any]:
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            info = json.loads(proc.stdout)
+            info = _strict_json_loads(proc.stdout, "qemu-img")
             if isinstance(info.get("format"), str):
                 fmt = info["format"]
             if isinstance(info.get("virtual-size"), int):
                 virtual_size = info["virtual-size"]
             if isinstance(info.get("actual-size"), int):
                 allocated = info["actual-size"]
-    except (FileNotFoundError, subprocess.TimeoutExpired, json.JSONDecodeError):
+    except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
         pass
 
     footprint_bytes = virtual_size if virtual_size else apparent
@@ -555,6 +639,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--serial-log-out", type=Path, help="Save captured serial log (live mode)")
     args = p.parse_args(argv)
 
+    try:
+        for lbl, opt in (
+            ("from-log", args.from_log),
+            ("disk-image", args.disk_image),
+            ("bundle", args.bundle),
+            ("image", args.image),
+            ("launcher", args.launcher),
+            ("json-out", args.json_out),
+            ("summary-out", args.summary_out),
+            ("serial-log-out", args.serial_log_out),
+        ):
+            if opt is not None:
+                _assert_safe_path(opt, lbl)
+    except ValueError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
+
     accel = detect_accel(args.accel)
     live_stats: dict[str, Any] | None = None
     disk_path: Path | None = None
@@ -563,7 +664,11 @@ def main(argv: list[str] | None = None) -> int:
         if not args.from_log.is_file():
             sys.stderr.write(f"error: serial log not found: {args.from_log}\n")
             return 2
-        log_text = args.from_log.read_text(encoding="utf-8", errors="replace")
+        try:
+            log_text = _read_safe_text(args.from_log, "from-log")
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            return 2
         disk_path = args.disk_image
     else:
         bundle_dir: Path | None = None
@@ -623,11 +728,9 @@ def main(argv: list[str] | None = None) -> int:
     summary = render_summary(report)
 
     if args.json_out is not None:
-        args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(args.json_out, json.dumps(report, indent=2, allow_nan=False) + "\n", mode=0o600)
     if args.summary_out is not None:
-        args.summary_out.parent.mkdir(parents=True, exist_ok=True)
-        args.summary_out.write_text(summary, encoding="utf-8")
+        _atomic_write_text(args.summary_out, summary, mode=0o600)
 
     sys.stdout.write(summary)
     return 1 if report["overall_status"] == "fail" else 0

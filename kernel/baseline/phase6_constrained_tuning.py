@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
+import tempfile
 import re
 import sys
 from pathlib import Path
@@ -233,12 +236,81 @@ def compare_pair(
     }
 
 
+
+FORBIDDEN_PREFIXES = ("/dev", "/proc", "/sys")
+MAX_LOG_BYTES = 16 * 1024 * 1024
+
+
+def _assert_safe_path(path: Path, label: str = "path") -> Path:
+    s = str(path)
+    if not s.strip() or "\x00" in s:
+        raise ValueError(f"{label}: empty or NUL path refused")
+    if ".." in path.parts:
+        raise ValueError(f"{label}: path traversal refused: {s}")
+    if path.is_symlink():
+        raise ValueError(f"{label}: symlink refused: {s}")
+    for ancestor in path.parents:
+        if ancestor == Path("/") or str(ancestor) in ("", "."):
+            continue
+        if ancestor.is_symlink():
+            raise ValueError(f"{label}: symlinked ancestor refused: {ancestor}")
+    for candidate in (s, str(path.resolve(strict=False))):
+        for forbidden in FORBIDDEN_PREFIXES:
+            if candidate == forbidden or candidate.startswith(forbidden + "/"):
+                raise ValueError(f"{label}: system path refused: {s}")
+    return path
+
+
+def _read_safe_text(path: Path, label: str = "input", max_bytes: int = MAX_LOG_BYTES, errors: str = "strict") -> str:
+    _assert_safe_path(path, label)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label}: not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"{label}: exceeds {max_bytes} byte cap: {path}")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label}: exceeded {max_bytes} byte cap: {path}")
+    return raw.decode("utf-8", errors=errors)
+
+
+def _atomic_write_text(dest: Path, text: str, mode: int = 0o600) -> None:
+    _assert_safe_path(dest, "out")
+    if dest.exists() and dest.is_dir():
+        raise ValueError(f"out: refusing to overwrite directory: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".wcos-p6-", suffix=".tmp", dir=str(dest.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(dest))
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
 def build_report(baseline_dir: Path) -> dict[str, Any]:
     """Build a full Phase 6 constrained-RAM comparison report from a log dir."""
+    _assert_safe_path(baseline_dir, "baseline-dir")
     wall_path = baseline_dir / "wall_times.txt"
     if not wall_path.is_file():
         raise FileNotFoundError(f"Missing wall_times.txt in {baseline_dir}")
-    walls = parse_wall_times(wall_path.read_text(encoding="utf-8"))
+    walls = parse_wall_times(_read_safe_text(wall_path, "wall_times.txt"))
 
     grouped: dict[tuple[str, int, int], dict[str, tuple[str, dict[str, Any]]]] = {}
     for name, meta in walls.items():
@@ -251,8 +323,11 @@ def build_report(baseline_dir: Path) -> dict[str, Any]:
             continue
         b_name, b_meta = modes["before"]
         a_name, a_meta = modes["after"]
-        b_log = parse_bench_log((baseline_dir / f"{b_name}.log").read_text(encoding="utf-8", errors="replace"))
-        a_log = parse_bench_log((baseline_dir / f"{a_name}.log").read_text(encoding="utf-8", errors="replace"))
+        for nm in (b_name, a_name):
+            if not nm or "/" in nm or "\\" in nm or ".." in nm or "\x00" in nm:
+                raise ValueError(f"unsafe log stem in wall_times.txt: {nm!r}")
+        b_log = parse_bench_log(_read_safe_text(baseline_dir / f"{b_name}.log", f"{b_name}.log", errors="replace"))
+        a_log = parse_bench_log(_read_safe_text(baseline_dir / f"{a_name}.log", f"{a_name}.log", errors="replace"))
         comparisons.append(
             compare_pair(
                 b_log,
@@ -292,11 +367,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="Optional path to write JSON report")
     args = parser.parse_args(argv)
 
-    report = build_report(args.baseline_dir)
-    payload = json.dumps(report, indent=2, sort_keys=True) + "\n"
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(payload, encoding="utf-8")
+    try:
+        report = build_report(args.baseline_dir)
+        payload = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        if args.out:
+            _atomic_write_text(args.out, payload, mode=0o600)
+    except (ValueError, OSError) as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
     else:
         sys.stdout.write(payload)
     return 0 if report["all_profiles_passed"] else 1
